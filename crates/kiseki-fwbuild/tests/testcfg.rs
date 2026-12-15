@@ -6,7 +6,8 @@
 //! plan is the plan of its `same as:` command; no cargo is run.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use kiseki_fwbuild::args;
+mod common;
+
 use kiseki_fwbuild::plan::{self, Plan, Where};
 use std::path::{Path, PathBuf};
 
@@ -37,7 +38,7 @@ fn plan_argv(v: &[String]) -> Result<Plan, String> {
     if !v.first().is_some_and(|w| SUBCOMMANDS.contains(&w.as_str())) {
         v.insert(0, "build".into());
     }
-    plan::plan(&args::parse(&v)?, &at())
+    plan::plan(&common::parse(&v)?, &at())
 }
 
 fn plan_line(line: &str) -> Result<Plan, String> {
@@ -123,7 +124,7 @@ fn a_board_mode_test_config_is_its_same_as_command() {
     assert_eq!(t.checks(), "clippy tick-code");
     assert!(
         t.same_as
-            .starts_with("cargo fw build btt-ebb36-v1.2 --board --config-node 'i2c-bus"),
+            .starts_with("cargo fw build --board btt-ebb36-v1.2 --config-node 'i2c-bus"),
         "{}",
         t.same_as
     );
@@ -135,7 +136,7 @@ fn a_board_mode_test_config_is_its_same_as_command() {
     let d = p.describe();
     assert!(d.contains("\ntest:     clippy tick-code\n"), "{d}");
     assert!(
-        d.contains("\nsame as:  cargo fw build btt-ebb36-v1.2 --board"),
+        d.contains("\nsame as:  cargo fw build --board btt-ebb36-v1.2"),
         "{d}"
     );
     // the hash line comes first, then the test lines
@@ -286,7 +287,6 @@ fn flags_the_file_names_itself_are_refused() {
         "test-build board=\"btt-skr-mini-e3-v3.0\"\n",
     );
     for extra in [
-        "--board",
         "--set step-mirror=PB5",
         "--features bench-stream",
         "--board-dir /tmp",
@@ -460,11 +460,11 @@ fn rust_analyzer_view_is_current() {
         })
         .expect("the toml names its test config");
     let regen = format!(
-        "regenerate: cargo fw options-file fw/{name} fw/rust-analyzer.options.kdl, and fix fw/rust-analyzer.toml"
+        "regenerate: cargo fw options-file fw/rust-analyzer.options.kdl --test-config fw/{name}, and fix fw/rust-analyzer.toml"
     );
     assert!(
         toml.contains(&format!(
-            "cargo fw options-file fw/{name} fw/rust-analyzer.options.kdl"
+            "cargo fw options-file fw/rust-analyzer.options.kdl --test-config fw/{name}"
         )),
         "the regenerate line names fw/{name}"
     );
@@ -476,7 +476,7 @@ fn rust_analyzer_view_is_current() {
         format!("target = \"{}\"", p.target.target()),
         format!("features = [\"{feature}\"]"),
         format!(
-            "extraEnv = {{ KISEKI_BUILD_OPTIONS = \"rust-analyzer.options.kdl\", DEFMT_LOG = \"{}\" }}",
+            "extraEnv = {{ KISEKI_FW_BUILD_OPTIONS = \"rust-analyzer.options.kdl\", DEFMT_LOG = \"{}\" }}",
             p.defmt_log()
         ),
         format!(
@@ -496,8 +496,8 @@ fn rust_analyzer_view_is_current() {
 
 #[test]
 fn run_and_options_file_flags() {
-    let ok = |l: &str| args::parse(&shell_split(l)).unwrap_or_else(|e| panic!("{l}: {e}"));
-    let err = |l: &str| args::parse(&shell_split(l)).unwrap_err();
+    let ok = |l: &str| common::parse(&shell_split(l)).unwrap_or_else(|e| panic!("{l}: {e}"));
+    let err = |l: &str| common::parse(&shell_split(l)).unwrap_err();
     let a = ok("debug-run fw/test-configs/skr.kdl --probe 1366:0101 --force-release");
     let f = a.flash.unwrap();
     assert!(f.run && f.force_release);
@@ -513,7 +513,7 @@ fn run_and_options_file_flags() {
     assert!(e.contains("unexpected argument '--flash-method'"), "{e}");
     // ... and its own refusals come from the flash plan (kiseki-flash)
     let p = plan_line("debug-run fw/test-configs/zero-main-drv-spi.kdl").unwrap();
-    let a = args::parse(&shell_split(
+    let a = common::parse(&shell_split(
         "debug-run fw/test-configs/zero-main-drv-spi.kdl",
     ))
     .unwrap();
@@ -526,7 +526,7 @@ fn run_and_options_file_flags() {
     // (the old run-* runners' images), through --port or --dead-board.
     let flash_plan = |l: &str| {
         let p = plan_line(l).unwrap();
-        let a = args::parse(&shell_split(l)).unwrap();
+        let a = common::parse(&shell_split(l)).unwrap();
         kiseki_fwbuild::flash::plan(&p, a.flash.as_ref().unwrap())
     };
     for l in [
@@ -626,4 +626,28 @@ fn test_config_options_are_pinned() {
             pin.display()
         );
     }
+}
+
+/// A test config is named by `--test-config`: as `--config` it is refused
+/// with the flag to use, and as `--test-config` a file that is not one (or
+/// is not there) is refused (K-775).
+#[test]
+fn a_test_config_is_named_by_its_own_flag() {
+    let plan = |flag: &str, file: &str| {
+        let v: Vec<String> = ["plan", flag, file].iter().map(|s| s.to_string()).collect();
+        plan::plan(&kiseki_fwbuild::args::parse(&v)?, &at())
+    };
+    let e = plan("--config", "fw/test-configs/skr.kdl").unwrap_err();
+    assert!(
+        e.contains("is a test config: use `--test-config fw/test-configs/skr.kdl`"),
+        "{e}"
+    );
+    assert!(plan("--test-config", "fw/test-configs/skr.kdl").is_ok());
+    let e = plan("--test-config", "configs/printers/ender3-skr-mini-eddy.kdl").unwrap_err();
+    assert!(
+        e.contains("is not a test config") && e.contains("test-build"),
+        "{e}"
+    );
+    let e = plan("--test-config", "fw/test-configs/none.kdl").unwrap_err();
+    assert!(e.contains("no test config"), "{e}");
 }

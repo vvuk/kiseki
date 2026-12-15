@@ -343,7 +343,7 @@ fn reload_to_a_config_the_image_was_not_built_for_is_no_device() {
     assert!(
         e.starts_with("ERROR: device `main` must be reflashed: it runs firmware that was not built for this config")
             && e.contains(&format!("{flashed:#018x}"))
-            && e.ends_with("(`cargo fw build <printer config> --device main`)"),
+            && e.ends_with("(`cargo fw build --config <printer config> --device main`)"),
         "{e}"
     );
     // Retried every 2 s with the same refusal; heaters stay off.

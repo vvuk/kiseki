@@ -165,20 +165,6 @@ fn chip_features_per_crate_and_fits() {
 
 // ------------------------------------------------------------------ keys
 
-#[test]
-fn key_names_follow_the_variable_name() {
-    for k in OptionKey::ALL {
-        assert!(k.env_name().starts_with("KISEKI_"));
-        assert_eq!(
-            k.env_name()["KISEKI_".len()..]
-                .to_lowercase()
-                .replace('_', "-"),
-            k.file_name(),
-            "file name is the variable in kebab case"
-        );
-    }
-}
-
 // ------------------------------------------------------------------ file
 
 #[test]
@@ -251,107 +237,6 @@ fn render_round_trips_in_canonical_order() {
 }
 
 // ------------------------------------------------------------------ env
-
-#[test]
-fn every_option_variable_is_refused_with_its_config_spelling() {
-    let read = |_: &Path| Ok("link \"usb\"\n".to_string());
-    for k in OptionKey::ALL {
-        // refused whether or not an options file is named, checked first
-        for file in [None, Some("/o/x.kdl")] {
-            let mut vars = vec![(k.env_name(), "v")];
-            if let Some(f) = file {
-                vars.push((BUILD_OPTIONS_VAR, f));
-            }
-            let e = BuildOptions::from_env_with(&env_of(&vars), &read)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                e.contains(&format!("{} is no longer read", k.env_name())),
-                "{k:?}: {e}"
-            );
-            assert!(e.contains("cargo fw"), "{k:?}: {e}");
-            assert!(e.contains(&k.config_spelling()), "{k:?}: {e}");
-        }
-        // empty counts as unset
-        assert!(
-            BuildOptions::from_env_with(
-                &env_of(&[(k.env_name(), ""), (BUILD_OPTIONS_VAR, "/o/x.kdl")]),
-                &read
-            )
-            .is_ok(),
-            "{k:?}"
-        );
-    }
-    // every refusal at once
-    let e = BuildOptions::from_env_with(
-        &env_of(&[("KISEKI_LINK", "usb"), ("KISEKI_WATCHDOG", "off")]),
-        &no_file,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(e.contains("KISEKI_LINK is no longer read"), "{e}");
-    assert!(e.contains("KISEKI_WATCHDOG is no longer read"), "{e}");
-    assert!(e.contains("firmware { watchdog #false }"), "{e}");
-    // other KISEKI_ variables are not build options
-    assert!(
-        BuildOptions::from_env_with(
-            &env_of(&[("KISEKI_VCAN", "vcan0"), (BUILD_OPTIONS_VAR, "/o/x.kdl")]),
-            &read
-        )
-        .is_ok()
-    );
-}
-
-#[test]
-fn config_spellings_name_the_node_or_the_bench_setting() {
-    for k in OptionKey::ALL {
-        let t = k.config_spelling();
-        if k.is_bench() {
-            assert!(
-                t.contains(&format!("--set {}=", k.file_name())),
-                "{k:?}: {t}"
-            );
-            assert!(t.contains("test-build"), "{k:?}: {t}");
-        } else {
-            assert!(!t.contains("KISEKI_"), "{k:?}: {t}");
-            assert!(
-                !t.contains("the printer config derives"),
-                "{k:?} has no own text: {t}"
-            );
-        }
-    }
-    assert_eq!(
-        OptionKey::StepOutput.config_spelling(),
-        r#"--config-node 'firmware { step-output "precise-interrupt" }'"#
-    );
-    assert_eq!(
-        OptionKey::HardwarePwm.config_spelling(),
-        r#"--config-node 'firmware { hardware-pwm #false }'"#
-    );
-    // the removed options keep their own text
-    assert!(
-        refuse_var("KISEKI_EDDY_PROBE")
-            .unwrap()
-            .to_string()
-            .contains("was removed")
-    );
-    assert!(refuse_var("KISEKI_VCAN").is_none());
-    // Review finding 6: no refusal sends the user to a variable that is
-    // itself refused (KISEKI_EDDY_PROBE named KISEKI_I2C_BUS).
-    for v in refused_vars() {
-        let text = refuse_var(v).unwrap().to_string();
-        for other in refused_vars().filter(|o| *o != v) {
-            assert!(
-                !text.contains(&format!("{other} "))
-                    && !text.contains(&format!("{other})"))
-                    && !text.contains(&format!("{other},")),
-                "{v}'s refusal names the refused {other}: {text}"
-            );
-        }
-    }
-    let e = refuse_var("KISEKI_EDDY_PROBE").unwrap().to_string();
-    assert!(e.contains("--config-node 'i2c-bus"), "{e}");
-}
 
 #[test]
 fn no_options_file_is_an_error_naming_the_tool() {
@@ -427,17 +312,12 @@ fn options_file_path_relative_to_fw_and_readable() {
 // ------------------------------------------------------------------ rerun
 
 #[test]
-fn rerun_lines_watch_every_variable_and_the_file() {
+fn rerun_lines_watch_the_variable_and_the_file() {
     let env = BuildOptions::empty().rerun_lines();
-    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_BUILD_OPTIONS".to_string()));
-    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_I2C_BUS".to_string()));
-    // Removed (2026-12-08), still watched so setting one fails the build.
-    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_ACCELEROMETER".to_string()));
-    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE".to_string()));
-    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_CAN_BRIDGE".to_string()));
-    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_SPI_BUS".to_string()));
-    // A removed variable is still watched, so setting it fails the build.
-    assert!(env.contains(&"cargo:rerun-if-env-changed=KISEKI_EDDY_PROBE_KHZ".to_string()));
+    assert_eq!(
+        env,
+        vec!["cargo:rerun-if-env-changed=KISEKI_FW_BUILD_OPTIONS".to_string()]
+    );
     assert!(!env.iter().any(|l| l.contains("rerun-if-changed")));
     let file = parse("link \"usb\"\n").unwrap().rerun_lines();
     assert!(file.contains(&"cargo:rerun-if-changed=/o/options.kdl".to_string()));
@@ -473,18 +353,13 @@ fn integers_only_for_numeric_options() {
     );
 }
 
-/// Every `KISEKI_*` name a build script or firmware source mentions is an
-/// option of the table (or the options-file variable), so a new variable
-/// cannot be read without going through `OptionKey` (which gives it the
-/// both-sources rule and the rerun lines).
+/// Every `KISEKI_*` name a build script or firmware source mentions is the
+/// options-file variable, so a new variable cannot be read by the firmware
+/// build without going through `BuildOptions` (the rerun lines).
 #[test]
 fn every_kiseki_variable_in_the_firmware_build_is_in_the_table() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fw");
-    let known: Vec<&str> = OptionKey::ALL
-        .iter()
-        .map(|k| k.env_name())
-        .chain([BUILD_OPTIONS_VAR])
-        .collect();
+    let known = [BUILD_OPTIONS_VAR];
     let mut files = Vec::new();
     for krate in ["kiseki-fw-stm32", "kiseki-fw-rp", "kiseki-fw-support"] {
         files.push(root.join(krate).join("build.rs"));
@@ -511,8 +386,8 @@ fn every_kiseki_variable_in_the_firmware_build_is_in_the_table() {
             let own = start == 0 || !(b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'_');
             assert!(
                 !own || name == "KISEKI" || known.contains(&name),
-                "{} mentions {name}, which is not in OptionKey::ALL (add it there so the build \
-                 tool and the both-sources rule see it)",
+                "{} mentions {name}, which is not {BUILD_OPTIONS_VAR} (the firmware build reads \
+                 no other variable)",
                 f.display()
             );
             i = end.max(start + 1);
@@ -854,21 +729,10 @@ fn removed_eddy_probe_bus_options_are_refused() {
             .to_string();
         assert!(e.contains("was removed") && e.contains("i2c-bus"), "{e}");
     }
-    for var in ["KISEKI_EDDY_PROBE_KHZ", "KISEKI_EDDY_PROBE_PULLUPS"] {
-        let e = BuildOptions::from_env_with(&env_of(&[(var, "100")]), &no_file)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains(var) && e.contains("run time"), "{e}");
-    }
-    // Set but empty is unset (then only the missing file is an error).
-    let e = BuildOptions::from_env_with(&env_of(&[("KISEKI_EDDY_PROBE_KHZ", "")]), &no_file)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("no build options"), "{e}");
 }
 
 /// `eddy-probe` was replaced by the declared I2C bus (user decision
-/// 2026-12-08): refused with the replacement, in a file and as a variable.
+/// 2026-12-08): refused with the replacement, in a file.
 #[test]
 fn removed_probe_option_is_refused_with_the_bus_option() {
     let e = parse("board \"x\"\neddy-probe \"EXP1.4,EXP1.5\"\n")
@@ -878,20 +742,11 @@ fn removed_probe_option_is_refused_with_the_bus_option() {
         e.contains("was removed") && e.contains("`i2c-bus` node") && !e.contains("KISEKI_I2C_BUS"),
         "{e}"
     );
-    let e = BuildOptions::from_env_with(&env_of(&[("KISEKI_EDDY_PROBE", "x")]), &no_file)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        e.contains("KISEKI_EDDY_PROBE")
-            && e.contains("--config-node 'i2c-bus")
-            && !e.contains("KISEKI_I2C_BUS"),
-        "{e}"
-    );
 }
 
 /// `fan-pwm` and `test-fans` were renamed `hardware-pwm` and
 /// `test-pwm-outputs` (user decision 2026-12-04, no alias): the old names
-/// are refused with the new one, in a file and as a variable.
+/// are refused with the new one, in a file.
 #[test]
 fn renamed_pwm_options_are_refused_with_the_new_name() {
     for (name, new) in [
@@ -904,22 +759,7 @@ fn renamed_pwm_options_are_refused_with_the_new_name() {
             .to_string();
         assert!(e.contains("was removed") && e.contains(new), "{e}");
     }
-    for (var, new) in [
-        ("KISEKI_FAN_PWM", "firmware { hardware-pwm #false }"),
-        ("KISEKI_TEST_FANS", "--set test-pwm-outputs="),
-        ("KISEKI_BURST_LIMIT", "--set steps-per-tick-limit="),
-    ] {
-        let e = BuildOptions::from_env_with(&env_of(&[(var, "x")]), &no_file)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains(var) && e.contains(new), "{e}");
-    }
-    assert_eq!(OptionKey::HardwarePwm.env_name(), "KISEKI_HARDWARE_PWM");
     assert_eq!(OptionKey::HardwarePwm.file_name(), "hardware-pwm");
-    assert_eq!(
-        OptionKey::TestPwmOutputs.env_name(),
-        "KISEKI_TEST_PWM_OUTPUTS"
-    );
     assert_eq!(OptionKey::TestPwmOutputs.file_name(), "test-pwm-outputs");
 }
 
@@ -1128,7 +968,6 @@ fn socket_modules_bad_values() {
 fn socket_modules_in_build_hash() {
     use OptionKey::*;
     assert!(SocketModules.in_build_hash());
-    assert_eq!(SocketModules.env_name(), "KISEKI_SOCKET_MODULES");
     assert_eq!(SocketModules.file_name(), "socket-modules");
     assert_eq!(
         text_of(&[(SocketModules, " M1=tmc2209 , M3=tmc5160 ")]),
@@ -1210,7 +1049,6 @@ fn comm_pin_idle_parse_and_render() {
 fn comm_pin_idle_in_build_hash() {
     use OptionKey::*;
     assert!(CommPinIdle.in_build_hash());
-    assert_eq!(CommPinIdle.env_name(), "KISEKI_COMM_PIN_IDLE");
     assert_eq!(CommPinIdle.file_name(), "comm-pin-idle");
     let hash = |v: &str| {
         let mut o = BuildOptions::empty();

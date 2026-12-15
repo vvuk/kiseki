@@ -54,7 +54,7 @@ pub fn previous_id_error(device: &str, id: &str, previous: &str) -> String {
     format!(
         "ERROR: a device with the previous id `{previous}` is present, and device `{device}` is `{id}` now: \
          this board has old firmware. Rebuild and flash the firmware for this device \
-         (`cargo fw build <printer config> --device {device}`)"
+         (`cargo fw build --config <printer config> --device {device}`)"
     )
 }
 
@@ -64,7 +64,7 @@ pub fn board_mismatch_error(device: &str, why: &str) -> String {
     format!(
         "ERROR: device `{device}` must be reflashed: it runs firmware that was not built for this config: {why}. \
          Rebuild and flash the firmware for this device \
-         (`cargo fw build <printer config> --device {device}`)"
+         (`cargo fw build --config <printer config> --device {device}`)"
     )
 }
 
@@ -387,7 +387,7 @@ pub fn resolve_can(
                     device: name.into(),
                     link: format!("CAN {interface}"),
                     msg: format!(
-                        "{} devices on the bus have id `{id}`: give each a unique `id=` in the printer config and rebuild and flash it (`cargo fw build <printer config> --device <name>`){}",
+                        "{} devices on the bus have id `{id}`: give each a unique `id=` in the printer config and rebuild and flash it (`cargo fw build --config <printer config> --device <name>`){}",
                         many.len(),
                         kiseki_host::can_discovery::chip_suffix_twin_hint(id)
                     ),
@@ -534,7 +534,7 @@ mod tests {
         assert!(
             e.starts_with("ERROR: a device with the previous id `tool-2` is present")
                 && e.contains("this board has old firmware")
-                && e.contains("cargo fw build <printer config> --device tool")
+                && e.contains("cargo fw build --config <printer config> --device tool")
                 && !e.contains("cannot open"),
             "{e}"
         );

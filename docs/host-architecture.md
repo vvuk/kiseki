@@ -232,7 +232,7 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   `kiseki_board::build_word`; any difference: `BoardMismatch`, "ERROR:
   device `D` must be reflashed: it runs firmware that was not built for
   this config: <what differs>. Rebuild and flash the firmware for this
-  device (`cargo fw build <printer config> --device D`)"; the cause names a
+  device (`cargo fw build --config <printer config> --device D`)"; the cause names a
   generic-board build or an image from before the options were hashed when
   the hash is that of one, a config that cannot be built at all when
   `derive` refuses it, else the decoded difference (the fields of the word

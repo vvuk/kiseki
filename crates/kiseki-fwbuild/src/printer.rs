@@ -422,7 +422,7 @@ pub fn plan_every(args: &Args, at_: &Where) -> Result<Vec<(EveryDevice, Option<P
     Ok(plans)
 }
 
-/// `cargo fw build <printer.kdl> [--device NAME]`: one device (without
+/// `cargo fw build --config <printer.kdl> [--device NAME]`: one device (without
 /// `--device` the config's only one; `build`, `plan` and `clippy` without
 /// `--device` go through [`every_device`] instead).
 pub fn plan_printer(args: &Args, at_: &Where) -> Result<Plan, String> {

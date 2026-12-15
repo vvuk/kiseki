@@ -40,7 +40,7 @@ each taking only its own flags (clap subcommands sharing the INPUT, mode
 and build flags; user decision 2026-12-14): `build`, `plan` (resolve and
 print, build nothing), `clippy` (clippy on the same image), `flash`,
 `debug-run` (under a debug probe: `probe-rs run`, after the flash step's
-checks) and `options-file INPUT PATH`; the help lists `build` and
+checks) and `options-file PATH`; the help lists `build` and
 `flash` only, the others are hidden developer commands, and the former
 names `print` and `run` are refused with the new one (K-762). `flash` and `debug-run` take `--dry-run`
 (print the build and flash plans), `--elf FILE` and `--force-rebuild`. The F1 target needs
@@ -60,7 +60,7 @@ statement finds no options file.
 flowchart TB
     BF["configs/boards/id.board.kdl"]:::host --> KB["kiseki-board:<br/>load, validate, resolve"]:::host
     TOOL["cargo fw build:<br/>options file"]:::host --> ENV
-    ENV["KISEKI_BUILD_OPTIONS<br/>(the options file)"]:::host --> KB
+    ENV["KISEKI_FW_BUILD_OPTIONS<br/>(the options file)"]:::host --> KB
     KB --> T["fw-support tables:<br/>resources to code"]:::host
     T --> BR["board.rs:<br/>constants, pin macros"]:::device
     KB --> MX["memory.x, size_budget.x,<br/>RAM-code sections"]:::device
@@ -137,11 +137,12 @@ the build hash before options.
 ## Build options
 
 `build.rs` reads the options through `kiseki_board::build_options`. They
-come either from an options file named by `KISEKI_BUILD_OPTIONS`, which is
-what `cargo fw` writes, or from the environment variables below.
+come from an options file named by `KISEKI_FW_BUILD_OPTIONS`, which is
+what `cargo fw` writes; the former per-option environment variables are
+not read (K-775). The names below are the options file's nodes.
 `fw/README.md` describes each with its values.
 
-| variable | selects |
+| option | selects |
 |---|---|
 | `board` | the board file (an id or a path) |
 | `link` | `usb` or `can`; one link per image |
@@ -247,7 +248,7 @@ For a board with a supported chip no code changes:
    [`docs/board-definition.md`](../board-definition.md)); `based-on` can
    derive it from an existing file. Check it with
    `ks-device board check configs/boards/<id>.board.kdl`.
-2. Build with `cargo fw build <id> --board`.
+2. Build with `cargo fw build --board <id>`.
 3. Add a `cargo fw plan` line to `scripts/check-fw-config.sh`, the image to
    `scripts/check-fw.sh` (normal set if it is the board's most complete
    image, otherwise the full set), and the board to `fw/README.md`.
@@ -287,18 +288,18 @@ Design: [`docs/firmware-build-proposal.md`](../firmware-build-proposal.md).
 `cargo fw` is an alias for running `ks-fw`. It has two
 modes:
 
-* **Printer-config mode**, `cargo fw build <printer.kdl> --device <name>`.
+* **Printer-config mode**, `cargo fw build --config <printer.kdl> --device <name>`.
   The options are derived from that device in the config, including its
   `firmware { }` node, and the link's `id=` is built in as the device id.
   Only the firmware-relevant part of the config is read.
-* **Board mode**, `cargo fw build <board> --board [--config-node KDL]...`.
+* **Board mode**, `cargo fw build --board <board> [--config-node KDL]...`.
   The tool makes a printer config in memory, with one device `main` on the
   board's first link, adds the `--config-node` layers, and then derives
   the options exactly as in printer-config mode
   ([`docs/board-mode-config-proposal.md`](../board-mode-config-proposal.md)).
 
 In both modes the tool writes an options file, passes it as
-`KISEKI_BUILD_OPTIONS`, and runs cargo inside `fw/` with the crate,
+`KISEKI_FW_BUILD_OPTIONS`, and runs cargo inside `fw/` with the crate,
 target, chip feature and profile from `kiseki_board::build_target`. For
 the RP2040 it also writes a UF2 file. `plan` resolves and prints
 without building. The images are byte-identical to those of the direct

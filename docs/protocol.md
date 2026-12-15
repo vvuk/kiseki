@@ -405,7 +405,7 @@ upper half. The firmware build script computes it from its
 resolved options (an options file or the `KISEKI_*` variables, same text
 either way); the host computes the same value from the printer config with
 `kiseki_config::firmware_options::expected_build`, the function that also
-derives the options `cargo fw build <config> --device D` builds with
+derives the options `cargo fw build --config <config> --device D` builds with
 (`docs/firmware-build-proposal.md` section 6).
 
 `Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps

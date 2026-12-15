@@ -203,7 +203,7 @@ impl BusScan {
                 .map(|d| format!("{:012x}", d.key))
                 .collect();
             self.warnings.push(format!(
-                "device id `{id}` is used by {} devices (keys {}): give each a unique `id=` in the printer config (`cargo fw build <printer config> --device <name>`){}",
+                "device id `{id}` is used by {} devices (keys {}): give each a unique `id=` in the printer config (`cargo fw build --config <printer config> --device <name>`){}",
                 keys.len(),
                 keys.join(", "),
                 chip_suffix_twin_hint(&id)

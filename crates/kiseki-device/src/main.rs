@@ -135,8 +135,8 @@ where
                     // RP2040 ROM: BOOTSEL mode, a USB drive taking UF2.
                     println!(
                         "next: wait ~2 s for the RPI-RP2 USB drive (BOOTSEL mode, USB 2e8a:0003), then\n  \
-                         cargo fw flash <printer config> --device <name>   # writes the UF2 over PICOBOOT\n  \
-                         (or: cargo fw build fw/test-configs/eddy-usb.kdl, then copy the .uf2 it names to /media/$USER/RPI-RP2/)"
+                         cargo fw flash --config <printer config> --device <name>   # writes the UF2 over PICOBOOT\n  \
+                         (or: cargo fw build --test-config fw/test-configs/eddy-usb.kdl, then copy the .uf2 it names to /media/$USER/RPI-RP2/)"
                     );
                 } else if ack.kind == BootloaderKind::Katapult {
                     println!(
@@ -546,7 +546,7 @@ where
     match cmd {
         DriverCmd::Attach { .. } => {
             return Err(
-                "`driver attach` is gone: the drivers of an image are fixed when it is built (board file plus the printer config's socket modules); build it with `cargo fw build <printer config> --device <name>`, or for a bare board `cargo fw build <board-id> --board --config-node 'firmware { socket-modules \"<socket>=tmc2209\" }'`"
+                "`driver attach` is gone: the drivers of an image are fixed when it is built (board file plus the printer config's socket modules); build it with `cargo fw build --config <printer config> --device <name>`, or for a bare board `cargo fw build --board <board-id> --config-node 'firmware { socket-modules \"<socket>=tmc2209\" }'`"
                     .into(),
             );
         }

@@ -12,7 +12,7 @@
 //! function, tested without running cargo), and [`run`] writes the options file
 //! and runs cargo inside `fw/`. Printer-config mode ([`printer`]) derives
 //! the options from a printer config's device; board mode ([`board`],
-//! `--board`) builds a config in memory from the board and `--config-node`
+//! `--board ID`) builds a config in memory from the board and `--config-node`
 //! layers and derives them the same way; test config mode ([`testcfg`]) turns a
 //! `fw/test-configs/` file into the equivalent board-mode or printer-config
 //! command. [`flash`] hands the image to `kiseki-flash` for `flash` and

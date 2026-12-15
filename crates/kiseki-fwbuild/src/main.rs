@@ -96,6 +96,9 @@ impl From<String> for Stop {
 fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
     let mut a = args::parse(argv)?;
     plan::check_env(std::env::vars())?;
+    if let Some(note) = a.resolve_config(&|k| std::env::var(k).ok(), &|p| p.is_file())? {
+        warn(&note);
+    }
     let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
     if let Some(elf) = &a.elf {
         return flash_only(&a, &cwd, elf);

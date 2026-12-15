@@ -9,9 +9,13 @@
 
 use std::process::{Command, Output};
 
+/// No default printer config of the machine's own (K-775): `$KISEKI_CONFIG`
+/// is out and the XDG directory is one without a `kiseki/printer.kdl`.
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ks-device"))
         .args(args)
+        .env_remove("KISEKI_CONFIG")
+        .env("XDG_CONFIG_HOME", "/xdg-none")
         .output()
         .unwrap()
 }
@@ -113,7 +117,25 @@ fn tick_bench_option_errors_come_before_the_transport_is_opened() {
     ]);
     assert!(!o.status.success());
     let e = stderr(&o);
-    assert!(e.contains("--config") && e.contains("--gcode"), "{e}");
+    assert!(e.contains("--gcode"), "{e}");
+    assert!(!e.contains("nonexistent"), "{e}");
+    // with a g-code file, the missing config names the three places
+    let o = run(&[
+        "--serial",
+        "/nonexistent/tty",
+        "tick-bench",
+        "--profile",
+        "b",
+        "--gcode",
+        "x.gcode",
+    ]);
+    let e = stderr(&o);
+    assert!(
+        e.contains("--config")
+            && e.contains("$KISEKI_CONFIG")
+            && e.contains("/xdg-none/kiseki/printer.kdl"),
+        "{e}"
+    );
     assert!(!e.contains("nonexistent"), "{e}");
 }
 
@@ -130,7 +152,7 @@ fn tick_bench_profile_b_without_config_is_refused_before_anything_runs() {
     let o = run(&["--sim", "tick-bench", "--profile", "b", "--seconds", "1"]);
     assert!(!o.status.success());
     let e = stderr(&o);
-    assert!(e.contains("--config") && e.contains("--gcode"), "{e}");
+    assert!(e.contains("--gcode"), "{e}");
 }
 
 /// A usage error exits 2 (documented), also the refusals that need the whole

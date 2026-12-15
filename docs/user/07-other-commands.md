@@ -41,6 +41,10 @@ first.
 
 ### Options
 
+`--config` may be left out when `$KISEKI_CONFIG` or the XDG file names the
+printer config ([Running Kiseki](06-running-kiseki.md), "Which printer
+config").
+
 The command comes first, then options (`--config CONFIG` among them,
 before or after the command) and the command's own arguments in any order:
 `ks-printer run --config CONFIG --sim FILE`. `ks-printer run --help` lists them. `check` takes only

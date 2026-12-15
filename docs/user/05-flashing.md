@@ -5,8 +5,8 @@
 `cargo fw build`):
 
 ```sh
-cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main --dry-run         # show the plan, touch nothing
-cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main
+cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --device main --dry-run         # show the plan, touch nothing
+cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --device main
 ```
 
 Without `--device` it flashes every device of the config
@@ -99,8 +99,8 @@ probe) stops the run there with nothing touched (exit 2), whatever
 ## Every device in one run
 
 ```sh
-ks-fw flash configs/printers/ender3-skr-mini-eddy.kdl                     # release package
-cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --out images     # checkout
+ks-fw flash --config configs/printers/ender3-skr-mini-eddy.kdl                     # release package
+cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --out images     # checkout
 ```
 
 Without `--device`, `flash` writes every device of the config that has
@@ -175,7 +175,7 @@ A board that is already waiting in Katapult (after a double reset, or with
 no application) is written only when you name its port:
 
 ```sh
-cargo fw flash CONFIG --device main --port /dev/serial/by-path/... --yes
+cargo fw flash --config CONFIG --device main --port /dev/serial/by-path/... --yes
 ```
 
 If a flash fails partway, the board stays in Katapult with a partial
@@ -199,7 +199,7 @@ Used for the EBB36. Bring the interface up first:
 
 ```sh
 sudo ip link set can0 up type can bitrate 1000000
-cargo fw flash configs/printers/trident-manta-ebb36.kdl --device tool
+cargo fw flash --config configs/printers/trident-manta-ebb36.kdl --device tool
 ```
 
 The `ip link` line lasts until the adapter leaves USB. For a printer, set
@@ -246,10 +246,10 @@ board mode with the same link node:
 
 ```sh
 # toolhead 1, declared in the config as trident-ebb36-7572
-cargo fw flash configs/printers/trident-manta-ebb36.kdl --device tool
+cargo fw flash --config configs/printers/trident-manta-ebb36.kdl --device tool
 
 # toolhead 0, waiting in Katapult
-cargo fw flash btt-ebb36-v1.2 --board \
+cargo fw flash --board btt-ebb36-v1.2 \
     --config-node 'link "can" interface="can0" id="trident-ebb36-1c5d" id-suffix="chip"' \
     --katapult-uuid 1c5d71fffcd7 --yes
 ```
@@ -272,7 +272,7 @@ meant was not flashed.
 ## Debug probe
 
 ```sh
-cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main --flash-method probe-rs
+cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --device main --flash-method probe-rs
 ```
 
 This works for USB boards and needs [`probe-rs`](https://probe.rs).
@@ -286,7 +286,7 @@ To watch the firmware's log while it runs, use `debug-run` instead of
 `flash`:
 
 ```sh
-cargo fw debug-run configs/printers/ender3-skr-mini-eddy.kdl --device main
+cargo fw debug-run --config configs/printers/ender3-skr-mini-eddy.kdl --device main
 ```
 
 It makes the same checks as `flash --flash-method probe-rs` (the board's
@@ -332,7 +332,7 @@ ssh, use the commented group line in the file instead.
 **A board that runs Kiseki** is the usual case:
 
 ```sh
-cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device eddy
+cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --device eddy
 ```
 
 The tool asks the firmware to reboot into the ROM bootloader, writes and
@@ -348,7 +348,7 @@ dirname $(grep -l 2e8a /sys/bus/usb/devices/*/idVendor)   # the last part, such 
 Then name that path:
 
 ```sh
-cargo fw flash btt-eddy-usb --board --config-node 'link "usb" id="eddy"' --usb-path 1-1.3 --yes
+cargo fw flash --board btt-eddy-usb --config-node 'link "usb" id="eddy"' --usb-path 1-1.3 --yes
 ```
 
 Whatever RP2040 is on that port is erased; the tool never picks a board in
@@ -374,11 +374,11 @@ To do it by hand:
 
 ```sh
 # on the machine that builds
-cargo fw build configs/printers/trident-manta-ebb36.kdl --device tool --out dist/
+cargo fw build --config configs/printers/trident-manta-ebb36.kdl --device tool --out dist/
 cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p kiseki-fwbuild
 
 # copy ks-fw, configs/ and dist/*.elf to the printer's computer; there:
-./ks-fw flash configs/printers/trident-manta-ebb36.kdl --device tool \
+./ks-fw flash --config configs/printers/trident-manta-ebb36.kdl --device tool \
     --elf dist/trident-manta-ebb36-tool.elf
 ```
 

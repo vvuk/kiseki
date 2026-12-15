@@ -147,12 +147,29 @@ impl Opts {
             a: crate::cli::BenchArgs,
         }
         let p = P::try_parse_from(args).map_err(|e| e.to_string())?;
-        Self::from_args(&p.a)
+        Self::from_args_with(&p.a, &|f| {
+            kiseki_config::lookup::find_config(f, &|_| None, &|_| false).map(|c| c.path)
+        })
     }
 
     /// The options of `tick-bench` from its parsed command line, with the
     /// defaults and the cross-option checks.
     pub fn from_args(a: &crate::cli::BenchArgs) -> Result<Self, String> {
+        Self::from_args_with(a, &|flag| {
+            let c = kiseki_config::lookup::find_config_in_process(flag)?;
+            if let Some(note) = c.note() {
+                eprintln!("{note}");
+            }
+            Ok(c.path)
+        })
+    }
+
+    /// [`from_args`](Self::from_args) with the config lookup passed in: it
+    /// runs only when a recorded profile needs a config.
+    pub fn from_args_with(
+        a: &crate::cli::BenchArgs,
+        find: &dyn Fn(Option<&std::path::Path>) -> Result<std::path::PathBuf, String>,
+    ) -> Result<Self, String> {
         let mut series = Vec::new();
         for v in &a.series {
             if !series.contains(v) {
@@ -178,18 +195,17 @@ impl Opts {
         };
         // The recorded profiles (b, d, so also `all`) replay a print: no
         // default file; refused before anything is sent to the device.
+        let mut o = o;
         if o.profiles.iter().any(|p| matches!(p, 'b' | 'd')) {
-            let missing: Vec<&str> = [("--config", &o.config), ("--gcode", &o.gcode)]
-                .into_iter()
-                .filter(|(_, v)| v.is_empty())
-                .map(|(n, _)| n)
-                .collect();
-            if !missing.is_empty() {
-                return Err(format!(
-                    "the recorded profiles (b, d, all) need {} (profiles a, c and s need neither)",
-                    missing.join(" and ")
-                ));
+            if o.gcode.is_empty() {
+                return Err(
+                    "the recorded profiles (b, d, all) need --gcode (profiles a, c and s need neither)"
+                        .into(),
+                );
             }
+            let flag = (!o.config.is_empty()).then(|| std::path::Path::new(&o.config));
+            let path = find(flag)?;
+            o.config = path.display().to_string();
         }
         Ok(o)
     }
@@ -1874,16 +1890,46 @@ mod tests {
             &[],
         ] {
             let e = p(prof).unwrap_err();
-            assert!(e.contains("--config and --gcode"), "{prof:?}: {e}");
+            assert!(e.contains("--gcode"), "{prof:?}: {e}");
         }
-        let e = p(&["--profile", "b", "--config", "x.kdl"]).unwrap_err();
-        assert!(e.contains("--gcode") && !e.contains("--config"), "{e}");
+        // an explicit empty --config is refused, not the lookup
+        let e = p(&["--profile", "b", "--gcode", "x.gcode", "--config", ""]).unwrap_err();
+        assert!(e.contains("--config"), "{e}");
+        // no config given or found: the lookup's error names the three places
         let e = p(&["--profile", "b", "--gcode", "x.gcode"]).unwrap_err();
-        assert!(e.contains("--config") && !e.contains("--gcode"), "{e}");
+        assert!(
+            e.contains("--config") && e.contains("$KISEKI_CONFIG") && e.contains("XDG_CONFIG_HOME"),
+            "{e}"
+        );
+        let e = p(&["--profile", "b", "--config", "x.kdl"]).unwrap_err();
+        assert!(
+            e.contains("--gcode") && !e.contains("$KISEKI_CONFIG"),
+            "{e}"
+        );
         for prof in ["a", "c", "s", "a,c"] {
             assert!(p(&["--profile", prof]).is_ok(), "{prof}");
         }
         assert!(p(&["--profile", "b", "--config", "x", "--gcode", "y"]).is_ok());
+    }
+
+    #[test]
+    fn a_default_config_is_looked_up_for_the_recorded_profiles() {
+        use clap::Parser as _;
+        #[derive(clap::Parser)]
+        #[command(name = "tick-bench", no_binary_name = true)]
+        struct P {
+            #[command(flatten)]
+            a: crate::cli::BenchArgs,
+        }
+        let a = P::try_parse_from(["--profile", "b", "--gcode", "g.gcode"])
+            .unwrap()
+            .a;
+        let o = Opts::from_args_with(&a, &|f| {
+            assert_eq!(f, None);
+            Ok("/x/kiseki/printer.kdl".into())
+        })
+        .unwrap();
+        assert_eq!(o.config, "/x/kiseki/printer.kdl");
     }
 
     #[test]

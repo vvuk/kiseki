@@ -19,7 +19,7 @@
 // Run it on the simulator:
 //   ks-printer serve --config configs/printers/sovol-zero.kdl --sim   (daemon; `ks console`)
 //   ks-printer check --config configs/printers/sovol-zero.kdl --sim
-// Images: cargo fw build configs/printers/sovol-zero.kdl --device main
+// Images: cargo fw build --config configs/printers/sovol-zero.kdl --device main
 //         (and --device toolhead)
 //
 // NOT A PRINTING CONFIG YET:

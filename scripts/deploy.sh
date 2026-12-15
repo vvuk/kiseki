@@ -24,7 +24,7 @@ usage: scripts/deploy.sh HOST [PRINTER.kdl] [options]
 
   HOST          ssh host of the printer's computer
   PRINTER.kdl   a printer config: the firmware image of each of its devices is
-                built (cargo fw build PRINTER.kdl --device NAME) and deployed
+                built (cargo fw build --config PRINTER.kdl --device NAME) and deployed
                 under fw/ (none without a config); it must be under configs/
 
 options:
@@ -125,7 +125,7 @@ fi
 # exist.
 devices=
 if [ -n "$config" ] && [ -n "$fw" ]; then
-    out=$(NO_COLOR=1 cargo fw plan "$config" --device / 2>&1 || true)
+    out=$(NO_COLOR=1 cargo fw plan --config "$config" --device / 2>&1 || true)
     # The `error: ` prefix is gone (K-733): match the line itself, so the
     # parser does not depend on the prefix.
     devices=$(printf '%s\n' "$out" | sed -n 's/.*no device `\/` in .*devices: //p' | tr -d ',')
@@ -151,7 +151,7 @@ for d in $devices; do
     # Also under --no-build: cargo fw build is the only way to the image of
     # a config's device, and it rebuilds nothing that is up to date.
     echo "== firmware: $config --device $d"
-    cargo fw build "$config" --device "$d" --out "$stage/fw"
+    cargo fw build --config "$config" --device "$d" --out "$stage/fw"
 done
 
 if [ -n "$web" ]; then

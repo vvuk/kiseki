@@ -54,18 +54,18 @@ STM32F103xB (128 KiB flash, 20 KiB RAM; hwtest 333, K-549, through
 Katapult over CAN) and the images are built as the STM32F103CB; the
 package marking and DEV_ID are not read yet (they need SWD). The image
 drives the extruder, its TMC2209 on the PA12 line (K-639).
-Images: `cargo fw build sovol-zero-toolhead --board` (opt-level s, logging off by default; add `log #true` to the
+Images: `cargo fw build --board sovol-zero-toolhead` (opt-level s, logging off by default; add `log #true` to the
 `firmware` node for a debug image; with both sensors and logging on, add
 `unused-motors "E"` too: that image has no room for the extruder).
 
 ## Common setup
 
 From the repository root unless noted. Firmware images are built with
-`cargo fw` (`docs/user/04-building-firmware.md`): `<board> --board`
+`cargo fw` (`docs/user/04-building-firmware.md`): `--board <board-id>`
 plus the option flags, `--set key=value` for bench options, `--features` for
 cargo features, and `CARGO_TARGET_DIR=<dir>` in front for a separate
 directory (relative to `fw/`, as before). It is the only way: the
-`KISEKI_*` option variables are refused and a bare `cargo build` in `fw/`
+`KISEKI_*` option variables are ignored (not read) and a bare `cargo build` in `fw/`
 fails (user decision 2026-12-08). An older issue or bean that spells a
 `KISEKI_X=v` variable means the config node or `--set` that
 `cargo fw` names when the variable is set (`KISEKI_WATCHDOG=on` is
@@ -173,7 +173,7 @@ where it is used. Without it a mismatch is the refusal of #223.
 # Firmware (default board file). Add --config-node 'firmware { spare-pins "IO.1" }' for tests 11
 # and 12 (exposes header I/O pin 1 = PD5 as pin 0; the default image has no
 # host pins: the status LED belongs to the firmware).
-cargo fw build btt-skr-mini-e3-v3.0 --board
+cargo fw build --board btt-skr-mini-e3-v3.0
 # Host tools (`$DEVICE`) and the schema file `call` needs:
 cargo build -p kiseki-device -p kiseki-cli
 cargo run -p kiseki-proto --features std --bin ks-schema-dump   # writes schema-out/
@@ -186,7 +186,7 @@ Equipment: debug probe (SWD), logic analyser (>= 24 MS/s, 3.3 V logic),
 micro-USB data cable. A scope is optional. A motor and 12/24 V supply only for
 tests 15 and 27-31 (motor supply only, no motor, for 27, 29, 30).
 
-The defmt log (`cargo fw debug-run <input>`, with `--port <tty>` or
+The defmt log (`cargo fw debug-run --config <input>`, with `--port <tty>` or
 `--dead-board` for a board-mode image; or `probe-rs attach ...`) is
 needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 

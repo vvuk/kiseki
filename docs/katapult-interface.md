@@ -81,7 +81,7 @@ with double-reset detection; the power-on counts as the first reset); then
 flash a `watchdog "off"` image. (b) A plain double press of reset
 **without** the power cycle does not help: the first press already reboots
 into Kiseki, which starts the IWDG, and a pin reset is just another system
-reset. (c) SWD (`cargo fw debug-run btt-skr-mini-e3-v3.0 --board --config-node
+reset. (c) SWD (`cargo fw debug-run --board btt-skr-mini-e3-v3.0 --config-node
 'firmware { watchdog #false }' --dead-board`, writes only from
 `0x0800_2000`; the board in Katapult does not answer, so its state is
 unknown and the run asks on a terminal) is the last resort. No

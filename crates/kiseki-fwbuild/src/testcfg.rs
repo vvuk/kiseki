@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Test config mode: `cargo fw build <test-config.kdl>`
+//! Test config mode: `cargo fw build --test-config <test-config.kdl>`
 //! (`docs/fw-test-configs-proposal.md` sections 3 and 4).
 //!
 //! A test config is a `.kdl` file whose first node is `test-build`. The
@@ -57,23 +57,38 @@ pub struct TestConfig {
     pub nodes: Vec<String>,
 }
 
-/// The test config `args` names, if it names one: a `.kdl` input (not a
-/// board file) whose nodes include `test-build`. A file that is missing or
-/// does not parse is left to printer-config mode, which reports it.
+/// The test config `args` names (`--test-config FILE`), if it names one.
+/// The file must exist and start with `test-build`. A printer config
+/// (`--config`) that is a test config is refused with the flag to use.
 pub fn detect(args: &Args, at: &Where) -> Result<Option<TestConfig>, String> {
-    if args.test_layer.is_some()
-        || !args.input.ends_with(".kdl")
-        || args.input.ends_with(kiseki_board::FILE_SUFFIX)
-    {
+    if args.board_mode || args.input.is_empty() {
         return Ok(None);
     }
     let p = PathBuf::from(&args.input);
     let p = if p.is_absolute() { p } else { at.cwd.join(p) };
-    let Ok(src) = std::fs::read_to_string(&p) else {
+    if !args.test_mode {
+        // A test config given as the printer config: say so (a missing or
+        // unreadable file is the printer-config loader's error).
+        if let Ok(src) = std::fs::read_to_string(&p)
+            && src.contains(HEADER)
+            && let Ok(Some(_)) = parse(&p, &src)
+        {
+            return Err(format!(
+                "`{}` is a test config: use `--test-config {}`",
+                args.input, args.input
+            ));
+        }
         return Ok(None);
-    };
+    }
+    let src =
+        std::fs::read_to_string(&p).map_err(|e| format!("no test config {}: {e}", p.display()))?;
     let p = std::fs::canonicalize(&p).unwrap_or(p);
-    parse(&p, &src)
+    parse(&p, &src)?.map(Some).ok_or_else(|| {
+        format!(
+            "`{}` is not a test config: its first node must be `{HEADER}`",
+            p.display()
+        )
+    })
 }
 
 /// Parse a test config's text (`file`: its absolute path); `None` when it is
@@ -365,14 +380,15 @@ impl TestConfig {
         let mut v = vec!["cargo".to_string(), "fw".to_string(), "build".to_string()];
         match &self.source {
             Source::Board(b) => {
-                v.push(shell_word(&show(Path::new(b), repo)));
                 v.push("--board".into());
+                v.push(shell_word(&show(Path::new(b), repo)));
                 for n in &self.nodes {
                     v.push("--config-node".into());
                     v.push(shell_word(n));
                 }
             }
             Source::Config(c, d) => {
+                v.push("--config".into());
                 v.push(shell_word(&show(c, repo)));
                 if let Some(d) = d {
                     v.push("--device".into());
@@ -529,7 +545,7 @@ mod tests {
         );
         assert_eq!(
             t.same_as(Path::new("/r")),
-            "cargo fw build fw/test-configs/../../configs/printers/a.kdl --device tool"
+            "cargo fw build --config fw/test-configs/../../configs/printers/a.kdl --device tool"
         );
     }
 
@@ -624,7 +640,7 @@ mod tests {
         let t = p("test-build board=\"btt-skr-mini-e3-v3.0\" { features \"bench-stream\"; set \"step-mirror\" \"PB5,PB8\"; }\ni2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\nfirmware { step-output \"precise-interrupt\"; watchdog #false; }\n").unwrap().unwrap();
         assert_eq!(
             t.same_as(Path::new("/r")),
-            "cargo fw build btt-skr-mini-e3-v3.0 --board --config-node 'i2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"' --config-node 'firmware { step-output \"precise-interrupt\"; watchdog #false }' --features bench-stream --set step-mirror=PB5,PB8"
+            "cargo fw build --board btt-skr-mini-e3-v3.0 --config-node 'i2c-bus \"probe\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"' --config-node 'firmware { step-output \"precise-interrupt\"; watchdog #false }' --features bench-stream --set step-mirror=PB5,PB8"
         );
         assert_eq!(shell_word("it's"), r"'it'\''s'");
     }

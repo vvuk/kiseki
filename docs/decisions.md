@@ -392,9 +392,10 @@ history at revision `d90c92ab`.
   path (user, 2026-12-01 and 2026-12-02; that last sentence is superseded
   by the next bullet, 2026-12-08).
 - Every firmware image is built through `cargo build-fw`; the individual
-  `KISEKI_*` build variables are removed and refused naming `cargo
-  build-fw` (`KISEKI_BUILD_OPTIONS` stays as the tool-to-`build.rs`
-  transport). No hidden defaults: no default board in the build scripts,
+  `KISEKI_*` build variables are removed (refused naming `cargo
+  build-fw`; no longer read since K-775, below) and the options file's
+  variable stays as the tool-to-`build.rs` transport (now
+  `KISEKI_FW_BUILD_OPTIONS`). No hidden defaults: no default board in the build scripts,
   no default chip feature, no per-chip cargo aliases; a bare `cargo build`
   in `fw/` fails naming `cargo build-fw`. Check and test images are test
   config files, `fw/test-configs/<name>.kdl` (normal set) and
@@ -487,7 +488,7 @@ history at revision `d90c92ab`.
   `kiseki-style` crate (K-733); both crates are already in the lock
   through clap.
 - The firmware tool's command line is subcommands (user, 2026-12-14,
-  K-737): `ks-fw build | flash | clippy` (and `options-file INPUT PATH`),
+  K-737): `ks-fw build | flash | clippy` (and `options-file PATH`; K-775),
   plus the developer commands `plan` and `debug-run` (K-762, below), each
   taking only its own flags; they replace
   `--flash`, `--run`, `--print`, `--clippy` and `--options-file`, and the
@@ -534,6 +535,22 @@ history at revision `d90c92ab`.
   and `--can-interface` apply to every device. A Ctrl-C counted during a
   pre-check fails it, and one counted at any point stops the run before
   the next write, the first included (user, 2026-12-14).
+- `ks-fw` names what to build by a flag, with no positional INPUT (user,
+  2026-12-14, K-775): `--config FILE` (a printer config), `--board ID|FILE`
+  (board mode) or `--test-config FILE` (a test config), at most one of
+  them; a leftover positional is refused with the flag that fits. Without
+  any of the three, the printer config comes from the default lookup shared
+  with `ks-printer` and `ks-device`: `--config`, then `$KISEKI_CONFIG`,
+  then `$XDG_CONFIG_HOME/kiseki/printer.kdl` (`~/.config` when unset); an
+  explicit empty `--config` is an error. `--board` and `--test-config` take
+  no default.
+- The build tool's own environment variables carry the prefix
+  `KISEKI_FW_` (`KISEKI_FW_BUILD_OPTIONS`, the tool-to-`build.rs`
+  transport; user, 2026-12-14, K-775). The former per-option variables
+  (`KISEKI_LINK`, `KISEKI_STEP_OUTPUT`, ...) are dropped: they are no
+  longer read and no longer refused (they are ignored with no message), so
+  only a set `KISEKI_FW_*` variable is an error. This supersedes the
+  2026-12-08 "removed and refused" wording.
 
 ## Probing
 

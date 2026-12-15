@@ -118,7 +118,7 @@ cd "$ROOT"
 for f in "${files[@]}"; do
     rel="${f#"$ROOT"/}"
     name="$(basename "$f" .kdl)"
-    capture cargo fw plan "$rel"
+    capture cargo fw plan --test-config "$rel"
     checks="$(sed -n 's/^test: *//p' <<<"$CAPTURED")"
     elf="$(sed -n 's/^elf: *//p' <<<"$CAPTURED")"
     [ -n "$checks" ] || fail "$rel: no 'test:' line in \`plan\` (not a test config?)"
@@ -126,9 +126,9 @@ for f in "${files[@]}"; do
     if [ -n "$out" ]; then
         mkdir -p "$out/$name"
         printf '%s\n' "$CAPTURED" >"$out/$name/print.txt"
-        step cargo fw build "$rel" --out "$out/$name"
+        step cargo fw build --test-config "$rel" --out "$out/$name"
     else
-        step cargo fw build "$rel"
+        step cargo fw build --test-config "$rel"
     fi
     case " $checks " in *" tick-code "*) step fw/check-tick-code.sh "$elf" ;; esac
     # Every image: it checks the F103 ones, passes the others with a note.
@@ -136,7 +136,7 @@ for f in "${files[@]}"; do
     # Every image: it checks the H7 ones' RAM placement (K-665), passes the
     # others with a note.
     step fw/check-h7-ram.sh "$elf"
-    case " $checks " in *" clippy "*) step cargo fw clippy "$rel" ;; esac
+    case " $checks " in *" clippy "*) step cargo fw clippy --test-config "$rel" ;; esac
 done
 
 if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
@@ -146,22 +146,22 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
     # only raw cargo builds left (fw/test-configs/refusals/).
     cd "$ROOT/fw"
     expect_refusal 'share one 512-byte packet SRAM' \
-        env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-usb-can-bridge.options.kdl" DEFMT_LOG=off \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f1-usb-can-bridge.options.kdl" DEFMT_LOG=off \
         cargo build --profile release-small -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
         --features stm32f103cb
     expect_refusal 'share one 512-byte packet SRAM' \
-        env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-usb.options.kdl" DEFMT_LOG=off \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f1-usb.options.kdl" DEFMT_LOG=off \
         cargo rustc -p kiseki-fw-stm32 --profile release-small --target thumbv7m-none-eabi \
         --features stm32f103cb -- --cfg link_can
     # precise-dma on the STM32G0 (K-650): refused by build.rs as by the plan.
     expect_refusal 'is built for the STM32H7 only' \
-        env "KISEKI_BUILD_OPTIONS=$TC/refusals/g0-precise-dma.options.kdl" DEFMT_LOG=info \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/g0-precise-dma.options.kdl" DEFMT_LOG=info \
         cargo build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi \
         --features stm32g0b1re
     # precise-ring on the STM32F103 (K-736, K-774: G0 and H7 only):
     # refused by build.rs as by the plan.
     expect_refusal 'step-output "precise-ring" is built for the STM32G0 and the STM32H7 only' \
-        env "KISEKI_BUILD_OPTIONS=$TC/refusals/f1-precise-ring.options.kdl" DEFMT_LOG=off \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f1-precise-ring.options.kdl" DEFMT_LOG=off \
         cargo build --profile release-small -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
         --features stm32f103cb
 fi

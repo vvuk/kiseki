@@ -43,10 +43,10 @@ The full reference is [`fw/README.md`](../../fw/README.md) and
 ## From a printer config
 
 ```sh
-cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main     # the SKR
-cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the RP2040 probe
-cargo fw plan configs/printers/trident-manta-ebb36.kdl --device tool           # show the options, build nothing
-cargo fw build configs/printers/trident-manta-ebb36.kdl --out images            # every device, into images/
+cargo fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device main     # the SKR
+cargo fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the RP2040 probe
+cargo fw plan --config configs/printers/trident-manta-ebb36.kdl --device tool           # show the options, build nothing
+cargo fw build --config configs/printers/trident-manta-ebb36.kdl --out images            # every device, into images/
 ```
 
 `--device` names the device to build for. `--board-dir` and
@@ -59,6 +59,12 @@ skipped with a line saying why; a config with no device to build is an
 error. Every device's options are resolved before anything builds, so a
 config error builds nothing; a device whose build fails stops the ones
 after it, and the error names the devices built before it.
+
+Without `--config`, `--board` or `--test-config`, `cargo fw` builds the
+printer config the default lookup finds: `$KISEKI_CONFIG`, then
+`$XDG_CONFIG_HOME/kiseki/printer.kdl` ([Running Kiseki](06-running-kiseki.md),
+"Which printer config"). `--board ID` and `--test-config FILE` take no
+default. There is no positional input.
 
 `build` without `--device` needs a place for the images, which all come
 out of the same cargo target file:
@@ -173,10 +179,10 @@ With `--board`, the argument is a board id or a board file instead of a
 config:
 
 ```sh
-cargo fw build btt-skr-mini-e3-v3.0 --board
-cargo fw build btt-ebb36-v1.2 --board --config-node 'link "usb"'    # the EBB36 on its USB-C port
-cargo fw build btt-eddy-usb --board --config-node 'link "usb" id="eddy"'
-cargo fw plan btt-skr-mini-e3-v3.0 --board                         # show the config used and the options
+cargo fw build --board btt-skr-mini-e3-v3.0
+cargo fw build --board btt-ebb36-v1.2 --config-node 'link "usb"'    # the EBB36 on its USB-C port
+cargo fw build --board btt-eddy-usb --config-node 'link "usb" id="eddy"'
+cargo fw plan --board btt-skr-mini-e3-v3.0                         # show the config used and the options
 ```
 
 This builds for a config with a single device, `main`, on the board's
@@ -252,11 +258,11 @@ Every image the firmware checks build is a **test config**, a file in
 naming a board (or a printer config and device), followed by board-mode
 config nodes. `cargo fw` is the only way to build an image: a plain
 `cargo build` in `fw/` stops at once, and the old `KISEKI_*` option
-variables are refused, each with the config node that replaces it.
+variables are no longer read: they are ignored, and the config node replaces each. Only `KISEKI_FW_*` names are the tool's own, and `cargo fw` refuses those.
 
 ```sh
-cargo fw plan fw/test-configs/ebb36-i2c-spi-adxl.kdl
-cargo fw build fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out /tmp/img
+cargo fw plan --test-config fw/test-configs/ebb36-i2c-spi-adxl.kdl
+cargo fw build --test-config fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out /tmp/img
 ```
 
 `plan` shows the image's options, its build hash and a `same as:` line:
@@ -265,10 +271,10 @@ take extra options (`--set KEY=VALUE`, `--features bench-stream`,
 described in [`fw/README.md`](../../fw/README.md)); `--set opt-level=s`
 also sets the cargo profile's level.
 
-`cargo fw debug-run <input>` builds the image and runs it under a debug
+`cargo fw debug-run --config <printer.kdl>` (or `--board ID`, `--test-config FILE`) builds the image and runs it under a debug
 probe, streaming the firmware's log ([Flashing](05-flashing.md), "Debug
 probe").
 
-`cargo fw options-file <input> FILE` writes the resolved options
+`cargo fw options-file FILE --test-config <file>` (or `--config`, `--board`) writes the resolved options
 file and prints the variables and cargo flags that build with it, for an
 editor's view of the firmware (`fw/rust-analyzer.toml`).

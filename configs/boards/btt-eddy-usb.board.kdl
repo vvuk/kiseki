@@ -84,7 +84,7 @@ thermistor "TH0" pin="GPIO26" pullup-ohm=4700
 // The board's LDC1612 as a board object: a printer config names it with
 // `eddy-probe "<name>" from="<device>:LDC" { offset ...; ... }` and may
 // replace any of these children; a board-mode build (`cargo fw
-// build btt-eddy-usb --board`) compiles it in. Coil settings (drive current,
+// build --board btt-eddy-usb`) compiles it in. Coil settings (drive current,
 // dividers, sample rate) belong in the printer config.
 eddy-probe "LDC" bus="LDC-I2C" {
     // Answers at 0x2A (hardware test #213, 2026-12-02); ADDR level not read

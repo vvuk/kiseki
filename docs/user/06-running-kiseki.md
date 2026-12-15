@@ -58,10 +58,31 @@ A tree deployed with `scripts/deploy.sh` has only `bin/ks-printer`,
 `kiseki-*` binaries, and the next deploy re-points `~/kiseki/current` at a
 tree without them, so an old unit stops working until it is replaced.
 
+### Which printer config
+
+Every program that needs a printer config (`ks-printer`, `ks-fw` in
+printer-config mode, `ks-device tick-bench` for the recorded profiles)
+looks for it in this order:
+
+1. `--config FILE`;
+2. `$KISEKI_CONFIG`;
+3. `$XDG_CONFIG_HOME/kiseki/printer.kdl` (`~/.config/kiseki/printer.kdl`
+   when `XDG_CONFIG_HOME` is unset, empty or not an absolute path).
+
+An empty `$KISEKI_CONFIG` counts as unset; an empty `--config ""` is an
+error (it does not fall through to the other two). `$KISEKI_CONFIG` is
+taken as given, so a file that is not there is the loader's error naming
+it; the XDG file counts only when it exists. A relative path resolves
+against the working directory. When the file came from the variable or the
+XDG directory the program says so (`using printer config ... (from
+$KISEKI_CONFIG)`). With nothing found the error names all three places.
+`ks-printer replay` takes no printer config; `ks-fw --board` and
+`--test-config` take no default.
+
 ### Options
 
-`serve` runs the daemon and needs the printer config: `ks-printer serve
---config FILE [OPTIONS]`. `--config` is accepted before or after the
+`serve` runs the daemon and needs the printer config (see above):
+`ks-printer serve [--config FILE] [OPTIONS]`. `--config` is accepted before or after the
 subcommand, and the options in any order. `ks-printer --help` lists the
 commands, `ks-printer serve --help` the daemon's options grouped, and
 `ks-printer check --help` and so on for each command.

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Board mode: `cargo fw build <board> --board [--config-node KDL]...` builds
+//! Board mode: `cargo fw build --board <board> [--config-node KDL]...` builds
 //! a printer config made in memory, one device `main` on the board with its
 //! first link, plus the `--config-node` layers
 //! (`docs/board-mode-config-proposal.md` section 2). From the loaded view on

@@ -13,6 +13,8 @@
 //! update them together with the image notes in the docs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use kiseki_board::build_options::BuildOptions;
 use kiseki_board::{Board, DeviceChoices};
 use std::path::{Path, PathBuf};
@@ -148,7 +150,7 @@ fn print_shows_the_pinned_hash_and_features_change_it() {
             "main".into(),
         ];
         v.extend(extra.iter().map(|s| s.to_string()));
-        kiseki_fwbuild::plan::plan(&kiseki_fwbuild::args::parse(&v).unwrap(), &at).unwrap()
+        kiseki_fwbuild::plan::plan(&common::parse(&v).unwrap(), &at).unwrap()
     };
     let plain = line(&[]);
     assert!(

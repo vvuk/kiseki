@@ -159,7 +159,7 @@ pub(crate) fn parse_file(ctx: &mut Ctx<'_>, mode: Mode) -> FileDoc {
 }
 
 /// [`parse_file`]; `need_format_version` false for an in-memory layer on a
-/// generated base (`cargo fw build --board --config-node`).
+/// generated base (`cargo fw build --board ID --config-node`).
 pub(crate) fn parse_file_with(ctx: &mut Ctx<'_>, mode: Mode, need_format_version: bool) -> FileDoc {
     let Some(doc) = parse_document(ctx) else {
         return FileDoc::default();

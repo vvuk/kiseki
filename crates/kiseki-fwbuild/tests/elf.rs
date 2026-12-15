@@ -10,6 +10,8 @@
 //! bootloaders in `kiseki-flash` (`prebuilt_*` tests).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use kiseki_board::build_options::OptionKey;
 use kiseki_flash::ExitKind;
 use kiseki_fwbuild::args;
@@ -47,7 +49,7 @@ fn deployed(name: &str) -> PathBuf {
 /// The plan of `line` as the `--elf` path makes it from `cwd`: root found
 /// above the input, then `cwd`.
 fn plan_from(cwd: &Path, v: &[&str]) -> Plan {
-    let a = args::parse(&argv(v)).unwrap();
+    let a = common::parse(&argv(v)).unwrap();
     let input = cwd.join(&a.input);
     let dir = input.parent().unwrap().to_path_buf();
     let root = plan::find_root(&[&dir, cwd]).unwrap();
@@ -133,12 +135,12 @@ fn firmware_elf(start: u32, len: usize, hash: Option<u64>) -> Vec<u8> {
 
 #[test]
 fn elf_arguments() {
-    let a = args::parse(&argv(&[
+    let a = common::parse(&argv(&[
         "flash", TRIDENT, "--device", "tool", "--elf", "x.elf",
     ]))
     .unwrap();
     assert_eq!(a.elf.as_deref(), Some("x.elf"));
-    let a = args::parse(&argv(&[
+    let a = common::parse(&argv(&[
         "debug-run",
         TRIDENT,
         "--device",
@@ -148,17 +150,17 @@ fn elf_arguments() {
     ]))
     .unwrap();
     assert!(a.elf.is_some() && a.flash.unwrap().run);
-    let e = args::parse(&argv(&[
+    let e = common::parse(&argv(&[
         "build", TRIDENT, "--device", "tool", "--elf", "x.elf",
     ]))
     .unwrap_err();
     assert!(e.contains("unexpected argument '--elf'"), "{e}");
-    let e = args::parse(&argv(&[
+    let e = common::parse(&argv(&[
         "flash", TRIDENT, "--device", "tool", "--elf", "x.elf", "--out", "d",
     ]))
     .unwrap_err();
     assert!(e.contains("--out"), "{e}");
-    let e = args::parse(&argv(&["flash", TRIDENT, "--elf"])).unwrap_err();
+    let e = common::parse(&argv(&["flash", TRIDENT, "--elf"])).unwrap_err();
     assert!(e.contains("a value is required for '--elf <FILE>'"), "{e}");
     let help = {
         use clap::CommandFactory as _;
@@ -348,7 +350,7 @@ fn print_with_elf_in_a_deployed_tree() {
         Command::new(env!("CARGO_BIN_EXE_ks-fw"))
             .current_dir(&d)
             .env("CARGO", "/nonexistent/cargo-must-not-run")
-            .args([
+            .args(common::modern_strs(&[
                 "flash",
                 TRIDENT,
                 "--device",
@@ -356,7 +358,7 @@ fn print_with_elf_in_a_deployed_tree() {
                 "--elf",
                 elf,
                 "--dry-run",
-            ])
+            ]))
             .output()
             .unwrap()
     };
@@ -414,7 +416,7 @@ fn a_board_found_outside_configs_boards_hashes_as_the_checkout() {
     let cfg = d.join("ender3-skr-mini-eddy.kdl");
     let cfg = cfg.to_str().unwrap();
     for dev in ["main", "eddy"] {
-        let a = args::parse(&argv(&["flash", cfg, "--device", dev])).unwrap();
+        let a = common::parse(&argv(&["flash", cfg, "--device", dev])).unwrap();
         assert_eq!(plan::find_root(&[&d, Path::new("/")]), None);
         let p = plan::plan(
             &a,
@@ -449,14 +451,14 @@ fn a_board_found_outside_configs_boards_hashes_as_the_checkout() {
 fn a_refusal_reports_what_was_left_alone_once() {
     let out = Command::new(env!("CARGO_BIN_EXE_ks-fw"))
         .current_dir(repo())
-        .args([
+        .args(common::modern_strs(&[
             "flash",
             TRIDENT,
             "--device",
             "tool",
             "--elf",
             "/nonexistent/x.elf",
-        ])
+        ]))
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
@@ -490,7 +492,7 @@ fn a_terminal_is_styled_and_no_color_is_not() {
             .args([
                 "-qec",
                 &format!(
-                    "'{}' flash {TRIDENT} --device tool --elf /nonexistent/x.elf",
+                    "'{}' flash --config {TRIDENT} --device tool --elf /nonexistent/x.elf",
                     env!("CARGO_BIN_EXE_ks-fw")
                 ),
                 "/dev/null",
@@ -534,7 +536,7 @@ fn only_the_stream_that_is_a_terminal_is_styled() {
         .args([
             "-qec",
             &format!(
-                "'{}' flash {TRIDENT} --device tool --elf /nonexistent/x.elf > '{}'",
+                "'{}' flash --config {TRIDENT} --device tool --elf /nonexistent/x.elf > '{}'",
                 env!("CARGO_BIN_EXE_ks-fw"),
                 out_file.display()
             ),
@@ -591,7 +593,13 @@ fn a_package_flashes_its_saved_image() {
         let out = Command::new(d.join("bin/ks-fw"))
             .current_dir(&d)
             .env("CARGO", "/nonexistent/cargo-must-not-run")
-            .args(["flash", TRIDENT, "--device", "tool", "--dry-run"])
+            .args(common::modern_strs(&[
+                "flash",
+                TRIDENT,
+                "--device",
+                "tool",
+                "--dry-run",
+            ]))
             .args(extra)
             .output()
             .unwrap();
@@ -663,7 +671,13 @@ fn a_package_flashes_its_saved_image() {
     let out = Command::new(d.join("bin/ks-fw"))
         .current_dir(&d)
         .env("CARGO", "/nonexistent/cargo-must-not-run")
-        .args(["debug-run", TRIDENT, "--device", "main", "--dry-run"])
+        .args(common::modern_strs(&[
+            "debug-run",
+            TRIDENT,
+            "--device",
+            "main",
+            "--dry-run",
+        ]))
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
@@ -786,7 +800,7 @@ fn saved_images_need_the_whole_key() {
     );
     assert!(key.contains("\noption "), "{key}");
     assert!(key.contains("\ncargo-arg --features\n"), "{key}");
-    assert!(!key.contains("KISEKI_BUILD_OPTIONS"), "{key}");
+    assert!(!key.contains("KISEKI_FW_BUILD_OPTIONS"), "{key}");
     assert_eq!(found(&pkg, &tool), Found::Hit(elf.clone()));
     assert_eq!(found(&pkg, &main), Found::Nothing);
 
@@ -945,12 +959,12 @@ fn fake_cargo(dir: &Path) -> PathBuf {
         format!(
             r#"#!/bin/sh
 D='{d}'
-echo "$1 $KISEKI_BUILD_OPTIONS" >> "$D/log"
+echo "$1 $KISEKI_FW_BUILD_OPTIONS" >> "$D/log"
 case "$1" in
 metadata) printf '{{"packages":[],"target_directory":"%s"}}\n' "$D/target" ;;
 clippy) exit 0 ;;
 build)
-    b=$(basename "$KISEKI_BUILD_OPTIONS")
+    b=$(basename "$KISEKI_FW_BUILD_OPTIONS")
     [ -f "$D/$b.elf" ] || {{ echo "fake cargo: no image for $b" >&2; exit 7; }}
     dest=$(cat "$D/$b.dest")
     [ -f "$D/$b.nocopy" ] && exit 0
@@ -974,7 +988,7 @@ fn stage(root: &Path, fake: &Path, config: &str, devices: &[&str]) -> Vec<(Strin
     devices
         .iter()
         .map(|d| {
-            let a = args::parse(&argv(&["build", config, "--device", d])).unwrap();
+            let a = common::parse(&argv(&["build", config, "--device", d])).unwrap();
             let p = plan::plan(
                 &a,
                 &Where {
@@ -1003,7 +1017,11 @@ fn ks_fw(exe: &Path, cwd: &Path, cargo: &Path, v: &[&str]) -> (Option<i32>, Stri
         .current_dir(cwd)
         .env("CARGO", cargo)
         .env("NO_COLOR", "1")
-        .args(v)
+        // the developer's own default printer config must not reach a line
+        // that names no input (K-775)
+        .env_remove("KISEKI_CONFIG")
+        .env("XDG_CONFIG_HOME", cwd.join("no-xdg-config"))
+        .args(common::modern_strs(v))
         .output()
         .unwrap();
     (
@@ -1341,11 +1359,15 @@ fn ks_fw_hermetic(
         .current_dir(cwd)
         .env("CARGO", cargo)
         .env("NO_COLOR", "1")
+        // the developer's own default printer config must not reach a line
+        // that names no input (K-775)
+        .env_remove("KISEKI_CONFIG")
+        .env("XDG_CONFIG_HOME", cwd.join("no-xdg-config"))
         .env("KISEKI_LOCK_DIR", fake.join("locks"))
         .env("KISEKI_TEST_BY_ID_DIR", fake.join("by-id"))
         .env("KISEKI_TEST_SYS_DIR", fake.join("sys"))
         .stdin(std::process::Stdio::null())
-        .args(v)
+        .args(common::modern_strs(v))
         .output()
         .unwrap();
     (

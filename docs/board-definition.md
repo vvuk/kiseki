@@ -152,7 +152,7 @@ children are `chip` and `reference-clock`, in the printer config's grammar
   `eddy-probe "<n>" from="<device>:<name>" bus="<printer i2c-bus>"`, the
   bus declared on the probe's board bus (`i2c-bus "<printer i2c-bus>"
   from="<device>:<board i2c-bus>"`; a device opens a bus only when the
-  config declares it). A board-mode build (`cargo fw build <board>
+  config declares it). A board-mode build (`cargo fw build --board <board>
   --board`) declares that bus, under the board bus's name, and compiles
   the probe in.
 * It is in the hash as its children in a canonical text (formatting and

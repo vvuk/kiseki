@@ -6,9 +6,7 @@
 //! arguments, the board file and the chip table (no cargo is run here).
 
 use crate::args::Args;
-use kiseki_board::build_options::{
-    BUILD_OPTIONS_VAR, BuildOptions, OptionKey, defmt_log, refuse_var, refused_vars,
-};
+use kiseki_board::build_options::{BUILD_OPTIONS_VAR, BuildOptions, OptionKey, defmt_log};
 use kiseki_board::build_target::{BuildTarget, build_target};
 use kiseki_board::{Board, FILE_SUFFIX};
 use std::path::{Path, PathBuf};
@@ -145,19 +143,20 @@ pub struct Where {
     pub target_dir: Option<PathBuf>,
 }
 
-/// Whether a variable is one the firmware build reads or refuses: the
-/// options file's ([`BUILD_OPTIONS_VAR`]) and every former option variable
-/// (`kiseki_board::build_options::refused_vars`). Other `KISEKI_*`
-/// variables (`KISEKI_VCAN`, `KISEKI_REMOTE_HOST`) are not build options.
+/// The prefix of the variables between the tool and the firmware build
+/// (`KISEKI_FW_BUILD_OPTIONS`): the tool's own, never the caller's.
+pub const FW_VAR_PREFIX: &str = "KISEKI_FW_";
+
+/// Whether a variable is the tool's own: any `KISEKI_FW_*`. Other
+/// `KISEKI_*` variables (`KISEKI_CONFIG`, `KISEKI_VCAN`) are not.
 pub fn is_build_var(k: &str) -> bool {
-    k == BUILD_OPTIONS_VAR || refused_vars().any(|v| v == k)
+    k.starts_with(FW_VAR_PREFIX)
 }
 
-/// A build variable ([`is_build_var`]) set in the caller's environment is an
+/// A tool variable ([`is_build_var`]) set in the caller's environment is an
 /// error: the options of a tool build come from its config and flags only
-/// (one source), and `ks-fw` sets `KISEKI_BUILD_OPTIONS` itself. An
-/// option variable is refused with its config spelling (`refuse_var`).
-/// Empty values count as unset, as in the build scripts.
+/// (one source), and `ks-fw` sets `KISEKI_FW_BUILD_OPTIONS` itself. Empty
+/// values count as unset.
 pub fn check_env(vars: impl IntoIterator<Item = (String, String)>) -> Result<(), String> {
     let mut set: Vec<String> = vars
         .into_iter()
@@ -168,19 +167,13 @@ pub fn check_env(vars: impl IntoIterator<Item = (String, String)>) -> Result<(),
         return Ok(());
     }
     set.sort();
-    let mut msg = format!(
+    Err(format!(
         "{} {} set in the environment; `ks-fw` takes its options from the config and \
          its flags only (and sets {BUILD_OPTIONS_VAR} itself). Unset {}",
         set.join(", "),
         if set.len() == 1 { "is" } else { "are" },
         if set.len() == 1 { "it" } else { "them" },
-    );
-    for k in &set {
-        if let Some(d) = refuse_var(k) {
-            msg.push_str(&format!("\n{d}"));
-        }
-    }
-    Err(msg)
+    ))
 }
 
 /// Whether a variable shapes the build (flags, wrapper, profile, target,

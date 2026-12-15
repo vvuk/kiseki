@@ -6,13 +6,12 @@
 //!
 //! Both firmware `build.rs` files read every option through
 //! [`BuildOptions`] (`docs/firmware-build-proposal.md`, section 5):
-//! `KISEKI_BUILD_OPTIONS=<path>` names an options file (KDL, one node per
+//! `KISEKI_FW_BUILD_OPTIONS=<path>` names an options file (KDL, one node per
 //! option: `link "usb"`; a relative path is relative to `fw/`), which
 //! `cargo fw` writes. Without it the build fails at once: a bare
-//! `cargo build` in `fw/` builds nothing. The per-option `KISEKI_*`
-//! variables are no longer read (user decision 2026-12-08); one set is
-//! refused, naming its config spelling ([`OptionKey::config_spelling`];
-//! `docs/fw-test-configs-proposal.md` section 5.1).
+//! `cargo build` in `fw/` builds nothing. `KISEKI_FW_*` is the tool's
+//! own prefix: `ks-fw` sets the variable and refuses one set by the
+//! caller (K-775); no other variable is read.
 //!
 //! Values are strings (`"256"`, `"katapult@0x2000"`, `"EXP1.8,EXP1.6"`);
 //! each option is validated where it is used. An empty value is the same
@@ -29,10 +28,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The variable naming the options file.
-pub const BUILD_OPTIONS_VAR: &str = "KISEKI_BUILD_OPTIONS";
+pub const BUILD_OPTIONS_VAR: &str = "KISEKI_FW_BUILD_OPTIONS";
 
 macro_rules! option_keys {
-    ($($variant:ident, $env:literal, $file:literal, $bench:literal;)*) => {
+    ($($variant:ident, $file:literal, $bench:literal;)*) => {
         /// One build option.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[allow(missing_docs)] // named after the option
@@ -41,12 +40,6 @@ macro_rules! option_keys {
         impl OptionKey {
             /// Every option, in canonical order.
             pub const ALL: &'static [OptionKey] = &[$(OptionKey::$variant),*];
-
-            /// The environment variable the option once had: refused when set
-    /// ([`refuse_var`]).
-            pub fn env_name(self) -> &'static str {
-                match self { $(OptionKey::$variant => $env),* }
-            }
 
             /// The node name in an options file.
             pub fn file_name(self) -> &'static str {
@@ -62,37 +55,37 @@ macro_rules! option_keys {
 }
 
 option_keys! {
-    Board, "KISEKI_BOARD", "board", false;
-    Link, "KISEKI_LINK", "link", false;
-    Bootloader, "KISEKI_BOOTLOADER", "bootloader", false;
-    FlashKib, "KISEKI_FLASH_KIB", "flash-kib", false;
-    DeviceId, "KISEKI_DEVICE_ID", "device-id", false;
-    DeviceIdSuffix, "KISEKI_DEVICE_ID_SUFFIX", "device-id-suffix", false;
-    CanBitrate, "KISEKI_CAN_BITRATE", "can-bitrate", false;
-    CanBridge, "KISEKI_CAN_BRIDGE", "can-bridge", false;
-    I2cBus, "KISEKI_I2C_BUS", "i2c-bus", false;
-    SpiBus, "KISEKI_SPI_BUS", "spi-bus", false;
-    Accelerometer, "KISEKI_ACCELEROMETER", "accelerometer", false;
-    Watchdog, "KISEKI_WATCHDOG", "watchdog", false;
-    HeatWithoutWatchdog, "KISEKI_HEAT_WITHOUT_WATCHDOG", "heat-without-watchdog", false;
-    TickInRam, "KISEKI_TICK_IN_RAM", "tick-in-ram", false;
-    StepOutput, "KISEKI_STEP_OUTPUT", "step-output", false;
-    StatusPin, "KISEKI_STATUS_PIN", "status-pin", false;
-    SparePins, "KISEKI_SPARE_PINS", "spare-pins", false;
-    UnusedMotors, "KISEKI_UNUSED_MOTORS", "unused-motors", false;
-    SocketModules, "KISEKI_SOCKET_MODULES", "socket-modules", false;
-    CommPinIdle, "KISEKI_COMM_PIN_IDLE", "comm-pin-idle", false;
-    HardwarePwm, "KISEKI_HARDWARE_PWM", "hardware-pwm", false;
-    Neopixel, "KISEKI_NEOPIXEL", "neopixel", false;
-    Log, "KISEKI_LOG", "log", false;
-    TestPwmOutputs, "KISEKI_TEST_PWM_OUTPUTS", "test-pwm-outputs", true;
-    TestNeopixel, "KISEKI_TEST_NEOPIXEL", "test-neopixel", true;
-    BootMarker, "KISEKI_BOOT_MARKER", "boot-marker", true;
-    StepMirror, "KISEKI_STEP_MIRROR", "step-mirror", true;
-    StepsPerTickLimit, "KISEKI_STEPS_PER_TICK_LIMIT", "steps-per-tick-limit", true;
-    AllowPlaceholder, "KISEKI_ALLOW_PLACEHOLDER", "allow-placeholder", true;
-    OptLevel, "KISEKI_OPT_LEVEL", "opt-level", true;
-    SizeBudgetPct, "KISEKI_SIZE_BUDGET_PCT", "size-budget-pct", true;
+    Board, "board", false;
+    Link, "link", false;
+    Bootloader, "bootloader", false;
+    FlashKib, "flash-kib", false;
+    DeviceId, "device-id", false;
+    DeviceIdSuffix, "device-id-suffix", false;
+    CanBitrate, "can-bitrate", false;
+    CanBridge, "can-bridge", false;
+    I2cBus, "i2c-bus", false;
+    SpiBus, "spi-bus", false;
+    Accelerometer, "accelerometer", false;
+    Watchdog, "watchdog", false;
+    HeatWithoutWatchdog, "heat-without-watchdog", false;
+    TickInRam, "tick-in-ram", false;
+    StepOutput, "step-output", false;
+    StatusPin, "status-pin", false;
+    SparePins, "spare-pins", false;
+    UnusedMotors, "unused-motors", false;
+    SocketModules, "socket-modules", false;
+    CommPinIdle, "comm-pin-idle", false;
+    HardwarePwm, "hardware-pwm", false;
+    Neopixel, "neopixel", false;
+    Log, "log", false;
+    TestPwmOutputs, "test-pwm-outputs", true;
+    TestNeopixel, "test-neopixel", true;
+    BootMarker, "boot-marker", true;
+    StepMirror, "step-mirror", true;
+    StepsPerTickLimit, "steps-per-tick-limit", true;
+    AllowPlaceholder, "allow-placeholder", true;
+    OptLevel, "opt-level", true;
+    SizeBudgetPct, "size-budget-pct", true;
 }
 
 /// Boards with at most this much flash (KiB) are "small": the size profile
@@ -114,51 +107,42 @@ pub fn defmt_log(on: bool) -> &'static str {
     if on { "info" } else { "off" }
 }
 
-/// Build options that no longer exist: (options-file name, environment
-/// variable, what replaced them). Named in an options file or set in the
-/// environment, they are refused with the replacement instead of being
-/// ignored (the eddy probe bus's clock and pull-ups are set at run time
+/// Build options that no longer exist: (options-file name, what replaced
+/// them). Named in an options file or `--set`, they are refused with the
+/// replacement instead of being ignored (the eddy probe bus's clock and pull-ups are set at run time
 /// since user decision 2026-12-02).
-pub const REMOVED: &[(&str, &str, &str)] = &[
+pub const REMOVED: &[(&str, &str)] = &[
     (
         "eddy-probe-khz",
-        "KISEKI_EDDY_PROBE_KHZ",
         "the eddy probe bus clock is no longer built into the image: the device sets it at run time from the bus's `speed-khz` (board file or printer config `i2c-bus`)",
     ),
     (
         "eddy-probe-pullups",
-        "KISEKI_EDDY_PROBE_PULLUPS",
         "the MCU's pull-ups on the eddy probe bus are no longer built into the image: the device sets them at run time from the bus's `internal-pull-ups` (board file or printer config `i2c-bus`)",
     ),
-    // `eddy-probe` became the `i2c-bus` option (`KISEKI_I2C_BUS`) on
-    // 2026-12-08; that variable went too with the development path (slice 4
-    // of ksk-kxs9), so the help names the config node.
+    // `eddy-probe` became the `i2c-bus` option on
+    // 2026-12-08, so the help names the config node.
     (
         "eddy-probe",
-        "KISEKI_EDDY_PROBE",
         "replaced by the printer config's `i2c-bus` node since user decision 2026-12-08 (`--config-node 'i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"'`, or `from=\"main:<board i2c-bus>\"`; `i2c-bus` in an options file): the image opens an I2C bus, and runs the eddy probe on it, only when the printer config declares an `i2c-bus` on the device; the value is the same (a board i2c-bus name, or `<scl>,<sda>` pins), and no value means no bus (the board's first i2c-bus is no longer the default)",
     ),
     (
         "fan-pwm",
-        "KISEKI_FAN_PWM",
         "renamed `hardware-pwm` since user decision 2026-12-04 (`--config-node 'firmware { hardware-pwm #false }'`; `hardware-pwm` in an options file): `on` (the default) is the old `board`, `off` the old `software`",
     ),
     (
         "burst-limit",
-        "KISEKI_BURST_LIMIT",
         "renamed `steps-per-tick-limit` (K-697): the same bench-image option, now for every step output (`--set steps-per-tick-limit=N` on `cargo fw`, or `set \"steps-per-tick-limit\" \"N\"` in a test config)",
     ),
     (
         "test-fans",
-        "KISEKI_TEST_FANS",
         "renamed `test-pwm-outputs` since user decision 2026-12-04, same value (`--set test-pwm-outputs=...` on `cargo fw`, or `set \"test-pwm-outputs\" \"...\"` in a test config)",
     ),
 ];
 
 /// The removed per-option command line flags of `cargo fw` (option
 /// name, how the option is said in a config now, as a board-mode
-/// `--config-node`). Read by the tool's flag refusal and, through
-/// [`OptionKey::config_spelling`], by the refusal of the old variables.
+/// `--config-node`). Read by the tool's flag refusal.
 pub const FORMER_FLAGS: &[(&str, &str)] = &[
     ("link", r#"--config-node 'link "usb"'"#),
     (
@@ -220,85 +204,6 @@ pub const FORMER_FLAGS: &[(&str, &str)] = &[
         r#"--config-node 'neopixel "n" output="main:<chain>" { count 1 }' (no chain: leave it out)"#,
     ),
 ];
-
-impl OptionKey {
-    /// How the option is given now that its variable is gone: the config
-    /// node (as a board-mode `--config-node`; a printer config or a test
-    /// config holds the same node), or for a bench option `--set` or a
-    /// test config's `set`.
-    pub fn config_spelling(self) -> String {
-        let name = self.file_name();
-        if self.is_bench() {
-            return format!(
-                "`--set {name}=...` on `cargo fw`, or `set \"{name}\" \"...\"` in a test config's `test-build`"
-            );
-        }
-        let lookup = match self {
-            OptionKey::HardwarePwm => "fan-pwm",
-            n => n.file_name(),
-        };
-        if let Some((_, text)) = FORMER_FLAGS.iter().find(|(n, _)| *n == lookup) {
-            return (*text).to_string();
-        }
-        match self {
-            OptionKey::Board => {
-                "the device's `board` in the printer config (`cargo fw build <printer.kdl> --device NAME`), or `cargo fw build <board-id> --board`, or a test config's `test-build board=`".into()
-            }
-            OptionKey::DeviceIdSuffix => {
-                r#"--config-node 'link "can" id="tool-0000" id-suffix="chip"'"#.into()
-            }
-            OptionKey::I2cBus => {
-                r#"--config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"' (or from="main:I2C1")"#.into()
-            }
-            OptionKey::SpiBus => r#"--config-node 'spi-bus "s" from="main:SPI2"'"#.into(),
-            OptionKey::Accelerometer => {
-                r#"--config-node 'accelerometer "a" from="main:ADXL345" bus="s"' (with its spi-bus)"#.into()
-            }
-            OptionKey::SocketModules => {
-                r#"the steppers' `driver` modules in a printer config, or --config-node 'firmware { socket-modules "M1=tmc2209" }'"#.into()
-            }
-            OptionKey::CommPinIdle => {
-                r#"--config-node 'firmware { comm-pin-idle "M2=low" "M6=float" }'"#.into()
-            }
-            OptionKey::Log => "--config-node 'firmware { log #true }'".into(),
-            OptionKey::CanBridge => r#"--config-node 'bridge "can" interface="can0"'"#.into(),
-            _ => format!("the `{name}` the printer config derives"),
-        }
-    }
-}
-
-/// Every variable a firmware build script refuses when set: the option
-/// variables ([`OptionKey::env_name`]) and the removed options' ones.
-pub fn refused_vars() -> impl Iterator<Item = &'static str> {
-    OptionKey::ALL
-        .iter()
-        .map(|k| k.env_name())
-        .chain(REMOVED.iter().map(|r| r.1))
-}
-
-/// The refusal of one set option variable (`None`: not one).
-pub fn refuse_var(var: &str) -> Option<Diagnostic> {
-    if let Some(r) = REMOVED.iter().find(|r| r.1 == var) {
-        return Some(Diagnostic::file(
-            Path::new(r.1),
-            format!("{} was removed", r.1),
-            Some(format!("{}; unset it", r.2)),
-        ));
-    }
-    let k = OptionKey::ALL.iter().find(|k| k.env_name() == var)?;
-    Some(Diagnostic::file(
-        Path::new(var),
-        format!(
-            "{var} is no longer read (user decision 2026-12-08): firmware images are built with \
-             `cargo fw` (fw/README.md)"
-        ),
-        Some(format!(
-            "unset it; the option `{}` is {}",
-            k.file_name(),
-            k.config_spelling()
-        )),
-    ))
-}
 
 impl OptionKey {
     /// Whether the option's value is a number (`flash-kib 256`): only these
@@ -581,7 +486,7 @@ impl BuildOptions {
             for node in doc.nodes() {
                 let name = node.name().value();
                 let off = node.name().span().offset();
-                if let Some((_, _, why)) = REMOVED.iter().find(|r| r.0 == name) {
+                if let Some((_, why)) = REMOVED.iter().find(|r| r.0 == name) {
                     ctx.err_help(
                         off,
                         format!("build option `{name}` was removed"),
@@ -644,21 +549,12 @@ impl BuildOptions {
     }
 
     /// Read the options of a build from an environment: the options file
-    /// `KISEKI_BUILD_OPTIONS` names. Checked first: any option variable
-    /// ([`refused_vars`]) set and non-empty is refused with its config
-    /// spelling. No file named is an error (a bare `cargo build` in `fw/`).
-    /// `var` reads one variable, `read` one file.
+    /// `KISEKI_FW_BUILD_OPTIONS` names. No file named is an error (a bare
+    /// `cargo build` in `fw/`). `var` reads one variable, `read` one file.
     pub fn from_env_with(
         var: &dyn Fn(&str) -> Option<String>,
         read: &dyn Fn(&Path) -> std::io::Result<String>,
     ) -> Result<Self, Error> {
-        let refused: Vec<Diagnostic> = refused_vars()
-            .filter(|n| var(n).is_some_and(|v| !v.is_empty()))
-            .filter_map(refuse_var)
-            .collect();
-        if !refused.is_empty() {
-            return Err(Error(refused));
-        }
         let Some(path) = var(BUILD_OPTIONS_VAR).filter(|v| !v.is_empty()) else {
             return Err(Error(vec![Diagnostic::file(
                 Path::new(BUILD_OPTIONS_VAR),
@@ -666,8 +562,8 @@ impl BuildOptions {
                  (fw/README.md); a bare `cargo build` in fw/ builds nothing"
                     .to_string(),
                 Some(
-                    "`cargo fw build <printer.kdl> --device NAME`, `cargo fw build <board-id> --board`, \
-                     or `cargo fw build fw/test-configs/<name>.kdl`"
+                    "`cargo fw build --config <printer.kdl> --device NAME`, `cargo fw build --board <board-id>`, \
+                     or `cargo fw build --test-config fw/test-configs/<name>.kdl`"
                         .to_string(),
                 ),
             )]));
@@ -712,17 +608,10 @@ impl BuildOptions {
         Self::from_env_with(&|k| std::env::var(k).ok(), &|p| std::fs::read_to_string(p))
     }
 
-    /// The `cargo:rerun-if-*` lines a build script must print: every
-    /// variable (so setting a refused one fails the next build at once),
-    /// and the options file itself.
+    /// The `cargo:rerun-if-*` lines a build script must print: the
+    /// variable naming the options file, and the file itself.
     pub fn rerun_lines(&self) -> Vec<String> {
         let mut v = vec![format!("cargo:rerun-if-env-changed={BUILD_OPTIONS_VAR}")];
-        for k in OptionKey::ALL {
-            v.push(format!("cargo:rerun-if-env-changed={}", k.env_name()));
-        }
-        for r in REMOVED {
-            v.push(format!("cargo:rerun-if-env-changed={}", r.1));
-        }
         if let OptionsSource::File(p) = &self.source {
             v.push(format!("cargo:rerun-if-changed={}", p.display()));
         }

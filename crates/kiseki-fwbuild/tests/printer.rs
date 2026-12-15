@@ -6,6 +6,8 @@
 //! config's device. No cargo is run.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use kiseki_board::build_options::OptionKey;
 use kiseki_fwbuild::args;
 use kiseki_fwbuild::plan::{self, Plan, Where};
@@ -38,7 +40,7 @@ fn parse(v: &[String]) -> Result<args::Args, String> {
     if !v.first().is_some_and(|w| SUBCOMMANDS.contains(&w.as_str())) {
         v.insert(0, "build".into());
     }
-    args::parse(&v)
+    common::parse(&v)
 }
 
 fn plan_of(line: &str) -> Result<Plan, String> {

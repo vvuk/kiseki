@@ -103,7 +103,7 @@ EOF
     exit "$rc"
 fi
 
-# Not passed on: the checks (cargo fw) refuse unknown variables.
+# Not passed on: the checks (cargo fw) refuse every KISEKI_FW_* variable.
 unset LANDING_GATE_HOLDS_LOCK
 started="$(date +%s)"
 echo "pid $$, started $(date '+%F %T'), workspace $ROOT, words: ${*:-(none)}" >"$INFO"

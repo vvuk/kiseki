@@ -6,7 +6,7 @@
 //! for an RP-series board (RP2040).
 //!
 //! Every option comes from the options file `cargo fw` writes
-//! (`KISEKI_BUILD_OPTIONS`); without one the build fails at once. The board
+//! (`KISEKI_FW_BUILD_OPTIONS`); without one the build fails at once. The board
 //! is its `board`: a board id (`btt-eddy-usb`, the file
 //! `configs/boards/<id>.board.kdl`) or a path (relative paths are taken
 //! from the repository root). There is no default board. A board file that
@@ -61,9 +61,8 @@ fn gpio(pin: &str) -> Option<u8> {
 
 fn main() {
     // Every option comes through `BuildOptions`, from the options file
-    // `KISEKI_BUILD_OPTIONS` names. First, so that a bare `cargo build` (no
-    // file) or a set `KISEKI_*` option variable fails at once (user
-    // decision 2026-12-08).
+    // `KISEKI_FW_BUILD_OPTIONS` names. First, so that a bare `cargo build` (no
+    // file) fails at once (user decision 2026-12-08).
     let opts = BuildOptions::from_process_env().unwrap_or_else(|e| fail(e.to_string()));
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let repo = manifest.join("../..");

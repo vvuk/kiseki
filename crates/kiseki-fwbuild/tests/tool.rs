@@ -5,6 +5,8 @@
 //! Argument parsing and plan resolution; no cargo is run.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use kiseki_board::build_options::OptionKey;
 use kiseki_fwbuild::args::{self, Args};
 use kiseki_fwbuild::plan::{self, Plan, Where};
@@ -37,7 +39,7 @@ fn parse(line: &str) -> Result<Args, String> {
     if !v.first().is_some_and(|w| SUBCOMMANDS.contains(&w.as_str())) {
         v.insert(0, "build".into());
     }
-    args::parse(&v)
+    common::parse(&v)
 }
 
 fn plan_of(line: &str) -> Result<Plan, String> {
@@ -56,7 +58,7 @@ fn plan_nodes(board: &str, nodes: &[&str], extra: &[&str]) -> Result<Plan, Strin
         v.push(n.to_string());
     }
     v.extend(extra.iter().map(|s| s.to_string()));
-    plan::plan(&args::parse(&v)?, &at())
+    plan::plan(&common::parse(&v)?, &at())
 }
 
 #[test]
@@ -79,7 +81,7 @@ fn grammar_of_the_proposal() {
     ]
     .map(String::from)
     .to_vec();
-    let a = args::parse(&v).unwrap();
+    let a = common::parse(&v).unwrap();
     assert!(a.board_mode && !a.clippy && !a.print && a.flash.is_none());
     assert_eq!(a.input, "btt-ebb36-v1.2");
     assert_eq!(a.features, ["bench-stream", "panic-test"]);
@@ -160,8 +162,8 @@ fn each_subcommand_takes_only_its_own_flags() {
 fn argument_errors_say_what_is_wrong() {
     let e = |l: &str| parse(l).unwrap_err();
     let m = e("--board");
-    assert!(m.contains("required arguments were not provided"), "{m}");
-    assert!(e("a b --board").contains("unexpected argument 'b'"));
+    assert!(m.contains("`--board` needs a board file or id"), "{m}");
+    assert!(e("a b --board").contains("takes no positional argument"));
     assert!(e("a --board --nope").contains("unexpected argument '--nope'"));
     assert!(e("a --board --confg-node x").contains("a similar argument exists: '--config-node'"));
     assert!(e("a --board --config-node").contains("a value is required for '--config-node <KDL>'"));
@@ -176,8 +178,8 @@ fn argument_errors_say_what_is_wrong() {
     assert!(e("a --board --set test-pwm-outputs").contains("KEY=VALUE"));
     assert!(e("a --board --features a,b/c").contains("not a feature name"));
     // printer-config mode: a board id or board file needs --board
-    assert!(e("btt-skr-mini-e3-v3.0").contains("add `--board`"));
-    assert!(e("x.board.kdl --device main").contains("add `--board`"));
+    assert!(e("btt-skr-mini-e3-v3.0").contains("use `--board btt-skr-mini-e3-v3.0`"));
+    assert!(e("x.board.kdl --device main").contains("use `--board x.board.kdl`"));
     let g = e("heat.gcode");
     assert!(
         g.contains("not a printer config") && g.contains(".kdl"),
@@ -384,7 +386,7 @@ fn options_become_the_file_and_features_are_added() {
         p.env_set,
         [
             (
-                "KISEKI_BUILD_OPTIONS".to_string(),
+                "KISEKI_FW_BUILD_OPTIONS".to_string(),
                 p.options_path.display().to_string()
             ),
             ("DEFMT_LOG".to_string(), "info".to_string())
@@ -393,7 +395,7 @@ fn options_become_the_file_and_features_are_added() {
     // the command line names the file; `plan` text names everything,
     // the config made included
     let d = p.describe();
-    assert!(d.contains("cd fw && KISEKI_BUILD_OPTIONS="));
+    assert!(d.contains("cd fw && KISEKI_FW_BUILD_OPTIONS="));
     assert!(d.contains("step-mirror \"PB5,PB8,PB9\""));
     assert!(d.contains("config:   made by board mode"), "{d}");
     assert!(
@@ -420,7 +422,7 @@ fn the_options_file_is_a_function_of_its_content() {
     let mut elsewhere = at();
     elsewhere.cwd = repo().join("crates");
     let c = plan::plan(
-        &args::parse(
+        &common::parse(
             &[
                 "build",
                 "../configs/boards/btt-skr-mini-e3-v3.0.board.kdl",
@@ -540,30 +542,38 @@ fn environment_rules() {
     let v = |k: &str, x: &str| (k.to_string(), x.to_string());
     assert!(plan::check_env([v("PATH", "/bin"), v("CARGO_HOME", "/c")]).is_ok());
     // empty counts as unset, like the build scripts
-    assert!(plan::check_env([v("KISEKI_LINK", "")]).is_ok());
+    assert!(plan::check_env([v("KISEKI_FW_BUILD_OPTIONS", "")]).is_ok());
+    // any KISEKI_FW_* is the tool's own and refused, all named at once
     let e = plan::check_env([
-        v("KISEKI_LINK", "usb"),
-        v("KISEKI_STEP_OUTPUT", "precise-interrupt"),
+        v("KISEKI_FW_BUILD_OPTIONS", "/x"),
+        v("KISEKI_FW_ANYTHING", "1"),
     ])
     .unwrap_err();
-    assert!(e.contains("KISEKI_LINK, KISEKI_STEP_OUTPUT are set"), "{e}");
-    // each option variable is refused with its config spelling
-    assert!(e.contains("KISEKI_STEP_OUTPUT is no longer read"), "{e}");
     assert!(
-        e.contains(r#"firmware { step-output "precise-interrupt" }"#),
+        e.contains("KISEKI_FW_ANYTHING, KISEKI_FW_BUILD_OPTIONS are set"),
         "{e}"
     );
-    let e = plan::check_env([v("KISEKI_BUILD_OPTIONS", "/x")]).unwrap_err();
-    assert!(e.contains("KISEKI_BUILD_OPTIONS is set"), "{e}");
-    // a removed option's variable too
-    assert!(plan::check_env([v("KISEKI_EDDY_PROBE", "x")]).is_err());
-    // other KISEKI_ variables are not build options (simulator, remote runner)
-    assert!(plan::check_env([v("KISEKI_VCAN", "vcan0"), v("KISEKI_REMOTE_HOST", "h")]).is_ok());
+    let e = plan::check_env([v("KISEKI_FW_BUILD_OPTIONS", "/x")]).unwrap_err();
+    assert!(e.contains("KISEKI_FW_BUILD_OPTIONS is set"), "{e}");
+    // other KISEKI_ variables are never refused, the former option
+    // variables included (simulator, remote runner, config, former options)
+    assert!(
+        plan::check_env([
+            v("KISEKI_VCAN", "vcan0"),
+            v("KISEKI_REMOTE_HOST", "h"),
+            v("KISEKI_CONFIG", "p.kdl"),
+            v("KISEKI_LINK", "usb"),
+            v("KISEKI_BUILD_OPTIONS", "/x"),
+        ])
+        .is_ok()
+    );
     // what is taken out of cargo's environment
     let names = [
         "PATH",
-        "KISEKI_LINK",
+        "KISEKI_FW_BUILD_OPTIONS",
+        "KISEKI_FW_X",
         "KISEKI_VCAN",
+        "KISEKI_CONFIG",
         "CARGO_MANIFEST_DIR",
         "CARGO_PKG_NAME",
         "CARGO_PKG_VERSION",
@@ -585,7 +595,8 @@ fn environment_rules() {
             "CARGO_PKG_NAME",
             "CARGO_PKG_VERSION",
             "CARGO_PRIMARY_PACKAGE",
-            "KISEKI_LINK"
+            "KISEKI_FW_BUILD_OPTIONS",
+            "KISEKI_FW_X"
         ]
     );
 }
@@ -860,7 +871,7 @@ fn config_node_diagnostics_and_files() {
     };
     let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let p = plan::plan(
-        &args::parse(&argv(&[
+        &common::parse(&argv(&[
             "build",
             "btt-skr-mini-e3-v3.0",
             "--board",
@@ -875,7 +886,7 @@ fn config_node_diagnostics_and_files() {
     assert!(p.options_text.contains("device-id \"bench\""));
     assert!(p.describe().contains("// bench.kdl:5"), "{}", p.describe());
     let e = plan::plan(
-        &args::parse(&argv(&[
+        &common::parse(&argv(&[
             "build",
             "btt-skr-mini-e3-v3.0",
             "--board",
@@ -896,7 +907,7 @@ fn config_node_diagnostics_and_files() {
     )
     .unwrap();
     let e = plan::plan(
-        &args::parse(&argv(&[
+        &common::parse(&argv(&[
             "build",
             "btt-skr-mini-e3-v3.0",
             "--board",
@@ -1432,6 +1443,8 @@ fn renamed_and_hidden_commands() {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_ks-fw"))
             .current_dir(repo())
             .env("NO_COLOR", "1")
+            .env_remove("KISEKI_CONFIG")
+            .env("XDG_CONFIG_HOME", "/nonexistent")
             .args(v)
             .output()
             .unwrap();
@@ -1442,7 +1455,7 @@ fn renamed_and_hidden_commands() {
         )
     };
     for (old, new) in [("print", "plan"), ("run", "debug-run")] {
-        for v in [vec![old, "btt-ebb36-v1.2", "--board"], vec!["help", old]] {
+        for v in [vec![old, "--board", "btt-ebb36-v1.2"], vec!["help", old]] {
             let (code, _, err) = ks_fw(&v);
             assert_eq!(code, Some(1), "{v:?}: {err}");
             assert!(
@@ -1450,8 +1463,7 @@ fn renamed_and_hidden_commands() {
                 "{v:?}: {err}"
             );
         }
-        let e = kiseki_fwbuild::args::parse(&[old.to_string(), "b".into(), "--board".into()])
-            .unwrap_err();
+        let e = args::parse(&[old.to_string(), "--board".into(), "b".into()]).unwrap_err();
         assert!(e.contains(&format!("is now `{new}`")), "{e}");
     }
     assert!(parse("plan btt-ebb36-v1.2 --board").unwrap().print);
@@ -1503,7 +1515,142 @@ fn renamed_and_hidden_commands() {
         assert_eq!(code, Some(0), "{cmd}: {err}");
         assert!(text.contains(want), "{cmd}:\n{text}");
     }
-    let (code, text, err) = ks_fw(&["plan", "btt-ebb36-v1.2", "--board"]);
+    let (code, text, err) = ks_fw(&["plan", "--board", "btt-ebb36-v1.2"]);
     assert_eq!(code, Some(0), "{err}");
     assert!(text.contains("board:    btt-ebb36-v1.2"), "{text}");
+}
+
+/// What to build is named by exactly one of `--config`, `--board` and
+/// `--test-config`; a positional INPUT is refused with the new spelling
+/// (K-775).
+#[test]
+fn what_to_build_is_named_by_a_flag() {
+    let p = |l: &str| args::parse(&l.split_whitespace().map(str::to_string).collect::<Vec<_>>());
+    let a = p("build --config configs/printers/x.kdl --device main").unwrap();
+    assert_eq!(a.input, "configs/printers/x.kdl");
+    assert!(!a.board_mode && !a.test_mode);
+    let a = p("plan --board btt-ebb36-v1.2").unwrap();
+    assert_eq!(a.input, "btt-ebb36-v1.2");
+    assert!(a.board_mode && !a.test_mode);
+    let a = p("plan --test-config fw/test-configs/skr.kdl").unwrap();
+    assert_eq!(a.input, "fw/test-configs/skr.kdl");
+    assert!(a.test_mode && !a.board_mode);
+    // no flag: printer-config mode, the input left to the default lookup
+    let a = p("build --device main").unwrap();
+    assert!(a.input.is_empty() && !a.board_mode && !a.test_mode);
+    // options-file keeps its positional PATH
+    let a = p("options-file o.kdl --board btt-ebb36-v1.2").unwrap();
+    assert_eq!(a.options_file.as_deref(), Some("o.kdl"));
+    assert_eq!(a.input, "btt-ebb36-v1.2");
+    // at most one of the three
+    for l in [
+        "build --config a.kdl --board b",
+        "build --board b --test-config t.kdl",
+        "build --config a.kdl --test-config t.kdl",
+    ] {
+        let e = p(l).unwrap_err();
+        assert!(e.contains("cannot be used with"), "{l}: {e}");
+    }
+    // a leftover positional names the new spelling, in every subcommand
+    for cmd in ["build", "plan", "clippy", "flash", "debug-run"] {
+        let e = p(&format!("{cmd} configs/printers/x.kdl")).unwrap_err();
+        assert!(
+            e.contains(&format!("`ks-fw {cmd} --config configs/printers/x.kdl`"))
+                && e.contains("--board configs/printers/x.kdl")
+                && e.contains("--test-config configs/printers/x.kdl"),
+            "{cmd}: {e}"
+        );
+        let e = p(&format!("{cmd} --board b x.kdl")).unwrap_err();
+        assert!(e.contains("takes no positional argument"), "{cmd}: {e}");
+    }
+    let e = p("options-file x.kdl o.kdl").unwrap_err();
+    assert!(
+        e.contains("options-file takes PATH only") && e.contains("--test-config"),
+        "{e}"
+    );
+    // the old `<board> --board` names the new spelling, not clap's
+    let e = p("plan btt-ebb36-v1.2 --board").unwrap_err();
+    assert!(e.contains("`ks-fw plan --board btt-ebb36-v1.2`"), "{e}");
+    let e = p("plan btt-ebb36-v1.2 --board --config-node link").unwrap_err();
+    assert!(e.contains("`ks-fw plan --board btt-ebb36-v1.2`"), "{e}");
+    let e = p("build --board").unwrap_err();
+    assert!(
+        e.contains("--board ID") && e.contains("board file or id"),
+        "{e}"
+    );
+    // the hint's flag fits the word
+    let dir = std::env::temp_dir().join(format!("ksfw-stray-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tc = dir.join("t.kdl");
+    std::fs::write(&tc, "test-build board=\"btt-ebb36-v1.2\"\n").unwrap();
+    let pc = dir.join("p.kdl");
+    std::fs::write(&pc, "format-version 1\n").unwrap();
+    for (word, flag) in [
+        ("btt-skr-mini-e3-v3.0".to_string(), "--board"),
+        ("configs/boards/x.board.kdl".to_string(), "--board"),
+        (tc.display().to_string(), "--test-config"),
+        (pc.display().to_string(), "--config"),
+    ] {
+        let e = p(&format!("plan {word}")).unwrap_err();
+        assert!(
+            e.contains(&format!("`ks-fw plan {flag} {word}` is the likely one")),
+            "{word}: {e}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // a flag already names the input: just an unexpected word
+    let e = p("plan --config configs/printers/x.kdl extra").unwrap_err();
+    assert!(
+        e.contains("unexpected argument `extra`") && !e.contains("likely"),
+        "{e}"
+    );
+    // an explicit empty --config is an error, not the default lookup
+    let e = args::parse(&["build".to_string(), "--config".to_string(), String::new()]).unwrap_err();
+    assert!(e.contains("--config"), "{e}");
+    // a printer config is `--config`, a test config is not one
+    let e = p("build --test-config heat.gcode").unwrap_err();
+    assert!(e.contains("--test-config") && e.contains(".kdl"), "{e}");
+}
+
+/// Without `--config` the printer config comes from `$KISEKI_CONFIG`, then
+/// the XDG file; `--board` and `--test-config` take no default (K-775).
+#[test]
+fn the_default_config_lookup() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |k: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    };
+    let none = |_: &std::path::Path| false;
+    let mut a = args::parse(&["build".into(), "--device".into(), "main".into()]).unwrap();
+    let note = a
+        .resolve_config(&env(&[("KISEKI_CONFIG", "/e/p.kdl")]), &none)
+        .unwrap();
+    assert_eq!(a.input, "/e/p.kdl");
+    assert!(note.unwrap().contains("$KISEKI_CONFIG"));
+    let mut a = args::parse(&["build".into()]).unwrap();
+    let xdg = |p: &std::path::Path| p == std::path::Path::new("/h/.config/kiseki/printer.kdl");
+    a.resolve_config(&env(&[("HOME", "/h")]), &xdg).unwrap();
+    assert_eq!(a.input, "/h/.config/kiseki/printer.kdl");
+    let mut a = args::parse(&["build".into()]).unwrap();
+    let e = a
+        .resolve_config(&env(&[("HOME", "/h")]), &none)
+        .unwrap_err();
+    assert!(e.contains("--config") && e.contains("$KISEKI_CONFIG") && e.contains("/h/.config"));
+    // the flag wins; a board or test config never takes the default
+    let mut a = args::parse(&["build".into(), "--config".into(), "f.kdl".into()]).unwrap();
+    assert_eq!(
+        a.resolve_config(&env(&[("KISEKI_CONFIG", "/e/p.kdl")]), &none),
+        Ok(None)
+    );
+    assert_eq!(a.input, "f.kdl");
+    let mut a = args::parse(&["build".into(), "--board".into(), "b".into()]).unwrap();
+    assert_eq!(
+        a.resolve_config(&env(&[("KISEKI_CONFIG", "/e/p.kdl")]), &none),
+        Ok(None)
+    );
+    assert_eq!(a.input, "b");
 }

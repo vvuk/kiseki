@@ -244,7 +244,7 @@ fn a_device_under_its_previous_id_is_refused_with_an_error() {
             );
             assert!(
                 msg.contains("this board has old firmware")
-                    && msg.contains("cargo fw build <printer config> --device main"),
+                    && msg.contains("cargo fw build --config <printer config> --device main"),
                 "{msg}"
             );
         }

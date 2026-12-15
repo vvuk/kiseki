@@ -8,7 +8,7 @@
 //! slice 1: `check`, `run FILE` / `print FILE`, `exec LINE...`).
 //!
 //! ```text
-//! ks-printer serve [OPTIONS] --config FILE          the daemon
+//! ks-printer serve [OPTIONS] [--config FILE]         the daemon
 //! ks-printer check [OPTIONS] --config FILE
 //! ks-printer run|print [OPTIONS] --config FILE FILE
 //! ks-printer exec [OPTIONS] --config FILE LINE... | exec ... --file FILE [--stats]
@@ -345,7 +345,21 @@ fn gone_hint(args: &[String]) -> Option<String> {
     None
 }
 
+/// The lookup of the printer config the flag did not give (`$KISEKI_CONFIG`,
+/// then the XDG file; `kiseki_config::lookup`).
+type FindConfig<'a> = &'a dyn Fn(Option<&std::path::Path>) -> Result<PathBuf, String>;
+
 fn parse(args: &[String]) -> Result<Parsed, Usage> {
+    parse_with(args, &|flag| {
+        let c = kiseki_config::lookup::find_config_in_process(flag)?;
+        if let Some(note) = c.note() {
+            errln!("{note}");
+        }
+        Ok(c.path)
+    })
+}
+
+fn parse_with(args: &[String], find: FindConfig<'_>) -> Result<Parsed, Usage> {
     use clap::Parser as _;
     // A mode other than `serve`: 64; the daemon (and no mode) 1.
     let code = match mode_word(args) {
@@ -370,7 +384,7 @@ fn parse(args: &[String]) -> Result<Parsed, Usage> {
         std::iter::once("ks-printer").chain(args.iter().map(String::as_str)),
     )
     .map_err(|e| Usage { code, err: Ok(e) })?;
-    from_cli(c).map_err(|m| Usage { code, err: Err(m) })
+    from_cli(c, find).map_err(|m| Usage { code, err: Err(m) })
 }
 
 impl Opts {
@@ -446,8 +460,8 @@ impl Opts {
 }
 
 /// The clap result as `Opts`: what clap cannot say itself (the config of
-/// every mode but `replay`, the daemon's defaults, the former flags).
-fn from_cli(c: cli::Cli) -> Result<Parsed, String> {
+/// the default lookup of every mode but `replay`, the daemon's defaults, the former flags).
+fn from_cli(c: cli::Cli, find: FindConfig<'_>) -> Result<Parsed, String> {
     use cli::{Sub, TokenVerb};
     let config = c.config;
     if let Sub::Replay(r) = c.cmd {
@@ -456,7 +470,7 @@ fn from_cli(c: cli::Cli) -> Result<Parsed, String> {
         }
         return Ok(Parsed::Replay(r));
     }
-    let config = config.ok_or("--config FILE is required: the printer config")?;
+    let config = find(config.as_deref())?;
     let o = match c.cmd {
         Sub::Replay(_) => unreachable!("handled above"),
         Sub::Serve(d) => daemon(config, d)?,
@@ -1833,6 +1847,42 @@ mod tty {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// No `$KISEKI_CONFIG` and no XDG file, whatever the machine has.
+    fn no_default(flag: Option<&std::path::Path>) -> Result<PathBuf, String> {
+        kiseki_config::lookup::find_config(flag, &|_| None, &|_| false).map(|c| c.path)
+    }
+
+    fn parse(a: &[String]) -> Result<Parsed, Usage> {
+        parse_with(a, &no_default)
+    }
+
+    /// An explicit empty `--config` is refused, never the default lookup.
+    #[test]
+    fn an_empty_config_flag_is_refused() {
+        let found = |_: Option<&std::path::Path>| Ok(PathBuf::from("/x/kiseki/printer.kdl"));
+        let a: Vec<String> = ["check", "--config", "", "--sim"]
+            .map(String::from)
+            .to_vec();
+        assert!(parse_with(&a, &found).is_err());
+    }
+
+    /// Without `--config` the lookup decides (K-775); `replay` still takes none.
+    #[test]
+    fn the_default_lookup_gives_the_config() {
+        let found = |_: Option<&std::path::Path>| Ok(PathBuf::from("/x/kiseki/printer.kdl"));
+        let o = parse_with(&args("check --sim"), &found).ok();
+        let Some(Parsed::Opts(o)) = o else {
+            panic!("not parsed")
+        };
+        assert_eq!(o.config, PathBuf::from("/x/kiseki/printer.kdl"));
+        let e = p("check --sim").err().map(|u| u.msg()).unwrap_or_default();
+        assert!(
+            e.contains("$KISEKI_CONFIG") && e.contains("--config"),
+            "{e}"
+        );
+        assert!(parse_with(&args("replay r.ksmon --config c.kdl"), &found).is_err());
+    }
 
     fn args(a: &str) -> Vec<String> {
         a.split_whitespace().map(String::from).collect()

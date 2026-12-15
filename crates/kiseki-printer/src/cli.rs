@@ -19,7 +19,9 @@ links, or a simulated printer with --sim) and serves the API on a Unix socket an
 check, run, exec. token manages the API tokens; replay serves a monitor recording.
 
 Every mode but replay reads the printer config named by --config FILE, which may stand before \
-or after the subcommand.
+or after the subcommand. Without it the config is $KISEKI_CONFIG, then \
+$XDG_CONFIG_HOME/kiseki/printer.kdl (~/.config/kiseki/printer.kdl when XDG_CONFIG_HOME is unset); \
+the banner names the file used.
 
 Signals (serve): SIGINT or SIGTERM cancel a running job and shut the machine down (every \
 device halted, heaters off, motors released); a second exits at once. SIGUSR1 is an \
@@ -57,9 +59,10 @@ halted, heaters off, motors released); a second exits at once. SIGUSR1 is an eme
     max_term_width = 100
 )]
 pub struct Cli {
-    /// The printer config: required by every mode but replay (which refuses
-    /// it); before or after the subcommand, once.
-    #[arg(long, value_name = "FILE", global = true)]
+    /// The printer config of every mode but replay (which refuses it); before
+    /// or after the subcommand, once. Default: $KISEKI_CONFIG, then
+    /// $XDG_CONFIG_HOME/kiseki/printer.kdl (~/.config when unset).
+    #[arg(long, value_name = "FILE", global = true, value_parser = non_empty_path)]
     pub config: Option<PathBuf>,
     /// The mode.
     #[command(subcommand)]
@@ -469,4 +472,14 @@ fn history_mb(v: &str) -> Result<usize, String> {
         .ok()
         .filter(|n| (HISTORY_MB_MIN..=HISTORY_MB_MAX).contains(n))
         .ok_or_else(|| format!("MB, {HISTORY_MB_MIN} to {HISTORY_MB_MAX}"))
+}
+
+/// `--config ""` is refused, not taken as "not given" (it would pick the
+/// default lookup's printer, K-775).
+fn non_empty_path(s: &str) -> Result<PathBuf, String> {
+    if s.is_empty() {
+        Err("the value is empty: give a file, or leave the flag out".to_string())
+    } else {
+        Ok(PathBuf::from(s))
+    }
 }

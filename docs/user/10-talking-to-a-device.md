@@ -123,7 +123,7 @@ position the host computed.
 | `driver` subcommand | does |
 |---|---|
 | `setup M --current A` | Configure the driver. Options: `--hold F`, `--microsteps N`, `--spreadcycle`, `--no-interpolate`, and the sense resistor as `--sense-ohm R` or `--board FILE`. |
-| `status M`, `info M` | Show the driver's state. `info` shows the image's driver for the motor: which drivers an image has is fixed when it is built (the board file plus the socket modules of the printer config, `cargo fw build <config>`, or in board mode `--config-node 'firmware { socket-modules "M1=tmc2209" }'`); every one of them refuses to be enabled until `setup` has configured it. There is no `attach`. |
+| `status M`, `info M` | Show the driver's state. `info` shows the image's driver for the motor: which drivers an image has is fixed when it is built (the board file plus the socket modules of the printer config, `cargo fw build --config <config>`, or in board mode `--config-node 'firmware { socket-modules "M1=tmc2209" }'`); every one of them refuses to be enabled until `setup` has configured it. There is no `attach`. |
 | `read M REG`, `write M REG VAL` | Access one register. |
 | `unconfigure M` | Forget the driver's configuration. |
 
@@ -154,9 +154,12 @@ ks-device --sim tick-bench --profile b --seconds 2 \
     --gcode configs/printers/test-print.gcode
 ```
 
-`--config` and `--gcode` have no defaults: they are required for the
-recorded profiles `b` and `d` (so for `all`), and `tick-bench` refuses to
-start without them, before it opens a device or sends anything. Profiles `a`,
+`--gcode` has no default and `--config` has the printer-config lookup
+(`$KISEKI_CONFIG`, then `$XDG_CONFIG_HOME/kiseki/printer.kdl`;
+[Running Kiseki](06-running-kiseki.md), "Which printer config"): both are
+needed for the recorded profiles `b` and `d` (so for `all`), and
+`tick-bench` refuses to start without them, before it opens a device or
+sends anything. Profiles `a`,
 `c` and `s` need neither.
 
 | profile | streams |

@@ -11,7 +11,10 @@ separate format: [board-definition.md](board-definition.md),
 
 ## Format 1
 
-`ks-printer check FILE` loads, checks and summarises a file.
+`ks-printer check FILE` loads, checks and summarises a file. A program
+given no `--config` finds the printer config in `$KISEKI_CONFIG`, then
+`$XDG_CONFIG_HOME/kiseki/printer.kdl` (`docs/user/06-running-kiseki.md`,
+"Which printer config").
 
 Examples:
 
@@ -603,7 +606,7 @@ convention); the Eddy USB bench config's probe is `eddy-probe "probe"`
 Bean ksk-i0s8.
 
 The `id=` of a device's `link` is the id the device has. The host finds and checks
-the device by it, and `cargo fw build <config> --device <name>` bakes it into
+the device by it, and `cargo fw build --config <config> --device <name>` bakes it into
 the image as the device id (not for a `sim=#true` link; without `id=`
 the image derives its id from the chip's unique ID). Renaming a board is
 therefore changing `id=` and flashing the new image.
@@ -690,7 +693,7 @@ offset is refused: its image starts at the beginning of flash.
   never stepped, reported unavailable), together with the `firmware` node's
   own `unused-motors`, in board order. A device without steppers has all its
   motors unused (its image has no step path; `step-output "precise-interrupt"`, `"precise-ring"` and
-  `"precise-dma"` are refused there). Board mode (`cargo fw build <board> --board`) adds none: a
+  `"precise-dma"` are refused there). Board mode (`cargo fw build --board <board>`) adds none: a
   bench image keeps every motor, and `ks-device` can drive a motor only
   in such an image (or one whose config uses it). `unused-motors` naming a
   motor a stepper uses is an error at that line (both `ks-printer check`
@@ -720,7 +723,7 @@ needs a new image (the host's build-hash check says so at bring-up).
 no steppers, names the modules there:
 
 ```sh
-cargo fw build btt-manta-m8p-v2.0 --board \
+cargo fw build --board btt-manta-m8p-v2.0 \
     --config-node 'firmware { socket-modules "M1=tmc2209" "M5=tmc2209@1" }'
 ```
 
@@ -1420,7 +1423,7 @@ stepper-mirror {
 - Layering: a later layer's `stepper-mirror` replaces the included one
   whole; an empty `stepper-mirror {}` drops it (unnamed nodes cannot be
   `remove`d).
-- Board mode (`cargo fw build <board> --board --config-node`): there are
+- Board mode (`cargo fw build --board <board> --config-node`): there are
   no printer steppers there, so `stepper` names a board motor (`"Y"`).
 
 Free header pins per port on the Sovol Zero main board, and the SKR Mini

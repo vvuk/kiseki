@@ -2,15 +2,20 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The command line: one subcommand, then INPUT and the flags of that
-//! subcommand (`cargo fw` in a checkout, `ks-fw` in a release package).
+//! The command line: one subcommand, then what to build and the flags of
+//! that subcommand (`cargo fw` in a checkout, `ks-fw` in a release
+//! package). What to build is named by one of three flags (K-775), never
+//! by a positional argument:
 //!
 //! ```text
-//! ks-fw build|flash|plan|clippy|debug-run <printer.kdl> [--device <name>] [flags]
-//! ks-fw build|flash|plan|clippy|debug-run <board.board.kdl | board-id> --board [--config-node KDL].. [flags]
-//! ks-fw build|flash|plan|clippy|debug-run <test-config.kdl> [flags]
-//! ks-fw options-file <INPUT ...> <PATH>
+//! ks-fw build|flash|plan|clippy|debug-run [--config <printer.kdl>] [--device <name>] [flags]
+//! ks-fw build|flash|plan|clippy|debug-run --board <board.board.kdl | board-id> [--config-node KDL].. [flags]
+//! ks-fw build|flash|plan|clippy|debug-run --test-config <test-config.kdl> [flags]
+//! ks-fw options-file <INPUT flags> <PATH>
 //! ```
+//!
+//! Without `--config` the printer config is looked up as `ks-printer`
+//! does (`kiseki_config::lookup`).
 //!
 //! The help lists `build` and `flash`; `plan`, `clippy`, `options-file`
 //! and `debug-run` are developer commands, hidden from it (K-762). The
@@ -27,10 +32,14 @@ pub use kiseki_board::build_options::FORMER_FLAGS as REMOVED_FLAGS;
 /// The parsed command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
-    /// Board file path or board id.
+    /// What `--config` (printer-config mode; empty when not given, then
+    /// [`Args::resolve_config`] fills it from the default lookup), `--board`
+    /// (a board file path or board id) or `--test-config` names.
     pub input: String,
     /// `--board`: generic mode.
     pub board_mode: bool,
+    /// `--test-config`: test config mode.
+    pub test_mode: bool,
     /// `--device NAME` (printer-config mode).
     pub device: Option<String>,
     /// Bench options set by `--set`, in the order given.
@@ -190,13 +199,15 @@ pub enum Command {
     OptionsFile(OptionsFileCmd),
 }
 
-/// INPUT and what selects and changes the config: every subcommand's.
+/// What to build and what selects and changes the config: every subcommand's.
 #[derive(clap::Args, Debug)]
 pub struct InputArgs {
-    /// What to build: a printer config (<printer>.kdl), a board file or board
-    /// id (with --board), or a test config (fw/test-configs/<x>.kdl).
-    #[arg(value_name = "INPUT")]
-    pub input: String,
+    /// The printer config to build from (<printer>.kdl).
+    ///
+    /// Without it: $KISEKI_CONFIG, then $XDG_CONFIG_HOME/kiseki/printer.kdl
+    /// (~/.config when unset), as ks-printer finds it.
+    #[arg(long, value_name = "FILE", value_parser = non_empty(), conflicts_with_all = ["board", "test_config"], help_heading = "Printer-config mode")]
+    pub config: Option<String>,
 
     /// The device of the printer config to build.
     ///
@@ -214,10 +225,18 @@ pub struct InputArgs {
     #[arg(long = "include-dir", value_name = "DIR", value_parser = non_empty(), help_heading = "Printer-config mode")]
     pub include_dirs: Vec<String>,
 
-    /// Build the board itself: INPUT is a board file or board id, built with
-    /// an in-memory config of one device `main` on its first link.
-    #[arg(long = "board", help_heading = "Board mode")]
-    pub board_mode: bool,
+    /// Build the board itself: a board file or board id, built with an in-memory config of
+    /// one device `main` on its first link.
+    #[arg(long, value_name = "FILE|ID", value_parser = non_empty(), conflicts_with_all = ["config", "test_config"], help_heading = "Board mode")]
+    pub board: Option<String>,
+
+    /// Build a test config (fw/test-configs/<x>.kdl).
+    ///
+    /// Its first node, `test-build`, names a board or a printer config and
+    /// device; the file names everything else itself.
+    #[arg(long = "test-config", value_name = "FILE", value_parser = non_empty(), conflicts_with_all = ["config", "board"], help_heading = "Test-config mode")]
+    pub test_config: Option<String>,
+
     /// Config nodes added to the board's config (repeatable, in order; @FILE reads them from a file).
     ///
     /// Device children (link, jumper, bootloader, flash-kib, heat-without-watchdog, firmware,
@@ -253,12 +272,24 @@ pub struct InputArgs {
     pub set: Vec<String>,
 }
 
+/// A positional argument no subcommand takes any more (K-775): refused by
+/// [`parse`] with the flag that says it now.
+#[derive(clap::Args, Debug)]
+pub struct Stray {
+    /// Refused.
+    #[arg(value_name = "INPUT", hide = true)]
+    pub stray: Vec<String>,
+}
+
 /// `build`.
 #[derive(clap::Args, Debug)]
 pub struct BuildCmd {
-    /// INPUT, mode and build flags.
+    /// What to build, mode and build flags.
     #[command(flatten)]
     pub input: InputArgs,
+    /// No positional INPUT.
+    #[command(flatten)]
+    pub stray: Stray,
     /// Where the image goes besides cargo's target directory.
     ///
     /// With --device: the ELF (and UF2) copied to DIR as
@@ -274,20 +305,26 @@ pub struct BuildCmd {
 /// `plan` and `clippy`.
 #[derive(clap::Args, Debug)]
 pub struct PlanCmd {
-    /// INPUT, mode and build flags.
+    /// What to build, mode and build flags.
     #[command(flatten)]
     pub input: InputArgs,
+    /// No positional INPUT.
+    #[command(flatten)]
+    pub stray: Stray,
 }
 
 /// `options-file`.
 #[derive(clap::Args, Debug)]
 pub struct OptionsFileCmd {
-    /// INPUT, mode and build flags.
-    #[command(flatten)]
-    pub input: InputArgs,
     /// Where to write the options file.
     #[arg(value_name = "PATH", value_parser = non_empty())]
     pub path: String,
+    /// What to build, mode and build flags.
+    #[command(flatten)]
+    pub input: InputArgs,
+    /// A second positional: the former INPUT before PATH, refused.
+    #[arg(value_name = "PATH", hide = true)]
+    pub stray: Vec<String>,
 }
 
 /// The flags `flash` and `debug-run` share.
@@ -376,9 +413,12 @@ pub struct DeviceArgs {
 /// `debug-run`.
 #[derive(clap::Args, Debug)]
 pub struct RunCmd {
-    /// INPUT, mode and build flags.
+    /// What to build, mode and build flags.
     #[command(flatten)]
     pub input: InputArgs,
+    /// No positional INPUT.
+    #[command(flatten)]
+    pub stray: Stray,
     /// The flags `flash` and `debug-run` share.
     #[command(flatten)]
     pub device: DeviceArgs,
@@ -387,9 +427,12 @@ pub struct RunCmd {
 /// `flash`.
 #[derive(clap::Args, Debug)]
 pub struct FlashCmd {
-    /// INPUT, mode and build flags.
+    /// What to build, mode and build flags.
     #[command(flatten)]
     pub input: InputArgs,
+    /// No positional INPUT.
+    #[command(flatten)]
+    pub stray: Stray,
     /// The flags `flash` and `debug-run` share.
     #[command(flatten)]
     pub device: DeviceArgs,
@@ -431,26 +474,27 @@ Build (and flash) a firmware image. Every firmware image is built with this tool
 (`cargo fw` runs it from the checkout; the binary is `ks-fw`): a bare `cargo build` \
 in fw/ fails at once.
 
-Three modes, chosen by INPUT:
+Three modes, chosen by which flag names what to build (at most one; no positional argument):
 
-  printer-config mode (the usual way): INPUT is a printer config (configs/printers/...); \
-its device NAME (--device) is built with the board, link, bootloader, flash size, device \
-id (`link id=`), CAN bit rate, eddy probe bus, accelerometer, LED driver and the device's \
-`firmware { }` node from the config. Without --device, build, plan and clippy cover every \
-device of the config (build: into --out DIR, or a release package's builds/; `build --help`), \
-and so does flash (`flash --help`). --config-node is not taken: edit the config.
+  printer-config mode (the usual way): --config FILE, a printer config (configs/printers/...); \
+without it $KISEKI_CONFIG, then $XDG_CONFIG_HOME/kiseki/printer.kdl (~/.config when unset), as \
+ks-printer finds it. Its device NAME (--device) is built with the board, link, bootloader, flash \
+size, device id (`link id=`), CAN bit rate, eddy probe bus, accelerometer, LED driver and the \
+device's `firmware { }` node from the config. Without --device, build, plan and clippy cover \
+every device of the config (build: into --out DIR, or a release package's builds/; \
+`build --help`), and so does flash (`flash --help`). --config-node is not taken: edit the config.
 
-  board mode (--board): INPUT is a board file or the id of \
-configs/boards/<id>.board.kdl, built with an in-memory config of one device `main` on \
-its first link, changed by --config-node (docs/user/04-building-firmware.md).
+  board mode: --board FILE|ID, a board file or the id of configs/boards/<id>.board.kdl, built \
+with an in-memory config of one device `main` on its first link, changed by --config-node \
+(docs/user/04-building-firmware.md).
 
-  test config mode (fw/test-configs/, docs/fw-test-configs-proposal.md): INPUT is a .kdl \
-file whose first node is `test-build board=\"<id or path>\"` (board mode; the rest of the \
+  test config mode (fw/test-configs/, docs/fw-test-configs-proposal.md): --test-config FILE, a \
+.kdl file whose first node is `test-build board=\"<id or path>\"` (board mode; the rest of the \
 file is its config nodes) or `test-build config=\"<printer.kdl>\" device=\"<name>\"`; paths \
 are relative to the file. Children: `clippy`, `tick-code` (the checks scripts/check-fw.sh \
 runs; `plan` lists them on its `test:` line), `features \"<f>\"..`, \
 `set \"<bench-key>\" <value>`. `plan` also shows `same as:`, the equivalent command. \
---board, --device, --config-node, --set, --features, --board-dir and --include-dir are \
+--device, --config-node, --set, --features, --board-dir and --include-dir are \
 refused: the file names them itself.
 
 In a release package every image built is saved under builds/, and `flash` and `debug-run` \
@@ -458,25 +502,25 @@ use the saved image of exactly this build when there is one (`flash --help`).";
 
 const AFTER_HELP: &str = "\
 Examples:
-  cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main
-  cargo fw build configs/printers/trident-manta-ebb36.kdl --out images
-  cargo fw plan btt-skr-mini-e3-v3.0 --board
-  cargo fw flash fw/test-configs/skr.kdl";
+  cargo fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device main
+  cargo fw build --config configs/printers/trident-manta-ebb36.kdl --out images
+  cargo fw plan --board btt-skr-mini-e3-v3.0
+  cargo fw flash --test-config fw/test-configs/skr.kdl";
 
 const AFTER_LONG_HELP: &str = "\
 Examples:
-  cargo fw build configs/printers/ender3-skr-mini-eddy.kdl --device main
-  cargo fw build configs/printers/trident-manta-ebb36.kdl --out images
-  cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --device main
-  cargo fw flash configs/printers/ender3-skr-mini-eddy.kdl --out images
-  cargo fw plan btt-skr-mini-e3-v3.0 --board --config-node 'link \"usb\" id=\"eddy\"'
-  cargo fw plan fw/test-configs/skr.kdl
+  cargo fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device main
+  cargo fw build --config configs/printers/trident-manta-ebb36.kdl --out images
+  cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --device main
+  cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --out images
+  cargo fw plan --board btt-skr-mini-e3-v3.0 --config-node 'link \"usb\" id=\"eddy\"'
+  cargo fw plan --test-config fw/test-configs/skr.kdl
 
 Exit codes: 0 done; 1 a build error, or a flash that failed after touching the board; \
 2 a flash refused before touching the board; 3 the board was left in a bootloader.
 
-The former per-option KISEKI_* variables and KISEKI_BUILD_OPTIONS may not be set in the \
-environment: the options come from the config and the flags. Flashing: \
+Variables named KISEKI_FW_* are the tool's own and may not be set in the environment: the \
+options come from the config and the flags. Flashing: \
 docs/user/05-flashing.md (probe-rs, katapult over USB and CAN, rp2040-rom).
 
 Developer commands (not listed; `cargo fw help <command>`): plan, clippy, options-file, debug-run.";
@@ -508,6 +552,26 @@ fn refuse_former(argv: &[String]) -> Result<(), String> {
         return Err(format!(
             "`{old}` is now `{new}`: `ks-fw {new} ...` (`cargo fw {new}` in a checkout)"
         ));
+    }
+    // The most common old spelling, `ks-fw plan <board> --board`: `--board`
+    // takes the board now, and clap would only say a value is missing.
+    if let Some(cmd) = command.filter(|c| !c.starts_with('-'))
+        && let Some(i) = argv.iter().position(|a| a == "--board")
+        && argv.get(i + 1).is_none_or(|n| n.starts_with('-'))
+    {
+        let word = argv
+            .get(1)
+            .filter(|w| !w.starts_with('-') && cmd != "options-file" && argv[0] != "help");
+        return Err(match word {
+            Some(w) => format!(
+                "`--board` takes the board file or id now, after the flag: `ks-fw {cmd} --board {w}` \
+                 (no positional INPUT any more)"
+            ),
+            None => format!(
+                "`--board` needs a board file or id: `ks-fw {cmd} --board ID` \
+                 (no positional INPUT any more)"
+            ),
+        });
     }
     for arg in argv {
         let Some(flag) = arg.strip_prefix("--") else {
@@ -561,24 +625,43 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     refuse_former(argv)?;
     let c = cli(argv).map_err(|e| clap_msg(&e))?;
     let mut a = Args::default();
+    let mut stray: Vec<String> = Vec::new();
+    let command;
     let input = match c.command {
         Command::Build(b) => {
+            command = "build";
+            stray = b.stray.stray;
             a.out = b.out;
             b.input
         }
         Command::Plan(p) => {
+            command = "plan";
+            stray = p.stray.stray;
             a.print = true;
             p.input
         }
         Command::Clippy(p) => {
+            command = "clippy";
+            stray = p.stray.stray;
             a.clippy = true;
             p.input
         }
         Command::OptionsFile(o) => {
+            command = "options-file";
+            // The former INPUT came first: `options-file INPUT PATH`.
+            if let Some(path) = o.stray.first() {
+                return Err(format!(
+                    "options-file takes PATH only (`{}` and `{path}` given): what to build is \
+                     named by --config FILE, --board FILE|ID or --test-config FILE",
+                    o.path
+                ));
+            }
             a.options_file = Some(o.path);
             o.input
         }
         Command::Flash(f) => {
+            command = "flash";
+            stray = f.stray.stray;
             a.print = f.device.dry_run;
             a.elf = f.device.elf.clone();
             a.force_rebuild = f.device.force_rebuild;
@@ -594,6 +677,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             f.input
         }
         Command::DebugRun(r) => {
+            command = "debug-run";
+            stray = r.stray.stray;
             a.print = r.device.dry_run;
             a.elf = r.device.elf.clone();
             a.force_rebuild = r.device.force_rebuild;
@@ -602,8 +687,19 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             r.input
         }
     };
-    a.input = input.input;
-    a.board_mode = input.board_mode;
+    if let Some(x) = stray.first() {
+        let named = input.board.is_some() || input.test_config.is_some() || input.config.is_some();
+        return Err(stray_message(command, x, named));
+    }
+    if let Some(b) = input.board {
+        a.input = b;
+        a.board_mode = true;
+    } else if let Some(t) = input.test_config {
+        a.input = t;
+        a.test_mode = true;
+    } else if let Some(c) = input.config {
+        a.input = c;
+    }
     a.device = input.device;
     a.config_nodes = input.config_nodes;
     a.board_dirs = input.board_dirs;
@@ -641,7 +737,13 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 .into(),
         );
     }
-    if !a.board_mode {
+    if a.test_mode && !a.input.ends_with(".kdl") {
+        return Err(format!(
+            "--test-config {}: expected a `.kdl` test config (fw/test-configs/<x>.kdl)",
+            a.input
+        ));
+    }
+    if !a.board_mode && !a.test_mode && !a.input.is_empty() {
         let is_board_file = a.input.ends_with(kiseki_board::FILE_SUFFIX);
         // A file with a letters-only extension that is not `.kdl` (`.gcode`):
         // not a board id like `btt-skr-mini-e3-v3.0` either.
@@ -652,14 +754,14 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             && !is_board_file;
         if other_file && !a.input.ends_with(".kdl") {
             return Err(format!(
-                "`{}` is not a printer config (expected a `.kdl` file: `cargo fw build configs/printers/<x>.kdl --device <name>`)",
+                "--config {}: not a printer config (expected a `.kdl` file: `cargo fw build --config configs/printers/<x>.kdl --device <name>`)",
                 a.input
             ));
         }
         if is_board_file || !a.input.ends_with(".kdl") {
             return Err(format!(
-                "`{}` is a board, not a printer config: add `--board` to build the board itself, \
-                 or give a printer config (`<printer>.kdl --device <name>`)",
+                "--config {0}: a board, not a printer config: use `--board {0}` to build the board \
+                 itself, or give a printer config (`--config <printer>.kdl --device <name>`)",
                 a.input
             ));
         }
@@ -667,7 +769,51 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
+/// The refusal of a leftover positional argument: the input is named by a
+/// flag now. `named`: a flag already names the input, so the word is just
+/// unexpected. Otherwise the flag that fits the word: a board file or id
+/// (anything not ending `.kdl`, or ending `.board.kdl`) `--board`, a file
+/// that is a test config `--test-config`, else `--config`.
+fn stray_message(command: &str, x: &str, named: bool) -> String {
+    if named {
+        return format!(
+            "unexpected argument `{x}`: `ks-fw {command}` takes no positional argument, \
+             and a flag already names what to build"
+        );
+    }
+    let flag = if x.ends_with(kiseki_board::FILE_SUFFIX) || !x.ends_with(".kdl") {
+        "--board"
+    } else if std::fs::read_to_string(x).is_ok_and(|s| s.contains(crate::testcfg::HEADER)) {
+        "--test-config"
+    } else {
+        "--config"
+    };
+    format!(
+        "`{x}`: no positional INPUT any more; name what to build with a flag: \
+         `ks-fw {command} --config {x}` (printer config), `--board {x}` (board file or id) or \
+         `--test-config {x}` (test config); `ks-fw {command} {flag} {x}` is the likely one"
+    )
+}
+
 impl Args {
+    /// Fill in the printer config of printer-config mode when `--config`
+    /// was not given: `$KISEKI_CONFIG`, then the XDG file
+    /// (`kiseki_config::lookup`). Returns the line saying which file was
+    /// used when it came from the environment. A board or test config
+    /// takes no default.
+    pub fn resolve_config(
+        &mut self,
+        env: &dyn Fn(&str) -> Option<String>,
+        exists: &dyn Fn(&std::path::Path) -> bool,
+    ) -> Result<Option<String>, String> {
+        if self.board_mode || self.test_mode || !self.input.is_empty() {
+            return Ok(None);
+        }
+        let c = kiseki_config::lookup::find_config(None, env, exists)?;
+        self.input = c.path.display().to_string();
+        Ok(c.note())
+    }
+
     fn add(&mut self, key: OptionKey, value: String, how: &str) -> Result<(), String> {
         if self.options.iter().any(|(k, _)| *k == key) {
             return Err(format!("{how}: `{}` is given twice", key.file_name()));
@@ -701,7 +847,7 @@ pub fn check_feature(f: &str, how: &str) -> Result<(), String> {
 /// `firmware_hint` where a firmware option goes instead.
 pub fn bench_key(k: &str, val: &str, how: &str, firmware_hint: &str) -> Result<OptionKey, String> {
     let Some(key) = OptionKey::ALL.iter().find(|o| o.file_name() == k) else {
-        if let Some((_, _, why)) = kiseki_board::build_options::REMOVED
+        if let Some((_, why)) = kiseki_board::build_options::REMOVED
             .iter()
             .find(|r| r.0 == k)
         {
@@ -746,7 +892,7 @@ mod tests {
     #[test]
     fn an_empty_feature_is_refused() {
         let a = |s: &str| {
-            let v: Vec<String> = ["build", "x", "--board"]
+            let v: Vec<String> = ["build", "--board", "x"]
                 .into_iter()
                 .chain(s.split_whitespace())
                 .map(String::from)

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The firmware options a printer config assigns to one device: the
-//! derivation behind `cargo fw build <printer.kdl>` and, folded into the
+//! derivation behind `cargo fw build --config <printer.kdl>` and, folded into the
 //! image's build hash ([`expected_build_hash`]), the host's check that a
 //! device runs an image built for this config
 //! (`docs/firmware-build-proposal.md`, sections 2 to 4 and 6). One function

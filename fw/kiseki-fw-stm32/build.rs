@@ -5,7 +5,7 @@
 //! Reads the board definition file and generates `memory.x` and `board.rs`.
 //!
 //! Every option comes from the options file `cargo fw` writes
-//! (`KISEKI_BUILD_OPTIONS`); without one the build fails at once. The board
+//! (`KISEKI_FW_BUILD_OPTIONS`); without one the build fails at once. The board
 //! is its `board`: a board id (`btt-ebb36-v1.2`, the file
 //! `configs/boards/<id>.board.kdl`) or a path (relative paths are taken
 //! from the repository root). There is no default board.
@@ -31,8 +31,8 @@ fn fail(msg: impl AsRef<str>) -> ! {
 
 fn main() {
     // Every option comes through `BuildOptions`, from the options file
-    // `KISEKI_BUILD_OPTIONS` names. First, so that a bare `cargo build` in
-    // fw/ (no file) or a set `KISEKI_*` option variable fails at once,
+    // `KISEKI_FW_BUILD_OPTIONS` names. First, so that a bare `cargo build` in
+    // fw/ (no file) fails at once,
     // before anything else is read (user decision 2026-12-08).
     let opts = BuildOptions::from_process_env().unwrap_or_else(|e| fail(e.to_string()));
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());

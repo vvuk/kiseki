@@ -32,6 +32,7 @@ pub(crate) mod spi_bus;
 pub use i2c_bus::I2cBus as I2cBusConfig;
 pub use spi_bus::SpiBusConfig;
 pub mod kinematics;
+pub mod lookup;
 pub mod macros;
 pub mod mesh;
 pub mod neopixel;
@@ -1795,14 +1796,14 @@ pub struct FirmwareView {
     /// `(device, motor index)` of every motor a stepper uses: the others
     /// are left unused (inert) by the image, except in board mode.
     pub motors_used: Vec<(usize, u8)>,
-    /// Made by `cargo fw build --board`: no stepper, every motor kept.
+    /// Made by `cargo fw build --board ID`: no stepper, every motor kept.
     pub board_mode: bool,
     /// Analyser mirror pins (`stepper-mirror`): build option `step-mirror`
     /// of their device.
     pub stepper_mirror: Option<stepper_mirror::StepperMirrorConfig>,
 }
 
-/// `board_mode`: the config was made by `cargo fw build --board`; a link
+/// `board_mode`: the config was made by `cargo fw build --board ID`; a link
 /// needs no `path=`, `interface=` or `id=` there (none reaches the image).
 /// One namespace per printer config (user decision 2026-12-02): every
 /// named top-level node, after include/replace/remove layering.
@@ -2827,7 +2828,7 @@ fn build_devices(
         if let Some(sm) = d.firmware.socket_modules.as_ref().filter(|_| !board_mode) {
             e.at(
                 &sm.origin,
-                "`socket-modules` is taken in board mode only (`cargo fw build <board> --board`)",
+                "`socket-modules` is taken in board mode only (`cargo fw build --board <board-id>`)",
                 Some(
                     "in a printer config each stepper's `driver` line names its socket's module \
                      (`driver \"tmc2209\" sense-ohm=0.11`); delete this line"

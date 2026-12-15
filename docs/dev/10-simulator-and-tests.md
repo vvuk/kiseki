@@ -240,7 +240,7 @@ the same change that grew the code, and give the reason.
 ```sh
 scripts/check-fw.sh skr            # builds fw/test-configs/skr.kdl, then the tick check on its ELF
 # or by hand: the ELF is the `elf:` line of `cargo fw plan`
-cargo fw build fw/test-configs/skr.kdl && fw/check-tick-code.sh fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
+cargo fw build --test-config fw/test-configs/skr.kdl && fw/check-tick-code.sh fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
 
 ## The firmware size budget
@@ -299,7 +299,7 @@ test that takes 10 s or more goes on the slow list. See "Slow tests" in
 | device crates stay `no_std` | `cargo build --release --target thumbv6m-none-eabi -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core` |
 | firmware support tests | `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)` |
 | firmware images | `scripts/check-fw.sh` (normal set), `scripts/check-fw.sh full` (every variation); one image: the build commands of chapter 11 |
-| build tool and flash plan, resolve only | `scripts/check-fw-config.sh`; one: `cargo fw plan <board> --board`, `cargo fw flash <config> --device NAME --dry-run` (chapter 11) |
+| build tool and flash plan, resolve only | `scripts/check-fw-config.sh`; one: `cargo fw plan --board <board>`, `cargo fw flash --config <config> --device NAME --dry-run` (chapter 11) |
 | tick-code guard | `scripts/check-fw.sh skr` (every test config with `tick-code` in its header, in `scripts/check-fw.sh`) |
 | Miri | `scripts/check-miri.sh` (the two commands above) |
 | web front end | `scripts/check-web.sh` |

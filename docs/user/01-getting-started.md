@@ -197,12 +197,12 @@ uses only a shell script in `fw/`. Then build with `ks-fw`, which takes the
 same arguments as `cargo fw`, from anywhere:
 
 ```sh
-./bin/ks-fw build configs/printers/trident-manta-ebb36.kdl --device main --out images
-./bin/ks-fw flash configs/printers/trident-manta-ebb36.kdl --device main
+./bin/ks-fw build --config configs/printers/trident-manta-ebb36.kdl --device main --out images
+./bin/ks-fw flash --config configs/printers/trident-manta-ebb36.kdl --device main
 ```
 
 Every image `ks-fw` builds is kept in `builds/<YYYYMMDD>-<release id>/`
-(the release package's build date and id; `ks-fw build <config>` without
+(the release package's build date and id; `ks-fw build --config <config>` without
 `--device` builds every device of the config and keeps them there, or
 only in `--out DIR` when given); `ks-fw flash` and `ks-fw debug-run`
 use a kept image when it was built from exactly the same release, config

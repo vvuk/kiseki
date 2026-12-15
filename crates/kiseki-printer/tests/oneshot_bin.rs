@@ -151,6 +151,8 @@ fn global_config_serve_and_the_renamed_flags() {
         c.args(args)
             .env("TMPDIR", &tmp.0)
             .env("XDG_RUNTIME_DIR", &rt.0)
+            .env("XDG_CONFIG_HOME", tmp.0.join("xdg"))
+            .env_remove("KISEKI_CONFIG")
             .env_remove("KISEKI_LOCK_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -165,11 +167,57 @@ fn global_config_serve_and_the_renamed_flags() {
         assert_eq!(o.status.code(), Some(0), "{args:?}: {}", text(&o));
         assert!(String::from_utf8_lossy(&o.stdout).contains("Cartesian kinematics"));
     }
-    // A mode that reads a config needs it (64); `replay` takes none.
+    // A mode that reads a config needs one (64), the error names the three
+    // places it looked; `replay` takes none.
     let o = go(&["check"]);
     assert_eq!(o.status.code(), Some(64), "{}", text(&o));
+    let e = stderr(&o);
     assert!(
-        stderr(&o).contains("--config FILE is required"),
+        e.contains("--config FILE")
+            && e.contains("$KISEKI_CONFIG")
+            && e.contains("xdg/kiseki/printer.kdl"),
+        "{}",
+        text(&o)
+    );
+    // `$KISEKI_CONFIG`, then the XDG file, give the config without the flag.
+    let mut k = Command::new(env!("CARGO_BIN_EXE_ks-printer"));
+    k.args(["check", "--sim"])
+        .env("TMPDIR", &tmp.0)
+        .env("XDG_RUNTIME_DIR", &rt.0)
+        .env("XDG_CONFIG_HOME", tmp.0.join("xdg"))
+        .env("KISEKI_CONFIG", c)
+        .env_remove("KISEKI_LOCK_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let o = finish(Proc::new(&mut k), 60);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(stderr(&o).contains(c), "{}", text(&o));
+    std::fs::create_dir_all(tmp.0.join("xdg/kiseki")).unwrap();
+    // the config sits elsewhere: it includes the fixture through a link, and
+    // the boards are found beside it
+    let xk = tmp.0.join("xdg/kiseki");
+    std::os::unix::fs::symlink(root().join("configs/printers"), xk.join("printers")).unwrap();
+    std::os::unix::fs::symlink(root().join("configs/boards"), xk.join("boards")).unwrap();
+    std::fs::write(
+        xk.join("printer.kdl"),
+        "format-version 1\ninclude \"printers/ender3-skr-mini-test-fixture.kdl\"\n",
+    )
+    .unwrap();
+    let mut x = Command::new(env!("CARGO_BIN_EXE_ks-printer"));
+    x.args(["check", "--sim"])
+        .env("TMPDIR", &tmp.0)
+        .env("XDG_RUNTIME_DIR", &rt.0)
+        .env("XDG_CONFIG_HOME", tmp.0.join("xdg"))
+        .env_remove("KISEKI_CONFIG")
+        .env_remove("KISEKI_LOCK_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let o = finish(Proc::new(&mut x), 60);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(
+        stderr(&o).contains("xdg/kiseki/printer.kdl"),
         "{}",
         text(&o)
     );

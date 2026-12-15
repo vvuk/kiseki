@@ -194,7 +194,7 @@ Every firmware image a check builds is a **test config** file
 set) or `fw/test-configs/full/<name>.kdl` (full set), one image each, a
 `test-build` header (the board, or a printer config and device; the checks:
 `clippy`, `tick-code`; cargo `features`; bench `set` options) followed by
-board-mode config nodes. `cargo fw build <file>` builds it; `cargo fw plan` shows
+board-mode config nodes. `cargo fw build --test-config <file>` builds it; `cargo fw plan` shows
 its `test:` checks and the `same as:` command line, the board-mode or
 printer-config command that gives the same options and build hash. Every
 file's resolved options, features and build hash are pinned in
@@ -210,7 +210,7 @@ real image (`trident-tool`, EBB36 CAN) and, per chip family, the images of
 the repo's printers and the most complete feature images (so every optional
 feature, I2C, SPI, accelerometer, socket modules, CAN bridge, timed steps,
 F1 USB, is in at least one built and linted image). For each file it runs
-`cargo fw plan <file>` (reading the `test:` and `elf:` lines), the
+`cargo fw plan --test-config <file>` (reading the `test:` and `elf:` lines), the
 build, `fw/check-tick-code.sh <elf>` at once when the header has
 `tick-code`, and `cargo fw clippy` when it has `clippy`. The stack frame check of
 the images with the stack below the statics (every STM32F103 image: no
@@ -376,13 +376,13 @@ jitter; `--sim-pace N` holds it to N times real time); the daemon, `--sim-pty`
 and `--sim-realtime` run in real time (`--sim-scale` applies there only).
 `docs/user/07-other-commands.md` and `06-running-kiseki.md` have the full grammar.
 
-Firmware: images are built only with `cargo fw` from the top directory (`docs/user/04-building-firmware.md`; user decision 2026-12-08: a bare `cargo build` in `fw/` fails at once, the `KISEKI_*` option variables are refused). Every checked image is a test config in `fw/test-configs/`:
+Firmware: images are built only with `cargo fw` from the top directory (`docs/user/04-building-firmware.md`; user decision 2026-12-08: a bare `cargo build` in `fw/` fails at once, the `KISEKI_*` option variables are no longer read: ignored). Every checked image is a test config in `fw/test-configs/`:
 
 ```sh
-cargo fw build btt-skr-mini-e3-v3.0 --board                # one board (board mode)
-cargo fw build fw/test-configs/eddy-usb.kdl                 # one test config (RP2040, BTT Eddy USB with its probe; docs/rp2040.md)
-cargo fw clippy fw/test-configs/skr-precise-interrupt.kdl               # clippy on it
-cargo fw plan fw/test-configs/skr-precise-interrupt.kdl                # its checks (`test:`) and the equivalent command (`same as:`)
+cargo fw build --board btt-skr-mini-e3-v3.0                # one board (board mode)
+cargo fw build --test-config fw/test-configs/eddy-usb.kdl                 # one test config (RP2040, BTT Eddy USB with its probe; docs/rp2040.md)
+cargo fw clippy --test-config fw/test-configs/skr-precise-interrupt.kdl               # clippy on it
+cargo fw plan --test-config fw/test-configs/skr-precise-interrupt.kdl                # its checks (`test:`) and the equivalent command (`same as:`)
 scripts/check-fw.sh skr-precise-interrupt eddy-usb                      # build and check some test configs as the firmware check does
 (cd fw && cargo fmt --check && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)
 ```
@@ -778,7 +778,7 @@ protocol endpoint. Flashing then uses Katapult's own flashtool. Kiseki never
 speaks Klipper's or Katapult's protocol. The bootloader may be replaced with
 our own later. Current flashing steps (probe-rs, SD card): `fw/README.md`.
 
-`cargo fw flash <printer.kdl> --device NAME --flash-method probe-rs`
+`cargo fw flash --config <printer.kdl> --device NAME --flash-method probe-rs`
 (`crates/kiseki-flash`, flash slice 1, simulator only) builds and flashes
 with the board-state checks and the build-hash check; its tests use a
 private lock directory, a fake by-id directory and a fake `probe-rs` on a
@@ -815,7 +815,7 @@ take any host and hard-code none.
 **Deploy** (`scripts/deploy.sh HOST [PRINTER.kdl]`, `--help` for the
 switches): cross-builds `ks-printer`, `ks`, `ks-device`
 and `ks-fw` (release), builds the firmware image
-of every device of the config (`cargo fw build PRINTER.kdl --device NAME
+of every device of the config (`cargo fw build --config PRINTER.kdl --device NAME
 --out`; the device names come from the config loader, through `cargo
 fw plan`'s list of devices, so includes and `remove` count), builds the
 web app (`web/dist`; the daemon serves it from files, found next to its

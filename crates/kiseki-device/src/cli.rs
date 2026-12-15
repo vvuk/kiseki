@@ -193,7 +193,7 @@ seconds before it exits.")]
     #[command(long_about = "\
 Measure the motion tick with motors streaming (profiles a to d, s). Refused unless the device \
 is a bench image (firmware feature `bench-stream`); `--sim` gives a simulated bench device in \
-virtual time. The recorded profiles (b, d, all) replay a print and need --config and --gcode.")]
+virtual time. The recorded profiles (b, d, all) replay a print and need a printer config (--config, else $KISEKI_CONFIG, else $XDG_CONFIG_HOME/kiseki/printer.kdl) and --gcode.")]
     TickBench(BenchArgs),
     /// Call an endpoint by name using the schema file
     Call {
@@ -527,8 +527,9 @@ pub struct BenchArgs {
     /// Streaming time per profile (0 to 3600; default 20).
     #[arg(long, value_name = "N", value_parser = parse_seconds)]
     pub seconds: Option<f64>,
-    /// Printer config for the recorded profiles (b, d, all).
-    #[arg(long, value_name = "FILE")]
+    /// Printer config for the recorded profiles (b, d, all). Default:
+    /// $KISEKI_CONFIG, then $XDG_CONFIG_HOME/kiseki/printer.kdl.
+    #[arg(long, value_name = "FILE", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub config: Option<String>,
     /// G-code for the recorded profiles (b, d, all).
     #[arg(long, value_name = "FILE")]
