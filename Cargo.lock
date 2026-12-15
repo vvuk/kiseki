@@ -1125,6 +1125,7 @@ dependencies = [
  "kiseki-proto",
  "kiseki-thermal",
  "kiseki-time",
+ "serde",
  "serialport",
  "thiserror",
 ]

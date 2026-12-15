@@ -31,6 +31,9 @@ pub(crate) enum Point {
     /// L's enqueue between the two loads of its idle decision (the ring
     /// length, then the motor's status word).
     IdleCheck,
+    /// L's enqueue of a stream start, on an image with motor groups, after
+    /// a joined leader's member checks and before the push.
+    GroupMembers,
     /// M applied a command and published its words, before the pop.
     MPop,
     /// H applied a command and published its words, before the pop.

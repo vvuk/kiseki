@@ -106,7 +106,11 @@ impl<'a, const M: usize, const Q: usize> MotionParts<'a, M, Q> {
         }
         let cfg = self.cfg;
         MotionCtx {
-            m: MotionCore::new(cfg.motion_tick_ticks, cfg.tick_rate_hz),
+            m: MotionCore::new(
+                cfg.motion_tick_ticks,
+                cfg.tick_rate_hz,
+                cfg.max_steps_per_tick,
+            ),
             h: HouseCore::new(
                 self.boot,
                 cfg.tick_rate_hz,
@@ -303,7 +307,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCtx<'_, M, Q, P> {
     /// Immediate halt from the motion context (see `halt`).
     pub fn halt<H: MotionHal>(&mut self, hal: &mut H) {
         let now = hal.now();
-        self.m.halt(&mut self.mp, now);
+        self.m.halt::<H>(&mut self.mp, now);
         if crate::motion::ORDINARY_STOP_DROPS_STEPS {
             hal.discard_steps();
         }

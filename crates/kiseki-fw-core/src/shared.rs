@@ -367,11 +367,16 @@ pub(crate) struct MotionWords<const M: usize> {
     news: AtomicU32,
     pub(crate) stop: StopWord,
     tx_dropped: AtomicU32,
+    /// Members of joined motor groups other than their leader (motor
+    /// mask): L refuses their streams. Stored before the epochs a join or
+    /// split bumps (`MotionCore::motor_group_set`).
+    followers: AtomicU8,
 }
 
 impl<const M: usize> MotionWords<M> {
     fn new() -> Self {
         Self {
+            followers: AtomicU8::new(0),
             motors: [const {
                 MotorWords {
                     epoch: AtomicU32::new(0),
@@ -450,7 +455,14 @@ impl<const M: usize> MotionWords<M> {
     pub(crate) fn tx_dropped(&self) -> u32 {
         self.tx_dropped.load(Ordering::Relaxed)
     }
+    /// Joined members other than their leader (see `followers`).
+    pub(crate) fn followers(&self) -> u8 {
+        self.followers.load(Ordering::Acquire)
+    }
     // ---- setters (M only)
+    pub(crate) fn set_followers(&self, _: MW<'_>, v: u8) {
+        self.followers.store(v, Ordering::Release);
+    }
     /// A stop of motor `i` at `position`: odd epoch, position, even epoch.
     /// Test only: leave motor `i` mid-stop (odd epoch) or end it, as M
     /// preempted inside `publish_stop` would.

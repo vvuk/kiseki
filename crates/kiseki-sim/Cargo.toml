@@ -24,6 +24,9 @@ kiseki-time.workspace = true
 kiseki-thermal.workspace = true
 serialport = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde.workspace = true
+
 [[bin]]
 name = "ks-sim"
 path = "src/bin/sim.rs"

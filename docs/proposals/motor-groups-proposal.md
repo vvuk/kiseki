@@ -1,6 +1,7 @@
 # Motor groups: coupled motors share one step schedule
 
-Status: **design; slice 1 (K-810) reviewed and landed with K-810.** Section 15
+Status: **design; slice 1 (K-810) reviewed and landed with K-810; slice 2
+reviewed and landed with K-822 ("As built: slice 2" at the end).** Section 15
 lists what the user decided (2026-12-14, three rounds; also in
 `docs/decisions.md`, "Motor groups"). Every other design choice in this
 document is **PROPOSED**; unresolved points are marked **OPEN** (section
@@ -57,8 +58,11 @@ built with the `motor-groups` option (section 3); every other image is a
 * **The limit follows the grouping** (DECIDED, finding 2): at every join
   or split the device returns the step limit of its new grouping, and the
   planner uses that value.
-* **Only group images change** (DECIDED, finding 3): plain images keep
-  today's merger and limits and stay byte-identical.
+* **Only group images change** (DECIDED, finding 3; refined by the user
+  2026-12-15): plain images keep today's merger and limits and compile
+  the group code out; they answer the new `get` (no groups) and refuse
+  `set`, so they are not byte-identical to the images before slice 2, and
+  slice 4 checks them byte for byte against slice 2's (decision 10).
 
 **Is not:**
 
@@ -296,7 +300,7 @@ warning".
 
 | point | switch | on refusal or no reply |
 |---|---|---|
-| bring-up (`Connected`), before the positions are read | **split** every group of every device (idempotent). Then positions are read per motor as today; homing is lost as today | bring-up fails with the device's answer, as any refusal there (a device still stopping after a host loss answers `Busy`; retry) |
+| bring-up (`Connected`), before the positions are read, after the latched fault is cleared (`clear_fault` follows the clock sync; a set is refused `Faulted` while a fault is latched, and a locked-out device fails bring-up anyway) | **split** every group of every device (idempotent). Then positions are read per motor as today; homing is lost as today | bring-up fails with the device's answer, as any refusal there (a device still stopping after a host loss answers `Busy`; retry) |
 | `enable` (`Configured` -> `Ready`), after the half-step alignment | **join** every group with the config's `invert` mask | `enable` fails, motors released, the machine stays `Configured` with the reason |
 | `recover` back to `Ready` | **join** every split group | `recover` fails and the machine stays `Faulted` with the reason (as a device that does not answer) |
 | Z tilt, around each correction move (devices idle) | **split** the Z group, the correction, **join** | below |
@@ -329,7 +333,10 @@ the leader's stream unless every member is enabled (`MotorDisabled`).
 leader is**: fw-core's `busy(i)` for a joined member returns the leader's
 `busy` (or its own); a disable is refused with `Busy`, as for a moving
 motor. So no member's driver is released under a group stream. Enabling a
-member never needs a refusal.
+member never needs a refusal. As built (slice 2 fix round): the same rule
+holds for every driver request (a register write and
+`kiseki/driver/configured` are `MotorActive`), in the link core and, for
+the release, again in the motion core.
 
 ### Which limit applies (DECIDED, finding 2; the mechanics PROPOSED)
 
@@ -393,8 +400,9 @@ messages at their worst case).
 ## 7. precise-ring with groups (decision 7)
 
 DECIDED: precise-ring only in the first build; live tracks only in group
-images, plain images keep today's merger and limits and stay
-byte-identical (finding 3). The structure below is PROPOSED.
+images, plain images keep today's merger and limits (finding 3; byte for
+byte against slice 2's images, decision 10). The structure below is
+PROPOSED.
 
 ### Two mergers side by side
 
@@ -584,14 +592,14 @@ PROPOSED; the builder may adjust them, not drop them).
 | 3 | `step_rate_check_uses_joined_limit`, `ztilt_correction_capped_at_split_limit` | finding 8 |
 | 3 | end to end: the Trident and `corexy-4z-ebb36` configs with their main device on precise-ring (H7) and a G0 sim config with a group: G28 and a print joined, every member on the same microstep at every sample, bit-exact; `Z_TILT_ADJUST` with a tilted bed; a fault mid-correction; the same configs on burst exactly as today; the Sovol Zero and Ender unchanged | |
 | 3 | `kiseki-config`: both errors and the index error (texts pinned), the opt-out and `group=` on a role of one, the scope (any output) | |
-| 4 | option derived only on precise-ring devices, build hash unchanged for every shipped config, `check` notes; every plain image in `fw/test-configs/` byte-identical to `main` (sections compared) | |
+| 4 | option derived only on precise-ring devices, build hash unchanged for every shipped config, `check` notes; every plain image in `fw/test-configs/` byte-identical to slice 2's (sections compared; decision 10) | |
 
 ## 10. Costs
 
 | cost | estimate |
 |---|---|
 | device flash, group images | 2.5 to 4 KiB over a plain precise-ring image (`GroupMerger` replaces `Merger`, about 1 KiB more for DIR lists and rewrites; join/split, derived positions, limit table); its `tick_end` in the tick-in-RAM list like `Merger`'s; UNMEASURED |
-| device flash, plain images | 0 (byte-identical, checked) |
+| device flash, plain images | slice 2's wire on every image: +176 to +448 bytes measured (as built: slice 2); 0 from slice 4 on (byte-identical to slice 2's, checked) |
 | source | about 300 lines of merge loop duplicated in `fw/kiseki-fw-support` until unified (section 7) |
 | device RAM | `GroupMerger<8, 5>` 2 676 bytes against `Merger`'s 1 540 (about 1.1 KiB more; schedule table alone 960: each schedule reserves `M` DIR items of 12 bytes), measured with `size_of` on the host (slice 1 as built); per member in fw-core: leader, invert bit, `K` (i64): under 100 bytes |
 | wire | one request per group at bring-up, at `enable`, at `recover` and two per Z tilt correction; Z segment traffic divided by the group size (bigfoot / 3); `Capabilities` unchanged; `get` reply 8 bytes of body |
@@ -724,6 +732,14 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
     images.** Images without a group keep today's merger and limits and
     stay byte-identical, and that is checked; no unmeasured raise on
     existing builds.
+    **DECIDED (user, 2026-12-15), after slice 2's review:** images
+    without a group compile the group code out (no follower paths, no
+    set handling in the motion core); they answer `kiseki/motor-group/get`
+    with no groups and refuse `set`, as cheaply as possible. "Byte-
+    identical" reads: plain images keep today's merger and limits; they
+    are not byte-identical to the images before slice 2 (the schema hash
+    and the `get` answer change every image), and slice 4 compares plain
+    images byte for byte against slice 2's.
 11. **`motor-offset` plugin stages** (review finding 10). **DECIDED:
     refused at configure** when the stage targets a member of a grouped
     role, with an error naming the role and pointing to the opt-out.
@@ -849,3 +865,211 @@ Implementer's choices, **PROPOSED** (not decided):
 * the DIR list per schedule is sized by the motor count `M`, not by the
   board's DIR ports (the RAM in section 10);
 * statistics and ring events count a joined group once (above).
+
+## As built: slice 2 (K-822)
+
+Reviewed and landed with K-822. Wire, fw-core and the simulator; no host
+code switches a group yet (slice 3), no firmware image has groups (slice
+4). Nothing of it has run on hardware. Open from the delta review (D1,
+K-837): a malformed `kiseki/motor-group/set` body on an image without
+groups counts as host activity.
+
+* **Wire** (`kiseki-proto`, `docs/protocol.md` "Motor groups"):
+  `MotorGroupSetEp` (`kiseki/motor-group/set`, key 0x24, counts for
+  host liveness) `MotorGroupSet { group, joined, invert }` ->
+  `Result<MotorGroupState, MotorGroupError>`; `MotorGroupGetEp`
+  (`kiseki/motor-group/get`, 0x25, a read) `()` -> `MotorGroupState
+  { groups: [u8; 4], joined, invert, limit, limit_joined }` (8 bytes of
+  body, 11 with the header; the set request 3 bytes of body);
+  `MotorGroupError { Busy, Faulted, NoSuchGroup, Mismatch, BadInvert }`;
+  `EnqueueError::Grouped`, `GroupError::Grouped`; `MAX_MOTOR_GROUPS` = 4.
+  New `SCHEMA_HASH`, `PROTOCOL_VERSION` unchanged, `Capabilities`
+  unchanged. `max_messages_fit` covers the request and both replies at
+  their worst case.
+* **Deviations from section 6**, PROPOSED: `BadInvert` is a fifth
+  `MotorGroupError` (slice 1's record: the merger's `BadInvert` needs an
+  answer of its own; checked in fw-core for the leader and outside bits,
+  in the step output for a shared DIR pin). `MotorError::Grouped` is not
+  added: no request returns it (`kiseki/motion/pos` of a member answers
+  its derived position). `GroupError::Grouped` is added for a stop group
+  naming a joined non-leader (section 8 names the refusal, not its
+  variant).
+* **Board interface** (`kiseki-fw-core` `StepOutput`): `const
+  MOTOR_GROUPS: bool = false`, `motor_groups() -> [u8; 4]`,
+  `motor_group_switch(group, Option<invert>)` (the merger's rewrite,
+  called only for an actual change with every motor idle; a refusal
+  changes nothing) and `grouping_limit(joined) -> Option<u8>`. The board
+  enforces the limit of the grouping in force in its `Late` check (the
+  simulator does; the firmware's is slice 4).
+* **Images without groups** (`MOTOR_GROUPS` false; decision 10 as the
+  user refined it on 2026-12-15): every follower path tests the constant
+  first (`MotionCore::is_follower::<H>`, and `H::MOTOR_GROUPS` in
+  `scan_starts`, `group_join`, L's enqueue and L's `busy_with_leader`),
+  so the compiler drops them; the functions that had no board type
+  (`stop_motor`, `stop_all`, `halt`, `stop_group`, `scan_starts`,
+  `motor_position`) take it as a type parameter for that. The link core
+  answers both endpoints itself, as fixed bytes through one raw reply
+  (`PLAIN_MOTOR_GROUP_SET`, `plain_motor_group_state`, pinned against
+  the encoder by `plain_answers_are_the_encoders_bytes`): `get` no group
+  and `Config::max_steps_per_tick` twice, `set` `NoSuchGroup` without
+  decoding the body (a malformed body is `NoSuchGroup` too, not
+  `DeserFailed`). The motion core never sees either request there, and
+  its set handling and the `MotorGroupState` serializer are not in the
+  image. What stays in every image: the endpoint table rows and the
+  schema (rodata, about 110 bytes), the dispatch of the two keys, the raw
+  reply (132 bytes on the EBB36), and the motor-group fields of the
+  motion core (RAM, 12 to 40 bytes; their initialisation, 20 bytes of
+  code). The choice of a trait constant: a cargo feature would be unified
+  across the workspace (the simulator turns it on) and leave the plain
+  form untested; the constant keeps both forms in one build (fw-core's
+  tests run the plain form, the simulator and `tests_motor_groups` the
+  group form).
+* **Where the state lives:** in the motion core (M), which answers both
+  requests (L forwards them, as `group/join`): joined mask, inversion
+  mask, and per follower (a joined member other than the leader) its
+  leader and `K` (i64): 66 bytes at eight motors, also in images without
+  groups (the fields are generic over the motor count, not the board;
+  their code is compiled out there, above). The follower mask is
+  published in a shared word L reads.
+* **Refusal order** (each changes nothing): `NoSuchGroup`, `BadInvert`
+  (leader or outside bits), `Faulted`, `Busy` (any motor of the device
+  busy: active, staged or queued; or a member in a stop group, except the
+  leader on a join), then repeats as they stand (a join with the same
+  mask: `Ok`, `K` kept; another mask: `Mismatch`; a split of a split
+  group: `Ok`), then the step output's refusal. So a repeated join while
+  a motor moves is `Busy`, not `Ok` (the host joins and splits only idle).
+* **The handover to L** (section 14's OPEN point, the fw-core half):
+  M applies the request in its intake with every motor idle; it stores
+  the follower word, then gives every member of the switched group a new
+  stop epoch with its position (derived for a follower), as a stop does.
+  L therefore resynchronises each member's stream tail before its next
+  segment (a split member's first stream starts from its derived
+  position), and an enqueue racing the switch is refused by the existing
+  epoch check (store-then-load fences of `stop_motor` and `enqueue`). M
+  also drops any segment that reaches a follower's ring. The leader's
+  epoch bump matters only for a stream start L checked with the follower
+  word of a split group (no member checks) while the join was still in
+  M's command ring; the boards never let that happen (L handles a request
+  only once M took the previous one in, `LinkCtx::ready`), and
+  `leader_start_racing_a_join_is_refused` forces it at a test-only
+  preemption point (`Point::GroupMembers`, after the member checks):
+  the push is stale and refused, nothing runs. The member checks
+  themselves read each member's `ENABLED` while M may apply a release of
+  that (idle) member: the same window as for a single motor's own start,
+  closed only by the host not doing both at once (review finding 7).
+* **Enqueue** (L): a follower's segment `Grouped` (read after the epoch
+  sync); a joined leader's stream start needs every member enabled
+  (`MotorDisabled`) and configured, no register write pending
+  (`DriverUnconfigured`).
+* **Busy with the leader:** a follower is busy while its leader is, for
+  every request that touches its driver: `kiseki/motor/enable` off is
+  `Busy` (the motion core), a register write and
+  `kiseki/driver/configured` either way are `MotorActive` (the link
+  core, `busy_with_leader`: the follower word, then the leader's ring and
+  status). The motion core also ignores a `Release` of a follower while
+  its leader is busy (a second guard: the driver stays on with its group;
+  the link core has already marked it unconfigured in that case, so the
+  leader's next start is refused until it is configured again). Every
+  motor-addressed request against a follower and a leader, idle and
+  moving, is pinned in `every_motor_request_against_joined_members`
+  (fw-core): a leader answers as an ungrouped motor in the same state, a
+  follower as one in its leader's state, except its own streams and stop
+  groups (`Grouped`). A follower's own `busy` (stop path, credit kicks) is
+  unchanged, so no credit is kicked for it. Review findings 2 and 3 of
+  the slice-2 review: before this, a follower's driver could be released
+  and its CHOPCONF written while its group moved.
+* **Stops, faults, host loss:** unchanged paths. A stop of the leader
+  ends the group's stream; `stop_all` gives followers their derived stop
+  position. The grouping survives a halt, a fault, a lock-out and host
+  loss; a latched fault refuses both join and split (`Faulted`), so a
+  locked-out device stays as it was until reset (slice 3: bring-up's
+  split is refused on a locked-out device, as any request there).
+* **Lock-out dropped counts:** nothing in fw-core consumes them (the
+  device's reported positions include dropped steps today, `discard_steps`
+  returns nothing). The simulator counts what the group ring drops per
+  member (`SimOutputs::discarded_steps`: motor steps handed over less
+  motor steps played), so pins + dropped = every member's steps.
+* **Simulator** (`kiseki-sim`): `SimConfig::motor_groups` (default none),
+  used only with `SimStepOutput::PreciseRing`: `timed.rs`
+  `Backend::GroupRing` runs `GroupMerger` with the same event budget and
+  RingTiming as `Backend::Ring` and the limit table `grouping_limits`; the
+  device advertises entry 0 as `Capabilities::max_steps_per_tick` (in
+  place of `SimConfig::max_steps_per_tick`) and its `Late` check follows
+  each switch. `firmware_grouping_limits(device, unavailable, output,
+  groups)` is the group branch of `firmware_step_limit` for slice 3
+  (`None` off precise-ring). Plain sims, and groups on another output,
+  are unchanged (no groups reported). Groups the merger refuses (a member
+  not driven, a motor in two groups) leave the simulated device without a
+  step output, as a bad port map does for `new_ring` today; slice 3's
+  config check refuses them first.
+* **Cost on every image** (the new schema is answered by every image,
+  section 6; no file under `fw/` changed; the group code compiled out,
+  above): flash +176 to +448 bytes over `main` (`main` at K-355,
+  2026-12-15; `cargo fw build --test-config` of every image in
+  `fw/test-configs/`, the budget's own measure: the end of the `.data`
+  load image): `ebb36-i2c-spi-adxl` +288 (116 576 of its 116 736, 160
+  bytes left), `zero-toolhead-eddy-lis2dw` +296 (111 108 of 113 049),
+  `g0-lis2dw` +416, `skr` +272, `skr-precise-ring` +304,
+  `zero-main-precise-ring` +240, `eddy-usb` (RP2040) +176; RAM +12 to +44
+  bytes on the G0 images, +8 on the RP2040, 0 on the F103 and H7. The first build of
+  this slice (the group code in every image) was +1.1 to +1.3 KiB and did
+  not link on `ebb36-i2c-spi-adxl` (740 bytes over its budget, review
+  finding 1). The section 10 figure "plain images 0" holds for slice 4's
+  comparison against this slice, not against the slices before it
+  (decision 10).
+* **Tests.** fw-core `tests_motor_groups` (a mock step output that plays
+  a joined leader's samples on every member): `motor_group_get_reports_
+  groups_and_limits`, `plain_image_has_no_groups`,
+  `group_reply_carries_grouping_limit`, `motor_group_set_idempotent`,
+  `motor_group_set_refusals` (unknown group, both `BadInvert` kinds, the
+  step output's refusal, busy moving and queued, a member in a stop group,
+  the leader may join but not split, a stop group naming a follower,
+  faulted both ways), `joined_follower_streams_refused_and_members_must_
+  be_enabled`, `joined_member_disable_refused_while_group_moves`,
+  `join_aligns_phase_without_step`, `derived_positions_across_integers`,
+  `stops_while_joined_keep_members_on_their_derived_positions` (halt, a
+  relayed stop-group stop, a fault, then split and independent moves); the
+  mirror relation (played steps = whole microsteps of the reported
+  position, every motor) is checked at every motion tick. kiseki-sim
+  `tests_motor_groups` (the real merger, ring and player in virtual time,
+  raw requests): `sim_group_ring_mirror_h7` and `_g0` (joins and splits
+  with an inverted member, the members' STEP edges on the leader's ticks,
+  the inverted one mirrored, the mirror relation on the played pins after
+  every move), `late_against_current_limit`,
+  `lock_out_drops_counted_per_member`, `plain_sims_have_no_groups`.
+  kiseki-proto `max_messages_fit` with both messages. Mutations checked:
+  no epoch bump at a switch, the inverted derivation as plain, and the
+  simulator's `Late` limit not following the switch each fail a test.
+  Fix round (fw-core `tests_motor_groups_members`, the mock with TMC2209s
+  on a bus): `every_motor_request_against_joined_members` (the table
+  above), `follower_unconfigure_refused_while_group_moves`,
+  `follower_register_write_refused_while_group_moves`,
+  `motion_core_keeps_a_moving_followers_driver`,
+  `leader_start_needs_member_drivers_configured`,
+  `motion_core_drops_a_followers_own_segment` (a white-box push at the
+  current epoch), `follower_tail_is_its_derived_position` (L's tail after
+  a join, read through `EnqueuePrep`), `leader_start_racing_a_join_is_
+  refused`, `random_sequences_keep_the_mirror` (16 fixed seeds, 40
+  actions each); `plain_image_has_no_groups` with a malformed body and
+  `plain_answers_are_the_encoders_bytes` (`tests_motor_groups`).
+  kiseki-sim: `follower_driver_kept_while_group_moves` (a simulated
+  TMC2209 on UART), `random_group_ring_h7` and `_g0` (4 seeds each, 30
+  actions, halts, the followers' STEP edges on the leader's instants),
+  `quick_switch_h7` and `_g0` (join and split the moment the core reports
+  idle). The review's four surviving mutations (the member-configured
+  check at the leader's start, the leader's epoch bump at a switch, M's
+  follower ring drain, a follower's derived stop position) each fail a
+  test now, as do the fixes of findings 2 and 3 reverted one at a time.
+* **Left for later slices** (review notes): slice 4 derives the
+  firmware's group table with the merger's own `groups_valid` (fw-core
+  trusts `motor_groups()`: disjoint groups, leader the lowest bit;
+  members past `M` are `NoSuchGroup`) and may add a `debug_assert` there.
+  A follower's derived position can leave the evaluator's position range
+  (about 2^30 microsteps) while its leader stays inside, when `K` is
+  large; the arithmetic wraps safely and such a member's segments are
+  refused after a split; not reachable on a real machine. The
+  simulator's per-member lock-out drop count (`handed - played`) is its
+  own accounting, not the merger's: slice 4's board code needs its own
+  rule, and slice 3 tests that use `discarded_steps` trust simulator
+  code.
+

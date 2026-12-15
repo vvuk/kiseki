@@ -56,6 +56,59 @@ pub(crate) enum MotionCmd {
     ClearFault,
     /// `lock_out` raised in another context.
     LockOut(Fault),
+    /// `kiseki/motor-group/set`.
+    MotorGroupSet(Header, MotorGroupSet),
+    /// `kiseki/motor-group/get`.
+    MotorGroupGet(Header),
+}
+
+/// The motor groups as M holds them (`docs/proposals/motor-groups-proposal.md`
+/// sections 4 and 5): which are joined, and per joined member other than
+/// its leader (a **follower**) its leader and its offset `K` in whole
+/// microsteps. A follower's evaluator is not run while joined: its
+/// position is derived from its leader's ([`MotionCore::motor_position`]).
+#[derive(Debug)]
+struct MotorGroups<const M: usize> {
+    /// Joined groups (bit per group).
+    joined: u8,
+    /// Inverted members (relative to their leader) of the joined groups.
+    invert: u8,
+    /// Joined members other than their leader.
+    followers: u8,
+    /// Per follower its leader's index.
+    leader: [u8; M],
+    /// Per follower `K`: plain `floor(m) - floor(l)`, inverted
+    /// `floor(m) + floor(l)` at the join (`m`, `l` the member's and the
+    /// leader's positions then).
+    k: [i64; M],
+}
+
+impl<const M: usize> MotorGroups<M> {
+    const SPLIT: Self = Self {
+        joined: 0,
+        invert: 0,
+        followers: 0,
+        leader: [0; M],
+        k: [0; M],
+    };
+
+    fn is_follower(&self, i: usize) -> bool {
+        i < 8 && self.followers & (1u8 << i) != 0
+    }
+}
+
+/// A follower's position from its leader's raw position `l` and its `K`:
+/// plain `l + K`, inverted `K - floor(l) + 1/2` (on whole microsteps, so
+/// an inverted member steps on the same samples as the leader, mirrored;
+/// `docs/proposals/motor-groups-proposal.md` section 4). Wrapping, as the
+/// evaluator's own position arithmetic.
+fn derived_position(l: kiseki_motion_eval::RawPosition, k: i64, inverted: bool) -> i128 {
+    use kiseki_motion_eval::{FRAC_BITS, ONE, whole_steps};
+    if inverted {
+        i128::from(k.wrapping_sub(whole_steps(l))).wrapping_shl(FRAC_BITS) | i128::from(ONE / 2)
+    } else {
+        l.wrapping_add(i128::from(k).wrapping_shl(FRAC_BITS))
+    }
 }
 
 /// Commands M applies per motion tick at most (bounded work); the step-2
@@ -152,6 +205,11 @@ pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
     catch_up_capped: u32,
     /// Next motor [`MotionCore::stage_one`] looks at.
     stage_rr: u8,
+    /// Motor groups (all split at boot).
+    mg: MotorGroups<M>,
+    /// [`crate::Config::max_steps_per_tick`]: the limit reported for an
+    /// image without motor groups, and where the board gives none.
+    max_steps: u8,
 }
 
 /// Largest tick parameter: wrapping tick arithmetic compares signed
@@ -162,7 +220,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     /// Not inlined, every large field a constant: built straight into the
     /// caller's result, no stack copy (`ctx::split_parts`, K-615).
     #[inline(never)]
-    pub(crate) fn new(motion_tick_ticks: u32, tick_rate_hz: u32) -> Self {
+    pub(crate) fn new(motion_tick_ticks: u32, tick_rate_hz: u32, max_steps: u8) -> Self {
         Self {
             motors: const { [const { MMotor::new() }; M] },
             pins: const { [None; P] },
@@ -187,6 +245,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             start_pops: 0,
             catch_up_capped: 0,
             stage_rr: 0,
+            mg: MotorGroups::SPLIT,
+            max_steps,
         }
     }
 
@@ -231,6 +291,41 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             .get(i)
             .is_some_and(|m| m.active || m.staged.is_some())
             || p.seg_len(i) != 0
+    }
+
+    /// Motor `i` is a joined group's follower. Always `false` on an image
+    /// without motor groups: every follower path below compiles out there.
+    #[inline(always)]
+    fn is_follower<H: StepOutput>(&self, i: usize) -> bool {
+        H::MOTOR_GROUPS && self.mg.is_follower(i)
+    }
+
+    /// [`MotionCore::busy`], a joined group's follower also while its
+    /// leader is (its driver steps with the leader's stream).
+    fn busy_with_leader<H: StepOutput>(&self, p: &MotionPort<'_, M, Q>, i: usize) -> bool {
+        self.busy(p, i)
+            || (self.is_follower::<H>(i)
+                && self
+                    .mg
+                    .leader
+                    .get(i)
+                    .is_some_and(|&l| self.busy(p, usize::from(l))))
+    }
+
+    /// Motor `i`'s raw position: its evaluator's, or for a joined
+    /// group's follower the one derived from its leader's.
+    fn motor_position<H: StepOutput>(&self, i: usize) -> kiseki_motion_eval::RawPosition {
+        let own = self.motors.get(i).map_or(0, |m| m.eval.position());
+        if !self.is_follower::<H>(i) {
+            return own;
+        }
+        let (Some(&l), Some(&k)) = (self.mg.leader.get(i), self.mg.k.get(i)) else {
+            return own;
+        };
+        let Some(lm) = self.motors.get(usize::from(l)) else {
+            return own;
+        };
+        derived_position(lm.eval.position(), k, self.mg.invert & (1u8 << i) != 0)
     }
 
     fn unavailable<H: MotionHal>(hal: &H, motor: u8) -> bool {
@@ -391,7 +486,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         let bits = self.seen_h.take(p.hw().stop.load()) | self.seen_l.take(p.lw().stop.load());
         if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT) | (1 << STOP_RELEASE)) != 0 {
             if bits & ((1 << STOP_MOTION) | (1 << STOP_HALT)) != 0 {
-                self.stop_all(p);
+                self.stop_all::<H>(p);
                 if ORDINARY_STOP_DROPS_STEPS {
                     hal.discard_steps();
                 }
@@ -426,7 +521,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         let pushes = p.lw().pushes();
         if pushes != self.seen_pushes {
             self.seen_pushes = pushes;
-            self.scan_starts(p);
+            self.scan_starts::<H>(p);
             changed = true;
         }
         if changed {
@@ -439,12 +534,19 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     /// Activate idle motors whose ring starts with a stream start of the
     /// current epoch; drop entries that cannot belong to a stream (stale
     /// epoch, or a continuation for an idle motor: pushed across a stop).
-    fn scan_starts(&mut self, p: &mut MotionPort<'_, M, Q>) {
+    fn scan_starts<H: StepOutput>(&mut self, p: &mut MotionPort<'_, M, Q>) {
+        let followers = self.mg.followers;
         for i in 0..M {
             let Some(m) = self.motors.get_mut(i) else {
                 continue;
             };
             if m.active {
+                continue;
+            }
+            // A joined follower never runs a stream of its own (L refuses
+            // them; a push racing the join carries the old epoch): drop.
+            if H::MOTOR_GROUPS && i < 8 && followers & (1u8 << i) != 0 {
+                while p.segs().pop(i).is_some() {}
                 continue;
             }
             while let Some(q) = p.segs().peek(i) {
@@ -483,7 +585,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 self.reply(p, out, &hdr, Position::RESP_ID, &res);
             }
             MotionCmd::Halt(hdr) => {
-                self.halt(p, hal.now());
+                self.halt::<H>(p, hal.now());
                 if ORDINARY_STOP_DROPS_STEPS {
                     hal.discard_steps();
                 }
@@ -499,6 +601,14 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 let res = self.motor_enable(hal, p, r, gated, writing);
                 self.reply(p, out, &hdr, MotorEnableEp::RESP_ID, &res);
             }
+            // Not while a joined follower's group moves: the link core
+            // refuses that release (`MotorActive`); kept here too so the
+            // invariant does not rest on one caller (the driver stays
+            // energised with its group; the leader's next stream start is
+            // refused while the member is unconfigured).
+            MotionCmd::Release(motor)
+                if self.is_follower::<H>(usize::from(motor))
+                    && self.busy_with_leader::<H>(p, usize::from(motor)) => {}
             MotionCmd::Release(motor) => {
                 let now = hal.now();
                 if let Some(m) = self.motors.get_mut(usize::from(motor))
@@ -511,7 +621,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             }
             MotionCmd::GroupStop(r) => {
                 let now = hal.now();
-                self.stop_group(p, r, StopCause::StopMessage, now);
+                self.stop_group::<H>(p, r, StopCause::StopMessage, now);
             }
             MotionCmd::GroupAlive(r, at) => {
                 for g in self.groups.iter_mut().flatten() {
@@ -549,7 +659,157 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 }
             }
             MotionCmd::LockOut(f) => self.lock_out(hal, p, f),
+            // Never constructed on an image without motor groups (the link
+            // core answers both requests itself there).
+            MotionCmd::MotorGroupSet(hdr, r) if H::MOTOR_GROUPS => {
+                let res = self.motor_group_set(hal, p, r);
+                self.reply(p, out, &hdr, MotorGroupSetEp::RESP_ID, &res);
+            }
+            MotionCmd::MotorGroupGet(hdr) if H::MOTOR_GROUPS => {
+                let st = self.motor_group_state(hal);
+                self.reply(p, out, &hdr, MotorGroupGetEp::RESP_ID, &st);
+            }
+            MotionCmd::MotorGroupSet(..) | MotionCmd::MotorGroupGet(_) => {}
         }
+    }
+
+    // ------------------------------------------------------------ motor groups
+
+    /// The motor groups and the grouping in force
+    /// (`kiseki/motor-group/get`, and every successful set's reply).
+    fn motor_group_state<H: MotionHal>(&self, hal: &H) -> MotorGroupState {
+        if !H::MOTOR_GROUPS {
+            return MotorGroupState {
+                groups: [0; MAX_MOTOR_GROUPS],
+                joined: 0,
+                invert: 0,
+                limit: self.max_steps,
+                limit_joined: self.max_steps,
+            };
+        }
+        let groups = hal.motor_groups();
+        let all = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| **g != 0)
+            .fold(0u8, |a, (i, _)| a | (1u8 << i));
+        MotorGroupState {
+            groups,
+            joined: self.mg.joined,
+            invert: self.mg.invert,
+            limit: hal.grouping_limit(self.mg.joined).unwrap_or(self.max_steps),
+            limit_joined: hal.grouping_limit(all).unwrap_or(self.max_steps),
+        }
+    }
+
+    /// `kiseki/motor-group/set` (`docs/proposals/motor-groups-proposal.md` section
+    /// 5): refusals first, in this order, each changing nothing:
+    /// `NoSuchGroup`, `BadInvert` (bits outside the group's followers),
+    /// `Faulted`, `Busy` (any motor of the device busy, or a member in a
+    /// stop group other than the leader on a join), then a repeat is
+    /// answered as it stands (a join with the same mask keeps `K`; with
+    /// another mask `Mismatch`; a split of a split group), then the step
+    /// output's rewrite (which may refuse, `BadInvert` for members sharing
+    /// a DIR pin). On a change: `K` per follower (join) or each
+    /// follower's evaluator at its derived position (split), and every
+    /// member's epoch bumped with its position, so L resynchronises each
+    /// member's tail and an enqueue racing the switch is refused.
+    fn motor_group_set<H: MotionHal>(
+        &mut self,
+        hal: &mut H,
+        p: &mut MotionPort<'_, M, Q>,
+        r: MotorGroupSet,
+    ) -> MotorGroupResult {
+        if !H::MOTOR_GROUPS {
+            return Err(MotorGroupError::NoSuchGroup);
+        }
+        let groups = hal.motor_groups();
+        let all: u8 = if M >= 8 {
+            u8::MAX
+        } else {
+            (1u8 << M).wrapping_sub(1)
+        };
+        let g = match groups.get(usize::from(r.group)) {
+            Some(&g) if g != 0 && g & !all == 0 => g,
+            _ => return Err(MotorGroupError::NoSuchGroup),
+        };
+        let lead_bit = g & g.wrapping_neg();
+        let lead = g.trailing_zeros() as usize;
+        let followers = g & !lead_bit;
+        if r.joined && r.invert & !followers != 0 {
+            return Err(MotorGroupError::BadInvert);
+        }
+        if self.faulted(p) {
+            return Err(MotorGroupError::Faulted);
+        }
+        if (0..M).any(|i| self.busy(p, i)) {
+            return Err(MotorGroupError::Busy);
+        }
+        let may = if r.joined { lead_bit } else { 0 };
+        if self
+            .groups
+            .iter()
+            .flatten()
+            .any(|s| s.motors & g & !may != 0)
+        {
+            return Err(MotorGroupError::Busy);
+        }
+        let bit = 1u8 << (r.group & 7);
+        let is_joined = self.mg.joined & bit != 0;
+        if r.joined && is_joined {
+            return if self.mg.invert & g == r.invert {
+                Ok(self.motor_group_state(hal))
+            } else {
+                Err(MotorGroupError::Mismatch)
+            };
+        }
+        if !r.joined && !is_joined {
+            return Ok(self.motor_group_state(hal));
+        }
+        hal.motor_group_switch(r.group, r.joined.then_some(r.invert))?;
+        if r.joined {
+            let l = self.motors.get(lead).map_or(0, |m| m.eval.whole_steps());
+            for i in 0..M.min(8) {
+                if followers & (1u8 << i) == 0 {
+                    continue;
+                }
+                let m = self.motors.get(i).map_or(0, |m| m.eval.whole_steps());
+                let inverted = r.invert & (1u8 << i) != 0;
+                if let (Some(k), Some(ld)) = (self.mg.k.get_mut(i), self.mg.leader.get_mut(i)) {
+                    *k = if inverted {
+                        m.wrapping_add(l)
+                    } else {
+                        m.wrapping_sub(l)
+                    };
+                    *ld = lead as u8;
+                }
+            }
+            self.mg.followers |= followers;
+            self.mg.invert = (self.mg.invert & !g) | r.invert;
+            self.mg.joined |= bit;
+        } else {
+            for i in 0..M.min(8) {
+                if followers & (1u8 << i) == 0 {
+                    continue;
+                }
+                let pos = self.motor_position::<H>(i);
+                if let Some(m) = self.motors.get_mut(i) {
+                    m.eval = Evaluator::new(pos);
+                }
+            }
+            self.mg.followers &= !followers;
+            self.mg.invert &= !g;
+            self.mg.joined &= !bit;
+        }
+        // The followers word before the epochs: an enqueue that sees a
+        // member's new epoch also sees whether it is a follower.
+        p.mw().set_followers(p.tok(), self.mg.followers);
+        for i in 0..M.min(8) {
+            if g & (1u8 << i) != 0 {
+                self.stop_motor::<H>(p, i);
+            }
+        }
+        Ok(self.motor_group_state(hal))
     }
 
     // ------------------------------------------------------------ requests
@@ -583,18 +843,27 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if Self::unavailable(hal, motor) {
             return Err(MotorError::Unavailable);
         }
-        let m = self
-            .motors
-            .get(usize::from(motor))
-            .ok_or(MotorError::NoSuchMotor)?;
+        let i = usize::from(motor);
+        let own = self.motors.get(i).ok_or(MotorError::NoSuchMotor)?;
+        // A joined group's follower: its derived position with the
+        // leader's stream state (the group's stream is the leader's).
+        let m = if self.is_follower::<H>(i) {
+            self.mg
+                .leader
+                .get(i)
+                .and_then(|&l| self.motors.get(usize::from(l)))
+                .unwrap_or(own)
+        } else {
+            own
+        };
         Ok(PositionReport {
             motor,
             tick: if m.active { m.last_sample } else { hal.now() },
             stream_ticks: m.stream_ticks,
             last_completed_seq: m.last_completed_seq,
-            position: m.eval.position(),
+            position: self.motor_position::<H>(i),
             moving: m.active,
-            enabled: m.enabled,
+            enabled: own.enabled,
         })
     }
 
@@ -612,7 +881,10 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         let now = hal.now();
         let faulted = self.faulted(p);
         let i = usize::from(r.motor);
-        let busy = self.busy(p, i);
+        // A joined follower counts as busy while its leader is: its driver
+        // steps with the group's stream (`docs/proposals/motor-groups-proposal.md`
+        // section 5, "Member enable and disable").
+        let busy = self.busy_with_leader::<H>(p, i);
         let m = self.motors.get_mut(i).ok_or(EnableError::NoSuchMotor)?;
         if r.enable != m.enabled {
             if r.enable && gated {
@@ -654,8 +926,13 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
 
     /// Stop motor `i`: discard its ring in O(1), publish the new epoch
     /// and the stop position (L resets its stream bookkeeping from them).
-    fn stop_motor(&mut self, p: &mut MotionPort<'_, M, Q>, i: usize) {
+    fn stop_motor<H: StepOutput>(&mut self, p: &mut MotionPort<'_, M, Q>, i: usize) {
         let had = self.busy(p, i);
+        // A joined follower's stop position is its derived one (its own
+        // evaluator is not run while joined).
+        let follower = self
+            .is_follower::<H>(i)
+            .then(|| self.motor_position::<H>(i));
         let Some(m) = self.motors.get_mut(i) else {
             return;
         };
@@ -665,7 +942,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         m.eval.stop();
         m.active = false;
         m.staged = None;
-        p.mw().publish_stop(p.tok(), i, m.eval.position());
+        p.mw()
+            .publish_stop(p.tok(), i, follower.unwrap_or_else(|| m.eval.position()));
         m.epoch = p.mw().epoch(i);
         // Store (epoch) then load (the ring's tail in `discard`), against
         // L's store (push) then load (epoch recheck in `enqueue`): with
@@ -698,16 +976,16 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         }
     }
 
-    fn stop_all(&mut self, p: &mut MotionPort<'_, M, Q>) {
+    fn stop_all<H: StepOutput>(&mut self, p: &mut MotionPort<'_, M, Q>) {
         for i in 0..M {
-            self.stop_motor(p, i);
+            self.stop_motor::<H>(p, i);
         }
     }
 
     /// Immediate halt: discard queues and scheduled toggles, and disarm
     /// every stop group and trigger. A latched fault stays latched.
-    pub(crate) fn halt(&mut self, p: &mut MotionPort<'_, M, Q>, now: Tick) {
-        self.stop_all(p);
+    pub(crate) fn halt<H: StepOutput>(&mut self, p: &mut MotionPort<'_, M, Q>, now: Tick) {
+        self.stop_all::<H>(p);
         self.clear_pins(now);
         self.groups = [None; MAX_GROUPS];
         self.refresh_hints();
@@ -723,7 +1001,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         f: Fault,
     ) {
         if f.severity >= Severity::StopMotion {
-            self.stop_all(p);
+            self.stop_all::<H>(p);
             // Pending timed steps: dropped only where the firmware no
             // longer trusts itself (a lock-out, set before this call) or
             // releases the drivers (Shutdown); an ordinary fault lets
@@ -826,6 +1104,11 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         }
         if r.motors & Self::unavailable_mask(hal) != 0 {
             return Err(GroupError::Unavailable);
+        }
+        // A stop group names a joined motor group by its leader: stopping
+        // the leader stops the group's stream.
+        if H::MOTOR_GROUPS && r.motors & self.mg.followers != 0 {
+            return Err(GroupError::Grouped);
         }
         if r.keepalive_ticks > MAX_PARAM_TICKS {
             return Err(GroupError::BadParameter);
@@ -992,7 +1275,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             let mut any = false;
             for i in 0..M.min(8) {
                 if g.motors & (1u8 << i) != 0 && self.busy(p, i) {
-                    self.stop_motor(p, i);
+                    self.stop_motor::<H>(p, i);
                     any = true;
                 }
             }
@@ -1008,7 +1291,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     }
 
     /// Stop the member motors of arming `r` now, once.
-    fn stop_group(
+    fn stop_group<H: StepOutput>(
         &mut self,
         p: &mut MotionPort<'_, M, Q>,
         r: GroupRef,
@@ -1031,7 +1314,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         let mask = g.motors;
         for i in 0..M.min(8) {
             if mask & (1u8 << i) != 0 {
-                self.stop_motor(p, i);
+                self.stop_motor::<H>(p, i);
             }
         }
     }
@@ -1403,7 +1686,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 *slot = Some(g);
             }
             if let Some(cause) = stop {
-                self.stop_group(p, g.id, cause, now);
+                self.stop_group::<H>(p, g.id, cause, now);
                 changed = true;
             }
             if let Some((eddy_probe, code, detail)) = eddy_probe_fault {

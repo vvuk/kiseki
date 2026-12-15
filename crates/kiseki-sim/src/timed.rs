@@ -21,6 +21,9 @@
 //! when it is played, up to one motion tick before its recorded time (the
 //! simulated endstops read that count).
 
+use kiseki_fw_support::motor_group::{
+    GROUPINGS, GroupMerger, MAX_MOTOR_GROUPS, RewriteError, RingChip, grouping_limits,
+};
 use kiseki_fw_support::step_event_ring::{
     EventRing, MAX_STEP_PORTS, MergeStats, Merger, RING_EVENTS, RingPlayer, RingTiming, g0_ring,
     h7_ring,
@@ -199,6 +202,20 @@ enum Backend {
         ring: Box<EventRing<RING_EVENTS, PORTS>>,
         player: RingPlayer<PORTS>,
     },
+    /// Precise-ring with motor groups (`docs/proposals/motor-groups-proposal.md`
+    /// section 7): the group image's merger, one schedule per joined
+    /// group, the limit table of its groupings.
+    GroupRing {
+        merger: Box<GroupMerger<MOTORS, PORTS>>,
+        ring: Box<EventRing<RING_EVENTS, PORTS>>,
+        player: RingPlayer<PORTS>,
+        limits: [u8; GROUPINGS],
+        /// Motor steps handed over (a joined leader's sample counts once
+        /// per member) and played: their difference is what a lock-out
+        /// drops, every member counted.
+        handed: u64,
+        played: u64,
+    },
 }
 
 pub(crate) struct TimedSim {
@@ -303,6 +320,104 @@ impl TimedSim {
         }
     }
 
+    /// Precise-ring with motor groups: as [`TimedSim::new_ring`] with the
+    /// `groups` (motor masks, every group split) of the `driven` motors
+    /// (mask), the merger [`GroupMerger`] and the limit table of every
+    /// grouping ([`grouping_limits`]; entry 0, the boot grouping, is the
+    /// device's advertised limit). `None` where `new_ring` is, or for
+    /// groups the merger refuses.
+    pub(crate) fn new_group_ring(
+        spec: SimTimedSpec,
+        motion_tick_ticks: u32,
+        driven: u8,
+        step_port: &[usize],
+        groups: [u8; MAX_MOTOR_GROUPS],
+        now: Tick,
+    ) -> Option<Self> {
+        let b: [MotorBits; MOTORS] = core::array::from_fn(bits);
+        let port: [usize; MOTORS] =
+            core::array::from_fn(|m| step_port.get(m).copied().unwrap_or(0));
+        if port.iter().any(|p| *p >= PORTS) {
+            return None;
+        }
+        let words: [[u32; PORTS]; MOTORS] = core::array::from_fn(|m| {
+            let mut w = [0u32; PORTS];
+            w[port[m]] = b[m].step;
+            w
+        });
+        let timing = if spec.h7 {
+            RingTiming::for_h7(8_000_000)
+        } else {
+            RingTiming::for_tick(8_000_000)
+        };
+        let (chip, budget) = group_ring_model(spec.h7, driven, step_port);
+        let merger =
+            GroupMerger::with_ports(b, words, driven, groups, motion_tick_ticks, timing, budget)?;
+        let mut t = Self::with(
+            Backend::GroupRing {
+                merger: Box::new(merger),
+                ring: Box::default(),
+                player: RingPlayer::new(timing),
+                limits: grouping_limits(chip, driven, &groups),
+                handed: 0,
+                played: 0,
+            },
+            spec,
+            motion_tick_ticks,
+            now,
+        );
+        t.io.port = port;
+        t.ring_lead = timing.lead;
+        Some(t)
+    }
+
+    /// The motor groups (all zero without the group merger).
+    pub(crate) fn motor_groups(&self) -> [u8; MAX_MOTOR_GROUPS] {
+        match &self.backend {
+            Backend::GroupRing { merger, .. } => *merger.groups(),
+            _ => [0; MAX_MOTOR_GROUPS],
+        }
+    }
+
+    /// The limit with the groups of `joined` joined (group merger only).
+    pub(crate) fn grouping_limit(&self, joined: u8) -> Option<u8> {
+        match &self.backend {
+            Backend::GroupRing { limits, .. } => {
+                limits.get(usize::from(joined) % GROUPINGS).copied()
+            }
+            _ => None,
+        }
+    }
+
+    /// Join (`Some(invert)`) or split group `group` in the merger
+    /// (fw-core's `StepOutput::motor_group_switch`); the limit of the new
+    /// grouping.
+    pub(crate) fn motor_group_switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<u8, kiseki_proto::MotorGroupError> {
+        use kiseki_proto::MotorGroupError as E;
+        let Backend::GroupRing { merger, limits, .. } = &mut self.backend else {
+            return Err(E::NoSuchGroup);
+        };
+        let g = usize::from(group);
+        match join {
+            Some(invert) => merger.join(g, invert),
+            None => merger.split(g),
+        }
+        .map_err(|e| match e {
+            RewriteError::NoSuchGroup => E::NoSuchGroup,
+            RewriteError::Busy => E::Busy,
+            RewriteError::Mismatch => E::Mismatch,
+            RewriteError::BadInvert => E::BadInvert,
+        })?;
+        Ok(limits
+            .get(usize::from(merger.joined()) % GROUPINGS)
+            .copied()
+            .unwrap_or(1))
+    }
+
     pub(crate) fn push(
         &mut self,
         motor: u8,
@@ -317,6 +432,19 @@ impl TimedSim {
                 let _ = filler.push(&**q, usize::from(motor), steps, chord, at);
             }
             Backend::Ring { merger, .. } => merger.stage(usize::from(motor), steps, chord, at),
+            Backend::GroupRing { merger, handed, .. } => {
+                // A joined leader's sample steps every member.
+                let m = usize::from(motor);
+                let joined = merger.joined();
+                let members = merger
+                    .groups()
+                    .iter()
+                    .enumerate()
+                    .find(|(g, mask)| joined & (1 << g) != 0 && mask.trailing_zeros() as usize == m)
+                    .map_or(1, |(_, mask)| u64::from(mask.count_ones()));
+                *handed += u64::from(steps.unsigned_abs()) * members;
+                merger.stage(m, steps, chord, at);
+            }
         }
     }
 
@@ -334,6 +462,11 @@ impl TimedSim {
                 }
             }
             Backend::Ring { merger, ring, .. } => {
+                if merger.tick_end(&**ring, now) {
+                    ring.arm_idle(io, self.ring_lead);
+                }
+            }
+            Backend::GroupRing { merger, ring, .. } => {
                 if merger.tick_end(&**ring, now) {
                     ring.arm_idle(io, self.ring_lead);
                 }
@@ -373,12 +506,20 @@ impl TimedSim {
                 Backend::Interval { q, player, .. } => {
                     player.service::<STATS_FULL, MOTORS, SimIo>(q, &mut self.io, &self.shared)
                 }
-                Backend::Ring { ring, player, .. } => player
-                    .service::<STATS_FULL, RING_EVENTS, SimIo>(&**ring, &mut self.io, &self.shared),
+                Backend::Ring { ring, player, .. } | Backend::GroupRing { ring, player, .. } => {
+                    player.service::<STATS_FULL, RING_EVENTS, SimIo>(
+                        &**ring,
+                        &mut self.io,
+                        &self.shared,
+                    )
+                }
             };
             if out == Outcome::Idle {
                 self.io.armed = None;
             }
+        }
+        if let Backend::GroupRing { played, .. } = &mut self.backend {
+            *played += self.io.out.len() as u64;
         }
         out.append(&mut self.io.out);
     }
@@ -399,6 +540,24 @@ impl TimedSim {
                 let d = player.drop_all(&**ring);
                 ring.steps_in(d) + merger.clear()
             }
+            Backend::GroupRing {
+                merger,
+                ring,
+                player,
+                handed,
+                played,
+                ..
+            } => {
+                // As the board; the count per member (the ring's and the
+                // merger's count a joined group's step once): everything
+                // handed over and not played.
+                let d = player.drop_all(&**ring);
+                let _ = ring.steps_in(d);
+                let _ = merger.clear();
+                let gone = handed.saturating_sub(*played);
+                *handed = *played;
+                u32::try_from(gone).unwrap_or(u32::MAX)
+            }
         }
     }
 
@@ -408,6 +567,7 @@ impl TimedSim {
         match &self.backend {
             Backend::Interval { filler, .. } => filler.stats.lost,
             Backend::Ring { merger, .. } => merger.stats.lost,
+            Backend::GroupRing { merger, .. } => merger.stats.lost,
         }
     }
 
@@ -423,7 +583,29 @@ impl TimedSim {
                 play: player.stats,
                 ring: Some(merger.stats),
             },
+            Backend::GroupRing { merger, player, .. } => TimedStats {
+                fill: FillStats::default(),
+                play: player.stats,
+                ring: Some(merger.stats),
+            },
         }
+    }
+}
+
+/// The precise-ring model of a group image for the `driven` motors
+/// (mask) on `step_port` (per motor its STEP port; empty: one port): the
+/// chip for the limit table and the merger's event budget (the player's
+/// cost and the STEP ports only, the same for every grouping: section 7).
+pub(crate) fn group_ring_model(h7: bool, driven: u8, step_port: &[usize]) -> (RingChip, u32) {
+    let n = driven.count_ones().max(1);
+    if h7 {
+        let ports = step_port.iter().max().map_or(1, |p| *p as u32 + 1);
+        (
+            RingChip::H7 { step_ports: ports },
+            h7_ring(n, n, ports).event_budget,
+        )
+    } else {
+        (RingChip::G0, g0_ring(n, n).event_budget)
     }
 }
 

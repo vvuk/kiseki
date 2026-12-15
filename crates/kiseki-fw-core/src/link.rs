@@ -41,6 +41,18 @@ use serde::Serialize;
 /// stores) before the enqueue is refused as retryable.
 const SYNC_EPOCH_TRIES: usize = 64;
 
+/// The encoded [`MotorGroupResult`] an image without motor groups answers
+/// every `kiseki/motor-group/set` with: `Err(NoSuchGroup)` (postcard: the
+/// `Err` variant, then the error's; pinned by a test against the encoder).
+pub(crate) const PLAIN_MOTOR_GROUP_SET: [u8; 2] = [1, 2];
+
+/// The encoded [`MotorGroupState`] of an image without motor groups: no
+/// group, none joined or inverted, `limit` for both limits (every field a
+/// plain byte; pinned by a test against the encoder).
+pub(crate) const fn plain_motor_group_state(limit: u8) -> [u8; 8] {
+    [0, 0, 0, 0, 0, 0, limit, limit]
+}
+
 /// What L needs of the board.
 pub trait LinkHal:
     Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds + Accelerometers
@@ -160,6 +172,12 @@ impl<const M: usize> EnqueuePrep<M> {
     pub(crate) fn work_at(&self, motor: u8, seg: Segment) -> Option<SegmentWork> {
         let tail = (*self.tails.get(usize::from(motor))?)?;
         Some(SegmentWork::compute(motor, tail, seg))
+    }
+
+    /// The tail known for `motor`.
+    #[cfg(test)]
+    pub(crate) fn tail(&self, motor: u8) -> Option<i128> {
+        *self.tails.get(usize::from(motor))?
     }
 
     pub(crate) fn set_tail(&mut self, motor: u8, tail: i128) {
@@ -404,6 +422,33 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             seq_no: req.seq_no,
         };
         self.send(out, &hdr, body);
+    }
+
+    /// [`Self::reply`] with a body already encoded.
+    fn reply_raw(&mut self, out: &mut impl Outbox, req: &Header, key: WireKey, body: &[u8]) {
+        let hdr = Header {
+            key,
+            seq_no: req.seq_no,
+        };
+        let ok = match out.grant() {
+            Ok(buf) => {
+                let n = hdr
+                    .write_to_slice(buf)
+                    .map(|h| (h, h.saturating_add(body.len())));
+                match n.and_then(|(h, n)| Some((buf.get_mut(h..n)?, n))) {
+                    Some((dst, n)) => {
+                        dst.copy_from_slice(body);
+                        out.commit(n);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Err(_) => false,
+        };
+        if !ok {
+            self.tx_dropped = self.tx_dropped.saturating_add(1);
+        }
     }
 
     fn send<T: Serialize>(&mut self, out: &mut impl Outbox, hdr: &Header, body: &T) -> bool {
@@ -885,6 +930,31 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             });
         } else if *k == GroupListEp::REQ_ID {
             self.forward_m(p, out, Some(&hdr), MotionCmd::List(hdr));
+        } else if !H::MOTOR_GROUPS
+            && (*k == MotorGroupSetEp::REQ_ID || *k == MotorGroupGetEp::REQ_ID)
+        {
+            // An image without motor groups: both answered here, M not
+            // involved, as fixed bytes (no serializer for them in the
+            // image): `get` no group and the configured limit twice, `set`
+            // refused `NoSuchGroup` without decoding its body (a malformed
+            // one is refused the same way).
+            let l = self.cfg.max_steps_per_tick;
+            let st = plain_motor_group_state(l);
+            let (key, body) = if *k == MotorGroupGetEp::REQ_ID {
+                (MotorGroupGetEp::RESP_ID, &st[..])
+            } else {
+                (MotorGroupSetEp::RESP_ID, &PLAIN_MOTOR_GROUP_SET[..])
+            };
+            self.reply_raw(out, &hdr, key, body);
+        } else if *k == MotorGroupSetEp::REQ_ID {
+            req!(MotorGroupSet, |r| self.forward_m(
+                p,
+                out,
+                Some(&hdr),
+                MotionCmd::MotorGroupSet(hdr, r)
+            ));
+        } else if *k == MotorGroupGetEp::REQ_ID {
+            self.forward_m(p, out, Some(&hdr), MotionCmd::MotorGroupGet(hdr));
         } else if *k == InputReadEp::REQ_ID {
             let count = hal.input_count();
             let configured = self.inputs_configured;
@@ -1155,6 +1225,35 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             .is_some_and(|p| p.job.motor == motor && p.job.write.is_some())
     }
 
+    /// The followers of `motor` when it leads a joined motor group
+    /// (`followers`: M's word of every joined group's followers), else 0.
+    fn joined_followers_of<H: LinkHal>(hal: &H, followers: u8, motor: u8) -> u8 {
+        // An empty group's `trailing_zeros` is 8: it leads nothing.
+        hal.motor_groups()
+            .iter()
+            .find(|g| g.trailing_zeros() == u32::from(motor))
+            .map_or(0, |g| g & followers)
+    }
+
+    /// [`Self::busy`], a joined group's follower also while its leader is:
+    /// its driver steps with the group's stream (the leader's). Only
+    /// [`Self::busy`] on an image without motor groups.
+    fn busy_with_leader<H: LinkHal>(hal: &H, p: &LinkPort<'_, M, Q>, i: usize) -> bool {
+        if Self::busy(p, i) {
+            return true;
+        }
+        if !H::MOTOR_GROUPS || i >= 8 {
+            return false;
+        }
+        let bit = 1u8 << i;
+        p.mw().followers() & bit != 0
+            && hal
+                .motor_groups()
+                .iter()
+                .find(|g| *g & bit != 0)
+                .is_some_and(|g| Self::busy(p, g.trailing_zeros() as usize))
+    }
+
     fn motor_enabled(p: &LinkPort<'_, M, Q>, i: usize) -> bool {
         i < M && p.mw().status(i) & ENABLED != 0
     }
@@ -1225,7 +1324,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         // registers (user decision 2026-12-06), which keep it configured.
         let i = usize::from(r.motor);
         let retune = r.write.is_some() && Self::motor_enabled(p, i);
-        if r.write.is_some() && Self::busy(p, i) {
+        if r.write.is_some() && Self::busy_with_leader(hal, p, i) {
             return Err(DriverError::MotorActive);
         }
         if retune && !Self::retune_register(driver.kind, r.reg) {
@@ -1330,7 +1429,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         self.driver_info(hal, r.motor)?;
         let writing = self.write_pending(r.motor);
         let i = usize::from(r.motor);
-        let busy = Self::busy(p, i);
+        let busy = Self::busy_with_leader(hal, p, i);
         let enabled = p.mw().status(i) & ENABLED != 0;
         let m = self.motors.get_mut(i).ok_or(DriverError::NoSuchMotor)?;
         if busy {
@@ -1440,6 +1539,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         if Self::unavailable(hal, r.motor) {
             return Err(EnqueueError::Unavailable);
         }
+        // A joined group's follower takes no stream of its own (read
+        // after the epoch sync: M stores the word before it bumps the
+        // epochs of a switch).
+        if H::MOTOR_GROUPS && r.motor < 8 && p.mw().followers() & (1u8 << r.motor) != 0 {
+            return Err(EnqueueError::Grouped);
+        }
         if r.motor < 8 {
             let g = p.mw().groups();
             let bit = 1u32 << r.motor;
@@ -1477,6 +1582,23 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
         crate::preempt::point(crate::preempt::Point::IdleCheck);
         let status = p.mw().status(i);
         let idle = status & ACTIVE == 0 && queued == 0;
+        // A joined group's stream (to its leader) steps every member:
+        // each must be enabled and configured, as the leader.
+        if H::MOTOR_GROUPS && r.start.is_some() {
+            let members = Self::joined_followers_of(hal, p.mw().followers(), r.motor);
+            for j in 0..M.min(8) as u8 {
+                if members & (1u8 << j) == 0 {
+                    continue;
+                }
+                if self.gated(hal, j) || self.write_pending(j) {
+                    return Err(EnqueueError::DriverUnconfigured);
+                }
+                if p.mw().status(usize::from(j)) & ENABLED == 0 {
+                    return Err(EnqueueError::MotorDisabled);
+                }
+            }
+            crate::preempt::point(crate::preempt::Point::GroupMembers);
+        }
         let m = self.motors.get_mut(i).ok_or(EnqueueError::NoSuchMotor)?;
         let restart = idle && r.start.is_some();
         if r.start.is_some() && !idle {

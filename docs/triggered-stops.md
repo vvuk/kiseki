@@ -199,7 +199,7 @@ The trigger tick is the first tick of the run at `level` that lasted
 `from_tick`: the trigger is armed just before the move and watched from then.
 
 `GroupError`: `NoSuchMotor`, `NoSuchInput`, `MotorInOtherGroup`, `NoSlot`,
-`AlreadyTriggered`, `GroupBusy`, `AlreadyJoined`, `AlreadyArmed`, `MotorBusy`, `BadParameter`, `Faulted`, `InputNotConfigured` (input not configured with `kiseki/input/cfg`).
+`AlreadyTriggered`, `GroupBusy`, `AlreadyJoined`, `AlreadyArmed`, `MotorBusy`, `BadParameter`, `Faulted`, `InputNotConfigured` (input not configured with `kiseki/input/cfg`), `Grouped` (a joined motor group's non-leader).
 Also: `EnqueueError::{GroupStopped, GroupNotArmed}`, `StopCause::Disarm`,
 `FaultSource::Group(g)`, `FaultCode::KeepaliveLost`, `Capabilities::{inputs,
 groups}`.
@@ -220,6 +220,13 @@ groups}`.
   trigger is `AlreadyArmed`. Arming a trigger on a leftover slot is
   `GroupBusy`. `kiseki/group/list` reports the armings held, so the host
   can disarm leftovers.
+* **Motor groups** (`docs/proposals/motor-groups-proposal.md`, slice 2): a member of
+  a joined motor group other than its leader cannot join a stop group
+  (`GroupError::Grouped`); a stop group names a joined group by its
+  leader, and stopping the leader stops the group's one stream (every
+  member on the same sample). A join or split of a motor group is refused
+  while a member is in a stop group (`MotorGroupError::Busy`; the leader
+  may be in one for a join).
 * **Parameter bounds** (`BadParameter`): `keepalive_ticks`, `alive_ticks`
   and `min_ticks` must be below 2^31 (wrapping tick arithmetic compares
   signed differences); a nonzero `alive_ticks` must be at least 1 ms of

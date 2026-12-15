@@ -111,6 +111,8 @@ impl SchemaFile {
                 ep::<LedInfoEp>(),
                 ep::<AccelConfigEp>(),
                 ep::<AccelStreamEp>(),
+                ep::<MotorGroupSetEp>(),
+                ep::<MotorGroupGetEp>(),
             ],
             topics_out: vec![
                 tp::<FaultTopic>(),

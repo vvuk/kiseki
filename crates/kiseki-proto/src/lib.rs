@@ -370,6 +370,10 @@ pub enum EnqueueError {
     /// The motor has a driver register bus and its driver has not been
     /// configured since boot ([`DriverConfiguredEp`]).
     DriverUnconfigured,
+    /// The motor is a member of a joined motor group other than its
+    /// leader ([`MotorGroupSetEp`]): the group's stream goes to the
+    /// leader; split the group first.
+    Grouped,
 }
 
 /// Credit wake-up (device -> host topic). Not sent per segment: the
@@ -500,6 +504,68 @@ pub enum EnableError {
     /// Enable while a driver register write to this motor is in progress.
     DriverBusy,
 }
+
+// ---------------------------------------------------------------- motor groups
+
+/// Most motor groups one device has (`docs/proposals/motor-groups-proposal.md`
+/// section 7: the joined-group mask is 4 bits).
+pub const MAX_MOTOR_GROUPS: usize = 4;
+
+/// Request of [`MotorGroupSetEp`]: join or split motor group `group`
+/// (`docs/proposals/motor-groups-proposal.md` section 5). Accepted only with every
+/// motor of the device idle; a device boots with every group split and
+/// never switches on its own.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotorGroupSet {
+    /// Group index (< [`MAX_MOTOR_GROUPS`]; [`MotorGroupState::groups`]).
+    pub group: u8,
+    /// Join (`true`) or split.
+    pub joined: bool,
+    /// Join only: the members whose direction is inverted relative to the
+    /// leader (motor mask: each member's `invert-direction` XOR the
+    /// leader's). Never the leader's bit, never a motor outside the group.
+    pub invert: u8,
+}
+
+/// Reply of [`MotorGroupSetEp`] and [`MotorGroupGetEp`]: the device's
+/// motor groups and the grouping in force.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotorGroupState {
+    /// Member mask of each group (leader: the lowest bit); all zero on an
+    /// image without motor groups.
+    pub groups: [u8; MAX_MOTOR_GROUPS],
+    /// Joined groups (bit per group).
+    pub joined: u8,
+    /// Inverted members of the joined groups (motor mask, relative to
+    /// their leader).
+    pub invert: u8,
+    /// Step limit of the grouping in force (the rule of
+    /// [`Capabilities::max_steps_per_tick`], which holds the boot
+    /// grouping's).
+    pub limit: u8,
+    /// Step limit with every group joined.
+    pub limit_joined: u8,
+}
+
+/// Why a [`MotorGroupSetEp`] was refused (nothing changed).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotorGroupError {
+    /// A motor of the device has a stream running, staged or queued, or a
+    /// member is in a stop group (only a joined group's leader may be).
+    Busy,
+    /// A fault is latched.
+    Faulted,
+    /// No such group (or the image has none).
+    NoSuchGroup,
+    /// A join of a joined group with another `invert` (split first).
+    Mismatch,
+    /// `invert` names the leader or a motor outside the group, or inverts
+    /// one of two members that share a DIR pin relative to the other.
+    BadInvert,
+}
+
+/// Response of [`MotorGroupSetEp`].
+pub type MotorGroupResult = Result<MotorGroupState, MotorGroupError>;
 
 // ---------------------------------------------------------------- host-loss watchdog
 
@@ -1477,6 +1543,10 @@ pub enum GroupError {
     /// latest sample is older than its `stale_ticks` or carries an error:
     /// nothing was armed.
     EddyProbeNotReady,
+    /// A motor is a member of a joined motor group other than its leader
+    /// ([`MotorGroupSetEp`]): a stop group names a joined group by its
+    /// leader.
+    Grouped,
 }
 
 /// Why a group's motors stopped.
@@ -3129,6 +3199,9 @@ kiseki_endpoints! {
     // Accelerometer (0x3c..; resonance measurement, ksk-qrcv).
     0x3c AccelConfigEp: AccelConfig => AccelConfigResult, "kiseki/accel/cfg", Counts;
     0x3d AccelStreamEp: AccelStream => AccelStreamResult, "kiseki/accel/stream", Counts;
+    // Motor groups (0x24..; docs/proposals/motor-groups-proposal.md section 6).
+    0x24 MotorGroupSetEp: MotorGroupSet => MotorGroupResult, "kiseki/motor-group/set", Counts;
+    0x25 MotorGroupGetEp: () => MotorGroupState, "kiseki/motor-group/get", Never;
 }
 
 kiseki_topics! {
@@ -3409,6 +3482,8 @@ mod tests {
             ("kiseki/pin/toggle", Counts),
             ("kiseki/sensor/cfg", Counts),
             ("kiseki/motion/start", Counts),
+            ("kiseki/motor-group/get", Never),
+            ("kiseki/motor-group/set", Counts),
             ("kiseki/motion/enq", Counts),
             ("kiseki/motion/end", Counts),
             ("kiseki/motion/pos", Never),
@@ -3610,6 +3685,35 @@ mod tests {
             uid_hash: u64::MAX,
         };
         assert!(encode(&mut buf, Describe::RESP_ID, 0, &info).is_ok());
+        // Motor groups (`docs/proposals/motor-groups-proposal.md` section 6): the
+        // request and both replies at their worst case.
+        let set = MotorGroupSet {
+            group: u8::MAX,
+            joined: true,
+            invert: u8::MAX,
+        };
+        assert!(encode(&mut buf, MotorGroupSetEp::REQ_ID, 0, &set).is_ok());
+        let st = MotorGroupState {
+            groups: [u8::MAX; MAX_MOTOR_GROUPS],
+            joined: u8::MAX,
+            invert: u8::MAX,
+            limit: u8::MAX,
+            limit_joined: u8::MAX,
+        };
+        let ok: MotorGroupResult = Ok(st);
+        assert!(encode(&mut buf, MotorGroupSetEp::RESP_ID, 0, &ok).is_ok());
+        assert!(encode(&mut buf, MotorGroupGetEp::RESP_ID, 0, &st).is_ok());
+        // The body is 8 bytes (every field a plain byte, no varint).
+        let n = encode_with_header(
+            &mut buf,
+            &Header {
+                key: MotorGroupGetEp::RESP_ID,
+                seq_no: VarSeq::Seq1(0),
+            },
+            &st,
+        )
+        .unwrap();
+        assert_eq!(n, 3 + 8);
         let id = Identity {
             protocol_version: u16::MAX,
             schema_hash: u64::MAX,

@@ -183,10 +183,14 @@ history at revision `d90c92ab`.
   groups in the first build; on every other step output a group runs
   ungrouped, as before, with no refusal. The live-track merger exists
   only in images with `motor-groups`; images without a group keep
-  today's merger and limits, byte-identical and checked, until a
-  measurement justifies unifying them. A `motor-offset` plugin stage on a
-  motor of a grouped role is refused at configure, pointing to the
-  opt-out (user, 2026-12-14).
+  today's merger and limits until a measurement justifies unifying them.
+  A `motor-offset` plugin stage on a motor of a grouped role is refused
+  at configure, pointing to the opt-out (user, 2026-12-14). Images
+  without a group compile the group code out and only answer the
+  motor-group `get` (no groups) and refuse `set`; they are not
+  byte-identical to the images before motor groups (the new endpoints
+  and schema hash are in every image), and slice 4 compares them byte for
+  byte against slice 2's (user, 2026-12-15).
 
 ## Firmware and step output
 

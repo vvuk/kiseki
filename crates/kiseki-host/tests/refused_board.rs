@@ -290,6 +290,8 @@ fn a_debug_tool_polling_every_read_does_not_keep_outputs_on() {
                     c.send_request::<EddyProbeStatsEp>(&0).unwrap();
                 } else if id == LedInfoEp::REQ_ID {
                     c.send_request::<LedInfoEp>(&()).unwrap();
+                } else if id == MotorGroupGetEp::REQ_ID {
+                    c.send_request::<MotorGroupGetEp>(&()).unwrap();
                 } else {
                     panic!("read endpoint {} not polled", e.path);
                 }

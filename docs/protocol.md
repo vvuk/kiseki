@@ -271,6 +271,8 @@ and invalidates users' configs. Golden vectors: UID `00 01 .. 0b` ->
 | `kiseki/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
 | `kiseki/bootloader/enter` (key 0x1e) | `BootloaderEnter { magic }` (`BOOTLOADER_MAGIC` = 0x4B53424C) | `Result<BootloaderAck { kind: BootloaderKind, reboot_after_ms }, BootloaderError>` |
 | `kiseki/system/info` (key 0x1f) | `()` | `SystemInfo { bootloader: BootloaderKind, reset_cause: ResetCause, watchdog, bench }` |
+| `kiseki/motor-group/set` (key 0x24) | `MotorGroupSet { group, joined, invert }` | `Result<MotorGroupState, MotorGroupError>` (section "Motor groups") |
+| `kiseki/motor-group/get` (key 0x25) | `()` | `MotorGroupState { groups: [u8; 4], joined, invert, limit, limit_joined }` |
 | `kiseki/system/timing` (key 0x21) | `TimingReq { page, reset }` | `Result<TimingPage, TimingError>` (`Costs { period, ticks, tick, fast, chore_max, chore_typical }`, `Waits { late_max, lost, rx_dropped, late_site, holds, overruns, tripped }` or `Motion { start_fast, plain_fast, start_ticks, seg, rx_bad, tx_dropped, rx_reset }`; see "Timing pages") |
 
 Thermal endpoints (keys 0x28..; section "Thermal" below):
@@ -561,6 +563,71 @@ operation). There is no capability tier (dropped, see
   hardware test 26). The device does not enforce it.
 - Host loss releases them after a timeout (protocol 9, below).
 
+## Motor groups (2026-12-15, version not bumped)
+
+`docs/proposals/motor-groups-proposal.md` (design and decisions; K-809, slice 2
+K-822). A **motor group** is a set of motors of one device that take
+identical steps (the Z motors of a gantry); its **leader** is its lowest
+motor. **Joined**, the group runs one segment stream, sent to the leader,
+and the step output plays it on every member (a member inverted relative
+to the leader with its DIR swapped); **split**, every member is a motor
+of its own. Only images with motor groups have any (today: none built;
+the simulator's precise-ring devices with `SimConfig::motor_groups`).
+
+- `kiseki/motor-group/get` (0x25, a read): `MotorGroupState { groups,
+  joined, invert, limit, limit_joined }`: the member mask of each of up to
+  `MAX_MOTOR_GROUPS` (4) groups (all zero on an image without groups), the
+  joined groups (bit per group), the inverted members of the joined
+  groups (motor mask, relative to their leader), the step limit of the
+  grouping in force and the limit with every group joined. 8 bytes of
+  body. An image without groups reports both limits as
+  `Capabilities::max_steps_per_tick` (the link core answers both
+  endpoints there itself, as fixed bytes).
+- `kiseki/motor-group/set` (0x24, counts): `MotorGroupSet { group, joined,
+  invert }` joins or splits one group; the reply is the new state, its
+  `limit` the one the planner uses from then on. `invert` (read only on a
+  join): each member's `invert-direction` XOR the leader's.
+- Refusals, checked in this order, each changing nothing:
+  `NoSuchGroup` (an empty or missing group; every set on an image
+  without groups, whose body is then not decoded: a malformed one is
+  answered `NoSuchGroup` too, not `DeserFailed`); `BadInvert` (`invert` names the leader or a motor
+  outside the group); `Faulted` (a latched fault, either way); `Busy` (any
+  motor of the device has a stream running, staged or queued, or a member
+  is in a stop group, armed or not, except the leader on a join). Then a
+  repeat is answered as it stands (a join with the same `invert` keeps
+  every member's offset; with another `invert` `Mismatch`; a split of a
+  split group). Last the step output's rewrite, which refuses `BadInvert`
+  for two members on one DIR pin with one inverted relative to the other.
+- Boot: every group split; the device never switches on its own. A
+  fault, a halt, a stop or host loss leaves the grouping as it is.
+- **Positions.** A join keeps every member's whole microsteps (no step):
+  a plain member takes `K = floor(m) - floor(l)` and reports `l + K`
+  (the leader's fraction); an inverted member takes `K = floor(m) +
+  floor(l)` and reports `K - floor(l) + 1/2`. While joined
+  `kiseki/motion/pos` of a member answers that derived position with the
+  leader's `tick`, `stream_ticks`, `last_completed_seq` and `moving` (its
+  own `enabled`). A split makes the derived position the member's own.
+  Every join and split ends each member's stream bookkeeping at its
+  position (as a stop does: a new epoch), so the next stream starts from
+  there.
+- While joined: a member other than the leader (a **follower**) takes no
+  segment (`EnqueueError::Grouped`) and cannot join a stop group
+  (`GroupError::Grouped`; a stop group names a joined group by its
+  leader, stopping the group). Everything else addressed to a follower is
+  answered as for a motor of its own in its leader's state: while the
+  leader is busy (a stream running, staged or queued) its release
+  (`kiseki/motor/enable` off) is `Busy`, and a register write
+  (`kiseki/driver/reg`) and `kiseki/driver/configured` (either way) are
+  `MotorActive`; idle, they are accepted as for any idle motor (a retune
+  register on an enabled follower, its release, marking it unconfigured,
+  which releases it). The motion core also ignores a driver release of a
+  follower while its leader is busy, should one reach it. Reads
+  (`kiseki/driver/reg` without a write, `kiseki/driver/info`,
+  `kiseki/motion/pos`) are always answered. A joined leader's stream
+  start needs every follower enabled (`MotorDisabled`) and configured,
+  with no register write pending (`DriverUnconfigured`, checked first).
+  The board's `Late` check uses the limit in force.
+
 ## Host-loss watchdog (protocol 9)
 
 User decision (DECIDED 2026-11-27, blt-pqc3): motors are released on host
@@ -727,8 +794,8 @@ it gates enable and heater commands. Tests:
 
 | class | messages |
 |---|---|
-| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `eddy-probe/cfg`, `eddy-probe/stream`, `accel/cfg`, `accel/stream`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
-| never (reads) | `identify`, `describe`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info` |
+| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `eddy-probe/cfg`, `eddy-probe/stream`, `accel/cfg`, `accel/stream`, `motor-group/set`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
+| never (reads) | `identify`, `describe`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info`, `motor-group/get` |
 | on write | `driver/reg` (a write counts, a read does not), `host/timeout` (a set counts, a query does not) |
 
 - **Who sends the lifeline.** A `kiseki_host::Client` made a session
@@ -1506,6 +1573,10 @@ also runs (one implementation). **Not run on hardware**
   been disarmed (a stream start that arrives after the trigger must not run).
 - `GroupNotArmed`: stream start on a member of a group that cannot stop it
   yet (no first keepalive, or no local trigger for a keepalive-less group).
+- `Grouped`: any segment for a member of a joined motor group other than
+  its leader (section "Motor groups"). A stream start for a joined group's
+  leader also needs every member enabled (`MotorDisabled`) and configured
+  (`DriverUnconfigured`).
 - `StartInPast`: start tick already passed. `BadSegment`: order above
   `max_segment_order` or outside evaluator ranges (validated once, at
   enqueue, against the queue tail position: [motion.md](motion.md)

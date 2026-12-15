@@ -127,6 +127,10 @@ mod tests_host;
 #[cfg(test)]
 mod tests_led;
 #[cfg(test)]
+mod tests_motor_groups;
+#[cfg(test)]
+mod tests_motor_groups_members;
+#[cfg(test)]
 mod tests_prepared;
 #[cfg(test)]
 mod tests_schedule;
@@ -366,6 +370,40 @@ pub trait StepOutput {
     /// it with `Unavailable`. Default: every motor is available.
     fn motor_available(&self, _motor: u8) -> bool {
         true
+    }
+    /// The image has motor groups (`docs/proposals/motor-groups-proposal.md`):
+    /// `false` (the default) compiles fw-core's group code out (join and
+    /// split, every follower path); the link core then answers
+    /// `kiseki/motor-group/set` with `NoSuchGroup` and
+    /// `kiseki/motor-group/get` with no group, as fixed bytes.
+    const MOTOR_GROUPS: bool = false;
+    /// The image's motor groups (only read with
+    /// [`StepOutput::MOTOR_GROUPS`]): member masks of the driven motors
+    /// 0..8, at most [`kiseki_proto::MAX_MOTOR_GROUPS`], no motor in two,
+    /// the leader the lowest bit; 0 for an unused slot. Fixed for the
+    /// image's life. Default: none.
+    fn motor_groups(&self) -> [u8; kiseki_proto::MAX_MOTOR_GROUPS] {
+        [0; kiseki_proto::MAX_MOTOR_GROUPS]
+    }
+    /// Join (`Some(invert)`, the members inverted relative to the leader)
+    /// or split (`None`) motor group `group` in the step output: the
+    /// schedule table and the tracks' handover. Called by the motion core
+    /// with every motor idle, only for an actual change (fw-core keeps
+    /// the grouping and answers repeats itself). A refusal changes
+    /// nothing. Default: `NoSuchGroup`.
+    fn motor_group_switch(
+        &mut self,
+        _group: u8,
+        _join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        Err(kiseki_proto::MotorGroupError::NoSuchGroup)
+    }
+    /// The step limit (`Capabilities::max_steps_per_tick`'s rule) with the
+    /// groups of mask `joined` joined; `None`: [`Config::max_steps_per_tick`]
+    /// (default). The board enforces the limit of the grouping in force
+    /// (its `Late` check).
+    fn grouping_limit(&self, _joined: u8) -> Option<u8> {
+        None
     }
 }
 
@@ -708,7 +746,11 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             hal,
             sh: Shared::new(),
             defer_link: false,
-            m: MotionCore::new(cfg.motion_tick_ticks, cfg.tick_rate_hz),
+            m: MotionCore::new(
+                cfg.motion_tick_ticks,
+                cfg.tick_rate_hz,
+                cfg.max_steps_per_tick,
+            ),
             h: HouseCore::new(boot, cfg.tick_rate_hz, cfg.motion_tick_ticks, cfg.watchdog),
             l: LinkCore::new(cfg),
         };
@@ -1013,7 +1055,7 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     pub fn halt(&mut self) {
         let now = self.hal.now();
         let mut mp = self.sh.motion();
-        self.m.halt(&mut mp, now);
+        self.m.halt::<H>(&mut mp, now);
         if motion::ORDINARY_STOP_DROPS_STEPS {
             self.hal.discard_steps();
         }

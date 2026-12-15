@@ -159,6 +159,57 @@ pub fn firmware_step_output(
     }
 }
 
+/// The driven motors 0..8 of a simulated device (mask).
+fn sim_driven_mask(res: &SimResources) -> u8 {
+    (0..res.motors.len().min(8))
+        .filter(|&i| res.unavailable_motors & (1 << i) == 0)
+        .fold(0u8, |a, i| a | (1 << i))
+}
+
+/// The limit table of a motor-group image for `device` (the group branch
+/// of [`firmware_step_limit`], `docs/proposals/motor-groups-proposal.md` section
+/// 7): entry `j` the step limit with the groups of mask `j` joined, entry
+/// 0 the boot grouping (every group split), computed as the simulated
+/// device does ([`SimConfig::motor_groups`]). `None` for an output
+/// without groups (only precise-ring carries them), a chip the firmware
+/// does not build, or groups the merger refuses (a member not driven, a
+/// motor in two groups).
+pub fn firmware_grouping_limits(
+    device: &kiseki_board::Device<'_>,
+    unavailable: u8,
+    output: SimStepOutput,
+    groups: [u8; kiseki_proto::MAX_MOTOR_GROUPS],
+) -> Option<[u8; kiseki_fw_support::motor_group::GROUPINGS]> {
+    let SimStepOutput::PreciseRing(_) = output else {
+        return None;
+    };
+    let h7 = firmware_is_h7(device)?;
+    let n = device.board.steppers().count().min(8);
+    let driven = (0..n)
+        .filter(|&i| unavailable & (1 << i) == 0)
+        .fold(0u8, |a, i| a | (1 << i));
+    if !kiseki_fw_support::motor_group::groups_valid(8, driven, &groups) {
+        return None;
+    }
+    // The STEP ports of the driven motors (`tables::step_ports`).
+    let ports: Vec<usize> = {
+        let mut cs: Vec<char> = device
+            .board
+            .steppers()
+            .enumerate()
+            .filter(|(i, _)| *i < 8 && driven & (1 << i) != 0)
+            .filter_map(|(_, (_, s))| s.step.pin.as_str().chars().nth(1))
+            .collect();
+        cs.sort_unstable();
+        cs.dedup();
+        (0..cs.len()).collect()
+    };
+    let (chip, _) = timed::group_ring_model(h7, driven, &ports);
+    Some(kiseki_fw_support::motor_group::grouping_limits(
+        chip, driven, &groups,
+    ))
+}
+
 /// Per motor its STEP port index for the precise-ring simulation: the
 /// sorted STEP ports of the driven motors (`tables::step_ports`), an
 /// unused motor 0. Empty with the synthetic pin map (one port).
@@ -697,6 +748,16 @@ pub struct SimConfig {
     /// neopixel pin ([`SimOutputs::leds`]); `false`: none, the device is
     /// inert and reports no chain.
     pub neopixel: bool,
+    /// Motor groups (`docs/proposals/motor-groups-proposal.md`; motor masks, the
+    /// leader the lowest bit, at most four, none sharing a motor): used
+    /// only with [`SimStepOutput::PreciseRing`], where the device runs
+    /// them as a group image does (the group merger, every group split at
+    /// boot, the limit of the grouping in force reported and enforced,
+    /// `Capabilities::max_steps_per_tick` the boot grouping's in place of
+    /// [`SimConfig::max_steps_per_tick`]). All zero (default): none; on
+    /// every other output the groups are ignored, as the firmware builds
+    /// them for precise-ring only.
+    pub motor_groups: [u8; kiseki_proto::MAX_MOTOR_GROUPS],
     /// The firmware's transmit path (a bounded queue drained at a limited
     /// rate, as USB CDC-ACM's IN endpoint drains `TX_SLOTS`), or `None`
     /// (default): everything a service produced is sent at once.
@@ -866,6 +927,7 @@ impl Default for SimConfig {
             tx: None,
             step_output: SimStepOutput::Burst,
             neopixel: false,
+            motor_groups: [0; kiseki_proto::MAX_MOTOR_GROUPS],
         }
     }
 }
@@ -1659,6 +1721,31 @@ impl StepOutput for SimHal {
     fn motor_available(&self, motor: u8) -> bool {
         motor >= 8 || self.resources.unavailable_motors & (1 << motor) == 0
     }
+    /// The simulator is one image for every config: the groups follow
+    /// [`SimConfig::motor_groups`] (precise-ring only).
+    const MOTOR_GROUPS: bool = true;
+    fn motor_groups(&self) -> [u8; kiseki_proto::MAX_MOTOR_GROUPS] {
+        self.timed
+            .as_ref()
+            .map_or([0; kiseki_proto::MAX_MOTOR_GROUPS], |t| t.motor_groups())
+    }
+    /// The group merger's rewrite; the `Late` check follows the new
+    /// grouping's limit, as a group image's board code.
+    fn motor_group_switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        let t = self
+            .timed
+            .as_mut()
+            .ok_or(kiseki_proto::MotorGroupError::NoSuchGroup)?;
+        self.max_steps = t.motor_group_switch(group, join)?;
+        Ok(())
+    }
+    fn grouping_limit(&self, joined: u8) -> Option<u8> {
+        self.timed.as_ref()?.grouping_limit(joined)
+    }
     /// The driver table ([`SimResources::motors`]); none on a bench image.
     fn driver(&self, motor: u8) -> Option<DriverInfo> {
         if self.bench {
@@ -2318,6 +2405,17 @@ impl<const M: usize> CoreN<M> {
                     timed::TimedSim::new(spec, cfg.motion_tick_ticks, hooks.clock.now())
                         .map(Box::new)
                 }
+                SimStepOutput::PreciseRing(spec) if cfg.motor_groups != [0; 4] => {
+                    timed::TimedSim::new_group_ring(
+                        spec,
+                        cfg.motion_tick_ticks,
+                        sim_driven_mask(&cfg.resources),
+                        &ring_step_ports(&cfg.resources),
+                        cfg.motor_groups,
+                        hooks.clock.now(),
+                    )
+                    .map(Box::new)
+                }
                 SimStepOutput::PreciseRing(spec) => {
                     // The event budget of the firmware's model for the
                     // driven motors (as `firmware_step_limit`).
@@ -2336,6 +2434,13 @@ impl<const M: usize> CoreN<M> {
             },
         };
         let mut hal = hal;
+        // A group image advertises its boot grouping's limit and enforces
+        // the limit of the grouping in force.
+        let max_steps = match hal.timed.as_ref().and_then(|t| t.grouping_limit(0)) {
+            Some(l) => l,
+            None => cfg.max_steps_per_tick,
+        };
+        hal.max_steps = max_steps;
         // One `Shared` per simulated device, split once as the firmware does
         // at boot (leaked: a device lives for its thread).
         let sh: &'static mut kiseki_fw_core::Shared<M, SIM_QUEUE> = Box::leak(Box::default());
@@ -2350,7 +2455,7 @@ impl<const M: usize> CoreN<M> {
                 max_segment_order: 3,
                 // The receive limit is the link's: 255 on CAN, more elsewhere.
                 max_message: u16::try_from(mtu).unwrap_or(u16::MAX),
-                max_steps_per_tick: cfg.max_steps_per_tick,
+                max_steps_per_tick: max_steps,
                 // Entering the bootloader makes the simulated device go away
                 // (its loop ends and drops the link).
                 bootloader: kiseki_proto::BootloaderKind::Simulated,
@@ -3364,6 +3469,9 @@ pub fn spawn_pty(cfg: SimConfig) -> Result<PtySim, SimError> {
         _slave: slave,
     })
 }
+
+#[cfg(test)]
+mod tests_motor_groups;
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)]
