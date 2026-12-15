@@ -540,6 +540,120 @@ fn cancel_inside_a_macro_loop() {
     down(m, sim);
 }
 
+/// A macro called by a file line, its steps slow moves (10 s each): a
+/// cancel 5 s in, between two steps with the planner full, is acted on
+/// within about 100 ms as between file lines (K-826; was: when the queue
+/// took the next step's move, about 10.9 s).
+#[test]
+fn a_cancel_between_macro_steps_with_the_planner_full_is_acted_on_within_100_ms() {
+    let cfg = config(
+        "room",
+        &mac(
+            "SLOW",
+            "
+        G1 X150 F600
+        G1 X50 F600
+        G1 X150 F600
+        G1 X50 F600",
+        ),
+    );
+    let (m, sim) = up(&cfg, 94);
+    Interpreter::default()
+        .run(&m, "G28\nG1 Z5 F3000\nM400\n".as_bytes(), |_| {})
+        .unwrap();
+    let clk = m.clock().clone();
+    let j = Job::from_text(
+        "room.gcode",
+        "G1 X50 Y50 F6000\nSLOW\nG1 X20 F6000\n".into(),
+        JobOptions {
+            status_interval: Duration::from_millis(100),
+            ..JobOptions::default()
+        },
+    );
+    let h = j.handle();
+    let t0 = clk.now();
+    let cancel = {
+        let clk = clk.clone();
+        m.clock()
+            .spawn("room-test", move || {
+                clk.sleep(Duration::from_secs(5));
+                h.cancel();
+            })
+            .unwrap()
+    };
+    let mut cancelling_at = None;
+    let r = j.run(&m, |s: &JobStatus| {
+        if s.state == JobState::Cancelling && cancelling_at.is_none() {
+            cancelling_at = Some(clk.elapsed(t0));
+        }
+    });
+    cancel.join().unwrap();
+    assert_eq!(r.status.state, JobState::Cancelled, "{:?}", r.output);
+    let at = cancelling_at.expect("never Cancelling");
+    assert!(
+        at < Duration::from_millis(5300),
+        "the cancel at 5 s was acted on only at {at:?}"
+    );
+    down(m, sim);
+}
+
+/// A macro job paused in the drain before its `M400`: the executed point
+/// (`done`) never goes backwards (K-819 delta review D2: it went to the
+/// call line's start, 0 lines, while Paused), and the macro's progress
+/// is kept.
+#[test]
+fn a_macro_job_paused_before_m400_keeps_its_done_point() {
+    let body = "
+        G28
+        G1 X50 Y50 Z5 F6000
+        PROGRESS {0.5} half
+        G1 X150 F600
+        M400
+        PROGRESS {0.9} nearly
+        G1 X60 F6000";
+    let cfg = config("mjpause", &mac("MJ", body));
+    let (m, sim) = up(&cfg, 7);
+    let j = Job::macro_call(
+        "MJ",
+        JobOptions {
+            status_interval: Duration::from_millis(100),
+            ..JobOptions::default()
+        },
+    );
+    let h = j.handle();
+    let (mut asked, mut resumed, mut paused_seen) = (false, false, false);
+    let mut paused_since = None::<Duration>;
+    let mut last_done = (0usize, 0u64);
+    let mut backwards = Vec::new();
+    let r = j.run(&m, |st: &JobStatus| {
+        if !asked
+            && st.read.progress.is_some_and(|p| p >= 0.5)
+            && st.elapsed > Duration::from_secs(1)
+        {
+            asked = true;
+            h.pause();
+        }
+        let d = (st.done.lines, st.done.bytes);
+        if d < last_done {
+            backwards.push((format!("{:?}", st.state), last_done, d));
+        }
+        last_done = d;
+        if st.state == JobState::Paused {
+            paused_seen = true;
+            assert_eq!(st.done.progress, Some(0.5), "{st:?}");
+            let p = *paused_since.get_or_insert(st.paused);
+            if st.paused >= p + Duration::from_secs(1) && !resumed {
+                resumed = true;
+                h.resume();
+            }
+        }
+    });
+    assert!(paused_seen, "never Paused");
+    assert_eq!(r.status.state, JobState::Done, "{:?}", r.output);
+    assert!(backwards.is_empty(), "done went backwards: {backwards:?}");
+    down(m, sim);
+}
+
 /// The shipped tower (from `ender3-skr-mini-eddy.kdl`) as the job on the
 /// simulated Ender: runs to the end; the advance set at each layer is the
 /// formula's; the filament fed is the geometry's; progress rises to 1;

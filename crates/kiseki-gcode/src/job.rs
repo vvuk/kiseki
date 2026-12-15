@@ -39,9 +39,16 @@
 //! cancel lands within the commit horizon (250 ms) of its end, heaters
 //! still on (tens of seconds on long slow moves; user decision
 //! 2026-12-15, K-825 won't do). The emergency stop halts at once.
-//! Between lines a runner blocked in `queue_move` sees the cancel only
-//! when the queue takes the move, up to about one move later (K-826,
-//! open).
+//! With the planner full, the runner waits for queue room in 100 ms steps
+//! with the flags looked at between them, before it reads a line, runs a
+//! macro step, queues an arc chord or a progress mark (K-826): a cancel,
+//! pause or console line is seen within 100 ms, not when the queue takes
+//! the next move. Not so inside a command queued in several items: every
+//! extruding move longer than 1 s (queued in 1 s pieces: slow perimeters,
+//! purge lines, not only long E-only moves), a move cut at the bed mesh,
+//! a retraction with its hop. The runner waits inside the queue between
+//! those items, so a request is seen at the command's end (0.9 to 9 s on
+//! 10 s extruding moves; K-835).
 
 use crate::extents::{ExtentsScan, PrintArea};
 use crate::objects::{Gate, ObjectBounds, ObjectCell, ObjectCommand, ObjectView};
@@ -783,7 +790,7 @@ impl Runner<'_> {
         self.refresh(cb, true);
         let mut raw = Vec::new();
         loop {
-            match self.check(cb) {
+            match self.room(cb) {
                 Flow::Go => {}
                 f => return f,
             }
@@ -799,7 +806,7 @@ impl Runner<'_> {
             self.read.bytes += n as u64;
             self.read.lines += 1;
             let line_no = self.read.lines;
-            let new_layer = self.layer_of(&buf);
+            let mut new_layer = self.layer_of(&buf);
             let called = crate::macros::called(&self.m.config().macros, &buf);
             let r = if let Some((def, args)) = called {
                 let r = match args {
@@ -826,8 +833,8 @@ impl Runner<'_> {
                         let e_before = self.it.e;
                         match self.exec(c, cb) {
                             Ok(Flow::Go) => {
-                                if move_z && !self.layer_comments {
-                                    self.z_layer(e_before);
+                                if move_z && !self.layer_comments && self.z_layer(e_before) {
+                                    new_layer = true;
                                 }
                                 Ok(())
                             }
@@ -846,6 +853,10 @@ impl Runner<'_> {
             }
             self.since_mark += 1;
             if new_layer || self.since_mark >= MARK_EVERY_LINES {
+                match self.room(cb) {
+                    Flow::Go => {}
+                    f => return f,
+                }
                 self.mark();
             }
             self.refresh(cb, false);
@@ -857,12 +868,44 @@ impl Runner<'_> {
         {
             return self.fail(e.to_string());
         }
+        match self.room(cb) {
+            Flow::Go => {}
+            f => return f,
+        }
         self.mark();
         // The motion still queued runs out with cancel, pause and console
         // lines served, as between lines (K-819).
         match self.drain(cb) {
             Ok(f) => f,
             Err(e) => self.fail(e.to_string()),
+        }
+    }
+
+    /// Between lines, macro steps, arc chords and before a mark: act on
+    /// the flags ([`Self::check`]), then wait until the queue takes one
+    /// more item, looking at the flags again every [`POLL`] (K-826). With
+    /// the planner full, the next item is queued only when it fits, so the
+    /// runner never sits inside a queue call for a whole move: a cancel,
+    /// pause or console line is seen within [`POLL`]. Same rule as the
+    /// queue's own wait ([`Machine::wait_queue_room`]), so the items queued
+    /// are the same; but a line is read and planned only once it fits, so
+    /// a factor or G-code offset set from the API meanwhile applies from
+    /// that line (one move sooner than when the runner blocked inside the
+    /// queue). A command queued in several items (every extruding move
+    /// longer than 1 s, in 1 s pieces; a move cut at the bed mesh's cells;
+    /// a retraction with its hop) still waits inside the queue between its
+    /// items (K-835): it is never split by a pause or a console line, and
+    /// a request is seen at its end.
+    fn room(&mut self, cb: &mut dyn FnMut(&JobStatus)) -> Flow {
+        loop {
+            match self.check(cb) {
+                Flow::Go => {}
+                f => return f,
+            }
+            if self.m.wait_queue_room(POLL) {
+                return Flow::Go;
+            }
+            self.refresh(cb, false);
         }
     }
 
@@ -917,8 +960,8 @@ impl Runner<'_> {
             // Before every step (each `next` does one): cancel, pause and
             // console lines (`check`), then the machine (a fault or an
             // emergency stop ends the job even inside a loop with no
-            // command lines).
-            match self.check(cb) {
+            // command lines). With the planner full, wait for room here.
+            match self.room(cb) {
                 Flow::Go => {}
                 f => {
                     run.unwind(&mut self.it);
@@ -930,6 +973,7 @@ impl Runner<'_> {
                 return Ok(Flow::Fail(why));
             }
             let word = self.state_word();
+            let mut new_layer = false;
             let r: Result<(), String> = match run.next(self.m, &mut self.it, word) {
                 Ok(None) => return Ok(Flow::Go),
                 Ok(Some(y @ (Yield::Line(_) | Yield::Command(..)))) => match y.parsed() {
@@ -941,9 +985,8 @@ impl Runner<'_> {
                         let e_before = self.it.e;
                         match self.exec(c, cb) {
                             Ok(Flow::Go) => {
-                                if move_z && !self.layer_comments {
-                                    self.z_layer(e_before);
-                                }
+                                new_layer =
+                                    move_z && !self.layer_comments && self.z_layer(e_before);
                                 Ok(())
                             }
                             Ok(f) => {
@@ -972,6 +1015,16 @@ impl Runner<'_> {
                 let at = run.location();
                 run.unwind(&mut self.it);
                 return Err(fail(format!("{at}: {e}")));
+            }
+            if new_layer {
+                match self.room(cb) {
+                    Flow::Go => {}
+                    f => {
+                        run.unwind(&mut self.it);
+                        return Ok(f);
+                    }
+                }
+                self.mark();
             }
             self.refresh(cb, false);
         }
@@ -1067,7 +1120,7 @@ impl Runner<'_> {
                 };
                 let mut run = self.it.arc_begin(self.m, xyz, e, feed, centre, clockwise)?;
                 while self.it.arc_step(self.m, &mut run)? {
-                    match self.check(cb) {
+                    match self.room(cb) {
                         Flow::Go => {}
                         f => return Ok(f),
                     }
@@ -1248,8 +1301,9 @@ impl Runner<'_> {
                 return self.fail(e.to_string());
             }
             // Paused in the drain before a flush command: that line has
-            // not run yet (a macro job keeps its own progress).
-            self.done_set(if self.in_flush {
+            // not run yet. A macro job's `line_start` is before its one
+            // call line: its done point stays (its progress is its own).
+            self.done_set(if self.in_flush && !self.opts.macro_job {
                 FilePoint {
                     progress: self.read.progress,
                     ..self.line_start
@@ -1560,18 +1614,24 @@ impl Runner<'_> {
 
     /// Without layer comments: a new layer starts at the first extruding
     /// move at a Z above the current layer's (z-hops do not extrude).
-    fn z_layer(&mut self, e_before: f64) {
+    /// Returns whether the layer changed; the caller queues the mark after
+    /// [`Self::room`], as for every mark (the move just queued may have
+    /// filled the planner).
+    fn z_layer(&mut self, e_before: f64) -> bool {
         if self.it.e <= e_before + 1e-9 {
-            return;
+            return false;
         }
-        let Ok(q) = self.m.queued_pose() else { return };
+        let Ok(q) = self.m.queued_pose() else {
+            return false;
+        };
         // A z-hop of G10 is not a layer.
         let z = q[2] - self.it.hop;
         if self.layer_z.is_none_or(|l| z > l + 1e-6) {
             self.layer_z = Some(z);
             self.read.layer = Some(self.read.layer.unwrap_or(0) + 1);
-            self.mark();
+            return true;
         }
+        false
     }
 
     /// Queue a marker: when print time reaches it, the executed view is

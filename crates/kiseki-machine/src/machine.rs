@@ -2213,7 +2213,8 @@ impl Machine {
     /// returns once the move is queued: the motion thread plans it with
     /// lookahead and streams it continuously with its neighbours
     /// (`docs/host-architecture.md`, "Print-time queue"). Blocks while the
-    /// queue is full. A refusal (limits, not homed, bad numbers, cold
+    /// queue is full ([`Machine::wait_queue_room`] waits for room in
+    /// bounded steps instead). A refusal (limits, not homed, bad numbers, cold
     /// extrusion) queues nothing and leaves queued motion running to its
     /// end at rest. One command thread is assumed. Planned with the
     /// toolhead limits in force ([`Machine::set_toolhead_limits`]).
@@ -2549,8 +2550,8 @@ impl Machine {
     /// whole: the move under way finishes, and one more if the stop lands
     /// within the commit horizon of its end. On long slow moves that is
     /// tens of seconds; during the last queued move nothing is stopped.
-    /// Decided (user, 2026-12-15, K-825 won't do); [`Machine::abort`] is
-    /// the stop that halts at once.
+    /// Decided (user, 2026-12-15, K-825 won't do); the emergency stop,
+    /// [`Machine::halt`], is the one that halts at once.
     pub fn stop_motion(&self, reason: &str) -> Result<(), MachineError> {
         {
             let g = lock(&self.inner);
@@ -2907,6 +2908,55 @@ impl Machine {
         self.push_with(item, g0, sg, self.cornering)
     }
 
+    /// Whether the queue takes one more item now: fewer than `cap` items
+    /// pending, and the pending motion below [`crate::PENDING_AHEAD`] or
+    /// fewer than two items.
+    fn has_room(s: &crate::queue::QueueState, cap: usize) -> bool {
+        if s.pending.len() >= cap {
+            return false;
+        }
+        // Two items always fit: a long move must not be committed as the
+        // last one (planned to rest) while the next waits.
+        if s.pending.len() < 2 {
+            return true;
+        }
+        // Time backpressure: keep the motion queued ahead of the devices
+        // bounded (pause latency), see `PENDING_AHEAD`.
+        let waiting: f64 = s
+            .pending
+            .iter()
+            .map(|i| match i {
+                Item::Move(m) => crate::queue::min_duration(m),
+                Item::Action(..) => 0.0,
+            })
+            .sum();
+        waiting < crate::queue::PENDING_AHEAD.as_secs_f64()
+    }
+
+    /// Wait at most `wait` until the queue takes one more item (move,
+    /// dwell or action) without blocking; queues nothing. `true`: there is
+    /// room now, or the next queue call returns at once anyway (a queue
+    /// stop to report, the machine not Ready); `false`: still full. A
+    /// caller that must look at other things while the planner is full
+    /// (the job runner: cancel, pause, console lines) waits here in short
+    /// steps instead of inside [`Machine::queue_move`]; with one command
+    /// thread, the queue call that follows a `true` does not block for its
+    /// first item. Same rule as the blocking wait inside every queue call.
+    /// A `true` holds only for one producer: if another thread (a jog
+    /// from the API) queues in between, the next queue call blocks as it
+    /// would have without this wait (latency only, nothing wrong queued).
+    pub fn wait_queue_room(&self, wait: Duration) -> bool {
+        let cap = self.qopts.pending.max(1);
+        if self.state() != State::Ready {
+            return true;
+        }
+        self.queue
+            .wait_timeout(wait, |s| {
+                (s.stopped.is_some() || Self::has_room(s, cap)).then_some(())
+            })
+            .is_some()
+    }
+
     /// [`Machine::push`] with the cornering parameters of the toolhead
     /// limits the move was planned under ([`ToolheadLimits::cornering`]).
     fn push_with(
@@ -2930,22 +2980,7 @@ impl Machine {
                 if sg.is_some_and(|sg| sg != s.shaping_gen) {
                     return Some(Ok(false));
                 }
-                if s.pending.len() >= cap {
-                    return None;
-                }
-                // Time backpressure: keep the motion queued ahead of the
-                // devices bounded (pause latency), see `PENDING_AHEAD`.
-                let waiting: f64 = s
-                    .pending
-                    .iter()
-                    .map(|i| match i {
-                        Item::Move(m) => crate::queue::min_duration(m),
-                        Item::Action(..) => 0.0,
-                    })
-                    .sum();
-                // Two items always fit: a long move must not be committed
-                // as the last one (planned to rest) while the next waits.
-                if s.pending.len() >= 2 && waiting >= crate::queue::PENDING_AHEAD.as_secs_f64() {
+                if !Self::has_room(s, cap) {
                     return None;
                 }
                 let it = item.take()?;

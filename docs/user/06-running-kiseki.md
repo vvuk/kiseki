@@ -368,14 +368,21 @@ ks print small-print.gcode
 ### Pause, cancel and how a job ends
 
 * **Pause.** No further line is read. Motion that is already queued runs
-  out, which takes up to about 3 s. Heaters keep their targets. The
-  toolhead is not parked, retracted or lifted.
+  out, which takes up to about 3 s with ordinary print moves. With long
+  slow moves (a Z lift, a purge) a pause takes at least as long as a
+  cancel: every move already queued runs, a few of them at most.
+  Heaters keep their targets. The toolhead is not parked, retracted or
+  lifted.
 * **Cancel.** Motion stops along the path. The move under way finishes
   first, and one more if the cancel comes just before its end: on a long
   slow move (a Z lift, a purge) that can take tens of seconds, with the
   heaters still on. Use the emergency stop to halt at once. Then heaters
   and fans are turned off. The motors stay enabled and the axes stay
   homed.
+* **When the request is seen.** Normally within about 0.1 s (the job
+  shows Pausing or Cancelling). During an extruding move longer than
+  about 1 s (a slow perimeter, a purge line), only at that move's end:
+  up to several seconds.
 * **End states.** A job ends as done, cancelled or failed. A job fails on
   a G-code error or a refused line, which leaves the machine ready, or on
   a fault, which leaves it faulted with the heaters off.

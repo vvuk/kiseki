@@ -2439,9 +2439,36 @@ goes on with the drain (after the last line: the job ends Done).
   lifts, purge or E-only moves, low M220) that is tens of seconds, up to
   about a minute. This is decided (user, 2026-12-15, K-825 won't do):
   planning does not cut a committed move for a cancel; the emergency stop
-  halts at once. Between lines, a runner blocked in `queue_move` sees the
-  cancel or pause only once the queue takes the move, up to about one
-  move later (K-826, open); during a drain it is seen within `POLL`.
+  halts at once.
+* **Seen within `POLL`:** cancel, pause and console lines are looked at
+  between lines, macro steps and arc chords, and every `POLL` (100 ms)
+  while the runner waits: in a drain, a heat wait, and for queue room
+  (K-826). With the planner full, `Runner::room` waits for room in `POLL`
+  steps (`Machine::wait_queue_room`, the queue's own rule, nothing
+  queued) with `check` between them, before it reads the next line, runs
+  a macro step, queues an arc chord or a progress mark (including the
+  layer mark of a file without `;LAYER:` comments, where the layer is
+  found by Z); so the runner is never inside a queue call for a whole
+  move. The queue's room rule is unchanged: the items queued are the same
+  (test: an uninterrupted job's committed trapezoids and wire segments
+  are those of the blocking runner, by digest; in virtual time, so it
+  shows the same items and planning, not real-time equivalence). A line
+  is now read and planned only once it fits, so a speed or flow factor
+  or a G-code offset set from the API while the planner is full applies
+  from that line, one move sooner than before.
+* **Not within `POLL`: every extruding move longer than 1 s.** An
+  extruding move longer than `EXTRUDE_PIECE` (1 s) is queued in 1 s
+  pieces, and the runner waits inside the queue between them. That is
+  every slow extruding move, not only long E-only ones: a first-layer
+  perimeter (200 mm at 20 mm/s), a purge line, any extruding move at a
+  low M220. A cancel, pause or console line that comes meanwhile is seen
+  at that move's end: on a file of 100 mm extruding moves at 10 mm/s, a
+  cancel took 0.9 to 9 s to reach Cancelling (K-826 review, finding 1),
+  against 6 to 65 ms for the same moves without extrusion. Likewise for
+  the other commands queued in several items (a move cut at the bed
+  mesh's cells, a retraction with its hop, an exclude-object rejoin).
+  Open: K-835 (let a request wake the runner between pieces). A pause or
+  a console line never splits a move either way.
 * **End states:** Done: motion finished, then every heater and free fan
   off (normally the file's end code did it already), motors as the file
   left them. Failed on a G-code error or refusal: motion stopped as for a
