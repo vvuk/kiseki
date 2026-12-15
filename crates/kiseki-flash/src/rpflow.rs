@@ -140,6 +140,8 @@ pub(crate) fn run(
         crate::katflow::unconfirmable(env, &name, &reasons)?;
         return Ok(crate::flow::prechecked(&name));
     }
+    // Before the notice that says the reset is about to happen (K-776).
+    crate::flow::stop_if_interrupted(env, &name)?;
     env.gap();
     env.notice(&format!(
         "Rebooting into the RP2040 ROM to write {} pages in {} sectors",

@@ -91,7 +91,10 @@ confirmation. Without a terminal, name the target explicitly (`--port`,
 
 Ctrl-C stops the write cleanly and leaves the board in its bootloader.
 With a debug probe, the first Ctrl-C lets the current write finish and
-stops before the reset; a second one stops at once.
+stops before the reset; a second one stops at once. A Ctrl-C before the
+board is reset (during `probe-rs list` or the chip UID read through the
+probe) stops the run there with nothing touched (exit 2), whatever
+`--yes` says.
 
 ## Every device in one run
 

@@ -218,6 +218,8 @@ pub trait Env: kiseki_term::Term {
     /// Whether the user interrupted the run (SIGINT, SIGTERM or SIGHUP)
     /// while an external tool ran. A signal during `probe-rs download` is
     /// held until the write ends; the flow then stops before the reset.
+    /// One counted before the confirmation (the probe's UID read) stops
+    /// the flow there, nothing touched (K-776).
     fn interrupted(&self) -> bool {
         false
     }

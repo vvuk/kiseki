@@ -1450,3 +1450,27 @@ fn precheck_stops_before_the_bootloader_request() {
     f.interactive = false;
     assert!(run(&mut f).unwrap().contains("ready as 'a'"));
 }
+
+/// K-776: a signal counted before the confirmation (an earlier tool of the
+/// run) stops the Katapult flow before the bootloader request.
+#[test]
+fn an_interrupt_before_the_confirmation_stops_before_the_bootloader_request() {
+    let mut f = KFake::new();
+    f.s.borrow_mut().interrupted = true;
+    let e = run(&mut f).unwrap_err();
+    assert!(
+        e.message
+            .to_string()
+            .contains("interrupted: mcu was not reset and nothing was written"),
+        "{e}"
+    );
+    assert_eq!(e.nothing, Some("Nothing was touched."));
+    assert!(
+        !f.logged("enter")
+            && !f.logged("open katapult")
+            && !f.logged("ask")
+            && !f.log().iter().any(|l| l.contains("Resetting into")),
+        "{:?}",
+        f.log()
+    );
+}

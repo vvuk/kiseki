@@ -999,3 +999,32 @@ fn precheck_on_can_stops_before_the_bootloader_request() {
     );
     assert!(written(&e));
 }
+
+/// K-776: a signal counted before this flow (an earlier tool of the run)
+/// stops Katapult on CAN before the bootloader request: the Kiseki device
+/// stays on the bus and no block is sent, even with --yes.
+#[test]
+fn an_interrupt_before_the_confirmation_stops_before_the_bootloader_request() {
+    let mut e = CanEnv::new(bench(&UID, true, Some(NEW)));
+    e.interrupt_after_blocks = Some(0);
+    let r = run_req(
+        &mut e,
+        "vcan-test-k776",
+        Request {
+            yes: true,
+            ..Request::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
+    assert!(
+        r.message.to_string().starts_with("interrupted: "),
+        "{}",
+        r.message
+    );
+    assert!(
+        !e.b.devices.lock().unwrap().first().unwrap().is_finished(),
+        "the board left the bus"
+    );
+    assert!(e.b.node.lock().unwrap().dev.block_addrs.is_empty());
+}

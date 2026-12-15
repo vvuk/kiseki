@@ -99,6 +99,9 @@ struct RFake {
     /// What the image file holds after the first read, and the reads.
     elf_later: Option<Vec<u8>>,
     reads: std::cell::Cell<usize>,
+    /// A signal counted before the run reached this flow (an earlier tool
+    /// of a run of every device, K-776).
+    interrupted_from_start: bool,
 }
 
 impl RFake {
@@ -133,6 +136,7 @@ impl RFake {
             entry: Ok(BootloaderKind::RomUsb),
             elf_later: None,
             reads: std::cell::Cell::new(0),
+            interrupted_from_start: false,
         }
     }
     fn blank_in_bootsel() -> Self {
@@ -285,8 +289,12 @@ impl Env for RFake {
     }
 
     fn interrupted(&self) -> bool {
+        // No tool runs in this flow, so a signal is counted only from the
+        // reboot request on (the wait for the boot device and the write).
         let s = self.s.borrow();
-        s.interrupt_after.is_some_and(|k| s.rom.commands.len() >= k)
+        self.interrupted_from_start
+            || s.log.iter().any(|l| l == "enter")
+                && s.interrupt_after.is_some_and(|k| s.rom.commands.len() >= k)
     }
     fn rp_boot_devices(&self) -> Vec<BootDevice> {
         let n = self.scans.get() + 1;
@@ -1109,4 +1117,27 @@ fn precheck_stops_before_the_reboot_request() {
     let e = crate::precheck(&plan(target(), usb_path_yes("3-2")).unwrap(), &mut f).unwrap_err();
     assert!(e.message.to_string().contains("flashed alone"), "{e}");
     assert!(run(&mut f).unwrap().contains("ready as 'eddy'"));
+}
+
+/// K-776: a signal counted before this flow (an earlier tool of the run)
+/// stops it before the reboot request: no reboot, no ROM command, nothing
+/// asked, and no "Rebooting into" notice before the refusal.
+#[test]
+fn an_interrupt_before_the_confirmation_stops_before_the_reboot_request() {
+    let mut f = RFake::new();
+    f.interactive = true;
+    f.interrupted_from_start = true;
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused, "{e}");
+    assert!(e.message.to_string().starts_with("interrupted: "), "{e}");
+    assert_eq!(e.nothing, Some("Nothing was touched."));
+    assert!(
+        !f.logged("enter")
+            && !f.logged("ask")
+            && !f.log().iter().any(|l| l.contains("Rebooting into")),
+        "{:?}",
+        f.log()
+    );
+    let rom = f.rom();
+    assert!(!rom.rebooted && rom.commands.is_empty());
 }

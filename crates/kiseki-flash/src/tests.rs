@@ -2313,3 +2313,54 @@ fn a_precheck_help_naming_a_one_board_flag_says_device() {
     );
     assert_eq!(e.message.help, ["let it finish"]);
 }
+
+/// K-776: a Ctrl-C during the probe's UID read (counted, the read stopped)
+/// with `--probe ... --yes` used to go on to the download and leave the
+/// board halted; now the run stops before the question and the download,
+/// nothing touched. On a terminal nothing is asked either.
+#[test]
+fn an_interrupt_during_the_uid_read_stops_before_the_write() {
+    for interactive in [false, true] {
+        let id = format!("k776-{interactive}");
+        let mut f = Fake::new(&id);
+        f.interactive = interactive;
+        f.answer = true;
+        f.interrupt_uid_read = true;
+        let e = run(
+            target(&id),
+            Request {
+                probe: Some("1366:0101:000801".into()),
+                yes: true,
+                ..probe_req()
+            },
+            &mut f,
+        )
+        .unwrap_err();
+        assert!(
+            e.message
+                .to_string()
+                .contains("interrupted: mcu was not reset and nothing was written"),
+            "{e}"
+        );
+        assert_eq!(e.nothing, Some("Nothing was touched."));
+        refused_untouched(&f, &e);
+        assert!(
+            !f.log().iter().any(|l| l.starts_with("ask")),
+            "{:?}",
+            f.log()
+        );
+    }
+    // Without the interrupt the same run writes, as before.
+    let mut f = Fake::new("k776-ok");
+    let r = run(
+        target("k776-ok"),
+        Request {
+            probe: Some("1366:0101:000801".into()),
+            yes: true,
+            ..probe_req()
+        },
+        &mut f,
+    )
+    .unwrap();
+    assert!(r.starts_with("Device is ready as 'k776-ok'"), "{r}");
+}

@@ -119,6 +119,19 @@ pub fn precheck(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
     Ok(r)
 }
 
+/// A signal counted while a tool ran (the probe's UID read, `probe-rs
+/// list`; in a run of every device, any earlier tool): the user asked to
+/// stop, so the flow stops before its question and before the first step
+/// that changes the board, with nothing touched (K-776).
+pub(crate) fn stop_if_interrupted(env: &dyn Env, name: &str) -> Result<(), Failure> {
+    if env.interrupted() {
+        return Err(Failure::refused(format!(
+            "interrupted: {name} was not reset and nothing was written"
+        )));
+    }
+    Ok(())
+}
+
 /// The line of a passed [`precheck`].
 pub(crate) fn prechecked(name: &str) -> String {
     format!("{name}: checks passed, nothing written")
@@ -694,6 +707,7 @@ fn probe_rest(
         }
     }
 
+    stop_if_interrupted(env, &name)?;
     if !confirm.is_empty() && !env.interactive() {
         return Err(Failure::refused(
             Message::error(format!("{name}: not confirmed and no terminal to ask"))

@@ -152,6 +152,7 @@ pub(crate) fn confirm_reset(
     name: &str,
     reasons: &[String],
 ) -> Result<(), Failure> {
+    crate::flow::stop_if_interrupted(env, name)?;
     unconfirmable(env, name, reasons)?;
     if !reasons.is_empty() {
         env.gap();
@@ -211,6 +212,8 @@ pub(crate) fn run(
         unconfirmable(env, &name, &reasons)?;
         return Ok(crate::flow::prechecked(&name));
     }
+    // Before the notice that says the reset is about to happen (K-776).
+    crate::flow::stop_if_interrupted(env, &name)?;
     env.gap();
     env.notice(&format!(
         "Resetting into Katapult to write {} bytes",
