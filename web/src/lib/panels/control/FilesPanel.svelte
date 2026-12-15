@@ -8,7 +8,7 @@
   // Files: the daemon's G-code files, print, download, delete, upload.
   // Ported from the control page as it was.
   import { onDestroy } from 'svelte';
-  import { enabled } from '../../control/controls';
+  import { enabled, liveSummary } from '../../control/controls';
   import { FilesModel } from '../../control/files.svelte';
   import Aside from '../Aside.svelte';
   import type { PanelProps } from '../types';
@@ -22,7 +22,7 @@
 
   const summary = $derived<Summary | null>(objs.get<DaemonObj>('daemon')?.summary ?? null);
   const open = $derived(app.link === 'open' && !app.problem);
-  const en = $derived(enabled(open ? summary : null));
+  const en = $derived(enabled(liveSummary(app, summary)));
   let picker = $state<HTMLInputElement | null>(null);
 
   function pick() {

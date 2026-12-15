@@ -7,7 +7,7 @@
 // edit mode's save, cancel and reset.
 import { describe, expect, it } from 'vitest';
 import { availHeight, rowHeight } from './fit';
-import { defaultDashboard, defaultLayout, LAYOUT_VERSION, layoutText, migrate, parseLayout, readingOrder, validGrid, type Known, type LayoutDoc } from './layout';
+import { defaultDashboard, defaultLayout, LAYOUT_VERSION, layoutText, migrate, parseLayout, readingOrder, validGrid, withView, type Known, type LayoutDoc, type PanelPlace, type TabLayout } from './layout';
 import { known, panelDef, PANELS } from './registry';
 import { LAYOUT_KEY, LayoutStore, UNREADABLE_KEY, type Storage } from './store.svelte';
 
@@ -19,13 +19,16 @@ function mem(init: Record<string, string> = {}): Storage & { data: Record<string
 }
 
 const doc = (panels: unknown[], grid: unknown = { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, more: Record<string, unknown> = {}) =>
-  JSON.stringify({ v: 1, tabs: [{ id: 'dashboard', name: 'Dashboard', icon: 'layout-grid', grid, panels }], ...more });
+  JSON.stringify({ v: LAYOUT_VERSION, tabs: [{ id: 'dashboard', name: 'Dashboard', icon: 'layout-grid', grid, panels }], ...more });
 
 describe('layout document', () => {
-  it('ships the Dashboard: 12 columns, 88 px fixed rows, today\'s control panels', () => {
+  it('ships the Dashboard: 12 columns, 88 px fixed rows, the mockup\'s arrangement in basic views', () => {
     const d = defaultDashboard();
     expect(d.grid).toEqual({ columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 });
-    expect(d.panels.map((p) => p.type)).toEqual(['machine', 'job', 'objects', 'jog', 'files', 'macros', 'console', 'events']);
+    // Job, Temperatures, Live tune; Toolhead, Objects, Console; Files,
+    // Macros, Machine.
+    expect(readingOrder(d.panels).map((p) => p.type)).toEqual(['job', 'temperatures', 'livetune', 'toolhead', 'objects', 'console', 'files', 'macros', 'machine']);
+    expect(d.panels.every((p) => p.view === 'basic')).toBe(true);
     // Every shipped panel is a known type at least its minimum size and
     // inside the grid.
     for (const p of d.panels) {
@@ -98,7 +101,8 @@ describe('layout document', () => {
     // No migration for a version: read as it is.
     expect(migrate(old, {}, 2)).toBe(old);
     // At the current version nothing runs.
-    expect(migrate(old, migrations)).toBe(old);
+    const current = { ...old, v: LAYOUT_VERSION };
+    expect(migrate(current, migrations)).toBe(current);
   });
 
   it('gives each panel its own id and leaves out what has none', () => {
@@ -106,6 +110,69 @@ describe('layout document', () => {
     if (p.kind !== 'ok') throw new Error(p.kind);
     expect(p.doc.tabs[0].panels.map((q) => q.id)).toEqual(['a', 'job-1']);
     expect(p.problems).toEqual(['tab dashboard: panel 3 has no id or type, left out', 'tab dashboard: overlapping panels moved down (job-1)']);
+  });
+
+  it('migrates a stage 1 layout: Jog becomes Toolhead, Temperatures and Live tune are added, nothing dropped', () => {
+    const v1 = {
+      v: 1,
+      tabs: [
+        {
+          id: 'dashboard',
+          grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 },
+          panels: [
+            { id: 'machine', type: 'machine', x: 0, y: 0, w: 5, h: 6, view: 'basic', options: {} },
+            { id: 'job', type: 'job', x: 5, y: 0, w: 7, h: 6, view: 'basic', options: {} },
+            { id: 'jog', type: 'jog', x: 0, y: 6, w: 5, h: 4, view: 'basic', options: { mine: 1 }, extra: 'kept' },
+            { id: 'cam', type: 'camera', x: 5, y: 6, w: 7, h: 4, view: 'basic', options: {} },
+          ],
+        },
+        // A tab with Job and its own Live tune: nothing added for it.
+        { id: 'other', grid: { columns: 6, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels: [{ id: 'j', type: 'job', x: 0, y: 0, w: 4, h: 5 }, { id: 't', type: 'livetune', x: 0, y: 5, w: 4, h: 5 }] },
+      ],
+    };
+    const p = parseLayout(JSON.stringify(v1), known);
+    if (p.kind !== 'ok') throw new Error(p.kind);
+    expect(p.doc.v).toBe(2);
+    const [dash, other] = p.doc.tabs;
+    expect(dash.panels.map((q) => [q.id, q.type])).toEqual([
+      ['machine', 'machine'],
+      ['job', 'job'],
+      ['jog', 'toolhead'],
+      ['cam', 'camera'],
+      ['temperatures-1', 'temperatures'],
+      ['livetune-1', 'livetune'],
+    ]);
+    // The renamed panel keeps its place, options and unknown fields.
+    expect(dash.panels[2]).toMatchObject({ x: 0, y: 6, w: 5, h: 4, options: { mine: 1 }, extra: 'kept' });
+    // The added ones go below every panel, in their basic view.
+    expect(dash.panels[4]).toMatchObject({ x: 0, y: 10, view: 'basic' });
+    expect(dash.panels[5].y).toBeGreaterThanOrEqual(10 + dash.panels[4].h);
+    expect(other.panels.map((q) => q.type)).toEqual(['job', 'livetune']);
+    // A stored stage 1 document is read the same way by the store.
+    const l = new LayoutStore(known, mem({ [LAYOUT_KEY]: JSON.stringify(v1) }));
+    expect(l.tab('dashboard').panels.map((q) => q.type)).toEqual(['machine', 'job', 'toolhead', 'camera', 'temperatures', 'livetune']);
+  });
+
+  it('grows a panel switched to advanced and gives its size back in basic', () => {
+    const l = new LayoutStore(known, mem());
+    l.setPanel('temperatures', { view: 'advanced' });
+    const t = () => l.tab('dashboard').panels.find((p) => p.id === 'temperatures')!;
+    // Temperatures 5x5 grows to its advanced 5x9; Objects and Console,
+    // under it now, move down below it.
+    expect(t()).toMatchObject({ view: 'advanced', x: 4, y: 0, w: 5, h: 9, restore: { w: 5, h: 5 } });
+    const panels = l.tab('dashboard').panels;
+    for (const a of panels)
+      for (const b of panels)
+        if (a !== b) expect(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h, `${a.id} ${b.id}`).toBe(false);
+    l.setPanel('temperatures', { view: 'basic' });
+    expect(t()).toMatchObject({ view: 'basic', w: 5, h: 5 });
+    expect(t()).not.toHaveProperty('restore');
+    // A panel already as big as its advanced size keeps its size.
+    l.edit('dashboard');
+    l.place([{ id: 'job', x: 0, y: 0, w: 4, h: 12 }]);
+    l.setPanel('job', { view: 'advanced' });
+    expect(l.draft!.panels.find((p) => p.id === 'job')).toMatchObject({ view: 'advanced', h: 12 });
+    expect(l.draft!.panels.find((p) => p.id === 'job')).not.toHaveProperty('restore');
   });
 
   it('orders panels for one column: top to bottom, then left to right', () => {
@@ -134,17 +201,21 @@ describe('fit-mode rows', () => {
 
 describe('panel registry', () => {
   it('has the control page\'s panels, each with a size, a group and its wants', () => {
-    expect(PANELS.map((p) => p.type).sort()).toEqual(['console', 'events', 'files', 'job', 'jog', 'machine', 'macros', 'objects']);
+    expect(PANELS.map((p) => p.type).sort()).toEqual(['console', 'events', 'files', 'job', 'livetune', 'machine', 'macros', 'objects', 'temperatures', 'toolhead']);
     for (const p of PANELS) {
       expect(p.sizes.min.w).toBeLessThanOrEqual(p.sizes.basic.w);
       expect(p.sizes.min.h).toBeLessThanOrEqual(p.sizes.basic.h);
       expect(p.sizes.basic.w).toBeLessThanOrEqual(12);
-      // Stage 1: no advanced forms yet, so no switch.
-      expect(p.hasAdvanced).toBe(false);
+      expect(p.sizes.basic.w).toBeLessThanOrEqual(p.sizes.advanced.w);
+      expect(p.sizes.basic.h).toBeLessThanOrEqual(p.sizes.advanced.h);
+      expect(p.sizes.advanced.w).toBeLessThanOrEqual(12);
       expect(['printing', 'machine', 'diagnostics', 'calibration']).toContain(p.group);
     }
+    // Stage 2 part A: the four printing panels have both views.
+    expect(PANELS.filter((p) => p.hasAdvanced).map((p) => p.type).sort()).toEqual(['job', 'livetune', 'temperatures', 'toolhead']);
     expect(panelDef('nope')).toBeNull();
-    expect(known('job')).toEqual({ min: { w: 3, h: 3 } });
+    expect(known('job')).toEqual({ min: { w: 3, h: 4 }, advanced: { w: 4, h: 8 } });
+    expect(known('machine')).toEqual({ min: { w: 3, h: 3 }, advanced: undefined });
     expect(known('nope')).toBeNull();
   });
 });
@@ -199,11 +270,15 @@ describe('layout store and edit mode', () => {
     const l = new LayoutStore(known, mem());
     l.edit('dashboard');
     l.setGrid({ columns: 6, rows: { mode: 'fixed', px: 88 }, gap: 12 });
-    // Halved: Machine 0+5 and Job 5+7 become 0+3 and 3+3 (rounded, side by side).
-    expect(l.draft!.panels.slice(0, 2).map(({ x, w }) => [x, w])).toEqual([
+    // Halved: Job 0+4 and Temperatures 4+5 become 0+2 and 2+3; Job is
+    // held at its minimum width (3), so Temperatures, overlapping it now,
+    // goes below it.
+    const [job, temps] = l.draft!.panels.slice(0, 2);
+    expect([job, temps].map(({ x, w }) => [x, w])).toEqual([
       [0, 3],
-      [3, 3],
+      [2, 3],
     ]);
+    expect(temps.y).toBe(job.y + job.h);
     l.setGrid({ columns: 4, rows: { mode: 'fixed', px: 88 }, gap: 12 });
     for (const p of l.draft!.panels) expect(p.x + p.w).toBeLessThanOrEqual(4);
     const p = l.add('job', { w: 7, h: 6 })!;
@@ -231,7 +306,7 @@ describe('layout store and edit mode', () => {
   });
 
   it('moves overlapping panels of a stored document down on reading, with a notice', () => {
-    const doc = { v: 1, tabs: [{ id: 'dashboard', grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels: [
+    const doc = { v: LAYOUT_VERSION, tabs: [{ id: 'dashboard', grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels: [
       { id: 'a', type: 'job', x: 0, y: 0, w: 6, h: 4 },
       { id: 'b', type: 'job', x: 3, y: 2, w: 6, h: 4 },
     ] }] };
@@ -299,10 +374,10 @@ describe('layout store and edit mode', () => {
     const a = new LayoutStore(known, s, win);
     const b = new LayoutStore(known, s, null);
     a.edit('dashboard');
-    a.remove('events');
+    a.remove('console');
     // The other tab saves first.
     b.edit('dashboard');
-    b.remove('jog');
+    b.remove('toolhead');
     expect(b.save()).toEqual({ ok: true });
     const theirs = s.data[LAYOUT_KEY];
     listeners.forEach((f) => f({ key: LAYOUT_KEY } as StorageEvent));
@@ -318,7 +393,7 @@ describe('layout store and edit mode', () => {
     expect(c.save()).toMatchObject({ ok: false, why: 'changed' });
     // Replacing when asked.
     expect(a.save(true)).toEqual({ ok: true });
-    expect(stored(s).tabs[0].panels.map((p: { id: string }) => p.id)).toContain('jog');
+    expect(stored(s).tabs[0].panels.map((p: { id: string }) => p.id)).toContain('toolhead');
     // Outside edit mode another tab's Save is shown at once.
     b.edit('dashboard');
     b.remove('machine');
@@ -369,5 +444,64 @@ describe('layout store and edit mode', () => {
     expect(stored(s)).toEqual(JSON.parse(text));
     expect(l.importText('nonsense')).toMatch(/^Not a layout/);
     expect(l.importText(JSON.stringify({ v: 99, tabs: [] }))).toMatch(/version 99/);
+  });
+});
+
+describe('withView: growth and return (review of K-845)', () => {
+  const P = (id: string, type: string, x: number, y: number, w: number, h: number): PanelPlace => ({ id, type, x, y, w, h, view: 'basic', options: {} });
+  const tab = (panels: PanelPlace[], rows: TabLayout['grid']['rows'] = { mode: 'fixed', px: 88 }): TabLayout => ({ id: 't', name: 't', icon: 'x', grid: { columns: 12, rows, gap: 12 }, panels });
+  const places = (t: TabLayout) => t.panels.map((q) => [q.id, q.x, q.y, q.w, q.h]);
+  const roundTrip = (t: TabLayout, id: string) => {
+    const g = withView(t, id, 'advanced', known);
+    const b = withView(g, id, 'basic', known);
+    expect(places(b)).toEqual(places(t));
+    expect(b.panels.find((q) => q.id === id)).not.toHaveProperty('restore');
+    return g;
+  };
+
+  it('does not widen over a neighbour that starts lower: grows down only, the neighbour stays', () => {
+    const t = tab([P('th', 'toolhead', 0, 0, 4, 4), P('c', 'console', 4, 1, 4, 4)]);
+    const g = roundTrip(t, 'th');
+    expect(places(g)).toEqual([
+      ['th', 0, 0, 4, 8],
+      ['c', 4, 1, 4, 4],
+    ]);
+  });
+
+  it('puts the panels it pushed down back when it returns to basic', () => {
+    const t = tab([P('th', 'toolhead', 0, 0, 4, 4), P('c', 'console', 0, 4, 4, 4), P('j', 'job', 0, 8, 4, 5)]);
+    const g = roundTrip(t, 'th');
+    expect(places(g)).toEqual([
+      ['th', 0, 0, 5, 8],
+      ['c', 0, 8, 4, 4],
+      ['j', 0, 12, 4, 5],
+    ]);
+  });
+
+  it('leaves a pushed panel the user moved since where they put it', () => {
+    const t = tab([P('th', 'toolhead', 0, 0, 4, 4), P('c', 'console', 0, 4, 4, 4)]);
+    const g = withView(t, 'th', 'advanced', known);
+    const moved = { ...g, panels: g.panels.map((q) => (q.id === 'c' ? { ...q, y: 20 } : q)) };
+    expect(places(withView(moved, 'th', 'basic', known))).toEqual([
+      ['th', 0, 0, 4, 4],
+      ['c', 0, 20, 4, 4],
+    ]);
+  });
+
+  it('gives back its x at the right edge', () => {
+    const t = tab([P('lt', 'livetune', 9, 0, 3, 5)]);
+    expect(places(roundTrip(t, 'lt'))).toEqual([['lt', 8, 0, 4, 10]]);
+  });
+
+  it('grows at most to the rows that fit in a fit-rows tab', () => {
+    const t = tab([P('th', 'toolhead', 0, 0, 4, 4)], { mode: 'fit', count: 6 });
+    expect(places(roundTrip(t, 'th'))).toEqual([['th', 0, 0, 5, 6]]);
+  });
+
+  it('reads a damaged restore record without failing', () => {
+    const t = tab([{ ...P('th', 'toolhead', 0, 0, 5, 8), view: 'advanced', restore: { w: 'x', h: null, moved: { c: ['a', 3] }, gx: 0, x: -4 } }, P('c', 'console', 0, 8, 4, 4)]);
+    const b = withView(t, 'th', 'basic', known);
+    expect(b.panels[1]).toMatchObject({ y: 8 });
+    expect(b.panels[0].view).toBe('basic');
   });
 });

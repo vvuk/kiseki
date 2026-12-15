@@ -1,0 +1,322 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* The printing panels' shared look (Job, Temperatures, Live tune,
+   Toolhead; docs/proposals/web-ui-proposal.md sections 6 and 16): labelled
+   readouts in mono tabular numbers, small uppercase labels, controls of
+   one height, one colour per heater, state colours. Everything under
+   `.pp`, so the older panels (`.cp`) are not touched. */
+.pp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  font-size: 13px;
+}
+.pp p {
+  margin: 0;
+}
+.pp .m {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.pp .lbl {
+  font-size: var(--f-xs);
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.pp .hint {
+  font-size: var(--f-sm);
+  color: var(--text-3);
+}
+.pp .hint.warn {
+  color: var(--warn);
+}
+.pp .row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.pp .wrap {
+  flex-wrap: wrap;
+}
+.pp .grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pp .push {
+  margin-top: auto;
+}
+.pp .sect {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--grid);
+}
+
+/* Buttons: one height, the surface's second tone; the accent for the
+   main action. Disabled: the third text tone on a dashed border, not
+   faded (the label stays legible, about 4.8:1 in both schemes); the
+   reason is a visible line (LockLine) the button describes itself by. */
+.pp .btn {
+  height: var(--control-h);
+  padding: 0 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 500 13px var(--font);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  min-width: 0;
+  flex: none;
+  transition:
+    border-color 0.12s,
+    background 0.12s;
+}
+.pp .btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+.pp .btn:disabled {
+  color: var(--text-3);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+.pp .btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+.pp .btn.primary:disabled,
+.pp .btn.danger:disabled {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-3);
+  font-weight: 500;
+}
+.pp .btn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+}
+.pp .btn.ghost {
+  background: transparent;
+}
+.pp .btn.danger {
+  background: var(--fault);
+  border-color: var(--fault);
+  color: #fff;
+  font-weight: 600;
+}
+.pp .btn.sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: var(--f-sm);
+}
+.pp .btn.num {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.pp .btn[aria-pressed='true'],
+.pp .btn[aria-checked='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.pp .btn :is(svg) {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+/* A segmented choice (a span, a step). */
+.pp .seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  flex: none;
+}
+.pp .seg button {
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: 500 var(--f-sm) var(--font);
+  padding: 0 10px;
+  height: 28px;
+  cursor: pointer;
+}
+.pp .seg button + button {
+  border-left: 1px solid var(--border);
+}
+.pp .seg button[aria-checked='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+/* Number fields. */
+.pp .field {
+  height: var(--control-h);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  color: var(--text);
+  padding: 0 10px;
+  font: 14px var(--mono);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  width: 100%;
+}
+:root:not([data-theme='dark']) .pp .field:not(:disabled) {
+  background: var(--surface);
+}
+.pp .field::placeholder {
+  color: var(--text-3);
+}
+.pp .field:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.pp .field:disabled {
+  color: var(--text-3);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+.pp .field[aria-invalid='true'] {
+  border-color: var(--fault);
+}
+/* A field's refusal: why its action is disabled. */
+.pp .fielderr {
+  font-size: var(--f-sm);
+  color: var(--fault);
+}
+/* Why a group of controls is disabled, visible without hover. */
+.pp-lockline {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--f-sm);
+  color: var(--text-2);
+}
+.pp-lockline svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn);
+}
+.pp .field.dirty {
+  border-color: var(--accent);
+}
+.pp input[type='number'].field {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.pp input[type='number'].field::-webkit-inner-spin-button,
+.pp input[type='number'].field::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+/* Sliders in the accent. */
+.pp input[type='range'] {
+  accent-color: var(--accent);
+  width: 100%;
+  margin: 0;
+  height: 20px;
+  cursor: pointer;
+}
+.pp input[type='range']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* A key-value list (advanced views). */
+.pp .kv {
+  display: flex;
+  flex-direction: column;
+}
+.pp .kv > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s3);
+  padding: 6px 0;
+  border-bottom: 1px solid var(--grid);
+  min-width: 0;
+}
+.pp .kv > div:last-child {
+  border-bottom: 0;
+}
+.pp .kv dt,
+.pp .kv .k {
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.pp .kv dd,
+.pp .kv .v {
+  margin: 0;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pp dl {
+  margin: 0;
+}
+
+/* A state chip. */
+.pp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--f-sm);
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  color: var(--c, var(--text-2));
+  background: color-mix(in srgb, var(--c, var(--text-3)) var(--tint), transparent);
+  border: 1px solid color-mix(in srgb, var(--c, var(--text-3)) var(--tint-border), transparent);
+}
+.pp-chip::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--c, var(--text-3));
+}
+
+/* The lock line of a blocked group (the jog pad while printing). */
+.pp-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--f-sm);
+  color: var(--warn);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pp-lock svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}

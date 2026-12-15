@@ -93,11 +93,14 @@
     const content = el?.parentElement?.getBoundingClientRect();
     const tabs = narrow ? document.querySelector('[data-testid="tabs"]')?.getBoundingClientRect() : undefined;
     const under = Math.max(bar?.bottom ?? 0, banners && banners.height > 0 ? banners.bottom : 0);
+    // The box starts right under the bar and the banners; its 8 px margin
+    // is its own padding on the page's ground (`.max`), so nothing behind
+    // it shows through a strip between the banners and the panel.
     return {
-      top: under + 8,
-      left: (content?.left ?? 0) + 8,
-      right: window.innerWidth - (content?.right ?? window.innerWidth) + 8,
-      bottom: (tabs ? window.innerHeight - tabs.top : 0) + 8,
+      top: under,
+      left: content?.left ?? 0,
+      right: window.innerWidth - (content?.right ?? window.innerWidth),
+      bottom: tabs ? window.innerHeight - tabs.top : 0,
     };
   }
 
@@ -385,8 +388,12 @@
     height: auto !important;
     z-index: 25;
   }
+  .kgrid > .grid-stack-item.max {
+    background: var(--bg);
+  }
   .kgrid > .grid-stack-item.max > :global(.grid-stack-item-content) {
-    inset: 0 !important;
+    position: absolute !important;
+    inset: 8px !important;
   }
   /* Resize handles: visible in edit mode, in the accent. */
   .editing :global(.ui-resizable-handle) {

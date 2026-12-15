@@ -30,10 +30,13 @@ export class Actions {
   /** Jog one axis by `mm` (machine coordinates; `e`: filament mm). One
    *  request per click, never re-sent; one jog at a time (a click while
    *  one runs sends nothing: fast clicks would queue jogs that keep
-   *  running after the user stops). */
-  jog(axis: 'x' | 'y' | 'z' | 'e', mm: number): Promise<OutputResult | null> {
+   *  running after the user stops). `speed`: mm/s (absent: the
+   *  daemon's default). */
+  jog(axis: 'x' | 'y' | 'z' | 'e', mm: number, speed?: number | null): Promise<OutputResult | null> {
     if (this.app.isBusy('machine.jog')) return Promise.resolve(null);
-    return this.app.run('machine.jog', { [axis]: mm });
+    const p: { x?: number; y?: number; z?: number; e?: number; speed?: number } = { [axis]: mm };
+    if (speed != null && Number.isFinite(speed) && speed > 0) p.speed = speed;
+    return this.app.run('machine.jog', p);
   }
 
   /** Home the given axes (empty: all). */

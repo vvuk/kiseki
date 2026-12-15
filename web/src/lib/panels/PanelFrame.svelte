@@ -144,6 +144,9 @@
 
 <style>
   .frame {
+    /* The header's own width decides what it keeps (the view switch goes
+       to the menu in a narrow panel). */
+    container: frame / inline-size;
     height: 100%;
     display: flex;
     flex-direction: column;
@@ -181,7 +184,11 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    /* The panel's own line shrinks first, then the title (ellipsis); the
+       buttons never shrink, so the menu keeps its place in a narrow
+       frame. */
     flex: 0 1 auto;
+    max-width: 55%;
     min-width: 0;
   }
   .aside {
@@ -242,6 +249,11 @@
   header :global(.icon[aria-expanded='true']) {
     background: var(--surface-2);
     color: var(--text);
+  }
+  @container frame (max-width: 300px) {
+    .switch {
+      display: none;
+    }
   }
   .body {
     flex: 1 1 auto;

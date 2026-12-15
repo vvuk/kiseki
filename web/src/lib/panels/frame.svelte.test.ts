@@ -88,11 +88,11 @@ describe('panel frame', () => {
   });
 
   it('registers the panel\'s wants while mounted and drops them after', async () => {
-    const f = await frame(panelDef('jog'), place('jog'));
+    const f = await frame(panelDef('livetune'), place('livetune'));
     // Mounting subscribed again, with the panel's objects.
     expect(f.s.of('objects.subscribe')).toHaveLength(2);
     await serve(f.s);
-    expect(selectOf(f.s)).toHaveProperty('toolhead', ['homed']);
+    expect(selectOf(f.s)).toHaveProperty('toolhead', ['part_fan']);
     void unmount(f.c);
     mounted.splice(0);
     await tick();
@@ -114,7 +114,7 @@ describe('panel frame', () => {
   it('shows an error of a part the panel attached (a connection callback) in its own frame', async () => {
     const def: PanelDef = { ...panelDef('events')!, type: 'port-throws', title: 'Port throws', component: PortThrows };
     const f = await frame(def, place('port-throws'), { daemon: ALL.daemon });
-    const other = await frame(panelDef('jog'), place('jog'));
+    const other = await frame(panelDef('toolhead'), place('toolhead'));
     void other;
     expect(f.q('port-throws')).not.toBeNull();
     const quiet = console.error;
@@ -186,48 +186,49 @@ describe('Dashboard', () => {
     flushSync();
     expect(d.q('edit-bar')).not.toBeNull();
     expect(d.q('grid')?.classList.contains('grid-stack-static')).toBe(false);
-    expect(d.qa('panel')[0].dataset.type).toBe('machine');
-    d.qa('panel-remove')[0].click();
+    const removeType = (t: string) => d.qa('panel').find((p) => p.dataset.type === t)!.querySelector<HTMLElement>('[data-testid="panel-remove"]')!.click();
+    removeType('machine');
+    removeType('toolhead');
     flushSync();
     expect(d.qa('panel')).toHaveLength(7);
-    // The selection without Machine is answered: the store now holds
-    // Jog's `toolhead` (only `homed`).
+    // The selection without Machine and Toolhead is answered: the store
+    // now holds Live tune's `toolhead` (only `part_fan`).
     await serve(d.s);
-    expect(selectOf(d.s)).toHaveProperty('toolhead', ['homed']);
+    expect(selectOf(d.s)).toHaveProperty('toolhead', ['part_fan']);
     d.q('layout-cancel')!.click();
     flushSync();
     expect(d.q('edit-bar')).toBeNull();
-    expect(d.qa('panel')).toHaveLength(8);
+    expect(d.qa('panel')).toHaveLength(9);
     expect(localStorage.getItem(LAYOUT_KEY)).toBeNull();
-    // Machine is back and works: never handed the partial `toolhead`,
-    // then its own values once they arrive.
+    // Machine and Toolhead are back and work: never handed the partial
+    // `toolhead`, then their own values once they arrive.
     expect(d.q('panel-error')).toBeNull();
     await serve(d.s);
     flushSync();
     expect(d.q('panel-error')).toBeNull();
-    expect(machineButtons(d.target)).toEqual(expect.arrayContaining(['Recover', 'All heaters off', 'Home all']));
+    expect(machineButtons(d.target)).toEqual(expect.arrayContaining(['Recover', 'Home all']));
     d.layouts.edit('dashboard');
     flushSync();
     const gap = d.q('grid-gap') as HTMLInputElement;
     gap.value = '20';
     gap.dispatchEvent(new Event('change', { bubbles: true }));
-    d.qa('panel-remove')[7].click();
+    removeType('macros');
     flushSync();
     d.q('layout-save')!.click();
     flushSync();
     const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY)!);
     expect(saved.tabs[0].grid.gap).toBe(20);
-    expect(saved.tabs[0].panels.map((p: PanelPlace) => p.type)).not.toContain('events');
+    expect(saved.tabs[0].panels.map((p: PanelPlace) => p.type)).not.toContain('macros');
     expect(d.q('edit-bar')).toBeNull();
   });
 
   it('a panel added next to a field-limited want of the same object waits for its own fields', async () => {
-    // Only Jog (it follows `toolhead` with `homed` only), then Machine
-    // (every field of `toolhead`) from the library.
-    const doc = { v: 1, tabs: [{ id: 'dashboard', grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels: [{ id: 'jog', type: 'jog', x: 0, y: 0, w: 5, h: 4 }] }] };
+    // Only Live tune (it follows `toolhead` with `part_fan` only), then
+    // Machine (every field of `toolhead`) from the library.
+    const doc = { v: 2, tabs: [{ id: 'dashboard', grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels: [{ id: 'tune', type: 'livetune', x: 0, y: 0, w: 4, h: 5 }] }] };
     localStorage.setItem(LAYOUT_KEY, JSON.stringify(doc));
     const d = await dashboard();
-    expect(selectOf(d.s)).toHaveProperty('toolhead', ['homed']);
+    expect(selectOf(d.s)).toHaveProperty('toolhead', ['part_fan']);
     d.layouts.edit('dashboard');
     flushSync();
     d.q('library-toggle')!.click();
@@ -244,7 +245,7 @@ describe('Dashboard', () => {
     await serve(d.s);
     flushSync();
     expect(machine().querySelector('[data-testid="panel-error"]')).toBeNull();
-    expect(machineButtons(machine())).toEqual(expect.arrayContaining(['Recover', 'All heaters off']));
+    expect(machineButtons(machine())).toEqual(expect.arrayContaining(['Recover', 'Home all']));
     expect(machine().querySelector('.pos')?.textContent).toMatch(/\d/);
   });
 
@@ -320,6 +321,6 @@ describe('Dashboard', () => {
     items.find((i) => i.dataset.type === 'console')!.click();
     flushSync();
     expect(d.qa('panel').filter((p) => p.dataset.type === 'console')).toHaveLength(2);
-    expect(d.layouts.draft?.panels.at(-1)).toMatchObject({ id: 'console-1', type: 'console', x: 0, y: 22 });
+    expect(d.layouts.draft?.panels.at(-1)).toMatchObject({ id: 'console-1', type: 'console', x: 0, y: 13 });
   });
 });

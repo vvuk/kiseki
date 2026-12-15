@@ -9,7 +9,7 @@
   import { onDestroy } from 'svelte';
   import Macros from '../../control/Macros.svelte';
   import { MacrosModel } from '../../control/macros.svelte';
-  import { enabled } from '../../control/controls';
+  import { enabled, liveSummary } from '../../control/controls';
   import type { PanelProps } from '../types';
   import type { DaemonObj } from '../../api/types';
 
@@ -18,8 +18,7 @@
   const model = new MacrosModel(app);
   model.start();
   onDestroy(() => model.stop());
-  const open = $derived(app.link === 'open' && !app.problem);
-  const en = $derived(enabled(open ? (objs.get<DaemonObj>('daemon')?.summary ?? null) : null));
+  const en = $derived(enabled(liveSummary(app, objs.get<DaemonObj>('daemon')?.summary ?? null)));
 </script>
 
 <Macros view={model} enabled={en.macros} />

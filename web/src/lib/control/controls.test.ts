@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { SUMMARIES, type MacroInfo, type Summary } from '../api/types';
-import { allOffBlocked, enabled, fanPercent, macroLine } from './controls';
+import { allOffBlocked, enabled, fanPercent, jogWhy, liveSummary, macroLine, reasons, stateWhy, type StateSource } from './controls';
 
 describe('control enable rules', () => {
   it('follow the daemon summary (front-door proposal section 5)', () => {
@@ -44,6 +44,61 @@ describe('control enable rules', () => {
     expect(fanPercent(1)).toBe(100);
     expect(fanPercent(null)).toBe(0);
     expect(fanPercent(undefined)).toBe(0);
+  });
+});
+
+describe('the reasons table', () => {
+  it('gives every control its reason per summary', () => {
+    const idle = reasons(null, 'idle');
+    expect([idle.move, idle.heat, idle.factors, idle.offset, idle.tuneLine]).toEqual([null, null, null, null, null]);
+    const p = reasons(null, 'printing', 'running');
+    expect(p.move).toMatch(/^Not during a job \(printing\)/);
+    expect(p.tuneLine).toMatch(/^Refused during a job \(printing\)/);
+    expect([p.heat, p.factors, p.offset, p.pause, p.cancel]).toEqual([null, null, null, null, null]);
+    expect(p.resume).toBe('The job is running, not paused');
+    const paused = reasons(null, 'paused', 'paused');
+    expect([paused.pause, paused.resume, paused.cancel]).toEqual(['The job is paused', null, null]);
+    const f = reasons(null, 'faulted');
+    expect(f.move).toMatch(/faulted: Recover first/);
+    expect(f.heat).toBe(f.move);
+    expect(f.offset).toBeNull();
+    expect(f.pause).toBe('No job is printing');
+    expect(reasons('Not connected', 'idle').offset).toBe('Not connected');
+    expect(reasons(null, null).heat).toBe('No state yet');
+    for (const s of SUMMARIES) {
+      const r = reasons(null, s);
+      // A summary without a machine blocks the machine's controls.
+      if (!['idle', 'printing', 'paused'].includes(s)) expect(r.heat, s).not.toBeNull();
+      expect(enabled(s).heat).toBe(r.heat === null);
+      expect(enabled(s).move).toBe(r.move === null);
+    }
+    expect(reasons(null, 'printing', 'cancelling').cancel).toBe('The job is cancelling');
+    expect(reasons(null, 'idle', 'none').cancel).toBe('No job');
+  });
+
+  it('acts only on a live state: not connected, then not live, wins over the summary', () => {
+    const src = (o: Partial<StateSource>): StateSource => ({ link: 'open', problem: null, panelsLive: true, staleWhy: null, ...o });
+    expect(stateWhy(src({}))).toBeNull();
+    expect(stateWhy(src({ link: 'reconnecting', panelsLive: false }))).toBe('Not connected');
+    expect(stateWhy(src({ problem: 'API 3, page 2' }))).toBe('Not connected');
+    expect(stateWhy(src({ panelsLive: false, staleWhy: 'waiting for the current values' }))).toBe('State not live: waiting for the current values');
+    // The old idle summary held across a reconnect enables nothing.
+    const stale = stateWhy(src({ panelsLive: false, staleWhy: 'waiting for the current values' }));
+    const r = reasons(stale, 'idle', 'running');
+    for (const k of ['move', 'heat', 'factors', 'offset', 'tuneLine', 'pause', 'resume', 'cancel'] as const) expect(r[k], k).toBe(stale);
+    expect(liveSummary(src({ panelsLive: false }), 'idle')).toBeNull();
+    expect(liveSummary(src({}), 'idle')).toBe('idle');
+    expect(enabled(liveSummary(src({ panelsLive: false }), 'idle')).move).toBe(false);
+  });
+
+  it('jogs only a homed axis; E needs no homing', () => {
+    const r = reasons(null, 'idle');
+    const homed = { x: true, y: false, z: true };
+    expect(jogWhy(r, 'x', homed)).toBeNull();
+    expect(jogWhy(r, 'y', homed)).toBe('Y is not homed: home it first');
+    expect(jogWhy(r, 'e', homed)).toBeNull();
+    expect(jogWhy(r, 'x', null)).toBe('No toolhead: the printer serves none');
+    expect(jogWhy(reasons(null, 'printing'), 'e', homed)).toMatch(/Not during a job/);
   });
 });
 

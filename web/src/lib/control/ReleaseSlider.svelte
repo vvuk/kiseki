@@ -17,7 +17,7 @@
        drop the keyboard focus).
      - `send` answers null on a refusal: the thumb goes back to `value`. -->
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
 
   let {
     value,
@@ -29,6 +29,8 @@
     label,
     valuetext,
     testid,
+    onhold,
+    describedby,
   }: {
     /** The value in force (from the object); undefined: not known yet. */
     value: number | undefined;
@@ -42,6 +44,11 @@
     /** Text for a screen reader, given the thumb's value. */
     valuetext?: (thumb: number) => string;
     testid?: string;
+    /** The user's value while they hold the slider or its request is
+     *  not answered; undefined when the thumb follows `value` again. */
+    onhold?: (v: number | undefined) => void;
+    /** The id of the line saying why it is disabled. */
+    describedby?: string;
   } = $props();
 
   /** A run of arrow presses sends once, this long after the last. */
@@ -56,6 +63,10 @@
   let again = false;
 
   const thumb = $derived(local ?? value ?? min);
+  $effect(() => {
+    const v = local;
+    untrack(() => onhold?.(v));
+  });
 
   function onInput(e: Event) {
     local = Number((e.currentTarget as HTMLInputElement).value);
@@ -113,6 +124,7 @@
   onkeydown={() => (pointer = false)}
   onblur={onBlur}
   aria-label={label}
+  aria-describedby={describedby}
   aria-valuetext={valuetext ? valuetext(thumb) : undefined}
   data-testid={testid}
   {disabled}

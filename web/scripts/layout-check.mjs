@@ -89,27 +89,27 @@ for (const scheme of ['dark', 'light']) {
 
   if (scheme === 'dark') {
     // Outside edit mode a drag on a header moves nothing.
-    await page.locator(`[data-panel="jog"]`).scrollIntoViewIfNeeded();
-    const before = await pagePos(page, 'jog');
-    const h = await page.locator(`[data-panel="jog"] ${T('panel-head')}`).boundingBox();
+    await page.locator(`[data-panel="toolhead"]`).scrollIntoViewIfNeeded();
+    const before = await pagePos(page, 'toolhead');
+    const h = await page.locator(`[data-panel="toolhead"] ${T('panel-head')}`).boundingBox();
     await page.mouse.move(h.x + 80, h.y + h.height / 2);
     await page.mouse.down();
     await page.mouse.move(h.x + 400, h.y + 200, { steps: 12 });
     await page.mouse.up();
     await page.waitForTimeout(300);
-    const after = await pagePos(page, 'jog');
+    const after = await pagePos(page, 'toolhead');
     check(before.x === after.x && before.y === after.y && (await stored(page)) === null, `outside edit mode a header drag moves nothing (${JSON.stringify(before)} -> ${JSON.stringify(after)})`);
 
-    // Edit mode: drag Jog to the right of Files' row end, resize Events.
+    // Edit mode: drag Toolhead right and down, resize Console.
     await page.click(T('edit-layout'));
     await page.click(T('library-toggle'));
     await page.waitForTimeout(400);
     await page.screenshot({ path: `${out}/edit-library-${scheme}.png`, fullPage: false });
     await page.click(T('library-toggle'));
-    // Jog to the free cells right of Events' row: hold it over there.
-    await page.locator(`[data-panel="jog"]`).scrollIntoViewIfNeeded();
-    const jog = await page.locator(`[data-panel="jog"] ${T('panel-head')}`).boundingBox();
-    // Move Jog by its header: about seven columns right, three rows down.
+    // Toolhead over to the right: hold it over there.
+    await page.locator(`[data-panel="toolhead"]`).scrollIntoViewIfNeeded();
+    const jog = await page.locator(`[data-panel="toolhead"] ${T('panel-head')}`).boundingBox();
+    // Move Toolhead by its header: about seven columns right, three rows down.
     await page.mouse.move(jog.x + 60, jog.y + jog.height / 2);
     await page.mouse.down();
     await page.mouse.move(jog.x + 120, jog.y + 60, { steps: 6 });
@@ -117,11 +117,11 @@ for (const scheme of ['dark', 'light']) {
     await page.waitForTimeout(200);
     await page.mouse.up();
     await page.waitForTimeout(400);
-    await page.locator(`[data-panel="events"]`).scrollIntoViewIfNeeded();
-    // Resize Events by its bottom-right corner: two columns narrower, taller.
-    await page.hover(`[data-panel="events"]`);
-    const ev = await box(page, 'events');
-    const handle = page.locator('[data-panel="events"] > .ui-resizable-se');
+    await page.locator(`[data-panel="console"]`).scrollIntoViewIfNeeded();
+    // Resize Console by its bottom-right corner: two columns narrower, taller.
+    await page.hover(`[data-panel="console"]`);
+    const ev = await box(page, 'console');
+    const handle = page.locator('[data-panel="console"] > .ui-resizable-se');
     const hb = await handle.boundingBox();
     check(!!hb, `resize handle shown in edit mode (${JSON.stringify(hb)})`);
     if (hb) {
@@ -138,16 +138,16 @@ for (const scheme of ['dark', 'light']) {
     check((await stored(page)) === null, 'nothing is stored before Save');
     await page.click(T('layout-save'));
     await page.waitForTimeout(300);
-    const j = await placeOf(page, 'jog');
-    const e = await placeOf(page, 'events');
-    check(!!j && !(j.x === 0 && j.y === 11), `Save stored the moved Jog: ${JSON.stringify(j && { x: j.x, y: j.y, w: j.w, h: j.h })} (was 0,11 5x4)`);
-    check(!!e && e.w === 3 && e.h > 5, `Save stored the resized Events: ${JSON.stringify(e && { x: e.x, y: e.y, w: e.w, h: e.h })} (was 7,17 5x5)`);
+    const j = await placeOf(page, 'toolhead');
+    const e = await placeOf(page, 'console');
+    check(!!j && !(j.x === 0 && j.y === 5), `Save stored the moved Toolhead: ${JSON.stringify(j && { x: j.x, y: j.y, w: j.w, h: j.h })} (was 0,5 4x4)`);
+    check(!!e && e.w === 3 && e.h > 4, `Save stored the resized Console: ${JSON.stringify(e && { x: e.x, y: e.y, w: e.w, h: e.h })} (was 7,5 5x4)`);
     await page.reload();
     await page.waitForSelector('.grid-stack-static');
     await page.waitForTimeout(1500);
-    const eb = await box(page, 'events');
-    const jb = await pagePos(page, 'jog');
-    check(Math.abs(eb.height - e.h * 88) < 4 && jb.x > 500, `after a reload Events is ${e.h} rows high (${Math.round(eb.height)} px) and Jog is where it was put (x ${jb.x} px)`);
+    const eb = await box(page, 'console');
+    const jb = await pagePos(page, 'toolhead');
+    check(Math.abs(eb.height - e.h * 88) < 4 && jb.x > 500, `after a reload Console is ${e.h} rows high (${Math.round(eb.height)} px) and Toolhead is where it was put (x ${jb.x} px)`);
     await page.screenshot({ path: `${out}/after-reload-${scheme}.png`, fullPage: true });
 
     // Maximise the console, then Esc.
@@ -226,6 +226,7 @@ for (const scheme of ['dark', 'light']) {
   await page.click(T('library-toggle'));
   await page.waitForTimeout(400);
   const n0 = await page.locator(T('panel')).count();
+  await page.locator('.lib-item[data-type="events"]').scrollIntoViewIfNeeded();
   const item = await page.locator('.lib-item[data-type="events"]').boundingBox();
   const grid = await page.locator(T('grid')).boundingBox();
   await page.mouse.move(item.x + 30, item.y + 10);
@@ -238,8 +239,8 @@ for (const scheme of ['dark', 'light']) {
   await page.mouse.up();
   await page.waitForTimeout(600);
   const n1 = await page.locator(T('panel')).count();
-  const added = await page.locator('[data-panel="events-1"]').count();
-  check(moved && n1 === n0 + 1 && added === 1, `library drag with the mouse adds a panel (${n0} -> ${n1}, events-1 ${added ? 'shown' : 'missing'})`);
+  const added = await page.locator('[data-panel^="events"]').count();
+  check(moved && n1 === n0 + 1 && added === 1, `library drag with the mouse adds a panel (${n0} -> ${n1}, Events ${added ? 'shown' : 'missing'})`);
   await page.screenshot({ path: `${out}/library-drag-dark.png` });
   await page.click(T('layout-cancel'));
   await page.waitForTimeout(400);
@@ -253,8 +254,8 @@ for (const scheme of ['dark', 'light']) {
   await page.waitForTimeout(1500);
   const errs = await page.locator(T('panel-error')).count();
   const recover = await page.locator('[data-panel="machine"] button', { hasText: 'Recover' }).count();
-  const allOff = await page.locator('[data-panel="machine"] button', { hasText: 'All heaters off' }).count();
-  check(errs === 0 && recover === 1 && allOff === 1, `Machine after remove and Cancel: ${errs} panel error(s), Recover ${recover}, All heaters off ${allOff}`);
+  const homeAll = await page.locator('[data-panel="machine"] button', { hasText: 'Home all' }).count();
+  check(errs === 0 && recover === 1 && homeAll === 1, `Machine after remove and Cancel: ${errs} panel error(s), Recover ${recover}, Home all ${homeAll}`);
   await page.locator('[data-panel="machine"]').screenshot({ path: `${out}/machine-after-remove-cancel-dark.png` });
 
   // Columns 12 -> 5, Cancel: the screen is the reference again.

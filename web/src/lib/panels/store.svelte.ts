@@ -19,7 +19,7 @@
 // the user says so (`save(true)`). A write the browser refuses (storage
 // full or off) is reported and edit mode stays open.
 import { getContext, setContext } from 'svelte';
-import { defaultDashboard, defaultLayout, freshId, layoutText, parseLayout, placeBelow, refit, type GridSpec, type Known, type LayoutDoc, type PanelPlace, type Size, type TabLayout } from './layout';
+import { defaultDashboard, defaultLayout, freshId, layoutText, parseLayout, placeBelow, refit, withView, type GridSpec, type Known, type LayoutDoc, type PanelPlace, type Size, type TabLayout } from './layout';
 
 export const LAYOUT_KEY = 'kiseki.layout';
 export const UNREADABLE_KEY = 'kiseki.layout.unreadable';
@@ -226,14 +226,12 @@ export class LayoutStore {
    *  asks). */
   setPanel(id: string, change: Partial<Pick<PanelPlace, 'view' | 'options'>>, tabId = 'dashboard'): SaveResult {
     if (this.draft) {
-      const p = this.draft.panels.find((q) => q.id === id);
-      if (p) Object.assign(p, change);
+      this.change(id, change);
       return { ok: true };
     }
     this.edit(tabId);
+    this.change(id, change);
     const d = this.draft!;
-    const p = d.panels.find((q) => q.id === id);
-    if (p) Object.assign(p, change);
     const r = this.save();
     if (!r.ok) {
       this.doc = { ...this.doc, tabs: this.doc.tabs.some((t) => t.id === d.id) ? this.doc.tabs.map((t) => (t.id === d.id ? d : t)) : [...this.doc.tabs, d] };
@@ -241,6 +239,15 @@ export class LayoutStore {
       this.notice = `${r.message} This page's change is not stored; Save in edit mode stores it.`;
     }
     return r;
+  }
+
+  /** Apply `change` to the draft's panel `id`: options as given; a view
+   *  through `withView` (advanced grows the panel, basic restores it). */
+  private change(id: string, change: Partial<Pick<PanelPlace, 'view' | 'options'>>): void {
+    if (!this.draft) return;
+    if (change.view) this.draft = withView(copy(this.draft), id, change.view, this.known);
+    const p = this.draft.panels.find((q) => q.id === id);
+    if (p && change.options) p.options = change.options;
   }
 
   /** The text Export gives: the draft applied while editing; the stored

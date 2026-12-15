@@ -64,10 +64,13 @@ describe('the control panels on the app connection', () => {
     expect(s.sent.filter((r) => r.method === 'objects.subscribe')).toHaveLength(1);
     expect((s.last('objects.subscribe').params as { select: unknown }).select).toEqual({
       daemon: null,
-      config: ['ok', 'file', 'errors'],
+      config: ['ok', 'file', 'errors', 'kinematics', 'axes'],
       machine: null,
+      motion: ['velocity', 'accel', 'square_corner_velocity'],
       toolhead: null,
+      shaper: null,
       'heaters.bed': null,
+      'sensors.chamber': null,
       'fans.part': null,
       'devices.main': ['link_failed'],
       job: null,

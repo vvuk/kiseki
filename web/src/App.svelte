@@ -16,6 +16,8 @@
   import { prefs } from './lib/shell/prefs.svelte';
   import Shell from './lib/shell/Shell.svelte';
   import { routes } from './routes';
+  import { heatHistory } from './lib/panels/printing/heat-history.svelte';
+  import type { Component } from 'svelte';
 
   const route = $derived(routes.find((r) => r.path === router.path || r.aliases?.includes(router.path)) ?? routes[0]);
   // The app's one connection: open unless a login is known to be
@@ -30,8 +32,13 @@
   provideApp(app);
   const layouts = new LayoutStore(known);
   provideLayouts(layouts);
+  // The Temperatures chart's record: from the moment the page opened.
+  heatHistory.start(app);
   onMount(() => void auth.check());
-  onDestroy(() => app.stop());
+  onDestroy(() => {
+    heatHistory.stop();
+    app.stop();
+  });
   $effect(() => {
     const needed = auth.needed;
     untrack(() => app.followAuth(needed));
@@ -44,12 +51,25 @@
   {/if}
   {#if auth.needed}
     <Login />
+  {:else if route.lazy}
+    {#await (route.component as () => Promise<{ default: Component }>)()}
+      <p class="loading" role="status">Loading {route.label}…</p>
+    {:then m}
+      <m.default />
+    {:catch e}
+      <p class="auth-problem" role="alert">{route.label} did not load: {e instanceof Error ? e.message : String(e)}. Reload the page.</p>
+    {/await}
   {:else}
-    <route.component />
+    {@const Page = route.component as Component}
+    <Page />
   {/if}
 </Shell>
 
 <style>
+  .loading {
+    color: var(--text-3);
+    margin: 0;
+  }
   .auth-problem {
     margin: 0 0 var(--s3);
     padding: var(--s2) var(--s3);

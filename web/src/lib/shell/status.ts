@@ -98,11 +98,19 @@ export interface HeaterChip {
 /** The colour token of heater `name` (`index` in the daemon's order):
  *  the extruder, bed and chamber colours by name, others a series colour. */
 export function heaterColor(name: string, index: number): string {
+  const r = heaterRole(name);
+  return r ? `var(--heater-${r})` : `var(--ser-${(index + 2) % 8})`;
+}
+
+/** What a heater (or sensor) is by its name: `bed` or `plate` the bed,
+ *  `chamber` or `enclosure` the chamber, `hotend`, `extruder`, `nozzle`,
+ *  `tool` or `e<N>` an extruder; null: none of these. */
+export function heaterRole(name: string): 'extruder' | 'bed' | 'chamber' | null {
   const n = name.toLowerCase();
-  if (/bed|plate/.test(n)) return 'var(--heater-bed)';
-  if (/chamber|enclosure/.test(n)) return 'var(--heater-chamber)';
-  if (/hotend|extruder|nozzle|tool|^e\d*$/.test(n)) return 'var(--heater-extruder)';
-  return `var(--ser-${(index + 2) % 8})`;
+  if (/bed|plate/.test(n)) return 'bed';
+  if (/chamber|enclosure/.test(n)) return 'chamber';
+  if (/hotend|extruder|nozzle|tool|^e\d*$/.test(n)) return 'extruder';
+  return null;
 }
 
 /** Every heater, in the daemon's order. */
