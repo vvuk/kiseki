@@ -156,6 +156,10 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         Some(args::Remote::Build(zip)) => {
             return build_from_request(zip, &a, &cwd).map(|()| None);
         }
+        Some(args::Remote::Printer { url, token_file }) => {
+            return build_for_printer(url, token_file.as_deref(), a.out.as_deref(), &cwd)
+                .map(|()| None);
+        }
         _ => {}
     }
     if let Some(note) = a.resolve_config(&|k| std::env::var(k).ok(), &|p| p.is_file())? {
@@ -854,18 +858,54 @@ fn build_from_request(zip: &str, a: &args::Args, cwd: &std::path::Path) -> Resul
         )
         .into());
     }
-    let req = bundle::Request::parse(&z).map_err(|e| format!("{zip}: {e}"))?;
+    let built = build_request(zip, &z, cwd, "no images zip was written")?;
+    let out = absolute(cwd, a.out.as_deref().unwrap_or("images.zip"));
+    bundle::write_file(&out, &built.zip)?;
+    let n = built.images;
+    let _ = writeln!(
+        kiseki_term::stdout(),
+        "wrote {}: {n} image{}\nnext: copy it to the printer and run there\n  ks-fw import {}\nthen ks-fw flash uses them",
+        out.display(),
+        if n == 1 { "" } else { "s" },
+        out.file_name().unwrap_or_default().to_string_lossy()
+    );
+    Ok(())
+}
+
+/// A request built: the images zip, its image count and the printer
+/// config the request names.
+struct Built {
+    zip: Vec<u8>,
+    images: usize,
+    config: String,
+}
+
+/// The build of a request zip read as `z` (named `label` in messages):
+/// one implementation for `build <request zip>` and `build --printer`.
+/// The firmware source is compared and every device planned before cargo
+/// runs; every device is built; a failure names the device and ends with
+/// `nothing` (what was not done).
+fn build_request(
+    label: &str,
+    z: &bundle::Zip,
+    cwd: &std::path::Path,
+    nothing: &str,
+) -> Result<Built, Stop> {
+    let req = bundle::Request::parse(z).map_err(|e| format!("{label}: {e}"))?;
     let (repo, package) = tree()?;
     let release = package_release(&repo, package.as_ref());
     let rel = remote::release_name(release.as_ref());
     let source = source_id(&repo)?;
     if req.source != source {
-        return Err(remote::other_source(
-            "the request is for",
-            &req.source,
-            &format!("{} on the printer", req.release),
-            &source,
-            &rel,
+        return Err(format!(
+            "{}\n{nothing}",
+            remote::other_source(
+                "the request is for",
+                &req.source,
+                &format!("{} on the printer", req.release),
+                &source,
+                &rel,
+            )
         )
         .into());
     }
@@ -891,7 +931,7 @@ fn build_from_request(zip: &str, a: &args::Args, cwd: &std::path::Path) -> Resul
     let mut o = kiseki_term::stdout();
     let _ = writeln!(
         o,
-        "request {zip}: {} device{} of {} (release {} on the printer)",
+        "request {label}: {} device{} of {} (release {} on the printer)",
         plans.len(),
         if plans.len() == 1 { "" } else { "s" },
         req.config,
@@ -916,7 +956,8 @@ fn build_from_request(zip: &str, a: &args::Args, cwd: &std::path::Path) -> Resul
         );
         let failed = |e: String| -> Stop {
             let mut m = printer::naming(&dp.device, e);
-            m.push_str("\nno images zip was written");
+            m.push('\n');
+            m.push_str(nothing);
             m.into()
         };
         run::run(&dp.plan, &repo, None).map_err(failed)?;
@@ -924,20 +965,78 @@ fn build_from_request(zip: &str, a: &args::Args, cwd: &std::path::Path) -> Resul
         // target file.
         images.push(remote::image_of(dp, &info).map_err(failed)?);
     }
-    let bytes = bundle::Images {
+    let zip = bundle::Images {
         source,
         release: rel,
         images,
     }
     .to_zip()?;
-    let out = absolute(cwd, a.out.as_deref().unwrap_or("images.zip"));
-    bundle::write_file(&out, &bytes)?;
+    Ok(Built {
+        zip,
+        images: n,
+        config: req.config,
+    })
+}
+
+/// `build --printer URL [--token-file FILE] [--out FILE]`: the daemon's
+/// request fetched, built as `build <request zip>` builds it, the images
+/// zip uploaded once (nothing when any device fails), the daemon's result
+/// per image printed (`docs/remote-fw-build-proposal.md` section 6.4).
+fn build_for_printer(
+    url: &str,
+    token_file: Option<&str>,
+    out: Option<&str>,
+    cwd: &std::path::Path,
+) -> Result<(), Stop> {
+    let p = kiseki_fwbuild::daemon::Printer::parse(url)?;
+    let token = token_file
+        .map(|f| kiseki_fwbuild::daemon::read_token(&absolute(cwd, f)))
+        .transpose()?;
+    let mut o = kiseki_term::stdout();
+    let _ = writeln!(o, "fetching the build request from {p}");
+    let bytes = kiseki_fwbuild::daemon::fetch_request(&p, token.as_deref())?;
+    let label = format!("from {p}");
+    let z = bundle::read_bytes(&bytes).map_err(|e| format!("the request {label}: {e}"))?;
+    if z.kind != bundle::Kind::Request {
+        return Err(format!("{p} answered with an images zip, not a build request").into());
+    }
+    let built = build_request(&label, &z, cwd, "nothing was uploaded")?;
+    if let Some(f) = out {
+        let f = absolute(cwd, f);
+        bundle::write_file(&f, &built.zip)?;
+        let _ = writeln!(o, "wrote {}: a copy of the images zip", f.display());
+    }
+    let n = built.images;
     let _ = writeln!(
         o,
-        "wrote {}: {n} image{}\nnext: copy it to the printer and run there\n  ks-fw import {}\nthen ks-fw flash uses them",
-        out.display(),
+        "uploading {n} image{} ({} bytes) to {p}",
         if n == 1 { "" } else { "s" },
-        out.file_name().unwrap_or_default().to_string_lossy()
+        built.zip.len()
+    );
+    let up = kiseki_fwbuild::daemon::upload_images(&p, token.as_deref(), &built.zip)?;
+    for l in &up.lines {
+        let _ = writeln!(o, "{l}");
+    }
+    if up.refused > 0 {
+        return Err(format!(
+            "{p}: {} of {} images refused{}",
+            up.refused,
+            up.total,
+            if up.refused < up.total {
+                " (the others are stored)"
+            } else {
+                ""
+            }
+        )
+        .into());
+    }
+    if let Some(f) = up.failure {
+        return Err(f.into());
+    }
+    let _ = writeln!(
+        o,
+        "next, on the printer: ks-fw flash --config <the daemon's config, {}> uses them (no cargo)",
+        built.config
     );
     Ok(())
 }

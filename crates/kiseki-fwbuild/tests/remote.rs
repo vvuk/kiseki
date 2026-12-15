@@ -716,36 +716,8 @@ fn the_daemon_serves_the_request_and_imports_the_images() {
     let (pfake, dfake) = (printer.join("fake"), desk.join("fake"));
     std::fs::create_dir_all(&pfake).unwrap();
     let cargo = fake_cargo(&dfake);
-    let data = printer.join("daemon-data");
-    std::fs::create_dir_all(data.join("gcode")).unwrap();
-    let (source, _) = kiseki_printer::sim_source(kiseki_machine::sim::SimOptions::default());
-    let daemon = kiseki_printer::Daemon::spawn(
-        &kiseki_time::Clock::real(),
-        kiseki_printer::DaemonOptions::new(
-            "broken",
-            Err(vec!["broken.kdl:1:1: error: example".into()]),
-            source,
-            data.join("gcode"),
-        ),
-    )
-    .unwrap();
-    let (fw, _) =
-        kiseki_printer::firmware::Firmware::new(kiseki_printer::firmware::FirmwareOptions::new(
-            printer.join("bin/ks-fw"),
-            printer.join(ENDER),
-            data.clone(),
-        ))
-        .unwrap();
-    let staging = fw.staging().to_path_buf();
-    let srv = kiseki_printer::server::start(
-        &daemon.handle(),
-        kiseki_printer::server::ServerOptions {
-            tcp: Some("127.0.0.1:0".into()),
-            firmware: Some(std::sync::Arc::new(fw)),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let rig = DaemonRig::start(&printer, "127.0.0.1:0", None, true);
+    let (srv, daemon, staging) = (rig.srv, rig.daemon, rig.staging.unwrap());
     let http = |head: &str, body: &[u8]| -> (u16, Vec<u8>) {
         let mut s = std::net::TcpStream::connect(srv.tcp_addr().unwrap()).unwrap();
         s.set_read_timeout(Some(std::time::Duration::from_secs(60)))
@@ -826,6 +798,481 @@ fn the_daemon_serves_the_request_and_imports_the_images() {
         2,
         "{text}"
     );
+    let _ = std::fs::remove_dir_all(&printer);
+    let _ = std::fs::remove_dir_all(&desk);
+}
+
+/// A real daemon serving a printer package's firmware paths (K-788): with
+/// `firmware` false it serves none (a daemon outside a release package).
+struct DaemonRig {
+    daemon: kiseki_printer::Daemon,
+    srv: kiseki_printer::server::Server,
+    staging: Option<PathBuf>,
+}
+
+impl DaemonRig {
+    fn start(
+        printer: &Path,
+        tcp: &str,
+        tokens: Option<std::sync::Arc<kiseki_printer::auth::Tokens>>,
+        firmware: bool,
+    ) -> DaemonRig {
+        let data = printer.join("daemon-data");
+        std::fs::create_dir_all(data.join("gcode")).unwrap();
+        let (source, _) = kiseki_printer::sim_source(kiseki_machine::sim::SimOptions::default());
+        let daemon = kiseki_printer::Daemon::spawn(
+            &kiseki_time::Clock::real(),
+            kiseki_printer::DaemonOptions::new(
+                "broken",
+                Err(vec!["broken.kdl:1:1: error: example".into()]),
+                source,
+                data.join("gcode"),
+            ),
+        )
+        .unwrap();
+        let fw = firmware.then(|| {
+            kiseki_printer::firmware::Firmware::new(kiseki_printer::firmware::FirmwareOptions::new(
+                printer.join("bin/ks-fw"),
+                printer.join(ENDER),
+                data.clone(),
+            ))
+            .unwrap()
+            .0
+        });
+        let staging = fw.as_ref().map(|f| f.staging().to_path_buf());
+        let srv = kiseki_printer::server::start(
+            &daemon.handle(),
+            kiseki_printer::server::ServerOptions {
+                tcp: Some(tcp.into()),
+                tokens,
+                firmware: fw.map(std::sync::Arc::new),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        DaemonRig {
+            daemon,
+            srv,
+            staging,
+        }
+    }
+
+    /// `http://127.0.0.1:PORT` of the daemon's TCP port.
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.srv.tcp_addr().unwrap().port())
+    }
+
+    fn stop(self) {
+        self.srv.shutdown();
+        self.daemon.shutdown();
+    }
+}
+
+/// `GET` of the request zip with `token`, as the test's own client.
+fn get_request(url: &str, token: &str) -> Vec<u8> {
+    use std::io::{Read as _, Write as _};
+    let addr = url.strip_prefix("http://").unwrap();
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+        .unwrap();
+    write!(
+        s,
+        "GET /api/firmware/request HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).unwrap();
+    let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    assert!(
+        out.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
+    out[end..].to_vec()
+}
+
+/// `ks-fw build --printer URL` against a real daemon with the real `ks-fw`
+/// of a printer package on a port that needs a token (K-789): without a
+/// token and with a wrong one refused with the remedy before anything
+/// builds; with the token the request is fetched, both devices built
+/// (cargo stand-in), one upload, both `stored`, the copy of `--out` is the
+/// zip uploaded, the keys carry the token's origin, and `flash` on the
+/// printer uses them with no cargo.
+#[test]
+fn build_printer_fetches_builds_and_uploads() {
+    let printer = release_package("bp-printer", Some(RELEASE));
+    let desk = release_package("bp-desk", Some(DESK_RELEASE));
+    let (pfake, dfake) = (printer.join("fake"), desk.join("fake"));
+    std::fs::create_dir_all(&pfake).unwrap();
+    let cargo = fake_cargo(&dfake);
+    let tokens = kiseki_printer::auth::token_file(&printer.join("daemon-data"));
+    std::fs::create_dir_all(tokens.parent().unwrap()).unwrap();
+    let token = kiseki_printer::auth::add(&tokens, "desktop").unwrap();
+    let rig = DaemonRig::start(
+        &printer,
+        "0.0.0.0:0",
+        Some(kiseki_printer::auth::Tokens::open(&tokens)),
+        true,
+    );
+    let url = rig.url();
+    let d = |v: &[&str]| ks(&desk.join("bin/ks-fw"), &desk, &cargo, &dfake, v);
+    // No token: 401 with how to get one; nothing built.
+    let (code, text, err) = d(&["build", "--printer", &url]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    for want in [
+        "needs an API token (401)",
+        "ks-printer token add --config CONFIG desktop",
+        "--token-file FILE",
+    ] {
+        assert!(err.contains(want), "{want}:\n{err}");
+    }
+    // A wrong token: named as the token of --token-file.
+    std::fs::write(desk.join("wrong"), "kst_not-a-token\n").unwrap();
+    let (code, text, err) = d(&["build", "--printer", &url, "--token-file", "wrong"]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(!text.contains("kst_not-a-token") && !err.contains("kst_not-a-token"));
+    assert!(
+        err.contains("refused the token of --token-file (401)"),
+        "{err}"
+    );
+    assert!(!dfake.join("log").exists(), "cargo was run");
+    // The token: the whole way.
+    std::fs::write(desk.join("tok"), format!("  {token}  \nsecond line\n")).unwrap();
+    std::fs::write(desk.join("req.zip"), get_request(&url, &token)).unwrap();
+    let staged = stage_request(&desk, &dfake, &desk.join("req.zip"));
+    assert_eq!(staged.len(), 2);
+    let (code, text, err) = d(&[
+        "build",
+        "--printer",
+        &url,
+        "--token-file",
+        "tok",
+        "--out",
+        "copy.zip",
+    ]);
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    // The token is in no output and not in the copy of the images zip.
+    assert!(
+        !text.contains(&token) && !err.contains(&token),
+        "{text}\n{err}"
+    );
+    let copy_bytes = std::fs::read(desk.join("copy.zip")).unwrap();
+    assert!(
+        !copy_bytes
+            .windows(token.len())
+            .any(|w| w == token.as_bytes()),
+        "the token is in the --out copy"
+    );
+    for want in [
+        format!("fetching the build request from {url}"),
+        format!("request from {url}: 2 devices of ender3-skr-mini-eddy.kdl"),
+        "uploading 2 images".to_string(),
+        "next, on the printer: ks-fw flash --config <the daemon's config, ender3-skr-mini-eddy.kdl>"
+            .to_string(),
+    ] {
+        assert!(text.contains(&want), "{want}:\n{text}");
+    }
+    for (_, p) in &staged {
+        assert!(
+            text.contains(&format!("stored: {}\n", saved::file_stem(p))),
+            "{text}"
+        );
+    }
+    let copy = Images::parse(&bundle::read(&desk.join("copy.zip")).unwrap()).unwrap();
+    assert_eq!(copy.images.len(), 2);
+    assert!(
+        std::fs::read_dir(rig.staging.as_ref().unwrap())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    let rel = saved::release(&printer).unwrap();
+    for (_, p) in &staged {
+        let key = std::fs::read_to_string(
+            saved::dir(&printer, &rel).join(format!("{}.key", saved::file_stem(p))),
+        )
+        .unwrap();
+        assert!(
+            key.contains("\ninfo origin daemon token desktop from 127.0.0.1\n"),
+            "{key}"
+        );
+    }
+    rig.stop();
+    let (code, text, err) = ks(
+        &printer.join("bin/ks-fw"),
+        &printer,
+        Path::new(NO_CARGO),
+        &pfake,
+        &["flash", "--config", ENDER, "--dry-run"],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    assert_eq!(
+        text.matches("using saved image builds/").count(),
+        2,
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&printer);
+    let _ = std::fs::remove_dir_all(&desk);
+}
+
+/// A real daemon outside a release package (its firmware paths off)
+/// answers `404 unavailable`: explained, nothing built.
+#[test]
+fn build_printer_explains_a_daemon_without_a_package() {
+    let desk = release_package("bp-nopkg", Some(DESK_RELEASE));
+    let dfake = desk.join("fake");
+    let cargo = fake_cargo(&dfake);
+    let rig = DaemonRig::start(&desk, "127.0.0.1:0", None, false);
+    let url = rig.url();
+    let (code, text, err) = ks(
+        &desk.join("bin/ks-fw"),
+        &desk,
+        &cargo,
+        &dfake,
+        &["build", "--printer", &url],
+    );
+    rig.stop();
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(
+        err.contains("the daemon does not run from a release package (404 unavailable)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("build on that machine with `cargo fw`"),
+        "{err}"
+    );
+    assert!(!dfake.join("log").exists(), "cargo was run");
+    let _ = std::fs::remove_dir_all(&desk);
+}
+
+/// What a canned responder saw of one request: the request line and the
+/// body's length.
+#[derive(Debug)]
+struct Seen {
+    line: String,
+    body: usize,
+}
+
+/// An in-process stand-in for a daemon: each connection gets the next of
+/// `answers` (`(status line, content type, body)`), until stopped.
+struct Responder {
+    addr: std::net::SocketAddr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: kiseki_time::Joiner<Vec<Seen>>,
+}
+
+impl Responder {
+    fn start(answers: Vec<(&'static str, &'static str, Vec<u8>)>) -> Responder {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::Ordering;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let st = stop.clone();
+        let thread = kiseki_time::Clock::real()
+            .spawn("responder", move || {
+                let mut seen = Vec::new();
+                let mut answers = answers.into_iter();
+                for c in l.incoming() {
+                    if st.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let mut c = c.unwrap();
+                    c.set_read_timeout(Some(std::time::Duration::from_secs(30)))
+                        .unwrap();
+                    let mut buf = Vec::new();
+                    let mut b = [0u8; 4096];
+                    let end = loop {
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break i + 4;
+                        }
+                        let n = c.read(&mut b).unwrap();
+                        assert!(n > 0, "the client closed inside its head");
+                        buf.extend_from_slice(&b[..n]);
+                    };
+                    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .map_or(0, |v| v.trim().parse().unwrap());
+                    let mut body = buf[end..].to_vec();
+                    while body.len() < len {
+                        let n = c.read(&mut b).unwrap();
+                        assert!(n > 0, "the client closed inside its body");
+                        body.extend_from_slice(&b[..n]);
+                    }
+                    seen.push(Seen {
+                        line: head.lines().next().unwrap_or("").to_string(),
+                        body: body.len(),
+                    });
+                    let (status, ctype, out) = answers.next().expect("an unexpected request");
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        out.len()
+                    );
+                    let _ = c.write_all(&out);
+                }
+                seen
+            })
+            .unwrap();
+        Responder { addr, stop, thread }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Stop it; what it saw.
+    fn done(self) -> Vec<Seen> {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(self.addr);
+        self.thread.join().unwrap()
+    }
+}
+
+/// A busy daemon (`429`) on the request and on the upload is explained;
+/// a request of another firmware source is refused before cargo, naming
+/// both ids, and nothing is uploaded; `https://` is refused with the
+/// `ssh -L` advice before any connection.
+#[test]
+fn build_printer_explains_busy_and_refuses_another_source() {
+    let printer = release_package("bq-printer", Some(RELEASE));
+    let desk = release_package("bq-desk", Some(DESK_RELEASE));
+    let dfake = desk.join("fake");
+    let cargo = fake_cargo(&dfake);
+    let d = |v: &[&str]| ks(&desk.join("bin/ks-fw"), &desk, &cargo, &dfake, v);
+    let (code, text, err) = ks(
+        &printer.join("bin/ks-fw"),
+        &printer,
+        Path::new(NO_CARGO),
+        &printer.join("fake"),
+        &["build-request", "--config", ENDER, "--out", "req.zip"],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    let req = std::fs::read(printer.join("req.zip")).unwrap();
+    let busy = br#"{"code":"busy","message":"another firmware upload is running"}"#.to_vec();
+    // Busy on the request.
+    let r = Responder::start(vec![(
+        "429 Too Many Requests",
+        "application/json",
+        busy.clone(),
+    )]);
+    let (code, text, err) = d(&["build", "--printer", &r.url()]);
+    let seen = r.done();
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(
+        err.contains("is busy with another firmware request (429)"),
+        "{err}"
+    );
+    assert!(err.contains("try again when it is done"), "{err}");
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(!dfake.join("log").exists(), "cargo was run");
+    // Busy on the upload: the request built, then 429 named.
+    std::fs::write(desk.join("req.zip"), &req).unwrap();
+    stage_request(&desk, &dfake, &desk.join("req.zip"));
+    let r = Responder::start(vec![
+        ("200 OK", "application/zip", req.clone()),
+        ("429 Too Many Requests", "application/json", busy),
+    ]);
+    let (code, text, err) = d(&["build", "--printer", &r.url()]);
+    let seen = r.done();
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(
+        err.contains("is busy with another firmware upload (429)"),
+        "{err}"
+    );
+    assert!(err.contains("another firmware upload is running"), "{err}");
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].line, "GET /api/firmware/request HTTP/1.1");
+    assert_eq!(seen[1].line, "PUT /api/firmware/images HTTP/1.1");
+    assert!(seen[1].body > 0);
+    // Another firmware source: refused before cargo, nothing uploaded.
+    std::fs::remove_file(dfake.join("log")).unwrap();
+    std::fs::write(desk.join("fw/src.rs"), "// another firmware\n").unwrap();
+    let r = Responder::start(vec![("200 OK", "application/zip", req)]);
+    let (code, text, err) = d(&["build", "--printer", &r.url()]);
+    let seen = r.done();
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    let theirs = kiseki_fwbuild::source::compute(&printer).unwrap().id;
+    let ours = kiseki_fwbuild::source::compute(&desk).unwrap().id;
+    for want in [
+        format!(
+            "the request is for firmware source {theirs} (release abcd1234-ef567890 on the printer)"
+        ),
+        format!("this ks-fw has {ours} (release desk0001-00000000)"),
+    ] {
+        assert!(err.contains(&want), "{want}:\n{err}");
+    }
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(!dfake.join("log").exists(), "cargo was run");
+    // https and the flags a printer build does not take.
+    let (code, _, err) = d(&["build", "--printer", "https://zero"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("no TLS in the daemon: use ssh -L"), "{err}");
+    let (code, _, err) = d(&["build", "--printer", "http://zero", "--config", ENDER]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("--config cannot be given with it"), "{err}");
+    let (code, _, err) = d(&["build", "--token-file", "tok", "--out", "x"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("--printer"), "{err}");
+    let _ = std::fs::remove_dir_all(&printer);
+    let _ = std::fs::remove_dir_all(&desk);
+}
+
+/// One device's build failing under `--printer`: the other device was
+/// built, yet nothing is uploaded (the responder saw the GET only) and
+/// the message says so; the source-id refusal says so too.
+#[test]
+fn build_printer_uploads_nothing_when_a_device_fails() {
+    let printer = release_package("bf-printer", Some(RELEASE));
+    let desk = release_package("bf-desk", Some(DESK_RELEASE));
+    let dfake = desk.join("fake");
+    let cargo = fake_cargo(&dfake);
+    let (code, text, err) = ks(
+        &printer.join("bin/ks-fw"),
+        &printer,
+        Path::new(NO_CARGO),
+        &printer.join("fake"),
+        &["build-request", "--config", ENDER, "--out", "req.zip"],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    let req = std::fs::read(printer.join("req.zip")).unwrap();
+    std::fs::write(desk.join("req.zip"), &req).unwrap();
+    let staged = stage_request(&desk, &dfake, &desk.join("req.zip"));
+    assert_eq!(staged.len(), 2);
+    // The second device's build has no image: the stand-in cargo fails.
+    let b = staged[1].1.options_path.file_name().unwrap().to_owned();
+    std::fs::remove_file(dfake.join(format!("{}.elf", b.to_string_lossy()))).unwrap();
+    let r = Responder::start(vec![("200 OK", "application/zip", req.clone())]);
+    let (code, text, err) = ks(
+        &desk.join("bin/ks-fw"),
+        &desk,
+        &cargo,
+        &dfake,
+        &["build", "--printer", &r.url(), "--out", "copy.zip"],
+    );
+    let seen = r.done();
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("nothing was uploaded"), "{err}");
+    assert!(err.contains(&staged[1].0), "{err}");
+    assert_eq!(seen.len(), 1, "only the GET: {seen:?}");
+    assert_eq!(seen[0].line, "GET /api/firmware/request HTTP/1.1");
+    assert!(!desk.join("copy.zip").exists(), "an images zip was written");
+    // The source-id refusal says it as well.
+    std::fs::write(desk.join("fw/src.rs"), "// another firmware\n").unwrap();
+    let r = Responder::start(vec![("200 OK", "application/zip", req)]);
+    let (code, text, err) = ks(
+        &desk.join("bin/ks-fw"),
+        &desk,
+        &cargo,
+        &dfake,
+        &["build", "--printer", &r.url()],
+    );
+    let seen = r.done();
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(err.contains("nothing was uploaded"), "{err}");
+    assert_eq!(seen.len(), 1, "{seen:?}");
     let _ = std::fs::remove_dir_all(&printer);
     let _ = std::fs::remove_dir_all(&desk);
 }

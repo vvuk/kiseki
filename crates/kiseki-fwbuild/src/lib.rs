@@ -19,7 +19,8 @@
 //! `debug-run`; [`saved`] keeps a release package's built images, keyed on
 //! the firmware [`source`] id. [`remote`] and [`bundle`] carry a build to
 //! another machine and its images back (`build-request`, `build` of a
-//! request zip, `import`).
+//! request zip, `import`); [`daemon`] is the client of a printer daemon
+//! for `build --printer`.
 
 // Output goes through kiseki-term or `write!` to a stream, never `print!`:
 // the macros panic on a closed pipe or a hangup (docs/development.md,
@@ -29,6 +30,7 @@
 pub mod args;
 pub mod board;
 pub mod bundle;
+pub mod daemon;
 pub mod flash;
 pub mod plan;
 pub mod printer;

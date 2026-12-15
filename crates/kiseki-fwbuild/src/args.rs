@@ -15,6 +15,7 @@
 //! ks-fw source-id [--files]
 //! ks-fw build-request [--config <printer.kdl>] [--device <name>] --out <request.zip>
 //! ks-fw build <request.zip> --out <images.zip>
+//! ks-fw build --printer <http://host[:port]> [--token-file FILE] [--out <images.zip>]
 //! ks-fw import <images.zip> [--origin TEXT]
 //! ```
 //!
@@ -97,6 +98,15 @@ pub enum Remote {
     /// `build <request zip>`: the zip's path (as given); `out` names the
     /// images zip.
     Build(String),
+    /// `build --printer URL`: the request fetched from a printer daemon,
+    /// built as [`Remote::Build`] builds it, the images zip uploaded
+    /// (`out`: a copy kept there).
+    Printer {
+        /// `--printer`, as given.
+        url: String,
+        /// `--token-file`: the API token, the file's first line.
+        token_file: Option<String>,
+    },
     /// `import <images zip> [--origin TEXT]`.
     Import {
         /// The zip's path (as given).
@@ -383,7 +393,8 @@ pub struct BuildCmd {
     #[command(flatten)]
     pub stray: Stray,
     /// Where the image goes besides cargo's target directory (a request zip:
-    /// the images zip to write, a FILE).
+    /// the images zip to write, a FILE; --printer: a copy of the zip
+    /// uploaded).
     ///
     /// With --device: the ELF (and UF2) copied to DIR as
     /// <config>-<device>.elf (board mode: <board>-<link>.elf; a test config
@@ -393,6 +404,22 @@ pub struct BuildCmd {
     /// then nothing under builds/); required in a checkout.
     #[arg(long, value_name = "DIR", value_parser = non_empty(), help_heading = "Build")]
     pub out: Option<String>,
+    /// Build for the printer daemon at URL: fetch its build request, build
+    /// every device here, upload the images (http://HOST[:PORT], port 8780
+    /// when left out).
+    ///
+    /// The daemon's printer config is the one built; nothing else names
+    /// what to build. The request's firmware source must be this ks-fw's
+    /// (refused before cargo otherwise); if any device fails nothing is
+    /// uploaded. Then one upload, and the daemon's `ks-fw import` result
+    /// per image. No TLS: for a daemon bound to loopback, `ssh -L` and
+    /// http://localhost:PORT.
+    #[arg(long, value_name = "URL", value_parser = non_empty(), help_heading = "Another machine")]
+    pub printer: Option<String>,
+    /// --printer: the API token, the first line of FILE (a daemon port that
+    /// needs one; `ks-printer token add` on the printer makes it).
+    #[arg(long = "token-file", value_name = "FILE", value_parser = non_empty(), requires = "printer", help_heading = "Another machine")]
+    pub token_file: Option<String>,
 }
 
 /// `plan` and `clippy`.
@@ -613,6 +640,8 @@ A printer without Rust (docs/user/05-flashing.md, \"Building on another machine\
   ks-fw build-request --config printer.kdl --out req.zip    (on the printer)
   ks-fw build req.zip --out images.zip                       (on a machine with Rust)
   ks-fw import images.zip                                    (on the printer, then ks-fw flash)
+or through the printer's daemon, from the machine with Rust:
+  ks-fw build --printer http://printer --token-file tok      (then ks-fw flash on the printer)
 
 Exit codes: 0 done; 1 a build error, or a flash that failed after touching the board; \
 2 a flash refused before touching the board; 3 the board was left in a bootloader.
@@ -735,6 +764,9 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             command = "build";
             stray = b.stray.stray;
             a.out = b.out;
+            if let Some(url) = b.printer {
+                return printer_build(url, b.token_file, a.out, &b.input, &stray);
+            }
             // `build <request zip>`: one positional that is a zip file.
             if let [zip] = stray.as_slice()
                 && crate::bundle::looks_like_zip(std::path::Path::new(zip))
@@ -909,22 +941,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
 /// `build <request zip> --out FILE`: nothing else names what to build
 /// (the request does).
 fn request_build(zip: &str, out: Option<String>, input: &InputArgs) -> Result<Args, String> {
-    let other = [
-        ("--config", input.config.is_some()),
-        ("--board", input.board.is_some()),
-        ("--test-config", input.test_config.is_some()),
-        ("--device", input.device.is_some()),
-        ("--board-dir", !input.board_dirs.is_empty()),
-        ("--include-dir", !input.include_dirs.is_empty()),
-        ("--config-node", !input.config_nodes.is_empty()),
-        ("--features", !input.features.is_empty()),
-        ("--set", !input.set.is_empty()),
-    ];
-    let given: Vec<&str> = other
-        .iter()
-        .filter(|(_, on)| *on)
-        .map(|(n, _)| *n)
-        .collect();
+    let given = input_flags(input);
     if !given.is_empty() {
         return Err(format!(
             "`build {zip}`: a build request names everything it builds; {} cannot be given with it",
@@ -941,6 +958,56 @@ fn request_build(zip: &str, out: Option<String>, input: &InputArgs) -> Result<Ar
         remote: Some(Remote::Build(zip.to_string())),
         ..Args::default()
     })
+}
+
+/// `build --printer URL [--token-file FILE] [--out FILE]`: the daemon's
+/// request names what to build.
+fn printer_build(
+    url: String,
+    token_file: Option<String>,
+    out: Option<String>,
+    input: &InputArgs,
+    stray: &[String],
+) -> Result<Args, String> {
+    if let Some(x) = stray.first() {
+        return Err(format!(
+            "`build --printer {url}` takes no positional argument (`{x}` given): the daemon's \
+             request names what to build"
+        ));
+    }
+    let given = input_flags(input);
+    if !given.is_empty() {
+        return Err(format!(
+            "`build --printer {url}`: the daemon's build request names everything it builds; {} \
+             cannot be given with it",
+            given.join(", ")
+        ));
+    }
+    crate::daemon::Printer::parse(&url)?;
+    Ok(Args {
+        out,
+        remote: Some(Remote::Printer { url, token_file }),
+        ..Args::default()
+    })
+}
+
+/// The input flags given (what a request names instead).
+fn input_flags(input: &InputArgs) -> Vec<&'static str> {
+    [
+        ("--config", input.config.is_some()),
+        ("--board", input.board.is_some()),
+        ("--test-config", input.test_config.is_some()),
+        ("--device", input.device.is_some()),
+        ("--board-dir", !input.board_dirs.is_empty()),
+        ("--include-dir", !input.include_dirs.is_empty()),
+        ("--config-node", !input.config_nodes.is_empty()),
+        ("--features", !input.features.is_empty()),
+        ("--set", !input.set.is_empty()),
+    ]
+    .iter()
+    .filter(|(_, on)| *on)
+    .map(|(n, _)| *n)
+    .collect()
 }
 
 /// The refusal of a leftover positional argument: the input is named by a
@@ -980,7 +1047,10 @@ impl Args {
         env: &dyn Fn(&str) -> Option<String>,
         exists: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<Option<String>, String> {
-        let names_no_config = matches!(self.remote, Some(Remote::Build(_) | Remote::Import { .. }));
+        let names_no_config = matches!(
+            self.remote,
+            Some(Remote::Build(_) | Remote::Import { .. } | Remote::Printer { .. })
+        );
         if self.board_mode || self.test_mode || names_no_config || !self.input.is_empty() {
             return Ok(None);
         }

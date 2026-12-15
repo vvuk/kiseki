@@ -532,13 +532,45 @@ without copying files by hand:
 | `GET /api/firmware/request` | the request zip of the daemon's config file (its `--board-dir` and `--include-dir` passed on) |
 | `PUT /api/firmware/images` | an images zip as the body (a `Content-Length` or chunked, at most 128 MiB): stored as `ks-fw import` stores it |
 
+On the desktop one command does all of it:
+
+```sh
+ks-fw build --printer http://printer --token-file desk.token --out images.zip
+```
+
+It fetches the request, builds it exactly as `ks-fw build req.zip` does
+(the firmware source compared first, refused before cargo with both ids;
+every device built), and only when every device built uploads the images
+zip once; then it prints the daemon's result per image (`stored: <name>`
+or `refused: <name>: <why>`) and the command to run at the printer (`ks-fw
+flash`). It exits with 1 when any image was refused, and uploads nothing
+when a build failed. `--out FILE` keeps a copy of the zip it sent; without
+it nothing is written on the desktop.
+
+- `--printer`: `http://HOST[:PORT]` (port 8780 when left out; `http://`
+  may be left out too). There is no TLS in the daemon: `https://` is
+  refused; for a daemon bound to loopback only, `ssh -L
+  8780:localhost:8780 printer` and `--printer http://localhost:8780`.
+- `--token-file FILE`: the API token, the first line of FILE (trimmed), as
+  `ks monitor` reads it. Make one on the printer with `ks-printer token add
+  --config CONFIG desktop` (a regular token; no permission of its own) and
+  save the token it prints. A port that needs none (loopback without
+  `--require-token`) takes the command without it.
+- The answers are explained: `401` (no token, or not one of the daemon's,
+  with how to make one), `404 unavailable` (the daemon does not run from a
+  release package), `429` (another firmware request or upload is being
+  served: try again), `413`, `400` (the zip refused whole, nothing stored),
+  `503` (shutting down) and `504` (the daemon's `ks-fw` was stopped at its
+  time limit, with what it wrote).
+
+By hand, the same with `curl`:
+
 ```sh
 curl -H "Authorization: Bearer $(cat desk.token)" -o req.zip http://printer:8780/api/firmware/request
 ks-fw build req.zip --out images.zip
 curl -H "Authorization: Bearer $(cat desk.token)" -T images.zip http://printer:8780/api/firmware/images
 ```
 
-(`ks-fw build --printer URL`, which does all three, is not built yet.)
 The daemon runs its package's own `ks-fw` for both (`build-request`, then
 `import` with `--origin "daemon token NAME from ADDRESS"`), so every check
 above applies unchanged; `flash` shows that origin with the image. The

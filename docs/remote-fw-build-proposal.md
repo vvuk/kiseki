@@ -748,3 +748,67 @@ None open: every question is answered (section 2, decisions 1 to 10).
   upload stores both images with the origin line, and `flash --dry-run`
   without cargo uses them (about 1.3 s).
 - Not run on a printer: hwtest 401 (K-791), after slice 2b.
+
+### Slice 2b (K-789)
+
+- **Where**: `crates/kiseki-fwbuild/src/daemon.rs` (the client: the URL,
+  the token file, one HTTP exchange, the answers explained) and `main.rs`
+  `build_for_printer`. The build is `build_request`, the one function
+  `build <request zip>` also runs (split out of `build_from_request`; it
+  takes the zip as read and the line that ends a failure: "no images zip
+  was written" or "nothing was uploaded"). `kiseki-api` and `serde_json`
+  moved from dev to normal dependencies of `kiseki-fwbuild` (the answer
+  types); no new crate.
+- **Command line**: `ks-fw build --printer URL [--token-file FILE] [--out
+  FILE]`. URL is `[http://]HOST[:PORT][/]` (port 8780 when left out,
+  `[v6]` brackets taken); a path, a user, port 0 or a sign is refused;
+  `https://` refused with the `ssh -L` advice (6.4). `--token-file`
+  requires `--printer`; the token is the first line, trimmed, as `ks
+  monitor` reads it (no environment variable: `ks` has none). Any input
+  flag (`--config`, `--device`, `--board-dir`, ...) or positional with
+  `--printer` is refused: the daemon's request names what to build.
+- **Exchange**: plain HTTP/1.1 over `TcpStream`, one request per
+  connection (`Connection: close`), `Authorization: Bearer` when a token
+  is given. Connect 10 s per address, each read or write 90 s (the
+  daemon's child runs up to 60 s first), the whole answer 120 s from
+  the end of the request (a peer that drips bytes is given up on), the
+  name lookup 10 s (std has none: it runs on a thread that is left to
+  finish); these are socket timeouts, not clock waits. The host is a
+  name (`A-Za-z0-9._-`) or a bracketed IPv6 address without a zone (a
+  `%zone` is refused: it would not resolve and does not belong in a
+  `Host` header); an interim `1xx` head is skipped; a malformed or
+  repeated `Content-Length` is refused. The answer: head at most 64 KiB, body by its
+  `Content-Length` (a transfer coding is refused), at most 4 MiB for the
+  request (the request zip's own limit) and 1 MiB for the upload's JSON; a
+  short body is "cut short: try again". A refusal the daemon sends before
+  reading the body (`401`, `413`, `429`) is read even when the body's
+  write fails.
+- **Steps**: `GET` the request; the bytes read by `bundle::read_bytes`
+  (an images zip refused); `build_request` (source compared before cargo,
+  both ids named; every device built); `--out` written; one `PUT` of the
+  images zip with a `Content-Length`; `200`/`422` printed as `stored:` /
+  `refused:` lines, exit 1 when any refused; then "next, on the printer:
+  ks-fw flash --config <the daemon's config, NAME> uses them (no cargo)".
+- **Answers explained** (`daemon::explain`): `401` (without a token: how
+  to make one and `--token-file FILE`; with one: not one of the daemon's,
+  `ks-printer token list` / `token add`), `403`, `404 unavailable` (not a
+  release package: run it from one, or build there with `cargo fw`),
+  another `404` (no firmware paths: not a daemon, or an older one), `413`,
+  `429` (request or upload busy: try again), `503` (shutting down), `504`
+  and `500` with the daemon's `ks-fw` standard error, `400` on the upload
+  (the zip refused whole, nothing stored); the daemon's message is quoted
+  in each.
+- **Tests**: `daemon.rs` unit tests (URLs, the answer reader, each
+  explanation, the upload result); `tests/remote.rs`:
+  `build_printer_fetches_builds_and_uploads` (a real daemon with the real
+  `ks-fw` of a printer package on a port that needs a token: no token and a
+  wrong one refused with the remedy before cargo; with it both images
+  stored with the token's origin, the `--out` copy, `flash --dry-run` on
+  the printer without cargo uses them), `build_printer_explains_a_daemon_
+  without_a_package` (a real daemon with no firmware paths: `404
+  unavailable`), `build_printer_explains_busy_and_refuses_another_source`
+  (an in-process responder: `429` on the request and on the upload, a
+  request of another source refused before cargo with nothing uploaded,
+  `https://` and input flags refused).
+- **Not built**: the macOS check (1c). Not run on a printer: hwtest 401
+  (K-791).

@@ -24,6 +24,9 @@ sha2 = "0.11.2"
 # only (user decision 2026-12-14)
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 kiseki-time.workspace = true
+# `build --printer` (`daemon.rs`): the daemon's firmware answer types
+kiseki-api.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 clap.workspace = true
@@ -32,9 +35,7 @@ kiseki-sim.workspace = true
 # the daemon's firmware paths run this crate's ks-fw: one real round trip
 # through them (tests/remote.rs)
 kiseki-printer.workspace = true
-kiseki-api.workspace = true
 kiseki-machine = { workspace = true, features = ["sim"] }
-serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -227,7 +227,8 @@ and without `--out`); `ks-fw flash --help` describes the saved images.
 `cargo fw flash` uses the image directly; see
 [Flashing](05-flashing.md). A printer that cannot build Rust gets its
 images from another machine with `ks-fw build-request`, `ks-fw build
-<request.zip>` there and `ks-fw import` (see [Building on another
+<request.zip>` there and `ks-fw import`, or through the printer's daemon
+with `ks-fw build --printer URL` (see [Building on another
 machine](05-flashing.md#building-on-another-machine)). To flash by hand with Katapult, make a raw
 binary first:
 
