@@ -79,7 +79,7 @@ pub use guard::{
 pub use homing::{Approach, HomingReport};
 pub use kiseki_link::owner::Ownership;
 pub use machine::{
-    AdvanceLimits, Calibration, ClearedFault, DeviceStatus, DrainTicket, EndstopStatus,
+    AbortHold, AdvanceLimits, Calibration, ClearedFault, DeviceStatus, DrainTicket, EndstopStatus,
     FORCE_MOVE_SPEED, HaltPendingHold, Machine, MachineLink, MachineOptions, MotorPosition,
     MoveReport, OpenOptions, Position, RANGE_WAIT_MAX, RANGE_WAIT_POLL, RangeWait, RecoverGate,
     ShapedLimits, Shapers, State, Status, TempWait, TemperatureSource, ToolheadLimits, can_ids,

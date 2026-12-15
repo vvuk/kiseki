@@ -1175,12 +1175,24 @@ updated).
 
 A command the command thread has taken but whose operation had not
 started when the abort arrived is answered `cancelled` (the queue's
-`aborted` mark, read just before the machine is called). The mark is
-read before the operation's start, which clears the machine's abort flag:
-an abort in the microseconds between that read and the start is lost (the
-answer says `signalled`; bean ksk-3qge). `estop` has no
-such window (the halt-pending marker), and stays the only path that
-always works, also when the command thread is stuck.
+`aborted` mark, read just before the machine is called). An abort after
+that read is not lost (K-142): under the same queue lock the daemon takes
+an abort hold on the machine (`Machine::hold_abort`) for every abortable
+command; it clears an older flag once, and until the command ends nothing
+clears the flag, not an operation's start either, so the operation ends
+on it (a homing faults; tests `abort_before_a_typed_homing_starts_is_not_lost`,
+`abort_before_a_console_homing_starts_is_not_lost`). The hold ends with
+the command and clears the flag, so no later command inherits it.
+`machine.abort` raises the machine's flag inside the same queue-lock
+critical section that sets the mark (`Machine::raise_abort`, an atomic
+store; the motion thread is woken after the lock is released), so a
+raise always belongs to the command it marked: the next command is taken
+under that lock and its hold's clear comes after any raise for the
+command before it. A job's hold lasts the whole job (`job.start` runs
+the job inside its dispatch); `machine.abort` is refused while printing,
+so during a job only `estop` and the shutdown poll raise the flag.
+`estop` (the halt-pending marker) stays the only path that always works,
+also when the command thread is stuck.
 
 **Reload and the emergency stop** (hazard -> mechanism -> bound):
 
@@ -1227,8 +1239,8 @@ it up, a second reload or a reconnect leaves `no-device`). `queue.clear` with fo
 "config reload: unchanged". `kiseki-api`: the round trip of every method,
 the fixture.
 
-**Known and left**: the abort window above (ksk-3qge); `machine.abort`
-did not end a dwell (ended since: ksk-gkco, below); `files.list` on the intake thread,
+**Known and left**: the abort window above (ksk-3qge; closed since:
+K-142, the late raise for the previous command too); `machine.abort` did not end a dwell (ended since: ksk-gkco, below); `files.list` on the intake thread,
 server threads not joined and no CAN test (ksk-2j7t's other items, now
 bean ksk-e8bj).
 

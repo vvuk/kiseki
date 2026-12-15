@@ -912,10 +912,15 @@ pub struct Machine {
 ///   it again, so the flag stays raised and every abort check inside an
 ///   operation (motion supervision, homing and mesh stages, probing, the
 ///   enable settle, recover) still ends the operation.
+///
+/// It also carries the abort hold ([`Machine::hold_abort`]): while held,
+/// nothing clears the abort flag, so an abort meant for the command a
+/// front end has taken is not dropped by its operation's start (K-142).
 #[derive(Debug, Default)]
 pub(crate) struct HaltGate {
     pending: std::sync::atomic::AtomicUsize,
     reason: std::sync::Mutex<Option<String>>,
+    abort_held: AtomicBool,
 }
 
 impl HaltGate {
@@ -948,6 +953,21 @@ impl HaltGate {
             return None;
         }
         Some(r.clone().unwrap_or_else(|| "emergency halt".into()))
+    }
+}
+
+/// See [`Machine::hold_abort`]. Dropping it ends the hold and clears the
+/// abort flag (unless a halt is pending).
+#[must_use = "the hold ends when it is dropped"]
+pub struct AbortHold {
+    abort: Arc<AtomicBool>,
+    gate: Arc<HaltGate>,
+}
+
+impl Drop for AbortHold {
+    fn drop(&mut self) {
+        self.gate.abort_held.store(false, Ordering::SeqCst);
+        clear_abort(&self.abort, &self.gate);
     }
 }
 
@@ -1010,8 +1030,12 @@ fn lock(m: &Lock<Inner>) -> LockGuard<'_, Inner> {
     m.lock()
 }
 
-/// See [`Inner::clear_abort`].
+/// See [`Inner::clear_abort`]. Never clears while an abort hold is taken
+/// ([`Machine::hold_abort`]).
 fn clear_abort(abort: &AtomicBool, gate: &HaltGate) {
+    if gate.abort_held.load(Ordering::SeqCst) {
+        return;
+    }
     abort.store(false, Ordering::SeqCst);
     if gate.pending.load(Ordering::SeqCst) > 0 {
         abort.store(true, Ordering::SeqCst);
@@ -3460,12 +3484,49 @@ impl Machine {
     /// ends, every heater target goes to 0 and the machine stays Ready
     /// (user decision 2026-11-27).
     /// Without an operation running it has no effect: the flag is cleared
-    /// when the next operation starts. Follow with [`Machine::shutdown`] to
-    /// release the motors.
+    /// when the next operation starts, unless a front end holds it for the
+    /// command it has taken ([`Machine::hold_abort`]). Follow with
+    /// [`Machine::shutdown`] to release the motors.
     pub fn abort(&self) {
+        self.raise_abort();
+        self.wake_after_abort();
+    }
+
+    /// The first half of [`Machine::abort`]: raise the abort flag only. An
+    /// atomic store that takes no lock, so a front end can raise it inside
+    /// its own critical section (the daemon does so under the lock it marks
+    /// the running command under, so the raise cannot land in the next
+    /// command's hold, K-142). Follow with [`Machine::wake_after_abort`]
+    /// outside that section.
+    pub fn raise_abort(&self) {
         self.abort.store(true, Ordering::SeqCst);
+    }
+
+    /// The second half of [`Machine::abort`]: wake the motion thread so a
+    /// running operation sees the raised flag at once. Takes the motion
+    /// queue lock. A late or extra wake-up is harmless.
+    pub fn wake_after_abort(&self) {
         self.queue.lock().kicked = true;
         self.queue.notify_all();
+    }
+
+    /// A front end has taken a command that [`Machine::abort`] may end:
+    /// the abort flag is cleared now (an earlier abort is not this
+    /// command's), and from now until the returned hold is dropped nothing
+    /// clears it, not an operation's start either. So an abort raised
+    /// between the front end's last look at its own abort mark and the
+    /// operation's start ends the operation instead of being lost (K-142),
+    /// and every later operation of the same command ends at once too.
+    /// Dropping the hold clears the flag (unless a halt is pending), so no
+    /// later command inherits it. One hold at a time; call only with no
+    /// operation running.
+    pub fn hold_abort(&self) -> AbortHold {
+        clear_abort(&self.abort, &self.halt_gate);
+        self.halt_gate.abort_held.store(true, Ordering::SeqCst);
+        AbortHold {
+            abort: self.abort.clone(),
+            gate: self.halt_gate.clone(),
+        }
     }
 
     /// Whether the abort flag is raised now (for checks and tests).

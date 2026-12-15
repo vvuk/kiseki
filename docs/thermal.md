@@ -1138,7 +1138,10 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   or a pending thermal alarm ends it with an error. An abort ends it as
   it ends a heat wait (every heater off, an error, no fault); the wait
   consumes the abort flag and the stop the abort caused in the motion it
-  was draining, so no later command inherits either. Timeout at most
+  was draining, so no later command inherits either. Under a front end's
+  abort hold (the daemon, `Machine::hold_abort`, K-142) the flag is not
+  cleared by the wait: it stays raised, so later operations of the same
+  command end at once, and is consumed when the command ends. Timeout at most
   30 min. docs/std-heater-macros-proposal.md, "As built".
 * G-code: M104/M109 (S waits only when heating, R either way), M140/M190,
   M105 (`T:<now> /<target> B:..`), M106 S0-255 [P], M107. `configs/printers/heat.gcode`

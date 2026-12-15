@@ -600,6 +600,11 @@ struct Shared {
     /// daemon's check of its mark and before the line's operation starts.
     #[cfg(feature = "test-hooks")]
     abort_in_window: AtomicBool,
+    /// Test hook ([`DaemonHandle::inject_abort_before_op`]): the next
+    /// command sees a `machine.abort` land after the daemon's last look at
+    /// its mark and before its operation starts.
+    #[cfg(feature = "test-hooks")]
+    abort_before_op: AtomicBool,
     /// The running command's request, with the command thread's id, until
     /// that thread answers it ([`Shared::respond`]): `running` in [`CmdQueue`] with this `None`
     /// is a command that has ended (the idle rule of `heater.off_all`,
@@ -1433,6 +1438,8 @@ impl Daemon {
             inject: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             abort_in_window: AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
+            abort_before_op: AtomicBool::new(false),
             running_req: Mutex::new(None),
         });
         shared.init_model();
@@ -1781,6 +1788,16 @@ impl DaemonHandle {
     #[cfg(feature = "test-hooks")]
     pub fn inject_abort_in_window(&self) {
         self.shared.abort_in_window.store(true, Ordering::SeqCst);
+    }
+
+    /// Test hook: the next command taken (any method) gets a
+    /// `machine.abort` (the mark and the machine's flag) after the daemon's
+    /// last look at the mark and before the command's operation starts
+    /// (K-142). Compiled only with the `test-hooks` feature.
+    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
+    pub fn inject_abort_before_op(&self) {
+        self.shared.abort_before_op.store(true, Ordering::SeqCst);
     }
 
     /// Test hook (feature `test-hooks`): change the kept resonance results
@@ -3230,13 +3247,25 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             // its commands with: the mark belongs to the command running now.
             // Only a command that looks at the abort is marked and signalled
             // (a reload, reconnect or recover is bounded and does not).
-            let (running, abortable) = {
+            // The machine's flag is raised in the same critical section (an
+            // atomic store; the machine is fetched under `live`, which nests
+            // inside the queue lock as `job.start`'s intake does, and is
+            // released at once), so the raise belongs to the command marked:
+            // the next command is taken under this lock and its abort hold
+            // clears an older flag, so a raise for this command cannot land
+            // in the next one's hold (K-142). The motion thread is woken
+            // after the lock is released (a late wake-up is harmless).
+            let (running, abortable, machine) = {
                 let mut q = s.queue.lock();
                 let abortable = q.running.is_some_and(is_abortable);
+                let machine = abortable.then(|| s.machine()).flatten();
                 if abortable {
                     q.aborted = true;
+                    if let Some(m) = &machine {
+                        m.raise_abort();
+                    }
                 }
-                (q.running, abortable)
+                (q.running, abortable, machine)
             };
             let effect = match (running, abortable) {
                 (None, _) => AbortEffect::Nothing,
@@ -3245,8 +3274,8 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             };
             if let Some(r) = running {
                 if abortable {
-                    if let Some(m) = s.machine() {
-                        m.abort();
+                    if let Some(m) = &machine {
+                        m.wake_after_abort();
                     }
                     s.event(
                         Level::Warn,
@@ -4236,13 +4265,28 @@ impl CommandThread {
         // A `machine.abort` that came between this command's take and here
         // (its operation had not started, so the machine's abort flag would
         // be cleared by the operation's start): the command does not start.
-        if s.queue.lock().aborted {
-            self.clear_starting(&call);
-            let e = ApiError::new(
-                ErrorCode::Cancelled,
-                format!("{method}: aborted (machine.abort) before it started"),
-            );
-            return s.respond(client, Some(id), Err(e));
+        // Otherwise the flag is held for this command (K-142): looked at and
+        // taken under the queue lock `machine.abort` sets its mark under, so
+        // an abort after this look raises the flag after the hold's clear,
+        // and no operation start can drop it. Released when the command
+        // ends (the end of this function).
+        let _abort_hold = {
+            let q = s.queue.lock();
+            if q.aborted {
+                drop(q);
+                self.clear_starting(&call);
+                let e = ApiError::new(
+                    ErrorCode::Cancelled,
+                    format!("{method}: aborted (machine.abort) before it started"),
+                );
+                return s.respond(client, Some(id), Err(e));
+            }
+            is_abortable(method).then(|| m.hold_abort())
+        };
+        #[cfg(feature = "test-hooks")]
+        if s.abort_before_op.swap(false, Ordering::SeqCst) {
+            s.queue.lock().aborted = true;
+            m.abort();
         }
         s.kick();
         let after = match &call {

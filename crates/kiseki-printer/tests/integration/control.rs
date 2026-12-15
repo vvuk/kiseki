@@ -648,6 +648,44 @@ fn abort_in_the_window_before_a_batch_dwell_starts_is_not_lost() {
     assert!((r.toolhead()[0] - 20.0).abs() < 0.1);
 }
 
+/// K-142: a `machine.abort` that lands after the daemon's last look at its
+/// mark and before a typed command's operation starts (which used to clear
+/// the machine's abort flag) is not lost: the homing ends on it at once
+/// instead of running to its end. After a recover the next homing runs in
+/// full (the hold ended with its command).
+#[test]
+fn abort_before_a_typed_homing_starts_is_not_lost() {
+    let (r, c) = Rig::up(47, &[]);
+    c.call(Call::MachineEnable).unwrap();
+    let h = r.daemon.as_ref().unwrap().handle();
+    h.inject_abort_before_op();
+    let t0 = r.clock.now();
+    let e = c.call(Call::MachineHome(HomeParams::default()));
+    assert!(e.is_err(), "the homing ran to its end: {e:?}");
+    assert!(r.clock.elapsed(t0) < Duration::from_secs(1));
+    assert_eq!(homed(&c), [false; 3]);
+    assert_eq!(h.abort_flag_raised(), Some(false));
+    c.call(Call::MachineRecover).unwrap();
+    home(&c);
+    assert_eq!(homed(&c), [true; 3]);
+}
+
+/// The same window for a console line whose operation is not queued
+/// motion (`G28`): the abort ends it at its start.
+#[test]
+fn abort_before_a_console_homing_starts_is_not_lost() {
+    let (r, c) = Rig::up(48, &[]);
+    c.call(Call::MachineEnable).unwrap();
+    let h = r.daemon.as_ref().unwrap().handle();
+    h.inject_abort_before_op();
+    let t0 = r.clock.now();
+    let e = gcode(&c, "G28");
+    assert!(e.is_err(), "the homing ran to its end: {e:?}");
+    assert!(r.clock.elapsed(t0) < Duration::from_secs(1));
+    assert_eq!(homed(&c), [false; 3]);
+    assert_eq!(h.abort_flag_raised(), Some(false));
+}
+
 /// Delta review finding 4: an abort raised again after a line (here an
 /// aborted `M109`, whose wait consumed the flag) ends with the command it
 /// was meant for; the flag is down once the answer is out, so no later

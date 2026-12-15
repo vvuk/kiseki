@@ -369,6 +369,14 @@ Details: [thermal.md](thermal.md).
   3. A fault applied while a halt is pending (no device to blame) takes
      the halt's reason, not the operation's "aborted".
 
+  `clear_abort` also leaves the flag alone while a front end holds it
+  (`Machine::hold_abort`, K-142): the daemon takes the hold for each
+  abortable command it starts, so a `machine.abort` that lands before the
+  command's operation starts is not cleared by `begin_op`, nor by a heat
+  or range wait the abort ended (under a hold the flag is consumed when
+  the command ends, not by the wait); the hold ends with the command, a
+  whole job included, and clears the flag then.
+
   The bound: the halt runs when the current lock holder ends, and every
   holder ends on the abort flag at its next poll (move supervision and
   triggered approaches about 1 ms; homing, mesh and z-tilt stages; the
