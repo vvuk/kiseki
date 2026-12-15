@@ -132,19 +132,23 @@ off, motors kept enabled, exit; a second signal exits at once.
 
 ## 3. Commands
 
-Three classes. The class is a property of the method, fixed in
+Four classes. The class is a property of the method, fixed in
 `kiseki-api`.
 
 | class | served by | ordering | examples |
 |---|---|---|---|
 | **queued** | command thread | one FIFO for all clients (bound 64; full: error `busy`); one runs at a time; the response is sent when it has finished or was refused | `gcode.run`, `machine.home`, `machine.enable`, `machine.disable`, `machine.recover`, `job.start`, `session.reconnect`, `config.reload` |
 | **immediate** | intake thread | acts now, bounded time, never waits for the queue | `estop`, `job.pause`, `job.resume`, `job.cancel`, `machine.abort` (`Machine::abort`: ends the running operation), `queue.clear` (drops queued commands not yet started, each answered `cancelled`) |
+| **action** | outputs: the `daemon-actions` thread (its own FIFO, bound 16; full: `busy`); cells: the intake thread | apart from every G-code stream: never waits for the queue, a running command or a job's lines; an output waits only while an operation holds the machine lock (a homing, `probe.at`, Z tilt, bed mesh, eddy sweep); answered when applied, with one `console` entry each and an `info` event per change | `fan.set`, `heater.set_target` (K-683), `gcode_offset.set`/`adjust` |
 | **read** | intake thread, from the published state | no machine lock on the request path | `state.get`, `subscribe`, `unsubscribe`, `files.list`, `log.get` |
 
-(Decided 2026-12-12, not built, K-682: a fourth class, **action**, for `fan.set`,
-`heater.set_target`, `gcode_offset.*` and a new `factors.set`, served
-apart from every G-code stream:
-[explicit-actions-proposal.md](explicit-actions-proposal.md).)
+The action class is
+[explicit-actions-proposal.md](explicit-actions-proposal.md) (decided
+2026-12-12); slice 1 (K-683) built the output actions and the console
+entries, `factors.set` is slice 2 (K-685). The actions thread is a daemon
+thread like the others (its failure halts the machine and ends the
+daemon); it holds no daemon lock while it waits for the machine lock
+(the lock order below).
 
 **The intake never takes the machine lock** (K-705). It serves `estop`,
 and a machine operation holds that lock for its whole length (a homing,
@@ -1509,10 +1513,16 @@ lines run and are answered once). Notes: `M221`'s 1 to 1000 % range is
 kept (as from a file), stated in the user guide; answers on the runner
 thread: `Sink::send` documented as non-blocking (both sinks only queue).
 
-(Decided 2026-12-12, not built, K-682: typed `fan.set`/`heater.set_target` leave the
-job injection for an action path apart from every stream; "the file is
-the print's plan" above stands (user, 2026-12-12):
-[explicit-actions-proposal.md](explicit-actions-proposal.md).)
+Typed `fan.set` and `heater.set_target` no longer go through the job
+injection (K-683): they are output actions on the `daemon-actions` thread
+in every state, a job printing or paused included
+([explicit-actions-proposal.md](explicit-actions-proposal.md) section 6).
+The runner's allow-list keeps its `SET_FAN`/`SET_HEATER_TEMPERATURE`/
+`M104`/`M106` rows for console lines, with its own extrusion-minimum rule
+(any target below the minimum refused while printing); an action is
+refused only when it takes the target from at or above the minimum to
+below. "The file is the print's plan" above stands (user, 2026-12-12):
+a target the file queued before an action still lands at its print time.
 
 **Known and left**: a console change does not remove a target the file
 queued before it (bean ksk-a82d); pressure advance tuning (`M900`,

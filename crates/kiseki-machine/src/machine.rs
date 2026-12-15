@@ -5993,6 +5993,32 @@ impl RangeWait {
     }
 }
 
+/// What an output action's set checks besides the machine's own rules
+/// ([`Machine::set_temperature_action`], [`Machine::set_fan_action`]).
+pub struct ActionCheck<'a> {
+    /// Asked under the machine lock, with whether the set raises a
+    /// heater's target (a fan: `false`): a reason drops the action. Reads
+    /// only atomics (it runs inside the machine lock).
+    pub stop: &'a dyn Fn(bool) -> Option<String>,
+    /// What runs (a job printing, a command) and the way out, the tail
+    /// of the refusal ("while `gcode.run` runs; machine.abort ends it"):
+    /// the extrusion-minimum crossing rule applies. `None`: idle or
+    /// paused, never refused for it.
+    pub crossing: Option<&'a str>,
+}
+
+/// The outcome of an output action's set that was not refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionSet {
+    /// Set; `changed`: the value differs from the one before.
+    Applied {
+        /// The target or duty was another value before.
+        changed: bool,
+    },
+    /// Not set: overtaken by a stop (the reason).
+    Dropped(String),
+}
+
 /// Result of [`Machine::calibrate_heater`].
 #[derive(Debug, Clone)]
 pub struct Calibration {
@@ -6040,6 +6066,117 @@ impl Machine {
         let mut g = lock(&self.inner);
         Self::thermal_state(&g, "set a heater")?;
         let i = g.peripherals.heater(heater)?;
+        Self::set_target_now(&mut g, i, target)
+    }
+
+    /// The extrusion minimum of the extruder `heater` melts for: `None`
+    /// when no extruder uses it or cold extrusion is allowed. The one
+    /// lookup shared by the job runner's console rule and the daemon's
+    /// output actions.
+    pub fn extrusion_minimum(&self, heater: &str) -> Option<f64> {
+        let x = self.cfg.extruder.as_ref()?;
+        let h = x.heater.clone().or_else(|| self.tool_heater())?;
+        (h == heater && !x.allow_cold).then_some(x.min_extrude_temp)
+    }
+
+    /// An output action's heater target (`heater.set_target`,
+    /// `docs/explicit-actions-proposal.md` section 6): under one hold of
+    /// the machine lock, checked in order, then set at once as
+    /// [`Machine::set_temperature`]:
+    /// 1. the name and the target's limits;
+    /// 2. `check.stop`, given whether this raises the heater's target: a
+    ///    `Some` reason drops the action ([`ActionSet::Dropped`]); first
+    ///    among the state checks, so an action overtaken by a stop is
+    ///    answered as dropped whatever state that stop left;
+    /// 3. the thermal state (faulted or shut down refuses);
+    /// 4. the calibration guard: a heater a calibration drives is refused;
+    /// 5. with `check.crossing` (what runs), a target taken from at or
+    ///    above the heater's extrusion minimum to below it is refused.
+    pub fn set_temperature_action(
+        &self,
+        heater: &str,
+        target: f64,
+        check: &ActionCheck<'_>,
+    ) -> Result<ActionSet, MachineError> {
+        let mut g = lock(&self.inner);
+        let i = g.peripherals.heater(heater)?;
+        g.peripherals.check_target(i, target)?;
+        let before = g.peripherals.heaters[i].target;
+        if let Some(why) = (check.stop)(target > before) {
+            return Ok(ActionSet::Dropped(why));
+        }
+        Self::thermal_state(&g, "set a heater")?;
+        if g.peripherals.calibrating.is_some_and(|(h, _)| h == i) {
+            return Err(MachineError::Refused(format!(
+                "heater `{heater}` is driven by heater.calibrate (machine.abort ends it)"
+            )));
+        }
+        if let (Some(why), Some(min)) = (check.crossing, self.extrusion_minimum(heater))
+            && before >= min
+            && target < min
+        {
+            return Err(MachineError::Refused(format!(
+                "heater `{heater}` from {before} °C to {target} °C: below the extrusion minimum ({min} °C) {why}"
+            )));
+        }
+        Self::set_target_now(&mut g, i, target)?;
+        Ok(ActionSet::Applied {
+            changed: before != target,
+        })
+    }
+
+    /// An output action's fan duty (`fan.set`): as
+    /// [`Machine::set_temperature_action`] (state, name, duty, a fan bound
+    /// by a rule, the calibration guard, then `check.stop` with no raise),
+    /// then set as [`Machine::set_fan`].
+    pub fn set_fan_action(
+        &self,
+        fan: &str,
+        duty: f64,
+        check: &ActionCheck<'_>,
+    ) -> Result<ActionSet, MachineError> {
+        if !(0.0..=1.0).contains(&duty) {
+            return Err(MachineError::Refused(format!(
+                "fan duty {duty}: must be 0..1"
+            )));
+        }
+        let mut g = lock(&self.inner);
+        let Some(i) = g.peripherals.fans.iter().position(|f| f.cfg.name == fan) else {
+            let names: Vec<&str> = g
+                .peripherals
+                .fans
+                .iter()
+                .map(|f| f.cfg.name.as_str())
+                .collect();
+            return Err(MachineError::Refused(format!(
+                "no fan `{fan}` (fans: {})",
+                names.join(", ")
+            )));
+        };
+        if let Some(why) = (check.stop)(false) {
+            return Ok(ActionSet::Dropped(why));
+        }
+        Self::thermal_state(&g, "set a fan")?;
+        if let Some(by) = g.peripherals.fans[i].cfg.bound() {
+            return Err(MachineError::Refused(format!(
+                "fan `{fan}` is set by its {by} rule, not by hand"
+            )));
+        }
+        if g.peripherals.calibrating.is_some_and(|(_, f)| f == Some(i)) {
+            return Err(MachineError::Refused(format!(
+                "fan `{fan}` is driven by heater.calibrate (machine.abort ends it)"
+            )));
+        }
+        let f = &mut g.peripherals.fans[i];
+        let changed = f.duty != duty;
+        f.duty = duty;
+        Ok(ActionSet::Applied { changed })
+    }
+
+    /// Set heater `i`'s target now under the held lock (the body of
+    /// [`Machine::set_temperature`]): limits, re-arm for a target above 0,
+    /// zero duty sent at once for 0.
+    fn set_target_now(g: &mut Inner, i: usize, target: f64) -> Result<(), MachineError> {
         // A target over the limits is refused before anything is re-armed.
         g.peripherals.check_target(i, target)?;
         if target > 0.0 {
@@ -6789,11 +6926,17 @@ impl Machine {
                     .find(|x| x.cfg.name == f)
                     .map(|x| x.duty)
             });
+            // From here to the end the heater and the fan are the
+            // calibration's: an output action on either is refused
+            // (marked under this lock, whichever thread gets it next).
+            let fi = fan.and_then(|f| g.peripherals.fans.iter().position(|x| x.cfg.name == f));
+            g.peripherals.calibrating = Some((i, fi));
             (i, before)
         };
         let (i, fan_before) = i;
         let r = self.calibrate_run(i, target, fan, progress, stop);
         let mut g = lock(&self.inner);
+        g.peripherals.calibrating = None;
         let h = &mut g.peripherals.heaters[i];
         h.manual = None;
         h.record_fan = None;

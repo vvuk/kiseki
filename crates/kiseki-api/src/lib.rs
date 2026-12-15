@@ -125,6 +125,11 @@ pub enum Class {
     Queued,
     /// Acts now, never waits for the queue.
     Immediate,
+    /// Sets a machine output or a live value apart from every G-code
+    /// stream (`docs/explicit-actions-proposal.md`): never waits for the
+    /// queue or a running command; answered when applied (an output waits
+    /// only while an operation holds the machine, such as a homing).
+    Action,
     /// Answered from the published state.
     Read,
 }
@@ -566,10 +571,13 @@ pub enum Call {
     /// a job prints or is paused.
     MachineJog(JogParams),
     /// `heater.set_target` -> [`OutputResult`]: set one heater's target
-    /// (as `SET_HEATER_TEMPERATURE`); refused above its `max-target`.
-    /// While a job prints or is paused it is given to the job like a
-    /// console line (at once, with the extrusion-minimum refusal while
-    /// printing).
+    /// (as `SET_HEATER_TEMPERATURE`, at once); refused above its
+    /// `max-target`. An action: applied in every state that has a
+    /// machine, idle, during a console command or a job alike; refused
+    /// when it takes an extruder heater's target from at or above its
+    /// extrusion minimum to below it while a job prints or a command
+    /// runs; a raise overtaken by `machine.abort`, `job.cancel` or
+    /// `heater.off_all` is answered `cancelled`.
     HeaterSetTarget(HeaterSetTargetParams),
     /// `heater.off_all` -> [`OutputResult`]: every heater's target 0 (as
     /// `TURN_OFF_HEATERS`). A convenience, not a safety stop (that is
@@ -582,8 +590,8 @@ pub enum Call {
     /// faulted, which turns every heater off.
     HeaterOffAll,
     /// `fan.set` -> [`OutputResult`]: set one fan's duty (as `SET_FAN`); a
-    /// fan set by a rule (`with-motors`, `cool`) is refused. While a job
-    /// prints or is paused it is given to the job.
+    /// fan set by a rule (`with-motors`, `cool`) is refused. An action,
+    /// as `heater.set_target`.
     FanSet(FanSetParams),
     /// `machine.enable` -> [`OutputResult`].
     MachineEnable,
@@ -750,8 +758,8 @@ pub const METHODS: [(&str, Class); 51] = [
     ("probe.at", Class::Queued),
     ("mesh.get", Class::Read),
     ("macros.list", Class::Read),
-    ("gcode_offset.set", Class::Immediate),
-    ("gcode_offset.adjust", Class::Immediate),
+    ("gcode_offset.set", Class::Action),
+    ("gcode_offset.adjust", Class::Action),
     ("objects.list", Class::Read),
     ("objects.schema", Class::Read),
     ("objects.get", Class::Read),
@@ -762,9 +770,9 @@ pub const METHODS: [(&str, Class); 51] = [
     ("resonance.last", Class::Read),
     ("resonance.apply", Class::Queued),
     ("machine.jog", Class::Queued),
-    ("heater.set_target", Class::Queued),
+    ("heater.set_target", Class::Action),
     ("heater.off_all", Class::Queued),
-    ("fan.set", Class::Queued),
+    ("fan.set", Class::Action),
     ("accel.record", Class::Queued),
     ("accel.data", Class::Read),
 ];

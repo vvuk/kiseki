@@ -1430,9 +1430,7 @@ impl Runner<'_> {
     /// The extrusion minimum of the extruder `heater` melts for (`None`:
     /// no extruder uses it, or cold extrusion is allowed).
     fn extrusion_min(&self, heater: &str) -> Option<f64> {
-        let x = self.m.config().extruder.as_ref()?;
-        let h = x.heater.clone().or_else(|| self.m.tool_heater())?;
-        (h == heater && !x.allow_cold).then_some(x.min_extrude_temp)
+        self.m.extrusion_minimum(heater)
     }
 
     fn cancel(&mut self, cb: &mut dyn FnMut(&JobStatus)) -> Flow {

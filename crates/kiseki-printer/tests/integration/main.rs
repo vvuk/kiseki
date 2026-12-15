@@ -15,6 +15,7 @@
 //! modules hold process-global state (docs/development.md "Checks").
 #![allow(missing_docs)]
 
+mod actions;
 mod batch;
 mod can_bridge;
 mod control;

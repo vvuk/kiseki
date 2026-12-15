@@ -1258,9 +1258,9 @@ buttons do, without the console's parsing or its shared `G90`/`G91` state:
 | method | params | does |
 |---|---|---|
 | `machine.jog` | `x`, `y`, `z`, `e` (mm, relative), `speed` (mm/s) | one move in machine coordinates; homed axes, inside the limits, E only when hot; refused during a job |
-| `heater.set_target` | `heater`, `target` (°C) | as `SET_HEATER_TEMPERATURE`; above `max-target` refused |
+| `heater.set_target` | `heater`, `target` (°C) | as `SET_HEATER_TEMPERATURE`, at once, also while a console command, a macro or a job runs (an action: not queued behind them); above `max-target` refused; while a job prints or a command runs, taking the hotend from at or above its `min-extrude-temp` to below is refused (`machine.abort` ends the command; pause or cancel the job first); a raise still waiting (behind a homing, say) when a `machine.abort`, `job.cancel` or `heater.off_all` is accepted is answered `cancelled`, and any request still waiting when an `estop`, `machine.recover`, `session.reconnect` or `config.reload` comes is too. A raise sent while a cancelled job is still ending is set and then turned off by the cancel. Waits only while a homing, probing, Z tilt, bed mesh or eddy sweep runs |
 | `heater.off_all` | none | as `TURN_OFF_HEATERS`, only while the printer is idle (no job, nothing running, no eddy calibration session, not faulted): refused otherwise. Queued, so heater changes queued before it run first. Should it find the printer not idle when its turn comes (a command queued before it opened an eddy calibration session), the machine is faulted, which turns every heater off. Not a safety stop: that is `estop` |
-| `fan.set` | `fan`, `duty` (0 to 1) | as `SET_FAN`; a fan with a `with-motors` or `cool` rule is refused |
+| `fan.set` | `fan`, `duty` (0 to 1) | as `SET_FAN`, at once as `heater.set_target`; a fan with a `with-motors` or `cool` rule is refused, and so is the fan a `heater.calibrate` records with |
 
 ```text
 > {"id":4,"method":"machine.jog","params":{"z":-0.1}}

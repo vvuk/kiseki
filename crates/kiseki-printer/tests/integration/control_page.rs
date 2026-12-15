@@ -316,18 +316,18 @@ fn heater_methods_during_a_print_and_after_a_stop() {
     });
     let hot = target(&c, "hotend");
     assert_eq!(hot, 155.0);
-    // Taken through the job: a higher bed target, a fan; the console
-    // topic does not show them (not console lines).
+    // Actions apart from the job's lines (K-683): a higher bed target, a
+    // fan.
     set_target(&c, "bed", 55.0).unwrap();
     assert_eq!(target(&c, "bed"), 55.0);
     fan(&c, "part", 0.25).unwrap();
-    // Below the extrusion minimum while printing: refused by the job.
-    let e = set_target(&c, "hotend", 100.0).unwrap_err();
-    assert_eq!(e.code, ErrorCode::Refused, "{e:?}");
-    assert!(e.message.contains("extrusion minimum"), "{e:?}");
+    // Already below the extrusion minimum (170): a lower target is not a
+    // crossing, so it is taken (decision of 2026-12-12); back again.
+    set_target(&c, "hotend", 100.0).unwrap();
+    assert_eq!(target(&c, "hotend"), 100.0);
+    set_target(&c, "hotend", hot).unwrap();
     assert_eq!(target(&c, "hotend"), hot);
-    // Above max-target: refused before the job sees it (the intake's own
-    // message, not the runner's).
+    // Above max-target: refused at intake.
     let e = set_target(&c, "hotend", 261.0).unwrap_err();
     assert_eq!(e.code, ErrorCode::Refused, "{e:?}");
     assert!(e.message.contains("(its max-target)"), "{e:?}");
@@ -412,17 +412,16 @@ fn estop_behind_off_all_during_homing_is_prompt() {
 }
 
 /// The same with the all-off accepted and queued (lined up behind a
-/// heater target with the command thread held), then a homing queued
-/// behind it: the estop is answered at once and cancels what waits.
+/// console heater target with the command thread held): the estop is
+/// answered at once and cancels what waits.
 #[test]
 fn estop_behind_a_queued_off_all_is_prompt() {
     let (r, c) = Rig::up(47, &[]);
     c.call(Call::MachineEnable).unwrap();
     let h = r.daemon.as_ref().unwrap().handle();
     h.hold_commands(true);
-    let st = c.send(Call::HeaterSetTarget(HeaterSetTargetParams {
-        heater: "hotend".into(),
-        target: 200.0,
+    let st = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "M104 S200".into(),
     }));
     let off = c.send(Call::HeaterOffAll);
     r.sleep(50);
@@ -500,7 +499,7 @@ fn off_all_right_after_an_answer_is_taken() {
     let (r, c) = Rig::up(50, &[]);
     let h = r.daemon.as_ref().unwrap().handle();
     h.hold_after_command(true);
-    set_target(&c, "hotend", 200.0).unwrap();
+    gcode(&c, "M104 S200").unwrap();
     let off = c.send(Call::HeaterOffAll);
     r.sleep(50);
     assert!(
@@ -556,24 +555,22 @@ fn off_all_behind_a_queued_job_start_is_refused() {
 }
 
 /// User decision 2026-12-07: a `heater.off_all` queued while idle runs in
-/// order, after the heater changes queued before it (so it wins over
-/// them); a target queued after it is taken.
+/// order, after the console heater changes queued before it (so it wins
+/// over them); a console target queued after it is taken.
 #[test]
 fn queued_off_all_runs_after_the_heater_changes_before_it() {
     let (r, c) = Rig::up(43, &[]);
     let h = r.daemon.as_ref().unwrap().handle();
     h.hold_commands(true);
-    let st = c.send(Call::HeaterSetTarget(HeaterSetTargetParams {
-        heater: "hotend".into(),
-        target: 200.0,
+    let st = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "M104 S200".into(),
     }));
     let m140 = c.send(Call::GcodeRun(GcodeRunParams {
         line: "M140 S60".into(),
     }));
     let off = c.send(Call::HeaterOffAll);
-    let after = c.send(Call::HeaterSetTarget(HeaterSetTargetParams {
-        heater: "bed".into(),
-        target: 40.0,
+    let after = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "M140 S40".into(),
     }));
     r.sleep(50);
     h.hold_commands(false);
@@ -584,6 +581,42 @@ fn queued_off_all_runs_after_the_heater_changes_before_it() {
     r.sleep(200);
     assert_eq!(target(&c, "hotend"), 0.0);
     assert_eq!(target(&c, "bed"), 40.0);
+}
+
+/// An action is not queued (K-683, section 6 of
+/// docs/explicit-actions-proposal.md): a raise sent before a
+/// `heater.off_all` was accepted and still waiting for the actions thread
+/// is dropped (`cancelled`, decision 5); one sent after it is applied at
+/// once and turned off when the queued all-off runs (the stop came first
+/// and runs last).
+#[test]
+fn actions_around_a_queued_off_all() {
+    let (r, c) = Rig::up(53, &[]);
+    let h = r.daemon.as_ref().unwrap().handle();
+    h.hold_commands(true);
+    h.hold_actions(true);
+    let before = c.send(Call::HeaterSetTarget(HeaterSetTargetParams {
+        heater: "hotend".into(),
+        target: 200.0,
+    }));
+    let mut polls = 0;
+    while !h.action_held() {
+        polls += 1;
+        assert!(polls < 100, "the action was not taken");
+        r.sleep(10);
+    }
+    let off = c.send(Call::HeaterOffAll);
+    r.sleep(50);
+    h.hold_actions(false);
+    let a = c.wait(Some(before), Duration::from_secs(5)).unwrap();
+    assert_eq!(a.error.unwrap().code, ErrorCode::Cancelled);
+    assert_eq!(target(&c, "hotend"), 0.0);
+    set_target(&c, "bed", 40.0).unwrap();
+    assert_eq!(target(&c, "bed"), 40.0);
+    h.hold_commands(false);
+    let a = c.wait(Some(off), Duration::from_secs(30)).unwrap();
+    assert!(a.error.is_none(), "{a:?}");
+    assert_eq!(target(&c, "bed"), 0.0);
 }
 
 /// With an eddy calibration session open (nothing running) an all-off is
@@ -618,9 +651,8 @@ fn queued_off_all_finding_the_printer_busy_faults_the_machine() {
     .unwrap();
     let h = r.daemon.as_ref().unwrap().handle();
     h.hold_commands(true);
-    let st = c.send(Call::HeaterSetTarget(HeaterSetTargetParams {
-        heater: "hotend".into(),
-        target: 200.0,
+    let st = c.send(Call::GcodeRun(GcodeRunParams {
+        line: "M104 S200".into(),
     }));
     let eddy = c.send(Call::EddyStart);
     let off = c.send(Call::HeaterOffAll);

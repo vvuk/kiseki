@@ -229,6 +229,14 @@ fn a_panic_in_the_command_thread_halts_the_machine_and_calls_the_exit_hook() {
     assert!(took <= Duration::from_millis(100), "{took:?}");
 }
 
+/// K-683 (`actions_thread_panic_halts`): the output actions thread fails
+/// as the other daemon threads do.
+#[test]
+fn a_panic_in_the_actions_thread_halts_the_machine_and_calls_the_exit_hook() {
+    let took = a_failed_thread_halts(64, "daemon-actions");
+    assert!(took <= Duration::from_millis(100), "{took:?}");
+}
+
 #[test]
 fn a_panic_in_the_publisher_thread_halts_the_machine_and_calls_the_exit_hook() {
     let took = a_failed_thread_halts(63, "daemon-publisher");

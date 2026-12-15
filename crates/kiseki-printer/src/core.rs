@@ -422,6 +422,50 @@ struct Inbox {
     hold: bool,
 }
 
+/// Output actions (`fan.set`, `heater.set_target`) that may wait for the
+/// actions thread, the one it is applying included; one more is refused
+/// `busy` (`docs/explicit-actions-proposal.md` section 4).
+pub const ACTIONS_BOUND: usize = 16;
+
+/// One output action, as the intake accepted it.
+struct Action {
+    client: ClientId,
+    id: u64,
+    call: Call,
+    /// Its `console` topic line (`fan.set part 0.50`).
+    line: String,
+    /// [`Live::estop_seq`] at intake: an emergency stop or a failed daemon
+    /// thread since then drops it.
+    estop_seq: u64,
+    /// [`Shared::stop_epoch`] at intake: a stop accepted since then drops
+    /// it when it would raise a heater's target.
+    epoch: u64,
+    /// [`Shared::recover_gen`] at intake: a `machine.recover`,
+    /// `session.reconnect` or `config.reload` run since then drops it (a
+    /// request made before a fault never lands on the recovered machine).
+    recover_seq: u64,
+}
+
+/// The actions thread's inbox.
+#[derive(Default)]
+struct ActionInbox {
+    items: VecDeque<Action>,
+    /// The thread has taken an action and not answered it yet.
+    in_flight: bool,
+    /// Shutdown: what waits is answered `cancelled`, the thread ends.
+    stop: bool,
+    /// Test hook ([`DaemonHandle::inject_panic`]): the thread panics at its
+    /// next look at the inbox.
+    inject: bool,
+    /// Test hook ([`DaemonHandle::hold_actions`]): the thread, having taken
+    /// an action, does not apply it while set.
+    #[cfg(feature = "test-hooks")]
+    hold: bool,
+    /// Test hook: the thread holds an action on `hold` now.
+    #[cfg(feature = "test-hooks")]
+    held: bool,
+}
+
 #[derive(Default)]
 struct PubSignal {
     kick: bool,
@@ -538,6 +582,21 @@ struct Shared {
     job_status_interval: Duration,
     inbox: Monitor<Inbox>,
     queue: Monitor<CmdQueue>,
+    /// Output actions for the `daemon-actions` thread.
+    actions: Monitor<ActionInbox>,
+    /// [`Live::estop_seq`] as an atomic, stored under `live` with every
+    /// bump: what an action's stop check reads inside the machine lock.
+    estop_gen: AtomicU64,
+    /// Stops accepted so far that drop a heater raise recorded before them
+    /// (decision 5): `machine.abort` answered `signalled`, `job.cancel`
+    /// accepted, `heater.off_all` accepted at intake. Each bumps it on the
+    /// intake before it acts.
+    stop_epoch: AtomicU64,
+    /// `machine.recover`, `session.reconnect` and `config.reload` started
+    /// on the command thread (each clears a fault, the last two replace
+    /// the machine): bumped before it takes the machine lock, so an action
+    /// taken before it and set after it is dropped.
+    recover_gen: AtomicU64,
     pubsig: Monitor<PubSignal>,
     files: Monitor<FilesQueue>,
     journal: Monitor<JournalSlot>,
@@ -679,6 +738,7 @@ impl Shared {
         let m = {
             let mut l = lock(&self.live);
             l.estop_seq += 1;
+            self.estop_gen.store(l.estop_seq, Ordering::SeqCst);
             l.latched = true;
             l.recover_permit = false;
             l.latch_reason = Some(why.clone());
@@ -1251,6 +1311,7 @@ pub struct Daemon {
     shared: Arc<Shared>,
     command: Option<Joiner<()>>,
     intake: Option<Joiner<()>>,
+    actions: Option<Joiner<()>>,
     files: Option<Joiner<()>>,
     journal: Option<Joiner<()>>,
     publisher: Option<Joiner<()>>,
@@ -1399,6 +1460,10 @@ impl Daemon {
             job_status_interval,
             inbox: Monitor::new(clock, Inbox::default()),
             queue: Monitor::new(clock, CmdQueue::default()),
+            actions: Monitor::new(clock, ActionInbox::default()),
+            estop_gen: AtomicU64::new(0),
+            stop_epoch: AtomicU64::new(0),
+            recover_gen: AtomicU64::new(0),
             pubsig: Monitor::new(clock, PubSignal::default()),
             files: Monitor::new(clock, FilesQueue::default()),
             journal: Monitor::new(clock, JournalSlot::default()),
@@ -1554,6 +1619,16 @@ impl Daemon {
                 intake_loop(&s);
             })?
         };
+        let actions = {
+            let s = shared.clone();
+            clock.spawn("daemon-actions", move || {
+                let _guard = FatalGuard {
+                    shared: s.clone(),
+                    thread: "daemon-actions",
+                };
+                actions_loop(&s);
+            })?
+        };
         let files = {
             let s = shared.clone();
             clock.spawn("daemon-files", move || {
@@ -1588,6 +1663,7 @@ impl Daemon {
             shared,
             command: Some(command),
             intake: Some(intake),
+            actions: Some(actions),
             files: Some(files),
             journal: Some(journal_writer),
             publisher: Some(publisher),
@@ -1652,6 +1728,12 @@ impl Daemon {
         s.pubsig.notify_all();
         s.files.lock().stop = true;
         s.files.notify_all();
+        // The actions thread answers what waits `cancelled` and ends; one
+        // still waiting for the machine lock is dropped by `stopping` in
+        // its set's stop check, so nothing is applied after the session's
+        // heaters-off. Joined before the machine is shut down.
+        s.actions.lock().stop = true;
+        s.actions.notify_all();
         // The command thread drops the machine last: the intake and the
         // publisher, which may hold a reference to it for the length of a
         // look or a halt, have ended before it is told to close the
@@ -1663,6 +1745,7 @@ impl Daemon {
         let mut late = Vec::new();
         for (name, j) in [
             ("daemon-intake", self.intake.take()),
+            ("daemon-actions", self.actions.take()),
             ("daemon-publisher", self.publisher.take()),
         ] {
             if let Some(j) = j
@@ -1846,19 +1929,43 @@ impl DaemonHandle {
     }
 
     /// Test hook: the daemon thread `thread` (`daemon-intake`,
-    /// `daemon-command`, `daemon-publisher`) panics at its next look at its
-    /// work, as a bug in it would. `kiseki-telemetry` (feature
-    /// `test-hooks`): the telemetry sampler panics at its next look at a
-    /// running job.
+    /// `daemon-command`, `daemon-actions`, `daemon-publisher`) panics at
+    /// its next look at its work, as a bug in it would.
+    /// `kiseki-telemetry` (feature `test-hooks`): the telemetry sampler
+    /// panics at its next look at a running job.
     #[doc(hidden)]
     pub fn inject_panic(&self, thread: &'static str) {
         *lock(&self.shared.inject) = Some(thread);
         if thread == "daemon-command" {
             self.shared.queue.lock().inject = true;
         }
+        if thread == "daemon-actions" {
+            self.shared.actions.lock().inject = true;
+        }
         self.shared.queue.notify_all();
         self.shared.inbox.notify_all();
+        self.shared.actions.notify_all();
         self.shared.kick();
+    }
+
+    /// Test hook (feature `test-hooks`): while `on`, the actions thread
+    /// holds the action it takes next between its intake and its set (the
+    /// stops and the calibration race of section 11 of
+    /// `docs/explicit-actions-proposal.md`). [`DaemonHandle::action_held`]
+    /// tells when it holds one.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn hold_actions(&self, on: bool) {
+        self.shared.actions.lock().hold = on;
+        self.shared.actions.notify_all();
+    }
+
+    /// Test hook (feature `test-hooks`): the actions thread holds an
+    /// action on [`DaemonHandle::hold_actions`] now.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn action_held(&self) -> bool {
+        self.shared.actions.lock().held
     }
 
     /// Register a connection; the hello goes to `sink` at once. Any thread.
@@ -2517,6 +2624,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str, answer: Option<ClientId>) -> E
     let (session, machine) = {
         let mut l = lock(&s.live);
         l.estop_seq += 1;
+        s.estop_gen.store(l.estop_seq, Ordering::SeqCst);
         l.latched = true;
         l.recover_permit = false;
         l.latch_reason = None;
@@ -2602,6 +2710,19 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str, answer: Option<ClientId>) -> E
     let job = lock(&s.live).job.clone();
     if let Some(j) = job {
         r.dropped += j.drop_injected("cancelled by an emergency stop") as u32;
+    }
+    // 5. Output actions not yet taken by the actions thread (section 8 of
+    //    docs/explicit-actions-proposal.md): after the halt, answered
+    //    `cancelled`. One already taken is dropped by its `estop_seq` in
+    //    the set's stop check.
+    let waiting: Vec<Action> = s.actions.lock().items.drain(..).collect();
+    r.dropped += waiting.len() as u32;
+    for a in waiting {
+        let e = ApiError::new(
+            ErrorCode::Cancelled,
+            format!("{}: cancelled by an emergency stop", a.call.method()),
+        );
+        action_answer(s, a.client, a.id, a.line, Err(e));
     }
     let _ = s.persist_latch(reason);
     // The answer follows the published state, whatever it changed: the
@@ -2889,22 +3010,12 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             }
             call
         }
-        // A typed heater or fan change: given to the running or paused job
-        // as its console line (the injection allow-list and its refusals),
-        // queued otherwise (docs/daemon-front-door-proposal.md section 5).
-        call @ (Call::HeaterSetTarget(_) | Call::FanSet(_)) => match console_route(s) {
-            ConsoleRoute::Queue => call,
-            ConsoleRoute::Job(job) => {
-                return match typed_line(s, &call) {
-                    Ok(line) => inject_typed(s, c, id, job, call.method(), line),
-                    Err(e) => s.respond(c, Some(id), Err(e)),
-                };
-            }
-            ConsoleRoute::Refuse(summary, why) => {
-                let e = ApiError::state(summary, format!("{}: {why}", call.method()));
-                return s.respond(c, Some(id), Err(e));
-            }
-        },
+        // An output action: to the actions thread in every state that has
+        // a machine, never behind the queue or a job's lines
+        // (docs/explicit-actions-proposal.md sections 4, 6 and 8).
+        call @ (Call::HeaterSetTarget(_) | Call::FanSet(_)) => {
+            return action_intake(s, c, id, call);
+        }
         // Queued in order behind what is already queued, refused unless the
         // printer is idle (user decision 2026-12-07).
         Call::HeaterOffAll => {
@@ -3108,6 +3219,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     (Some(j), Some(st)) if !st.is_final() => match call {
                         Call::JobCancel => {
                             l.cancelling = true;
+                            // A heater raise accepted before the cancel is
+                            // dropped (decision 5), before the cancel acts.
+                            s.stop_epoch.fetch_add(1, Ordering::SeqCst);
                             j.cancel();
                             Ok(())
                         }
@@ -3248,7 +3362,8 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     ..OffsetChange::default()
                 }
             };
-            match s.gcode_offset.apply(&change) {
+            let line = offset_line(&call, p);
+            let r = match s.gcode_offset.apply(&change) {
                 Ok((old, new)) => {
                     if old != new {
                         s.event(
@@ -3265,17 +3380,15 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                         // lock, and must not (K-705).
                         s.refresh(false, Some(c));
                     }
-                    s.respond_ok(c, id, &convert::gcode_offset(new));
+                    to_value(&convert::gcode_offset(new))
                 }
-                Err(e) => s.respond(
-                    c,
-                    Some(id),
-                    Err(ApiError::new(
-                        ErrorCode::Refused,
-                        e.replacen("SET_GCODE_OFFSET", call.method(), 1),
-                    )),
-                ),
-            }
+                Err(e) => Err(ApiError::new(
+                    ErrorCode::Refused,
+                    e.replacen("SET_GCODE_OFFSET", call.method(), 1),
+                )),
+            };
+            // An action's console entry (section 8); no machine read.
+            action_answer(s, c, id, line, r);
         }
         Call::QueueClear => {
             let why = format!("cancelled by queue.clear (client {})", c.0);
@@ -3332,6 +3445,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 let machine = abortable.then(|| s.machine()).flatten();
                 if abortable {
                     q.aborted = true;
+                    // Answered `signalled`: a heater raise accepted before
+                    // it is dropped (decision 5), before the abort acts.
+                    s.stop_epoch.fetch_add(1, Ordering::SeqCst);
                     if let Some(m) = &machine {
                         m.raise_abort();
                     }
@@ -3474,6 +3590,11 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                         l.starting = true;
                         l.job_file = Some(p.run.clone().unwrap_or_else(|| p.file.clone()));
                     }
+                    if matches!(call, Call::HeaterOffAll) {
+                        // Accepted: a heater raise accepted before it is
+                        // dropped (decision 5); the all-off runs later.
+                        s.stop_epoch.fetch_add(1, Ordering::SeqCst);
+                    }
                     q.items.push_back(Queued {
                         client: c,
                         id,
@@ -3545,7 +3666,7 @@ fn console_route(s: &Shared) -> ConsoleRoute {
 }
 
 /// The API error of a line a job did not run or that failed
-/// ([`inject_console_line`], [`inject_typed`]).
+/// ([`inject_console_line`]).
 fn inject_error(s: &Shared, method: &str, e: &InjectError) -> ApiError {
     let code = match e {
         InjectError::Refused(_) => ErrorCode::Refused,
@@ -3566,19 +3687,12 @@ fn inject_error(s: &Shared, method: &str, e: &InjectError) -> ApiError {
     ApiError::new(code, format!("{method}: {e}"))
 }
 
-/// The console line a typed heater or fan call stands for while a job
-/// runs, checked against the config first: only a configured name is put
-/// into the line (so the line says exactly what the call said), and the
-/// number must be in range (the job's runner checks it again).
-fn typed_line(s: &Shared, call: &Call) -> Result<String, ApiError> {
+/// An output action's own check against the config, at intake (the
+/// machine's config needs no machine lock): a configured name, a number
+/// in range. The machine checks them again under its lock.
+fn check_action(m: &Machine, call: &Call) -> Result<(), ApiError> {
     let method = call.method();
     let bad = |msg: String| ApiError::new(ErrorCode::BadRequest, format!("{method}: {msg}"));
-    let Some(m) = s.machine() else {
-        return Err(ApiError::state(
-            s.quick_summary(),
-            format!("{method}: no machine"),
-        ));
-    };
     let cfg = m.config();
     match call {
         Call::HeaterSetTarget(p) => {
@@ -3599,26 +3713,23 @@ fn typed_line(s: &Shared, call: &Call) -> Result<String, ApiError> {
                     ),
                 ));
             }
-            Ok(format!(
-                "SET_HEATER_TEMPERATURE HEATER=\"{}\" TARGET={}",
-                h.name, p.target
-            ))
+            Ok(())
         }
         Call::FanSet(p) => {
             let names: Vec<&str> = cfg.fans.iter().map(|f| f.name.as_str()).collect();
-            let Some(f) = cfg.fans.iter().find(|f| f.name == p.fan) else {
+            if !cfg.fans.iter().any(|f| f.name == p.fan) {
                 return Err(bad(format!(
                     "no fan `{}` (fans: {})",
                     p.fan,
                     list_or_none(&names)
                 )));
-            };
+            }
             if !(p.duty.is_finite() && (0.0..=1.0).contains(&p.duty)) {
                 return Err(bad(format!("fan duty {}: must be 0..1", p.duty)));
             }
-            Ok(format!("SET_FAN FAN=\"{}\" SPEED={}", f.name, p.duty))
+            Ok(())
         }
-        _ => Err(bad("not a heater or fan call".into())),
+        _ => Err(bad("not an output action".into())),
     }
 }
 
@@ -3630,34 +3741,262 @@ fn list_or_none(names: &[&str]) -> String {
     }
 }
 
-/// A typed heater or fan call while a job prints or is paused: its
-/// console line goes to the job's runner (the same allow-list and
-/// refusals as `gcode.run`), answered to the caller only (not on the
-/// `console` topic: it was not a console line).
-fn inject_typed(
-    s: &Arc<Shared>,
-    c: ClientId,
-    id: u64,
-    job: JobHandle,
-    method: &'static str,
-    line: String,
-) {
-    let s2 = s.clone();
-    job.inject(
+/// The `console` topic line of an output action (section 8):
+/// `heater.set_target hotend 210`, `fan.set part 0.50`.
+fn action_line(call: &Call) -> String {
+    match call {
+        Call::HeaterSetTarget(p) => format!("heater.set_target {} {}", p.heater, p.target),
+        Call::FanSet(p) => format!("fan.set {} {:.2}", p.fan, p.duty),
+        c => c.method().to_string(),
+    }
+}
+
+/// The `console` topic line of a `gcode_offset.*` call:
+/// `gcode_offset.adjust z=+0.02`, `gcode_offset.set z=0.1`.
+fn offset_line(call: &Call, p: &kiseki_api::GcodeOffsetParams) -> String {
+    let adjust = matches!(call, Call::GcodeOffsetAdjust(_));
+    let mut line = call.method().to_string();
+    for (n, v) in [("x", p.x), ("y", p.y), ("z", p.z)] {
+        if let Some(v) = v {
+            line += &if adjust {
+                format!(" {n}={v:+}")
+            } else {
+                format!(" {n}={v}")
+            };
+        }
+    }
+    line
+}
+
+/// An action's answer: one entry on the `console` topic (applied or
+/// refused, with the error), then the caller's answer. Takes `published`
+/// and `clients` only: never the machine lock.
+fn action_answer(s: &Shared, c: ClientId, id: u64, line: String, r: Result<Value, ApiError>) {
+    console_entry(s, c, line, Vec::new(), r.as_ref().err().cloned());
+    s.respond(c, Some(id), r);
+}
+
+/// `fan.set`, `heater.set_target` on the intake (section 8): refused from
+/// the published state and `live` (never the machine lock, K-705), checked
+/// against the config, then handed to the actions thread with the stop
+/// counters as they are now.
+fn action_intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
+    let method = call.method();
+    let line = action_line(&call);
+    let summary = s.quick_summary();
+    let (latched, estop_seq, machine) = {
+        let l = lock(&s.live);
+        (l.latched, l.estop_seq, l.machine.clone())
+    };
+    let refusal = if latched {
+        Some(ApiError::state(
+            summary,
+            format!("{method}: an emergency stop is latched; machine.recover first"),
+        ))
+    } else {
+        match (summary, &machine) {
+            (Summary::Faulted, _) => Some(ApiError::new(
+                ErrorCode::Fault,
+                format!("{method}: the machine is faulted (machine.recover first)"),
+            )),
+            (Summary::Idle | Summary::Printing | Summary::Paused, Some(m)) => {
+                check_action(m, &call).err()
+            }
+            (summary, _) => Some(ApiError::state(
+                summary,
+                format!("{method}: not while {summary}"),
+            )),
+        }
+    };
+    if let Some(e) = refusal {
+        return action_answer(s, c, id, line, Err(e));
+    }
+    let a = Action {
+        client: c,
+        id,
+        call,
         line,
-        Box::new(move |r| {
-            let r = r
-                .map_err(|e| inject_error(&s2, method, &e))
-                .and_then(|output| {
-                    let machine = s2
-                        .machine()
-                        .map_or_else(|| "none".into(), |m| m.state().to_string());
-                    to_value(&OutputResult { output, machine })
-                });
-            s2.respond(c, Some(id), r);
-            s2.kick();
-        }),
-    );
+        estop_seq,
+        epoch: s.stop_epoch.load(Ordering::SeqCst),
+        recover_seq: s.recover_gen.load(Ordering::SeqCst),
+    };
+    let refused = {
+        let mut q = s.actions.lock();
+        if q.stop {
+            Some((
+                a,
+                ErrorCode::Cancelled,
+                "the daemon is shutting down".into(),
+            ))
+        } else if q.items.len() + usize::from(q.in_flight) >= ACTIONS_BOUND {
+            let why = format!("too many output actions waiting ({ACTIONS_BOUND})");
+            Some((a, ErrorCode::Busy, why))
+        } else {
+            q.items.push_back(a);
+            None
+        }
+    };
+    match refused {
+        Some((a, code, why)) => {
+            let e = ApiError::new(code, format!("{method}: {why}"));
+            action_answer(s, a.client, a.id, a.line, Err(e));
+        }
+        None => s.actions.notify_all(),
+    }
+}
+
+/// The `daemon-actions` thread: one output action at a time, each through
+/// the machine's conditional set (section 4). Holds no daemon lock while
+/// it waits for the machine lock (the lock order on [`intake`]).
+fn actions_loop(s: &Arc<Shared>) {
+    loop {
+        let next = s.actions.wait_until(None, |q| {
+            if q.inject {
+                q.inject = false;
+                return Some(None);
+            }
+            if q.stop {
+                return Some(None);
+            }
+            let a = q.items.pop_front()?;
+            q.in_flight = true;
+            Some(Some(a))
+        });
+        if s.injected("daemon-actions") {
+            #[allow(clippy::panic)]
+            {
+                panic!("injected panic (daemon-actions)");
+            }
+        }
+        let Some(Some(a)) = next else {
+            if !s.actions.lock().stop {
+                continue;
+            }
+            // Shutdown: what waits is answered, nothing is applied.
+            let left: Vec<Action> = s.actions.lock().items.drain(..).collect();
+            for a in left {
+                let e = ApiError::new(
+                    ErrorCode::Cancelled,
+                    format!("{}: the daemon is shutting down", a.call.method()),
+                );
+                action_answer(s, a.client, a.id, a.line, Err(e));
+            }
+            return;
+        };
+        // Test hook: the action waits here, between intake and set.
+        #[cfg(feature = "test-hooks")]
+        {
+            s.actions.lock().held = true;
+            s.actions.notify_all();
+            s.actions
+                .wait_until(None, |q| (!q.hold || q.stop).then(|| q.held = false));
+        }
+        let r = apply_action(s, &a);
+        action_answer(s, a.client, a.id, a.line, r);
+        s.actions.lock().in_flight = false;
+    }
+}
+
+/// What runs for the extrusion-minimum crossing rule (decision 3): a job
+/// printing (running or pausing) or a queued command other than a job
+/// that has not been answered yet; `None` idle or paused. The text is the
+/// refusal's tail with the way out: `machine.abort` is refused during a
+/// job, which `job.pause` (the rule does not apply paused) or
+/// `job.cancel` ends. Daemon state only, read before the machine lock
+/// (lock order).
+fn crossing_context(s: &Shared) -> Option<String> {
+    let job = lock(&s.live).job.clone();
+    if let Some(j) = job {
+        match j.status().state {
+            JobState::Paused => return None,
+            st if !st.is_final() => {
+                return Some("while the job prints; job.pause or job.cancel first".into());
+            }
+            _ => {}
+        }
+    }
+    let running = s.queue.lock().running;
+    let open = lock(&s.running_req).is_some();
+    running
+        .filter(|_| open)
+        .map(|r| format!("while `{r}` runs; machine.abort ends it"))
+}
+
+/// One output action on the actions thread: the machine's conditional set
+/// with the stop check on atomics (section 6), an `info` event when it
+/// changed something, the state published before the answer.
+fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
+    let method = a.call.method();
+    let Some(m) = s.machine() else {
+        return Err(ApiError::state(
+            s.quick_summary(),
+            format!("{method}: no machine"),
+        ));
+    };
+    let crossing = crossing_context(s);
+    // Asked inside the machine lock: atomics only.
+    let stop = |raise: bool| -> Option<String> {
+        if s.estop_gen.load(Ordering::SeqCst) != a.estop_seq {
+            Some("overtaken by an emergency stop".into())
+        } else if s.stopping.load(Ordering::SeqCst) {
+            Some("the daemon is shutting down".into())
+        } else if s.recover_gen.load(Ordering::SeqCst) != a.recover_seq {
+            Some("overtaken by machine.recover, session.reconnect or config.reload".into())
+        } else if raise && s.stop_epoch.load(Ordering::SeqCst) != a.epoch {
+            Some("the raise was overtaken by machine.abort, job.cancel or heater.off_all".into())
+        } else {
+            None
+        }
+    };
+    let check = kiseki_machine::ActionCheck {
+        stop: &stop,
+        crossing: crossing.as_deref(),
+    };
+    let (r, change) = match &a.call {
+        Call::HeaterSetTarget(p) => (
+            m.set_temperature_action(&p.heater, p.target, &check),
+            format!("{} {} °C", p.heater, p.target),
+        ),
+        Call::FanSet(p) => (
+            m.set_fan_action(&p.fan, p.duty, &check),
+            format!("{} {:.0} %", p.fan, p.duty * 100.0),
+        ),
+        c => {
+            return Err(ApiError::new(
+                ErrorCode::BadRequest,
+                format!("{}: not an output action", c.method()),
+            ));
+        }
+    };
+    match r {
+        Ok(kiseki_machine::ActionSet::Dropped(why)) => Err(ApiError::new(
+            ErrorCode::Cancelled,
+            format!("{method}: {why}"),
+        )),
+        Ok(kiseki_machine::ActionSet::Applied { changed }) => {
+            if changed {
+                s.event(
+                    Level::Info,
+                    format!("{method} by client {}: {change}", a.client.0),
+                );
+            }
+            // The answer follows the state it caused (no daemon lock held).
+            s.refresh(true, Some(a.client));
+            to_value(&OutputResult {
+                output: Vec::new(),
+                machine: m.state().to_string(),
+            })
+        }
+        // A machine shut down (the daemon or the session ending): `state`.
+        Err(e @ MachineError::State { .. }) => {
+            Err(ApiError::state(s.quick_summary(), format!("{method}: {e}")))
+        }
+        Err(e) => {
+            let mut err = machine_error(&m, &e);
+            err.message = format!("{method}: {}", err.message);
+            Err(err)
+        }
+    }
 }
 
 /// Why the printer is not idle for a `heater.off_all` at intake, or
@@ -4130,6 +4469,7 @@ impl CommandThread {
             {
                 let mut l = lock(&s.live);
                 l.estop_seq += 1;
+                s.estop_gen.store(l.estop_seq, Ordering::SeqCst);
                 l.latched = true;
                 l.recover_permit = false;
                 l.latch_reason = Some(why.clone());
@@ -4302,6 +4642,15 @@ impl CommandThread {
             let e = ApiError::new(ErrorCode::Cancelled, format!("{method}: {why}"));
             return s.respond(client, Some(id), Err(e));
         }
+        if matches!(
+            call,
+            Call::MachineRecover | Call::SessionReconnect | Call::ConfigReload
+        ) {
+            // Before the machine lock: an output action taken before this
+            // (perhaps before a fault) is dropped, not set on the
+            // recovered or new machine.
+            s.recover_gen.fetch_add(1, Ordering::SeqCst);
+        }
         if matches!(call, Call::SessionReconnect | Call::ConfigReload) {
             // Decision 6 (2026-12-02): not refused during a calibration
             // session; the session ends first, as by `eddy.abort`.
@@ -4424,30 +4773,8 @@ impl CommandThread {
                 s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }
-            Call::HeaterSetTarget(p) => {
-                let r = self.typed(
-                    &m,
-                    Command::NamedHeater {
-                        name: p.heater,
-                        target: p.target,
-                    },
-                );
-                s.refresh(true, Some(client));
-                s.respond(client, Some(id), r);
-            }
             Call::HeaterOffAll => {
                 let r = self.off_all(&m, client);
-                s.refresh(true, Some(client));
-                s.respond(client, Some(id), r);
-            }
-            Call::FanSet(p) => {
-                let r = self.typed(
-                    &m,
-                    Command::NamedFan {
-                        name: p.fan,
-                        duty: p.duty,
-                    },
-                );
                 s.refresh(true, Some(client));
                 s.respond(client, Some(id), r);
             }

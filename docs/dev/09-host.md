@@ -440,18 +440,24 @@ per daemon session, separate from `G92`. The G-code layer adds it to every
 move target, before bed-mesh compensation
 ([`docs/gcode-offset-proposal.md`](../gcode-offset-proposal.md)).
 
-**Control page methods** (`core.rs`, `jog`, `typed_line`,
-`inject_typed`, `off_all_not_idle`, `Command::off_all`). `machine.jog` is queued and runs on the
+**Control page methods** (`core.rs`, `jog`, `action_intake`,
+`actions_loop`, `off_all_not_idle`, `Command::off_all`). `machine.jog` is queued and runs on the
 command thread: the queued pose plus the distances, one
 `Machine::queue_move` (which refuses an unhomed axis, a target outside the
 limits and a cold extrusion, queueing nothing), then `wait_idle`. It goes
 around the console interpreter, so the console's `G90`/`G91`, its G-code
 E and its offset bookkeeping are untouched and no G-code offset applies.
-`heater.set_target` and `fan.set` take the console route: queued when no
-job runs (through the interpreter's `SET_HEATER_TEMPERATURE` and `SET_FAN`
-commands), and while a job prints or is paused given to its runner as that
-console line, built only from a configured name after a range check, and
-answered to the caller alone (not on the `console` topic).
+`heater.set_target` and `fan.set` are output actions (K-683,
+[`docs/explicit-actions-proposal.md`](../explicit-actions-proposal.md)
+"As built: slice 1"): the intake refuses them by state from the published
+snapshot and `live` (never the machine lock), checks the name and range
+against the config, and hands them to the `daemon-actions` thread with
+`estop_seq`, the stop epoch and the recover counter (`recover_gen`,
+bumped by `machine.recover`, `session.reconnect` and `config.reload`) as
+they are; the thread calls
+`Machine::set_temperature_action` / `set_fan_action`, which check and set
+under one machine-lock hold. Each makes a `console` entry
+(`fan.set part 0.50`) and, when it changed something, an `info` event.
 `heater.off_all` is a convenience, not a safety stop (`estop` is; user
 decision 2026-12-07): queued, so heater changes queued before it run first,
 and taken at intake only while the printer is idle (`off_all_not_idle`,

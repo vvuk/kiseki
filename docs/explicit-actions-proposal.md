@@ -2,7 +2,8 @@
 
 Status: design decided 2026-12-12 (user: the direction of 2026-12-11,
 the decisions of 2026-12-12 and the four recommendations of section 13;
-decision 7 on 2026-12-13). Not built. Plan K-PLAN-16; slices K-683, K-685, K-684, K-686.
+decision 7 on 2026-12-13). Slice 1 (K-683) built, simulator only
+(section 14); slices K-685, K-684, K-686 not built. Plan K-PLAN-16.
 
 ## 1. The problem
 
@@ -311,9 +312,10 @@ down. An action still waiting for the machine lock when shutdown begins
 is checked against the daemon's `stopping` flag inside the conditional
 set (one more atomic of the stop check) or meets a shut-down machine:
 answered `cancelled` or `state`, never applied after the shutdown's
-heaters-off. A `session.reconnect` or `config.reload` changes nothing
-here: each output action takes the current machine (`s.machine()`), and
-with none it is answered `state`. The cells reset with the daemon
+heaters-off. An action taken before a `machine.recover`,
+`session.reconnect` or `config.reload` and still waiting when it runs is
+dropped (`cancelled`, section 14 "Stops"); others take the current
+machine (`s.machine()`), and with none they are answered `state`. The cells reset with the daemon
 session, as the offset does. A client that disconnects after sending
 still has its action run. Host loss: nothing new.
 
@@ -402,7 +404,7 @@ simulated Ender 3 (an extruder heater with a minimum, a bed, a part fan):
 | `fan_set_acts_during_a_console_m109` | `fan.set` during a macro's `M109`: applied and answered within 250 ms, the macro still waiting |
 | `fan_set_acts_during_a_macros_motion` | the same during the `wait_idle` drain of a macro's long move |
 | `console_m109_waits_for_the_actions_target` | a raise during a console `M109` lengthens the wait; the bed to 0 during `M190` fails the line `thermal`, no fault |
-| `extrusion_minimum_crossing` | while a macro runs and while printing: 210 to 150 refused (the message names `machine.abort`), 150 to 100 allowed, 210 to 180 allowed; idle and paused: 210 to 0 allowed; a console `M104 S100` during a print still refused by the runner's rule |
+| `extrusion_minimum_crossing` | while a macro runs and while printing: 210 to 150 refused (the message names `machine.abort` for a command, `job.pause` or `job.cancel` for a job), 150 to 100 allowed, 210 to 180 allowed; idle and paused: 210 to 0 allowed; a console `M104 S100` during a print still refused by the runner's rule |
 | `actions_during_a_job` | `fan.set`, `heater.set_target` printing and paused: within 250 ms with over 500 ms queued; the job's motor steps identical to the plain job |
 | `file_targets_queued_before_an_action_still_apply` | pins the file-is-the-plan rule: the file's queued `M104 S200`, then an action to 210, then 200 at its print time |
 | `factors_set_during_a_console_move_applies_to_later_moves` | a macro of many moves and an arc, `factors.set speed=50` midway: moves planned before keep their speed, later ones are half, the arc's later chords too; an `M220` read later overrides |
@@ -496,3 +498,108 @@ K-726, to be evaluated first.
    mesh is a convenience. The release touches every probing path and
    wants its own design and review, so it should not delay the actions
    that already work during waits and macros.
+
+## 14. As built: slice 1 (K-683)
+
+Simulator only; the hardware check is hwtest 406 (K-814) on the Ender 3.
+
+**Where.** `crates/kiseki-printer/src/core.rs`: `action_intake` (the
+intake arm of `fan.set` and `heater.set_target`), `actions_loop` (the
+`daemon-actions` thread, spawned and guarded like the other daemon
+threads, named in `inject_panic`, joined with the intake and the
+publisher at shutdown before the machine is closed), `apply_action`,
+`crossing_context`, `action_answer`. `crates/kiseki-machine`:
+`Machine::set_temperature_action`, `Machine::set_fan_action`
+(`ActionCheck`, `ActionSet`), `Machine::extrusion_minimum` (the lookup the
+job runner's console rule now uses too), the calibration mark
+`Peripherals::calibrating` set and cleared by `calibrate_heater_with`
+under the machine lock. `kiseki-api`: `Class::Action` for `fan.set`,
+`heater.set_target`, `gcode_offset.set`/`adjust`.
+
+**Intake.** Refusals from the published snapshot and `live` only:
+emergency stop latched `state` ("machine.recover first"), faulted `fault`,
+config error, no device, connecting or shut down `state`; then the name
+and range against the machine's config (unknown name or a fan duty
+outside 0..1 `bad-request`, a target outside `0..=max-target` `refused`).
+Accepted actions carry `estop_seq` and the stop epoch as read at intake.
+The inbox holds 16 including the one being applied; more: `busy`.
+During shutdown: `cancelled`.
+
+**Stops.** `Shared::estop_gen` is `Live::estop_seq` as an atomic, stored
+under `live` with every bump (estop, a failed thread, a fault held at
+bring-up). `Shared::stop_epoch` is bumped on the intake by a
+`machine.abort` that marks a running abortable command (the
+`signalled` answer), a `job.cancel` that tells the job to cancel, and a
+`heater.off_all` accepted into the queue, each before it acts. `estop`
+answers the actions still in the inbox `cancelled` after its halt and
+counts them in `dropped`. `Shared::recover_gen` is bumped on the command
+thread when a `machine.recover`, `session.reconnect` or `config.reload`
+starts, before it takes the machine lock: an action taken before it is
+dropped whatever its direction ("overtaken by machine.recover,
+session.reconnect or config.reload"). A machine fault is not one of
+section 6's stops: the thermal-state check refuses while the fault lasts,
+and this counter keeps a request made before the fault (or for the
+replaced machine) off the recovered one (review finding of the fix
+round).
+
+**The conditional set**, in this order under one lock hold: the name and
+limits; the stop check (`estop_gen` changed, the daemon `stopping`,
+`recover_gen` changed, or for a raise the stop epoch changed:
+`cancelled`); the thermal state;
+the calibration guard; the extrusion-minimum crossing against the target
+as it is under the lock. Deviation from section 6's order: the stop check
+comes before the thermal state, so an action overtaken by an `estop` (or
+by the shutdown) is answered `cancelled` whatever state the stop left
+(after a halt the state check would otherwise answer `fault`).
+
+**Crossing context.** Read on the actions thread before the machine lock:
+a job not paused and not final, else the queued command running and not
+yet answered (the rule `heater.off_all` uses for "running"). Paused or
+idle: none. The refusal names the way out that works: "heater `hotend`
+from 180 °C to 150 °C: below the extrusion minimum (170 °C) while
+`gcode.run` runs; machine.abort ends it", and during a job "... while the
+job prints; job.pause or job.cancel first" (`machine.abort` is refused
+while a job prints or is paused).
+
+**Raise during a cancel.** A raise sent after an accepted `job.cancel`,
+while the job still cancels, is applied and answered OK, then turned off
+by the cancel's cleanup (section 6, last paragraph): the safe direction,
+left as designed.
+
+**Answers, console, events.** `OutputResult {output: [], machine}` after a
+`refresh(true, ..)` on the actions thread (no daemon lock held), so the
+answer follows the state it caused. Every action, applied or refused
+(intake, thread, estop drain, shutdown), makes one `console` entry: `fan.set
+part 0.50`, `heater.set_target hotend 210`, `gcode_offset.adjust z=+0.02`,
+`gcode_offset.set z=0.1`, with the error when refused. An applied change
+makes an `info` event: `fan.set by client 3: part 50 %`,
+`heater.set_target by client 3: hotend 210 °C`; `gcode_offset.*` keep
+theirs. Setting the same value again makes the console entry but no event.
+
+**Removed.** `typed_line`, `inject_typed`, the command thread's arms for
+the two calls. The job runner's allow-list is unchanged.
+
+**Tests** (`crates/kiseki-printer/tests/integration/actions.rs`):
+`stream_order_is_kept_around_a_wait`, `actions_during_a_console_heat_wait`
+(the fan during a console `M109`, a raise lengthening the wait, the bed to
+0 failing `M190` without a fault), `fan_set_acts_during_a_consoles_motion`,
+`extrusion_minimum_crossing`, `actions_during_a_job`,
+`file_targets_queued_before_an_action_still_apply`,
+`actions_make_console_lines_and_events`, `intake_stays_free_during_a_homing`,
+`outputs_wait_for_a_whole_homing`, `raise_overtaken_by_abort_is_dropped`,
+`in_flight_action_across_estop_and_recover`,
+`action_racing_heater_calibrate`, `actions_refused_by_state`,
+`actions_inbox_full_is_busy`, `shutdown_with_an_action_waiting_for_the_lock`,
+`shutdown_drops_a_held_raise_with_no_fault_on_the_way` (the `stopping`
+check), `raise_overtaken_by_job_cancel_is_dropped` (the cancel's epoch
+bump), `raise_across_fault_and_recover_is_dropped` (`recover_gen`);
+`fatal.rs` `a_panic_in_the_actions_thread_halts_the_machine_and_calls_the_exit_hook`;
+`control_page.rs` `actions_around_a_queued_off_all`. A test hook
+(`DaemonHandle::hold_actions`, feature `test-hooks`) holds the next action
+between intake and set.
+
+**Not done in this slice.** `outputs_wait_for_a_bed_mesh` (and Z tilt):
+the simulated Ender 3 fixture probes with an uncalibrated eddy probe, so
+only the homing is tested; the mesh and Z tilt hold the same lock the same
+way. `actions_during_a_job` checks the job ends `done`, not that its motor
+steps equal the plain job's.

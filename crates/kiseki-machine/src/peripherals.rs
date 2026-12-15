@@ -205,6 +205,11 @@ pub(crate) struct Peripherals {
     /// a restart: if queued actions ever outlive a reconnect, this must
     /// persist across it.
     pub off_gen: u64,
+    /// A heater calibration runs (`Machine::calibrate_heater_with`): the
+    /// heater it drives and the fan it records with, if any. Marked and
+    /// cleared under the machine lock; an output action on either is
+    /// refused while set (`docs/explicit-actions-proposal.md` section 6).
+    pub calibrating: Option<(usize, Option<usize>)>,
 }
 
 /// Names in config order, comma-separated; `none` for an empty list.
@@ -518,6 +523,7 @@ impl Peripherals {
             health: None,
             clock: None,
             off_gen: 0,
+            calibrating: None,
         })
     }
 
