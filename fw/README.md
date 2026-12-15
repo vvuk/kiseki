@@ -2361,6 +2361,7 @@ F1, and `precise-interrupt` on the H7.
   slots off latches `StepStreamStopped` with its port and the count; a
   lag of up to 3 slots passes, and the renderer keeps a cross-ring
   motor's DIR hold and setup 3 slots longer so it is harmless), the
+  renderer moves to the DMA's slot and the
   played words are cleared, each sample is rendered
   (`kiseki_fw_support::step_ring`, with the device tick read just before
   it plus one slot for the stream's read-ahead), steps that could not be
@@ -2385,6 +2386,21 @@ F1, and `precise-interrupt` on the H7.
   cross-port motors. Bench images may set up to 25
   (`steps-per-tick-limit`); above the rule a stream reversing every
   tick ends in `StepRingOverflow`.
+* **Idle ticks matter.** The renderer's `advance` and `clear` run on
+  every motion tick, idle ones too, before anything is rendered: they
+  move the present, each ring's cleared span and frontier, and (in
+  `clear`) forget the last STEP set of a motor idle for a ring's length.
+  That is what keeps every remembered slot near the present, so no idle
+  can leave one looking ahead when the slot line wraps (2^32 slots, 71
+  minutes at 1 us); without it the first move after such an idle would
+  be clamped past the horizon and lost. The K-808 audit found no other
+  remembered instant here: the renderer's state is slots on that line,
+  `DmaOut` keeps only the last retrigger (rewritten every tick), and
+  every path that skips `advance`/`clear` either re-arms (which rebases
+  the slot line and forgets every motor's state) or stops playback. A
+  host test pins it (`step_ring_tests.rs`
+  `a_long_idle_leaves_no_stale_slot`); the burst output keeps no instant
+  across calls at all.
 * **DIR pins.** The rings are their only writer while playback runs; the
   burst path (which writes DIR by CPU) is not built in such an image.
 * **Stops.** Lock-outs and `Shutdown` faults stop playback and drop the

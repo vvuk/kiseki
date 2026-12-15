@@ -121,6 +121,18 @@ impl<const M: usize, const P: usize> Bench<M, P> {
         self.now = now;
     }
 
+    /// A motion tick at device tick `now` with the playback not decoded:
+    /// the renderer moves to the DMA's slot and clears, and the DMA is
+    /// taken to have played every slot up to the present (nothing is
+    /// decoded, so the pin log skips the idle). For idles too long to
+    /// play slot by slot.
+    fn idle_tick(&mut self, now: u32) {
+        self.r.advance(now);
+        self.r.clear(&self.rings);
+        self.played = self.r.now_slot();
+        self.now = now;
+    }
+
     fn render(&mut self, m: usize, e: &Entry) -> u32 {
         let n = self.r.render(&self.rings, m, e, self.now);
         self.placed[m] += i64::from(e.steps.signum()) * i64::from(n);
@@ -534,6 +546,83 @@ fn ring_wrap_and_tick_wrap() {
         .iter()
         .all(|r| r.iter().all(|w| w.load(Ordering::Relaxed) == 0));
     assert!(idle, "every word cleared once played");
+}
+
+/// Idles longer than the slot line (K-808 audit of the precise-dma
+/// renderer). Every remembered slot it keeps (each motor's last STEP set,
+/// each ring's cleared span and frontier, the present itself) is
+/// re-anchored at every motion tick by `advance` and `clear`, which the
+/// board calls on idle ticks too (`DmaOut::begin`); `clear` forgets a
+/// motor's last step once it is a ring's length behind the present. So
+/// after an idle of any length no remembered slot can look ahead when the
+/// slot line wraps (2^32 slots, 2^35 device ticks at 8 ticks per slot).
+///
+/// The idle strides 2^20 device ticks per tick end: correctness depends
+/// on `now` only (the renderer counts nothing). It ends 2^17 slots short
+/// of a whole wrap, where a kept stale slot would look that far ahead:
+/// the next move's steps would be clamped past the horizon and lost.
+/// Both cases: the whole board idle, and motor 0 idle while motor 1
+/// renders in every stride.
+#[test]
+fn a_long_idle_leaves_no_stale_slot() {
+    const STRIDE: u32 = 1 << 20;
+    // 2^35 / 2^20 ticks, less one stride.
+    const STRIDES: u32 = (1 << 15) - 1;
+    for keep_moving in [false, true] {
+        let t_s = 0x1234_5678u32;
+        let mut b: Bench<3, 3> = Bench::new(zero_pins(), t_s);
+        let chord = Chord {
+            frac: 0,
+            d1: 2 << 24,
+        };
+        let mut now = t_s;
+        // A first move of both motors, played and decoded as usual.
+        for _ in 0..6 {
+            b.tick(now);
+            for m in 0..2 {
+                let e = b
+                    .filler
+                    .entry(m, 2, chord, now.wrapping_add(2 * T))
+                    .unwrap();
+                assert_eq!(b.render(m, &e), 2);
+            }
+            now = now.wrapping_add(T);
+        }
+        for _ in 0..4 {
+            b.tick(now);
+            now = now.wrapping_add(T);
+        }
+        assert_eq!(b.pins_net(0), 12, "the first move played");
+        assert_eq!(b.r.stats.lost, 0);
+        // The idle.
+        for i in 1..STRIDES {
+            let at = t_s.wrapping_add(i.wrapping_mul(STRIDE));
+            b.idle_tick(at);
+            if keep_moving {
+                let e = b.filler.entry(1, 2, chord, at.wrapping_add(2 * T)).unwrap();
+                assert_eq!(b.render(1, &e), 2, "the moving motor, stride {i}");
+            }
+        }
+        let idle_end = t_s.wrapping_add(STRIDES.wrapping_mul(STRIDE));
+        b.idle_tick(idle_end);
+        let (moved, late, lost) = (b.r.stats.moved, b.r.stats.late, b.r.stats.lost);
+        assert_eq!(lost, 0, "steps lost over the idle (moving {keep_moving})");
+        // The move after the idle: every step placed, none clamped, and
+        // the ring's frontier next to the present.
+        let e = b
+            .filler
+            .entry(0, 2, chord, idle_end.wrapping_add(2 * T))
+            .unwrap();
+        assert_eq!(b.render(0, &e), 2, "placed (moving {keep_moving})");
+        assert_eq!(b.r.stats.lost, lost, "lost (moving {keep_moving})");
+        assert_eq!(b.r.stats.moved, moved, "clamped (moving {keep_moving})");
+        assert_eq!(b.r.stats.late, late, "late (moving {keep_moving})");
+        let ahead = b.r.frontier().wrapping_sub(b.r.now_slot());
+        assert!(
+            ahead < 4 * TS,
+            "placed {ahead} slots ahead (moving {keep_moving})"
+        );
+    }
 }
 
 /// Seeded runs, both pin maps: random accelerations through zero (DIR

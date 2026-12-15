@@ -653,6 +653,24 @@ same-port; "The reversal rule (K-702)").
   eight-motor 21. K-660's refit measured three rings (the Zero): their
   clearing is inside the fitted terms; a per-ring term is still not
   modelled (the Octopus's five rings).
+* **An idle ages every remembered slot** (*K-808 audit, 2026-12-14*).
+  `advance` and `clear` run at every motion tick, idle ones too, before
+  anything is rendered: `advance` moves the present with the device tick
+  (so its 32-bit difference never wraps), and `clear` moves each ring's
+  cleared span and frontier to the present and forgets the last STEP set
+  of any motor whose own is a ring's length behind it. Every slot the
+  renderer remembers is therefore within a ring's length of the present
+  at every tick, and an idle of any length -- the whole board's, or one
+  motor's while others step -- cannot leave one looking ahead when the
+  slot line wraps (2^32 slots, 71 minutes at 1 us). Without the expiry
+  in `clear` the move after such an idle is clamped past the horizon and
+  lost, which a host test shows
+  (`step_ring_tests::a_long_idle_leaves_no_stale_slot`, both cases). The
+  rest of the state is levels or counters, and `DmaOut` keeps only the
+  last retrigger, rewritten every tick; every path that skips
+  `advance`/`clear` re-arms (`rebase` forgets all of it) or stops
+  playback. This is the bug the other two outputs had (K-802 in the ring
+  merger, K-808 in the interval player), where nothing ran while idle.
 * **A DIR change goes as early as the hold allows** (`last STEP + 2`, at
   least `now + 2`), the first step of the new direction at least one slot
   later; the first step after arming always writes its DIR (the level

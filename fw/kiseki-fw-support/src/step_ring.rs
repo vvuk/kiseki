@@ -665,7 +665,15 @@ impl<const M: usize, const P: usize, const ST: u32> Renderer<M, P, ST> {
             }
         }
         // A motor idle for a ring's length: its last step is history (the
-        // slot line wraps after 2^31 slots).
+        // slot line wraps after 2^31 slots). This runs at every motion
+        // tick, idle ones too (the board calls `advance` then `clear`
+        // before it renders, `DmaOut::begin`), and it is what keeps every
+        // remembered slot near the present: an idle long enough to wrap
+        // the slot line would otherwise leave a stale one looking ahead,
+        // and the next move's steps clamped past the horizon and lost
+        // (K-808 audit; the same shape as K-802 and K-808 in the other
+        // two outputs). Each ring's cleared span and frontier are moved
+        // to the present just above for the same reason.
         let old = self.base_slot.wrapping_sub(RING as u32);
         for t in &mut self.tracks {
             if t.has_last && !after(t.last, old) {
