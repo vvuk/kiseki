@@ -152,6 +152,10 @@ pub(crate) struct RawMacro {
     /// The file the body lines are in and the line of its first line.
     body_file: PathBuf,
     body_line: usize,
+    /// A one-line string body (`"..."`, its lines split by escaped `\n`):
+    /// the byte offset in its source line just after the opening quote.
+    /// Every body line is then on `body_line`, found from there on.
+    body_one_line: Option<usize>,
     /// For a body inside the config: the config text (to find each line's
     /// indentation for the column).
     body_src: Option<Arc<str>>,
@@ -308,6 +312,7 @@ pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
         body: String::new(),
         body_file: ctx.file.to_path_buf(),
         body_line: 1,
+        body_one_line: None,
         body_src: None,
         origin: ctx.origin(off),
     };
@@ -335,8 +340,20 @@ pub(crate) fn macro_node(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Opt
                     match (arg0, file) {
                         (Some(e), None) => {
                             m.body = v_str(ctx, e)?;
-                            let (l, _) = line_col(ctx.src, e.span().offset());
-                            m.body_line = l + 1;
+                            let at = e.span().offset();
+                            let (l, _) = line_col(ctx.src, at);
+                            // A multi-line string (`"""`, raw or not) starts
+                            // its body on the next line; a one-line string
+                            // is on its own line (the column is found from
+                            // the line's text).
+                            let lit = ctx.src.get(at..).unwrap_or("");
+                            let multi = lit.trim_start_matches('#').starts_with("\"\"\"");
+                            m.body_line = if multi { l + 1 } else { l };
+                            if !multi {
+                                let line_start = ctx.src[..at].rfind('\n').map_or(0, |p| p + 1);
+                                let quote = lit.find('"').unwrap_or(0);
+                                m.body_one_line = Some(at - line_start + quote + 1);
+                            }
                             m.body_src = Some(Arc::from(ctx.src));
                         }
                         (None, Some(f)) => {
@@ -1709,8 +1726,15 @@ fn compile_one(
     // A plugin's command is called like a macro: `NAME=1` glued is a
     // call too, and its arguments are lexed and checked the same way.
     let is_macro = |n: &str| all.iter().any(|x| x.name == n) || cfg.plugin_command(n).is_some();
+    // A one-line body: where in its source line the next body line's text
+    // is looked for (after the opening quote, then after the last match).
+    let mut from = m.body_one_line;
     for (i, raw) in m.body.lines().enumerate() {
-        let line = m.body_line + i;
+        let line = if from.is_some() {
+            m.body_line
+        } else {
+            m.body_line + i
+        };
         // The column of the body line's first character in the file (the
         // KDL string's indentation was removed).
         let indent = src_lines
@@ -1718,12 +1742,27 @@ fn compile_one(
             .and_then(|ls| ls.get(line - 1))
             .and_then(|sl| {
                 let body = raw.trim_start();
-                if body.is_empty() {
-                    return Some(0);
+                let lead = raw.chars().count() - body.chars().count();
+                let start = from.unwrap_or(0).min(sl.len());
+                let found = if body.is_empty() {
+                    None
+                } else {
+                    sl.get(start..)
+                        .and_then(|t| t.find(body))
+                        .map(|k| start + k)
+                };
+                match (found, from.is_some()) {
+                    (Some(at), _) => {
+                        if from.is_some() {
+                            from = Some(at + body.len());
+                        }
+                        Some(sl[..at].chars().count().saturating_sub(lead))
+                    }
+                    // Not found as written (an escape in the source): the
+                    // string's start.
+                    (None, true) => sl.get(..start).map(|t| t.chars().count()),
+                    (None, false) => (body.is_empty()).then_some(0),
                 }
-                sl.find(body).map(|at| {
-                    sl[..at].chars().count() - (raw.chars().count() - body.chars().count())
-                })
             })
             .unwrap_or(0);
         let cs: Vec<char> = raw.chars().collect();

@@ -435,7 +435,7 @@ fn printer_ext_is_typed_from_the_manifest_object() {
         "gcode-macro \"GO\" {\n    gcode \"ECHO {printer.ext.tune.bsy}\"\n}",
     ));
     assert!(
-        e.starts_with("top.kdl:8:")
+        e.starts_with("top.kdl:7:18:")
             && e.contains(
                 "unknown printer name `printer.ext.tune.bsy`: plugin tune declares no field `bsy`"
             )

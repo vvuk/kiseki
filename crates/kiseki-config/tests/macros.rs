@@ -232,8 +232,9 @@ fn state_names_are_the_object_models_and_old_ones_name_the_new() {
             &format!("gcode-macro \"M\" {{\n    gcode \"ECHO {{{o}}}\"\n}}\n"),
         );
         assert!(e.3.contains(&format!("`{o}` is now `{n}`")), "{o}: {e:?}");
-        // The error names the file and the body line (review note 4).
-        assert_eq!((e.0.as_str(), e.1, e.2), ("top.kdl", 5, 7), "{o}: {e:?}");
+        // The error names the file, the body line and the column of the
+        // name (review note 4; K-760).
+        assert_eq!((e.0.as_str(), e.1, e.2), ("top.kdl", 4, 18), "{o}: {e:?}");
     }
     // Only the old leaves that were built name a new one; anything else
     // under an old prefix is an unknown name (review finding 1).
@@ -511,7 +512,7 @@ fn quoted_values_are_strings() {
     ] {
         let extra = format!("{callee}gcode-macro \"C\" {{\n    gcode \"{call}\"\n}}\n");
         let (_, line, _, msg) = error(name, &extra);
-        assert_eq!(line, 10, "{name}");
+        assert_eq!(line, 9, "{name}");
         assert!(msg.contains("a quoted value is a string"), "{name}: {msg}");
         // The example is the user's own value when it is one of the type.
         let want = match name {
@@ -600,7 +601,7 @@ gcode-macro "C" {
 }
 "#;
     let (_, line, _, msg) = error("dup-key", extra);
-    assert_eq!(line, 10);
+    assert_eq!(line, 9);
     assert!(msg.contains("N is given twice"), "{msg}");
     // At run time (a console call) too.
     let c = load("dup-ok", "gcode-macro \"S\" {\n    param \"N\" type=\"number\" default=1\n    gcode \"ECHO {N}\"\n}\n", &[]).unwrap();
@@ -1260,9 +1261,47 @@ fn names_outside_the_schema_are_load_errors_saying_what_exists() {
             &format!("om1b-err-{i}"),
             &format!("gcode-macro \"M\" {{\n    gcode \"ECHO {{{n}}}\"\n}}\n"),
         );
-        assert_eq!((e.0.as_str(), e.1), ("top.kdl", 5), "{n}: {e:?}");
+        assert_eq!((e.0.as_str(), e.1), ("top.kdl", 4), "{n}: {e:?}");
         for w in *wants {
             assert!(e.3.contains(w), "{n}: want `{w}` in {}", e.3);
         }
     }
+}
+
+/// A one-line `gcode "..."` body reports its errors on its own line, at
+/// the column in the string (K-760); a multi-line string's body starts on
+/// the next line.
+#[test]
+fn a_one_line_body_reports_its_own_line_and_column() {
+    let (f, l, c, m) = error(
+        "one-line",
+        "gcode-macro \"GO\" {\n    gcode \"FOO_BAR X=1\"\n}\n",
+    );
+    assert!(m.contains("unknown command `FOO_BAR`"), "{m}");
+    assert_eq!((f.as_str(), l, c), ("top.kdl", 4, 12));
+    let (_, l, c, _) = error(
+        "one-line-raw",
+        "gcode-macro \"GO\" {\n    gcode #\"FOO_BAR X=1\"#\n}\n",
+    );
+    assert_eq!((l, c), (4, 13));
+    let (_, l, c, _) = error(
+        "multi-line",
+        "gcode-macro \"GO\" {\n    gcode \"\"\"\n      G28\n      FOO_BAR X=1\n      \"\"\"\n}\n",
+    );
+    assert_eq!((l, c), (6, 7));
+    // An escaped newline: every body line is on the `gcode` line, found
+    // after the opening quote and the line before it (quickfix review
+    // findings 3 and 4); the same text later in the file does not count.
+    let (_, l, c, m) = error(
+        "one-line-escaped-newline",
+        "gcode-macro \"GO\" {\n    gcode \"G28\\nFOO_BAR X=1\"\n}\n// FOO_BAR X=1 here\n",
+    );
+    assert!(m.contains("unknown command `FOO_BAR`"), "{m}");
+    assert_eq!((l, c), (4, 17));
+    // Body text that also occurs before the string (`code` in `gcode`).
+    let (_, l, c, _) = error(
+        "one-line-text-before",
+        "gcode-macro \"GO\" {\n    gcode \"code\"\n}\n",
+    );
+    assert_eq!((l, c), (4, 12));
 }
