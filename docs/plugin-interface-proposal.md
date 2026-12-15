@@ -295,6 +295,10 @@ What the host guarantees and enforces, so the stage does not have to:
   uncorrected move, never a wrong one.
 - The adaptive cubic fitter of the draft's 5.1 is host code and serves
   every `motor-offset` stage.
+- **Motor groups** (user, 2026-12-14; `docs/motor-groups-proposal.md`
+  section 3, K-809): a joined group has one step stream, so a stage on a
+  motor of a grouped kinematics role is refused at configure, with an
+  error naming the role and pointing to its opt-out (`group=#false`).
 
 The device and the wire are untouched (the draft's section 3 holds), and
 a virtual-time test of a stage is an ordinary simulator test.

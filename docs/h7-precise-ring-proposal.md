@@ -368,6 +368,9 @@ measures the busy per write at the new lead (profiles a and c) and
   all eight motors moving after the refit**, 10 000 steps/s; fewer moving
   motors get more): usable for tests, not for printing, until measured
   costs raise it.
+  (PROPOSED elsewhere: in images with motor groups,
+  `docs/motor-groups-proposal.md` counts schedules as live merger tracks
+  instead of motor slots; images without a group keep this, K-809.)
 * **Player run cap and entry overhead** (added in the slice 1 fix round,
   review findings 2 and 4). The G0's `RingTiming::for_tick` caps a run
   at 4 STEP writes (`max_events`) and charges 5 device ticks per entry

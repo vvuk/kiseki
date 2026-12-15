@@ -156,6 +156,28 @@ history at revision `d90c92ab`.
   shapers in force at its start and restores them when it ends, on every
   path (done, cancel, abort, fault). A shaper set outside a job is
   untouched (user, 2026-12-06).
+- Motor groups (`docs/motor-groups-proposal.md`, K-809): a kinematics
+  role with two or more steppers is a motor group (the role line is the
+  declaration); an attribute on the role opts it out. A grouped role whose
+  members differ in microsteps per mm, or sit on more than one device, is
+  a config error, whatever the device's step output; a role with the
+  opt-out is checked as before. A joined group is one segment stream
+  (segment format unchanged). The host splits and joins explicitly, only
+  with every motor of the device idle; devices boot split, the host joins
+  at `enable`, and devices never change grouping on their own. A join
+  aligns the sub-microstep phase without a step; members with inverted
+  direction are allowed. The device computes the step limit of its
+  current grouping at each join or split and returns it; the planner uses
+  that value (no single "split" worst case); the group description and
+  both limits travel in the motor-group `get` reply, `Capabilities` gains
+  no field. Only `precise-ring` carries
+  groups in the first build; on every other step output a group runs
+  ungrouped, as before, with no refusal. The live-track merger exists
+  only in images with `motor-groups`; images without a group keep
+  today's merger and limits, byte-identical and checked, until a
+  measurement justifies unifying them. A `motor-offset` plugin stage on a
+  motor of a grouped role is refused at configure, pointing to the
+  opt-out (user, 2026-12-14).
 
 ## Firmware and step output
 

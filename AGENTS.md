@@ -108,6 +108,7 @@ decisions and "as built" sections; their status is in
 | `firmware-build`, `fw-test-configs`, `board-mode-config` | building images, test configs, board mode |
 | `firmware-contexts`, `driver-table` | firmware execution contexts; every stepper driver known at build time |
 | `step-timing`, `g0-precise-ring`, `h7-precise-ring`, `h7-dma-step-output` | precisely timed steps; G0 sparse event ring; the ring on the H7 (built, partly bench-run); H7 DMA playback |
+| `motor-groups` | coupled motors (multi-Z, AWD) of one role share one step schedule on precise-ring (not built) |
 | `motion-shaping`, `kinematics-trait`, `gcode-offset` | input shaping and pressure advance; kinematics as a trait; live G-code offset (babystepping) |
 | `bed-probing`, `eddy-travel-guard`, `ztilt-coarse-level`, `eddy-calibration-daemon` | bed measurements, guarded eddy travel, Z tilt coarse steps, eddy calibration |
 | `resonance-measurement` | ringing tower and accelerometer resonance measurement |

@@ -1070,7 +1070,11 @@ zero: the least motion; with more than three motors each still moves by
 the plane at its pivot, so the bed stays planar). For an exactly planar,
 rigid bed one round converges up to a microstep; real beds need a few.
 
-**Moving one motor without losing position.** All Z motors of the round
+**Moving one motor without losing position.** (With motor groups,
+PROPOSED in [motor-groups-proposal.md](motor-groups-proposal.md), K-809,
+the correction runs with the Z group split, so the fold below is
+unchanged; the join after it takes each member's integer microstep
+offset from its leader from the raw positions.) All Z motors of the round
 move together in one ordinary move (`Inner::execute` with per-motor
 targets and one profile over the largest |d_i|): segments, the bit-exact
 mirror, the device position check before the move and `raw` after it are

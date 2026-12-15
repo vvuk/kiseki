@@ -277,7 +277,10 @@ motors in parallel: `z "z-left" "z-right"`, dual X `x "x1" "x2"`); every
 role of the kinematics is required, every stepper must be mapped exactly
 once. Errors: unknown stepper (with did-you-mean), a stepper mapped twice,
 a missing role (with a suggestion), a role the kinematics does not have
-(CoreXY has no `x` role), a stepper that drives no role.
+(CoreXY has no `x` role), a stepper that drives no role. (Designed, not
+built: a role of several steppers becomes a motor group, with new
+errors and a `group=#false` opt-out:
+[motor-groups-proposal.md](motor-groups-proposal.md).)
 
 **CoreXY sign convention**: with motor travel in mm of belt, `a = x + y`
 and `b = x - y`. In words: moving the head toward +X turns both A and B
