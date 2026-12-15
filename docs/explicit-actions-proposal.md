@@ -3,7 +3,7 @@
 Status: design decided 2026-12-12 (user: the direction of 2026-12-11,
 the decisions of 2026-12-12 and the four recommendations of section 13;
 decision 7 on 2026-12-13). Slice 1 (K-683) built, simulator only
-(section 14); slices K-685, K-684, K-686 not built. Plan K-PLAN-16.
+(section 14); slice 3 (K-684, CLI words) built; K-686 built. Plan K-PLAN-16.
 
 ## 1. The problem
 
@@ -347,6 +347,16 @@ own issue.
 | `fan set NAME DUTY` (0..1 or `N%`) | `fan.set` |
 | `offset z+MM` etc. (exists) | `gcode_offset.adjust`/`set` |
 | `speed [PCT]`, `flow [PCT]` (none: show) | `factors.set`; shown from the `factors` object |
+
+As built (K-684): `heater set|off`, `fan set`, `speed` and `flow` as
+specified; DUTY is `0..1` or `N%`, PCT is a number or `N%`, 1..=1000
+(parsed in the client, so a bad value never reaches the daemon). No
+argument to `speed`/`flow` reads `objects.get factors`. The immediate
+check is `client::is_immediate(line)` / `immediate_line(line)` (a line,
+not a word, since `heater calibrate` is queued but `heater set` is
+immediate; `speed` and `flow` are immediate with or without a number). A
+malformed immediate line is reported at once and is not queued. The words
+`fan`, `speed` and `flow` joined `kiseki_config::macros::CLIENT_WORDS`.
 
 In `console` and `tui` these words go into `IMMEDIATE`: they are sent at
 once even while a typed line is still running, as `abort` and `pause` are.

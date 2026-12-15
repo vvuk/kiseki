@@ -40,6 +40,9 @@
 //!                                record an accelerometer at rest (moves nothing):
 //!                                summary, timing fit, clock models; FILE gets
 //!                                every sample and read as CSV
+//!   heater set NAME TARGET | heater off NAME   target now, °C (off: 0)
+//!   fan set NAME DUTY            fan duty now, 0..1 or N%
+//!   speed [PCT] | flow [PCT]     the speed / flow factor: show, or set (1..=1000)
 //!   probe-at X Y                 measure the bed at one point (Z probe)
 //!   offset [z+MM|z-MM ...|z=MM ...]  live G-code offset: adjust or set
 //!                                (several axes, all one form); none: show
@@ -53,21 +56,22 @@
 //! connect, or the connection was lost), 64 usage.
 
 use crate::cli::{
-    AccelCmd, Axis, Cli, Cmd, EddyCmd, HeaterCmd, MeshAction, ModelCmd, ResonanceCmd,
+    AccelCmd, Axis, Cli, Cmd, EddyCmd, FanCmd, HeaterCmd, MeshAction, ModelCmd, ResonanceCmd,
 };
 use kiseki_api::objects::{
-    GcodeOffsetObj, Mirror, ObjectsGetParams, ObjectsGetResult, ObjectsListResult,
+    FactorsObj, GcodeOffsetObj, Mirror, ObjectsGetParams, ObjectsGetResult, ObjectsListResult,
     ObjectsSubscribeParams, Selection,
 };
 use kiseki_api::{
     AbortEffect, AbortResult, Ack, ApiError, BatchResult, Call, EddyAbortResult, EddyAcceptParams,
     EddyAcceptResult, EddyStartResult, EddyStatusResult, EndstopsResult, EstopResult,
-    ExcludeObjectParams, FilesDeleteParams, FilesDeleteResult, FilesResult, ForceMoveParams,
-    GcodeBatchParams, GcodeOffsetParams, GcodeOffsetState, GcodeRunParams, HeaterCalibrateParams,
-    HeaterCalibrateResult, HeaterHold, Hello, HomeParams, JobObjectsResult, JobStartParams,
-    JobStartResult, JobStatus, LogGetParams, LogResult, MeshGetResult, Notification, OutputResult,
-    ProbeAtParams, ProbeAtResult, QueueClearResult, ReloadOutcome, ReloadResult, Response,
-    ServerMessage, SkipDwellResult, StateDoc, Topic, TopicsParams, UploadResult, text,
+    ExcludeObjectParams, FactorsParams, FactorsState, FanSetParams, FilesDeleteParams,
+    FilesDeleteResult, FilesResult, ForceMoveParams, GcodeBatchParams, GcodeOffsetParams,
+    GcodeOffsetState, GcodeRunParams, HeaterCalibrateParams, HeaterCalibrateResult, HeaterHold,
+    HeaterSetTargetParams, Hello, HomeParams, JobObjectsResult, JobStartParams, JobStartResult,
+    JobStatus, LogGetParams, LogResult, MeshGetResult, Notification, OutputResult, ProbeAtParams,
+    ProbeAtResult, QueueClearResult, ReloadOutcome, ReloadResult, Response, ServerMessage,
+    SkipDwellResult, StateDoc, Topic, TopicsParams, UploadResult, text,
 };
 use kiseki_time::Clock;
 use serde_json::Value;
@@ -414,7 +418,7 @@ impl From<CallError> for Fail {
 
 /// The client commands (lower-case words) and, in the console, the
 /// words that are not G-code.
-pub const COMMANDS: [&str; 40] = [
+pub const COMMANDS: [&str; 43] = [
     "status",
     "temps",
     "endstops",
@@ -444,6 +448,9 @@ pub const COMMANDS: [&str; 40] = [
     "exclude",
     "model",
     "heater",
+    "fan",
+    "speed",
+    "flow",
     "resonance",
     "accel",
     "probe-at",
@@ -469,6 +476,38 @@ pub const IMMEDIATE: [&str; 7] = [
     "resume",
     "cancel",
 ];
+
+/// Whether a typed line is an immediate word (sent at once while a line
+/// runs): one of [`IMMEDIATE`], or an action word: `heater set|off`,
+/// `fan set`, `speed`, `flow` (the last two also show).
+pub fn is_immediate(line: &str) -> bool {
+    let mut w = line.split_whitespace();
+    match (w.next(), w.next()) {
+        (Some(a), _) if IMMEDIATE.contains(&a) => true,
+        (Some("heater"), Some("set" | "off")) | (Some("fan"), Some("set")) => true,
+        (Some("speed" | "flow"), _) => true,
+        _ => false,
+    }
+}
+
+/// An immediate line as its label (for the answer) and request; `None`:
+/// not an immediate line. A line that is one but does not parse is an
+/// `Err` (the usage, said at once).
+pub fn immediate_line(line: &str) -> Option<Result<(String, Call), String>> {
+    if !is_immediate(line) {
+        return None;
+    }
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let w = words[0];
+    if let Some(call) = immediate_call(w) {
+        return Some(Ok((w.to_string(), call)));
+    }
+    Some(match w {
+        "heater" => parse_heater(&words[1..]).map(|c| ("heater".to_string(), c)),
+        "fan" => parse_fan(&words[1..]).map(|c| ("fan".to_string(), c)),
+        _ => parse_factor(w, words.get(1..).unwrap_or(&[])).map(|c| (w.to_string(), c)),
+    })
+}
 
 /// The request of an immediate word.
 pub fn immediate_call(word: &str) -> Option<Call> {
@@ -583,6 +622,13 @@ pub fn immediate_text(word: &str, v: Value) -> Res<Vec<String>> {
             let r: QueueClearResult = serde_json::from_value(v)?;
             vec![format!("{} queued command(s) cancelled", r.dropped)]
         }
+        "heater" | "fan" => {
+            let r: OutputResult = serde_json::from_value(v)?;
+            let mut o = r.output;
+            o.push(format!("machine {}", r.machine));
+            o
+        }
+        "speed" | "flow" => vec![factor_text(word, &v)?],
         other => vec![format!("{other} requested")],
     })
 }
@@ -1288,6 +1334,35 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
             }
             writeln!(out, "{}", r.config_text)?;
         }
+        Cmd::Heater {
+            what: HeaterCmd::Set { heater, target },
+        } => {
+            let call = parse_heater(&["set", heater, target]).map_err(Fail::usage)?;
+            output(out, c.call(&call, ignore)?)?;
+        }
+        Cmd::Heater {
+            what: HeaterCmd::Off { heater },
+        } => {
+            let call = parse_heater(&["off", heater]).map_err(Fail::usage)?;
+            output(out, c.call(&call, ignore)?)?;
+        }
+        Cmd::Fan {
+            what: FanCmd::Set { fan, duty },
+        } => {
+            let call = parse_fan(&["set", fan, duty]).map_err(Fail::usage)?;
+            output(out, c.call(&call, ignore)?)?;
+        }
+        Cmd::Speed { pct } | Cmd::Flow { pct } => {
+            let w = if matches!(cmd, Cmd::Speed { .. }) {
+                "speed"
+            } else {
+                "flow"
+            };
+            let args: Vec<&str> = pct.iter().map(String::as_str).collect();
+            let call = parse_factor(w, &args).map_err(Fail::usage)?;
+            let v = c.call_value(&call, &mut |_| {})?;
+            writeln!(out, "{}", factor_text(w, &v)?)?;
+        }
         Cmd::Resonance { what } => resonance(c, what, out)?,
         Cmd::Accel { what } => accel(c, what, out)?,
         Cmd::ProbeAt { x, y } => {
@@ -1692,6 +1767,105 @@ fn eddy(c: &mut Conn, what: &EddyCmd, out: &mut dyn Write) -> Res {
     Ok(())
 }
 
+/// `heater set NAME TARGET` / `heater off NAME` (the words after `heater`).
+fn parse_heater(rest: &[&str]) -> Result<Call, String> {
+    const USAGE: &str = "heater set NAME TARGET | heater off NAME";
+    let (name, target) = match rest {
+        ["set", n, t] => {
+            let t: f64 = t
+                .parse()
+                .ok()
+                .filter(|t: &f64| t.is_finite() && *t >= 0.0)
+                .ok_or_else(|| format!("`{t}`: not a target in °C, 0 or more ({USAGE})"))?;
+            (n, t)
+        }
+        ["off", n] => (n, 0.0),
+        _ => return Err(USAGE.into()),
+    };
+    Ok(Call::HeaterSetTarget(HeaterSetTargetParams {
+        heater: (*name).to_string(),
+        target,
+    }))
+}
+
+/// `fan set NAME DUTY`, DUTY 0..1 or `N%` (the words after `fan`).
+fn parse_fan(rest: &[&str]) -> Result<Call, String> {
+    const USAGE: &str = "fan set NAME DUTY (DUTY: 0..1 or N%)";
+    let ["set", name, duty] = rest else {
+        return Err(USAGE.into());
+    };
+    let (num, scale) = match duty.strip_suffix('%') {
+        Some(n) => (n, 100.0),
+        None => (*duty, 1.0),
+    };
+    let duty = num
+        .parse::<f64>()
+        .ok()
+        .map(|d| d / scale)
+        .filter(|d| (0.0..=1.0).contains(d))
+        .ok_or_else(|| format!("`{duty}`: not a duty, 0..1 or 0%..100% ({USAGE})"))?;
+    Ok(Call::FanSet(FanSetParams {
+        fan: (*name).to_string(),
+        duty,
+    }))
+}
+
+/// `speed [PCT]` / `flow [PCT]` (`word`, then its arguments): the set
+/// request, or with none the `factors` read.
+fn parse_factor(word: &str, rest: &[&str]) -> Result<Call, String> {
+    let usage = format!("{word} [PCT] (1..=1000, e.g. 120 or 120%)");
+    let pct = match rest {
+        [] => {
+            return Ok(Call::ObjectsGet(ObjectsGetParams {
+                select: [("factors".to_string(), None)].into(),
+            }));
+        }
+        [p] => *p,
+        _ => return Err(usage),
+    };
+    let (num, has_pct) = match pct.strip_suffix('%') {
+        Some(n) => (n, true),
+        None => (pct, false),
+    };
+    let v = num
+        .parse::<f64>()
+        .ok()
+        .filter(|v| (1.0..=1000.0).contains(v))
+        .ok_or_else(|| format!("`{pct}`: not a percent, 1..=1000 ({usage})"))?;
+    // A bare number is percent, but a fan-style ratio (`speed 1.2`) must
+    // not silently slow a print to 1.2 %: ask for the `%`.
+    if !has_pct && v < 10.0 {
+        return Err(format!(
+            "{word} {pct}: did you mean {} %? write {pct}% for {pct} %",
+            v * 100.0
+        ));
+    }
+    let mut p = FactorsParams::default();
+    if word == "speed" {
+        p.speed = Some(v);
+    } else {
+        p.flow = Some(v);
+    }
+    Ok(Call::FactorsSet(p))
+}
+
+/// `speed 120 %` from a `factors.set` result or an `objects.get` result.
+fn factor_text(word: &str, v: &Value) -> Res<String> {
+    let f: FactorsState = match v.get("objects") {
+        Some(o) => {
+            let o: FactorsObj =
+                serde_json::from_value(o.get("factors").cloned().unwrap_or_default())?;
+            FactorsState {
+                speed: o.speed,
+                flow: o.flow,
+            }
+        }
+        None => serde_json::from_value(v.clone())?,
+    };
+    let x = if word == "speed" { f.speed } else { f.flow };
+    Ok(format!("{word} {x} %"))
+}
+
 /// `gcode offset X:.. Y:.. Z:..`.
 fn offset_text(u: GcodeOffsetState) -> String {
     format!("gcode offset X:{:.4} Y:{:.4} Z:{:.4}", u.x, u.y, u.z)
@@ -1993,5 +2167,126 @@ mod tests {
         let e = e.unwrap_err();
         assert_eq!(e.code, EXIT_NO_DAEMON);
         assert!(e.msg.contains("is ks-printer running?"), "{e}");
+    }
+
+    fn factor(word: &str, arg: &str) -> Result<Call, String> {
+        parse_factor(word, &[arg])
+    }
+
+    fn factor_of(c: Call) -> Option<f64> {
+        match c {
+            Call::FactorsSet(p) => p.speed.or(p.flow),
+            _ => None,
+        }
+    }
+
+    /// `speed`/`flow`: a bare number is percent, a bare value below 10 is
+    /// refused with a hint, `N%` is always accepted.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn factor_words_parse() {
+        for w in ["speed", "flow"] {
+            assert_eq!(factor(w, "120").ok().and_then(factor_of), Some(120.0));
+            assert_eq!(factor(w, "120%").ok().and_then(factor_of), Some(120.0));
+            assert_eq!(factor(w, "10").ok().and_then(factor_of), Some(10.0));
+            assert_eq!(factor(w, "1.2%").ok().and_then(factor_of), Some(1.2));
+            assert_eq!(factor(w, "1%").ok().and_then(factor_of), Some(1.0));
+            assert_eq!(factor(w, "1000").ok().and_then(factor_of), Some(1000.0));
+            let e = factor(w, "1.2").unwrap_err();
+            assert!(
+                e.contains("did you mean 120 %") && e.contains("1.2%"),
+                "{e}"
+            );
+            assert!(factor(w, "5").unwrap_err().contains("500 %"));
+            for bad in [
+                "0", "0%", "0.5", "1001", "-5", "-0", "NaN", "inf", "-inf", "%", "5%%", "", "abc",
+                "1e4",
+            ] {
+                assert!(factor(w, bad).is_err(), "{w} {bad}");
+            }
+            assert_eq!(factor(w, "1e2").ok().and_then(factor_of), Some(100.0));
+            assert_eq!(factor(w, "+120").ok().and_then(factor_of), Some(120.0));
+            assert!(parse_factor(w, &["1", "2"]).is_err());
+            assert!(matches!(parse_factor(w, &[]), Ok(Call::ObjectsGet(_))));
+        }
+        assert_eq!(
+            factor_of(parse_factor("flow", &["95"]).unwrap()),
+            Some(95.0)
+        );
+    }
+
+    fn fan_duty(arg: &str) -> Result<f64, String> {
+        match parse_fan(&["set", "part", arg])? {
+            Call::FanSet(p) => Ok(p.duty),
+            _ => Err("not a fan call".into()),
+        }
+    }
+
+    /// `fan set`: 0..1 or `N%`, nothing else.
+    #[test]
+    fn fan_duty_parses() {
+        assert_eq!(fan_duty("0"), Ok(0.0));
+        assert_eq!(fan_duty("1"), Ok(1.0));
+        assert_eq!(fan_duty("0.25"), Ok(0.25));
+        assert_eq!(fan_duty("50%"), Ok(0.5));
+        assert_eq!(fan_duty("100%"), Ok(1.0));
+        assert_eq!(fan_duty("1%"), Ok(0.01));
+        assert_eq!(fan_duty("-0"), Ok(0.0));
+        for bad in [
+            "1.5", "101%", "-0.1", "-5%", "NaN", "inf", "%", "5%%", "", "x",
+        ] {
+            assert!(fan_duty(bad).is_err(), "{bad}");
+        }
+        assert!(parse_fan(&["set", "part"]).is_err());
+        assert!(parse_fan(&["part", "1"]).is_err());
+    }
+
+    /// `heater set|off`: a finite target of 0 or more.
+    #[test]
+    fn heater_target_parses() {
+        let t = |a: &[&str]| match parse_heater(a) {
+            Ok(Call::HeaterSetTarget(p)) => Ok(p.target),
+            Ok(_) => Err("other call".to_string()),
+            Err(e) => Err(e),
+        };
+        assert_eq!(t(&["set", "hotend", "210"]), Ok(210.0));
+        assert_eq!(t(&["set", "hotend", "0"]), Ok(0.0));
+        assert_eq!(t(&["off", "hotend"]), Ok(0.0));
+        for bad in ["-5", "NaN", "inf", "", "x"] {
+            assert!(t(&["set", "hotend", bad]).is_err(), "{bad}");
+        }
+        assert!(t(&["set", "hotend"]).is_err());
+        assert!(t(&["off"]).is_err());
+        assert!(t(&[]).is_err());
+    }
+
+    /// Which words go at once and which wait their turn.
+    #[test]
+    fn immediate_action_words() {
+        for l in [
+            "heater set hotend 1",
+            "heater off hotend",
+            "fan set part 1",
+            "speed",
+            "speed 120",
+            "flow 95%",
+            "estop",
+        ] {
+            assert!(is_immediate(l), "{l}");
+        }
+        for l in [
+            "heater",
+            "heater calibrate hotend",
+            "fan",
+            "fan on",
+            "G4 S1",
+            "",
+        ] {
+            assert!(!is_immediate(l), "{l}");
+        }
+        // Malformed immediate lines are an error at once, not queued.
+        for l in ["heater set hotend", "speed a b", "fan set part banana"] {
+            assert!(matches!(immediate_line(l), Some(Err(_))), "{l}");
+        }
     }
 }

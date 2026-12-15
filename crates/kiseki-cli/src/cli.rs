@@ -201,6 +201,26 @@ from the console it never follows.")]
         #[command(subcommand)]
         what: HeaterCmd,
     },
+    /// Set a fan's duty (`fan set NAME DUTY`).
+    Fan {
+        /// What to do.
+        #[command(subcommand)]
+        what: FanCmd,
+    },
+    /// The speed factor, percent (none: show it).
+    #[command(allow_negative_numbers = true)]
+    Speed {
+        /// New factor, `PCT` or `PCT%` (1..=1000); a bare value below 10
+        /// needs the `%`.
+        pct: Option<String>,
+    },
+    /// The flow factor, percent (none: show it).
+    #[command(allow_negative_numbers = true)]
+    Flow {
+        /// New factor, `PCT` or `PCT%` (1..=1000); a bare value below 10
+        /// needs the `%`.
+        pct: Option<String>,
+    },
     /// Measure resonances with the accelerometer, and apply a shaper.
     Resonance {
         /// What to do.
@@ -300,6 +320,32 @@ pub enum HeaterCmd {
         target: f64,
         /// A manual fan run at full in a second hold phase (its fan loss).
         fan: Option<String>,
+    },
+    /// Set a heater's target now, °C (0: off).
+    #[command(allow_negative_numbers = true)]
+    Set {
+        /// The heater.
+        heater: String,
+        /// The target, °C.
+        target: String,
+    },
+    /// Switch one heater off (target 0).
+    Off {
+        /// The heater.
+        heater: String,
+    },
+}
+
+/// `fan` verbs.
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum FanCmd {
+    /// Set a fan's duty now: 0..1, or N%.
+    #[command(allow_negative_numbers = true)]
+    Set {
+        /// The fan.
+        fan: String,
+        /// The duty: 0..1 or N%.
+        duty: String,
     },
 }
 

@@ -145,6 +145,17 @@ impl Rig {
     /// A console session with timed inputs (each at its offset from the
     /// start, in virtual time): (exit, output, virtual seconds taken).
     fn console(&self, interactive: bool, script: &[(u64, Input)]) -> (Res<u8>, String, f64) {
+        self.console_probe(interactive, script, None)
+    }
+
+    /// As `console`, with a probe run once from the input poll at its
+    /// offset (so while the session is mid-script).
+    fn console_probe(
+        &self,
+        interactive: bool,
+        script: &[(u64, Input)],
+        probe: Option<(u64, Box<dyn FnMut()>)>,
+    ) -> (Res<u8>, String, f64) {
         let t0 = self.clock.now();
         let inputs = Timed {
             clock: self.clock.clone(),
@@ -153,6 +164,7 @@ impl Rig {
                 .iter()
                 .map(|(ms, i)| (Duration::from_millis(*ms), i.clone()))
                 .collect(),
+            probe: probe.map(|(ms, f)| (Duration::from_millis(ms), f)),
         };
         let buf: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
         let r = console::run(self.conn(), Box::new(inputs), buf.clone(), interactive);
@@ -167,10 +179,19 @@ struct Timed {
     clock: Clock,
     t0: std::time::Instant,
     v: VecDeque<(Duration, Input)>,
+    probe: Option<(Duration, Box<dyn FnMut()>)>,
 }
 
 impl Inputs for Timed {
     fn poll(&mut self) -> Option<Input> {
+        if self
+            .probe
+            .as_ref()
+            .is_some_and(|(at, _)| self.clock.now() >= self.t0 + *at)
+            && let Some((_, mut f)) = self.probe.take()
+        {
+            f();
+        }
         let (at, _) = self.v.front()?;
         if self.clock.now() >= self.t0 + *at {
             return self.v.pop_front().map(|x| x.1);
@@ -1175,4 +1196,172 @@ fn model_selections_parse() {
         .into()
     );
     assert!(parse_select(&["a:b,,c"]).is_err());
+}
+
+/// `heater set|off`, `fan set`, `speed`, `flow` as one-shot words: they
+/// act and are read back from the object model.
+#[test]
+fn action_words_set_heaters_fans_and_factors() {
+    let r = Rig::up(61);
+    let mut c = r.conn();
+    let target = |c: &mut Conn| -> f64 {
+        let v = c
+            .call_value(
+                &Call::ObjectsGet(kiseki_api::objects::ObjectsGetParams {
+                    select: [("heaters.hotend".to_string(), None)].into(),
+                }),
+                &mut |_| {},
+            )
+            .unwrap();
+        v["objects"]["heaters.hotend"]["target"].as_f64().unwrap()
+    };
+    let (res, o) = r.run(&mut c, &["heater", "set", "hotend", "150"]);
+    assert_eq!(res, Ok(EXIT_OK), "{o}");
+    assert!(o.contains("machine "), "{o}");
+    assert_eq!(target(&mut c), 150.0);
+    let (res, o) = r.run(&mut c, &["heater", "off", "hotend"]);
+    assert_eq!(res, Ok(EXIT_OK), "{o}");
+    assert_eq!(target(&mut c), 0.0);
+    // Refused by the daemon: above max-target.
+    let (res, _) = r.run(&mut c, &["heater", "set", "hotend", "300"]);
+    assert_eq!(res.unwrap_err().code, EXIT_FAILED);
+    // Refused by the client: no request.
+    let (res, _) = r.run(&mut c, &["heater", "set", "hotend", "-5"]);
+    assert_eq!(res.unwrap_err().code, client::EXIT_USAGE);
+
+    let (res, o) = r.run(&mut c, &["fan", "set", "part", "50%"]);
+    assert_eq!(res, Ok(EXIT_OK), "{o}");
+    let (res, o) = r.run(&mut c, &["fan", "set", "part", "0.25"]);
+    assert_eq!(res, Ok(EXIT_OK), "{o}");
+    let (res, _) = r.run(&mut c, &["fan", "set", "part", "1.5"]);
+    assert_eq!(res.unwrap_err().code, client::EXIT_USAGE);
+    // An unknown fan is refused by the daemon.
+    let (res, _) = r.run(&mut c, &["fan", "set", "nofan", "1"]);
+    assert_eq!(res.unwrap_err().code, EXIT_FAILED);
+
+    let (res, o) = r.run(&mut c, &["speed"]);
+    assert_eq!((res, o.as_str()), (Ok(EXIT_OK), "speed 100 %\n"));
+    let (res, o) = r.run(&mut c, &["speed", "120%"]);
+    assert_eq!((res, o.as_str()), (Ok(EXIT_OK), "speed 120 %\n"));
+    let (res, o) = r.run(&mut c, &["flow", "95"]);
+    assert_eq!((res, o.as_str()), (Ok(EXIT_OK), "flow 95 %\n"));
+    // Each word shows its own factor, the other untouched.
+    let (_, o) = r.run(&mut c, &["speed"]);
+    assert_eq!(o, "speed 120 %\n");
+    let (_, o) = r.run(&mut c, &["flow"]);
+    assert_eq!(o, "flow 95 %\n");
+    let (res, _) = r.run(&mut c, &["speed", "0"]);
+    assert_eq!(res.unwrap_err().code, client::EXIT_USAGE);
+    // A fan-style ratio is refused with a hint; with `%` it is 1.2 %.
+    let (res, _) = r.run(&mut c, &["speed", "1.2"]);
+    assert_eq!(res.unwrap_err().code, client::EXIT_USAGE);
+    let (_, o) = r.run(&mut c, &["speed", "12.5%"]);
+    assert_eq!(o, "speed 12.5 %\n");
+    // A negative is the usage error, not clap's.
+    let (res, _) = r.run(&mut c, &["flow", "-5"]);
+    assert_eq!(res.unwrap_err().code, client::EXIT_USAGE);
+}
+
+/// In an interactive console the action words go at once while a typed
+/// line runs; a malformed one is said at once and does not queue.
+#[test]
+fn action_words_typed_while_a_line_runs_are_sent_at_once() {
+    let r = Rig::up(62);
+    // Read back through a second connection while the dwell still runs.
+    let seen: Rc<RefCell<Option<(f64, f64)>>> = Rc::new(RefCell::new(None));
+    let probe = {
+        let seen = seen.clone();
+        let mut c = r.conn();
+        Box::new(move || {
+            let v = c
+                .call_value(
+                    &Call::ObjectsGet(kiseki_api::objects::ObjectsGetParams {
+                        select: [
+                            ("heaters.hotend".to_string(), None),
+                            ("fans.part".to_string(), None),
+                        ]
+                        .into(),
+                    }),
+                    &mut |_| {},
+                )
+                .unwrap();
+            let t = v["objects"]["heaters.hotend"]["target"].as_f64().unwrap();
+            let d = v["objects"]["fans.part"]["set_duty"].as_f64().unwrap();
+            *seen.borrow_mut() = Some((t, d));
+        }) as Box<dyn FnMut()>
+    };
+    let (res, out, took) = r.console_probe(
+        true,
+        &[
+            (0, line("enable")),
+            (0, line("G4 S600")),
+            (5_000, line("heater set hotend 120")),
+            (5_500, line("fan set part 40%")),
+            (6_000, line("speed 130")),
+            (6_500, line("flow")),
+            (7_000, line("fan set part banana")),
+            (7_200, line("heater set hotend")),
+            (7_400, line("speed a b")),
+            (7_600, line("heater calibrate hotend 200")),
+            (8_000, line("skip-dwell")),
+            (9_000, Input::Eof),
+        ],
+        Some((7_500, probe)),
+    );
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert!(took < 100.0, "{took} {out}");
+    // The dwell was still running at the probe: the words had acted.
+    let (t, d) = seen.borrow().expect("probe ran");
+    assert_eq!(t, 120.0, "{out}");
+    assert!((d - 0.4).abs() < 1e-9, "{d} {out}");
+    assert!(out.contains("speed 130 %"), "{out}");
+    assert!(out.contains("flow 100 %"), "{out}");
+    assert!(out.contains("not a duty"), "{out}");
+    // The malformed ones are said at once and not queued.
+    assert!(out.contains("heater set NAME TARGET"), "{out}");
+    assert!(out.contains("speed [PCT]"), "{out}");
+    assert!(
+        out.matches("machine ").count() >= 2,
+        "heater and fan answered: {out}"
+    );
+}
+
+/// `heater calibrate` is not an immediate word: it stays queued behind the
+/// running line (it is not answered before `skip-dwell`).
+#[test]
+fn heater_calibrate_stays_queued_behind_a_running_line() {
+    let r = Rig::up(64);
+    let (_, out, _) = r.console(
+        true,
+        &[
+            (0, line("enable")),
+            (0, line("G4 S600")),
+            (5_000, line("heater calibrate hotend 200")),
+            (5_500, line("heater set hotend 120")),
+            (8_000, line("skip-dwell")),
+            (9_000, Input::Interrupt),
+            (10_000, line("quit")),
+        ],
+    );
+    // The immediate set answers (machine line) before the calibrate's
+    // first output, which only comes after the dwell was skipped.
+    let set = out.find("heater.set_target").expect(&out);
+    let cal = out.find("alibrat").expect(&out);
+    assert!(set < cal, "{out}");
+}
+
+/// Not interactive: an action word waits for its turn (no side channel).
+#[test]
+fn action_words_in_a_script_run_in_order() {
+    let r = Rig::up(63);
+    let (res, out, _) = r.console(
+        false,
+        &[(0, line("speed 110")), (0, line("speed")), (0, Input::Eof)],
+    );
+    assert_eq!(res, Ok(EXIT_OK), "{out}");
+    assert_eq!(
+        out.lines().filter(|l| *l == "speed 110 %").count(),
+        2,
+        "{out}"
+    );
 }

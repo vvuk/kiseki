@@ -213,6 +213,9 @@ toolhead, and each device's clock and link counters.
 | `mesh [show\|calibrate\|clear]` | The bed mesh. |
 | `probe-at X Y` | Measure the bed with the nozzle at X, Y, using the Z probe (switch or eddy; X, Y and Z homed). It prints, for example, `probe at X150.000 Y125.000 (nozzle X150 Y100, switch probe): bed z=-0.0420 mm, samples -0.0418 -0.0422, spread 0.0004 mm`. `bed z` is the bed's height there relative to where Z homing measured it, + = higher (closer to the nozzle). The eddy probe reads at the `probing` `scan-height` without descending; `probe-at` refuses, before moving, a `scan-height` whose readings could fall outside the calibration. |
 | `heater calibrate HEATER TARGET [FAN]` | Measure a heater's model. This takes several minutes and prints the `control "model" { ... }` text for the config. Start with a cold heater. |
+| `heater set NAME TARGET`, `heater off NAME` | Set one heater's target in °C now (`off` is target 0), the same as `SET_HEATER_TEMPERATURE`. A target above the heater's `max-target` is refused. Works while a macro or a print runs. |
+| `fan set NAME DUTY` | Set a fan's duty now, `0` to `1` or `N%` (`fan set part 40%`). A fan driven by a rule (`with-motors`, `cool`) is refused. |
+| `speed [PCT]`, `flow [PCT]` | Show the speed or flow factor in percent (the `factors` object); with a number (`speed 120` or `speed 120%`, 1 to 1000) set it, as `M220` and `M221`. A bare number is percent, so a fan-style ratio would slow the print: a bare value below 10 (`speed 1.2`) is refused with a hint; write `speed 1.2%` for 1.2 %. Reset to 100 at the start and end of every job. |
 | `eddy status\|start\|accept\|abort` | Eddy probe calibration; see [below](#calibrating-the-eddy-probe). |
 | `resonance check\|measure X\|Y`, `resonance last`, `resonance apply X\|Y` | Resonance measurement for input shaping; see [below](#measuring-resonances). Simulator only. |
 | `accel record NAME [--rate HZ] [--range G] [--seconds S] [FILE]` | Record an accelerometer at rest, for testing a sensor and its link; nothing moves. See [below](#recording-an-accelerometer-at-rest). Simulator only. |
@@ -277,8 +280,18 @@ Events from the printer, such as state changes, warnings, faults and
 progress, are printed as they arrive, above the line you are typing.
 
 While a line runs, Ctrl-C sends `abort`. The commands `estop`, `abort`,
-`skip-dwell`, `clear-queue`, `pause`, `resume` and `cancel` take effect at
-once; other lines wait their turn.
+`skip-dwell`, `clear-queue`, `pause`, `resume`, `cancel`, `heater set`,
+`heater off`, `fan set`, `speed` and `flow` take effect at once; other
+lines wait their turn. (Not in a script read from a pipe: its lines run
+in order.)
+
+The console splits a line on whitespace and has no quoting: a heater or fan name with a space cannot be typed there (use names without spaces).
+
+These heater, fan, speed and flow words wait for their answer. It comes
+at once while a macro or a print runs, but not while a homing or a probing
+operation is running: they are answered when it ends and releases the
+machine, and the word shows nothing until then. `estop` and `abort` are
+never held.
 
 The console also reads from a pipe or a file. It then runs the lines in
 order, prints no prompt and stops at the first failure with exit code 1:

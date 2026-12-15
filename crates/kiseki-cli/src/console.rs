@@ -24,9 +24,7 @@
 //!
 //! Leaving the console changes nothing on the printer.
 
-use crate::client::{
-    self, COMMANDS, Conn, EXIT_FAILED, EXIT_OK, Fail, IMMEDIATE, Res, Transport, Watcher,
-};
+use crate::client::{self, COMMANDS, Conn, EXIT_FAILED, EXIT_OK, Fail, Res, Transport, Watcher};
 use kiseki_api::objects::{
     Mirror, ObjectsGetParams, ObjectsGetResult, ObjectsListResult, ObjectsSubscribeParams,
 };
@@ -263,18 +261,14 @@ impl Watcher for Watch {
         }
         while let Some(i) = st.front.poll() {
             match i {
-                Input::Line(l) => {
-                    let w = l.split_whitespace().next().unwrap_or("").to_string();
-                    if st.interactive
-                        && IMMEDIATE.contains(&w.as_str())
-                        && let Some(call) = client::immediate_call(&w)
-                    {
+                Input::Line(l) => match client::immediate_line(&l).filter(|_| st.interactive) {
+                    Some(Ok((w, call))) => {
                         let id = t.send(&call)?;
                         st.side.insert(id, w);
-                    } else {
-                        st.queue.push_back(l);
                     }
-                }
+                    Some(Err(e)) => st.say(Kind::Error, &e),
+                    None => st.queue.push_back(l),
+                },
                 Input::Interrupt => {
                     if st.sleeping {
                         st.interrupted = true;
@@ -338,7 +332,7 @@ impl Watcher for Watch {
 pub const HELP: &str = "console: a ks command per line (status, temps, endstops, mesh, home, \
 probe-at, heater calibrate, eddy, files, print, ...; `help` lists them), `sleep S`, `quit`; any \
 other line is G-code. While a line runs: Ctrl-C aborts it; estop, abort, skip-dwell, clear-queue, \
-pause, resume, cancel are sent at once.";
+pause, resume, cancel, heater set|off, fan set, speed and flow are sent at once.";
 
 /// Words of the standalone `machine` REPL that are G-code here.
 fn repl_hint(w: &str) -> Option<&'static str> {

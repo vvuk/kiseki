@@ -760,9 +760,8 @@ impl<B: Backend> TuiFront<B> {
                         // Echoed when it runs (`busy`), so that a line
                         // typed ahead appears after the answer before it;
                         // an immediate word goes at once, and so its echo.
-                        let w = l.split_whitespace().next().unwrap_or("");
                         if self.model.busy.is_some() {
-                            if crate::client::IMMEDIATE.contains(&w) {
+                            if crate::client::is_immediate(&l) {
                                 self.push(Kind::Echo, None, &l);
                             } else if !l.trim().is_empty() {
                                 self.push(Kind::Info, None, &format!("queued: {l}"));
