@@ -190,8 +190,10 @@ impl Spots {
     /// The spots of `node` and of every value under it. Keys: a property
     /// is `"key="`, a child `"name"`, the values under a child
     /// `"name/key="`, `"name/child"` and so on (a repeated child: its
-    /// first). A child that a `remove` took out of the merged node, and
-    /// that no later layer wrote again, is at that `remove`.
+    /// first). A child with a string first argument is also
+    /// [`Spots::keyed`], so each of a repeated child's (a `pivot` per
+    /// stepper) is found. A child that a `remove` took out of the merged
+    /// node, and that no later layer wrote again, is at that `remove`.
     pub fn new(ctx: &Ctx<'_>, node: &KdlNode) -> Spots {
         let mut s = Spots {
             node: ctx.origin(node.span().offset()),
@@ -199,6 +201,11 @@ impl Spots {
         };
         s.add(ctx, "", node);
         s
+    }
+
+    /// The key of the child `ty` named `name` (its first argument).
+    pub fn keyed(ty: &str, name: &str) -> String {
+        format!("{ty} {name:?}")
     }
 
     fn has(&self, key: &str) -> bool {
@@ -222,14 +229,24 @@ impl Spots {
             }
         }
         for c in children(node) {
-            let key = format!("{prefix}{}", c.name().value());
+            let ty = c.name().value();
+            let first = c.entries().iter().find(|e| e.name().is_none());
+            if let Some(name) = first.and_then(|e| e.value().as_string()) {
+                let keyed = format!("{prefix}{}", Spots::keyed(ty, name));
+                self.push(ctx, keyed, c.span().offset());
+            }
+            let key = format!("{prefix}{ty}");
             if self.has(&key) {
                 continue;
             }
             self.push(ctx, key.clone(), c.span().offset());
             self.add(ctx, &format!("{key}/"), c);
         }
-        for (ty, off) in ctx.trace.removed_under(node.span().offset()) {
+        for (ty, name, off) in ctx.trace.removed_under(node.span().offset()) {
+            if let Some(name) = name.and_then(|v| v.as_string()) {
+                let keyed = format!("{prefix}{}", Spots::keyed(&ty, name));
+                self.push(ctx, keyed, off);
+            }
             self.push(ctx, format!("{prefix}{ty}"), off);
         }
     }

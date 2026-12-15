@@ -116,6 +116,8 @@ pub(crate) struct RawResonanceTest {
     range: Option<(f64, f64)>,
     rate: Option<u16>,
     origin: Origin,
+    /// Where each value was written (checks after the parse report there).
+    spots: kiseki_kdl::Spots,
 }
 
 pub(crate) fn accelerometer(
@@ -153,6 +155,7 @@ pub(crate) fn resonance_test(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawRes
         range: None,
         rate: None,
         origin: ctx.origin(node.span().offset()),
+        spots: kiseki_kdl::Spots::new(ctx, node),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -477,7 +480,7 @@ fn resolve_test(
             };
             if !has {
                 e.at(
-                    &r.origin,
+                    r.spots.at(&["sample-rate"]),
                     format!(
                         "resonance-test: `sample-rate {rate}`: accelerometer `{}` is a {}, whose highest rate is 1600 Hz",
                         a.name,
@@ -494,7 +497,7 @@ fn resolve_test(
     match r.range {
         Some((a, b)) if a >= RESONANCE_F_MIN && a < b && b <= top => rt.frequency_range = (a, b),
         Some((a, b)) => e.at(
-            &r.origin,
+            r.spots.at(&["frequency-range", "sample-rate"]),
             format!(
                 "resonance-test: `frequency-range {a} {b}` must be {RESONANCE_F_MIN} <= min < max <= {top} Hz \
                  (at most {RESONANCE_F_MAX}, and a quarter of the sample rate {})",
@@ -537,7 +540,9 @@ fn resolve_test(
         }
         rt.accels.push(ResonanceAccel { accel: i, axes });
     }
-    check_links(devices, &out, rt.sample_rate, Some(&r.origin), warnings, e);
+    // Without `sample-rate` the default's problem is the node's.
+    let at = r.spots.get("sample-rate").unwrap_or(&r.origin);
+    check_links(devices, &out, rt.sample_rate, Some(at), warnings, e);
     (out, rt)
 }
 

@@ -53,6 +53,8 @@ pub(crate) struct RawZTilt {
     max_skew: Option<f64>,
     coarse: bool,
     origin: Origin,
+    /// Where each value was written (checks after the parse report there).
+    spots: kiseki_kdl::Spots,
 }
 
 /// Z tilt levelling.
@@ -343,6 +345,7 @@ pub(crate) fn z_tilt(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawZTilt> {
         max_skew: None,
         coarse: true,
         origin: ctx.origin(off),
+        spots: kiseki_kdl::Spots::new(ctx, node),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -421,6 +424,7 @@ pub(crate) fn resolve(
     let lift = probing.height.z();
     let setting = probing.height.setting();
     let o = &r.origin;
+    let sp = &r.spots;
     let zs: Vec<usize> = (0..steppers.len())
         .filter(|&i| steppers[i].role == Role::Z)
         .collect();
@@ -481,7 +485,8 @@ pub(crate) fn resolve(
     for &i in &zs {
         if !r.pivots.iter().any(|p| p.0 == steppers[i].name) {
             e.at(
-                o,
+                // The `remove` that took it out, else the node.
+                sp.at(&[&kiseki_kdl::Spots::keyed("pivot", &steppers[i].name)]),
                 format!(
                     "z-tilt: Z stepper `{}` has no `pivot` (every Z motor needs one: where its lead screw carries the bed)",
                     steppers[i].name
@@ -494,8 +499,14 @@ pub(crate) fn resolve(
         let pv: Vec<(f64, f64)> = pivots.iter().map(|p| (p.1, p.2)).collect();
         let a = span_area(&pv);
         if a < MIN_SPAN_AREA {
+            // The pivot written last.
+            let keys: Vec<String> = r
+                .pivots
+                .iter()
+                .map(|p| kiseki_kdl::Spots::keyed("pivot", &p.0))
+                .collect();
             e.at(
-                o,
+                sp.at(&keys.iter().map(String::as_str).collect::<Vec<_>>()),
                 format!("z-tilt: the pivots are (nearly) on one line (largest triangle {a:.1} mm², at least {MIN_SPAN_AREA} needed): they cannot define a plane"),
                 Some("check the pivot coordinates (X Y of each lead screw)".into()),
             );
@@ -504,7 +515,7 @@ pub(crate) fn resolve(
     let need = zs.len().max(3);
     if r.points.len() < need {
         e.at(
-            o,
+            sp.at(&["point"]),
             format!(
                 "z-tilt: {} probe `point`s; at least {need} needed (at least three and at least one per Z motor)",
                 r.points.len()
@@ -537,7 +548,7 @@ pub(crate) fn resolve(
         let a = span_area(&probe_xy);
         if a < MIN_SPAN_AREA {
             e.at(
-                o,
+                sp.at(&["point"]),
                 format!("z-tilt: the {probe_word} points are (nearly) on one line (largest triangle {a:.1} mm², at least {MIN_SPAN_AREA} needed): the bed plane cannot be fitted"),
                 None,
             );
@@ -549,7 +560,7 @@ pub(crate) fn resolve(
             .any(|q| (q.0 - p.0).hypot(q.1 - p.1) < 1e-6)
         {
             e.at(
-                o,
+                sp.at(&["point"]),
                 format!("z-tilt: point {} {} is given twice", p.0, p.1),
                 None,
             );
@@ -561,7 +572,7 @@ pub(crate) fn resolve(
         for (&(nx, ny), &(px, py)) in r.points.iter().zip(&probe_xy) {
             if !inside((nx, ny)) {
                 e.at(
-                    o,
+                    sp.at(&["point"]),
                     format!(
                         "z-tilt: point X{nx} Y{ny} (nozzle) is outside the X/Y limits X{}..{} Y{}..{}",
                         x.min, x.max, y.min, y.max
@@ -582,7 +593,7 @@ pub(crate) fn resolve(
                 // off the bed reads far and is refused, but not over a
                 // clip or an edge.
                 e.at(
-                    o,
+                    sp.at(&["point"]),
                     format!(
                         "z-tilt: for point X{nx} Y{ny} (nozzle) the eddy coil is at X{px} Y{py}, outside the X/Y limits X{}..{} Y{}..{} (coil offset X{} Y{})",
                         x.min, x.max, y.min, y.max, off.0, off.1
@@ -720,7 +731,7 @@ pub(crate) fn resolve(
                         }
                     }
                     e.at(
-                        o,
+                        sp.at(&["max-skew", "max-total-correction"]),
                         format!(
                             "z-tilt: probing {setting} {} is only {} mm above {what}, less than the largest racking {rack} (max-skew, max-total-correction) plus {LIFT_MARGIN} mm: a tilted bed could reach the probe while travelling{why}",
                             lift,
@@ -731,7 +742,7 @@ pub(crate) fn resolve(
                 }
                 if lift + skew > z.max {
                     e.at(
-                        o,
+                        sp.at(&["max-skew", "max-total-correction"]),
                         format!(
                             "z-tilt: probing {setting} {} plus max-skew {skew} is above position-max {}: a racked motor would be driven past the top of the axis while probing",
                             lift, z.max
@@ -848,14 +859,18 @@ pub(crate) fn resolve(
                                 )),
                                 floor,
                             ) {
-                                e.at(o, format!("z-tilt: {m}"), Some(help));
+                                e.at(
+                                    sp.at(&["max-correction"]),
+                                    format!("z-tilt: {m}"),
+                                    Some(help),
+                                );
                             }
                             crate::probing::check_eddy_window(
                                 probing,
                                 p.calibrate.height,
                                 (depth, &name),
                                 "z-tilt",
-                                o,
+                                sp.at(&["max-correction"]),
                                 e,
                             );
                             crate::probing::check_guard(
@@ -865,13 +880,13 @@ pub(crate) fn resolve(
                                 p.calibrate.height,
                                 (depth, &format!("the depth {depth:.2}")),
                                 "z-tilt",
-                                o,
+                                sp.at(&["max-correction"]),
                                 e,
                             );
                         }
                     } else if depth >= r.max_correction + PROBE_DEPTH_MARGIN {
                         e.at(
-                            o,
+                            sp.at(&["max-correction"]),
                             format!(
                                 "z-tilt: with a first-round tilt of up to max-correction {} at every screw, a probe point can lie {depth:.2} mm below the homing point, past the descent floor ({} mm below it): a healthy probe would report `did not trigger`",
                                 r.max_correction,
@@ -887,7 +902,7 @@ pub(crate) fn resolve(
     }
     if r.tolerance < probing.sample_tolerance {
         e.at(
-            o,
+            sp.at(&["tolerance"]),
             format!(
                 "z-tilt: tolerance {} is below the probing sample-tolerance {}: a point's mean is only known to about sample-tolerance / 2, so the spread of a level bed can read up to sample-tolerance and the run could never converge",
                 r.tolerance, probing.sample_tolerance
@@ -897,7 +912,7 @@ pub(crate) fn resolve(
     }
     if r.max_correction > skew {
         e.at(
-            o,
+            sp.at(&["max-correction", "max-skew", "max-total-correction"]),
             format!(
                 "z-tilt: max-correction {} is above max-skew {skew}",
                 r.max_correction
@@ -907,7 +922,7 @@ pub(crate) fn resolve(
     }
     if r.max_correction > r.max_total_correction {
         e.at(
-            o,
+            sp.at(&["max-correction", "max-total-correction"]),
             format!(
                 "z-tilt: max-correction {} is above max-total-correction {}",
                 r.max_correction, r.max_total_correction

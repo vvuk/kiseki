@@ -758,6 +758,9 @@ pub(crate) struct RawEddyProbe {
     calibration: Option<String>,
     calibrate: CalibrateConfig,
     pub(crate) origin: Origin,
+    /// Where each value of the printer node was written (checks after the
+    /// parse report there; a board probe's own values are at the node).
+    spots: kiseki_kdl::Spots,
 }
 
 fn int_child(ctx: &mut Ctx<'_>, c: &KdlNode, lo: i128, hi: i128) -> Option<i128> {
@@ -800,6 +803,7 @@ impl RawEddyProbe {
             calibration: None,
             calibrate: CalibrateConfig::default(),
             origin,
+            spots: kiseki_kdl::Spots::default(),
         }
     }
     pub(crate) fn name(&self) -> &str {
@@ -894,6 +898,7 @@ fn eddy_probe_node(
         }
     }
     let mut p = RawEddyProbe::empty(name, ctx.origin(off));
+    p.spots = kiseki_kdl::Spots::new(ctx, node);
     p.from = from;
     p.bus = bus;
     let mut seen = Vec::new();
@@ -1337,7 +1342,7 @@ pub(crate) fn resolve(
             // No default: coil boards differ (12 MHz, 40 MHz, none), and a
             // wrong clock silently breaks the f_IN < f_REF / 4 check.
             e.at(
-                &r.origin,
+                r.spots.at(&["reference-clock"]),
                 format!("eddy probe `{}` needs `reference-clock`", r.name),
                 Some("`reference-clock \"external\" hz=<the coil board's CLKIN oscillator>` or `reference-clock \"internal\"` (VERIFY on your board)".into()),
             );
@@ -1347,7 +1352,7 @@ pub(crate) fn resolve(
             (ClockSource::External, Some(hz)) => hz,
             (ClockSource::External, None) => {
                 e.at(
-                    &r.origin,
+                    r.spots.at(&["reference-clock"]),
                     format!("eddy probe `{}`: `reference-clock \"external\"` needs `hz=`", r.name),
                     Some("the oscillator on the coil board, e.g. `hz=12_000_000` (VERIFY on your board)".into()),
                 );
@@ -1359,7 +1364,7 @@ pub(crate) fn resolve(
         // f_CLKIN 2..40 MHz (SNOSCY9A Rev. A, 6.5 Electrical Characteristics, p. 6).
         if !(2.0e6..=40.0e6).contains(&clock_hz) && clock.0 == ClockSource::External {
             e.at(
-                &r.origin,
+                r.spots.at(&["reference-clock"]),
                 format!(
                     "eddy probe `{}`: reference clock {clock_hz} Hz is outside 2..40 MHz (SNOSCY9A p. 6)",
                     r.name
@@ -1408,7 +1413,7 @@ pub(crate) fn resolve(
         };
         if p.f_ref() > 35.0e6 {
             e.at(
-                &r.origin,
+                r.spots.at(&["fref-divider", "reference-clock"]),
                 format!("eddy probe `{}`: f_REF {} Hz is above 35 MHz (single channel, SNOSCY9A Table 43): raise `fref-divider`", r.name, p.f_ref()),
                 None,
             );
@@ -1417,7 +1422,7 @@ pub(crate) fn resolve(
         let rc = ((p.f_ref() / p.sample_rate - 4.0) / 16.0).round();
         if !(9.0..=65535.0).contains(&rc) {
             e.at(
-                &r.origin,
+                r.spots.at(&["sample-rate", "fref-divider", "reference-clock"]),
                 format!("eddy probe `{}`: sample-rate {} needs RCOUNT {rc}, outside 9..=65535 at f_REF {} Hz", r.name, p.sample_rate, p.f_ref()),
                 None,
             );
@@ -1425,7 +1430,11 @@ pub(crate) fn resolve(
         }
         if p.trigger_height + p.safe_start > p.calibrate.height {
             e.at(
-                &r.origin,
+                r.spots.at(&[
+                    "home-trigger-height",
+                    "safe-start-offset",
+                    "calibrate/height",
+                ]),
                 format!(
                     "eddy probe `{}`: home-trigger-height {} + safe-start-offset {} is above the calibrated height {} (`calibrate {{ height }}`)",
                     r.name, p.trigger_height, p.safe_start, p.calibrate.height
@@ -1438,7 +1447,7 @@ pub(crate) fn resolve(
             && max <= p.trigger_height
         {
             e.at(
-                &r.origin,
+                r.spots.at(&["home-max-approach", "home-trigger-height"]),
                 format!(
                     "eddy probe `{}`: home-max-approach {} is not above home-trigger-height {}",
                     r.name, max, p.trigger_height

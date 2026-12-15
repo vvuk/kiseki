@@ -489,6 +489,102 @@ fn post_parse_errors_name_the_file_that_wrote_the_value() {
     );
 }
 
+/// The checks of bed-mesh, z-tilt, probing, the eddy probe, the resonance
+/// test and the kinematics roles also name the file and line that wrote
+/// the value (K-812): an override in top.kdl over a representative config.
+#[test]
+fn post_parse_errors_of_probing_nodes_name_the_value() {
+    let read = |p: &str| std::fs::read_to_string(root().join(p)).unwrap();
+    let trident = read("configs/printers/trident-manta-ebb36.kdl");
+    let sovol = read("configs/printers/sovol-zero.kdl");
+    let one = |test: &str, base: &str, body: &str, msg: &str, at: (usize, usize)| {
+        let top = format!("format-version 1\ninclude \"base.kdl\"\n{body}");
+        let e = errors(test, &[("top.kdl", &top), ("base.kdl", base)]);
+        let d = e
+            .iter()
+            .find(|d| d.message.contains(msg))
+            .unwrap_or_else(|| panic!("{test}: no `{msg}` in {e:?}"));
+        assert!(
+            d.file.ends_with("top.kdl") && d.location == Some(at),
+            "{test}: {d}"
+        );
+    };
+    one(
+        "spot-mesh",
+        &trident,
+        "bed-mesh {\n    fade-end 1\n}\n",
+        "the fade span 1 mm",
+        (4, 5),
+    );
+    one(
+        "spot-ztilt",
+        &trident,
+        "z-tilt {\n    max-correction 5\n}\n",
+        "max-correction 5 is above max-skew 4",
+        (4, 5),
+    );
+    one(
+        "spot-ztilt-points",
+        &trident,
+        "z-tilt {\n    point 10 40\n    point 150 240\n    point 290 40\n    point 10 40\n}\n",
+        "point 10 40 is given twice",
+        (4, 5),
+    );
+    // A pivot moved onto the others' line: at that pivot, not the first;
+    // a pivot taken out: at the `remove`.
+    one(
+        "spot-ztilt-line",
+        &trident,
+        "z-tilt {\n    pivot \"z-rear\" 150 -32.6\n}\n",
+        "the pivots are (nearly) on one line",
+        (4, 5),
+    );
+    one(
+        "spot-ztilt-pivot-removed",
+        &trident,
+        "z-tilt {\n    remove pivot \"z-rear\"\n}\n",
+        "Z stepper `z-rear` has no `pivot`",
+        (4, 5),
+    );
+    one(
+        "spot-probing",
+        &trident,
+        "probing {\n    probe-speed 50\n}\n",
+        "probe-speed 50 is above the Z homing speed",
+        (4, 5),
+    );
+    one(
+        "spot-eddy",
+        &sovol,
+        "eddy-probe \"probe\" {\n    home-trigger-height 9\n}\n",
+        "home-trigger-height 9 + safe-start-offset",
+        (4, 5),
+    );
+    one(
+        "spot-resonance",
+        &sovol,
+        "resonance-test {\n    frequency-range 1 2\n}\n",
+        "`frequency-range 1 2` must be",
+        (4, 5),
+    );
+    // A role taken out: at the `remove`; a role the changed kind needs: at
+    // the kind.
+    one(
+        "spot-role-removed",
+        &trident,
+        "kinematics {\n    remove z\n}\n",
+        "kinematics needs role `z`",
+        (4, 5),
+    );
+    one(
+        "spot-role-kind",
+        &trident,
+        "kinematics \"cartesian\"\n",
+        "kinematics needs role `x`",
+        (3, 12),
+    );
+}
+
 /// A board file's layering warning (a `remove` of a node it defined)
 /// reaches the printer config's warnings.
 #[test]

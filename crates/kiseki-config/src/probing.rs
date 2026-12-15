@@ -454,6 +454,8 @@ pub struct ProbingConfig {
     pub height_origin: Option<Origin>,
     /// Eddy probe: the travel guard (`guard-height`, `guard-slope`).
     pub guard: TravelGuard,
+    /// Where each value was written (empty: defaults).
+    pub spots: kiseki_kdl::Spots,
 }
 
 impl Default for ProbingConfig {
@@ -470,6 +472,7 @@ impl Default for ProbingConfig {
             origin: None,
             height_origin: None,
             guard: TravelGuard::default(),
+            spots: kiseki_kdl::Spots::default(),
         }
     }
 }
@@ -487,6 +490,7 @@ pub(crate) struct RawProbing {
 pub(crate) fn probing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawProbing> {
     let mut p = ProbingConfig {
         origin: Some(ctx.origin(node.span().offset())),
+        spots: kiseki_kdl::Spots::new(ctx, node),
         ..ProbingConfig::default()
     };
     let (mut lift, mut scan_height) = (None, None);
@@ -714,7 +718,7 @@ pub(crate) fn check_switch(p: &ProbingConfig, z: &AxisConfig, who: &str, o: &Ori
             let lift = p.height.z();
             if !(z.min..=z.max).contains(&lift) || lift <= h.position {
                 e.at(
-                    &po,
+                    p.height_origin.as_ref().unwrap_or(&po),
                     format!(
                         "probing: lift {} is not inside the Z limits {}..{} above the probe's trigger position {}",
                         lift, z.min, z.max, h.position
@@ -724,7 +728,7 @@ pub(crate) fn check_switch(p: &ProbingConfig, z: &AxisConfig, who: &str, o: &Ori
             }
             if p.probe_speed > z.max_velocity || p.probe_speed > h.speed {
                 e.at(
-                    &po,
+                    p.spots.get("probe-speed").unwrap_or(&po),
                     format!(
                         "probing: probe-speed {} is above the Z homing speed {} or the Z limit {}",
                         p.probe_speed, h.speed, z.max_velocity

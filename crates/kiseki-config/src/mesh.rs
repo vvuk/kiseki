@@ -32,6 +32,8 @@ pub(crate) struct RawMesh {
     tolerance: f64,
     below_min: Option<f64>,
     origin: Origin,
+    /// Where each value was written (checks after the parse report there).
+    spots: Spots,
 }
 
 /// Bed mesh settings.
@@ -83,6 +85,7 @@ pub(crate) fn bed_mesh(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMesh> {
         tolerance: 0.005,
         below_min: None,
         origin: ctx.origin(off),
+        spots: Spots::new(ctx, node),
     };
     let mut seen = Vec::new();
     let mut ok = true;
@@ -146,11 +149,12 @@ pub(crate) fn resolve(
 ) -> Option<BedMeshConfig> {
     let r = raw?;
     let o = &r.origin;
+    let sp = &r.spots;
     let before = e.0.len();
     let (min, max) = (r.min?, r.max?);
     if !(min.0 < max.0 && min.1 < max.1) {
         e.at(
-            o,
+            sp.at(&["min", "max"]),
             format!(
                 "bed-mesh: min X{} Y{} must be below max X{} Y{} on both axes",
                 min.0, min.1, max.0, max.1
@@ -160,7 +164,7 @@ pub(crate) fn resolve(
     }
     if r.fade_end <= r.fade_start {
         e.at(
-            o,
+            sp.at(&["fade-end", "fade-start"]),
             format!(
                 "bed-mesh: fade-end {} must be above fade-start {}",
                 r.fade_end, r.fade_start
@@ -171,7 +175,7 @@ pub(crate) fn resolve(
         // Motor Z = z + mesh * fade(z) must rise with z: d/dz = 1 -
         // mesh / (end - start) > 0; twice the range keeps it above 1/2.
         e.at(
-            o,
+            sp.at(&["fade-end", "fade-start", "max-range"]),
             format!(
                 "bed-mesh: the fade span {} mm (fade-end - fade-start) is less than twice max-range {}: Z would not rise steadily through the fade",
                 r.fade_end - r.fade_start,
@@ -200,7 +204,7 @@ pub(crate) fn resolve(
         };
         if !inside(min) || !inside(max) {
             e.at(
-                o,
+                sp.at(&["min", "max"]),
                 format!(
                     "bed-mesh: the region X{}..{} Y{}..{} is not reachable by the probe: with the probe offset X{} Y{} it can measure X{}..{} Y{}..{}",
                     min.0, max.0, min.1, max.1, off.0, off.1, reach.0.0, reach.0.1, reach.1.0, reach.1.1
@@ -215,7 +219,7 @@ pub(crate) fn resolve(
                     p.calibrate.height,
                     (r.max_range, &format!("max-range {}", r.max_range)),
                     "bed-mesh",
-                    o,
+                    sp.at(&["max-range"]),
                     e,
                 );
                 crate::probing::check_guard(
@@ -225,7 +229,7 @@ pub(crate) fn resolve(
                     p.calibrate.height,
                     (r.max_range, &format!("max-range {}", r.max_range)),
                     "bed-mesh",
-                    o,
+                    sp.at(&["max-range"]),
                     e,
                 );
             }
@@ -249,7 +253,11 @@ pub(crate) fn resolve(
                 && probing.height.z() - h.position < r.max_range + LIFT_MARGIN
             {
                 e.at(
-                    probing.origin.as_ref().unwrap_or(o),
+                    probing
+                        .height_origin
+                        .as_ref()
+                        .or(probing.origin.as_ref())
+                        .unwrap_or(sp.at(&["max-range"])),
                     format!(
                         "bed-mesh: probing lift {} is only {} mm above the trigger position {}, less than max-range {} plus {LIFT_MARGIN} mm: a high spot could reach the probe while travelling",
                         probing.height.z(),
@@ -263,7 +271,7 @@ pub(crate) fn resolve(
         }
         if r.fade_end > z.max {
             e.at(
-                o,
+                sp.at(&["fade-end"]),
                 format!(
                     "bed-mesh: fade-end {} is above position-max {}",
                     r.fade_end, z.max

@@ -335,11 +335,16 @@ remove stepper "z3"
 * Diagnostics name the file and line each value was written at, also
   those of the checks made after the parse (a `run-current` above
   `max-current`, a `max-target` not below `max-temp`, a homing speed
-  above the axis limit): of two values compared, the one written last.
+  above the axis limit, a z-tilt `max-correction` above `max-skew`, a
+  bed-mesh fade span): of two values compared, the one written last.
   A value missing because a `remove` took it out is reported at the
-  `remove`. A relative path (a macro's `gcode file=`, a plugin's `path=`)
-  is relative to the file that wrote it; the eddy probe's `calibration`
-  file is the exception: it lives next to the top config.
+  `remove`; a kinematics role the kind needs but nobody wrote, at the
+  kind (`kinematics "cartesian"`). Checks about a node as a whole (two
+  buses on the same wires, one accelerometer per device) stay at the
+  node's first definition. A relative path (a macro's `gcode file=`, a
+  plugin's `path=`) is relative to the file that wrote it; the eddy
+  probe's `calibration` file is the exception: it lives next to the top
+  config.
 * Warnings of the layering (a `remove` of the file's own node) are shown
   by `ks-printer check` and the daemon; `cargo fw` does not print them.
 

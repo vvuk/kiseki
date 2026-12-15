@@ -160,7 +160,10 @@ pub(crate) struct RawKinematics {
     pub max_accel: Option<f64>,
     pub square_corner_velocity: Option<f64>,
     pub roles: Vec<RawRole>,
-    pub origin: Origin,
+    /// Where the kind (`"corexy"`) was written: a later layer may change it.
+    pub kind_origin: Origin,
+    /// Where each value was written (a role taken out by `remove`: there).
+    pub spots: kiseki_kdl::Spots,
 }
 
 /// `extruder { ... }` as written.
@@ -3032,9 +3035,21 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     };
 
     // Kinematics.
+    // What the kinematics cannot run is about its kind: where that was
+    // written (a later layer may have changed it).
     let kin_origin = raw_kin
         .as_ref()
-        .map_or(file_origin.clone(), |k| k.origin.clone());
+        .map_or(file_origin.clone(), |k| k.kind_origin.clone());
+    // A missing role: at the `remove` that took it out, else where the
+    // kind that needs it was written.
+    let kin_spots = raw_kin.as_ref().map(|k| k.spots.clone());
+    let role_missing_at = |role: &str| -> Origin {
+        kin_spots
+            .as_ref()
+            .and_then(|s| s.get(role))
+            .unwrap_or(&kin_origin)
+            .clone()
+    };
     let raw_roles = raw_kin
         .as_ref()
         .map(|k| k.roles.clone())
@@ -3137,7 +3152,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         for role in allowed {
             if !raw_roles.iter().any(|r| r.role == role.name()) {
                 e.at(
-                    &kin_origin,
+                    &role_missing_at(role.name()),
                     format!("{:?} kinematics needs role `{role}`", k.kind),
                     Some(format!(
                         "list its steppers in `kinematics`, e.g. `{role} \"{}\"`",

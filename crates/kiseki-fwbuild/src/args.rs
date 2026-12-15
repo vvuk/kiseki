@@ -342,8 +342,9 @@ pub struct InputArgs {
     /// Config nodes added to the board's config (repeatable, in order; @FILE reads them from a file).
     ///
     /// Device children (link, jumper, bootloader, flash-kib, heat-without-watchdog, firmware,
-    /// ...) go into `device "main"` and replace the one of the same name; other nodes are
-    /// top-level (same type and name replaces, `remove "<type>" "<name>"` takes one out).
+    /// ...) go into `device "main"`, other nodes are top-level. Each is merged on the config
+    /// so far as an included file is (a second `firmware { ... }` adds to the first; a leaf
+    /// such as `link` replaces the earlier one); `remove <type> [<name>]` takes one out.
     /// `plan` shows the config made. Examples:
     ///   --config-node 'link "usb" id="eddy"'
     ///   --config-node 'firmware { step-output "precise-interrupt"; watchdog #false }'

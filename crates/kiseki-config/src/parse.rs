@@ -1309,7 +1309,13 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
         max_accel: None,
         square_corner_velocity: None,
         roles: Vec::new(),
-        origin: ctx.origin(node.span().offset()),
+        kind_origin: ctx.origin(
+            node.entries()
+                .iter()
+                .find(|e| e.name().is_none())
+                .map_or(node.span().offset(), |e| e.span().offset()),
+        ),
+        spots: kiseki_kdl::Spots::new(ctx, node),
     };
     let mut seen = Vec::new();
     let mut ok = true;

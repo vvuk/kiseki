@@ -79,8 +79,9 @@ impl MergeRules {
 pub(crate) struct Trace {
     /// The file index of each layer, in merge order.
     layers: Vec<usize>,
-    /// `(parent node offset, child type, offset of the remove)`.
-    removed: Vec<(usize, String, usize)>,
+    /// `(parent node offset, child type, offset of the remove, name of a
+    /// keyed child)`.
+    removed: Vec<(usize, String, usize, Option<KdlValue>)>,
     /// `(offset, note)`: a help line for any diagnostic at the offset.
     notes: Vec<(usize, String)>,
 }
@@ -102,14 +103,14 @@ impl Trace {
             .map(|r| r.2)
     }
 
-    /// The `(child type, remove offset)` of the removes made in the node at
-    /// `parent`, the last first.
-    pub(crate) fn removed_under(&self, parent: usize) -> Vec<(String, usize)> {
+    /// The `(child type, name, remove offset)` of the removes made in the
+    /// node at `parent`, the last first.
+    pub(crate) fn removed_under(&self, parent: usize) -> Vec<(String, Option<&KdlValue>, usize)> {
         self.removed
             .iter()
             .rev()
             .filter(|r| r.0 == parent)
-            .map(|r| (r.1.clone(), r.2))
+            .map(|r| (r.1.clone(), r.3.as_ref(), r.2))
             .collect()
     }
 
@@ -525,7 +526,9 @@ fn remove(
         return;
     }
     if at.parent_off != TOP {
-        ctx.trace.removed.push((at.parent_off, ty.clone(), off));
+        ctx.trace
+            .removed
+            .push((at.parent_off, ty.clone(), off, key.clone()));
     }
     let id = (ty, key);
     // Whether this file wrote the node above: `Some(true)` it created it,
