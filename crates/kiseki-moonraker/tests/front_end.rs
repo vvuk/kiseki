@@ -94,7 +94,7 @@ impl Rig {
     fn up_with(name: &str, name_the_config_file: bool) -> (Rig, SocketAddr, LocalClient) {
         let dir = std::env::temp_dir().join(format!("ks-moonraker-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("gcode")).expect("the G-code directory");
+        std::fs::create_dir_all(dir.join("files")).expect("the print files directory");
         std::fs::create_dir_all(dir.join("shim")).expect("the shim's data directory");
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cfg = kiseki_machine::sim::with_model_calibration(
@@ -115,7 +115,7 @@ impl Rig {
             "ender3-skr-mini-test-fixture",
             Ok(cfg),
             source,
-            dir.join("gcode"),
+            dir.join("files"),
         );
         if name_the_config_file {
             opts.config_file = root
@@ -934,7 +934,7 @@ fn stage3(addr: SocketAddr) {
     assert!(
         settings["virtual_sdcard"]["path"]
             .as_str()
-            .is_some_and(|p| p.ends_with("gcode")),
+            .is_some_and(|p| p.ends_with("files")),
         "{cfg}"
     );
     assert_eq!(cfg["save_config_pending"], json!(false));

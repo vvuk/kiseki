@@ -180,8 +180,8 @@ pub enum Command {
     /// A printer config without --device: every device of the config in turn
     /// (one included), each saved as <board>-<device>-<build hash>.elf (and
     /// .uf2) with its .key, in --out DIR when given, else in a release
-    /// package under builds/<YYYYMMDD>-<release id>/; in a checkout --out is
-    /// required. A simulated device is skipped; a failed device stops the
+    /// package under $KISEKI_DATA/firmware-builds/<YYYYMMDD>-<release id>/;
+    /// in a checkout --out is required. A simulated device is skipped; a failed device stops the
     /// rest. With --device, a board or a test config: one image.
     Build(BuildCmd),
     /// Build (or take --elf, or a saved image), write it to the device and
@@ -190,7 +190,7 @@ pub enum Command {
     ///
     /// A printer config without --device and more than one device: every
     /// image is built first and saved as `build` without --device saves it
-    /// (--out DIR, required in a checkout, else the package's builds/), then
+    /// (--out DIR, required in a checkout, else $KISEKI_DATA/firmware-builds/), then
     /// every device is checked up to its confirmation before the first is
     /// written, then each is flashed in turn, CAN devices first, with its own
     /// confirmation and refusals; the first failure stops the rest. --yes,
@@ -247,7 +247,8 @@ pub enum Command {
     /// is skipped.
     BuildRequest(BuildRequestCmd),
     /// Store the images of an images zip (`ks-fw build <request.zip>` on
-    /// another machine) under this package's builds/ for `flash`.
+    /// another machine) under $KISEKI_DATA/firmware-builds/ for this
+    /// package's `flash`.
     ///
     /// Every image is checked first: its firmware source is this package's,
     /// its files are the ones its key names, its ELF carries the build hash
@@ -402,7 +403,8 @@ pub struct BuildCmd {
     /// as the mode it names). A printer
     /// config without --device: every device's image saved in DIR as
     /// <board>-<device>-<build hash>.elf with its .key (in a release package
-    /// then nothing under builds/); required in a checkout.
+    /// then nothing under $KISEKI_DATA/firmware-builds/); required in a
+    /// checkout.
     #[arg(long, value_name = "DIR", value_parser = non_empty(), help_heading = "Build")]
     pub out: Option<String>,
     /// Build for the printer daemon at URL: fetch its build request, build
@@ -602,7 +604,7 @@ without it $KISEKI_CONFIG, then $XDG_CONFIG_HOME/kiseki/printer.kdl (~/.config w
 ks-printer finds it. Its device NAME (--device) is built with the board, link, bootloader, flash \
 size, device id (`link id=`), CAN bit rate, eddy probe bus, accelerometer, LED driver and the \
 device's `firmware { }` node from the config. Without --device, build, plan and clippy cover \
-every device of the config (build: into --out DIR, or a release package's builds/; \
+every device of the config (build: into --out DIR, or a release package's saved images; \
 `build --help`), and so does flash (`flash --help`). --config-node is not taken: edit the config.
 
   board mode: --board FILE|ID, a board file or the id of configs/boards/<id>.board.kdl, built \
@@ -618,7 +620,7 @@ runs; `plan` lists them on its `test:` line), `features \"<f>\"..`, \
 --device, --config-node, --set, --features, --board-dir and --include-dir are \
 refused: the file names them itself.
 
-In a release package every image built is saved under builds/, and `flash` and `debug-run` \
+In a release package every image built is saved under $KISEKI_DATA/firmware-builds/, and `flash` and `debug-run` \
 use the saved image of exactly this build when there is one (`flash --help`).";
 
 const AFTER_HELP: &str = "\
@@ -655,7 +657,8 @@ Developer commands (not listed; `cargo fw help <command>`): plan, clippy, option
 
 const SAVED_HELP: &str = "\
 Saved images (release package only): every image ks-fw builds is saved as \
-builds/<YYYYMMDD>-<release id>/<board>-<device>-<build hash>.elf beside bin/, with a \
+$KISEKI_DATA/firmware-builds/<YYYYMMDD>-<release id>/<board>-<device>-<build hash>.elf \
+($KISEKI_DATA: else $XDG_DATA_HOME/kiseki, else ~/.local/share/kiseki), with a \
 .key file of everything that went into the build. Without --elf a saved image is used \
 when its key is exactly this build's (the firmware source id of `ks-fw source-id`, the \
 board files, config, options and features; checked as --elf checks a file; no cargo), \
@@ -663,7 +666,7 @@ else the image is built and saved over it; the compiler that built it is recorde
 compared. \
 --force-rebuild always builds. In a checkout nothing is saved. `build` of a printer \
 config without --device saves every device's image the same way, in --out DIR instead \
-of builds/ when given (also in a checkout); so does `flash` without --device, which \
+of $KISEKI_DATA/firmware-builds/ when given (also in a checkout); so does `flash` without --device, which \
 then flashes every device from there. Images built on another machine (`ks-fw \
 build-request`, then `ks-fw build <request.zip>` there) are stored here by `ks-fw import` \
 and used the same way. A package with no Rust toolchain refuses a miss before touching \

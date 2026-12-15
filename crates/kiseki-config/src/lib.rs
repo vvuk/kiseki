@@ -25,6 +25,8 @@
 #![forbid(unsafe_code)]
 
 pub mod accelerometer;
+pub mod data_dir;
+pub use data_dir::data_dir;
 pub mod eddy_probe;
 pub mod exclude_object;
 pub mod firmware_options;

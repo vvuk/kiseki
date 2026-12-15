@@ -163,8 +163,11 @@ checkout). An upgrade (a downgrade works the same way) moves the old
 tree to `~/kiseki.prev`, which the next upgrade replaces, so copy out
 anything else you keep there; an existing `~/kiseki.prev` that is not a
 release install stops the upgrade before anything is changed. It carries
-over `builds/`, `fw/target/` and the files and links in `configs/` the
-release does not ship (not empty directories). A file in `configs/` that
+over only the files and links in `configs/` the release does not ship (not
+empty directories); saved firmware images, the firmware build cache and
+print files are in the [data directory](#the-data-directory), outside
+`~/kiseki`, and an upgrade leaves them alone (a `builds/` or `fw/target/`
+of an older install is not carried over). A file in `configs/` that
 the release ships and you changed (told by `CONFIGS.sha256`, below; with no
 such list in the old install, any that differs) stays yours, and the
 release's copy is written beside it as `<name>.new`; the installer lists
@@ -217,7 +220,6 @@ The package unpacks to `kiseki/`:
 | `.cargo/config.toml` | (vendored packages) tells cargo to take the crates.io dependencies from `fw/vendor/` |
 | `CONFIGS.sha256` | sha256 of every file under `configs/` (paths from the package root, as `deploy.sh`'s list): an upgrade tells your edits from shipped files by it |
 | `RELEASE` | version, target, commit, and whether the sources are vendored |
-| `builds/` | made by `ks-fw`: every image it builds, kept for a later flash, one directory per release |
 
 To build firmware on the printer's computer, install Rust with `rustup`
 (stable 1.95 or newer: the vendored `kdl` crate requires it), a C
@@ -239,23 +241,67 @@ same arguments as `cargo fw`, from anywhere:
 ./bin/ks-fw flash --config configs/printers/trident-manta-ebb36.kdl --device main
 ```
 
-Every image `ks-fw` builds is kept in `builds/<YYYYMMDD>-<release id>/`
-(the release package's build date and id; `ks-fw build --config <config>` without
+Every image `ks-fw` builds is kept in the [data
+directory](#the-data-directory), in
+`firmware-builds/<YYYYMMDD>-<release id>/` (the release package's build
+date and id; `ks-fw build --config <config>` without
 `--device` builds every device of the config and keeps them there, or
 only in `--out DIR` when given); `ks-fw flash` and `ks-fw debug-run`
 use a kept image when it was built from exactly the same firmware source
 (`ks-fw source-id`), config and options, instead of building again (`--force-rebuild` builds anyway;
 [Flashing](05-flashing.md#saved-images-in-a-release-package)). Removing
-older `builds/` directories, or all of `builds/`, is safe: a missing
-image is built again.
+older `firmware-builds/` directories, or all of `firmware-builds/`, is
+safe: a missing image is built again.
 
 `ks-fw` finds `fw/` and `configs/` beside its own `bin/` directory (to
 use it from elsewhere, symlink it; a copy does not find them). The
-build writes `fw/target/` and `builds/`, so the `kiseki/` directory must be writable. By
+build writes cargo's output to `fw-target/` and the images to
+`firmware-builds/` in the data directory (an explicit `CARGO_TARGET_DIR`
+or `build.target-dir` still moves cargo's output). By
 default the package holds every crates.io dependency of the firmware
 (`fw/vendor/`), so the build needs no network. A package made with
 `--no-vendor` is about a fifth of the size, but the first firmware build
 downloads the dependencies.
+
+## The data directory
+
+Kiseki keeps what it makes at run time in one data directory:
+`$KISEKI_DATA` when set, else `$XDG_DATA_HOME/kiseki`, else
+`~/.local/share/kiseki` (a variable set to the empty string counts as
+unset; a relative path is taken from the current directory).
+`ks-printer --data DIR` names another one for that daemon.
+
+**The daemon's service must see the same data directory as your shell.**
+The systemd user manager reads no shell profile, so a `KISEKI_DATA` set
+in `~/.profile` does not reach it. `install.sh` writes the data directory
+it resolved into the unit (`Environment=KISEKI_DATA=...`); if you set or
+change `KISEKI_DATA` later, change the unit too (or set it for the user
+manager in `~/.config/environment.d/`). A one-shot on real devices
+(`ks-printer exec`/`run` without `--data`) refuses if the emergency-stop
+latch is set in any of `$KISEKI_DATA`, `$XDG_DATA_HOME/kiseki` and
+`~/.local/share/kiseki`, so a mismatch cannot make it skip the daemon's
+latch; but uploads, tokens and saved firmware images would be in two
+places.
+
+| path | contents |
+|---|---|
+| `files/` | the print files, shared by every printer (uploads land here) |
+| `<printer>/` | one printer's state, named after its config file: API tokens, the emergency-stop latch, the job journal, firmware upload staging |
+| `firmware-builds/` | made by a release package's `ks-fw`: every image it builds, kept for a later flash, one directory per release |
+| `fw-target/` | a release package's firmware build cache (cargo's target directory); a checkout keeps `fw/target/` |
+
+A printer whose config file is named `files.kdl`, `firmware-builds.kdl`
+or `fw-target.kdl` would share a directory with the data directory's own,
+so `ks-printer` refuses it: rename the config.
+
+Nothing is moved from where older versions kept these (`<printer>/gcode/`,
+a package's `builds/` and `fw/target/`); move print files into `files/`
+by hand if you want them. One exception keeps a stop: before this,
+`--data DIR` named the printer's own directory, so an older daemon run
+with `--data DIR` kept its latch at `DIR/estop-latched` (`-sim` for the
+simulator). A daemon started with `--data DIR` that finds that file comes
+up latched and says so on every start until you delete the old file (or
+move it into `DIR/<printer>/`) and run `ks recover`.
 
 ## Where things are
 

@@ -299,7 +299,13 @@ In both modes the tool writes an options file, passes it as
 target, chip feature and profile from `kiseki_board::build_target`. For
 the RP2040 it also writes a UF2 file. `plan` resolves and prints
 without building. The images are byte-identical to those of the direct
-commands in `fw/`.
+commands in `fw/`. Cargo builds in its own target directory (`fw/target`,
+or `CARGO_TARGET_DIR` / `build.target-dir`); a release package's `ks-fw`
+whose cargo names none builds in `fw-target/` of the data directory
+(`$KISEKI_DATA`, `kiseki_config::data_dir`) and saves its images in
+`firmware-builds/` there (`fw/README.md`, "Saved builds"). Outside the
+tree the build output's path is not remapped, so a package's images
+can depend on that path (K-145).
 
 The derivation of options from a config is in `kiseki-config`
 (`firmware_options`). The host uses the same function at connect to

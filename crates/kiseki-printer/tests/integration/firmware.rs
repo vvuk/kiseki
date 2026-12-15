@@ -33,7 +33,7 @@ const LIMIT: u64 = 1 << 20;
 fn base(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("kiseki-fw-api-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(d.join("data/gcode")).unwrap();
+    std::fs::create_dir_all(d.join("data/files")).unwrap();
     d
 }
 
@@ -41,7 +41,8 @@ fn base(tag: &str) -> PathBuf {
 /// (one per line); `build-request` writes `PK-fake-request` to `--out`;
 /// `import` copies the zip it is given to `dir/seen.zip`, then runs
 /// `import_tail` (shell lines: what it prints and how it exits).
-/// `build-request` waits while `dir/hold-request` exists.
+/// `build-request` waits while `dir/hold-request` exists. `dir/data.<verb>`
+/// holds its `KISEKI_DATA` (`unset` when not set).
 fn fake_tool(dir: &Path, import_tail: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let p = dir.join("ks-fw");
@@ -51,6 +52,7 @@ fn fake_tool(dir: &Path, import_tail: &str) -> PathBuf {
             r#"#!/bin/sh
 D='{d}'
 printf '%s\n' "$@" > "$D/args.$1"
+printf '%s\n' "${{KISEKI_DATA-unset}}" > "$D/data.$1"
 case "$1" in
 build-request)
     out=""; prev=""
@@ -111,7 +113,7 @@ impl Rig {
                 "broken",
                 Err(vec!["broken.kdl:1:1: error: example".into()]),
                 source,
-                b.join("data/gcode"),
+                b.join("data/files"),
             ),
         )
         .unwrap();
@@ -120,6 +122,7 @@ impl Rig {
         o.board_dirs = vec![b.join("boards")];
         o.max_upload = LIMIT;
         o.time_limit = limit;
+        o.kiseki_data = Some(b.join("kiseki-data"));
         let (fw, _) = Firmware::new(o).unwrap();
         let staging = fw.staging().to_path_buf();
         let srv = server::start(
@@ -284,6 +287,11 @@ fn request_and_upload_run_the_package_tool() {
         ["--origin", "daemon without a token from 127.0.0.1"]
     );
     assert!(rig.staged().is_empty(), "{:?}", rig.staged());
+    // `ks-fw import` stores into the daemon's data directory (K-853).
+    assert_eq!(
+        std::fs::read_to_string(rig.base.join("data.import")).unwrap(),
+        format!("{b}/kiseki-data\n")
+    );
     // The other verbs and methods.
     let (code, body) = rig.http(
         "POST /api/firmware/images HTTP/1.1\r\nContent-Length: 0\r\n\r\n",

@@ -139,7 +139,7 @@ pub struct FirmwareRefused {
 /// stored).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirmwareImport {
-    /// The stems stored under the package's `builds/`.
+    /// The stems stored under `$KISEKI_DATA/firmware-builds/<release>/`.
     pub stored: Vec<String>,
     /// The images refused.
     pub refused: Vec<FirmwareRefused>,

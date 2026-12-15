@@ -176,14 +176,15 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         let d = PathBuf::from(d);
         if d.is_absolute() { d } else { cwd.join(d) }
     });
-    // The package's release (`builds/<YYYYMMDD>-<id>/`); a package without
+    // The package's release (`firmware-builds/<YYYYMMDD>-<id>/` in the data
+    // directory, [`data_dir`]); a package without
     // a readable RELEASE builds as a checkout does, saving nothing.
     let release = match &package {
         Some(_) if !a.clippy && a.options_file.is_none() && (a.flash.is_some() || !a.print) => {
             match saved::release(&repo) {
                 Ok(r) => Some(r),
                 Err(e) => {
-                    warn(&format!("{e}: built images are not saved under builds/"));
+                    warn(&format!("{e}: built images are not saved"));
                     None
                 }
             }
@@ -195,7 +196,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     let (release, source) = match release.map(|r| (source_id(&repo), r)) {
         Some((Ok(s), r)) => (Some(r), Some(s)),
         Some((Err(e), _)) => {
-            warn(&format!("{e}: built images are not saved under builds/"));
+            warn(&format!("{e}: built images are not saved"));
             (None, None)
         }
         None => (None, None),
@@ -234,7 +235,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         )?;
         let found = match a.force_rebuild {
             true => saved::Found::Nothing,
-            false => saved::lookup(&repo, rel, src, &probe),
+            false => saved::lookup(&data_dir(), rel, src, &probe),
         };
         // A miss where nothing can build: refused before anything is
         // touched, with how to build on another machine.
@@ -262,7 +263,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
             )),
             saved::Found::Nothing => {}
         }
-        save_to = Some(saved::elf_path(&repo, rel, &probe));
+        save_to = Some(saved::elf_path(&data_dir(), rel, &probe));
     }
     warn_removed();
     let at = plan::Where {
@@ -322,7 +323,7 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     // failed save leaves the build good: a warning, and the flash goes on.
     if let (Some(rel), Some(src)) = (&release, &source) {
         let info = saved::info_lines(&repo, Some(rel));
-        match saved::save(&repo, rel, src, &info, &p) {
+        match saved::save(&data_dir(), rel, src, &info, &p) {
             Ok(files) => {
                 for f in files {
                     let _ = writeln!(kiseki_term::stdout(), "saved: {}", saved::shown(&f));
@@ -460,7 +461,7 @@ fn destination(
 ) -> Result<PathBuf, Stop> {
     match (out, release) {
         (Some(d), _) => Ok(d.to_path_buf()),
-        (None, Some(r)) => Ok(saved::dir(&probe.repo, r)),
+        (None, Some(r)) => Ok(saved::dir(&data_dir(), r)),
         (None, None) => {
             printer::plan_every(a, probe)?;
             let (cmd, does, one) = match a.flash {
@@ -550,7 +551,7 @@ fn flash_every(
     let mut misses: Vec<String> = Vec::new();
     if let Some(r) = reuse {
         for p in unplaced.iter().filter_map(|(_, p)| p.as_ref()) {
-            match saved::lookup(&probe.repo, r, &source, p) {
+            match saved::lookup(&data_dir(), r, &source, p) {
                 saved::Found::Hit(path) => {
                     hits.insert(saved::file_stem(p), path);
                 }
@@ -605,7 +606,7 @@ fn flash_every(
         if all_saved {
             return hits.get(&saved::file_stem(p)).cloned().ok_or(None);
         }
-        match reuse.map(|r| saved::lookup(&at.repo, r, &source, p)) {
+        match reuse.map(|r| saved::lookup(&data_dir(), r, &source, p)) {
             Some(saved::Found::Hit(path)) => Ok(path),
             Some(saved::Found::Stale(path, why)) => Err(Some((path, why))),
             _ => Err(None),
@@ -741,10 +742,9 @@ fn miss_line(p: &plan::Plan, rel: &saved::Release, found: &saved::Found) -> Stri
             saved::shown(path)
         ),
         _ => format!(
-            "no saved image of this build (device {device}, build hash {:#018x}) in {}/{}/",
+            "no saved image of this build (device {device}, build hash {:#018x}) in {}/",
             p.build_hash,
-            saved::DIR,
-            rel.dir
+            saved::dir(&data_dir(), rel).display()
         ),
     }
 }
@@ -774,6 +774,13 @@ fn no_toolchain(a: &args::Args, misses: &[String]) -> Stop {
         if misses.len() == 1 { "it" } else { "them" },
         a.input
     ))
+}
+
+/// The data directory saved images live in ([`kiseki_config::data_dir`]:
+/// `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else
+/// `~/.local/share/kiseki`).
+fn data_dir() -> PathBuf {
+    kiseki_config::data_dir()
 }
 
 /// `path` relative to `cwd` unless absolute.
@@ -1041,8 +1048,8 @@ fn build_for_printer(
     Ok(())
 }
 
-/// `import <images zip>`: every image checked and stored under the
-/// package's `builds/<release>/`; one line per image; a refusal fails the
+/// `import <images zip>`: every image checked and stored under
+/// `$KISEKI_DATA/firmware-builds/<release>/`; one line per image; a refusal fails the
 /// run (the images that checked out are stored).
 fn import_zip(file: &str, origin: Option<&str>, cwd: &std::path::Path) -> Result<(), Stop> {
     let path = absolute(cwd, file);
@@ -1058,7 +1065,7 @@ fn import_zip(file: &str, origin: Option<&str>, cwd: &std::path::Path) -> Result
     let (repo, package) = tree()?;
     if package.is_none() {
         return Err(format!(
-            "import stores images under a release package's builds/ for its `flash`; this ks-fw \
+            "import stores images for a release package's `flash`; this ks-fw \
              runs from a checkout ({}), which keeps no saved images",
             repo.display()
         )
@@ -1070,7 +1077,13 @@ fn import_zip(file: &str, origin: Option<&str>, cwd: &std::path::Path) -> Result
     if let Some(o) = origin {
         extra.push(format!("origin {o}"));
     }
-    let outcomes = remote::import(&saved::dir(&repo, &rel), &source, &rel.id, &images, &extra);
+    let outcomes = remote::import(
+        &saved::dir(&data_dir(), &rel),
+        &source,
+        &rel.id,
+        &images,
+        &extra,
+    );
     let mut o = kiseki_term::stdout();
     for r in &outcomes {
         let _ = writeln!(o, "{r}");
@@ -1093,15 +1106,14 @@ fn import_zip(file: &str, origin: Option<&str>, cwd: &std::path::Path) -> Result
     }
     let _ = writeln!(
         o,
-        "stored {} images in {}/{}/: `ks-fw flash` uses them when they are its config's",
+        "stored {} images in {}/: `ks-fw flash` uses them when they are its config's",
         outcomes.len(),
-        saved::DIR,
-        rel.dir
+        saved::dir(&data_dir(), &rel).display()
     );
     Ok(())
 }
 
-/// `using saved image builds/...`, with what its key says of the build.
+/// `using saved image firmware-builds/...`, with what its key says of the build.
 fn using_line(path: &std::path::Path) -> String {
     match saved::built_with(path) {
         Some(w) => format!("using saved image {} ({w})", saved::shown(path)),

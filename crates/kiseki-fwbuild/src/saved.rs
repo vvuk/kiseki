@@ -4,21 +4,24 @@
 
 //! Saved images of a release package (user decision 2026-12-14): a
 //! packaged `ks-fw` ([`crate::plan::package_root`]) saves every image it
-//! builds as `<package>/builds/<YYYYMMDD>-<release id>/<board>-<device>-<build
-//! hash>.elf` (and the `.uf2` where one is made), with a key file
+//! builds as `$KISEKI_DATA/firmware-builds/<YYYYMMDD>-<release
+//! id>/<board>-<device>-<build hash>.elf` (the data directory:
+//! [`kiseki_config::data_dir`], user decision 2026-12-15; and the `.uf2`
+//! where one is made), with a key file
 //! `<same stem>.key` beside it, and `flash`/`debug-run` without `--elf` use the
 //! saved image instead of building when its key is exactly the key of this
 //! build. A checkout saves nothing.
 //!
 //! `build` of a printer config without `--device` (K-761) writes every
 //! device's image the same way ([`save_in`]): into `--out DIR` when given
-//! (then nothing under `builds/`), else into the package's release
-//! directory; a checkout needs `--out`.
+//! (then nothing under `firmware-builds/`), else into the release's
+//! directory there; a checkout needs `--out`.
 //!
-//! The directory is the package's release (`RELEASE`: the build date and
-//! the `id` line, both stamped by `scripts/build-release-package.sh`), so
-//! the directories sort by age and a new release unpacked over an old one
-//! starts an empty one.
+//! The directory is named for the package's release (`RELEASE`: the build
+//! date and the `id` line, both stamped by
+//! `scripts/build-release-package.sh`), so the directories sort by age
+//! and a new release starts an empty one; old releases' directories stay
+//! until removed by hand.
 //!
 //! The key (format 2) holds
 //! everything that goes into the image, not only the build hash (which
@@ -42,8 +45,8 @@
 use crate::plan::Plan;
 use std::path::{Path, PathBuf};
 
-/// The directory of saved images, under the package root.
-pub const DIR: &str = "builds";
+/// The directory of saved images, under the data directory.
+pub const DIR: &str = "firmware-builds";
 
 /// The key format this `ks-fw` writes.
 pub const KEY_FORMAT: u32 = 2;
@@ -123,17 +126,18 @@ pub fn stem_of(board: &str, device: &str, build_hash: u64) -> String {
     format!("{}-{}-{build_hash:016x}", clean(board), clean(device))
 }
 
-/// The release's directory of saved images in the package at `pkg`.
-pub fn dir(pkg: &Path, r: &Release) -> PathBuf {
-    pkg.join(DIR).join(&r.dir)
+/// The release's directory of saved images in the data directory `data`.
+pub fn dir(data: &Path, r: &Release) -> PathBuf {
+    data.join(DIR).join(&r.dir)
 }
 
-/// Where the plan's image is saved in the package at `pkg`.
-pub fn elf_path(pkg: &Path, r: &Release, p: &Plan) -> PathBuf {
-    dir(pkg, r).join(format!("{}.elf", file_stem(p)))
+/// Where the plan's image is saved in the data directory `data`.
+pub fn elf_path(data: &Path, r: &Release, p: &Plan) -> PathBuf {
+    dir(data, r).join(format!("{}.elf", file_stem(p)))
 }
 
-/// `builds/<release>/<file>`: a saved file as the messages name it.
+/// `firmware-builds/<release>/<file>`: a saved file as the messages name
+/// it (in the data directory).
 pub fn shown(path: &Path) -> String {
     let name = |p: Option<&Path>| {
         p.and_then(Path::file_name)
@@ -283,7 +287,7 @@ pub fn built_with(elf: &Path) -> Option<String> {
 
 /// FNV-1a, 64 bits, of a file's bytes: tells a saved file from another
 /// build's (not a defence against a deliberate forgery: whoever can write
-/// `builds/` can write `fw/`).
+/// the data directory can usually write `fw/`).
 pub fn digest(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
@@ -313,8 +317,8 @@ pub enum Found {
 
 /// The saved image `flash`/`debug-run` use instead of building (module docs).
 /// `source` is the firmware source id of the tree that runs.
-pub fn lookup(pkg: &Path, r: &Release, source: &str, p: &Plan) -> Found {
-    let elf = elf_path(pkg, r, p);
+pub fn lookup(data: &Path, r: &Release, source: &str, p: &Plan) -> Found {
+    let elf = elf_path(data, r, p);
     let key_path = elf.with_extension("key");
     if !elf.exists() && !key_path.exists() {
         return Found::Nothing;
@@ -412,7 +416,7 @@ fn check(elf: &Path, key_path: &Path, want: &str, build_hash: u64) -> Result<(),
 }
 
 /// Save the image the plan built (and its UF2) in the release's directory
-/// of the package at `pkg`, replacing an existing one: the old key goes
+/// of the data directory `data`, replacing an existing one: the old key goes
 /// first, each file is copied to a temporary name of this process and
 /// renamed into place, the key last (module docs). The ELF must carry the
 /// plan's build hash (another build of this package may have replaced the
@@ -421,13 +425,13 @@ fn check(elf: &Path, key_path: &Path, want: &str, build_hash: u64) -> Result<(),
 /// `source` is the firmware source id, `info` the key's `info` lines
 /// ([`info_lines`]).
 pub fn save(
-    pkg: &Path,
+    data: &Path,
     r: &Release,
     source: &str,
     info: &[String],
     p: &Plan,
 ) -> Result<Vec<PathBuf>, String> {
-    save_in(&dir(pkg, r), source, info, p)
+    save_in(&dir(data, r), source, info, p)
 }
 
 /// [`save`] into the directory `dir`: the release's directory of saved

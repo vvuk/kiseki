@@ -173,9 +173,20 @@ pub fn store(
     r
 }
 
-/// Remove upload temporaries (`.upload-*.part`) a crashed daemon left in
-/// `dir`; run once at start, before any upload. Returns how many went.
+/// Remove upload temporaries (`.upload-<pid>-<n>.part`) a crashed daemon
+/// left in `dir`; run once at start, before any upload. Returns how many
+/// went. The print-files directory is shared by every printer's daemon
+/// (K-853): only a temporary whose process is gone goes, never one of a
+/// running daemon's uploads in progress. Without `/proc` (not Linux) every
+/// process counts as alive: nothing goes (a leftover is never listed).
 pub fn sweep_partials(dir: &Path) -> usize {
+    sweep_partials_with(dir, &|pid| {
+        !Path::new("/proc/self").exists() || Path::new("/proc").join(pid.to_string()).exists()
+    })
+}
+
+/// [`sweep_partials`] with `alive(pid)` deciding whose temporaries stay.
+fn sweep_partials_with(dir: &Path, alive: &dyn Fn(u32) -> bool) -> usize {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -183,9 +194,12 @@ pub fn sweep_partials(dir: &Path) -> usize {
         .filter(|e| {
             let n = e.file_name();
             let n = n.to_string_lossy();
-            n.starts_with(".upload-")
-                && n.ends_with(".part")
-                && e.file_type().is_ok_and(|t| t.is_file())
+            let pid = n
+                .strip_prefix(".upload-")
+                .and_then(|r| r.strip_suffix(".part"))
+                .and_then(|r| r.split_once('-'))
+                .and_then(|(pid, _)| pid.parse::<u32>().ok());
+            pid.is_some_and(|p| !alive(p)) && e.file_type().is_ok_and(|t| t.is_file())
         })
         .filter(|e| std::fs::remove_file(e.path()).is_ok())
         .count()
@@ -484,25 +498,42 @@ mod tests {
     }
 
     /// Review 3a note 10: leftovers of a crash go at start; nothing else.
+    /// K-853 review finding 5: the directory is shared, so a temporary of
+    /// a live process (another printer's daemon uploading) stays.
     #[test]
-    fn sweep_removes_only_upload_temporaries() {
+    fn sweep_removes_only_upload_temporaries_of_dead_processes() {
         let d = dir("sweep");
-        std::fs::create_dir_all(d.join(".upload-1-2.part.d")).unwrap();
+        let me = std::process::id();
+        std::fs::create_dir_all(d.join(".upload-7-2.part.d")).unwrap();
+        let live = format!(".upload-{me}-0.part");
         for n in [
-            ".upload-1-0.part",
+            ".upload-7-0.part",
             ".upload-99-3.part",
+            live.as_str(),
             "a.gcode",
             ".upload-x",
+            ".upload-x-1.part",
         ] {
             std::fs::write(d.join(n), "x").unwrap();
         }
-        assert_eq!(sweep_partials(&d), 2);
+        assert_eq!(sweep_partials_with(&d, &|p| p == me), 2);
         let mut left: Vec<String> = std::fs::read_dir(&d)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         left.sort();
-        assert_eq!(left, [".upload-1-2.part.d", ".upload-x", "a.gcode"]);
+        let mut want = vec![
+            live.clone(),
+            ".upload-7-2.part.d".to_string(),
+            ".upload-x".to_string(),
+            ".upload-x-1.part".to_string(),
+            "a.gcode".to_string(),
+        ];
+        want.sort();
+        assert_eq!(left, want);
+        // The real liveness check: this process is alive.
+        assert_eq!(sweep_partials(&d), 0);
+        assert!(d.join(&live).exists());
         assert_eq!(sweep_partials(&d.join("missing")), 0);
         std::fs::remove_dir_all(&d).unwrap();
     }

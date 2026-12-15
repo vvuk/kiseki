@@ -109,7 +109,7 @@ runs in three stages and stops at the first failure:
 
 1. **Build every image.** Each is saved, as `build` without `--device`
    saves it, right after its build: in a release package under
-   `builds/<release>/` (a saved image of exactly this build is used
+   `$KISEKI_DATA/firmware-builds/<release>/` (a saved image of exactly this build is used
    without building), or in `--out DIR` when given. In a checkout `--out`
    is required, and checked before anything builds. A failed build stops
    the run before any board is looked at.
@@ -419,8 +419,10 @@ image from before the build hash was split is refused unless you give
 
 `ks-fw` of a release package (see
 [Getting started](01-getting-started.md#installing-from-a-release-package))
-keeps every image it builds (`build`, `flash` and `debug-run`) in the package's
-`builds/<YYYYMMDD>-<release id>/` directory, named
+keeps every image it builds (`build`, `flash` and `debug-run`) in the
+`firmware-builds/<YYYYMMDD>-<release id>/` directory of the [data
+directory](01-getting-started.md#the-data-directory) (`$KISEKI_DATA`,
+else `$XDG_DATA_HOME/kiseki`, else `~/.local/share/kiseki`), named
 `<board>-<device>-<build hash>.elf` (and `.uf2` for an RP2040), with a
 `.key` file beside it that records everything that went into the build:
 the firmware source id (`ks-fw source-id` prints it: a digest of `fw/`,
@@ -429,28 +431,31 @@ resolved options (device id and bench options included), the features
 and cargo's arguments. The compiler and the computer that built the image
 are recorded too, but not compared. `YYYYMMDD` is the date the release
 package was built and the release id is the `id` line of its `RELEASE`
-file, so the directories sort by age and a newer release unpacked over an
-older one starts a new directory.
+file, so the directories sort by age and a newer release starts a new
+directory. Its cargo output goes to `fw-target/` in the same data
+directory (unless `CARGO_TARGET_DIR` or `build.target-dir` names
+another).
 
 `ks-fw flash` and `ks-fw debug-run` first look there. When the saved image's key
 is exactly this build's and the image is the one the key names, the tool
-says `using saved image builds/... (built with rustc ... on ...)` and flashes it as `--elf` would,
+says `using saved image firmware-builds/... (built with rustc ... on ...)` and flashes it as `--elf` would,
 identity check included, without running cargo (`--out DIR` copies the
 saved image there). Otherwise it builds the image, saves it over the old
 one and flashes it; a saved image that does not match (another device id
 or `--set`, an edited board file or firmware source, a damaged file, a
 key written by an older `ks-fw`) is named in a warning with the reason
 and rebuilt. When the
-build succeeds but saving fails (a read-only package directory), the tool
+build succeeds but saving fails (a read-only data directory), the tool
 warns and flashes anyway. `--force-rebuild` always builds (and replaces
 the saved image); it does not go with `--elf`. `--dry-run` says which it
 would do. A checkout (`cargo fw`) saves nothing and builds every time.
 `build` and `flash` without `--device` save every device's image the
-same way, in `--out DIR` instead of `builds/` when given (`flash` then
+same way, in `--out DIR` instead of `firmware-builds/` when given (`flash` then
 builds every image, `--out` is not searched for saved ones) ([Building
 firmware](04-building-firmware.md#from-a-printer-config)).
 
-Removing a `builds/` subdirectory, or all of `builds/`, is always safe:
+Removing a `firmware-builds/` subdirectory, or all of
+`firmware-builds/`, is always safe:
 the next flash builds the image again. Only the current release's
 directory is ever used, so the older ones (the lower dates) can go.
 
@@ -513,7 +518,7 @@ or `refused: <name>: <why>`; it exits with 1 when any was refused (the
 others are stored). It does not read the config: `flash` decides whether
 a stored image is the config's, and when the config changed since the
 request it says which line differs, like any other saved image. `flash`
-then prints `using saved image builds/... (built with rustc ... on ...,
+then prints `using saved image firmware-builds/... (built with rustc ... on ...,
 imported <time>)`.
 
 Both zips are refused whole when anything in them is not what the format
@@ -572,11 +577,14 @@ curl -H "Authorization: Bearer $(cat desk.token)" -T images.zip http://printer:8
 ```
 
 The daemon runs its package's own `ks-fw` for both (`build-request`, then
-`import` with `--origin "daemon token NAME from ADDRESS"`), so every check
-above applies unchanged; `flash` shows that origin with the image. The
+`import` with `--origin "daemon token NAME from ADDRESS"`), with
+`KISEKI_DATA` set to the daemon's data directory (`--data`, else the
+default), so every check above applies unchanged and the images land where
+`ks-fw flash` with the same data directory finds them; `flash` shows that origin with the image. The
 paths take the same token as the rest of the API (on loopback without
 `--require-token`, none; `--disable-web-auth` opens them like every other
-path): **anyone who may use the API may store an image** in `builds/`. Nothing
+path): **anyone who may use the API may store an image** in
+`firmware-builds/`. Nothing
 is flashed by an upload; the next `ks-fw flash` at the printer uses an
 image only when its key matches the config exactly.
 
@@ -589,7 +597,7 @@ whole, `413` past 128 MiB (counted on the bytes received, whatever the
 time; a second request for the request zip, `GET` or `HEAD`, is `429` too), `504` when `ks-fw` ran longer than 60 s (it is stopped), and `404`
 with code `unavailable` from a daemon that does not run from a release
 package (a checkout). The upload is staged in
-`<data>/firmware-upload/` and removed once `ks-fw` is done with it, and
+`<printer>/firmware-upload/` in the daemon's data directory and removed once `ks-fw` is done with it, and
 anything left there is removed when the daemon starts. The request is made
 from the config file as it is on disk now, not the config the daemon has
 loaded.

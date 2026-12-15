@@ -25,8 +25,9 @@
 //!   during an upload) is removed when the daemon starts.
 //!
 //! Every child: no shell (the program and its arguments as given), stdin
-//! closed, `NO_COLOR=1`, the daemon's working directory and environment
-//! otherwise; at most [`TOOL_TIME_LIMIT`] (killed past it), at most
+//! closed, `NO_COLOR=1`, `KISEKI_DATA` the daemon's data directory
+//! ([`FirmwareOptions::kiseki_data`]), the daemon's working directory and
+//! environment otherwise; at most [`TOOL_TIME_LIMIT`] (killed past it), at most
 //! [`OUTPUT_LIMIT`] of each output kept (the rest read and dropped).
 // A child process and the pipes it writes: real time only (the clock is
 // the real one; the waits go through it).
@@ -78,8 +79,14 @@ pub struct FirmwareOptions {
     pub board_dirs: Vec<PathBuf>,
     /// The daemon's `--include-dir`s.
     pub include_dirs: Vec<PathBuf>,
-    /// The daemon's data directory; staging is [`STAGING_DIR`] in it.
+    /// The printer's state directory in the data directory; staging is
+    /// [`STAGING_DIR`] in it.
     pub data: PathBuf,
+    /// The data directory itself (`--data`, else `$KISEKI_DATA`...),
+    /// given to every child as `KISEKI_DATA` so that `ks-fw import` stores
+    /// where this printer's `ks-fw flash` looks; `None`: the child takes
+    /// the daemon's environment as it is.
+    pub kiseki_data: Option<PathBuf>,
     /// The largest upload ([`kiseki_api::MAX_FIRMWARE_UPLOAD`]; tests make
     /// it smaller).
     pub max_upload: u64,
@@ -97,6 +104,7 @@ impl FirmwareOptions {
             board_dirs: Vec::new(),
             include_dirs: Vec::new(),
             data,
+            kiseki_data: None,
             max_upload: kiseki_api::MAX_FIRMWARE_UPLOAD,
             time_limit: TOOL_TIME_LIMIT,
         }
@@ -389,7 +397,11 @@ impl Firmware {
                 "the daemon is shutting down",
             )));
         }
-        let mut child = std::process::Command::new(&self.o.tool)
+        let mut cmd = std::process::Command::new(&self.o.tool);
+        if let Some(d) = &self.o.kiseki_data {
+            cmd.env(kiseki_config::data_dir::ENV, d);
+        }
+        let mut child = cmd
             .args(args)
             .env("NO_COLOR", "1")
             .stdin(std::process::Stdio::null())

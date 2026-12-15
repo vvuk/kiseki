@@ -18,7 +18,7 @@ export XDG_CONFIG_HOME=$HOME/.config XDG_DATA_HOME=$HOME/.local/share
 export XDG_CACHE_HOME=$HOME/.cache XDG_STATE_HOME=$HOME/.local/state
 export XDG_RUNTIME_DIR=$work/run
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
-unset KISEKI_YES KISEKI_SERVICE KISEKI_FORCE KISEKI_DIR KISEKI_VERSION KISEKI_CONFIG
+unset KISEKI_YES KISEKI_SERVICE KISEKI_FORCE KISEKI_DIR KISEKI_VERSION KISEKI_CONFIG KISEKI_DATA
 
 case $(uname -s)-$(uname -m) in
 Linux-x86_64) target=x86_64-unknown-linux-gnu.2.31 ;;
@@ -92,20 +92,22 @@ echo mine >"$HOME/kiseki/configs/printers/own.kdl"
 echo changed >"$HOME/kiseki/configs/printers/a.kdl"
 KISEKI_VERSION=v2 KISEKI_SERVICE=yes run
 check "upgrade" '[ "$("$HOME/kiseki/bin/ks-printer")" = v2 ] && [ "$("$HOME/kiseki.prev/bin/ks-printer")" = v1 ]'
-check "upgrade keeps builds, fw/target, own config" \
-    '[ -f "$HOME/kiseki/builds/x/img" ] && [ -f "$HOME/kiseki/fw/target/c" ] && [ -f "$HOME/kiseki/configs/printers/own.kdl" ]'
+check "upgrade keeps own config, not builds/ or fw/target (now in the data directory)" \
+    '[ ! -e "$HOME/kiseki/builds" ] && [ ! -e "$HOME/kiseki/fw/target" ] && [ -f "$HOME/kiseki/configs/printers/own.kdl" ]'
 check "an edited shipped config stays, the release's copy is beside it" \
     '[ "$(cat "$HOME/kiseki/configs/printers/a.kdl")" = changed ] && [ "$(cat "$HOME/kiseki/configs/printers/a.kdl.new")" = "shipped v2" ] && grep -q "a.kdl.new" "$work/out"'
 check "an unedited shipped config takes the release's copy" '[ "$(cat "$HOME/kiseki/configs/machines/m.kdl")" = "m v2" ] && [ ! -e "$HOME/kiseki/configs/machines/m.kdl.new" ]'
 unit=$HOME/.config/systemd/user/kiseki.service
 check "unit written, enabled not started (no config)" \
-    'grep -q "^ExecStart=$HOME/kiseki/bin/ks-printer serve" "$unit" && grep -q "^Environment=KISEKI_CONFIG=$HOME/.config/kiseki/printer.kdl$" "$unit" && grep -q "enable kiseki" "$work/sd.log" && ! grep -q -- "--now" "$work/sd.log"'
+    'grep -q "^ExecStart=$HOME/kiseki/bin/ks-printer serve" "$unit" && grep -q "^Environment=KISEKI_CONFIG=$HOME/.config/kiseki/printer.kdl$" "$unit" && grep -q "^Environment=KISEKI_DATA=$HOME/.local/share/kiseki$" "$unit" && grep -q "enable kiseki" "$work/sd.log" && ! grep -q -- "--now" "$work/sd.log"'
 
 mkdir -p "$HOME/.config/kiseki"
 touch "$HOME/.config/kiseki/printer.kdl"
 : >"$work/sd.log"
 KISEKI_VERSION=v1 KISEKI_FORCE=1 KISEKI_SERVICE=yes run
 check "force reinstall, unit with a config starts" 'grep -q -- "enable --now" "$work/sd.log"'
+KISEKI_VERSION=v1 KISEKI_FORCE=1 KISEKI_SERVICE=yes KISEKI_DATA=$HOME/kd run
+check "the unit names the data directory of the installing shell" 'grep -q "^Environment=KISEKI_DATA=$HOME/kd$" "$unit"'
 
 touch "$work/active"
 : >"$work/sd.log"
@@ -165,7 +167,7 @@ real_cp=$(command -v cp) real_mv=$(command -v mv)
 printf '#!/bin/sh\n[ -z "$FAKE_CP_FAIL" ] || exit 1\nexec %s "$@"\n' "$real_cp" >"$work/fakebin/cp"
 printf '#!/bin/sh\nfor a; do last=$a; done\nif [ "$last" = "$FAKE_MV_FAIL" ] && [ ! -e "$FAKE_MV_FAIL.once" ]; then touch "$FAKE_MV_FAIL.once"; exit 1; fi\nexec %s "$@"\n' "$real_mv" >"$work/fakebin/mv"
 chmod +x "$work/fakebin/cp" "$work/fakebin/mv"
-mkdir -p "$HOME/kiseki/builds/y"
+mkdir -p "$HOME/kiseki/marker/y"
 touch "$work/active"
 : >"$work/sd.log"
 PATH=$work/fakebin:$PATH FAKE_CP_FAIL=1 KISEKI_VERSION=v2 KISEKI_YES=1 run && ok=1 || ok=
@@ -174,7 +176,7 @@ check "failed copy: service started again, said so, old tree intact" \
 : >"$work/sd.log"
 PATH=$work/fakebin:$PATH FAKE_MV_FAIL=$HOME/kiseki KISEKI_VERSION=v2 KISEKI_YES=1 run && ok=1 || ok=
 check "failed swap: old tree restored, service started again" \
-    '[ -z "$ok" ] && [ "$("$HOME/kiseki/bin/ks-printer")" = v3 ] && [ -d "$HOME/kiseki/builds/y" ] && grep -q -- "--user start" "$work/sd.log" && grep -q restored "$work/out"'
+    '[ -z "$ok" ] && [ "$("$HOME/kiseki/bin/ks-printer")" = v3 ] && [ -d "$HOME/kiseki/marker/y" ] && grep -q -- "--user start" "$work/sd.log" && grep -q restored "$work/out"'
 rm -f "$work/active" "$HOME/kiseki.once"
 check "no temp dir left after the failures" '[ -z "$(ls -A "$HOME" | grep install)" ]'
 

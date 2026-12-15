@@ -50,11 +50,14 @@ without jj, as CI has: the commit). It unpacks to kiseki/:
                 shipped files
   LICENSE, RELEASE
 
-ks-fw adds builds/ when it first builds an image there: every image it
-builds, as builds/<YYYYMMDD>-<id>/<board>-<device>-<build hash>.elf with
-a .key file, which `ks-fw flash` and `ks-fw debug-run` then use instead of
-building again (fw/README.md). The directory comes from the `built` date
-and the `id` line of RELEASE; the key holds the firmware source id
+ks-fw saves every image it builds outside the package, in the data
+directory ($KISEKI_DATA, else $XDG_DATA_HOME/kiseki, else
+~/.local/share/kiseki), as
+firmware-builds/<YYYYMMDD>-<id>/<board>-<device>-<build hash>.elf with
+a .key file (its cargo target directory is fw-target/ there), which
+`ks-fw flash` and `ks-fw debug-run` then use instead of building again
+(fw/README.md). The directory comes from the `built` date and the `id`
+line of RELEASE; the key holds the firmware source id
 (`ks-fw source-id`: fw/, the crates and Cargo.toml, not fw/vendor/), so a
 package and a checkout of one source key their images alike.
 
@@ -90,7 +93,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$target" ] || { usage >&2; exit 2; }
-# The id becomes part of file names (and ks-fw's builds/ directory).
+# The id becomes part of file names (and of ks-fw's firmware-builds/
+# directory).
 case $id in
 *[!A-Za-z0-9._+-]*) echo "release: --id may only have letters, digits and ._+-: $id" >&2; exit 2 ;;
 esac
@@ -230,7 +234,8 @@ if [ -n "$vendor" ]; then
     rm -f "$out/vendor.toml" "$out/vendor.log"
 fi
 
-# ks-fw names its saved images' directory builds/<YYYYMMDD>-<id>/ after
+# ks-fw names its saved images' directory
+# $KISEKI_DATA/firmware-builds/<YYYYMMDD>-<id>/ after
 # the `id` and the date of `built` (UTC), and records the `id` in each
 # key as an info line (crates/kiseki-fwbuild/src/saved.rs): keep both.
 {

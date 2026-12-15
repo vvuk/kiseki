@@ -82,6 +82,7 @@ fn cmd_with(config: &Path, tmp: &Dir, run: &Dir, args: &[&str]) -> Command {
         .env("TMPDIR", &tmp.0)
         .env("XDG_RUNTIME_DIR", &run.0)
         .env_remove("KISEKI_LOCK_DIR")
+        .env_remove("KISEKI_DATA")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -187,6 +188,7 @@ fn global_config_serve_and_the_renamed_flags() {
         .env("XDG_CONFIG_HOME", tmp.0.join("xdg"))
         .env("KISEKI_CONFIG", c)
         .env_remove("KISEKI_LOCK_DIR")
+        .env_remove("KISEKI_DATA")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -211,6 +213,7 @@ fn global_config_serve_and_the_renamed_flags() {
         .env("XDG_CONFIG_HOME", tmp.0.join("xdg"))
         .env_remove("KISEKI_CONFIG")
         .env_remove("KISEKI_LOCK_DIR")
+        .env_remove("KISEKI_DATA")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -894,11 +897,19 @@ fn a_closed_stdout_and_stderr_end_by_the_shutdown_path() {
 /// but for that reason).
 #[test]
 fn a_real_one_shot_refuses_on_the_persisted_latch() {
-    let (tmp, rt, xdg) = (
+    let (tmp, rt, xdg, home) = (
         Dir::new("latch-t"),
         Dir::new("latch-r"),
         Dir::new("latch-x"),
+        Dir::new("latch-h"),
     );
+    // Every run with a scratch HOME: the one-shot also reads the latch at
+    // `$HOME/.local/share/kiseki` (review finding 1).
+    let cmd = |tmp: &Dir, rt: &Dir, args: &[&str]| {
+        let mut c = cmd(tmp, rt, args);
+        c.env("HOME", &home.0).env_remove("XDG_DATA_HOME");
+        c
+    };
     let dir = xdg.0.join("kiseki/ender3-skr-mini-test-fixture");
     std::fs::create_dir_all(&dir).unwrap();
     let latch = dir.join("estop-latched");
@@ -936,6 +947,97 @@ fn a_real_one_shot_refuses_on_the_persisted_latch() {
         text(&o)
     );
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+
+    // `KISEKI_DATA` names the data directory, over `XDG_DATA_HOME` (K-853).
+    let kd = Dir::new("latch-k");
+    let kdir = kd.0.join("ender3-skr-mini-test-fixture");
+    std::fs::create_dir_all(&kdir).unwrap();
+    std::fs::write(kdir.join("estop-latched"), "estop\n").unwrap();
+    let o = cmd(&tmp, &rt, &["exec", "M105"])
+        .env("XDG_DATA_HOME", &xdg.0)
+        .env("KISEKI_DATA", &kd.0)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("emergency-stop latch"), "{err}");
+    assert!(err.contains(kdir.to_str().unwrap()), "{err}");
+    std::fs::remove_file(kdir.join("estop-latched")).unwrap();
+
+    // Review finding 1: the daemon under the systemd user manager sees
+    // neither `KISEKI_DATA` nor `XDG_DATA_HOME` and keeps its latch at
+    // `$HOME/.local/share/kiseki`; a shell with either set still refuses.
+    let hdir = home
+        .0
+        .join(".local/share/kiseki/ender3-skr-mini-test-fixture");
+    std::fs::create_dir_all(&hdir).unwrap();
+    std::fs::write(hdir.join("estop-latched"), "estop\n").unwrap();
+    for (var, val) in [("KISEKI_DATA", &kd.0), ("XDG_DATA_HOME", &xdg.0)] {
+        let o = cmd(&tmp, &rt, &["exec", "M105"])
+            .env(var, val)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(3), "{var}: {}", text(&o));
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("emergency-stop latch"), "{var}: {err}");
+        assert!(err.contains(hdir.to_str().unwrap()), "{var}: {err}");
+    }
+    // And the one at `$XDG_DATA_HOME/kiseki` with `KISEKI_DATA` elsewhere.
+    std::fs::remove_file(hdir.join("estop-latched")).unwrap();
+    std::fs::write(&latch, "estop\n").unwrap();
+    let o = cmd(&tmp, &rt, &["exec", "M105"])
+        .env("XDG_DATA_HOME", &xdg.0)
+        .env("KISEKI_DATA", &kd.0)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains(latch.to_str().unwrap()),
+        "{}",
+        text(&o)
+    );
+}
+
+/// Review finding 2: before K-853 `--data DIR` named the printer's own
+/// directory, so a daemon kept its latch at `DIR/estop-latched[-sim]`. A
+/// run with `--data DIR` counts that file as set: it comes up latched
+/// (the latch is carried to `DIR/<printer>/`), says where the old file is,
+/// and never removes it.
+#[test]
+fn a_latch_of_the_old_data_layout_counts_as_set() {
+    let (tmp, rt, data) = (
+        Dir::new("oldlatch-t"),
+        Dir::new("oldlatch-r"),
+        Dir::new("oldlatch-d"),
+    );
+    let old = data.0.join("estop-latched-sim");
+    std::fs::write(&old, "estop from the API\n").unwrap();
+    let d = data.0.to_str().unwrap();
+    let o = cmd(&tmp, &rt, &["--sim", "--data", d, "exec", "M105"])
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(3), "{t}");
+    assert!(t.contains("faulted at start"), "{t}");
+    assert!(t.contains("old layout"), "{t}");
+    assert!(t.contains(old.to_str().unwrap()), "{t}");
+    assert_eq!(
+        std::fs::read_to_string(&old).unwrap(),
+        "estop from the API\n"
+    );
+    let new = data
+        .0
+        .join("ender3-skr-mini-test-fixture/estop-latched-sim");
+    let carried = std::fs::read_to_string(&new).unwrap();
+    assert!(carried.contains("estop from the API"), "{carried}");
+    // No old file: nothing carried, the run is not latched.
+    std::fs::remove_file(&old).unwrap();
+    std::fs::remove_file(&new).unwrap();
+    let o = cmd(&tmp, &rt, &["--sim", "--data", d, "exec", "M105"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(!new.exists());
 }
 
 /// Delta review finding 2: a panic in a one-shot thread that is neither the
@@ -988,7 +1090,9 @@ fn a_panic_in_any_oneshot_thread_halts_and_exits_70() {
             "{var}: {t}"
         );
         assert!(
-            data.0.join("estop-latched-sim").exists(),
+            data.0
+                .join("ender3-skr-mini-test-fixture/estop-latched-sim")
+                .exists(),
             "{var}: no latch: {:?}\n{t}",
             data.entries()
         );

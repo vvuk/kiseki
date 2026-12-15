@@ -32,19 +32,19 @@ use std::time::{Duration, Instant};
 fn base(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("kiseki-token-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(d.join("gcode")).unwrap();
+    std::fs::create_dir_all(d.join("files")).unwrap();
     d
 }
 
 /// A daemon whose config did not load (the server needs no machine) on
-/// the real clock, G-code files in `<base>/gcode`.
+/// the real clock, print files in `<base>/files`.
 fn daemon(base: &Path) -> Daemon {
     let (source, _) = kiseki_printer::sim_source(SimOptions::default());
     let opts = DaemonOptions::new(
         "broken",
         Err(vec!["broken.kdl:1:1: error: example".into()]),
         source,
-        base.join("gcode"),
+        base.join("files"),
     );
     Daemon::spawn(&kiseki_time::Clock::real(), opts).unwrap()
 }
@@ -238,7 +238,7 @@ fn without_a_token_only_the_web_app_and_the_auth_paths_answer() {
         "upload",
     );
     assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
-    assert_eq!(std::fs::read_dir(b.join("gcode")).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(b.join("files")).unwrap().count(), 0);
     want_401(
         http(addr, "GET /api/anything HTTP/1.1\r\nHost: x\r\n\r\n"),
         "other api",
@@ -580,7 +580,7 @@ fn an_authenticated_socket_stops_a_daemon_in_virtual_time() {
     });
     let d = Daemon::spawn(
         &clock,
-        DaemonOptions::new("fixture", Ok(cfg), source, b.join("gcode")),
+        DaemonOptions::new("fixture", Ok(cfg), source, b.join("files")),
     )
     .unwrap();
     let local = d.handle().client();
@@ -659,7 +659,9 @@ fn the_token_verbs_of_the_binary() {
     assert!(t.bytes().all(|c| c.is_ascii_hexdigit()));
     assert!(err.contains("shown only now"), "{err}");
     assert!(!err.contains(t), "the token is on stdout only");
-    let file = auth::token_file(&data);
+    // `--data` is the data directory: the printer's state is in a
+    // directory of the config's name, the print files beside it.
+    let file = auth::token_file(&data.join("ender3-skr-mini-test-fixture"));
     let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "{mode:o}");
     let (code, out, _) = run(&["token", "list"]);
@@ -701,7 +703,9 @@ fn the_token_verbs_of_the_binary() {
 fn a_token_file_error_reaches_stderr() {
     let b = base("stderr");
     let data = b.join("data");
-    let file = auth::token_file(&data);
+    // `--data` is the data directory: the printer's state is in a
+    // directory of the config's name, the print files beside it.
+    let file = auth::token_file(&data.join("ender3-skr-mini-test-fixture"));
     auth::add(&file, "phone").unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let sock = b.join("d.sock");

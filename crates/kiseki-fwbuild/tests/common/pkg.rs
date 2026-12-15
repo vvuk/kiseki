@@ -155,7 +155,23 @@ pub fn release_package(name: &str, release: Option<&str>) -> PathBuf {
     std::fs::canonicalize(&d).unwrap()
 }
 
-/// A cargo stand-in in `dir`: `metadata` names `dir/target`; `clippy` is
+/// The data directory (`KISEKI_DATA`) a test gives the `ks-fw` at `exe`:
+/// for a release package's (`<package>/bin/ks-fw`) the package itself, so
+/// its saved images are in `<package>/firmware-builds/` and nothing of
+/// this machine's data directory is read or written; else a path that is
+/// never made (a checkout's `ks-fw` saves nothing).
+pub fn data_dir_for(exe: &Path) -> PathBuf {
+    exe.parent()
+        .and_then(Path::parent)
+        .filter(|d| d.join("fw/Cargo.toml").is_file())
+        .map_or_else(
+            || PathBuf::from("/nonexistent/kiseki-data"),
+            Path::to_path_buf,
+        )
+}
+
+/// A cargo stand-in in `dir`: `metadata` names `dir/target`; every run
+/// logs its `CARGO_TARGET_DIR` to `dir/target-log`; `clippy` is
 /// logged and passes; `build` copies `dir/<options file name>.elf` (put
 /// there by the test for each device) to the path in
 /// `dir/<options file name>.dest`, so each device's build leaves its own
@@ -170,6 +186,7 @@ pub fn fake_cargo(dir: &Path) -> PathBuf {
             r#"#!/bin/sh
 D='{d}'
 echo "$1 $KISEKI_FW_BUILD_OPTIONS" >> "$D/log"
+echo "$1 $CARGO_TARGET_DIR" >> "$D/target-log"
 case "$1" in
 metadata) printf '{{"packages":[],"target_directory":"%s"}}\n' "$D/target" ;;
 clippy) exit 0 ;;
@@ -209,6 +226,7 @@ pub fn ks_fw_hermetic(
     let out = Command::new(exe)
         .current_dir(cwd)
         .env("CARGO", cargo)
+        .env("KISEKI_DATA", data_dir_for(exe))
         .env("NO_COLOR", "1")
         // the developer's own default printer config must not reach a line
         // that names no input (K-775)

@@ -223,5 +223,9 @@ fn a_panic_in_the_daemon_shutdown_halts_and_exits_70() {
     let err = std::fs::read_to_string(&errf).unwrap();
     assert_eq!(code.unwrap().code(), Some(70), "{err}");
     assert!(err.contains("thread `main` failed; halting"), "{err}");
-    assert!(data.join("estop-latched-sim").exists(), "no latch\n{err}");
+    assert!(
+        data.join("ender3-skr-mini-test-fixture/estop-latched-sim")
+            .exists(),
+        "no latch\n{err}"
+    );
 }

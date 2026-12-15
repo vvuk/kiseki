@@ -386,10 +386,17 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   the config; `flash` builds all, pre-checks all, then flashes each (CAN
   first), stopping at the first failure (user, 2026-12-14, K-735, K-761).
 - A packaged `ks-fw` saves every image it builds under
-  `builds/<YYYYMMDD>-<release id>/` with a key of everything that went into
+  `$KISEKI_DATA/firmware-builds/<YYYYMMDD>-<release id>/` with a key of everything that went into
   it, and reuses one only on an exact key match; a checkout saves nothing.
   The key holds a firmware source id (SHA-256 of the sources), not the
   toolchain (user, 2026-12-14, K-737).
+- One data directory for everything Kiseki makes at run time (user,
+  2026-12-15, K-853): `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else
+  `~/.local/share/kiseki`; ks-printer and ks-fw honour `KISEKI_DATA`
+  (ks-moonraker: K-854). It holds `firmware-builds/`, a package's firmware cargo
+  target `fw-target/`, the print files `files/` shared by all printers, and
+  per-printer state in `<printer>/`. Old locations are not migrated; the
+  installer carries only configs across upgrades.
 - Firmware built on another machine (user, 2026-12-14, K-PLAN-23): plain
   files (`build-request` zip on the printer, images zip back, `import`) and
   through the daemon (`ks-fw build --printer <url>`). The printer config

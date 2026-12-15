@@ -668,11 +668,13 @@ unknown argument. The checkout's alias is `cargo fw` (`build-fw` and
 `ks-fw` that found its tree beside its binary (`plan::package_root`, the
 same test as the tree above) and a `RELEASE` with `id` and `built` lines
 saves every image it builds (`build`, `flash`, `debug-run`; not `clippy`) as
-`<package>/builds/<YYYYMMDD>-<id>/<board>-<device>-<build hash, 16
-hex>.elf` (and `.uf2` for the RP2040; board mode's device is `main`), with
+`$KISEKI_DATA/firmware-builds/<YYYYMMDD>-<id>/<board>-<device>-<build
+hash, 16 hex>.elf` (the data directory, `kiseki_config::data_dir`:
+`$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else `~/.local/share/kiseki`,
+user decision 2026-12-15; and `.uf2` for the RP2040; board mode's device is `main`), with
 `<same stem>.key` beside it (`saved.rs`). `YYYYMMDD` is the package's
 build date (UTC, RELEASE's `built`), so the directories sort by age and a
-release unpacked over another starts an empty directory. The key (format
+new release starts an empty directory. The key (format
 2 since K-785) is everything that
 goes into the image, since the build hash leaves out the device id and
 most bench options (K-737 finding 2): `source <firmware source id>`,
@@ -711,7 +713,7 @@ never a wrong pair (and `check_prebuilt` never sees a config-hash-only
 difference on a saved image). `flash` and `debug-run` without `--elf` first plan
 without asking cargo for the target directory (the key leaves out the
 options file's path, which depends on it) and look up: a hit prints
-`using saved image builds/... (built with rustc <version> on <host>)`,
+`using saved image firmware-builds/... (built with rustc <version> on <host>)`,
 copies the files to `--out DIR` if given,
 and goes the `--elf` way (`plan::into_prebuilt`, the identity check of
 `flash::check_elf`, no cargo); a stale file is named in a warning and
@@ -721,7 +723,7 @@ and replaces the saved files; with `--elf` it is refused (clap).
 `--dry-run` prints `saved: ...` (whether a saved image would be used, or
 which file a build would write). A package without a readable RELEASE
 saves nothing (a warning). A checkout saves nothing. Nothing removes old
-saved images; removing any `builds/` directory is safe. An edit of the
+saved images; removing any `firmware-builds/` directory is safe. An edit of the
 package's own `fw/` or crates changes the source id: a miss, rebuilt.
 Not covered: another compiler (not in the key: an image of the same
 source and options built by another rustc is a hit), cargo configuration
@@ -729,7 +731,7 @@ outside the tree (`$CARGO_HOME/config.toml`, a `.cargo/config.toml`
 above the tree: `run::cargo_configs_outside`; recorded as `info
 cargo-config <path>` lines, not compared), and two concurrent
 builds in one package still share
-`fw/target` as before (a save of the other build's ELF is refused or, for
+the target directory as before (a save of the other build's ELF is refused or, for
 the same build hash, a miss on the next lookup). On a hit, `--out DIR`
 copies the saved ELF and makes the UF2 again from it (`kiseki-uf2` is
 outside the source id, so a saved `.uf2` may come from another `ks-fw`).
@@ -799,7 +801,10 @@ It loads the board, refuses a `simulated #true` board, takes crate, target,
 chip feature and profile from `kiseki_board::build_target`, writes the options
 file `<target dir>/kiseki-build/options-<hash of the text>.kdl` (only when
 the text changed, so an unchanged build is not rebuilt; the path is the
-cargo target directory: `fw/target`, or `CARGO_TARGET_DIR`), and runs cargo in
+cargo target directory: `fw/target`, or `CARGO_TARGET_DIR` or
+`build.target-dir`; a release package whose cargo names none uses
+`$KISEKI_DATA/fw-target` instead, `run::target_dir`, and the tool gives
+cargo the plan's directory as `CARGO_TARGET_DIR`), and runs cargo in
 `fw/` with `KISEKI_FW_BUILD_OPTIONS` set and the build variables
 (`KISEKI_FW_*`, which the tool owns; other `KISEKI_*` variables such as `KISEKI_VCAN` are
 passed) and the

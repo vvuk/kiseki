@@ -568,9 +568,12 @@ package root's `.cargo/config.toml` with `directory = "fw/vendor"`;
 `fw/` stays as in the checkout, so the firmware source id in the saved
 images' keys is the same vendored or not. The packaged `ks-fw` builds
 against the package (`fw/README.md`, "Which tree") and saves every image
-it builds in the package's `builds/<YYYYMMDD>-<id>/`, which `ks-fw flash`
-and `ks-fw debug-run` then use instead of building (`fw/README.md`, "Saved
-builds"; made on first use, not in the tarball).
+it builds in `firmware-builds/<YYYYMMDD>-<id>/` of the data directory
+(`$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else
+`~/.local/share/kiseki`; its cargo target directory is `fw-target/`
+there), which `ks-fw flash` and `ks-fw debug-run` then use instead of
+building (`fw/README.md`, "Saved builds"; made on first use, outside the
+package, so an upgrade carries nothing but configs).
 
 **Release workflow** (`.github/workflows/release.yml`, K-771): a pushed
 tag `v*` builds the package for `x86_64-unknown-linux-gnu.2.31`,

@@ -89,9 +89,9 @@ anything: what the config describes but no firmware can be built for.")]
     Exec(ExecArgs),
     /// Add, list or remove the API tokens (works whether or not the daemon runs).
     #[command(long_about = "\
-The API tokens in <data>/tokens (mode 0600), whether or not the daemon runs. A running \
-daemon reads the file again within a second (or at SIGHUP) and closes the connections of a \
-removed token. The config is not loaded; it names the default data directory.")]
+The API tokens in <data>/<printer>/tokens (mode 0600), whether or not the daemon runs. A \
+running daemon reads the file again within a second (or at SIGHUP) and closes the connections \
+of a removed token. The config is not loaded; its file name is the <printer>.")]
     Token {
         /// What to do.
         #[command(subcommand)]
@@ -159,7 +159,8 @@ pub enum TokenVerb {
 /// Where the token file is.
 #[derive(Args, Debug)]
 pub struct TokenAt {
-    /// The data directory (default $XDG_DATA_HOME/kiseki/<printer>/).
+    /// The data directory; the tokens are DIR/<printer>/tokens (default
+    /// $KISEKI_DATA, else $XDG_DATA_HOME/kiseki, else ~/.local/share/kiseki).
     #[arg(long, value_name = "DIR")]
     pub data: Option<PathBuf>,
 }
@@ -303,8 +304,10 @@ pub struct DaemonApi {
     /// The web app's files (default: the built web app, if found).
     #[arg(long = "static", value_name = "DIR")]
     pub static_dir: Option<PathBuf>,
-    /// The data directory: G-code files in DIR/gcode/, the job journal, the
-    /// latch, the tokens (default $XDG_DATA_HOME/kiseki/<printer>/).
+    /// The data directory: print files in DIR/files/ (shared by every
+    /// printer), the job journal, the latch and the tokens in DIR/<printer>/
+    /// (default $KISEKI_DATA, else $XDG_DATA_HOME/kiseki, else
+    /// ~/.local/share/kiseki).
     #[arg(long, value_name = "DIR")]
     pub data: Option<PathBuf>,
     /// No telemetry sampler and no monitor feed.

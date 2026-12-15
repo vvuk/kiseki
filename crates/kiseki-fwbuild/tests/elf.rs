@@ -465,7 +465,7 @@ fn only_the_stream_that_is_a_terminal_is_styled() {
 }
 
 /// A release package (bin/ks-fw beside fw/Cargo.toml and configs/): `flash`
-/// and `debug-run` take the saved image of the resolved build hash from builds/,
+/// and `debug-run` take the saved image of the resolved build hash from firmware-builds/,
 /// through the `--elf` identity check and with no cargo; `--force-rebuild`
 /// and a miss go to cargo (here a cargo that cannot run, so they fail
 /// there, having used no saved image).
@@ -497,13 +497,14 @@ fn a_package_flashes_its_saved_image() {
     let d = std::fs::canonicalize(&d).unwrap();
     let tool = plan_from(&d, &["flash", TRIDENT, "--device", "tool"]);
     let name = format!(
-        "builds/20261214-abcd1234-ef567890/btt-ebb36-v1.2-tool-{:016x}.elf",
+        "firmware-builds/20261214-abcd1234-ef567890/btt-ebb36-v1.2-tool-{:016x}.elf",
         tool.build_hash
     );
     let run = |extra: &[&str]| {
         let out = Command::new(d.join("bin/ks-fw"))
             .current_dir(&d)
             .env("CARGO", "/nonexistent/cargo-must-not-run")
+            .env("KISEKI_DATA", &d)
             .args(common::modern_strs(&[
                 "flash",
                 TRIDENT,
@@ -606,6 +607,7 @@ fn a_package_flashes_its_saved_image() {
     let out = Command::new(d.join("bin/ks-fw"))
         .current_dir(&d)
         .env("CARGO", "/nonexistent/cargo-must-not-run")
+        .env("KISEKI_DATA", &d)
         .args(common::modern_strs(&[
             "debug-run",
             TRIDENT,
@@ -691,13 +693,13 @@ fn saved_images_are_per_release() {
     let image = firmware_elf(tool.flash.app_start, 256, Some(tool.build_hash));
     let files = save_as(&pkg, &tool, &image).unwrap();
     let want = pkg
-        .join("builds/20261214-abcd1234-ef567890")
+        .join("firmware-builds/20261214-abcd1234-ef567890")
         .join(format!("btt-ebb36-v1.2-tool-{:016x}.elf", tool.build_hash));
     assert_eq!(files, std::slice::from_ref(&want));
     assert_eq!(
         saved::shown(&want),
         format!(
-            "builds/20261214-abcd1234-ef567890/btt-ebb36-v1.2-tool-{:016x}.elf",
+            "firmware-builds/20261214-abcd1234-ef567890/btt-ebb36-v1.2-tool-{:016x}.elf",
             tool.build_hash
         )
     );
@@ -735,9 +737,9 @@ fn saved_images_need_the_whole_key() {
     let tool = plan_from(&pkg, &["flash", TRIDENT, "--device", "tool"]);
     let main = plan_from(&pkg, &["flash", TRIDENT, "--device", "main"]);
     let image = firmware_elf(tool.flash.app_start, 256, Some(tool.build_hash));
-    // Miss: nothing saved yet, and builds/ not made by a lookup.
+    // Miss: nothing saved yet, and firmware-builds/ not made by a lookup.
     assert_eq!(found(&pkg, &tool), Found::Nothing);
-    assert!(!pkg.join("builds").exists());
+    assert!(!pkg.join("firmware-builds").exists());
     let files = save_as(&pkg, &tool, &image).unwrap();
     let elf = files[0].clone();
     let dir = elf.parent().unwrap().to_path_buf();
@@ -981,6 +983,7 @@ fn ks_fw(exe: &Path, cwd: &Path, cargo: &Path, v: &[&str]) -> (Option<i32>, Stri
     let out = Command::new(exe)
         .current_dir(cwd)
         .env("CARGO", cargo)
+        .env("KISEKI_DATA", common::pkg::data_dir_for(exe))
         .env("NO_COLOR", "1")
         // the developer's own default printer config must not reach a line
         // that names no input (K-775)
@@ -1268,9 +1271,9 @@ fn every_device_skips_simulated_ones() {
 }
 
 /// K-761, release package: without --out every device's image is saved
-/// under builds/<release>/ (and a later `flash --device` finds it); with
+/// under firmware-builds/<release>/ (and a later `flash --device` finds it); with
 /// --out the images go to DIR only, keyed with the release, and nothing is
-/// saved under builds/.
+/// saved under firmware-builds/.
 #[test]
 fn build_without_device_in_a_package() {
     let pkg = release_package("every", Some(RELEASE));
@@ -1287,7 +1290,7 @@ fn build_without_device_in_a_package() {
         &["build", TRIDENT, "--out", out.to_str().unwrap()],
     );
     assert_eq!(code, Some(0), "{text}\n{err}");
-    assert!(!pkg.join("builds").exists(), "{text}");
+    assert!(!pkg.join("firmware-builds").exists(), "{text}");
     for (_, p, _) in &staged {
         let stem = kiseki_fwbuild::saved::file_stem(p);
         let key = std::fs::read_to_string(out.join(format!("{stem}.key"))).unwrap();
@@ -1317,6 +1320,57 @@ fn build_without_device_in_a_package() {
         text.contains("built 2 of 2 devices (main, tool) into"),
         "{text}"
     );
+    let _ = std::fs::remove_dir_all(&pkg);
+}
+
+/// K-853 review finding 4: a package whose cargo reports its default
+/// `fw/target` builds in `$KISEKI_DATA/fw-target`: cargo is given that
+/// directory, the options file is written under it, and the image is
+/// found there.
+#[test]
+fn a_package_builds_in_the_data_directory() {
+    let pkg = release_package("fwtarget", Some(RELEASE));
+    let exe = pkg.join("bin/ks-fw");
+    // The stand-in in `fw/`: its `metadata` names `<package>/fw/target`,
+    // cargo's own default.
+    let fake = pkg.join("fw");
+    let cargo = fake_cargo(&fake);
+    let data = common::pkg::data_dir_for(&exe);
+    let moved = data.join(kiseki_fwbuild::run::PACKAGE_TARGET_DIR);
+    let staged = stage(&pkg, &fake, ENDER, &["main"]);
+    // `stage` planned with `fw/target`; the build goes to `moved`.
+    let (_, p, _) = &staged[0];
+    let rel = p.elf.strip_prefix(fake.join("target")).unwrap();
+    let b = p.options_path.file_name().unwrap().to_string_lossy();
+    std::fs::write(
+        fake.join(format!("{b}.dest")),
+        moved.join(rel).display().to_string(),
+    )
+    .unwrap();
+    let out = pkg.join("out");
+    let (code, text, err) = ks_fw(
+        &exe,
+        &pkg,
+        &cargo,
+        &[
+            "build",
+            ENDER,
+            "--device",
+            "main",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    let log = std::fs::read_to_string(fake.join("target-log")).unwrap();
+    assert!(log.contains(&format!("build {}", moved.display())), "{log}");
+    let opts = std::fs::read_to_string(fake.join("log")).unwrap();
+    assert!(
+        opts.contains(&format!("build {}", moved.display())),
+        "{opts}"
+    );
+    assert!(moved.join(rel).is_file());
+    assert!(!fake.join("target").exists());
     let _ = std::fs::remove_dir_all(&pkg);
 }
 
@@ -1577,7 +1631,7 @@ fn flash_without_device_saves_each_build_of_one_chip_before_the_next() {
 }
 
 /// K-735, release package: without --out the images are staged under
-/// builds/<release>/ and a saved image of exactly the build is used
+/// firmware-builds/<release>/ and a saved image of exactly the build is used
 /// (no cargo); then the pre-check refuses (no board here).
 #[test]
 fn flash_without_device_in_a_package_uses_saved_images() {
@@ -1603,7 +1657,7 @@ fn flash_without_device_in_a_package_uses_saved_images() {
     let (code, text, err) = ks_fw_hermetic(&exe, &pkg, &cargo, &fake, &["flash", ENDER]);
     assert_eq!(code, Some(2), "{text}\n{err}");
     assert_eq!(
-        text.matches("using saved image builds/").count(),
+        text.matches("using saved image firmware-builds/").count(),
         2,
         "{text}"
     );

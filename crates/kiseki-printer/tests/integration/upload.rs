@@ -22,7 +22,7 @@ fn rig(tag: &str) -> (Daemon, Server, PathBuf, PathBuf) {
     let base = std::env::temp_dir().join(format!("kiseki-upload-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    let dir = base.join("gcode");
+    let dir = base.join("files");
     let (source, _) = kiseki_printer::sim_source(SimOptions::default());
     let opts = DaemonOptions::new(
         "broken",

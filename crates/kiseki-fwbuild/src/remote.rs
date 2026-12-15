@@ -285,7 +285,7 @@ impl std::fmt::Display for Outcome {
 }
 
 /// Store every image of `images` that checks out into `dir` (a package's
-/// `builds/<release>/`), each with the `info` lines `extra` appended (and
+/// `$KISEKI_DATA/firmware-builds/<release>/`), each with the `info` lines `extra` appended (and
 /// any `info imported` or `info origin` line of the zip's key dropped):
 /// key format 2; the firmware source this package's (`source`; `release`
 /// its id, for the message); the stem the key's board, device and build

@@ -45,6 +45,7 @@ fn ks(
     let out = Command::new(exe)
         .current_dir(cwd)
         .env("CARGO", cargo)
+        .env("KISEKI_DATA", common::pkg::data_dir_for(exe))
         .env("NO_COLOR", "1")
         .env_remove("KISEKI_CONFIG")
         .env("XDG_CONFIG_HOME", cwd.join("no-xdg-config"))
@@ -142,7 +143,7 @@ fn round_trip_on_one_machine_flashes_without_cargo() {
         "{text}"
     );
     assert!(
-        !desk.join("builds").exists(),
+        !desk.join("firmware-builds").exists(),
         "the desktop saves nothing of a request"
     );
     // The desktop's board option points at its own copy of the boards;
@@ -170,7 +171,7 @@ fn round_trip_on_one_machine_flashes_without_cargo() {
     let (code, text, err) = p(&["flash", "--config", ENDER, "--dry-run"]);
     assert_eq!(code, Some(0), "{text}\n{err}");
     assert_eq!(
-        text.matches("using saved image builds/").count(),
+        text.matches("using saved image firmware-builds/").count(),
         2,
         "{text}"
     );
@@ -208,7 +209,7 @@ fn round_trip_on_one_machine_flashes_without_cargo() {
     assert!(err.contains("with --force-rebuild always builds"), "{err}");
     assert!(!err.contains("cannot run cargo"), "{err}");
     // Gone: refused before anything, both devices named.
-    std::fs::remove_dir_all(printer.join("builds")).unwrap();
+    std::fs::remove_dir_all(printer.join("firmware-builds")).unwrap();
     let (code, text, err) = p(&["flash", "--config", ENDER, "--dry-run"]);
     assert_eq!(code, Some(1), "{text}\n{err}");
     assert!(
@@ -230,6 +231,7 @@ fn round_trip_on_one_machine_flashes_without_cargo() {
         let out = Command::new(printer.join("bin/ks-fw"))
             .current_dir(&printer)
             .env("CARGO", cargo)
+            .env("KISEKI_DATA", &printer)
             .env("PATH", &bin)
             .env("NO_COLOR", "1")
             .env_remove("KISEKI_CONFIG")
@@ -704,7 +706,7 @@ fn a_custom_board_file_travels_and_builds_with_its_build_hash() {
 /// printer package (K-788): `GET /api/firmware/request` answers a zip
 /// `ks-fw` reads as the request of the daemon's config; the desktop builds
 /// it (cargo stand-in); `PUT /api/firmware/images` hands the images zip to
-/// the package's `ks-fw import`, which stores both images under `builds/`
+/// the package's `ks-fw import`, which stores both images under `firmware-builds/`
 /// with the daemon's origin; nothing stays staged; `flash` then uses them
 /// with no cargo.
 #[test]
@@ -793,7 +795,7 @@ fn the_daemon_serves_the_request_and_imports_the_images() {
     );
     assert_eq!(code, Some(0), "{text}\n{err}");
     assert_eq!(
-        text.matches("using saved image builds/").count(),
+        text.matches("using saved image firmware-builds/").count(),
         2,
         "{text}"
     );
@@ -817,7 +819,7 @@ impl DaemonRig {
         firmware: bool,
     ) -> DaemonRig {
         let data = printer.join("daemon-data");
-        std::fs::create_dir_all(data.join("gcode")).unwrap();
+        std::fs::create_dir_all(data.join("files")).unwrap();
         let (source, _) = kiseki_printer::sim_source(kiseki_machine::sim::SimOptions::default());
         let daemon = kiseki_printer::Daemon::spawn(
             &kiseki_time::Clock::real(),
@@ -825,18 +827,20 @@ impl DaemonRig {
                 "broken",
                 Err(vec!["broken.kdl:1:1: error: example".into()]),
                 source,
-                data.join("gcode"),
+                data.join("files"),
             ),
         )
         .unwrap();
         let fw = firmware.then(|| {
-            kiseki_printer::firmware::Firmware::new(kiseki_printer::firmware::FirmwareOptions::new(
+            let mut o = kiseki_printer::firmware::FirmwareOptions::new(
                 printer.join("bin/ks-fw"),
                 printer.join(ENDER),
                 data.clone(),
-            ))
-            .unwrap()
-            .0
+            );
+            // The package as the data directory, as `ks` gives its `ks-fw`
+            // (`common::pkg::data_dir_for`): the import stores there.
+            o.kiseki_data = Some(printer.to_path_buf());
+            kiseki_printer::firmware::Firmware::new(o).unwrap().0
         });
         let staging = fw.as_ref().map(|f| f.staging().to_path_buf());
         let srv = kiseki_printer::server::start(
@@ -1006,7 +1010,7 @@ fn build_printer_fetches_builds_and_uploads() {
     );
     assert_eq!(code, Some(0), "{text}\n{err}");
     assert_eq!(
-        text.matches("using saved image builds/").count(),
+        text.matches("using saved image firmware-builds/").count(),
         2,
         "{text}"
     );

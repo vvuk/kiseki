@@ -100,7 +100,7 @@ before or after the command) and the command's own arguments in any order:
 | `--telemetry` | Serve the monitor feed on the `--listen` port; see [below](#telemetry-and-the-monitor). |
 | `--quiet` | Print only errors and the final line. |
 | `--socket PATH`, `--listen ADDR[:PORT]` | Listen for clients (a bare IP address uses port 8780), so that `ks --socket PATH` can watch or cancel the run. |
-| `--data DIR` | The data directory. The default is a temporary one that is removed at exit. |
+| `--data DIR` | The [data directory](01-getting-started.md#the-data-directory) (print files in `DIR/files/`, this printer's state in `DIR/<printer>/`). The default is a temporary one that is removed at exit; on real devices the daemon's emergency-stop latch is still read from the default data directory. |
 
 ### Exit codes and signals
 

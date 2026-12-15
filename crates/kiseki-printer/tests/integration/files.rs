@@ -49,7 +49,7 @@ fn data_dir() -> PathBuf {
         DIRS.fetch_add(1, Ordering::SeqCst)
     ));
     let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(d.join("gcode")).unwrap();
+    std::fs::create_dir_all(d.join("files")).unwrap();
     d
 }
 
@@ -71,7 +71,7 @@ fn spawn_sim(clock: &Clock, seed: u64, data: &Path) -> (Daemon, kiseki_printer::
         "ender3-skr-mini-test-fixture",
         Ok(config()),
         source,
-        data.join("gcode"),
+        data.join("files"),
     );
     opts.job_status_interval = Duration::from_millis(100);
     opts.journal_file = Some(data.join("job.json"));
@@ -142,7 +142,7 @@ fn start_job(c: &LocalClient, file: &str) {
 #[test]
 fn estop_is_served_while_a_file_request_hangs() {
     let data = data_dir();
-    std::fs::write(data.join("gcode/a.gcode"), "G28\n").unwrap();
+    std::fs::write(data.join("files/a.gcode"), "G28\n").unwrap();
     let clock = kiseki_time::World::new(41);
     let d = spawn(&clock, 41, &data);
     let c = d.handle().client();
@@ -181,9 +181,9 @@ fn estop_is_served_while_a_file_request_hangs() {
 #[test]
 fn delete_refuses_the_running_jobs_file() {
     let data = data_dir();
-    std::fs::write(data.join("gcode/ring.gcode"), program(2)).unwrap();
-    std::fs::write(data.join("gcode/other.gcode"), "G28\n").unwrap();
-    std::fs::write(data.join("gcode/notes.txt"), "x").unwrap();
+    std::fs::write(data.join("files/ring.gcode"), program(2)).unwrap();
+    std::fs::write(data.join("files/other.gcode"), "G28\n").unwrap();
+    std::fs::write(data.join("files/notes.txt"), "x").unwrap();
     let clock = kiseki_time::World::new(42);
     let d = spawn(&clock, 42, &data);
     let c = d.handle().client();
@@ -230,7 +230,7 @@ fn delete_refuses_the_running_jobs_file() {
 #[test]
 fn a_restart_mid_print_reports_the_job_interrupted() {
     let data = data_dir();
-    std::fs::write(data.join("gcode/ring.gcode"), program(4)).unwrap();
+    std::fs::write(data.join("files/ring.gcode"), program(4)).unwrap();
     let jf = data.join("job.json");
     let clock = kiseki_time::World::new(43);
     let d = spawn(&clock, 43, &data);
@@ -290,7 +290,7 @@ fn a_corrupt_journal_does_not_stop_the_daemon() {
     let data = data_dir();
     let jf = data.join("job.json");
     std::fs::write(&jf, "{\"version\":1,\"status\":").unwrap();
-    std::fs::write(data.join("gcode/one.gcode"), "G1 X20 F3000\n").unwrap();
+    std::fs::write(data.join("files/one.gcode"), "G1 X20 F3000\n").unwrap();
     let clock = kiseki_time::World::new(46);
     let d = spawn(&clock, 46, &data);
     let c = d.handle().client();
@@ -326,7 +326,7 @@ fn a_corrupt_journal_does_not_stop_the_daemon() {
 #[test]
 fn a_stuck_journal_write_never_stalls_the_job() {
     let data = data_dir();
-    std::fs::write(data.join("gcode/ring.gcode"), program(3)).unwrap();
+    std::fs::write(data.join("files/ring.gcode"), program(3)).unwrap();
     let jf = data.join("job.json");
     let clock = kiseki_time::World::new(44);
     let d = spawn(&clock, 44, &data);
@@ -427,7 +427,7 @@ fn heat(c: &LocalClient, clock: &Clock, th: &std::sync::Mutex<kiseki_sim::SimThe
 #[test]
 fn shutdown_closes_the_machine_while_file_io_hangs() {
     let data = data_dir();
-    std::fs::write(data.join("gcode/a.gcode"), "G28\n").unwrap();
+    std::fs::write(data.join("files/a.gcode"), "G28\n").unwrap();
     let clock = kiseki_time::World::new(45);
     let (d, sim) = spawn_sim(&clock, 45, &data);
     let c = d.handle().client();
@@ -563,7 +563,7 @@ fn estop_is_not_blocked_by_a_recover_stuck_removing_the_latch_file() {
         "ender3-skr-mini-test-fixture",
         Ok(config()),
         source,
-        data.join("gcode"),
+        data.join("files"),
     );
     opts.latch_file = Some(latch.clone());
     let d = Daemon::spawn(&clock, opts).unwrap();
@@ -613,7 +613,7 @@ fn estop_is_not_blocked_by_a_recover_stuck_removing_the_latch_file() {
 #[test]
 fn job_start_is_refused_while_its_file_is_renamed_into_place() {
     let data = data_dir();
-    std::fs::write(data.join("gcode/ring.gcode"), program(2)).unwrap();
+    std::fs::write(data.join("files/ring.gcode"), program(2)).unwrap();
     let clock = kiseki_time::World::new(46);
     let d = spawn(&clock, 46, &data);
     let h = d.handle();

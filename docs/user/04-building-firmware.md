@@ -73,8 +73,9 @@ out of the same cargo target file:
   `<board>-<device>-<build hash>.elf` (and `.uf2` for the RP2040), with a
   `.key` file beside it, the names and key a release package uses for its
   saved images ([Where the image goes](#where-the-image-goes)).
-* no `--out`, in a release package: saved under the release's
-  `builds/<YYYYMMDD>-<release id>/`, where `flash` finds them.
+* no `--out`, in a release package: saved in the [data
+  directory](01-getting-started.md#the-data-directory) under
+  `firmware-builds/<YYYYMMDD>-<release id>/`, where `flash` finds them.
 * no `--out`, in a checkout: refused before anything builds; give
   `--out DIR` (or `--device NAME` for one image).
 
@@ -225,8 +226,10 @@ options.
 `<config>-<device>.elf` (board mode: `<board>-<link>.elf`). Without
 `--device`, `--out DIR` holds every device's image under its saved name
 (above). In a release package every image `ks-fw` builds is also saved
-under `builds/<YYYYMMDD>-<release id>/` (with `--device`, or without it
-and without `--out`); `ks-fw flash --help` describes the saved images.
+under `firmware-builds/<YYYYMMDD>-<release id>/` in the data directory
+(with `--device`, or without it and without `--out`); its cargo output
+goes to `fw-target/` there instead of `fw/target/` (the table's paths
+then start with that directory); `ks-fw flash --help` describes the saved images.
 `cargo fw flash` uses the image directly; see
 [Flashing](05-flashing.md). A printer that cannot build Rust gets its
 images from another machine with `ks-fw build-request`, `ks-fw build

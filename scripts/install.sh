@@ -13,6 +13,10 @@ set -euo pipefail
 usage() {
     cat <<'EOF'
 Installs the latest Kiseki release package into ~/kiseki, or upgrades it.
+An upgrade carries over the configs you changed or added; saved firmware
+images, the firmware build cache and print files live in the data
+directory ($KISEKI_DATA, else $XDG_DATA_HOME/kiseki or ~/.local/share/kiseki),
+which it leaves alone.
 
 Environment:
   KISEKI_VERSION   release tag to install (default: the latest release)
@@ -265,16 +269,10 @@ main() {
     fi
 
     if [ -n "$old_id" ]; then
-        # What the user made goes into the new tree first; the old one is
-        # untouched until the two renames.
-        local f
-        for f in builds fw/target; do
-            if [ -d "$dir/$f" ]; then
-                mkdir -p "$new/$(dirname "$f")"
-                rm -rf "${new:?}/$f"
-                cp -a "$dir/$f" "$new/$f"
-            fi
-        done
+        # The user's configs go into the new tree first; the old one is
+        # untouched until the two renames. Saved images and the firmware
+        # build cache live in the data directory ($KISEKI_DATA, else
+        # ~/.local/share/kiseki), outside the tree: nothing else to carry.
         if [ -d "$dir/configs" ]; then
             carry_configs "$dir" "$new" "$tmp/edited"
         fi
@@ -299,8 +297,17 @@ main() {
         [ "$os" != Linux ] || [ "$rc" != 0 ] || say "systemctl not found: no service installed"
         return 0
     fi
-    local cfgdir unit cfg
+    local cfgdir unit cfg data
     case ${XDG_CONFIG_HOME:-} in /*) cfgdir=$XDG_CONFIG_HOME ;; *) cfgdir=$HOME/.config ;; esac
+    # The data directory as the programs resolve it (kiseki_config
+    # data_dir), written into the unit: the systemd user manager reads no
+    # shell profile, and the daemon must keep its latch where a one-shot
+    # from this shell looks.
+    if [ -n "${KISEKI_DATA:-}" ]; then data=$KISEKI_DATA
+    elif [ -n "${XDG_DATA_HOME:-}" ]; then data=$XDG_DATA_HOME/kiseki
+    else data=$HOME/.local/share/kiseki
+    fi
+    case $data in /*) ;; *) data=$PWD/$data ;; esac
     unit=$cfgdir/systemd/user/kiseki.service
     cfg=$cfgdir/kiseki/printer.kdl
     local want=
@@ -318,8 +325,8 @@ main() {
         if [ -e "$unit" ] && ! grep -q '^# Written by scripts/install.sh' "$unit"; then
             say "$unit exists and was not written by this script; left alone"
         else
-            case $dir$cfg in
-            *[[:space:]%\$\\\"\']*) die "the unit cannot name $dir or $cfg (white space, % \$ \\ \" ' are special to systemd)" ;;
+            case $dir$cfg$data in
+            *[[:space:]%\$\\\"\']*) die "the unit cannot name $dir, $cfg or $data (white space, % \$ \\ \" ' are special to systemd)" ;;
             esac
             mkdir -p "$(dirname "$unit")"
             cat >"$unit" <<EOF
@@ -336,6 +343,9 @@ After=network.target
 Type=simple
 WorkingDirectory=$dir
 Environment=KISEKI_CONFIG=$cfg
+# The data directory (print files, latch, tokens, firmware builds) this
+# script resolved; a shell that runs ks-printer or ks-fw must see the same.
+Environment=KISEKI_DATA=$data
 ExecStart=$dir/bin/ks-printer serve --board-dir $dir/configs/boards
 # SIGTERM cancels a job and shuts the machine down (heaters off).
 KillSignal=SIGTERM

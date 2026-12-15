@@ -55,7 +55,7 @@
 //!   opens the port); anyone who can reach the port, or any page a
 //!   browser on the network opens, controls the printer.
 //! * `token add NAME | list | remove NAME`: the token file
-//!   `<data>/tokens` (mode 0600), whether or not the daemon runs; `add`
+//!   `<data>/<printer>/tokens` (mode 0600), whether or not the daemon runs; `add`
 //!   prints the new token once. A running daemon reads the file again
 //!   within a second (or at SIGHUP) and closes the connections of a
 //!   removed token.
@@ -70,12 +70,17 @@
 //!   feed's history, N MB (default 32, 4 to 1024). `--no-telemetry`: no
 //!   sampler and no feed; the two paths answer `404`. `--no-listen`: no
 //!   feed (nothing could read it).
-//! * `--data DIR`: the data directory (default
-//!   `$XDG_DATA_HOME/kiseki/<printer>/`); G-code files are in `DIR/gcode/`
-//!   (uploads: `PUT /api/files/NAME` on the TCP port), the job journal is
-//!   `DIR/job.json` (`job-sim.json` with `--sim`): a job the daemon was
-//!   stopped in is reported `interrupted` at the next start, never
-//!   resumed.
+//! * `--data DIR`: the data directory (default `$KISEKI_DATA`, else
+//!   `$XDG_DATA_HOME/kiseki`, else `~/.local/share/kiseki`:
+//!   `kiseki_config::data_dir`, user decision 2026-12-15). The print files
+//!   are in `DIR/files/`, shared by every printer (uploads: `PUT
+//!   /api/files/NAME` on the TCP port); the printer's state is in
+//!   `DIR/<printer>/`: the tokens, the latch, the firmware upload staging
+//!   and the job journal `job.json` (`job-sim.json` with `--sim`): a job
+//!   the daemon was stopped in is reported `interrupted` at the next
+//!   start, never resumed. A relative `DIR` is made absolute. A latch
+//!   file of the layout before K-853 (`DIR/estop-latched[-sim]`) counts
+//!   as set ([`carry_old_latch`]).
 //! * `--telemetry` (one-shots only, with `--listen`): the monitor's feed
 //!   on the one-shot's port, for `ks monitor` (the daemon has it
 //!   by default).
@@ -572,16 +577,22 @@ fn printer_name(config: &std::path::Path) -> String {
         .to_string()
 }
 
-/// `token add|list|remove`: on `<data>/tokens`, the daemon's data
-/// directory (`--data`, else the default for the config's printer). The
-/// config itself is not loaded.
+/// `token add|list|remove`: on `<data>/<printer>/tokens`, the daemon's
+/// (`--data`, else the default data directory). The config itself is not
+/// loaded.
 fn token_cmd(o: &Opts, verb: &TokenCmd) -> i32 {
     use kiseki_printer::auth;
-    let data = o
+    let root = o
         .data
         .clone()
-        .unwrap_or_else(|| default_data(&printer_name(&o.config)));
-    let path = auth::token_file(&data);
+        .map_or_else(kiseki_config::data_dir, kiseki_config::data_dir::absolute);
+    let path = match state_dir(&root, &printer_name(&o.config)) {
+        Ok(d) => auth::token_file(&d),
+        Err(e) => {
+            error_line(&format!("ks-printer: {e}"));
+            return oneshot::EXIT_FAILED;
+        }
+    };
     let r = match verb {
         TokenCmd::Add(name) => auth::add(&path, name).map(|t| {
             // The token alone on stdout (for a script); how to use it on
@@ -624,19 +635,16 @@ fn token_required(listen: &str, require: bool) -> bool {
             .is_ok_and(|mut a| a.any(|a| server::is_exposed(&a)))
 }
 
-/// `$XDG_DATA_HOME/kiseki/<printer>` (else `~/.local/share/...`, else the
-/// temporary directory).
-fn default_data(printer: &str) -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|d| !d.is_empty())
-                .map(|h| PathBuf::from(h).join(".local/share"))
-        })
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("kiseki").join(printer)
+/// The directory of one printer's state (tokens, latch, job journal,
+/// firmware staging) in the data directory `root`
+/// ([`kiseki_config::data_dir::printer_dir`]).
+fn state_dir(root: &std::path::Path, printer: &str) -> Result<PathBuf, String> {
+    kiseki_config::data_dir::printer_dir(root, printer)
+}
+
+/// The print files in the data directory `root`, shared by every printer.
+fn files_dir(root: &std::path::Path) -> PathBuf {
+    root.join(kiseki_config::data_dir::FILES)
 }
 
 /// The banner and the config this run uses (`docs/development.md`, "CLI
@@ -665,6 +673,12 @@ fn show_diagnostics(ds: &[kiseki_kdl::Diagnostic], level: kiseki_term::Level) {
 fn error_line(message: &str) {
     use kiseki_term::Term as _;
     kiseki_term::StdTerm::stderr().message(&kiseki_term::Message::error(message));
+}
+
+/// A warning line of the program itself (yellow, one line).
+fn warn_line(message: &str) {
+    use kiseki_term::Term as _;
+    kiseki_term::StdTerm::stderr().message(&kiseki_term::Message::warning(message));
 }
 
 /// The lines of a config error, for the API and the daemon's state (never
@@ -745,20 +759,39 @@ fn run(o: Opts) -> Result<i32, String> {
     let private = oneshot && o.data.is_none();
     // On real devices it still honours the daemon's persisted latch: read
     // only, refused before any device is opened (user decision 2026-12-03).
+    // Fails closed: the latch at every data directory a daemon could have
+    // chosen (`$KISEKI_DATA`, `$XDG_DATA_HOME/kiseki`, `$HOME/...`), since
+    // a daemon under the systemd user manager may see less of the
+    // environment than this shell.
     if private && !o.sim {
-        let latch = latch_file(&default_data(&printer), false);
-        if let Err(e) = oneshot::check_persisted_latch(&latch) {
-            error_line(&format!("ks-printer: {e}"));
-            return Ok(oneshot::EXIT_NOT_READY);
+        for root in kiseki_config::data_dir::candidates() {
+            let latch = latch_file(&state_dir(&root, &printer)?, false);
+            if let Err(e) = oneshot::check_persisted_latch(&latch) {
+                error_line(&format!("ks-printer: {e}"));
+                return Ok(oneshot::EXIT_NOT_READY);
+            }
         }
     }
-    let data = match &o.data {
-        Some(d) => d.clone(),
+    // `root` is the data directory (`--data` names it), `data` this
+    // printer's state in it.
+    let root = match &o.data {
+        Some(d) => kiseki_config::data_dir::absolute(d.clone()),
         None if private => make_private_dir()?,
-        None => default_data(&printer),
+        None => kiseki_config::data_dir(),
     };
-    let gcode_dir = data.join("gcode");
-    std::fs::create_dir_all(&gcode_dir).map_err(|e| format!("{}: {e}", gcode_dir.display()))?;
+    let data = state_dir(&root, &printer)?;
+    if !private {
+        // A latch of the layout before K-853 (`--data` named the printer's
+        // own directory) counts as set.
+        if let Err(e) = carry_old_latch(&root, &data, o.sim) {
+            error_line(&format!("ks-printer: {e}"));
+            return Ok(oneshot::EXIT_FAILED);
+        }
+    }
+    let gcode_dir = files_dir(&root);
+    for d in [&gcode_dir, &data] {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
     // The API tokens: checked before anything runs, so a port that needs
     // one and has none never starts a bring-up.
     let tokens = kiseki_printer::auth::Tokens::open(&kiseki_printer::auth::token_file(&data));
@@ -1139,6 +1172,7 @@ fn run(o: Opts) -> Result<i32, String> {
                     std::fs::canonicalize(&o.config).unwrap_or_else(|_| o.config.clone()),
                     data.clone(),
                 );
+                fo.kiseki_data = Some(root.clone());
                 fo.board_dirs = o.board_dirs.clone();
                 fo.include_dirs = o.include_dirs.clone();
                 match kiseki_printer::firmware::Firmware::new(fo) {
@@ -1192,7 +1226,7 @@ fn run(o: Opts) -> Result<i32, String> {
     };
     errln!();
     errln!("Printer `{printer}`");
-    errln!("G-code files in {}", gcode_dir.display());
+    errln!("Print files in {}", gcode_dir.display());
     // The addresses as a block: the labels right-aligned on the longest
     // one, bold, each address on its own line.
     let mut rows: Vec<(&str, String)> = Vec::new();
@@ -1385,6 +1419,57 @@ fn panic_in_thread(name: &str) {
         .name(name.into())
         .spawn(|| panic!("injected (KISEKI_TEST_PANIC_*)"))
         .map(std::thread::JoinHandle::join);
+}
+
+/// A latch file of the layout before K-853 at `root/estop-latched[-sim]`
+/// (when `--data` named the printer's own directory) counts as set: its
+/// reason, with where it is, is written to the printer's latch file in
+/// `data` when that has none, so the daemon comes up latched. It is never
+/// removed here, so the daemon comes up latched on every start until the
+/// user clears or moves it (told on stderr). `Err` only when the latch
+/// cannot be written (the run must not start unlatched).
+fn carry_old_latch(
+    root: &std::path::Path,
+    data: &std::path::Path,
+    sim: bool,
+) -> Result<(), String> {
+    let old = latch_file(root, sim);
+    if std::fs::symlink_metadata(&old).is_err() {
+        return Ok(());
+    }
+    let why = match std::fs::read_to_string(&old) {
+        Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
+        Ok(_) => "emergency stop".to_string(),
+        Err(e) => format!("unreadable ({e}), assumed latched"),
+    };
+    let new = latch_file(data, sim);
+    warn_line(&format!(
+        "ks-printer: an emergency-stop latch of the old layout is set ({}: {why}): \
+         the printer comes up latched; once the stop is dealt with, remove that file \
+         (or move it to {}) and run `ks recover`",
+        old.display(),
+        new.display()
+    ));
+    if std::fs::symlink_metadata(&new).is_ok() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(data)
+        .and_then(|()| {
+            std::fs::write(
+                &new,
+                format!(
+                    "{why} (old-layout latch file {}: remove it)\n",
+                    old.display()
+                ),
+            )
+        })
+        .map_err(|e| {
+            format!(
+                "{}: {e}: the old-layout latch {} could not be carried",
+                new.display(),
+                old.display()
+            )
+        })
 }
 
 /// The latch file in the data directory: the simulator keeps its own, so

@@ -85,9 +85,42 @@ pub fn cargo_configs_outside(repo: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The cargo target directory of a release package's firmware builds,
+/// under the data directory ([`kiseki_config::data_dir`]).
+pub const PACKAGE_TARGET_DIR: &str = "fw-target";
+
 /// Where cargo puts the build of `fw/`: asked of cargo, so that
-/// `CARGO_TARGET_DIR` and a `build.target-dir` in any config are honoured.
+/// `CARGO_TARGET_DIR` and a `build.target-dir` in any config are honoured;
+/// when neither moves it, a release package builds in
+/// `$KISEKI_DATA/fw-target` ([`package_target`]), a checkout in `fw/target`.
 pub fn target_dir(repo: &Path) -> Result<PathBuf, String> {
+    let reported = cargo_target_dir(repo)?;
+    let exe = std::env::current_exe().ok();
+    let packaged = crate::plan::package_root(exe.as_deref())
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .is_some_and(|p| p == repo);
+    Ok(package_target(
+        repo,
+        reported,
+        packaged,
+        &kiseki_config::data_dir(),
+    ))
+}
+
+/// The target directory of the tree at `repo` given the one cargo reports:
+/// in a release package (`packaged`) cargo's default `fw/target` becomes
+/// [`PACKAGE_TARGET_DIR`] in the data directory `data`; anything else (a
+/// checkout, or a directory the caller chose) stays.
+pub fn package_target(repo: &Path, reported: PathBuf, packaged: bool, data: &Path) -> PathBuf {
+    if packaged && reported == repo.join("fw/target") {
+        data.join(PACKAGE_TARGET_DIR)
+    } else {
+        reported
+    }
+}
+
+/// `target_directory` of `cargo metadata` in `fw/`.
+fn cargo_target_dir(repo: &Path) -> Result<PathBuf, String> {
     let out = cargo_command(repo)
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .output()
@@ -109,6 +142,9 @@ pub fn run(plan: &Plan, repo: &Path, out: Option<&Path>) -> Result<(), String> {
     write_options(plan)?;
     let mut cmd = cargo_command(repo);
     cmd.args(&plan.cargo_args);
+    // The plan's target directory, which a package moves out of the tree
+    // ([`target_dir`]); in a checkout the one cargo chose anyway.
+    cmd.env("CARGO_TARGET_DIR", &plan.target_dir);
     for (k, v) in &plan.env_set {
         cmd.env(k, v);
     }
@@ -202,5 +238,29 @@ fn check_stack_frames(repo: &Path, elf: &Path) -> Result<(), String> {
              (fw/README.md, \"Sovol Zero toolhead (STM32F103)\")",
             script.display()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// K-853 review finding 4: only a package's cargo default moves.
+    #[test]
+    fn a_package_builds_in_the_data_directory_unless_told_otherwise() {
+        let (repo, data) = (Path::new("/pkg"), Path::new("/data"));
+        let default = repo.join("fw/target");
+        // Packaged, cargo's default: moved to the data directory.
+        assert_eq!(
+            package_target(repo, default.clone(), true, data),
+            data.join(PACKAGE_TARGET_DIR)
+        );
+        // Packaged, a directory the user chose: kept.
+        assert_eq!(
+            package_target(repo, PathBuf::from("/t"), true, data),
+            PathBuf::from("/t")
+        );
+        // A checkout: kept.
+        assert_eq!(package_target(repo, default.clone(), false, data), default);
     }
 }

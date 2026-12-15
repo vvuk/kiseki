@@ -516,7 +516,7 @@ mod tests {
             let root = std::env::temp_dir()
                 .join(format!("ks-moonraker-meta-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(root.join("gcode")).unwrap();
+            std::fs::create_dir_all(root.join("files")).unwrap();
             std::fs::create_dir_all(root.join("data")).unwrap();
             Dirs { root }
         }
@@ -524,7 +524,7 @@ mod tests {
         fn files(&self) -> Files {
             let files = Files::new(&Options::default());
             files.refresh_dir(&Some(
-                self.root.join("gcode").to_string_lossy().into_owned(),
+                self.root.join("files").to_string_lossy().into_owned(),
             ));
             files
         }
@@ -534,7 +534,7 @@ mod tests {
         }
 
         fn write(&self, name: &str, text: &str) {
-            std::fs::write(self.root.join("gcode").join(name), text).unwrap();
+            std::fs::write(self.root.join("files").join(name), text).unwrap();
         }
     }
 
@@ -862,7 +862,7 @@ mod tests {
         .unwrap();
         std::os::unix::fs::symlink(
             d.root.join("real.txt"),
-            d.root.join("gcode").join("l.gcode"),
+            d.root.join("files").join("l.gcode"),
         )
         .unwrap();
         let files = d.files();

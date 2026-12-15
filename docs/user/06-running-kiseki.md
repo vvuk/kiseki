@@ -18,7 +18,7 @@ Using config: configs/printers/ender3-skr-mini-test-fixture.kdl
 sim: virtual time, paced at 1x real time
 
 Printer `ender3-skr-mini-test-fixture`
-G-code files in /home/you/.local/share/kiseki/ender3-skr-mini-test-fixture/gcode
+Print files in /home/you/.local/share/kiseki/files
       api: /run/user/1000/kiseki.sock (mode 0600)
       api: ws://127.0.0.1:8780/api/ws
 telemetry: http://127.0.0.1:8780/#/monitor
@@ -105,7 +105,7 @@ commands, `ks-printer serve --help` the daemon's options grouped, and
 | `--static DIR` | the built web pages | `web/dist` |
 | `--no-telemetry` | no telemetry: no sampler, no Monitor page feed | on |
 | `--telemetry-history-mb N` | memory for the Monitor page's history, MB (4 to 1024; not with `--no-listen`, which serves no Monitor page) | 32 |
-| `--data DIR` | the data directory; G-code files are in `DIR/gcode/` | `$XDG_DATA_HOME/kiseki/<printer>/` |
+| `--data DIR` | the [data directory](01-getting-started.md#the-data-directory): print files in `DIR/files/` (shared by every printer), this printer's tokens, latch and job journal in `DIR/<printer>/` | `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else `~/.local/share/kiseki` |
 | `--no-rt` | do not ask for real-time thread priority | asked for |
 
 The simulation options and the remaining G-code options are the same as
@@ -348,7 +348,8 @@ stop: type `estop` and press Enter.
 
 ## Printing
 
-A print starts from a file in the data directory's `gcode/` folder. Put
+A print starts from a file in the data directory's `files/` folder,
+which every printer using that data directory shares. Put
 files there with `ks upload`, the web page's Files panel, any HTTP
 client, or `cp`:
 
@@ -360,7 +361,10 @@ ks print small-print.gcode
 
 * File names end in `.gcode`, `.gco` or `.g`, contain no path and do not
   start with a dot. A file can be at most 256 MiB.
-* The file of the running job cannot be replaced or deleted.
+* The file of the running job cannot be replaced or deleted through this
+  printer's daemon. Another printer's daemon using the same data
+  directory does not know that job: a file it replaces or deletes is
+  only unlinked, the running job keeps reading what it opened.
 * After a crash or power cut, the next start shows the job as
   `interrupted`, with the line it reached. A job is never resumed
   automatically.
@@ -1170,8 +1174,9 @@ ks-printer token list --config printer.kdl          # names only
 ks-printer token remove --config printer.kdl laptop
 ```
 
-The tokens are in `tokens` in the data directory (`--data`, default
-`$XDG_DATA_HOME/kiseki/<printer>/`), one `NAME TOKEN` per line, mode
+The tokens are in `<printer>/tokens` in the data directory (`--data`,
+default `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else
+`~/.local/share/kiseki`; `<printer>` is the config file's name), one `NAME TOKEN` per line, mode
 0600. The commands work whether or not the daemon runs, and take a lock,
 so two `token` commands at the same moment cannot lose one of them. A
 token is exactly 64 hex characters, what `token add` prints; a name has

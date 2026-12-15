@@ -30,6 +30,10 @@ WorkingDirectory=%h/kiseki
 # not beside it, --include-dir):
 #   ExecStart=... ks-printer serve --config %h/printer/my-printer.kdl --board-dir %h/kiseki/configs/boards
 ExecStart=%h/kiseki/target/release/ks-printer serve --config configs/printers/my-printer.kdl
+# The data directory (print files, latch, tokens, saved firmware): the
+# user manager reads no shell profile, so if your shell sets KISEKI_DATA,
+# set the same value here (docs/user/01-getting-started.md).
+#   Environment=KISEKI_DATA=%h/.local/share/kiseki
 # SIGTERM: a running job is cancelled, the machine shut down (heaters
 # off, every device halted, motors released), the socket removed. The
 # daemon's own shutdown is bounded (about 5 s plus the machine shutdown);
