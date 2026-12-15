@@ -197,6 +197,65 @@ impl Board {
         Ok(b)
     }
 
+    /// The merged board file of `path` (its `based-on` chain merged,
+    /// `remove`s applied, bases looked up as [`Board::load`] does) as KDL
+    /// text, each line with a `// file:line` comment of where it was
+    /// written (`ks-device board check --effective`). Only the reading and
+    /// the merge run. Saved as `<id>.board.kdl` it loads to the same board.
+    pub fn effective(path: impl AsRef<Path>) -> Result<String, Error> {
+        let path = path.as_ref();
+        let id = board_id(path).map_err(|d| Error(vec![d]))?;
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let mut map = kiseki_kdl::SourceMap::new();
+        let mut layers = Vec::new();
+        let search = [dir.clone()];
+        read_files(
+            path,
+            &id,
+            &search,
+            &mut Vec::new(),
+            &mut map,
+            &mut layers,
+            &mut Vec::new(),
+        )?;
+        let mut ctx = Ctx::with_map(map.clone());
+        let mut merged = Vec::new();
+        for layer in layers {
+            kiseki_kdl::merge_layer(
+                &mut ctx,
+                &parse::MERGE_RULES,
+                &mut merged,
+                layer,
+                "the base",
+            );
+        }
+        if !ctx.errors.is_empty() {
+            return Err(Error(ctx.errors));
+        }
+        let show_file =
+            |f: &Path| -> String { f.strip_prefix(&dir).unwrap_or(f).display().to_string() };
+        let body = kiseki_kdl::effective::render(
+            &merged,
+            &kiseki_kdl::effective::Render {
+                map: &map,
+                show_file: &show_file,
+                rewrite: &|_, _, _, _| None,
+            },
+        );
+        Ok(format!(
+            "// The effective board file of {}:\n\
+             // its `based-on` chain merged into one, `remove`s applied\n\
+             // (`ks-device board check --effective`). Each line ends with the\n\
+             // file and line that wrote it. Saved as {id}{FILE_SUFFIX}, it loads to\n\
+             // the same board.\n\
+             format-version 1\n{body}",
+            path.display()
+        ))
+    }
+
     /// The files [`Board::load`] reads for the board file at `path`: the
     /// file itself, then its `based-on` base, that base's base and so on
     /// (looked up in the file's own directory, as `load` does). Fails as

@@ -16,7 +16,7 @@ ks-printer exec --config CONFIG [OPTIONS] --file FILE [--stats]
 
 | command | does |
 |---|---|
-| `check` | Loads and validates the config and prints a summary. Opens no device. |
+| `check` | Loads and validates the config and prints a summary. Opens no device. With `--effective` it prints the merged config instead (see below). |
 | `run FILE` | Prints FILE as a job, with progress, pause, resume and cancel. `print` is another name for it. |
 | `exec LINE...` | Runs console lines in order, one per argument; `-` reads them from stdin. Stops at the first line that fails. |
 | `exec --file FILE [--stats]` | Runs the file's lines as console G-code, with lookahead across them and no job. `--stats` adds motion statistics. |
@@ -38,6 +38,37 @@ running `ks-printer` owns them, the command is refused; use
 `ks` instead. It is also refused (exit code 3) while an emergency
 stop is latched: start `ks-printer` and run `ks recover`
 first.
+
+### `check --effective`
+
+A config built from includes is hard to read in pieces. `ks-printer
+check --effective` prints it as one file: the includes merged, `remove`
+lines applied, one node per line with a comment naming the file and line
+that wrote it (and each value on it that was written elsewhere). Values
+set in your file and values kept from the included one are then easy to
+tell apart.
+
+```text
+device "toolhead" board="sovol-zero-toolhead" {  // ../printers/sovol-zero.kdl:50
+    link "can" interface="can0" id="toolhead" bitrate=1000000  // crankyfrank.kdl:39
+}
+```
+
+* The merged config goes to standard output, nothing else; the check's
+  warnings and errors go to standard error, and the exit code is the
+  check's: 1 when the config does not load, or (without `--sim`) when a
+  real start refuses it. A config whose files do not
+  merge (a syntax error, a `remove` of something that is not there)
+  prints only the errors.
+* The output is valid KDL that loads to the same printer when saved beside
+  the original config: boards are looked for from there, and a relative
+  path written in an included file in another directory (a plugin's
+  `path=`, a macro's `gcode file=`) is rewritten relative to it, with a
+  comment saying so. The eddy probe's calibration file is named after the
+  config file: saved under another name, give the probe `calibration`
+  (the header says which).
+* `ks-device board check --effective FILE` prints a board file with its
+  `based-on` chain merged the same way.
 
 ### Options
 

@@ -1168,6 +1168,25 @@ pub struct PrinterConfig {
     pub test_kinematics: Option<kinematics::testing::TestOptions>,
 }
 
+/// `p` with each `dir/..` folded away, for a comment (the text only: a
+/// symlinked `dir` is not followed).
+fn fold_dots(p: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Loader options.
 #[derive(Clone, Debug, Default)]
 pub struct LoadOptions {
@@ -1277,6 +1296,112 @@ impl PrinterConfig {
         let (items, _warnings) =
             merge_and_parse(map, file_layers, parse::Mode::Firmware, "the config so far")?;
         build_firmware(path, items, opts, true)
+    }
+
+    /// The merged config of `path` (its includes merged, `remove`s
+    /// applied) as KDL text, each line with a `// file:line` comment of
+    /// where it was written (`ks-printer check --effective`,
+    /// `docs/config.md` "Includes"). Only the reading and the merge run:
+    /// a config whose typed check fails is still printed. A relative path
+    /// value (a plugin's `path=`, a macro's `gcode file=`) is rewritten
+    /// relative to `path`'s directory, so the text saved beside `path`
+    /// loads to the same config (the eddy probe's default calibration
+    /// file is named after the config file, `docs/config.md`).
+    pub fn effective(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<String, Error> {
+        let path = path.as_ref();
+        check_dirs(path, opts)?;
+        let mut map = kiseki_kdl::SourceMap::new();
+        let mut layers = Vec::new();
+        read_files(
+            path,
+            &mut Vec::new(),
+            &opts.include_dirs,
+            &mut map,
+            &mut layers,
+        )?;
+        let mut ctx = Ctx::with_map(map.clone());
+        let mut merged = Vec::new();
+        for layer in layers {
+            kiseki_kdl::merge_layer(
+                &mut ctx,
+                &parse::MERGE_RULES,
+                &mut merged,
+                layer,
+                "the included files",
+            );
+        }
+        if !ctx.errors.is_empty() {
+            return Err(Error(ctx.errors));
+        }
+        let top_dir = path.parent().unwrap_or(Path::new(""));
+        let show_file = |f: &Path| -> String {
+            if f == path {
+                return f
+                    .file_name()
+                    .map_or(f.display().to_string(), |n| n.to_string_lossy().into());
+            }
+            fold_dots(f.strip_prefix(top_dir).unwrap_or(f))
+                .display()
+                .to_string()
+        };
+        let rewrite = |parents: &[&str],
+                       n: &kiseki_kdl::kdl::KdlNode,
+                       e: &kiseki_kdl::kdl::KdlEntry,
+                       writer: &Path|
+         -> Option<kiseki_kdl::kdl::KdlValue> {
+            let key = e.name()?.value();
+            // Each as its loader reads it: only a plugin's `~` and `~/`
+            // are the home directory.
+            let plugin = match (parents, n.name().value(), key) {
+                ([], "plugin", "path") => true,
+                (["gcode-macro"], "gcode", "file") => false,
+                _ => return None,
+            };
+            let v = e.value().as_string()?;
+            let home = plugin && (v == "~" || v.starts_with("~/"));
+            let dir = writer.parent().unwrap_or(Path::new(""));
+            if home || Path::new(v).is_absolute() || dir == top_dir {
+                return None;
+            }
+            let p = match dir.strip_prefix(top_dir) {
+                Ok(rel) => rel.join(v),
+                Err(_) => std::path::absolute(dir.join(v)).unwrap_or_else(|_| dir.join(v)),
+            };
+            Some(p.display().to_string().into())
+        };
+        let body = kiseki_kdl::effective::render(
+            &merged,
+            &kiseki_kdl::effective::Render {
+                map: &map,
+                show_file: &show_file,
+                rewrite: &rewrite,
+            },
+        );
+        // The default calibration file is named after the config file.
+        let default_cal = merged.iter().any(|n| {
+            n.name().value() == "eddy-probe"
+                && !n
+                    .children()
+                    .is_some_and(|c| c.nodes().iter().any(|k| k.name().value() == "calibration"))
+        });
+        let cal = if default_cal {
+            let n = eddy_probe::default_calibration_name(path);
+            format!(
+                "\n// The eddy probe's calibration file is named after the config file\n\
+                 // ({n}): saved under another name, give the probe\n\
+                 // `calibration \"{n}\"`."
+            )
+        } else {
+            String::new()
+        };
+        Ok(format!(
+            "// The effective config of {}:\n\
+             // its includes merged into one, `remove`s applied (`ks-printer\n\
+             // check --effective`). Each line ends with the file and line that\n\
+             // wrote it. Saved beside it, it loads to the same config.{cal}\n\
+             format-version 1\n{body}",
+            path.display()
+        ))
     }
 
     /// The axis config.

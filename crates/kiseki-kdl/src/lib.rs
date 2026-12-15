@@ -22,6 +22,8 @@
 //! * shape and value helpers ([`shape`], [`arg`], [`req`], [`v_str`], ...).
 //! * [`suggest`]: closest candidate for a misspelt word.
 //! * [`MergeRules`], [`merge_layer`]: the merge/remove layering.
+//! * [`effective::render`]: a merged tree printed back as KDL with the
+//!   file and line of each value.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -32,6 +34,7 @@ use std::sync::Arc;
 
 pub use kdl;
 
+pub mod effective;
 mod merge;
 pub use merge::{ChildKind, MergeRules, merge_layer};
 

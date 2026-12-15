@@ -383,6 +383,11 @@ pub enum BoardCmd {
     Check {
         /// The board file.
         file: String,
+        /// Print the merged board file instead of the summary: its
+        /// `based-on` chain merged and `remove`s applied, as KDL, each line
+        /// with the file and line that wrote it.
+        #[arg(long)]
+        effective: bool,
     },
 }
 
@@ -971,6 +976,7 @@ mod tests {
         assert!(parse(&["--sim", "led"]).is_err());
         assert!(parse(&["--sim", "call", "kiseki/system/info", "{\"a\":1}"]).is_ok());
         assert!(parse(&["board", "check", "f.kdl"]).is_ok());
+        assert!(parse(&["board", "check", "--effective", "f.kdl"]).is_ok());
         assert!(parse(&["board"]).is_err());
     }
 

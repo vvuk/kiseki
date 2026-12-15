@@ -367,7 +367,74 @@ fn exit_codes_of_check_run_print_exec_and_usage() {
         "{}",
         text(&o)
     );
+    // `check --effective`: the merged config on stdout (the macro line
+    // from badm.kdl, the fixture's lines from the fixture), the check's
+    // error on stderr, exit 1.
+    let mut c = cmd_with(
+        &badm,
+        &tmp,
+        &rt,
+        &[
+            "--include-dir",
+            dirs.to_str().unwrap(),
+            "--board-dir",
+            boards.to_str().unwrap(),
+            "check",
+            "--effective",
+        ],
+    );
+    let o = finish(Proc::new(&mut c), 60);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.starts_with("// The effective config of ")
+            && out.contains("\nformat-version 1\n")
+            && !out.contains("\ninclude ")
+            && out.contains("gcode-macro \"M\" {  // badm.kdl:3\n")
+            && out.contains("kinematics \"cartesian\" {  // ")
+            && !out.contains("Cartesian kinematics"),
+        "{}",
+        text(&o)
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("unknown name `nope`"),
+        "{}",
+        text(&o)
+    );
     std::fs::remove_file(&badm).unwrap();
+    // A config that loads and a real start refuses (a CAN bridge on a chip
+    // without bridge firmware): `check --effective` exits as `check` does.
+    let bridge = tmp.0.join("bridge.kdl");
+    std::fs::write(
+        &bridge,
+        "format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\ndevice \"f\" board=\"stm32f103-usb-check\" {\n    link \"usb\" id=\"f\"\n    bridge \"can\" interface=\"can0\"\n    firmware {\n        status-pin \"PC13\"\n    }\n}\n",
+    )
+    .unwrap();
+    let checks = root().join("fw/test-configs/boards");
+    for (sim, code) in [(&[][..], 1), (&["--sim"], 0)] {
+        for effective in [&[][..], &["--effective"]] {
+            let mut args = vec![
+                "--include-dir",
+                dirs.to_str().unwrap(),
+                "--board-dir",
+                boards.to_str().unwrap(),
+                "--board-dir",
+                checks.to_str().unwrap(),
+            ];
+            args.extend(sim);
+            args.push("check");
+            args.extend(effective);
+            let o = finish(Proc::new(&mut cmd_with(&bridge, &tmp, &rt, &args)), 60);
+            assert_eq!(o.status.code(), Some(code), "{}", text(&o));
+            assert_eq!(
+                text(&o).contains("a real start refuses it"),
+                code == 1,
+                "{}",
+                text(&o)
+            );
+        }
+    }
+    std::fs::remove_file(&bridge).unwrap();
 
     for args in [
         &["run"][..],

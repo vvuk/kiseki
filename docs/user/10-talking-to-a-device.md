@@ -51,7 +51,7 @@ instead, or stop that program.
 | `led info`, `led HEX...` | The addressable LED chain: raw bytes in wire order. |
 | `bootloader` | Reboot into Katapult (STM32) or the ROM bootloader (RP2040); see [Flashing](05-flashing.md). |
 | `call PATH [JSON]` | Call a protocol endpoint by name, for example `call kiseki/motion/pos '{"motor":0}'`. |
-| `board check FILE` | Load a board file and print a summary and its hashes. |
+| `board check FILE` | Load a board file and print a summary and its hashes. `--effective` prints the board file with its `based-on` chain merged instead, each line with the file and line that wrote it. |
 | `tick-bench ...` | Measure the motion tick on a bench image; see [below](#measuring-the-motion-tick). |
 
 There are also commands for testing triggered stops and clock

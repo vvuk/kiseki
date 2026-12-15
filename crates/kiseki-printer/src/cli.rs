@@ -344,6 +344,11 @@ pub struct CheckArgs {
     /// Check it as the simulator loads it (and skip the real-start refusals).
     #[arg(long, help_heading = "Simulator")]
     pub sim: bool,
+    /// Print the merged config instead of the summary: its includes merged
+    /// and `remove`s applied, as KDL, each line with the file and line that
+    /// wrote it. The check's warnings and errors go to standard error.
+    #[arg(long)]
+    pub effective: bool,
 }
 
 /// What `run` and `exec` share.

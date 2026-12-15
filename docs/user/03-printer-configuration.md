@@ -772,6 +772,23 @@ An included file is looked for beside the including file, then in each
 `--include-dir DIR`. The rules in full: [`docs/config.md`](../config.md),
 "Includes".
 
+To see what the files add up to, `ks-printer check --effective` prints
+the merged config, each line with the file and line that wrote it:
+
+```text
+$ ks-printer check --config configs/machines/crankyfrank.kdl --effective
+...
+kinematics "corexy" {  // ../printers/sovol-zero.kdl:64
+    max-velocity 250  // crankyfrank.kdl:56
+    max-accel 15000  // crankyfrank.kdl:57
+    square-corner-velocity 5  // ../printers/sovol-zero.kdl:67
+...
+```
+
+The output is a config itself: saved beside the original it loads to the
+same printer. `ks-device board check --effective FILE` does the same for
+a board file and its `based-on` chain.
+
 ## Board files
 
 A board file, `configs/boards/<id>.board.kdl`, describes one board: its

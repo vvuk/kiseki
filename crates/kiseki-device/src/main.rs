@@ -699,6 +699,40 @@ where
     Ok(())
 }
 
+/// `board check --effective`: the merged board file on standard output,
+/// then `board check`'s checks of it (its warnings and errors, no summary).
+fn board_effective(file: &str) -> Res {
+    let text = kiseki_board::Board::effective(file).map_err(|e| board_errors(file, e))?;
+    kiseki_term::out!("{text}");
+    let b = kiseki_board::Board::load(file).map_err(|e| board_errors(file, e))?;
+    board_diagnostics(file, &b)
+}
+
+/// Print a board file's errors; the error that ends the command.
+fn board_errors(file: &str, e: kiseki_board::Error) -> Box<dyn std::error::Error> {
+    kiseki_term::errln!("{e}");
+    format!("{} error(s) in {file}", e.0.len()).into()
+}
+
+/// What `board check` reports of a board that loads: its warnings, and the
+/// errors of its eddy-probe values (read by the printer config's parser;
+/// kiseki-board checks only their names).
+fn board_diagnostics(file: &str, b: &kiseki_board::Board) -> Res {
+    if !b.warnings.is_empty() {
+        use kiseki_term::Term as _;
+        let mut t = kiseki_term::StdTerm::stderr();
+        t.gap();
+        for w in &b.warnings {
+            t.message(&w.message(kiseki_term::Level::Warning));
+        }
+    }
+    let probe_errs = kiseki_config::eddy_probe::check_board_probes(b);
+    if !probe_errs.is_empty() {
+        return Err(board_errors(file, kiseki_board::Error(probe_errs)));
+    }
+    Ok(())
+}
+
 /// `board check <file>`: load, resolve and validate a board file.
 fn board_check(file: &str) -> Res {
     match kiseki_board::Board::load(file) {
@@ -738,22 +772,7 @@ fn board_check(file: &str) -> Res {
                     p.children.join("; ")
                 );
             }
-            if !b.warnings.is_empty() {
-                use kiseki_term::Term as _;
-                let mut t = kiseki_term::StdTerm::stderr();
-                t.gap();
-                for w in &b.warnings {
-                    t.message(&w.message(kiseki_term::Level::Warning));
-                }
-            }
-            // The board's eddy-probe values, read by the printer config's
-            // parser (kiseki-board checks only their names).
-            let probe_errs = kiseki_config::eddy_probe::check_board_probes(&b);
-            if !probe_errs.is_empty() {
-                let n = probe_errs.len();
-                kiseki_term::errln!("{}", kiseki_board::Error(probe_errs));
-                return Err(format!("{n} error(s) in {file}").into());
-            }
+            board_diagnostics(file, &b)?;
             for l in &b.links {
                 let choices = kiseki_board::DeviceChoices {
                     link: Some(l.name.clone()),
@@ -786,10 +805,7 @@ fn board_check(file: &str) -> Res {
             }
             Ok(())
         }
-        Err(e) => {
-            kiseki_term::errln!("{e}");
-            Err(format!("{} error(s) in {file}", e.0.len()).into())
-        }
+        Err(e) => Err(board_errors(file, e)),
     }
 }
 
@@ -1178,7 +1194,13 @@ fn real_main() -> Res {
     // The commands that open their own devices.
     match &cli.cmd {
         Some(Cmd::Devices(a)) => return devices_cmd::main(a, &t.can, t.bitrate),
-        Some(Cmd::Board(cli::BoardCmd::Check { file })) => return board_check(file),
+        Some(Cmd::Board(cli::BoardCmd::Check { file, effective })) => {
+            return if *effective {
+                board_effective(file)
+            } else {
+                board_check(file)
+            };
+        }
         Some(Cmd::SyncToggle(a)) => return sync_toggle(a, can_flags),
         Some(Cmd::Home(a)) => return home(&home_opts(a, can_flags)?),
         Some(Cmd::HomeSim { delay_ms }) => {

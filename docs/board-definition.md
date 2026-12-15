@@ -2,7 +2,9 @@
 
 Board file format 1 is implemented by `crates/kiseki-board`.
 `ks-device board check <file>` loads a file and prints a summary or
-the errors.
+the errors; with `--effective` it prints the file with its `based-on`
+chain merged, each line with the file and line that wrote it (saved as
+`<id>.board.kdl` it loads to the same board).
 
 Examples, in `configs/boards/`: `btt-skr-mini-e3-v3.0.board.kdl`,
 `btt-ebb36-v1.2.board.kdl`, `btt-eddy-usb.board.kdl` (RP2040, with an

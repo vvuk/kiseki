@@ -347,6 +347,21 @@ remove stepper "z3"
   config.
 * Warnings of the layering (a `remove` of the file's own node) are shown
   by `ks-printer check` and the daemon; `cargo fw` does not print them.
+* `ks-printer check --effective` prints the merged config (K-807): the
+  merged tree as KDL, every line ending in `// file:line` of the node and,
+  when they differ, of each argument or property written elsewhere
+  (`max-velocity 250  // crankyfrank.kdl:56`). Strings are quoted, numbers
+  keep their kind, a multi-line string (a macro body) is printed as a raw
+  multi-line string. Only the reading and the merge run, so a config whose
+  typed check fails is still printed (its errors on stderr). The text
+  loads to the same typed config when saved beside the top file (tested
+  for every config under `configs/`): a relative `path=` / `gcode file=`
+  written in an included file in another directory is rewritten relative
+  to the top file's directory, and the header names the eddy probe's
+  default calibration file, which follows the file name. A top-level
+  `remove` leaves no trace in the output. `ks-device board check
+  --effective` does the same for a board file and its `based-on` chain
+  (`Board::effective`); the renderer is `kiseki_kdl::effective`.
 
 ### Kinematics and steppers
 

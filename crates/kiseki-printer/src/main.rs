@@ -208,6 +208,8 @@ struct Opts {
     /// `--telemetry` (one-shots only).
     telemetry: bool,
     quiet: bool,
+    /// `check --effective`: print the merged config.
+    effective: bool,
     /// Simulator shape (`--sim` only).
     sim_pty: bool,
     sim_scale: Option<f64>,
@@ -406,6 +408,7 @@ impl Opts {
             data: None,
             telemetry: false,
             quiet: false,
+            effective: false,
             sim_pty: false,
             sim_scale: None,
             sim_start: None,
@@ -475,6 +478,7 @@ fn from_cli(c: cli::Cli, find: FindConfig<'_>) -> Result<Parsed, String> {
             let mut o = Opts::new(config, Cmd::Check);
             o.load(a.load);
             o.sim = a.sim;
+            o.effective = a.effective;
             o
         }
         Sub::Run(a) => {
@@ -1552,30 +1556,66 @@ fn check(o: &Opts) -> i32 {
     if !o.quiet {
         banner(&o.config);
     }
+    if o.effective {
+        return check_effective(o);
+    }
     match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
         Ok(cfg) => {
             show_diagnostics(&cfg.warnings, kiseki_term::Level::Warning);
             out!("{}", cfg.summary());
-            let unbuilt: Vec<String> = if o.sim {
-                Vec::new()
-            } else {
-                cfg.devices
-                    .iter()
-                    .filter_map(|d| kiseki_config::firmware_options::refuse_unbuilt(d).err())
-                    .collect()
-            };
-            if !unbuilt.is_empty() {
-                errln!();
-                errln!(
-                    "{}",
-                    kiseki_term::failure(
-                        "the config loads, but a real start refuses it (`--sim` takes it)"
-                    )
-                );
-                errln!("{}", unbuilt.join("\n"));
-                return oneshot::EXIT_FAILED;
-            }
-            oneshot::EXIT_OK
+            check_buildable(&cfg, o.sim)
+        }
+        Err(e) => {
+            show_diagnostics(&e.0, kiseki_term::Level::Error);
+            oneshot::EXIT_FAILED
+        }
+    }
+}
+
+/// The last step of `check`: without `--sim`, refuse a loaded config that
+/// every real start refuses.
+fn check_buildable(cfg: &PrinterConfig, sim: bool) -> i32 {
+    let unbuilt: Vec<String> = if sim {
+        Vec::new()
+    } else {
+        cfg.devices
+            .iter()
+            .filter_map(|d| kiseki_config::firmware_options::refuse_unbuilt(d).err())
+            .collect()
+    };
+    if unbuilt.is_empty() {
+        return oneshot::EXIT_OK;
+    }
+    errln!();
+    errln!(
+        "{}",
+        kiseki_term::failure("the config loads, but a real start refuses it (`--sim` takes it)")
+    );
+    errln!("{}", unbuilt.join("\n"));
+    oneshot::EXIT_FAILED
+}
+
+/// `check --effective`: the merged config as KDL on standard output
+/// (`PrinterConfig::effective`), then the check of it: its warnings and
+/// errors on standard error, the exit code `check`'s. A config whose
+/// files do not merge (a syntax error, a stale `remove`) prints nothing but
+/// the errors.
+fn check_effective(o: &Opts) -> i32 {
+    let opts = LoadOptions {
+        board_dirs: o.board_dirs.clone(),
+        include_dirs: o.include_dirs.clone(),
+    };
+    match PrinterConfig::effective(&o.config, &opts) {
+        Ok(text) => out!("{text}"),
+        Err(e) => {
+            show_diagnostics(&e.0, kiseki_term::Level::Error);
+            return oneshot::EXIT_FAILED;
+        }
+    }
+    match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
+        Ok(cfg) => {
+            show_diagnostics(&cfg.warnings, kiseki_term::Level::Warning);
+            check_buildable(&cfg, o.sim)
         }
         Err(e) => {
             show_diagnostics(&e.0, kiseki_term::Level::Error);

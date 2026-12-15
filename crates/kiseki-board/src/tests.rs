@@ -1979,3 +1979,77 @@ fn led_normal_steady() {
     let zero = Board::load(boards_dir().join("sovol-zero-main.board.kdl")).unwrap();
     assert!(zero.status_led().unwrap().1.steady);
 }
+
+// ------------------------------------------------------------------ effective
+
+/// Every board file (stock and simulator-only) that loads, printed merged
+/// (`Board::effective`) and saved under its own name alone in a directory,
+/// loads to the same board: the same hash and the same values.
+#[test]
+fn effective_board_files_load_to_the_same_board() {
+    let mut n = 0;
+    for dir in [boards_dir(), boards_dir().join("../sim")] {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().ends_with(FILE_SUFFIX))
+            .collect();
+        files.sort();
+        for f in files {
+            let text = Board::effective(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+            assert!(!text.contains("\nbased-on "), "{text}");
+            let name = f.file_name().unwrap().to_str().unwrap();
+            let d = dir_with(&[(name, &text)]);
+            let b = Board::load(d.join(name));
+            // An abstract base (no `mcu`) loads in neither form.
+            let Ok(a) = Board::load(&f) else {
+                assert!(b.is_err(), "{name}");
+                let _ = std::fs::remove_dir_all(d);
+                continue;
+            };
+            let b = b.unwrap_or_else(|e| panic!("{name}: {e}\n{text}"));
+            assert_eq!(a.hash(), b.hash(), "{name}\n{text}");
+            let values = |x: &Board| {
+                format!(
+                    "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                    x.info,
+                    x.mcu,
+                    x.links,
+                    x.buses,
+                    x.resources,
+                    x.jumpers,
+                    x.shared,
+                    x.eddy_probes
+                        .iter()
+                        .map(|p| (&p.name, &p.bus, &p.children))
+                        .collect::<Vec<_>>()
+                )
+            };
+            assert_eq!(values(&a), values(&b), "{name}");
+            let _ = std::fs::remove_dir_all(d);
+            n += 1;
+        }
+    }
+    assert!(n >= 13, "{n} board files");
+}
+
+/// A derived board names the base file's lines and its own.
+#[test]
+fn effective_board_file_names_both_layers() {
+    let my = "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard { name \"mine\"; }\n";
+    let skr = std::fs::read_to_string(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    let d = dir_with(&[
+        ("my-skr.board.kdl", my),
+        ("btt-skr-mini-e3-v3.0.board.kdl", &skr),
+    ]);
+    let text = Board::effective(d.join("my-skr.board.kdl")).unwrap();
+    assert!(
+        text.contains("    name \"mine\"  // my-skr.board.kdl:3\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("board {  // btt-skr-mini-e3-v3.0.board.kdl:"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
