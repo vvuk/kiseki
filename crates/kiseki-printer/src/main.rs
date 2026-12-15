@@ -2041,6 +2041,17 @@ mod tests {
         // Bare `token` is a usage error (64); bare `ks-printer` is help (0).
         assert_eq!(exit("token"), Some(oneshot::EXIT_USAGE));
         assert_eq!(exit(""), Some(0));
+        // An unknown word and an unknown flag exit alike (K-376): 1 for the
+        // daemon, 64 with any other subcommand.
+        for (a, code) in [
+            ("serve --config c.kdl --sim bogus", 1),
+            ("serve --config c.kdl --sim --bogus", 1),
+            ("check --config c.kdl bogus", oneshot::EXIT_USAGE),
+            ("check --config c.kdl --bogus", oneshot::EXIT_USAGE),
+            ("exec --config c.kdl --sim --bogus G28", oneshot::EXIT_USAGE),
+        ] {
+            assert_eq!(exit(a), Some(code), "{a}");
+        }
     }
 
     /// The old daemon command lines get the `serve` tip; `token` without a
