@@ -545,7 +545,6 @@ history at revision `d90c92ab`.
   and `--can-interface` apply to every device. A Ctrl-C counted during a
   pre-check fails it, and one counted at any point stops the run before
   the next write, the first included (user, 2026-12-14).
-- `ks-fw` names what to build by a flag, with no positional INPUT (user,
   2026-12-14, K-775): `--config FILE` (a printer config), `--board ID|FILE`
   (board mode) or `--test-config FILE` (a test config), at most one of
   them; a leftover positional is refused with the flag that fits. Without
@@ -561,6 +560,43 @@ history at revision `d90c92ab`.
   longer read and no longer refused (they are ignored with no message), so
   only a set `KISEKI_FW_*` variable is an error. This supersedes the
   2026-12-08 "removed and refused" wording.
+- Firmware built on another machine (user, 2026-12-14,
+  `docs/remote-fw-build-proposal.md`): two ways, both to be built: plain
+  files, and through the daemon. No `--ssh` mode, no prebuilt images in
+  release packages (for now); Windows out of scope (Linux and macOS
+  desktops).
+- The printer stays the only place the printer config lives; the desktop
+  never needs it (user, 2026-12-14). What travels is a build request:
+  exactly the inputs of the build (the saved-image key without its file
+  lines).
+- Command names (user, 2026-12-14): `ks-fw build-request <config> --out
+  <dest>` on the printer (plans only, no cargo; every device, as `build`
+  without `--device`; one zip, next entry); the desktop builds a request
+  with `--out` naming where the images go; through the daemon `ks-fw build
+  --printer <url>` fetches the requests from the daemon API, builds and
+  uploads the images, which the daemon checks and stores in its
+  package's `builds/` so a normal `ks-fw flash` uses them.
+- One file each way (user, 2026-12-14): `ks-fw build-request <config>
+  --out <file>` writes one zip with everything every device of the config
+  needs (requests and board file texts); the desktop's `ks-fw build
+  <request.zip> --out <file>` writes one zip of the images (ELF/UF2 and
+  keys); `ks-fw import <images.zip>` takes it on the printer. A request
+  zip is recognised by a manifest entry inside it, not by its extension;
+  the daemon path uses the same two zip formats on the wire. Import does
+  not read the config: `flash` decides hit or miss.
+- The saved-image key holds a firmware source id instead of the `RELEASE`
+  text (user, 2026-12-14): SHA-256 of `fw/`, the crates `fw/` uses and the
+  root `Cargo.toml`, computed at run time. The Rust toolchain is not
+  pinned and not in the key (an `info` line only).
+- Uploading firmware images through the daemon needs no permission of its
+  own (user, 2026-12-14): the same check as every other `/api/` path (a
+  regular token, none on loopback, whatever `--disable-web-auth` allows);
+  the "no scopes" decision of 2026-12-06 stands. Any token holder can
+  stage an image; the protection is that of the rest of the API. The
+  daemon does the work by running its package's `ks-fw` as a child.
+- Zip files in the firmware tool use the `zip` crate (MIT, pure Rust),
+  default features off, deflate on (user, 2026-12-14); the size it adds
+  to `ks-fw` does not matter.
 
 ## Probing
 

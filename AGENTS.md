@@ -117,6 +117,7 @@ decisions and "as built" sections; their status is in
 | `extensions` | Python extensions and extended macros (not built) |
 | `plugin-interface`, `plugin-proposal-phase-correction` | plugins: manifest, extension process, motion stage libraries (not built); phase correction evaluated as one |
 | `iteration-speed` | faster build and test cycle with several agents |
+| `remote-fw-build` | firmware built on a desktop for a printer that cannot build Rust: request and images zips, import, daemon upload |
 
 ## Working rules
 

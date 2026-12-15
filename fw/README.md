@@ -696,7 +696,8 @@ which file a build would write). A package without a readable RELEASE
 saves nothing (a warning). A checkout saves nothing. Nothing removes old
 saved images; removing any `builds/` directory is safe. Not covered: an
 edit of the package's own `fw/` sources (not in the key; use
-`--force-rebuild`), and two concurrent builds in one package still share
+`--force-rebuild`; `docs/remote-fw-build-proposal.md` proposes a key of a
+source id instead of the RELEASE text, which closes this), and two concurrent builds in one package still share
 `fw/target` as before (a save of the other build's ELF is refused or, for
 the same build hash, a miss on the next lookup).
 
