@@ -725,10 +725,64 @@ saves nothing (a warning). A checkout saves nothing. Nothing removes old
 saved images; removing any `builds/` directory is safe. An edit of the
 package's own `fw/` or crates changes the source id: a miss, rebuilt.
 Not covered: another compiler (not in the key: an image of the same
-source and options built by another rustc is a hit), and two concurrent
+source and options built by another rustc is a hit), cargo configuration
+outside the tree (`$CARGO_HOME/config.toml`, a `.cargo/config.toml`
+above the tree: `run::cargo_configs_outside`; recorded as `info
+cargo-config <path>` lines, not compared), and two concurrent
 builds in one package still share
 `fw/target` as before (a save of the other build's ELF is refused or, for
-the same build hash, a miss on the next lookup).
+the same build hash, a miss on the next lookup). On a hit, `--out DIR`
+copies the saved ELF and makes the UF2 again from it (`kiseki-uf2` is
+outside the source id, so a saved `.uf2` may come from another `ks-fw`).
+
+**Built on another machine** (K-786, `docs/remote-fw-build-proposal.md`
+section 5; user guide: `docs/user/05-flashing.md` "Building on another
+machine"). `ks-fw build-request [--config ...] --out FILE` plans every
+device (no cargo, `target_dir: None`) and writes the **request zip**
+(`bundle.rs`): first entry `KISEKI-BUILD-REQUEST` (`kiseki build request
+1`, `source`, `release` (`checkout` from a checkout), `config` (file
+name), one `request <stem> <device>` and one `skipped <device> <why>` line
+per device), `requests/<stem>.key` (the key up to its last compared line,
+`saved::key`) and `boards/<FNV-64>/<name>` for every file of every
+device's `based-on` chain. `ks-fw build <zip> --out FILE` takes the one
+positional that starts as a zip and holds that manifest (nothing else may
+name what to build): source id equal to this tree's (else refused, both
+ids named, before cargo), board files written (only when changed) to
+`<target>/kiseki-build/request-boards/<source, 16 hex>-<FNV-64 of the
+board-file lines>/<name>`, the options of the key parsed with `board`
+pointing at that copy, features from the `--features` cargo argument,
+`plan::assemble`, and the key of that plan equal to the request's but the
+`option board` line (`remote::plan_request`); then every device built and
+its files read right after its build; the **images zip** (`KISEKI-IMAGES`:
+`kiseki images 1`, `source`, `release`, `image <stem>` lines; `<stem>.key`
+= the request's key, `info` lines, `file` lines; `<stem>.elf`, `.uf2`) is
+written only when every device built. `ks-fw import <zip> [--origin
+TEXT]` (package only) checks per image: key format 2 and its parts in
+order (compared, `info`, `file`), `source` equal to the package's, stem
+equal to `saved::stem_of` of its board, device and build hash, each
+`file` line's length and digest, no file the key does not name, the ELF's
+build hash; then `saved::store` (the same order as a save) with `info
+imported <UTC>` and `info origin <TEXT>` appended; prints `stored: <stem>`
+or `refused: <stem>: <why>`, exit 1 when any was refused. The reader
+(`bundle::read`) never extracts by name; limits (request / images): file
+4 / 128 MiB, entries 128 / 64, one entry 256 KiB / 16 MiB and all 8 / 128
+MiB counted while reading (and the crate's own check that an entry is no
+larger than its header says), names of `[A-Za-z0-9._-]` segments of at
+most 160 bytes, no `.`/`..`/empty segment, no `\`, no duplicate (also
+ignoring ASCII case), regular files only (directory, symlink or other
+Unix type refused), stored or deflate only, no encryption, CRC-32; every
+entry named by the manifest and every named entry present. The writer
+puts the manifest first, then the entries sorted, `.elf`/`.uf2`
+deflated, fixed time and mode `0644`, and reads its own zip back under
+the limits. Crate `zip` 9.9.0, `default-features = false`, `deflate`
+(flate2 with zlib-rs, zopfli; pure Rust; `cargo check` passes for
+`aarch64-unknown-linux-gnu` and `aarch64-apple-darwin`, 2026-12-15).
+**`flash` without cargo**: `flash` without `--device` plans every
+device without asking cargo for the target directory and looks every
+image up first; only on a miss is cargo asked. A miss (one device or
+several) where no cargo can run (`$CARGO` names no file, or none on
+`PATH`: `run::cargo_available`) is refused in a package before anything
+is touched, naming each device and why, with the three commands above.
 
 It loads the board, refuses a `simulated #true` board, takes crate, target,
 chip feature and profile from `kiseki_board::build_target`, writes the options

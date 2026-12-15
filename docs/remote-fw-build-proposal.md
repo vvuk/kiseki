@@ -1,6 +1,6 @@
 # Firmware built on another machine: proposal
 
-Status: design (2026-12-14); slice 1a built (K-785, section 15). Section 2 holds the user's decisions (three
+Status: design (2026-12-14); slices 1a (K-785) and 1b (K-786) built (section 15). Section 2 holds the user's decisions (three
 rounds, all 2026-12-14); the rest is PROPOSED. Nothing is open (section
 14). Lific: plan K-PLAN-23 (anchor K-784);
 slices K-785 (1a), K-786 (1b), K-787 (1c), K-788 (2a), K-789 (2b);
@@ -176,6 +176,10 @@ Writers put the entries in a fixed order (manifest first, then sorted),
 ELFs and UF2s deflated, the rest stored.
 
 ### 5.2 The zip crate (decision 10) and the reader's limits (PROPOSED)
+
+As built (section 15, slice 1b and its fix round): `zip` 9.9.0 with the
+`zlib-rs` backend, not 2.4.2 and miniz_oxide; the reader checks the
+zip's layout itself before the crate parses it.
 
 Crate: **`zip`** (MIT), `default-features = false, features =
 ["deflate"]`: pure Rust (flate2 with its Rust backend miniz_oxide, which
@@ -524,3 +528,138 @@ None open: every question is answered (section 2, decisions 1 to 10).
   ancestors' `.cargo/config.toml`) is in neither key nor id (not covered,
   for K-786); the id is computed before cargo runs, so an edit during a
   build is saved under the earlier id.
+
+### Slice 1b (K-786)
+
+- **Modules**: `crates/kiseki-fwbuild/src/bundle.rs` (the reader, the
+  writer, the two formats: `Request`, `Images`) and `remote.rs`
+  (`make_request`, `plan_request`, `image_of`, `import`); the commands in
+  `main.rs` (`write_request`, `build_from_request`, `import_zip`).
+  `saved.rs` gained `store` (save's order for any files), `key_text`,
+  `with_info`, `built_files`, `board_files`, `stem_of`.
+- **Command line**: since K-775 every input is a flag, so the request is
+  made with `ks-fw build-request [--config FILE] [--device NAME]
+  [--board-dir ..] [--include-dir ..] [--set ..] [--features ..] --out
+  FILE` (without `--config` the default config, as `build`); `--board` and
+  `--test-config` refused. `ks-fw build <zip> --out FILE`: the one
+  positional `build` takes is a file that starts as a zip
+  (`PK\3\4`); its first entry then decides (an images zip is refused
+  with "import it"); every other input flag is refused with it; `--out` is
+  required. A positional that is not a zip is the stray INPUT refusal as
+  before. `ks-fw import FILE [--origin TEXT]`. `build-request` and
+  `import` are listed in the help after `build` and `flash`.
+- **Manifests**: `release` is the package's `RELEASE` id, `checkout`
+  from a checkout. The request's `config` line is the file name only.
+- **Reader**: as 5.2. The type checks come before the name check, so a
+  directory entry is named as one. The crate refuses an exact duplicate
+  name in its central directory (checked with `has_duplicate_names`) and
+  an entry that inflates beyond its header's size; our own count (each
+  entry, the total) and the header-versus-read comparison stand behind
+  that. The writer reads its own zip back under the limits before it is
+  written (a request over 4 MiB is refused at `build-request`). The zip is
+  written to a temporary name beside `--out`, then renamed.
+- **Crate**: `zip` 9.9.0 (the current release on 2026-12-15), default
+  features off, `deflate`, which in 9.x is zopfli plus flate2 with the
+  `zlib-rs` backend (pure Rust, Zlib licence) rather than miniz_oxide.
+  New crates in the host lock: zip, zlib-rs, zopfli, typed-path,
+  constant_time_eq, zeroize, bumpalo, getrandom 0.4, rand_core 0.10;
+  licences MIT, Apache-2.0, Zlib, CC0/MIT-0/Apache, Unlicense/MIT
+  alternatives, all MPL-compatible. `cargo check -p kiseki-fwbuild` passes
+  for `aarch64-unknown-linux-gnu` and `aarch64-apple-darwin` (compile
+  only).
+- **Desktop build**: all of 5.4. The request's devices are all planned
+  (and the board files written) before cargo runs; the source id is
+  compared before cargo is asked even for its target directory. A
+  `ks-fw` of a package building a request saves nothing in its own
+  `builds/`. The images carry the request's key (the printer's `board`
+  line), then this machine's `info` lines.
+- **Import**: all of 5.5. Additionally refused: a key whose compared,
+  `info` and `file` lines are out of order, a `file` line named twice, a
+  UF2 in the zip the key does not name. A refused image writes nothing;
+  the others are stored. The message of another source names both ids
+  and the release of the image (its `info release`, else the zip's) and
+  of the package.
+- **`flash` without cargo**: as 5.6, for one device and for every device.
+  The refusal has no `--printer` line until slice 2b. In a checkout with
+  no cargo the old "cannot run cargo" error stays (a checkout saves
+  nothing). `flash` of a hit shows `imported <time>` (and the origin) after
+  the compiler.
+- **K-785 review finding 5** (the saved `.uf2` comes from `kiseki-uf2`,
+  outside the source id): on a hit, `--out DIR` makes the UF2 again from
+  the saved ELF instead of copying the saved one (flashing already made
+  it from the ELF). Import still checks the zip's `.uf2` against its key's
+  `file` line and stores it.
+- **K-785 review finding 6** (cargo configuration outside the tree):
+  every saved or built key records each such file
+  (`$CARGO_HOME`'s or `~/.cargo`'s `config.toml`/`config`, and
+  `.cargo/config.toml`/`config` in every directory above the tree) as an
+  `info cargo-config <path>` line, not compared; `ks-fw build <request>`
+  names them in a warning. Their content is not read or hashed: they
+  stay outside the key (not covered).
+- **Tests**: `tests/bundle.rs` (every reader rule with a crafted zip,
+  both formats' round trip), `tests/remote.rs` (two fake packages of one
+  source: request, desktop build with a cargo stand-in, import, `flash
+  --dry-run` from the saved images with no cargo, and the refusal once
+  they are gone; another source refused before cargo; the wrong zip for
+  each command and `import` in a checkout; each import refusal; a custom
+  board file outside `configs/` with a `based-on` base planned to the
+  same key; one real cargo build of such a request, in the slow list).
+  `scripts/check-fw-config.sh` writes the request of every representative
+  config.
+- Not run on a printer: hwtest 400 (K-790) covers it.
+
+### Slice 1b fix round (K-786)
+
+- **Layout before the crate** (review finding 1): the reader reads the
+  zip's end record itself, from the last 22 bytes of the file (no zip
+  comment, nothing after it). Its entry count must be within 128 and its
+  central-directory size within count x (46 + 160 + 128) bytes before
+  anything else is read; a zip64 end record is read for those two
+  numbers, then refused (`ks-fw` never writes zip64). Then the central
+  directory, which must end where the end record starts, is walked
+  (no zip64 sizes, no file comments, extra fields of at most 128 bytes);
+  the first name gives the kind, and the file size and count are checked
+  against that kind's limits. From a file (`bundle::read`), all of this
+  runs on the file with seeks, so a file over its kind's size is refused
+  before it is read into memory (a request zip is read only up to 4 MiB),
+  and a hostile end record costs a few hundred bytes of reading: a 127 MiB
+  file whose end record claims 2.6 million entries is refused without reading it
+  (the test bounds the peak memory's growth at 8 MiB; it took 2.9 s and
+  545 MiB before). Peak memory
+  of a read is the file (at most its kind's limit) plus the entries (at
+  most the kind's total). The `zip` crate then parses the same bytes and
+  must see the same records (count, names, offsets, sizes, CRCs).
+- **Local headers** (review finding 7): each entry's local header must
+  follow the previous entry's data directly (the first at offset 0, the
+  last entry's data ending where the central directory starts), and agree
+  with its central record on name, flags, method, CRC and both sizes; no
+  data descriptor. So data before the zip (a prepended ELF), between
+  entries, shared by two records or after the end record is refused, and
+  no name a tool such as `unzip` would see differs from the checked one.
+- **Manifests** (review findings 2, 3): a request naming one image or one
+  device twice is refused. A manifest holding a control character (C0,
+  DEL, C1; `\n` ends lines and is the only one taken, so a CRLF manifest is
+  refused) or an invisible format character (directional overrides and
+  isolates, zero-width characters, the byte order mark, soft hyphen) is
+  refused: its fields are shown by `build` and `import`. Device names are
+  not otherwise restricted (the config does not restrict them). The writer
+  turns such characters in a skipped reason or the config's file name into
+  spaces and reads its own zips back through the format parsers, so it
+  never writes a zip the reader refuses.
+- **Imported keys** (review finding 4): `import` drops any `info imported`
+  and `info origin` line of the zip's key and writes its own, so `flash`
+  shows the real import time and origin.
+- **No cargo and a building flag** (review finding 5): with no cargo,
+  `flash --force-rebuild` (one device or every device) and `flash --out
+  DIR` without `--device` give the no-toolchain refusal saying that the
+  flag always builds and to leave it out to flash saved images; before,
+  every device's line wrongly said no image was saved, and one device with
+  `--force-rebuild` fell through to cargo's spawn error. One device with
+  `--out` still uses a saved image (it copies it out), as before.
+- **Every device saved** (review finding 6): when every image is saved,
+  `flash` flashes the very files its one lookup found; it never looks up
+  again, so a plan made without cargo's target directory never reaches
+  cargo (a vanished entry would be refused, not built). Not reproduced by
+  a test: the window is inside one process.
+- **`$CARGO`** (review finding 8): a bare name (no path separator) is
+  looked up in `PATH`, as the command that runs it does.

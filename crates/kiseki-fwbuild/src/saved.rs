@@ -27,8 +27,9 @@
 //! `based-on` chain (name, length, FNV-64), device, build hash, target,
 //! crate, profile, every cargo argument, `DEFMT_LOG`, the options file's
 //! text. Then `info` lines that are not compared (the compiler, the host it
-//! ran on, the release: the toolchain is not part of the key, user decision
-//! 2026-12-14), then one line per saved file with its length and FNV-64
+//! ran on, the release, cargo configuration outside the tree; an imported
+//! image also when and from where: the toolchain is not part of the key,
+//! user decision 2026-12-14), then one line per saved file with its length and FNV-64
 //! digest. A hit needs the key equal line by line up to the first `info`
 //! or `file` line, every file listed and of that digest, and the ELF's own
 //! build hash equal to the plan's. Any difference (a missing, unreadable,
@@ -109,12 +110,17 @@ pub fn release_of(text: &str) -> Option<Release> {
 /// `<board>-<device>-<build hash as 16 hex digits>`; board mode's device is
 /// `main` (its in-memory config's).
 pub fn file_stem(p: &Plan) -> String {
-    format!(
-        "{}-{}-{:016x}",
-        clean(&p.board_id),
-        clean(p.flash.device.as_deref().unwrap_or("main")),
-        p.build_hash
+    stem_of(
+        &p.board_id,
+        p.flash.device.as_deref().unwrap_or("main"),
+        p.build_hash,
     )
+}
+
+/// [`file_stem`] of a board id, device name and build hash (a key's
+/// `board`, `device` and `build-hash` lines).
+pub fn stem_of(board: &str, device: &str, build_hash: u64) -> String {
+    format!("{}-{}-{build_hash:016x}", clean(board), clean(device))
 }
 
 /// The release's directory of saved images in the package at `pkg`.
@@ -181,6 +187,15 @@ pub fn key(source: &str, p: &Plan) -> Result<String, String> {
 /// the board file at `path`: the file, then its `based-on` chain
 /// (`kiseki_board::Board::files`).
 pub fn board_file_lines(path: &Path) -> Result<Vec<String>, String> {
+    Ok(board_files(path)?
+        .iter()
+        .map(|(name, bytes)| format!("{name} {} {:016x}", bytes.len(), digest(bytes)))
+        .collect())
+}
+
+/// The file name and bytes of each file the firmware build reads for the
+/// board file at `path` ([`board_file_lines`], in its order).
+pub fn board_files(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let files = kiseki_board::Board::files(path)
         .map_err(|e| format!("board file {} does not load:\n{e}", path.display()))?;
     files
@@ -188,14 +203,16 @@ pub fn board_file_lines(path: &Path) -> Result<Vec<String>, String> {
         .map(|f| {
             let bytes = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
             let name = f.file_name().unwrap_or_default().to_string_lossy();
-            Ok(format!("{name} {} {:016x}", bytes.len(), digest(&bytes)))
+            Ok((name.into_owned(), bytes))
         })
         .collect()
 }
 
 /// The `info` lines of a key saved now: the compiler (`rustc -vV` run in
-/// `fw/` of `repo`, as cargo finds it there), the host it runs on, and the
-/// release when there is one. Not compared by a lookup; a compiler that
+/// `fw/` of `repo`, as cargo finds it there), the host it runs on, the
+/// release when there is one, and each cargo configuration file outside
+/// the tree (`run::cargo_configs_outside`: it can change the image
+/// without changing the key). Not compared by a lookup; a compiler that
 /// does not answer leaves its lines out.
 pub fn info_lines(repo: &Path, release: Option<&Release>) -> Vec<String> {
     let mut out = Vec::new();
@@ -217,6 +234,12 @@ pub fn info_lines(repo: &Path, release: Option<&Release>) -> Vec<String> {
     }
     if let Some(r) = release {
         out.push(format!("release {}", one_line(&r.id)));
+    }
+    for c in crate::run::cargo_configs_outside(repo) {
+        out.push(format!(
+            "cargo-config {}",
+            one_line(&c.display().to_string())
+        ));
     }
     out
 }
@@ -242,24 +265,37 @@ pub fn built_with(elf: &Path) -> Option<String> {
                 .strip_prefix(' ')
         })
     };
-    match (info("rustc"), info("built-on")) {
+    let built = match (info("rustc"), info("built-on")) {
         (Some(r), Some(h)) => Some(format!("built with rustc {r} on {h}")),
         (Some(r), None) => Some(format!("built with rustc {r}")),
         (None, Some(h)) => Some(format!("built on {h}")),
         (None, None) => None,
+    };
+    let imported = info("imported").map(|t| match info("origin") {
+        Some(o) => format!("imported {t}, {o}"),
+        None => format!("imported {t}"),
+    });
+    match (built, imported) {
+        (Some(b), Some(i)) => Some(format!("{b}, {i}")),
+        (b, i) => b.or(i),
     }
 }
 
 /// FNV-1a, 64 bits, of a file's bytes: tells a saved file from another
 /// build's (not a defence against a deliberate forgery: whoever can write
 /// `builds/` can write `fw/`).
-fn digest(bytes: &[u8]) -> u64 {
+pub fn digest(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
 
-fn file_line(ext: &str, bytes: &[u8]) -> String {
+/// The files of a saved image: `("elf", bytes)`, then `("uf2", bytes)`
+/// when there is one.
+pub type Files = Vec<(&'static str, Vec<u8>)>;
+
+/// The `file <ext> <length> <FNV-64>` line of a saved file.
+pub fn file_line(ext: &str, bytes: &[u8]) -> String {
     format!("file {ext} {} {:016x}\n", bytes.len(), digest(bytes))
 }
 
@@ -291,7 +327,7 @@ pub fn lookup(pkg: &Path, r: &Release, source: &str, p: &Plan) -> Found {
 
 /// Why the key text `have` does not start with this build's key `want`:
 /// its format, or its first line that differs.
-fn differs(want: &str, have: &str) -> String {
+pub fn differs(want: &str, have: &str) -> String {
     let first = have.lines().next().unwrap_or_default();
     let want_first = want.lines().next().unwrap_or_default();
     if first != want_first {
@@ -403,12 +439,25 @@ pub fn save_in(
     info: &[String],
     p: &Plan,
 ) -> Result<Vec<PathBuf>, String> {
-    let mut key = key(source, p)?;
+    let files = built_files(p)?;
+    store(dir, &file_stem(p), &with_info(key(source, p)?, info), files)
+}
+
+/// `key` with an `info` line for each of `info`.
+pub fn with_info(mut key: String, info: &[String]) -> String {
     for l in info {
         key.push_str("info ");
         key.push_str(&one_line(l));
         key.push('\n');
     }
+    key
+}
+
+/// The files the plan built, `("elf", bytes)` then `("uf2", bytes)` when it
+/// makes one; the ELF must carry the plan's build hash (another build of
+/// this tree may have replaced the shared target file since this one's
+/// cargo ended).
+pub fn built_files(p: &Plan) -> Result<Files, String> {
     let mut files = Vec::new();
     for (from, ext) in [(Some(&p.elf), "elf"), (p.uf2.as_ref(), "uf2")] {
         let Some(from) = from else { continue };
@@ -427,8 +476,32 @@ pub fn save_in(
         }
         files.push((ext, bytes));
     }
+    Ok(files)
+}
+
+/// The text of a key file: `head` (the compared lines and the `info`
+/// lines), then a `file` line for each file.
+pub fn key_text(head: &str, files: &[(&str, Vec<u8>)]) -> String {
+    let mut k = head.to_string();
+    for (ext, bytes) in files {
+        k.push_str(&file_line(ext, bytes));
+    }
+    k
+}
+
+/// Store an image as `<dir>/<stem>.<ext>` with its key (`head` and the
+/// `file` lines): the old key removed first, each file written to a
+/// temporary name of this process and renamed into place, the key last
+/// (module docs). `stem` is a checked file stem, never a name from
+/// outside. Returns the stored files.
+pub fn store(
+    dir: &Path,
+    stem: &str,
+    head: &str,
+    files: Vec<(&str, Vec<u8>)>,
+) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let stem = file_stem(p);
+    let key = key_text(head, &files);
     let key_path = dir.join(format!("{stem}.key"));
     match std::fs::remove_file(&key_path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -440,7 +513,6 @@ pub fn save_in(
     for (ext, bytes) in files {
         let to = dir.join(format!("{stem}.{ext}"));
         write_atomic(&to, &bytes)?;
-        key.push_str(&file_line(ext, &bytes));
         saved.push(to);
     }
     write_atomic(&key_path, key.as_bytes())?;
@@ -462,18 +534,21 @@ fn write_atomic(to: &Path, bytes: &[u8]) -> Result<(), String> {
     r
 }
 
-/// `--out DIR` on a hit: the saved ELF (and UF2) copied to `dir` as
-/// `<name>.elf`, as a build copies its own (`run::run`). Returns the copies.
+/// `--out DIR` on a hit: the saved ELF copied to `dir` as `<name>.elf`, as
+/// a build copies its own (`run::run`), and where the image has a UF2 one
+/// made again from the saved ELF by this `ks-fw` (`kiseki-uf2` is outside
+/// the firmware source id, so a saved UF2 may come from another `ks-fw`;
+/// the flash step remakes it from the ELF too). Returns the copies.
 pub fn copy_out(elf: &Path, dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut copies = Vec::new();
-    for ext in ["elf", "uf2"] {
-        let from = elf.with_extension(ext);
-        if ext == "uf2" && !from.is_file() {
-            continue;
-        }
-        let to = dir.join(format!("{name}.{ext}"));
-        std::fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let to = dir.join(format!("{name}.elf"));
+    std::fs::copy(elf, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut copies = vec![to];
+    if elf.with_extension("uf2").is_file() {
+        let bytes = std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+        let (uf2, _) = kiseki_uf2::rp2040_uf2(&bytes)?;
+        let to = dir.join(format!("{name}.uf2"));
+        std::fs::write(&to, uf2).map_err(|e| format!("{}: {e}", to.display()))?;
         copies.push(to);
     }
     Ok(copies)

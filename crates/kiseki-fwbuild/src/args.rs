@@ -13,7 +13,14 @@
 //! ks-fw build|flash|plan|clippy|debug-run --test-config <test-config.kdl> [flags]
 //! ks-fw options-file <INPUT flags> <PATH>
 //! ks-fw source-id [--files]
+//! ks-fw build-request [--config <printer.kdl>] [--device <name>] --out <request.zip>
+//! ks-fw build <request.zip> --out <images.zip>
+//! ks-fw import <images.zip> [--origin TEXT]
 //! ```
+//!
+//! A request zip is the one positional `build` takes, recognised by its
+//! content (a zip whose first entry is the request manifest,
+//! [`crate::bundle`]), never by its name.
 //!
 //! Without `--config` the printer config is looked up as `ks-printer`
 //! does (`kiseki_config::lookup`).
@@ -76,6 +83,27 @@ pub struct Args {
     /// `test-build` header blanked; one config layer before `config_nodes`
     /// (set by [`crate::testcfg`], never by the command line).
     pub test_layer: Option<(std::path::PathBuf, String)>,
+    /// Firmware built on another machine
+    /// (`docs/remote-fw-build-proposal.md`).
+    pub remote: Option<Remote>,
+}
+
+/// The commands of a firmware built on another machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Remote {
+    /// `build-request`: every device's request written to `out` (a file),
+    /// from the printer config the input flags name.
+    Request,
+    /// `build <request zip>`: the zip's path (as given); `out` names the
+    /// images zip.
+    Build(String),
+    /// `import <images zip> [--origin TEXT]`.
+    Import {
+        /// The zip's path (as given).
+        file: String,
+        /// `--origin`: an `info origin` line on each stored key.
+        origin: Option<String>,
+    },
 }
 
 /// The flags of the flash step (`docs/user/05-flashing.md`).
@@ -198,6 +226,25 @@ pub enum Command {
     /// view, fw/README.md).
     #[command(hide = true)]
     OptionsFile(OptionsFileCmd),
+    /// Write a build request for another machine: every device's build
+    /// inputs and board files in one zip (plans only, no cargo).
+    ///
+    /// For a printer that cannot build Rust: copy the zip to a machine with
+    /// Rust and a ks-fw of the same firmware source, run `ks-fw build
+    /// <request.zip> --out images.zip` there, copy that back and run `ks-fw
+    /// import images.zip` here; then `ks-fw flash` uses the imported images.
+    /// Every device of the config (--device narrows it); a simulated device
+    /// is skipped.
+    BuildRequest(BuildRequestCmd),
+    /// Store the images of an images zip (`ks-fw build <request.zip>` on
+    /// another machine) under this package's builds/ for `flash`.
+    ///
+    /// Every image is checked first: its firmware source is this package's,
+    /// its files are the ones its key names, its ELF carries the build hash
+    /// its key names. One line per image, `stored: <name>` or `refused:
+    /// <name>: <why>`; exit 1 when any was refused. The printer config is
+    /// not read: `flash` decides whether an image is the config's.
+    Import(ImportCmd),
     /// Print the firmware source id: SHA-256 of fw/, the crates it uses and
     /// the root Cargo.toml of the tree this ks-fw builds from.
     ///
@@ -207,6 +254,33 @@ pub enum Command {
     /// out. With --files, one `<sha256> <path>` line per file follows, to
     /// compare two machines with diff.
     SourceId(SourceIdCmd),
+}
+
+/// `build-request`.
+#[derive(clap::Args, Debug)]
+pub struct BuildRequestCmd {
+    /// What to build (printer-config mode).
+    #[command(flatten)]
+    pub input: InputArgs,
+    /// No positional INPUT.
+    #[command(flatten)]
+    pub stray: Stray,
+    /// The request zip to write.
+    #[arg(long, value_name = "FILE", value_parser = non_empty(), required = true, help_heading = "Build")]
+    pub out: Option<String>,
+}
+
+/// `import`.
+#[derive(clap::Args, Debug)]
+pub struct ImportCmd {
+    /// The images zip (`ks-fw build <request.zip> --out FILE` on another
+    /// machine).
+    #[arg(value_name = "FILE", value_parser = non_empty())]
+    pub file: String,
+    /// Where the images came from: kept as an `info origin` line of each
+    /// stored key and shown by `flash` (the daemon passes it).
+    #[arg(long, value_name = "TEXT", value_parser = non_empty())]
+    pub origin: Option<String>,
 }
 
 /// `source-id`.
@@ -308,7 +382,8 @@ pub struct BuildCmd {
     /// No positional INPUT.
     #[command(flatten)]
     pub stray: Stray,
-    /// Where the image goes besides cargo's target directory.
+    /// Where the image goes besides cargo's target directory (a request zip:
+    /// the images zip to write, a FILE).
     ///
     /// With --device: the ELF (and UF2) copied to DIR as
     /// <config>-<device>.elf (board mode: <board>-<link>.elf; a test config
@@ -534,6 +609,11 @@ Examples:
   cargo fw plan --board btt-skr-mini-e3-v3.0 --config-node 'link \"usb\" id=\"eddy\"'
   cargo fw plan --test-config fw/test-configs/skr.kdl
 
+A printer without Rust (docs/user/05-flashing.md, \"Building on another machine\"):
+  ks-fw build-request --config printer.kdl --out req.zip    (on the printer)
+  ks-fw build req.zip --out images.zip                       (on a machine with Rust)
+  ks-fw import images.zip                                    (on the printer, then ks-fw flash)
+
 Exit codes: 0 done; 1 a build error, or a flash that failed after touching the board; \
 2 a flash refused before touching the board; 3 the board was left in a bootloader.
 
@@ -554,7 +634,10 @@ compared. \
 --force-rebuild always builds. In a checkout nothing is saved. `build` of a printer \
 config without --device saves every device's image the same way, in --out DIR instead \
 of builds/ when given (also in a checkout); so does `flash` without --device, which \
-then flashes every device from there.";
+then flashes every device from there. Images built on another machine (`ks-fw \
+build-request`, then `ks-fw build <request.zip>` there) are stored here by `ks-fw import` \
+and used the same way. A package with no Rust toolchain refuses a miss before touching \
+anything, saying how to build elsewhere.";
 
 /// The former subcommand names (K-762), refused with the new one.
 pub const RENAMED_COMMANDS: [(&str, &str); 2] = [("print", "plan"), ("run", "debug-run")];
@@ -652,7 +735,36 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             command = "build";
             stray = b.stray.stray;
             a.out = b.out;
+            // `build <request zip>`: one positional that is a zip file.
+            if let [zip] = stray.as_slice()
+                && crate::bundle::looks_like_zip(std::path::Path::new(zip))
+            {
+                return request_build(zip, a.out, &b.input);
+            }
             b.input
+        }
+        Command::BuildRequest(r) => {
+            command = "build-request";
+            stray = r.stray.stray;
+            a.out = r.out;
+            a.remote = Some(Remote::Request);
+            if r.input.board.is_some() || r.input.test_config.is_some() {
+                return Err(
+                    "build-request takes a printer config (--config FILE, or the default one), \
+                     not --board or --test-config"
+                        .into(),
+                );
+            }
+            r.input
+        }
+        Command::Import(i) => {
+            return Ok(Args {
+                remote: Some(Remote::Import {
+                    file: i.file,
+                    origin: i.origin,
+                }),
+                ..Args::default()
+            });
         }
         Command::Plan(p) => {
             command = "plan";
@@ -794,6 +906,43 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
+/// `build <request zip> --out FILE`: nothing else names what to build
+/// (the request does).
+fn request_build(zip: &str, out: Option<String>, input: &InputArgs) -> Result<Args, String> {
+    let other = [
+        ("--config", input.config.is_some()),
+        ("--board", input.board.is_some()),
+        ("--test-config", input.test_config.is_some()),
+        ("--device", input.device.is_some()),
+        ("--board-dir", !input.board_dirs.is_empty()),
+        ("--include-dir", !input.include_dirs.is_empty()),
+        ("--config-node", !input.config_nodes.is_empty()),
+        ("--features", !input.features.is_empty()),
+        ("--set", !input.set.is_empty()),
+    ];
+    let given: Vec<&str> = other
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(n, _)| *n)
+        .collect();
+    if !given.is_empty() {
+        return Err(format!(
+            "`build {zip}`: a build request names everything it builds; {} cannot be given with it",
+            given.join(", ")
+        ));
+    }
+    if out.is_none() {
+        return Err(format!(
+            "`build {zip}` writes one images zip: give --out FILE (`ks-fw build {zip} --out images.zip`)"
+        ));
+    }
+    Ok(Args {
+        out,
+        remote: Some(Remote::Build(zip.to_string())),
+        ..Args::default()
+    })
+}
+
 /// The refusal of a leftover positional argument: the input is named by a
 /// flag now. `named`: a flag already names the input, so the word is just
 /// unexpected. Otherwise the flag that fits the word: a board file or id
@@ -831,7 +980,8 @@ impl Args {
         env: &dyn Fn(&str) -> Option<String>,
         exists: &dyn Fn(&std::path::Path) -> bool,
     ) -> Result<Option<String>, String> {
-        if self.board_mode || self.test_mode || !self.input.is_empty() {
+        let names_no_config = matches!(self.remote, Some(Remote::Build(_) | Remote::Import { .. }));
+        if self.board_mode || self.test_mode || names_no_config || !self.input.is_empty() {
             return Ok(None);
         }
         let c = kiseki_config::lookup::find_config(None, env, exists)?;

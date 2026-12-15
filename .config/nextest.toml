@@ -72,6 +72,8 @@ default-filter = """
           & test(=commands_batch_skip_dwell_console_and_exit_codes))
     | (package(kiseki-fwbuild) & binary(testcfg)
           & test(=every_test_config_is_its_same_as_command))
+    | (package(kiseki-fwbuild) & binary(remote)
+          & test(=a_custom_board_file_travels_and_builds_with_its_build_hash))
     | (package(kiseki-host) & binary(triggered_links) & (
             test(=pty_to_pty_clean_trigger)
           | test(=pty_stalled_motor_link_does_not_delay_the_healthy_one)))

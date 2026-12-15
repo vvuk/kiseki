@@ -20,6 +20,9 @@ kiseki-flash = { path = "../kiseki-flash" }
 kiseki-term.workspace = true
 # the firmware source id (`source.rs`)
 sha2 = "0.11.2"
+# the request and images zips (`bundle.rs`): pure Rust, stored and deflate
+# only (user decision 2026-12-14)
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 kiseki-time.workspace = true
 
 [dev-dependencies]

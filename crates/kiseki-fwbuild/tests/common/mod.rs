@@ -10,6 +10,8 @@
 
 use std::path::Path;
 
+pub mod pkg;
+
 const SUBCOMMANDS: [&str; 6] = [
     "build",
     "flash",

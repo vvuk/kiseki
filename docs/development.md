@@ -283,6 +283,7 @@ bound and has a recorded failure under parallel load.
 | `kiseki-gcode` `resonance_towers`: `full_tower_on_the_ender`, `full_tower_on_the_trident` (whole default towers to the top), `towers_stay_on_the_bed` (both towers at the four extreme positions, both printers) | the resonance macros in `ender3-skr-mini-eddy.kdl` and `trident-manta-ebb36.kdl` (`RINGING_TOWER`, `SHAPER_TOWER`, `RINGING_RESULT`), the print-time planner's speed and acceleration limits they rely on |
 | `kiseki-cli` `client_bin`: `commands_batch_skip_dwell_console_and_exit_codes` (about 30 s after an edit below `kiseki-printer`, about 2 s otherwise: the test builds `ks-printer` with `test-hooks` itself; also in the `realtime` test group) | `ks` commands against a running daemon: `batch`, dwell skipping, `console`, exit codes |
 | `kiseki-fwbuild` `testcfg`: `every_test_config_is_its_same_as_command` (about 12 s) | the firmware test configs (`fw/test-configs/`), board-mode and printer-config option resolution in `kiseki-fwbuild` |
+| `kiseki-fwbuild` `remote`: `a_custom_board_file_travels_and_builds_with_its_build_hash` (a real firmware build of a request zip: about 8 s with a warm `fw/target`, minutes cold) | building a request zip on another machine (`ks-fw build <request.zip>`, `remote.rs`, `bundle.rs`), the options and board files a request carries |
 
 ### Test speed
 

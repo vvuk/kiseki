@@ -265,4 +265,12 @@ expect_out 'flash order: toolhead, main (CAN devices first)' \
 expect_refusal 'give --out DIR' \
     cargo fw flash --config configs/printers/trident-manta-ebb36.kdl --dry-run
 
+# The build request of every representative config (K-786): plans only, no
+# cargo; the zip goes under target/.
+mkdir -p target/k786-requests
+for c in ender3-skr-mini-test-fixture ender3-skr-mini-eddy trident-manta-ebb36 sovol-zero; do
+    expect_out 'wrote ' \
+        cargo fw build-request --config "configs/printers/$c.kdl" --out "target/k786-requests/$c.zip"
+done
+
 finish

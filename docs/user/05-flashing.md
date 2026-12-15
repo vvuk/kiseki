@@ -460,6 +460,67 @@ are rebuilt. Installing another Rust version does not: an image of the
 same source and options is used as it is (`--force-rebuild` builds it
 with the new compiler).
 
+A printer whose computer has no Rust toolchain flashes saved images only.
+When an image is missing (or no longer matches the config) and there is
+no `cargo`, `flash` refuses before touching anything, names the device
+and why its saved image does not fit, and says how to build it on
+another machine (next section).
+
+## Building on another machine
+
+For a printer whose computer cannot build Rust (the Sovol Zero's), a
+desktop with Rust builds the images and the printer keeps its config.
+One file travels each way:
+
+```sh
+# 1. on the printer: what every device's image needs, in one zip (no cargo)
+ks-fw build-request --config ~/printer.kdl --out req.zip
+
+# 2. on a Linux or macOS desktop with Rust and a ks-fw of the same release
+#    (a release package, or a checkout of the same commit)
+ks-fw build req.zip --out images.zip
+
+# 3. back on the printer: store the images, then flash as usual
+ks-fw import images.zip
+ks-fw flash --config ~/printer.kdl
+```
+
+`build-request` plans every device of the config as `build` without
+`--device` does (`--device` narrows it to one; `--board-dir`,
+`--include-dir`, `--set` and `--features` as for `build`), runs no cargo
+and writes the request zip: each device's key and the board files its
+build reads (the board file and its `based-on` bases, also ones of your
+own outside `configs/`). A simulated device is skipped and listed. The
+desktop never reads your printer config.
+
+On the desktop, `ks-fw build` knows a request by what is inside the file,
+not by its name. Before anything builds it checks that the request was
+made by a `ks-fw` of the same firmware source (`ks-fw source-id` prints
+it; another release with the same firmware sources counts as the same);
+a request from another one is refused with both ids and release names.
+It writes the request's board files to a directory of its own, plans
+every device again and refuses a request it would plan differently. Then
+it builds every device; if any build fails, no images zip is written.
+Settings in a cargo configuration outside the tree (`~/.cargo/config.toml`,
+a `.cargo/config.toml` in a directory above it) are named in a warning:
+cargo applies them, and the images' keys cannot see them.
+
+`ks-fw import` needs a release package (a checkout keeps no saved
+images). It checks every image (made from this package's firmware
+source, its files exactly the ones its key names, the ELF carrying the
+build hash its key names) and prints one line per image, `stored: <name>`
+or `refused: <name>: <why>`; it exits with 1 when any was refused (the
+others are stored). It does not read the config: `flash` decides whether
+a stored image is the config's, and when the config changed since the
+request it says which line differs, like any other saved image. `flash`
+then prints `using saved image builds/... (built with rustc ... on ...,
+imported <time>)`.
+
+Both zips are refused whole when anything in them is not what the format
+allows (a name outside the format, a link or directory entry, an entry
+larger than the limits, encryption, a damaged or cut-short file); nothing
+is written from a refused zip.
+
 ## Changing what a board runs
 
 When the board's running image answers on its link, the tool compares the

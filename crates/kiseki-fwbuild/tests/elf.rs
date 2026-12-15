@@ -12,6 +12,8 @@
 
 mod common;
 
+use common::pkg::*;
+
 use kiseki_board::build_options::OptionKey;
 use kiseki_flash::ExitKind;
 use kiseki_fwbuild::args;
@@ -21,29 +23,8 @@ use std::process::Command;
 
 const TRIDENT: &str = "configs/printers/trident-manta-ebb36.kdl";
 
-fn repo() -> PathBuf {
-    std::fs::canonicalize(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
-}
-
 fn argv(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
-}
-
-/// A deployed tree: `configs/boards` and the printer configs copied, no
-/// `fw/`, no `Cargo.toml`.
-fn deployed(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("kiseki-fwbuild-elf-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    for sub in ["configs/boards", "configs/printers"] {
-        std::fs::create_dir_all(d.join(sub)).unwrap();
-        for e in std::fs::read_dir(repo().join(sub)).unwrap() {
-            let e = e.unwrap();
-            if e.file_name().to_string_lossy().ends_with(".kdl") {
-                std::fs::copy(e.path(), d.join(sub).join(e.file_name())).unwrap();
-            }
-        }
-    }
-    std::fs::canonicalize(d).unwrap()
 }
 
 /// The plan of `line` as the `--elf` path makes it from `cwd`: root found
@@ -62,85 +43,6 @@ fn plan_from(cwd: &Path, v: &[&str]) -> Plan {
         },
     )
     .unwrap()
-}
-
-/// A 32-bit ARM ELF: `bytes` at `start` (one `PT_LOAD`), `hash` written at
-/// offset 16 and named by the build-identity symbol, as rustc's v0 mangling
-/// names the firmware's `IMAGE_BUILD_HASH` static (`None`: no symbol table,
-/// an image from before the identity), and the `IMAGE_ID` static (K-475)
-/// at offset 24, unstamped (0).
-fn firmware_elf(start: u32, len: usize, hash: Option<u64>) -> Vec<u8> {
-    let mut bytes = vec![0x5Au8; len];
-    if let Some(h) = hash {
-        bytes[16..24].copy_from_slice(&h.to_le_bytes());
-        bytes[24..28].fill(0);
-    }
-    let mut e = vec![0u8; 84];
-    e[0..4].copy_from_slice(b"\x7fELF");
-    e[4] = 1;
-    e[5] = 1;
-    e[6] = 1;
-    e[16..18].copy_from_slice(&2u16.to_le_bytes());
-    e[18..20].copy_from_slice(&40u16.to_le_bytes());
-    e[20..24].copy_from_slice(&1u32.to_le_bytes());
-    e[28..32].copy_from_slice(&52u32.to_le_bytes());
-    e[40..42].copy_from_slice(&52u16.to_le_bytes());
-    e[42..44].copy_from_slice(&32u16.to_le_bytes());
-    e[44..46].copy_from_slice(&1u16.to_le_bytes());
-    let w = |e: &mut Vec<u8>, o: usize, v: u32| e[o..o + 4].copy_from_slice(&v.to_le_bytes());
-    w(&mut e, 52, 1);
-    w(&mut e, 56, 84);
-    w(&mut e, 60, start);
-    w(&mut e, 64, start);
-    w(&mut e, 68, len as u32);
-    w(&mut e, 72, len as u32);
-    e.extend_from_slice(&bytes);
-    if hash.is_none() {
-        return e;
-    }
-    let name = b"_RNvCs646AefCybHB_15kiseki_fw_stm3216IMAGE_BUILD_HASH";
-    let id_name = b"_RNvCs646AefCybHB_15kiseki_fw_stm328IMAGE_ID";
-    let str_off = e.len();
-    e.push(0);
-    e.extend_from_slice(name);
-    e.push(0);
-    let id_name_off = e.len() - str_off;
-    e.extend_from_slice(id_name);
-    e.push(0);
-    let str_len = e.len() - str_off;
-    while !e.len().is_multiple_of(4) {
-        e.push(0);
-    }
-    let sym_off = e.len();
-    e.extend_from_slice(&[0u8; 16]);
-    let mut sym = [0u8; 16];
-    sym[0..4].copy_from_slice(&1u32.to_le_bytes());
-    sym[4..8].copy_from_slice(&(start + 16).to_le_bytes());
-    sym[8..12].copy_from_slice(&8u32.to_le_bytes());
-    sym[12] = 1; // STT_OBJECT
-    sym[14..16].copy_from_slice(&1u16.to_le_bytes()); // defined
-    e.extend_from_slice(&sym);
-    sym[0..4].copy_from_slice(&(id_name_off as u32).to_le_bytes());
-    sym[4..8].copy_from_slice(&(start + 24).to_le_bytes());
-    sym[8..12].copy_from_slice(&4u32.to_le_bytes());
-    e.extend_from_slice(&sym);
-    let sh_off = e.len();
-    for (kind, off, size, link) in [
-        (0u32, 0usize, 0usize, 0u32),
-        (2, sym_off, 48, 2),
-        (3, str_off, str_len, 0),
-    ] {
-        let mut h = [0u8; 40];
-        h[4..8].copy_from_slice(&kind.to_le_bytes());
-        h[16..20].copy_from_slice(&(off as u32).to_le_bytes());
-        h[20..24].copy_from_slice(&(size as u32).to_le_bytes());
-        h[24..28].copy_from_slice(&link.to_le_bytes());
-        e.extend_from_slice(&h);
-    }
-    w(&mut e, 0x20, sh_off as u32);
-    e[0x2E..0x30].copy_from_slice(&40u16.to_le_bytes());
-    e[0x30..0x32].copy_from_slice(&3u16.to_le_bytes());
-    e
 }
 
 #[test]
@@ -625,10 +527,16 @@ fn a_package_flashes_its_saved_image() {
     assert!(err.contains("built images are not saved"), "{err}");
     assert!(err.contains("cannot run cargo"), "{err}");
     std::fs::write(d.join("RELEASE"), RELEASE).unwrap();
-    // Miss: it goes to cargo to build.
+    // Miss: it would go to cargo to build; with no cargo (K-786) refused
+    // before anything, saying how to build elsewhere.
     let (code, text, err) = run(&[]);
     assert_eq!(code, Some(1), "{text}\n{err}");
-    assert!(err.contains("cannot run cargo"), "{err}");
+    assert!(
+        err.contains("no saved image of this build (device tool"),
+        "{err}"
+    );
+    assert!(err.contains("there is no Rust toolchain here"), "{err}");
+    assert!(err.contains("ks-fw build-request --config"), "{err}");
     assert!(!text.contains("saved image"), "{text}");
     // Hit: the saved image, checked as --elf checks a file, no cargo.
     let image = firmware_elf(tool.flash.app_start, 256, Some(tool.build_hash));
@@ -652,23 +560,29 @@ fn a_package_flashes_its_saved_image() {
     let (code, text, err) = run(&[]);
     assert_eq!(code, Some(1), "{text}\n{err}");
     assert!(
-        err.contains(&format!("{name} is not this build's image")),
+        err.contains(&format!("{name} was made for another config or options")),
         "{err}"
     );
-    assert!(err.contains("rebuilding"), "{err}");
-    assert!(err.contains("cannot run cargo"), "{err}");
+    assert!(err.contains("there is no Rust toolchain here"), "{err}");
     assert!(!err.contains("carries no build identity"), "{err}");
     // --force-rebuild: never the saved image.
     save_as(&d, &tool, &image).unwrap();
+    // With no cargo, the no-toolchain refusal saying the flag builds
+    // (K-786 review finding 5), not cargo's spawn error.
     let (code, text, err) = run(&["--force-rebuild"]);
     assert_eq!(code, Some(1), "{text}\n{err}");
-    assert!(err.contains("cannot run cargo"), "{err}");
+    assert!(
+        err.contains("with --force-rebuild always builds (saved images are not used)"),
+        "{err}"
+    );
+    assert!(err.contains("there is no Rust toolchain here"), "{err}");
+    assert!(!err.contains("cannot run cargo"), "{err}");
     assert!(!text.contains("saved image"), "{text}");
     // Finding 1: another release unpacked over this one: a miss.
     std::fs::write(d.join("RELEASE"), RELEASE.replace("abcd1234", "99998888")).unwrap();
     let (code, text, err) = run(&[]);
     assert_eq!(code, Some(1), "{text}\n{err}");
-    assert!(err.contains("cannot run cargo"), "{err}");
+    assert!(err.contains("there is no Rust toolchain here"), "{err}");
     assert!(!text.contains("saved image"), "{text}");
     std::fs::write(d.join("RELEASE"), RELEASE).unwrap();
     // K-785: an edit of the package's own firmware source: a miss that
@@ -678,13 +592,15 @@ fn a_package_flashes_its_saved_image() {
     let (code, text, err) = run(&[]);
     assert_eq!(code, Some(1), "{text}\n{err}");
     assert!(err.contains("built from firmware source"), "{err}");
-    assert!(err.contains("rebuilding"), "{err}");
-    assert!(err.contains("cannot run cargo"), "{err}");
+    assert!(err.contains("there is no Rust toolchain here"), "{err}");
     std::fs::write(d.join("fw/src.rs"), FW_SRC).unwrap();
     // Finding 2: the same build hash with another opt-level: rebuilt.
     let (code, text, err) = run(&["--set", "opt-level=z"]);
     assert_eq!(code, Some(1), "{text}\n{err}");
-    assert!(err.contains("not this build's image"), "{err}");
+    assert!(
+        err.contains("was made for another config or options"),
+        "{err}"
+    );
     assert!(!text.contains("using saved image"), "{text}");
     // `debug-run` looks the same up.
     let out = Command::new(d.join("bin/ks-fw"))
@@ -704,8 +620,6 @@ fn a_package_flashes_its_saved_image() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-const RELEASE: &str = "id       abcd1234-ef567890\ntarget   aarch64-unknown-linux-gnu\nbuilt    2026-12-14T10:00:00Z\nvendored no\n";
-
 /// A package root for the saved-image tests: the configs (as `deployed`),
 /// a firmware source ([`fake_source`]) and a `RELEASE`.
 fn package(name: &str, release: &str) -> PathBuf {
@@ -713,20 +627,6 @@ fn package(name: &str, release: &str) -> PathBuf {
     fake_source(&d);
     std::fs::write(d.join("RELEASE"), release).unwrap();
     d
-}
-
-/// A source file of the fake firmware source.
-const FW_SRC: &str = "// firmware\n";
-
-/// The files the firmware source id is computed over, in a fake tree:
-/// the root `Cargo.toml`, `fw/Cargo.toml`, `fw/Cargo.lock` (no path
-/// package) and one source file.
-fn fake_source(d: &Path) {
-    std::fs::create_dir_all(d.join("fw")).unwrap();
-    std::fs::write(d.join("Cargo.toml"), "[workspace]\n").unwrap();
-    std::fs::write(d.join("fw/Cargo.toml"), "").unwrap();
-    std::fs::write(d.join("fw/Cargo.lock"), "version = 4\n").unwrap();
-    std::fs::write(d.join("fw/src.rs"), FW_SRC).unwrap();
 }
 
 /// The firmware source id of the tree at `pkg`.
@@ -927,7 +827,7 @@ fn saved_images_need_the_whole_key() {
     assert_eq!(found(&pkg, &tool), Found::Hit(elf.clone()));
     assert_eq!(
         saved::built_with(&elf).as_deref(),
-        Some("built with rustc 1.200.0 (other) on other")
+        Some("built with rustc 1.200.0 (other) on other, imported now")
     );
     // A compared line after the key's own: a miss naming it.
     std::fs::write(
@@ -1008,8 +908,8 @@ fn a_saved_image_is_not_reused_for_another_device_id() {
     let _ = std::fs::remove_dir_all(&pkg);
 }
 
-/// Finding 3: `--out DIR` on a saved-image hit copies the saved files as a
-/// build copies its own.
+/// Finding 3: `--out DIR` on a saved-image hit copies the saved ELF as a
+/// build copies its own, and makes its UF2 from it.
 #[test]
 fn out_copies_a_saved_image() {
     use kiseki_fwbuild::saved;
@@ -1032,75 +932,13 @@ fn out_copies_a_saved_image() {
         std::fs::read(out.join(format!("{}.elf", a.copy_name))).unwrap(),
         image
     );
+    // The UF2 is made again from the saved ELF by this ks-fw, not copied
+    // (K-785 review finding 5: kiseki-uf2 is outside the source id).
     assert_eq!(
         std::fs::read(out.join(format!("{}.uf2", a.copy_name))).unwrap(),
-        b"uf2 of the build"
+        kiseki_uf2::rp2040_uf2(&image).unwrap().0
     );
     let _ = std::fs::remove_dir_all(&pkg);
-}
-
-/// A release package (bin/ks-fw beside fw/Cargo.toml and configs/, the
-/// configs as `deployed`), with `RELEASE` when given.
-fn release_package(name: &str, release: Option<&str>) -> PathBuf {
-    let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("kiseki-fwbuild-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    let src = deployed(name);
-    std::fs::create_dir_all(&d).unwrap();
-    for sub in ["configs/boards", "configs/printers"] {
-        std::fs::create_dir_all(d.join(sub)).unwrap();
-        for e in std::fs::read_dir(src.join(sub)).unwrap() {
-            let e = e.unwrap();
-            std::fs::copy(e.path(), d.join(sub).join(e.file_name())).unwrap();
-        }
-    }
-    let _ = std::fs::remove_dir_all(&src);
-    fake_source(&d);
-    std::fs::create_dir_all(d.join("bin")).unwrap();
-    let exe = d.join("bin/ks-fw");
-    std::fs::hard_link(env!("CARGO_BIN_EXE_ks-fw"), &exe)
-        .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_ks-fw"), &exe).map(|_| ()))
-        .unwrap();
-    if let Some(r) = release {
-        std::fs::write(d.join("RELEASE"), r).unwrap();
-    }
-    std::fs::canonicalize(&d).unwrap()
-}
-
-/// A cargo stand-in in `dir`: `metadata` names `dir/target`; `clippy` is
-/// logged and passes; `build` copies `dir/<options file name>.elf` (put
-/// there by the test for each device) to the path in
-/// `dir/<options file name>.dest`, so each device's build leaves its own
-/// image at the shared target path, as cargo does. Returns the script.
-fn fake_cargo(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::create_dir_all(dir).unwrap();
-    let script = dir.join("cargo");
-    std::fs::write(
-        &script,
-        format!(
-            r#"#!/bin/sh
-D='{d}'
-echo "$1 $KISEKI_FW_BUILD_OPTIONS" >> "$D/log"
-case "$1" in
-metadata) printf '{{"packages":[],"target_directory":"%s"}}\n' "$D/target" ;;
-clippy) exit 0 ;;
-build)
-    b=$(basename "$KISEKI_FW_BUILD_OPTIONS")
-    [ -f "$D/$b.elf" ] || {{ echo "fake cargo: no image for $b" >&2; exit 7; }}
-    dest=$(cat "$D/$b.dest")
-    [ -f "$D/$b.nocopy" ] && exit 0
-    mkdir -p "$(dirname "$dest")"
-    cp "$D/$b.elf" "$dest" ;;
-*) exit 9 ;;
-esac
-"#,
-            d = dir.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    script
 }
 
 /// The plans of `config`'s devices as the tool makes them from `root`
@@ -1483,43 +1321,6 @@ fn build_without_device_in_a_package() {
 }
 
 const ENDER: &str = "configs/printers/ender3-skr-mini-eddy.kdl";
-
-/// `ks-fw` with the flash step's system paths in `fake` (empty: no Kiseki
-/// USB device, no sysfs, a private lock directory), so nothing of this
-/// machine is found or touched.
-fn ks_fw_hermetic(
-    exe: &Path,
-    cwd: &Path,
-    cargo: &Path,
-    fake: &Path,
-    v: &[&str],
-) -> (Option<i32>, String, String) {
-    use std::os::unix::fs::PermissionsExt as _;
-    for d in ["by-id", "sys", "locks"] {
-        std::fs::create_dir_all(fake.join(d)).unwrap();
-    }
-    std::fs::set_permissions(fake.join("locks"), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let out = Command::new(exe)
-        .current_dir(cwd)
-        .env("CARGO", cargo)
-        .env("NO_COLOR", "1")
-        // the developer's own default printer config must not reach a line
-        // that names no input (K-775)
-        .env_remove("KISEKI_CONFIG")
-        .env("XDG_CONFIG_HOME", cwd.join("no-xdg-config"))
-        .env("KISEKI_LOCK_DIR", fake.join("locks"))
-        .env("KISEKI_TEST_BY_ID_DIR", fake.join("by-id"))
-        .env("KISEKI_TEST_SYS_DIR", fake.join("sys"))
-        .stdin(std::process::Stdio::null())
-        .args(common::modern_strs(v))
-        .output()
-        .unwrap();
-    (
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
-}
 
 /// K-735, checkout: `flash` of a printer config without --device needs
 /// --out (refused before cargo runs); the flags that name one board and

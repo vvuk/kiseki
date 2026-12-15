@@ -9,7 +9,8 @@
 // "CLI messages").
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
-use kiseki_fwbuild::{args, flash, plan, printer, run, saved, source};
+use kiseki_fwbuild::{args, bundle, flash, plan, printer, remote, run, saved, source};
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -147,10 +148,22 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     }
     let mut a = args::parse(argv)?;
     plan::check_env(std::env::vars())?;
+    let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
+    match &a.remote {
+        Some(args::Remote::Import { file, origin }) => {
+            return import_zip(file, origin.as_deref(), &cwd).map(|()| None);
+        }
+        Some(args::Remote::Build(zip)) => {
+            return build_from_request(zip, &a, &cwd).map(|()| None);
+        }
+        _ => {}
+    }
     if let Some(note) = a.resolve_config(&|k| std::env::var(k).ok(), &|p| p.is_file())? {
         warn(&note);
     }
-    let cwd = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
+    if a.remote == Some(args::Remote::Request) {
+        return write_request(&a, &cwd).map(|()| None);
+    }
     if let Some(elf) = &a.elf {
         return flash_only(&a, &cwd, elf);
     }
@@ -215,24 +228,35 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
                 target_dir: None,
             },
         )?;
-        if !a.force_rebuild {
-            match saved::lookup(&repo, rel, src, &probe) {
-                saved::Found::Hit(path) => {
-                    let line = using_line(&path);
-                    if let (Some(dir), false) = (&out, a.print) {
-                        for to in saved::copy_out(&path, dir, &probe.copy_name)? {
-                            let _ = writeln!(kiseki_term::stdout(), "copy: {}", to.display());
-                        }
+        let found = match a.force_rebuild {
+            true => saved::Found::Nothing,
+            false => saved::lookup(&repo, rel, src, &probe),
+        };
+        // A miss where nothing can build: refused before anything is
+        // touched, with how to build on another machine.
+        if !matches!(found, saved::Found::Hit(_)) && !run::cargo_available() {
+            let line = match a.force_rebuild {
+                true => forced_line(&a),
+                false => miss_line(&probe, rel, &found),
+            };
+            return Err(no_toolchain(&a, &[line]));
+        }
+        match found {
+            saved::Found::Hit(path) => {
+                let line = using_line(&path);
+                if let (Some(dir), false) = (&out, a.print) {
+                    for to in saved::copy_out(&path, dir, &probe.copy_name)? {
+                        let _ = writeln!(kiseki_term::stdout(), "copy: {}", to.display());
                     }
-                    let p = plan::into_prebuilt(probe, path);
-                    return flash_prebuilt(&a, f, p, "saved", &line);
                 }
-                saved::Found::Stale(path, why) => warn(&format!(
-                    "{} is not this build's image ({why}): rebuilding",
-                    saved::shown(&path)
-                )),
-                saved::Found::Nothing => {}
+                let p = plan::into_prebuilt(probe, path);
+                return flash_prebuilt(&a, f, p, "saved", &line);
             }
+            saved::Found::Stale(path, why) => warn(&format!(
+                "{} is not this build's image ({why}): rebuilding",
+                saved::shown(&path)
+            )),
+            saved::Found::Nothing => {}
         }
         save_to = Some(saved::elf_path(&repo, rel, &probe));
     }
@@ -505,12 +529,48 @@ fn flash_every(
     }
     let dest = destination(a, &probe, out, release)?;
     let source = source_id(&probe.repo)?;
-    warn_removed();
-    let at = plan::Where {
-        target_dir: Some(run::target_dir(&probe.repo)?),
-        ..probe
+    // A package's saved image of exactly this build is used (not with
+    // --out, whose images are always built, nor --force-rebuild).
+    let reuse = match (out, release) {
+        (None, Some(r)) if !a.force_rebuild => Some(r),
+        _ => None,
     };
-    let plans = printer::plan_every(a, &at)?;
+    // Planned first without cargo (nothing of a key depends on the target
+    // directory): when every image is saved, cargo is never asked; a miss
+    // without cargo is refused here, before anything is touched.
+    let unplaced = printer::plan_every(a, &probe)?;
+    // The saved images found, by stem: when every image is saved, these
+    // are the ones flashed (a second lookup could miss, and the plans made
+    // without cargo's target directory must never reach cargo).
+    let mut hits: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut misses: Vec<String> = Vec::new();
+    if let Some(r) = reuse {
+        for p in unplaced.iter().filter_map(|(_, p)| p.as_ref()) {
+            match saved::lookup(&probe.repo, r, &source, p) {
+                saved::Found::Hit(path) => {
+                    hits.insert(saved::file_stem(p), path);
+                }
+                found => misses.push(miss_line(p, r, &found)),
+            }
+        }
+    } else if release.is_some() {
+        misses.push(forced_line(a));
+    }
+    let all_saved = misses.is_empty() && reuse.is_some();
+    let (at, plans) = if all_saved {
+        (probe, unplaced)
+    } else {
+        if !run::cargo_available() && release.is_some() {
+            return Err(no_toolchain(a, &misses));
+        }
+        warn_removed();
+        let at = plan::Where {
+            target_dir: Some(run::target_dir(&probe.repo)?),
+            ..probe
+        };
+        let plans = printer::plan_every(a, &at)?;
+        (at, plans)
+    };
     for (d, p) in &plans {
         if p.is_none() {
             let why = d.skip.as_deref().unwrap_or_default();
@@ -537,16 +597,15 @@ fn flash_every(
         .collect::<Result<Vec<_>, _>>()?;
     let order = kiseki_flash::flash_order(&fps);
     let n = staged.len();
-    // A package's saved image of exactly this build is used (not with
-    // --out, whose images are always built, nor --force-rebuild).
-    let reuse = match (out, release) {
-        (None, Some(r)) if !a.force_rebuild => Some(r),
-        _ => None,
-    };
-    let saved_image = |p: &plan::Plan| match reuse.map(|r| saved::lookup(&at.repo, r, &source, p)) {
-        Some(saved::Found::Hit(path)) => Ok(path),
-        Some(saved::Found::Stale(path, why)) => Err(Some((path, why))),
-        _ => Err(None),
+    let saved_image = |p: &plan::Plan| {
+        if all_saved {
+            return hits.get(&saved::file_stem(p)).cloned().ok_or(None);
+        }
+        match reuse.map(|r| saved::lookup(&at.repo, r, &source, p)) {
+            Some(saved::Found::Hit(path)) => Ok(path),
+            Some(saved::Found::Stale(path, why)) => Err(Some((path, why))),
+            _ => Err(None),
+        }
     };
     let head = |k: usize, name: &str, p: &plan::Plan| {
         let _ = writeln!(
@@ -615,6 +674,11 @@ fn flash_every(
                 let _ = writeln!(kiseki_term::stdout(), "{}", using_line(&path));
                 path
             }
+            Err(_) if all_saved => {
+                // Not reachable (every stem was found above); never a cargo
+                // build of a plan made without its target directory.
+                return Err(failed("its saved image is gone: run flash again".into()));
+            }
             Err(stale) => {
                 if let Some((path, why)) = stale {
                     warn(&format!(
@@ -657,6 +721,283 @@ fn flash_every(
         "\nFlashed {} devices: {}",
         done.len(),
         order_names.join(", ")
+    );
+    Ok(())
+}
+
+/// Why a device has no saved image to flash: the line of the refusal a
+/// printer without cargo gives.
+fn miss_line(p: &plan::Plan, rel: &saved::Release, found: &saved::Found) -> String {
+    let device = p.flash.device.as_deref().unwrap_or("main");
+    match found {
+        saved::Found::Stale(path, why) => format!(
+            "no saved image of this build (device {device}, build hash {:#018x}): {} was made \
+             for another config or options ({why})",
+            p.build_hash,
+            saved::shown(path)
+        ),
+        _ => format!(
+            "no saved image of this build (device {device}, build hash {:#018x}) in {}/{}/",
+            p.build_hash,
+            saved::DIR,
+            rel.dir
+        ),
+    }
+}
+
+/// Why `flash` builds although an image may be saved: `--force-rebuild`,
+/// or (every device) `--out DIR`.
+fn forced_line(a: &args::Args) -> String {
+    let flag = if a.force_rebuild {
+        "--force-rebuild"
+    } else {
+        "--out DIR"
+    };
+    format!(
+        "`flash` with {flag} always builds (saved images are not used): leave it out to flash saved images"
+    )
+}
+
+/// The refusal of `flash` on a miss where no cargo can build: what is
+/// missing and how to build it on another machine.
+fn no_toolchain(a: &args::Args, misses: &[String]) -> Stop {
+    Stop::Build(format!(
+        "{}\nand there is no Rust toolchain here (no cargo) to build {}. Build on another machine:\n  \
+         ks-fw build-request --config {} --out req.zip\n  \
+         then on a machine with Rust and the same release: ks-fw build req.zip --out images.zip\n  \
+         and here: ks-fw import images.zip, then flash again",
+        misses.join("\n"),
+        if misses.len() == 1 { "it" } else { "them" },
+        a.input
+    ))
+}
+
+/// `path` relative to `cwd` unless absolute.
+fn absolute(cwd: &std::path::Path, path: &str) -> PathBuf {
+    let p = PathBuf::from(path);
+    if p.is_absolute() { p } else { cwd.join(p) }
+}
+
+/// The package's release, when this runs from a package with a readable
+/// `RELEASE` (a warning otherwise).
+fn package_release(repo: &std::path::Path, package: Option<&PathBuf>) -> Option<saved::Release> {
+    package?;
+    saved::release(repo).map_err(|e| warn(&e)).ok()
+}
+
+/// `build-request`: every device of the printer config planned (no
+/// cargo), the request zip written to `--out`.
+fn write_request(a: &args::Args, cwd: &std::path::Path) -> Result<(), Stop> {
+    let (repo, package) = tree()?;
+    let release = package_release(&repo, package.as_ref());
+    let source = source_id(&repo)?;
+    let at = plan::Where {
+        repo: repo.clone(),
+        cwd: cwd.to_path_buf(),
+        target_dir: None,
+    };
+    let plans: Vec<(String, Result<plan::Plan, String>)> = match &a.device {
+        Some(d) => vec![(d.clone(), Ok(plan::plan(a, &at)?))],
+        None => printer::plan_every(a, &at)?
+            .into_iter()
+            .map(|(d, p)| (d.name, p.ok_or_else(|| d.skip.unwrap_or_default())))
+            .collect(),
+    };
+    let config = std::path::Path::new(&a.input)
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let rel = remote::release_name(release.as_ref());
+    let req = remote::make_request(&plans, &source, &rel, &config)?;
+    let bytes = req.to_zip()?;
+    let out = absolute(cwd, a.out.as_deref().unwrap_or("request.zip"));
+    let mut o = kiseki_term::stdout();
+    let n = plans.len();
+    for (i, (name, p)) in plans.iter().enumerate() {
+        let head = kiseki_term::bold(format!("device {name} ({} of {n})", i + 1));
+        let _ = match p {
+            Ok(p) => writeln!(
+                o,
+                "{head}: board {}, build hash {:#018x}",
+                p.board_id, p.build_hash
+            ),
+            Err(why) => writeln!(o, "{head}: skipped: {why}"),
+        };
+    }
+    bundle::write_file(&out, &bytes)?;
+    let shown = out.display();
+    let _ = writeln!(
+        o,
+        "wrote {shown}: {} device{} of {config}, firmware source {} (release {rel})\n\
+         next: copy it to a machine with Rust and a ks-fw of the same release, run there\n  \
+         ks-fw build {} --out images.zip\n\
+         then copy images.zip back here and run\n  ks-fw import images.zip",
+        req.devices.len(),
+        if req.devices.len() == 1 { "" } else { "s" },
+        &source[..12],
+        out.file_name().unwrap_or_default().to_string_lossy()
+    );
+    Ok(())
+}
+
+/// `build <request zip> --out FILE` on a machine with Rust: the request
+/// checked and every device planned before cargo runs, every device
+/// built, then the images zip written (none when any device fails).
+fn build_from_request(zip: &str, a: &args::Args, cwd: &std::path::Path) -> Result<(), Stop> {
+    let path = absolute(cwd, zip);
+    let z = bundle::read(&path)?;
+    if z.kind == bundle::Kind::Images {
+        return Err(format!(
+            "{zip} is an images zip (built from a request): store it on the printer with \
+             `ks-fw import {zip}`"
+        )
+        .into());
+    }
+    let req = bundle::Request::parse(&z).map_err(|e| format!("{zip}: {e}"))?;
+    let (repo, package) = tree()?;
+    let release = package_release(&repo, package.as_ref());
+    let rel = remote::release_name(release.as_ref());
+    let source = source_id(&repo)?;
+    if req.source != source {
+        return Err(remote::other_source(
+            "the request is for",
+            &req.source,
+            &format!("{} on the printer", req.release),
+            &source,
+            &rel,
+        )
+        .into());
+    }
+    let at = plan::Where {
+        repo: repo.clone(),
+        cwd: cwd.to_path_buf(),
+        target_dir: Some(run::target_dir(&repo)?),
+    };
+    let plans = remote::plan_request(&req, &source, &rel, &at)?;
+    warn_removed();
+    let configs = run::cargo_configs_outside(&repo);
+    if !configs.is_empty() {
+        warn(&format!(
+            "cargo also reads {} (outside the firmware source): profile or target settings there \
+             change the images without changing their keys",
+            configs
+                .iter()
+                .map(|c| c.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let mut o = kiseki_term::stdout();
+    let _ = writeln!(
+        o,
+        "request {zip}: {} device{} of {} (release {} on the printer)",
+        plans.len(),
+        if plans.len() == 1 { "" } else { "s" },
+        req.config,
+        req.release
+    );
+    for (d, why) in &req.skipped {
+        let _ = writeln!(
+            o,
+            "{}: skipped on the printer: {why}",
+            kiseki_term::bold(format!("device {d}"))
+        );
+    }
+    let info = saved::info_lines(&repo, release.as_ref());
+    let n = plans.len();
+    let mut images = Vec::with_capacity(n);
+    for (i, dp) in plans.iter().enumerate() {
+        let _ = writeln!(
+            o,
+            "{}: board {}",
+            kiseki_term::bold(format!("device {} ({} of {n})", dp.device, i + 1)),
+            dp.plan.board_id
+        );
+        let failed = |e: String| -> Stop {
+            let mut m = printer::naming(&dp.device, e);
+            m.push_str("\nno images zip was written");
+            m.into()
+        };
+        run::run(&dp.plan, &repo, None).map_err(failed)?;
+        // Read right after its build: devices of one chip share cargo's
+        // target file.
+        images.push(remote::image_of(dp, &info).map_err(failed)?);
+    }
+    let bytes = bundle::Images {
+        source,
+        release: rel,
+        images,
+    }
+    .to_zip()?;
+    let out = absolute(cwd, a.out.as_deref().unwrap_or("images.zip"));
+    bundle::write_file(&out, &bytes)?;
+    let _ = writeln!(
+        o,
+        "wrote {}: {n} image{}\nnext: copy it to the printer and run there\n  ks-fw import {}\nthen ks-fw flash uses them",
+        out.display(),
+        if n == 1 { "" } else { "s" },
+        out.file_name().unwrap_or_default().to_string_lossy()
+    );
+    Ok(())
+}
+
+/// `import <images zip>`: every image checked and stored under the
+/// package's `builds/<release>/`; one line per image; a refusal fails the
+/// run (the images that checked out are stored).
+fn import_zip(file: &str, origin: Option<&str>, cwd: &std::path::Path) -> Result<(), Stop> {
+    let path = absolute(cwd, file);
+    let z = bundle::read(&path)?;
+    if z.kind == bundle::Kind::Request {
+        return Err(format!(
+            "{file} is a build request: build it on a machine with Rust (`ks-fw build {file} \
+             --out images.zip`) and import the images zip that makes"
+        )
+        .into());
+    }
+    let images = bundle::Images::parse(&z).map_err(|e| format!("{file}: {e}"))?;
+    let (repo, package) = tree()?;
+    if package.is_none() {
+        return Err(format!(
+            "import stores images under a release package's builds/ for its `flash`; this ks-fw \
+             runs from a checkout ({}), which keeps no saved images",
+            repo.display()
+        )
+        .into());
+    }
+    let rel = saved::release(&repo)?;
+    let source = source_id(&repo)?;
+    let mut extra = vec![format!("imported {}", remote::utc_now())];
+    if let Some(o) = origin {
+        extra.push(format!("origin {o}"));
+    }
+    let outcomes = remote::import(&saved::dir(&repo, &rel), &source, &rel.id, &images, &extra);
+    let mut o = kiseki_term::stdout();
+    for r in &outcomes {
+        let _ = writeln!(o, "{r}");
+    }
+    let refused = outcomes
+        .iter()
+        .filter(|r| matches!(r, remote::Outcome::Refused(..)))
+        .count();
+    if refused > 0 {
+        return Err(format!(
+            "{refused} of {} images refused{}",
+            outcomes.len(),
+            if refused < outcomes.len() {
+                " (the others are stored)"
+            } else {
+                ""
+            }
+        )
+        .into());
+    }
+    let _ = writeln!(
+        o,
+        "stored {} images in {}/{}/: `ks-fw flash` uses them when they are its config's",
+        outcomes.len(),
+        saved::DIR,
+        rel.dir
     );
     Ok(())
 }

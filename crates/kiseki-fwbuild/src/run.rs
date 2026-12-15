@@ -43,6 +43,48 @@ pub fn cargo_command(repo: &Path) -> Command {
     cmd
 }
 
+/// Whether this `ks-fw` can run cargo: what [`cargo_command`] runs is a
+/// file. `$CARGO` (else `cargo`) with a path separator names it directly;
+/// a bare name is looked up in the directories of `PATH`, as the command
+/// does. A printer without a Rust toolchain flashes saved images only.
+pub fn cargo_available() -> bool {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let cargo = Path::new(&cargo);
+    if cargo.components().count() != 1 || cargo.is_absolute() {
+        return cargo.is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cargo).is_file()))
+}
+
+/// The cargo configuration files cargo reads for a build in `repo/fw`
+/// that lie outside the tree: `.cargo/config.toml` (or `.cargo/config`) in
+/// each directory above `repo`, and those of `$CARGO_HOME` (`~/.cargo`
+/// when unset). They can set profiles or target flags that change an image
+/// without changing its key or the source id (K-785 review finding 6), so
+/// a key records them as `info cargo-config` lines and a build of a
+/// request names them.
+pub fn cargo_configs_outside(repo: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = repo.ancestors().skip(1).map(|d| d.join(".cargo")).collect();
+    let home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+    dirs.extend(home);
+    let mut out: Vec<PathBuf> = Vec::new();
+    for d in dirs {
+        for name in ["config.toml", "config"] {
+            let f = d.join(name);
+            if f.is_file() {
+                let f = std::fs::canonicalize(&f).unwrap_or(f);
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Where cargo puts the build of `fw/`: asked of cargo, so that
 /// `CARGO_TARGET_DIR` and a `build.target-dir` in any config are honoured.
 pub fn target_dir(repo: &Path) -> Result<PathBuf, String> {

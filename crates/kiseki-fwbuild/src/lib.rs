@@ -17,7 +17,9 @@
 //! `fw/test-configs/` file into the equivalent board-mode or printer-config
 //! command. [`flash`] hands the image to `kiseki-flash` for `flash` and
 //! `debug-run`; [`saved`] keeps a release package's built images, keyed on
-//! the firmware [`source`] id.
+//! the firmware [`source`] id. [`remote`] and [`bundle`] carry a build to
+//! another machine and its images back (`build-request`, `build` of a
+//! request zip, `import`).
 
 // Output goes through kiseki-term or `write!` to a stream, never `print!`:
 // the macros panic on a closed pipe or a hangup (docs/development.md,
@@ -26,9 +28,11 @@
 
 pub mod args;
 pub mod board;
+pub mod bundle;
 pub mod flash;
 pub mod plan;
 pub mod printer;
+pub mod remote;
 pub mod run;
 pub mod saved;
 pub mod source;

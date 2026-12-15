@@ -1490,7 +1490,14 @@ fn renamed_and_hidden_commands() {
         assert_eq!(code, Some(0), "{v:?}: {err}");
         assert_eq!(
             commands(&text),
-            ["build", "flash", "source-id", "help"],
+            [
+                "build",
+                "flash",
+                "build-request",
+                "import",
+                "source-id",
+                "help"
+            ],
             "{v:?}:\n{text}"
         );
     }
