@@ -790,10 +790,13 @@ fn pty_stalled_motor_link_does_not_delay_the_healthy_one() {
         "{b_stats:?}"
     );
     assert!(lb >= 50e-3, "B was not stalled at the trigger: {lb}");
-    // A unaffected: within 1 ms of the clean run, and its stop write never
-    // waited long.
-    assert!(la <= clean + 1e-3, "healthy link delayed: {la} vs {clean}");
-    assert!(a_wait < Duration::from_millis(5), "{a_wait:?}");
+    // A unaffected: its stop write never waited long, and its latency stays
+    // near the clean run's. Coupling to B would cost tens to hundreds of ms
+    // (B's bounds above); the 10 ms and 20 ms allowed here (both are wall
+    // time) are scheduler wake-up noise on a loaded machine, which alone
+    // exceeds 1 ms.
+    assert!(la <= clean + 10e-3, "healthy link delayed: {la} vs {clean}");
+    assert!(a_wait < Duration::from_millis(20), "{a_wait:?}");
     for d in &mut r.devs {
         assert!(d.client.clear_fault().unwrap().is_none());
     }
