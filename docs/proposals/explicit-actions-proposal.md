@@ -2,8 +2,11 @@
 
 Status: design decided 2026-12-12 (user: the direction of 2026-12-11,
 the decisions of 2026-12-12 and the four recommendations of section 13;
-decision 7 on 2026-12-13). Slice 1 (K-683) built, simulator only
-(section 14); slice 3 (K-684, CLI words) built; K-686 built. Plan K-PLAN-16.
+decision 7 on 2026-12-13, its outcome on 2026-12-15). All four slices
+built: slice 1 (K-683, output actions, simulator only, section 14),
+slice 2 (K-685, speed and flow factors, section 15), slice 3 (K-684, CLI
+words, section 9) and slice 4 (K-686, web controls, section 16). Plan
+K-PLAN-16.
 
 ## 1. The problem
 
@@ -133,9 +136,10 @@ request is outstanding. The web control page shows the control as busy
 word waits for the answer. More than 16 waiting actions are answered
 `busy`. During a job this is no worse than today (the runner serves its
 inbox only between lines, and a mesh in the start G-code is one line).
-Decision 7 (DECIDED 2026-12-13): the wait is accepted for these slices.
-Whether to release the machine lock between probe points and homing
-axes at all is to be evaluated in K-726 (deferred).
+Decision 7 (DECIDED 2026-12-13, outcome 2026-12-15): fan and heater
+actions do not act during homing and probing; they wait for the whole
+operation, as built. The machine lock is not released between homing
+axes or probe points (K-726 cancelled).
 
 The alternatives as weighed for decision 1:
 
@@ -466,8 +470,9 @@ second thread while the command thread polls).
 
 Decisions 1, 3, 5 and 6: DECIDED by the user, 2026-12-12 (the
 recommendation (a) of each); the CLI words of section 9 confirmed.
-Decision 7: DECIDED by the user, 2026-12-13 (a); the lock release is
-K-726, to be evaluated first.
+Decision 7: DECIDED by the user, 2026-12-13 (a), and settled
+2026-12-15: actions do not act during homing and probing (K-726, the
+lock release, cancelled).
 
 1. **Where actions run.** (a) Hybrid: the cells (offset, speed, flow)
    are written at intake and read per planned move; fan and heater go to
@@ -495,7 +500,9 @@ K-726, to be evaluated first.
    starts at the rate its file assumes, and a print's tuning does not
    silently slow later console work.
 7. **Outputs during homing and probing** (from the review of
-   2026-12-12; DECIDED (a) 2026-12-13, K-726 filed as an evaluation). A whole homing, `probe.at`, Z tilt, bed mesh and the eddy
+   2026-12-12; DECIDED (a) 2026-12-13, K-726 filed as an evaluation;
+   settled 2026-12-15, K-726 cancelled). A whole homing, `probe.at`, Z
+   tilt, bed mesh and the eddy
    sweeps hold the machine lock from start to end, so a `fan.set` or
    `heater.set_target` sent meanwhile waits until the operation ends
    (section 4). (a) Accept it for these slices, and file an issue to
@@ -506,7 +513,11 @@ K-726, to be evaluated first.
    the wait is no worse than today for a job, and a fan change during a
    mesh is a convenience. The release touches every probing path and
    wants its own design and review, so it should not delay the actions
-   that already work during waits and macros.
+   that already work during waits and macros. **Outcome (user,
+   2026-12-15):** fan and heater actions should not act during homing and
+   probing at all. The machine lock stays held for the whole operation
+   and actions wait until it ends, as built in K-683; the lock release
+   (K-726) is not pursued.
 
 ## 14. As built: slice 1 (K-683)
 

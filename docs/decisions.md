@@ -713,6 +713,10 @@ history at revision `d90c92ab`.
 - The file is the print's plan: an action acts now, and stream targets
   already on the print-time queue (up to about 2 s ahead) still apply when
   their time comes; nothing drops them (user, 2026-12-12, K-148 declined).
+- Fan and heater actions do not act during homing and probing: a homing,
+  `probe.at`, Z tilt, bed mesh or eddy sweep holds the machine lock for
+  the whole operation and actions wait until it ends; the lock is not
+  released between axes or points (user, 2026-12-15, K-726 cancelled).
 - `kiseki-cli` is as featureful as the web UI: every capability of the
   web pages has a CLI word (user, 2026-12-12).
 - Nothing is re-energised or released without the user: `recover` and
