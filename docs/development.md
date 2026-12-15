@@ -698,6 +698,12 @@ What the programs print is read by a person at a terminal, so it is short
   (`kiseki_term::plain`, or a `Message`'s `Display`); `plain` removes
   every control sequence, not only styles, so a config value or a device's
   text cannot carry one into the API.
+- Never `println!` / `eprintln!`: they panic on a closed pipe
+  (`ks-device ... | head -1`) or a hangup, which would skip a command's
+  cleanup. Plain lines use `kiseki_term::outln!` / `out!` / `errln!` /
+  `err!`, which write to the stripping streams and ignore a failed write;
+  a loop that prints forever checks the write's result and ends
+  (`ks monitor --plain`).
 - A script or test that captures and parses a program's output sets
   `NO_COLOR=1` (`scripts/check-fw-config.sh`, `scripts/deploy.sh`;
   nextest runs every test with it, through `scripts/nextest-no-color.sh`),

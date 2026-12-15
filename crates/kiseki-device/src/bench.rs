@@ -158,7 +158,7 @@ impl Opts {
         Self::from_args_with(a, &|flag| {
             let c = kiseki_config::lookup::find_config_in_process(flag)?;
             if let Some(note) = c.note() {
-                eprintln!("{note}");
+                kiseki_term::errln!("{note}");
             }
             Ok(c.path)
         })
@@ -865,11 +865,11 @@ where
     L::Error: std::fmt::Debug,
 {
     if let Err(e) = c.halt() {
-        eprintln!("bench: halt failed: {e}");
+        kiseki_term::errln!("bench: halt failed: {e}");
     }
     for m in usable(caps) {
         if let Err(e) = c.enable_motor(m, false) {
-            eprintln!("bench: disabling motor {m} failed: {e}");
+            kiseki_term::errln!("bench: disabling motor {m} failed: {e}");
         }
     }
 }
@@ -1203,7 +1203,7 @@ where
         if INTERRUPTED.swap(true, Ordering::SeqCst) {
             std::process::exit(130);
         }
-        eprintln!("\nbench: interrupted, halting the device");
+        kiseki_term::errln!("\nbench: interrupted, halting the device");
     });
     let r = run_profiles(c, caps, o, &|| INTERRUPTED.load(Ordering::SeqCst));
     leave_stopped(c, caps);
@@ -1223,7 +1223,7 @@ where
 {
     let needs_rec = o.profiles.iter().any(|p| matches!(p, 'b' | 'd'));
     let rec = if needs_rec {
-        eprintln!("recording {} on a simulated {} ...", o.gcode, o.config);
+        kiseki_term::errln!("recording {} on a simulated {} ...", o.gcode, o.config);
         Some(record(o, caps)?)
     } else {
         None
@@ -1231,7 +1231,7 @@ where
     let mut out = Vec::new();
     for round in 1..=o.repeat {
         if o.repeat > 1 {
-            println!("repeat {round} of {}", o.repeat);
+            kiseki_term::outln!("repeat {round} of {}", o.repeat);
         }
         if round > 1 && stop() {
             break;
@@ -1306,18 +1306,18 @@ where
         let view = stream(c, caps, &prof, stop, o.leds)?;
         let t1 = timing(c, false)?;
         let r = report(&prof, caps, &t0, &t1, &view);
-        println!("{r}");
+        kiseki_term::outln!("{r}");
         out.push(r);
         if let Some(f) = view.fault {
             if is_lock_out(&f) {
                 let l = format!(
                     "profile {p} ended by a Shutdown fault ({f:?}): locked out, the link cannot clear it; reset the device (profiles not run are skipped)"
                 );
-                println!("{l}");
+                kiseki_term::outln!("{l}");
                 out.push(l);
                 return Ok((out, true));
             }
-            eprintln!("profile {p} ended by a fault: {f:?}; clearing it");
+            kiseki_term::errln!("profile {p} ended by a fault: {f:?}; clearing it");
             let _ = c.clear_fault();
         }
     }
@@ -1660,7 +1660,7 @@ where
             "sweep: nothing to sweep (--from {} above the device's limit {})",
             o.from, caps.max_steps_per_tick
         );
-        println!("{l}");
+        kiseki_term::outln!("{l}");
         out.push(l);
         return Ok((out, false));
     }
@@ -1678,7 +1678,7 @@ where
             let view = stream(c, caps, &prof, stop, o.leds)?;
             let t1 = timing(c, false)?;
             let r = report(&prof, caps, &t0, &t1, &view);
-            println!("{r}");
+            kiseki_term::outln!("{r}");
             out.push(r);
             if failures == 0 {
                 distinct += 1;
@@ -1702,11 +1702,11 @@ where
                     s.motors
                 ),
             };
-            println!("{line}");
+            kiseki_term::outln!("{line}");
             out.push(line);
             let locked = view.fault.as_ref().is_some_and(is_lock_out);
             if let Some(f) = view.fault.filter(|_| !locked) {
-                eprintln!("sweep at {n} ended by a fault: {f:?}; clearing it");
+                kiseki_term::errln!("sweep at {n} ended by a fault: {f:?}; clearing it");
                 let _ = c.clear_fault();
             }
             let failed = row.pass.is_err();
@@ -1732,7 +1732,7 @@ where
         }
     }
     for l in std::iter::once(SWEEP_HEADER.to_string()).chain(rows.iter().map(SweepRow::line)) {
-        println!("{l}");
+        kiseki_term::outln!("{l}");
         out.push(l);
     }
     let ran = tripped.map_or(all.len(), |(si, _)| si + 1);
@@ -1762,7 +1762,7 @@ where
             ));
         }
         for l in l {
-            println!("{l}");
+            kiseki_term::outln!("{l}");
             out.push(l);
         }
     }
@@ -1789,7 +1789,7 @@ where
             ));
         }
         l.push_str(&format!("; device limit {}", caps.max_steps_per_tick));
-        println!("{l}");
+        kiseki_term::outln!("{l}");
         out.push(l);
     }
     Ok((out, tripped.is_some()))

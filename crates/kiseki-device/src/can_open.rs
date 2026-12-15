@@ -75,7 +75,7 @@ mod imp {
                     },
                 )?;
                 for w in &s.warnings {
-                    eprintln!("note: {iface}: {w}");
+                    kiseki_term::errln!("note: {iface}: {w}");
                 }
                 if !s.collisions.is_empty() {
                     return Err(format!(

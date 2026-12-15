@@ -23,17 +23,14 @@
 //! `devices`, `board`, `home`, `home-sim` and `sync-toggle` take their own
 //! options and no `--serial` or `--sim`.
 #![forbid(unsafe_code)]
-// A styled line goes through `kiseki_term::stdout()`, never `println!`
-// (it would not strip the styles off a pipe). The legacy unstyled output
-// below keeps `println!` under an `allow` on its function or module.
+// Output goes through `kiseki_term::stdout()` / `stderr()` or the
+// `kiseki_term::outln!` family, never `println!`: it would not strip the
+// styles off a pipe, and it panics on a closed pipe (K-131).
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 mod bench;
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 mod can_open;
 mod cli;
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 mod devices_cmd;
 
 use cli::{Cmd, DriverCmd};
@@ -47,7 +44,6 @@ use std::time::Duration;
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn run<L: BlockingLink>(c: &mut Client<L>, cmd: &Cmd, schema_dir: &str) -> Res
 where
     L::Error: std::fmt::Debug,
@@ -57,10 +53,10 @@ where
     match cmd {
         Cmd::Identify => {
             if let Some(id) = c.identity() {
-                println!("{}", devices_cmd::describe(id));
+                kiseki_term::outln!("{}", devices_cmd::describe(id));
             }
-            println!("{info:#?}");
-            println!(
+            kiseki_term::outln!("{info:#?}");
+            kiseki_term::outln!(
                 "schema hash {:016x}, board hash {:016x}, link {:?}, max message {} (client uses {})",
                 info.schema_hash,
                 info.board_hash,
@@ -80,11 +76,11 @@ where
                     .map_or("none (the chip id is all 0x00 or 0xFF)".into(), |s| {
                         String::from_utf8_lossy(&s).into_owned()
                     });
-                println!("Katapult CAN UUID {hex} (chip suffix {suffix})");
+                kiseki_term::outln!("Katapult CAN UUID {hex} (chip suffix {suffix})");
             }
             match c.request::<SystemInfoEp>(&()) {
                 Ok(s) => {
-                    println!("{s:#?}");
+                    kiseki_term::outln!("{s:#?}");
                     if s.reset_cause.independent_watchdog {
                         let _ = writeln!(
                             kiseki_term::stdout(),
@@ -95,20 +91,20 @@ where
                         );
                     }
                 }
-                Err(e) => println!("system info unavailable: {e}"),
+                Err(e) => kiseki_term::outln!("system info unavailable: {e}"),
             }
             // A fault raised while no host listened (for example a
             // `TickOverrun` trip) is sent with the next exchange: show it.
             // A link error here does not fail an identify that already
             // printed.
             if let Err(e) = c.pump(Duration::from_millis(50)) {
-                println!("fault check: {e}");
+                kiseki_term::outln!("fault check: {e}");
             }
             for e in c.drain_events() {
                 if let kiseki_host::Event::Fault(f) = e {
-                    println!("fault reported: {f:?}");
+                    kiseki_term::outln!("fault reported: {f:?}");
                     if let Some(why) = kiseki_machine::lock_out_cause(&f) {
-                        println!("locked out until reset: {why}");
+                        kiseki_term::outln!("locked out until reset: {why}");
                     }
                 }
             }
@@ -117,29 +113,30 @@ where
             magic: BOOTLOADER_MAGIC,
         })? {
             Ok(ack) => {
-                println!(
+                kiseki_term::outln!(
                     "device accepted: resetting into {:?} in {} ms; it leaves the link now",
-                    ack.kind, ack.reboot_after_ms
+                    ack.kind,
+                    ack.reboot_after_ms
                 );
                 if ack.kind == BootloaderKind::Katapult && info.link == LinkKind::Can {
                     // Katapult speaks its own CAN protocol and addresses nodes
                     // by its own UUID (docs/katapult-interface.md); its CAN
                     // bit rate is fixed when Katapult is built and must equal
                     // the bus rate (1 Mbit/s by default).
-                    println!(
+                    kiseki_term::outln!(
                         "next: wait ~1 s, then (Katapult's flashtool, same interface)\n  \
                          python3 flashtool.py -i <IFNAME> -q          # lists Katapult nodes and their UUIDs\n  \
                          python3 flashtool.py -i <IFNAME> -u <UUID> -f fw/kiseki.bin"
                     );
                 } else if ack.kind == BootloaderKind::RomUsb {
                     // RP2040 ROM: BOOTSEL mode, a USB drive taking UF2.
-                    println!(
+                    kiseki_term::outln!(
                         "next: wait ~2 s for the RPI-RP2 USB drive (BOOTSEL mode, USB 2e8a:0003), then\n  \
                          cargo fw flash --config <printer config> --device <name>   # writes the UF2 over PICOBOOT\n  \
                          (or: cargo fw build --test-config fw/test-configs/eddy-usb.kdl, then copy the .uf2 it names to /media/$USER/RPI-RP2/)"
                     );
                 } else if ack.kind == BootloaderKind::Katapult {
-                    println!(
+                    kiseki_term::outln!(
                         "next: wait ~2 s, find Katapult (USB 1d50:6177) in /dev/serial/by-id/, then\n  \
                          python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.bin"
                     );
@@ -173,7 +170,7 @@ where
                 c.clock().sleep(Duration::from_micros(4500) + dither);
             }
             let u = m.uncertainty(c.clock().now());
-            println!(
+            kiseki_term::outln!(
                 "rate {:.1} Hz ({:+.2} ppm), max residual {:.0} ticks (all samples), uncertainty {:.1} us",
                 m.rate,
                 m.ppm(),
@@ -189,15 +186,15 @@ where
         } => move_motor(c, &caps, *motor, *usteps, *seconds, *poll_driver)?,
         Cmd::Motor { action, motor } => {
             let on = *action == cli::Switch::Enable;
-            println!("{:?}", c.enable_motor(*motor, on)?);
+            kiseki_term::outln!("{:?}", c.enable_motor(*motor, on)?);
             if on {
                 match c.host_timeout(None)? {
-                    HostTimeout::Millis(ms) => println!(
+                    HostTimeout::Millis(ms) => kiseki_term::outln!(
                         "note: the device releases every driver {} s after the last host message (host-loss timeout); \
                          run `ks-device host-timeout off` first to keep the motor energised after this command exits",
                         f64::from(ms) / 1000.0
                     ),
-                    HostTimeout::Off => println!(
+                    HostTimeout::Off => kiseki_term::outln!(
                         "note: host-loss timeout is off: the motor stays energised until released or the device resets"
                     ),
                 }
@@ -213,9 +210,11 @@ where
             };
             match c.host_timeout(set)? {
                 HostTimeout::Off => {
-                    println!("host-loss timeout: off (drivers are never released on host loss)")
+                    kiseki_term::outln!(
+                        "host-loss timeout: off (drivers are never released on host loss)"
+                    )
                 }
-                HostTimeout::Millis(ms) => println!(
+                HostTimeout::Millis(ms) => kiseki_term::outln!(
                     "host-loss timeout: {} s (motion stops and every driver is released after that long without a host message)",
                     f64::from(ms) / 1000.0
                 ),
@@ -226,7 +225,7 @@ where
             let o = bench::Opts::from_args(args)?;
             bench::main(c, &caps, &o)?;
         }
-        Cmd::Halt => println!("{:?}", c.halt()?),
+        Cmd::Halt => kiseki_term::outln!("{:?}", c.halt()?),
         Cmd::Pwm { index, duty, hold } => {
             let (output, duty, hold) = (*index, *duty, *hold);
             let t = c.thermal_info()?;
@@ -237,7 +236,7 @@ where
             // A topic is fire and forget: one round trip makes sure it
             // arrived before the session ends.
             c.thermal_info()?;
-            println!(
+            kiseki_term::outln!(
                 "PWM output {output}: duty {duty}/65535 ({:.3} %)",
                 f64::from(duty) * 100.0 / 65_535.0
             );
@@ -253,7 +252,7 @@ where
             let usage = "led info | led <hex bytes, wire order, e.g. 00ff00 ff0000> [--repeat N] [--every MS]";
             let (repeat, every) = (*repeat, *every);
             if words.first().map(String::as_str) == Some("info") {
-                println!("{:?}", c.led_info()?);
+                kiseki_term::outln!("{:?}", c.led_info()?);
             } else {
                 let mut frame = Vec::new();
                 for h in words {
@@ -290,7 +289,7 @@ where
                     }
                 }
                 let after = c.led_info()?;
-                println!(
+                kiseki_term::outln!(
                     "{repeat} frame(s) of {} bytes; device: frames {}, refused {}",
                     frame.len(),
                     after.frames,
@@ -299,8 +298,8 @@ where
             }
         }
         Cmd::ClearFault => match c.clear_fault()? {
-            Some(f) => println!("cleared {f:?}"),
-            None => println!("no fault was latched"),
+            Some(f) => kiseki_term::outln!("cleared {f:?}"),
+            None => kiseki_term::outln!("no fault was latched"),
         },
         Cmd::Call { path, json } => {
             let args: serde_json::Value = serde_json::from_str(json.as_deref().unwrap_or("null"))?;
@@ -312,7 +311,7 @@ where
             } else {
                 kiseki_host::load_schema(std::path::Path::new(schema_dir), info.schema_hash)?
             };
-            println!("{}", kiseki_host::dynamic::call(c, &schema, path, &args)?);
+            kiseki_term::outln!("{}", kiseki_host::dynamic::call(c, &schema, path, &args)?);
         }
         Cmd::Devices(_)
         | Cmd::Board(_)
@@ -343,7 +342,6 @@ where
 
 /// Accelerate for a quarter, cruise for half, decelerate for a quarter of
 /// `secs`, covering `usteps` microsteps (rounded to the wire grid).
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn move_motor<L: BlockingLink>(
     c: &mut Client<L>,
     caps: &Capabilities,
@@ -386,7 +384,7 @@ where
     let mut st = Streamer::new(motor, caps, &m, 0, p0, m.tick_in(Duration::from_millis(50)));
     let r = st.run(c, &segs, 1)?;
     let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
-    println!(
+    kiseki_term::outln!(
         "motor {motor}: moved {:.3} microsteps in {secs} s (peak {:.4} usteps/tick), final position {:.3} (bit-exact)",
         (r.final_report.position - p0) as f64 / one,
         v,
@@ -398,7 +396,6 @@ where
 /// Queue the whole (3-segment) move at once, then read driver status of
 /// `poll` back to back until the motor stops: checks that the driver bus
 /// survives the motion tick's load (hardware test 35).
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn move_polling<L: BlockingLink>(
     c: &mut Client<L>,
     m: &ClockModel,
@@ -455,12 +452,12 @@ where
             break;
         }
     }
-    println!(
+    kiseki_term::outln!(
         "motor {motor} moved; {ok} driver status reads of motor {poll} ok, {} failed",
         errors.len()
     );
     for e in &errors {
-        println!("  {e}");
+        kiseki_term::outln!("  {e}");
     }
     if errors.is_empty() {
         Ok(())
@@ -524,7 +521,6 @@ fn board_sense(file: &str, motor: u8) -> Result<f64, String> {
         .ok_or_else(|| format!("{file}: stepper {motor} has no driver sense-ohm"))
 }
 
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn driver_cmd<L: BlockingLink>(c: &mut Client<L>, cmd: &DriverCmd) -> Res
 where
     L::Error: std::fmt::Debug,
@@ -551,13 +547,13 @@ where
             );
         }
         DriverCmd::Info { .. } => match c.driver_info(motor)? {
-            Some(i) => println!("motor {motor}: {:?} at address {}", i.kind, i.address),
-            None => println!("motor {motor}: no driver register bus"),
+            Some(i) => kiseki_term::outln!("motor {motor}: {:?} at address {}", i.kind, i.address),
+            None => kiseki_term::outln!("motor {motor}: no driver register bus"),
         },
         DriverCmd::Read { reg: r, .. } => {
             let r = *r;
             let v = c.read_driver_reg(motor, r)?;
-            println!("motor {motor} reg {r:#04x} = {v:#010x} ({v})");
+            kiseki_term::outln!("motor {motor} reg {r:#04x} = {v:#010x} ({v})");
         }
         DriverCmd::Write {
             reg: r, value: v, ..
@@ -565,12 +561,12 @@ where
             // SPI: the device checks the mirrored value; no write counter.
             let (r, v) = (*r, *v);
             c.write_driver_reg(motor, r, v)?;
-            println!("motor {motor} reg {r:#04x} <- {v:#010x} (mirrored back)");
+            kiseki_term::outln!("motor {motor} reg {r:#04x} <- {v:#010x} (mirrored back)");
         }
         DriverCmd::Status { .. } if spi => {
             let checked = kiseki_host::tmc5160::check_status(c, motor);
             match checked {
-                Ok(st) => println!(
+                Ok(st) => kiseki_term::outln!(
                     "motor {motor}: GSTAT {:#x}, DRV_STATUS {:#010x} (standstill {}, stealth {}, CS_ACTUAL {}); {}",
                     st.gstat,
                     st.drv_status,
@@ -582,7 +578,7 @@ where
                         Err(e) => e.to_string(),
                     }
                 ),
-                Err(e) => println!("{e}"),
+                Err(e) => kiseki_term::outln!("{e}"),
             }
         }
         DriverCmd::Write {
@@ -590,12 +586,12 @@ where
         } => {
             let (r, v) = (*r, *v);
             let n = tmc2209::write_checked(&mut MotorBus::new(c, motor)?, r, v)?;
-            println!("motor {motor} reg {r:#04x} <- {v:#010x}, IFCNT now {n}");
+            kiseki_term::outln!("motor {motor} reg {r:#04x} <- {v:#010x}, IFCNT now {n}");
         }
         DriverCmd::Status { .. } => {
             let st = tmc2209::status(&mut MotorBus::new(c, motor)?)?;
             let checked = tmc2209::check_status(c, motor);
-            println!(
+            kiseki_term::outln!(
                 "motor {motor}: GSTAT {:#x} (reset {}, drv_err {}, uv_cp {}), DRV_STATUS {:#010x} (standstill {}, stealth {}, CS_ACTUAL {}, otpw {}, ot {}, s2g {}, s2vs {}, open load {})",
                 st.gstat,
                 st.reset(),
@@ -612,8 +608,8 @@ where
                 st.open_load()
             );
             match checked {
-                Ok(_) => println!("status ok"),
-                Err(e) => println!("{e}"),
+                Ok(_) => kiseki_term::outln!("status ok"),
+                Err(e) => kiseki_term::outln!("{e}"),
             }
         }
         DriverCmd::Setup {
@@ -646,7 +642,7 @@ where
             };
             if spi {
                 let a = kiseki_host::tmc5160::setup(c, motor, &s)?;
-                println!(
+                kiseki_term::outln!(
                     "motor {motor}: TMC5160 run {:.3} A, hold {:.3} A rms (sense {} ohm), {} microsteps, {:?}; GCONF {:#010x} CHOPCONF {:#010x} GLOBALSCALER {} IHOLD_IRUN {:#010x}; was reset {}",
                     a.registers.run_current,
                     a.registers.hold_current,
@@ -662,7 +658,7 @@ where
                 return Ok(());
             }
             let a = tmc2209::setup(c, motor, &s)?;
-            println!(
+            kiseki_term::outln!(
                 "motor {motor}: run {:.3} A, hold {:.3} A rms (sense {} ohm), {} microsteps{}, {:?}; GCONF {:#010x} CHOPCONF {:#010x} IHOLD_IRUN {:#010x}; IFCNT {}; was reset {}",
                 a.registers.run_current,
                 a.registers.hold_current,
@@ -679,43 +675,45 @@ where
         }
         DriverCmd::Unconfigure { .. } => {
             c.set_driver_configured(motor, false)?;
-            println!("motor {motor}: marked unconfigured (and released)");
+            kiseki_term::outln!("motor {motor}: marked unconfigured (and released)");
         }
     }
     Ok(())
 }
 
 /// `board check <file>`: load, resolve and validate a board file.
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn board_check(file: &str) -> Res {
     match kiseki_board::Board::load(file) {
         Ok(b) => {
-            println!(
+            kiseki_term::outln!(
                 "{}: {} ({} {})",
-                b.id, b.info.name, b.info.vendor, b.info.revision
+                b.id,
+                b.info.name,
+                b.info.vendor,
+                b.info.revision
             );
-            println!("  hash      {:016x}", b.hash());
+            kiseki_term::outln!("  hash      {:016x}", b.hash());
             let m = &b.mcu;
             let hse = m
                 .hse_hz
                 .map_or("internal".to_string(), |h| format!("HSE {h} Hz"));
-            println!(
+            kiseki_term::outln!(
                 "  mcu       {}, {} KiB flash, app at +{:#x}, {hse}",
                 m.chip,
                 m.flash_kib,
                 m.app_offset()
             );
             let links: Vec<&str> = b.links.iter().map(|l| l.name.as_str()).collect();
-            println!("  links     {} (default {})", links.join(", "), links[0]);
+            kiseki_term::outln!("  links     {} (default {})", links.join(", "), links[0]);
             let buses: Vec<&str> = b.buses.iter().map(|x| x.name.as_str()).collect();
-            println!("  buses     {}", buses.join(", "));
+            kiseki_term::outln!("  buses     {}", buses.join(", "));
             for r in &b.resources {
                 let pin = r.kind.pin().map_or(String::new(), |p| format!(" {p}"));
-                println!("  {:<13} {}{pin}", r.kind.node_type(), r.name);
+                kiseki_term::outln!("  {:<13} {}{pin}", r.kind.node_type(), r.name);
             }
-            println!("  jumpers   {}, shared {}", b.jumpers.len(), b.shared.len());
+            kiseki_term::outln!("  jumpers   {}, shared {}", b.jumpers.len(), b.shared.len());
             for p in &b.eddy_probes {
-                println!(
+                kiseki_term::outln!(
                     "  eddy-probe    {} on {}: {}",
                     p.name,
                     p.bus,
@@ -727,7 +725,7 @@ fn board_check(file: &str) -> Res {
             let probe_errs = kiseki_config::eddy_probe::check_board_probes(&b);
             if !probe_errs.is_empty() {
                 let n = probe_errs.len();
-                eprintln!("{}", kiseki_board::Error(probe_errs));
+                kiseki_term::errln!("{}", kiseki_board::Error(probe_errs));
                 return Err(format!("{n} error(s) in {file}").into());
             }
             for l in &b.links {
@@ -752,7 +750,7 @@ fn board_check(file: &str) -> Res {
                         x
                     })
                     .collect();
-                println!(
+                kiseki_term::outln!(
                     "  link {}: device base build hash (board and link) {:016x}, inputs {}: {}",
                     l.name,
                     d.build_hash(),
@@ -763,7 +761,7 @@ fn board_check(file: &str) -> Res {
             Ok(())
         }
         Err(e) => {
-            eprintln!("{e}");
+            kiseki_term::errln!("{e}");
             Err(format!("{} error(s) in {file}", e.0.len()).into())
         }
     }
@@ -771,7 +769,6 @@ fn board_check(file: &str) -> Res {
 
 /// Home motor 0 of a simulated mainboard against an endstop on a simulated
 /// toolhead (input closes at 2000 µsteps), relayed through the host.
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn home_sim(delay: Duration) -> Res {
     use kiseki_host::motion::decel_to_rest;
     use kiseki_host::relay::Hub;
@@ -837,13 +834,13 @@ fn home_sim(delay: Duration) -> Res {
         },
     );
     let rep = run(&mv, &mut devs, Some(&hub))?;
-    println!("{rep:#?}");
+    kiseki_term::outln!("{rep:#?}");
     if let Some(l) = rep.stop_latency() {
-        println!("stop latency {:.3} ms", l * 1e3);
+        kiseki_term::outln!("stop latency {:.3} ms", l * 1e3);
     }
     let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
     for m in &rep.motors {
-        println!(
+        kiseki_term::outln!(
             "motor {}/{}: at trigger {:.3} usteps, final {:.3}, overshoot {:.3}",
             m.device,
             m.motor,
@@ -950,7 +947,6 @@ fn home_segments(caps: &Capabilities, o: &HomeOpts) -> Result<Vec<WireSegment>, 
 }
 
 /// `home`: a triggered move across two real devices (see the usage).
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn home(o: &HomeOpts) -> Res {
     use kiseki_host::relay::{Hub, HubConfig};
     use kiseki_host::trigger::{Device, Keepalive, MotorMove, TriggerSource, TriggeredMove, run};
@@ -982,7 +978,7 @@ fn home(o: &HomeOpts) -> Res {
     };
     for (n, r) in hub.rt_status() {
         if let Err(e) = r {
-            println!("note: {n}: real-time scheduling refused ({e}); running normally");
+            kiseki_term::outln!("note: {n}: real-time scheduling refused ({e}); running normally");
         }
     }
     let caps = devs[0].info.caps;
@@ -1020,13 +1016,13 @@ fn home(o: &HomeOpts) -> Res {
         };
     }
     let rep = run(&mv, &mut devs, (sensor != 0).then_some(&hub))?;
-    println!("{rep:#?}");
+    kiseki_term::outln!("{rep:#?}");
     if let Some(l) = rep.stop_latency() {
-        println!("stop latency {:.3} ms", l * 1e3);
+        kiseki_term::outln!("stop latency {:.3} ms", l * 1e3);
     }
     for r in hub.relay_log() {
         if let Some(s) = r.sent() {
-            println!(
+            kiseki_term::outln!(
                 "host relay: Triggered read -> stop written {:.3} ms",
                 s.duration_since(r.received).as_secs_f64() * 1e3
             );
@@ -1034,7 +1030,7 @@ fn home(o: &HomeOpts) -> Res {
     }
     let one = f64::from(1u32 << 20) * f64::from(1u32 << 20) * f64::from(1u32 << 15);
     for m in &rep.motors {
-        println!(
+        kiseki_term::outln!(
             "motor {}/{}: at trigger {:.3} usteps, final {:.3}, overshoot {:.3}",
             m.device,
             m.motor,
@@ -1043,7 +1039,9 @@ fn home(o: &HomeOpts) -> Res {
             m.overshoot.map_or(f64::NAN, |p| p as f64 / one)
         );
     }
-    println!("motors left enabled (ks-device --serial {motor_path} motor disable N to release)");
+    kiseki_term::outln!(
+        "motors left enabled (ks-device --serial {motor_path} motor disable N to release)"
+    );
     Ok(())
 }
 
@@ -1071,7 +1069,6 @@ fn attach_named(
 }
 
 /// `sync-toggle`: see the usage.
-#[allow(clippy::print_stdout, clippy::print_stderr)]
 fn sync_toggle(a: &cli::SyncArgs, flags: can_open::CanFlags) -> Res {
     use kiseki_host::relay::Hub;
     use kiseki_host::trigger::Device;
@@ -1104,7 +1101,7 @@ fn sync_toggle(a: &cli::SyncArgs, flags: can_open::CanFlags) -> Res {
         Device::connect(Client::new(la), 24)?,
         Device::connect(Client::new(lb), 24)?,
     ];
-    println!(
+    kiseki_term::outln!(
         "round, host-predicted uncertainty A, B (us); measure edge B - edge A on the analyser"
     );
     for k in 0..count {
@@ -1121,7 +1118,7 @@ fn sync_toggle(a: &cli::SyncArgs, flags: can_open::CanFlags) -> Res {
                 .request::<ScheduleToggleEp>(&ScheduleToggle { pin: pins[i], tick })?
                 .map_err(|e| format!("device {i}: {e:?}"))?;
         }
-        println!("{k}, {:.1}, {:.1}", u[0], u[1]);
+        kiseki_term::outln!("{k}, {:.1}, {:.1}", u[0], u[1]);
         clk.sleep(period);
     }
     Ok(())

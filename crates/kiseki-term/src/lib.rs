@@ -29,6 +29,44 @@
 mod message;
 mod term;
 
+/// `println!` that never panics: writes a line to [`stdout`] and ignores
+/// a failed write (a closed pipe, `ks-device ... | head -1`, or a
+/// hangup). The command goes on to its normal end, so its cleanup runs.
+#[macro_export]
+macro_rules! outln {
+    ($($t:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!($crate::stdout(), $($t)*);
+    }};
+}
+
+/// `print!` that never panics (see [`outln!`]).
+#[macro_export]
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::write!($crate::stdout(), $($t)*);
+    }};
+}
+
+/// `eprintln!` that never panics (see [`outln!`]), to [`stderr`].
+#[macro_export]
+macro_rules! errln {
+    ($($t:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!($crate::stderr(), $($t)*);
+    }};
+}
+
+/// `eprint!` that never panics (see [`outln!`]), to [`stderr`].
+#[macro_export]
+macro_rules! err {
+    ($($t:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::write!($crate::stderr(), $($t)*);
+    }};
+}
+
 pub use anstream::{stderr, stdout};
 pub use anstyle::Style;
 pub use message::{Level, Message};

@@ -145,7 +145,7 @@ pub fn options_for(bitrate: Option<u32>) -> DiscoveryOptions {
 
 /// Progress output while waiting (stderr).
 pub fn progress(m: &str) {
-    eprintln!("{m}");
+    kiseki_term::errln!("{m}");
 }
 
 /// What `--sim-bus` does.
@@ -301,14 +301,14 @@ pub fn main(a: &crate::cli::DevicesArgs, cans: &[String], bitrate: Option<u32>) 
     let (details, sim, do_reset, force, sim_busy) =
         (a.usb_details, a.sim_bus, a.reset, a.force, a.sim_busy);
     if sim.is_none() {
-        print!("{}", usb(Path::new(&dir), details));
-        print!("{}", bridges(&kiseki_link::owner::identity_roots().sys));
+        kiseki_term::out!("{}", usb(Path::new(&dir), details));
+        kiseki_term::out!("{}", bridges(&kiseki_link::owner::identity_roots().sys));
     }
     for c in cans {
-        print!("{}", can(c, do_reset, force, bitrate)?);
+        kiseki_term::out!("{}", can(c, do_reset, force, bitrate)?);
     }
     if let Some(n) = sim {
-        print!(
+        kiseki_term::out!(
             "{}",
             sim_bus(SimBus {
                 devices: n,
@@ -333,7 +333,7 @@ mod tests {
             ..SimBus::default()
         })
         .unwrap();
-        println!("{r}");
+        kiseki_term::outln!("{r}");
         assert!(r.contains("4 device(s)"), "{r}");
         for i in 1..=4 {
             assert!(r.contains(&format!("id sim-{i} ")), "{r}");
@@ -348,7 +348,7 @@ mod tests {
             ..SimBus::default()
         })
         .unwrap();
-        println!("{r}");
+        kiseki_term::outln!("{r}");
         assert!(r.contains("node ids reset"), "{r}");
         assert_eq!(r.matches("node  -").count(), 4, "{r}");
         // The earlier host is still running: refused; forced: done.
@@ -359,7 +359,7 @@ mod tests {
             ..SimBus::default()
         })
         .unwrap();
-        println!("{r}");
+        kiseki_term::outln!("{r}");
         assert!(r.contains("reset refused"), "{r}");
         assert_eq!(r.matches("node  -").count(), 2, "{r}");
         let r = sim_bus(SimBus {
@@ -426,7 +426,7 @@ mod tests {
             .unwrap();
         }
         let r = bridges(&d);
-        println!("{r}");
+        kiseki_term::outln!("{r}");
         assert!(r.contains("CAN bridges: 2 interface(s)"), "{r}");
         assert!(r.contains("can0  up    bridge of id trident-manta"), "{r}");
         assert!(r.contains("can2  DOWN  bridge of id octopus"), "{r}");
