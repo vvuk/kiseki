@@ -1876,7 +1876,7 @@ mod tests {
             "--config".into(),
             format!("{root}/configs/printers/ender3-skr-mini-test-fixture.kdl"),
             "--gcode".into(),
-            format!("{root}/configs/printers/test-print.gcode"),
+            format!("{root}/data/test-data/test-print.gcode"),
         ])
         .unwrap()
     }

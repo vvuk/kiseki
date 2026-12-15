@@ -47,7 +47,7 @@ fn square_program_on_the_simulator() {
         }) => {}
         r => panic!("{r:?}"),
     }
-    let prog = std::fs::read_to_string(root().join("configs/printers/square.gcode")).unwrap();
+    let prog = std::fs::read_to_string(root().join("data/test-data/square.gcode")).unwrap();
     let mut out = Vec::new();
     let n = it
         .run(&m, prog.as_bytes(), |s| out.push(s.to_string()))
@@ -197,7 +197,7 @@ fn heating_program_on_the_simulator() {
     // Heaters work on a cold machine with motors released.
     it.run_line(&m, "M104 S50", 1).unwrap();
     it.run_line(&m, "M17", 2).unwrap();
-    let prog = std::fs::read_to_string(root().join("configs/printers/heat.gcode")).unwrap();
+    let prog = std::fs::read_to_string(root().join("data/test-data/heat.gcode")).unwrap();
     let mut out = Vec::new();
     let t0 = m.clock().now();
     it.run(&m, prog.as_bytes(), |s| out.push(s.to_string()))
@@ -264,7 +264,7 @@ fn small_slicer_style_print_with_extrusion() {
     .unwrap();
     let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
     m.enable().unwrap();
-    let prog = std::fs::read_to_string(root().join("configs/printers/small-print.gcode")).unwrap();
+    let prog = std::fs::read_to_string(root().join("data/test-data/small-print.gcode")).unwrap();
     // Error policy: stops at the first unknown command (M73, line 6).
     let mut strict = Interpreter {
         unknown: kiseki_gcode::UnknownPolicy::Error,
@@ -372,7 +372,7 @@ fn generated_test_print_runs_with_the_default_policy() {
         .unwrap(),
     );
     // The first 3000 lines (about a third of a layer and more).
-    let prog: String = std::fs::read_to_string(root().join("configs/printers/test-print.gcode"))
+    let prog: String = std::fs::read_to_string(root().join("data/test-data/test-print.gcode"))
         .unwrap()
         .lines()
         .take(3000)

@@ -41,7 +41,7 @@ fn config() -> PrinterConfig {
 }
 
 fn orca() -> String {
-    std::fs::read_to_string(root().join("configs/printers/orca-exclude-object.gcode")).unwrap()
+    std::fs::read_to_string(root().join("data/test-data/orca-exclude-object.gcode")).unwrap()
 }
 
 static DIRS: AtomicU32 = AtomicU32::new(0);

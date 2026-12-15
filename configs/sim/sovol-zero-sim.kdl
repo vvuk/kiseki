@@ -5,7 +5,7 @@
 // has run on hardware. Boards: configs/sim/sovol-zero-sim-*.board.kdl.
 //
 // Run:  ks-printer exec --config configs/sim/sovol-zero-sim.kdl --sim --sim-start 75,75,20 \
-//           --file configs/sim/sovol-zero-fast-moves.gcode --stats   (also configs/sim/sovol-zero-dense.gcode)
+//           --file data/test-data/square.gcode --stats
 //
 // Facts given by the user: CoreXY, one Z motor, three motors on the main
 // board, extruder + hotend heater + fans on a CAN toolhead board, TMC2209

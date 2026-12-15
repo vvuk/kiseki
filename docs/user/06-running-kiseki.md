@@ -328,8 +328,8 @@ files there with `ks upload`, the web page's Files panel, any HTTP
 client, or `cp`:
 
 ```sh
-ks upload configs/printers/small-print.gcode
-curl -T configs/printers/small-print.gcode http://127.0.0.1:8780/api/files/small-print.gcode
+ks upload data/test-data/small-print.gcode
+curl -T data/test-data/small-print.gcode http://127.0.0.1:8780/api/files/small-print.gcode
 ks print small-print.gcode
 ```
 

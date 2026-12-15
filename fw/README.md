@@ -1384,7 +1384,7 @@ ks-device --serial /dev/ttyACM0 led ff0000 00ff00 0000ff        # raw bytes in w
 ks-device --serial /dev/ttyACM0 led 00ff00 --repeat 50 --every 5
 # motion tick with continuous frames (bench image, hardware test #183)
 CARGO_TARGET_DIR=target-bench cargo fw build --board btt-skr-mini-e3-v3.0 --set test-neopixel=PB9:TIM17_CH1 --features bench-stream
-ks-device --serial /dev/ttyACM0 tick-bench --profile all --config configs/printers/ender3-skr-mini-test-fixture.kdl --gcode configs/printers/test-print.gcode --leds 5
+ks-device --serial /dev/ttyACM0 tick-bench --profile all --config configs/printers/ender3-skr-mini-test-fixture.kdl --gcode data/test-data/test-print.gcode --leds 5
 ```
 
 ### Boot-stage marker (`boot-marker`)

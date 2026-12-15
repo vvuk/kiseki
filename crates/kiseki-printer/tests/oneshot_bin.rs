@@ -380,7 +380,7 @@ fn exit_codes_of_check_run_print_exec_and_usage() {
         assert_eq!(o.status.code(), Some(64), "{args:?}: {}", text(&o));
     }
 
-    let small = root().join("configs/printers/small-print.gcode");
+    let small = root().join("data/test-data/small-print.gcode");
     for word in ["run", "print"] {
         let o = run(&tmp, &rt, &["--sim", word, small.to_str().unwrap()]);
         assert_eq!(o.status.code(), Some(0), "{word}: {}", text(&o));
@@ -617,7 +617,7 @@ fn kill(pid: u32, sig: &str) {
 /// not fail it (ksk-zmla).
 fn interrupted(sigs: &[&str]) -> (Output, Dir) {
     let (tmp, rt) = (Dir::new("tmp"), Dir::new("rt"));
-    let small = root().join("configs/printers/small-print.gcode");
+    let small = root().join("data/test-data/small-print.gcode");
     let mut p = Proc::new(&mut cmd(
         &tmp,
         &rt,

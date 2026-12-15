@@ -187,7 +187,7 @@ fn malformed_arcs_change_nothing() {
 fn arc_file_follows_the_circle_end_to_end() {
     let (sim, m) = bring_up(13);
     let m = std::sync::Arc::new(m);
-    let prog = std::fs::read_to_string(root().join("configs/printers/arcs.gcode")).unwrap();
+    let prog = std::fs::read_to_string(root().join("data/test-data/arcs.gcode")).unwrap();
     let clk = m.clock().clone();
     let runner = {
         let m = m.clone();

@@ -35,7 +35,7 @@ The tap is a **diagnostic stream, not the host's public API**
 # Simulated Trident print, held to real time so it can be watched (the
 # daemon has the feed by default; a one-shot needs --telemetry --listen):
 ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim \
-    --telemetry --listen 127.0.0.1:8780 --sim-pace 1 configs/printers/test-print.gcode
+    --telemetry --listen 127.0.0.1:8780 --sim-pace 1 data/test-data/test-print.gcode
 # In another terminal (same machine, or --url HOST:PORT; --token-file FILE
 # where the daemon needs a token):
 ks monitor
@@ -323,7 +323,7 @@ and public by its nature). SIGINT or SIGTERM stops playing within about
 100 ms even in the middle of a long wait. Lines over
 1 MiB are refused. Sample: `crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`
 (about 75 s of a simulated Trident print: the end of heat-up, layer 1 and
-part of layer 2 of `configs/printers/test-print.gcode`; snapshots before
+part of layer 2 of `data/test-data/test-print.gcode`; snapshots before
 t = 150 s removed, the events kept).
 
 ## Stream format (`FORMAT` 1)

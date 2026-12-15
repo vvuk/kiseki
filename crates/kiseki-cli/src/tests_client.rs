@@ -891,7 +891,7 @@ fn tui_scrollback_follows_again_on_end_and_degrades_when_small() {
 fn objects_and_exclude_select_by_prefix() {
     let r = Rig::up(21);
     let text =
-        std::fs::read_to_string(root().join("configs/printers/orca-exclude-object.gcode")).unwrap();
+        std::fs::read_to_string(root().join("data/test-data/orca-exclude-object.gcode")).unwrap();
     std::fs::write(r.dir.join("orca.gcode"), text).unwrap();
     let mut c = r.conn();
     // No job: refused with the daemon's error (exit 1).

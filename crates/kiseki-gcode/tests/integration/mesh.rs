@@ -60,7 +60,7 @@ fn print_with(
     s: BedSurface,
     after_home: &str,
 ) -> kiseki_gcode::sim::SimRun {
-    let prog = std::fs::read_to_string(root().join("configs/printers/small-print.gcode"))
+    let prog = std::fs::read_to_string(root().join("data/test-data/small-print.gcode"))
         .unwrap()
         .replace("\nG28\n", &format!("\nG28\n{after_home}\nM114\n"));
     let so = SimOptions {

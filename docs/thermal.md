@@ -1144,7 +1144,7 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   command end at once, and is consumed when the command ends. Timeout at most
   30 min. docs/std-heater-macros-proposal.md, "As built".
 * G-code: M104/M109 (S waits only when heating, R either way), M140/M190,
-  M105 (`T:<now> /<target> B:..`), M106 S0-255 [P], M107. `configs/printers/heat.gcode`
+  M105 (`T:<now> /<target> B:..`), M106 S0-255 [P], M107. `data/test-data/heat.gcode`
   runs on the simulator (206 s machine time). The builtins
   `SET_HEATER_TEMPERATURE HEATER= TARGET=` (queued as M104),
   `TEMPERATURE_WAIT SENSOR=|HEATER= [MINIMUM=] [MAXIMUM=]` (the range

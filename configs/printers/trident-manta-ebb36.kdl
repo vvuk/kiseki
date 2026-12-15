@@ -16,7 +16,7 @@
 //
 // Run it on the simulator:
 //   ks-printer serve --config configs/printers/trident-manta-ebb36.kdl --sim   (daemon; `ks console`)
-//   ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim configs/printers/test-print.gcode
+//   ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim data/test-data/test-print.gcode
 //
 // NOTHING here has run on hardware with Kiseki. SAFETY: the Z probe is a
 // nozzle contact probe; Z = 0 after homing means "nozzle on the bed" only if

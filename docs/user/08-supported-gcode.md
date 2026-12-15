@@ -311,7 +311,7 @@ macro's lines) may have sent and run some of them before the refused one.
 
 ## Slicer files
 
-A start sequence that works is in `configs/printers/small-print.gcode`:
+A start sequence that works is in `data/test-data/small-print.gcode`:
 `M140`/`M104`, `M190`/`M109`, `G21`, `G90`, `M82`, `G28`, `G92 E0`, then
 moves. Remove calls to macros you have not defined, such as `PRINT_START`,
 from the slicer profile.

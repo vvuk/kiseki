@@ -369,7 +369,7 @@ fn extrude_after_m104_s0_in_a_job_fails_the_job_without_a_fault() {
 /// chords, long infill lines, about 7 min of machine time).
 fn test_print_job() -> Job {
     Job::open(
-        root().join("configs/printers/test-print.gcode"),
+        root().join("data/test-data/test-print.gcode"),
         JobOptions {
             status_interval: Duration::from_millis(50),
             ..JobOptions::default()

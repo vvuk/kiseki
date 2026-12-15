@@ -110,7 +110,7 @@ impl Drop for Rig {
 
 /// The test print, from its own directory (not the G-code directory).
 fn print_file() -> PathBuf {
-    root().join("configs/printers/small-print.gcode")
+    root().join("data/test-data/small-print.gcode")
 }
 
 #[test]

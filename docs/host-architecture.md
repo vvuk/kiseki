@@ -1537,7 +1537,7 @@ the bed moved is dangerous only by its size, which `max-range` bounds.
 
 **Measured** (simulator, `--sim-bed-surface 0.3,0.1,0.05`: bowl 0.3 mm,
 twist 0.1 mm, 6 bumps of 0.05 mm over the X/Y travel; 5 x 5 mesh, ranges
-0.51 to 0.57 mm, RMS from plane 0.12 to 0.13 mm; `configs/printers/test-print.gcode`
+0.51 to 0.57 mm, RMS from plane 0.12 to 0.13 mm; `data/test-data/test-print.gcode`
 with G29 after G28 (Trident: Z_TILT_ADJUST then G29), release CLI). The
 "no mesh" rows run the same file with `BED_MESH_CLEAR` right after G29, so
 both start from the same place; planned motion counts the queued moves
@@ -1723,7 +1723,8 @@ command thread                          motion thread ("machine-motion")
   that runs the `gcode` path with the CLI's simulated link delay and
   jitter; least queued motion is `MotionStats::min_buffered` of the main
   device, the toolhead held 150 ms everywhere; before = `FitOptions::LEGACY`,
-  bit for bit the generator before):
+  bit for bit the generator before; `sovol-zero-dense.gcode` was a dense
+  slicer job on `configs/sim/sovol-zero-sim.kdl`, since removed):
 
   | job | shaping | least queued before / after | below 100 ms before / after | segments (main) before / after | 1-tick share before / after |
   |---|---|---|---|---|---|
@@ -2071,7 +2072,7 @@ superpose.
   every motor it moves. Measured on the simulator with shapers on X and
   Y plus advance 0.04 s: segments +22 % (cartesian) and +44 % (CoreXY with
   the CAN toolhead) after merging (`shaped_prints_end_exactly_on_every_target`);
-  `configs/printers/test-print.gcode` through `--sim print` takes 7:20 instead of
+  `data/test-data/test-print.gcode` through `--sim print` takes 7:20 instead of
   7:15 (cartesian) and 7:06 instead of 7:00 (CoreXY), planned motion time
   of the small heated print +4 to +6 %; the 100 ms queued-time guarantee
   held on every device. Those figures are from before the limits below;

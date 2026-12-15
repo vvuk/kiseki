@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A generated slicer-like test print (the `gen_test_print` example writes
-//! `configs/printers/test-print.gcode` with it; tests generate smaller ones).
+//! `data/test-data/test-print.gcode` with it; tests generate smaller ones).
 //!
 //! Per layer: two perimeters of a circle with fine chords, a small boss
 //! with finer chords (slicer "arcs"), a rounded square island, zig-zag
@@ -105,7 +105,7 @@ pub fn generate(p: &TestPrint) -> String {
     };
     g.line("; Generated test print (kiseki-gcode example gen_test_print).");
     g.line(
-        "; Run: ks-printer run --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim configs/printers/test-print.gcode",
+        "; Run: ks-printer run --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim data/test-data/test-print.gcode",
     );
     g.line(";FLAVOR:Marlin");
     g.line("M73 P0 R4");

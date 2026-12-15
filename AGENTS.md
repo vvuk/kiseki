@@ -63,9 +63,10 @@ A hardware claim counts as tested only when its hwtest issue says it ran.
 | `fw/` | separate firmware workspace: `kiseki-fw-stm32` (G0B1, H723, H750, F103), `kiseki-fw-rp` (RP2040), `kiseki-fw-support` (host-testable pieces); `fw/test-configs/` one image per file |
 | `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot) |
 | `configs/boards/` | real board files `<id>.board.kdl` |
-| `configs/printers/` | representative printer configs (pinned by tests, run under `--sim`) and test G-code |
+| `configs/printers/` | representative printer configs (pinned by tests, run under `--sim`) |
 | `configs/machines/` | the owner's printers (`bigfoot` Trident, `deadender` Ender 3, `crankyfrank` Sovol Zero): hardware tests run with these, calibrations go here |
 | `configs/sim/` | simulator-only boards and the printers that need them |
+| `data/test-data/` | test G-code used by tests, docs and hardware tests |
 | `docs/` | design and decisions; `docs/dev/` developer guide, `docs/user/` user guide |
 | `scripts/` | check scripts, landing gate, deploy, remote runner, USB capture, agent sync |
 | `.claude/agents/` | agent role definitions |

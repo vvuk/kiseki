@@ -32,7 +32,7 @@ Examples:
   ks-printer serve --config configs/machines/deadender.kdl
   ks-printer serve --config configs/printers/sovol-zero.kdl --sim
   ks-printer check --config configs/printers/sovol-zero.kdl
-  ks-printer run --config configs/printers/sovol-zero.kdl --sim configs/printers/square.gcode
+  ks-printer run --config configs/printers/sovol-zero.kdl --sim data/test-data/square.gcode
   ks-printer exec --config configs/printers/sovol-zero.kdl --sim G28 'G1 X10 F3000'";
 
 const SERVE_LONG: &str = "\
@@ -125,7 +125,7 @@ const RUN_AFTER: &str = "\
 On a terminal: p pause, r resume, c cancel; Ctrl-C cancel (twice: halt).
 
 Example:
-  ks-printer run --config configs/printers/sovol-zero.kdl --sim configs/printers/square.gcode";
+  ks-printer run --config configs/printers/sovol-zero.kdl --sim data/test-data/square.gcode";
 
 const EXEC_AFTER: &str = "\
 Examples:

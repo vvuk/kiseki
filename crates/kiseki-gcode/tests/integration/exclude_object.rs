@@ -97,7 +97,7 @@ fn down(m: Machine, sim: SimPrinter) {
 /// A shipped test file without its heater waits, dwells and motor release
 /// (shorter runs).
 fn orca(name: &str) -> String {
-    std::fs::read_to_string(root().join("configs/printers").join(name))
+    std::fs::read_to_string(root().join("data/test-data").join(name))
         .unwrap()
         .lines()
         .filter(|l| {

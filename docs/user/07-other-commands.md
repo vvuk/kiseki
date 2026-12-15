@@ -89,7 +89,7 @@ SIGUSR1 is an emergency stop.
 ### Running a G-code file
 
 ```sh
-(echo M17; cat configs/printers/square.gcode) | ks-printer exec --config configs/printers/ender3-skr-mini-test-fixture.kdl \
+(echo M17; cat data/test-data/square.gcode) | ks-printer exec --config configs/printers/ender3-skr-mini-test-fixture.kdl \
     --sim --sim-start 20,20,3 --quiet --file - --stats
 ```
 
@@ -104,12 +104,12 @@ motion: 9 moves (9 queued), 1 dwells, 1 runs, 1 full stops inside runs; 689.6 mm
 queue during the run. It should stay above 100 ms.
 
 If the run set heater targets, `--stats` also reports how well each heater
-held its target. `configs/printers/heat.gcode` is an example.
+held its target. `data/test-data/heat.gcode` is an example.
 
 ### Running a print job
 
 ```sh
-ks-printer run --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim configs/printers/small-print.gcode
+ks-printer run --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim data/test-data/small-print.gcode
 ```
 
 ```text
@@ -126,7 +126,7 @@ add `--sim-pace 1`.
 Pause, cancel and the end states of a job behave as described in
 [Running Kiseki](06-running-kiseki.md#pause-cancel-and-how-a-job-ends).
 
-For the large `configs/printers/test-print.gcode` (23 000 lines) use a
+For the large `data/test-data/test-print.gcode` (23 000 lines) use a
 release build.
 
 ## Telemetry and the monitor
@@ -141,7 +141,7 @@ program any more.
 
 ```sh
 ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim --sim-pace 1 \
-    --telemetry --listen 127.0.0.1:8780 configs/printers/test-print.gcode
+    --telemetry --listen 127.0.0.1:8780 data/test-data/test-print.gcode
 ks monitor            # in a second terminal
 ```
 

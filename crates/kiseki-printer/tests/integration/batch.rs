@@ -234,7 +234,7 @@ fn a_batch_is_refused_while_a_job_runs() {
     let r = Rig::new(13, None);
     let c = r.client();
     oneshot::wait_ready(&c, &Signals::default()).unwrap();
-    let id = c.start_job_path(&root().join("configs/printers/small-print.gcode"));
+    let id = c.start_job_path(&root().join("data/test-data/small-print.gcode"));
     c.wait(Some(id), Duration::from_secs(600))
         .unwrap()
         .into_result()

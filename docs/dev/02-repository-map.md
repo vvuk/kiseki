@@ -10,7 +10,8 @@ depend on each other, and where to start reading.
 | `crates/` | The root Cargo workspace: every host crate, and the device crates that also build for the host. |
 | `fw/` | A **separate** Cargo workspace for the firmware, with its own `Cargo.lock`, `target/` and `.cargo/config.toml`. `cargo test --workspace` at the root does not touch it. |
 | `configs/boards/` | Board definition files, `<id>.board.kdl`. |
-| `configs/printers/` | Printer configs for real hardware, and test G-code. |
+| `configs/printers/` | Printer configs for real hardware. |
+| `data/test-data/` | Test G-code used by tests, docs and hardware tests. |
 | `configs/sim/` | Simulator-only boards and the example printers that need them. |
 | `web/` | The web front end (Svelte 5, TypeScript, Vite, uPlot): the control, calibration and monitor pages. |
 | `docs/` | Design documents and decisions. `docs/user/` and `docs/dev/` are the two guides. |

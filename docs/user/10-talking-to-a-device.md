@@ -151,7 +151,7 @@ ks-device --serial $DEV tick-bench --profile a --seconds 30
 ks-device --sim tick-bench --profile a --seconds 2
 ks-device --sim tick-bench --profile b --seconds 2 \
     --config configs/printers/ender3-skr-mini-test-fixture.kdl \
-    --gcode configs/printers/test-print.gcode
+    --gcode data/test-data/test-print.gcode
 ```
 
 `--gcode` has no default and `--config` has the printer-config lookup
