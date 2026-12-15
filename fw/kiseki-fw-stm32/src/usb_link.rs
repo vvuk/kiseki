@@ -39,7 +39,7 @@ const USB_VID: u16 = 0x1209;
 const USB_PID: u16 = 0x0001;
 /// A CAN bridge image (`cfg(can_bridge)`) presents 1d50:606f, an id in the
 /// kernel's gs_usb table, so gs_usb binds its interface 0 with no udev rule
-/// (user decision 2026-12-08, docs/can-bridge-proposal.md decision 2). The
+/// (user decision 2026-12-08). The
 /// strings stay Kiseki's: the host tells a Kiseki bridge by them.
 #[cfg(can_bridge)]
 const USB_VID: u16 = 0x1d50;

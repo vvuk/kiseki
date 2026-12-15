@@ -25,7 +25,7 @@ history at revision `d90c92ab`.
   Klipper's `get_status()` object shapes, could be read to build
   `ks-moonraker` (user, 2026-12-13). It is **not** standing and is not in
   `AGENTS.md`'s exceptions; Fluidd and Mainsail stayed off-limits
-  throughout (`docs/moonraker-shim-proposal.md` section 1).
+  throughout.
 - Licence MPL-2.0. Rust for firmware and host.
 - Build structure and capability first; optimisation ideas go into beans.
 - Nothing is released: renames and removals are done at once, with no
@@ -59,8 +59,7 @@ history at revision `d90c92ab`.
   reviewed, rebased and green with no major open question, the agent runs
   the landing gate with `land` without asking first. Open hwtest issues do
   not hold up landing (user, 2026-12-15).
-- Build and test cycle (user, 2026-12-09,
-  `docs/iteration-speed-proposal.md`): dev and test builds carry line
+- Build and test cycle (user, 2026-12-09): dev and test builds carry line
   tables only; `kiseki-machine`, `kiseki-gcode` and `kiseki-printer` have
   one integration-test binary each and their tests run under nextest only, not plain `cargo test`; everyday
   checks run niced, the landing gate at normal priority; affected-only
@@ -123,13 +122,13 @@ history at revision `d90c92ab`.
   `KinematicsModel` trait; `dyn` is allowed but avoided, since a daemon
   drives one printer. Cartesian and CoreXY segment output stays
   bit-identical through the seam, pinned by golden tests
-  (`docs/kinematics-trait-proposal.md`) (user, 2026-12-09).
+  (user, 2026-12-09).
 - After a probe descent's stop (triggered or not) or a travel guard
   stop, if the kinematics gives no toolhead position for the stopped
   motors, the machine faults (heaters off, every device halted, every
   axis unhomed);
   it never stays Ready with the axes shown homed
-  (`docs/kinematics-trait-proposal.md` decision (a)) (user, 2026-12-09).
+  (user, 2026-12-09).
 - Unknown G-code: only a built-in list of commands that can never affect
   motion, temperature or safety is skipped; anything else unknown stops the
   job. A skipped M109 would print cold (user, 2026-11-27).
@@ -148,7 +147,7 @@ history at revision `d90c92ab`.
   the budgeted eddy jog (user, 2026-12-02).
 - Resonance measurement for input shaping is built both ways: a ringing
   tower with a ruler formula first, then an accelerometer sweep
-  (`docs/resonance-measurement-proposal.md`). The sweep may exceed the
+ . The sweep may exceed the
   kinematics `max-accel` only up to a separate `resonance-test max-accel`
   in the config, which defaults to the kinematics `max-accel`. It is
   started from the daemon method, the CLI or the web page, never from
@@ -160,7 +159,7 @@ history at revision `d90c92ab`.
   shapers in force at its start and restores them when it ends, on every
   path (done, cancel, abort, fault). A shaper set outside a job is
   untouched (user, 2026-12-06).
-- Motor groups (`docs/motor-groups-proposal.md`, K-809): a kinematics
+- Motor groups (`docs/proposals/motor-groups-proposal.md`, K-809): a kinematics
   role with two or more steppers is a motor group (the role line is the
   declaration); an attribute on the role opts it out. A grouped role whose
   members differ in microsteps per mm, or sit on more than one device, is
@@ -196,12 +195,12 @@ history at revision `d90c92ab`.
   20 kHz, hwtest 73); H723 20 kHz. The advertised step limit comes from the
   cost model fitted to hwtest 73: SKR 12 steps per tick (user, 2026-11-30
   and 2026-12-01).
-- Precisely timed steps: `step-output` is `burst` (the default), `precise-interrupt` (per-motor step intervals played by a TIM2 compare interrupt at a 5 kHz tick; EXPERIMENTAL, G0 only), `precise-ring` (motion-tick M-way merge into a sparse SPSC event ring, played by a minimal TIM2 compare interrupt at 5 kHz; a per-motor limit with `Late` above it as the other outputs; the grouping window widens above the event budget (user decision 3 of the proposal), which with today's estimated costs acts only above the limit on the G0 (on the H7 ring it acts within the limit, from 4.67 steps per motor on the Zero's three, window up to about 7.1 us; hwtest 395): whether coarsening stays is decided from hwtests 390 and 391, K-739, K-740; STM32G0 at 5 kHz, `docs/g0-precise-ring-proposal.md`, K-736; and the STM32H7 at a 10 kHz motion tick, one BSRR word per STEP port in the shared ring (user, 2026-12-14), `docs/h7-precise-ring-proposal.md`, K-764) or `precise-dma` (timer-paced DMA playback with a hardware dead-man gate, STM32H7, `docs/h7-dma-step-output-proposal.md`; the H7 default once its bench hardware tests pass) (user, 2026-11-29/30, 2026-12-11, 2026-12-14). The Sovol Zero's config (`configs/printers/sovol-zero.kdl`, and so crankyfrank) uses `precise-dma` on its main board from 2026-12-11, after the bench hardware tests 374 to 376; other H7 boards keep `burst` until the H7-wide switch (user, 2026-12-11).
+- Precisely timed steps: `step-output` is `burst` (the default), `precise-interrupt` (per-motor step intervals played by a TIM2 compare interrupt at a 5 kHz tick; EXPERIMENTAL, G0 only), `precise-ring` (motion-tick M-way merge into a sparse SPSC event ring, played by a minimal TIM2 compare interrupt at 5 kHz; a per-motor limit with `Late` above it as the other outputs; the grouping window widens above the event budget, which with today's estimated costs acts only above the limit on the G0 (on the H7 ring it acts within the limit, from 4.67 steps per motor on the Zero's three, window up to about 7.1 us; hwtest 395): whether coarsening stays is decided from hwtests 390 and 391, K-739, K-740; STM32G0 at 5 kHz, K-736; and the STM32H7 at a 10 kHz motion tick, one BSRR word per STEP port in the shared ring (user, 2026-12-14), `docs/proposals/h7-precise-ring-proposal.md`, K-764) or `precise-dma` (timer-paced DMA playback with a hardware dead-man gate, STM32H7; the H7 default once its bench hardware tests pass) (user, 2026-11-29/30, 2026-12-11, 2026-12-14). The Sovol Zero's config (`configs/printers/sovol-zero.kdl`, and so crankyfrank) uses `precise-dma` on its main board from 2026-12-11, after the bench hardware tests 374 to 376; other H7 boards keep `burst` until the H7-wide switch (user, 2026-12-11).
 - precise-dma: after a lock-out the DMA playback stays stopped until
   reset (no re-arm); an idle dead-man gate trip still re-arms silently
   (user, 2026-12-11).
 - precise-dma advertised limit: decision 7 of
-  `docs/h7-dma-step-output-proposal.md` (user, 2026-12-11: the pulse
+  the DMA step output design (user, 2026-12-11: the pulse
   rule's 25 per tick, kept while the fill's cost model fits 3/4 of the
   period) is amended by the reversal rule (user, 2026-12-12, K-702,
   K-703): a tick at the limit must also hold one reversal, so the limit
@@ -268,7 +267,7 @@ history at revision `d90c92ab`.
   inert slots in the image. Every motor whose driver is in the image's
   table is gated from boot (the rule above), sockets and soldered lines
   included; a changed module needs a new image (user, 2026-12-08;
-  [driver-table-proposal.md](driver-table-proposal.md); built on the
+  built on the
   simulator and in the images since slice 3, 2026-12-09, not run on
   hardware).
 - Host loss is detected on the device. After the timeout (default 5 s,
@@ -363,7 +362,7 @@ history at revision `d90c92ab`.
   (never idle or paused); a heater raise received before a later
   `machine.abort`, `job.cancel` or `heater.off_all` is dropped, never
   applied after the stop (user, 2026-12-12;
-  `docs/explicit-actions-proposal.md`).
+  `docs/proposals/explicit-actions-proposal.md`).
 
 ## Protocol and links
 
@@ -414,8 +413,7 @@ history at revision `d90c92ab`.
   serial = device id), never by VID:PID; the OS sets the bridge's bit rate
   (no build-time rate; the toolhead's built rate and the config must
   agree with it); the bridge keeps forwarding through the mainboard's own
-  session end and faults (user, 2026-12-08). Design:
-  `docs/can-bridge-proposal.md`.
+  session end and faults (user, 2026-12-08).
 
 ## Boards, firmware build, flashing
 
@@ -460,8 +458,7 @@ history at revision `d90c92ab`.
   `fw/test-configs/boards/`, named by a path relative to the test config.
   A checked-in `fw/rust-analyzer.toml` names one test config. `cargo
   build-fw --run` replaces the `run-*` aliases with the flash path's safety
-  posture where it applies (user, 2026-12-08). Design:
-  `docs/fw-test-configs-proposal.md`.
+  posture where it applies (user, 2026-12-08).
 - An SPI or I2C bus is opened by device firmware (clocked, configured,
   its pins taken) only when the printer config declares it: a top-level
   `spi-bus` / `i2c-bus` node, either a board bus by `from=` or pins. Each
@@ -559,7 +556,7 @@ history at revision `d90c92ab`.
   unknown argument). The checkout alias is `cargo fw <subcommand>`;
   `cargo build-fw` and `cargo build-firmware` are removed (user,
   2026-12-14: the `build-firmware` alias stays removed; this reverses
-  decision 1 of 2026-12-01, `docs/firmware-build-proposal.md`). This
+  decision 1 of 2026-12-01). This
   renames the commands in the bullets above, nothing else.
 - Saved builds, release package only (user, 2026-12-14, K-737): a
   packaged `ks-fw` saves every image it builds (`build`, `flash`, `debug-run`)
@@ -612,8 +609,7 @@ history at revision `d90c92ab`.
   longer read and no longer refused (they are ignored with no message), so
   only a set `KISEKI_FW_*` variable is an error. This supersedes the
   2026-12-08 "removed and refused" wording.
-- Firmware built on another machine (user, 2026-12-14,
-  `docs/remote-fw-build-proposal.md`): two ways, both to be built: plain
+- Firmware built on another machine (user, 2026-12-14): two ways, both to be built: plain
   files, and through the daemon. No `--ssh` mode, no prebuilt images in
   release packages (for now); Windows out of scope (Linux and macOS
   desktops).
@@ -676,7 +672,7 @@ history at revision `d90c92ab`.
   step's measured change must match its prediction or the run is undone;
   the toolhead waits over the pivots' centre while the Z motors move; Z is
   homed again before the normal rounds. A bed the pass cannot read stays a
-  refusal (user, 2026-12-07; `ztilt-coarse-level-proposal.md`).
+  refusal (user, 2026-12-07).
 
 ## Host daemon and binaries
 
@@ -689,13 +685,13 @@ history at revision `d90c92ab`.
   deltas, one selection per connection, a schema derived from the Rust
   types and served at run time. The state document is a view of it. This
   replaces the 2026-11-30 deferral of the object model (user, 2026-12-06;
-  `docs/api-object-model-proposal.md`).
+  `docs/proposals/api-object-model-proposal.md`).
 - One model for remote clients, extensions and macros: macro names and
   object paths are the same wherever possible (`printer.<id>.<field>` is
   that object's field), and where the path is the same the data is the same
   (meaning, unit, type, values; only the sampling moment may differ). A
   macro name differs only where a stated reason requires it; each exception
-  is listed with its reason in `docs/api-object-model-proposal.md`, and
+  is listed with its reason in `docs/proposals/api-object-model-proposal.md`, and
   avoiding a rename of built names is not such a reason (user, 2026-12-06).
 - The model and the macro names are shaped for more than one toolhead: a
   toolhead collection, the active toolhead and toolhead 0 both exposed, and
@@ -713,7 +709,7 @@ history at revision `d90c92ab`.
   offset, speed and flow factors), and the CLI words that send it, acts
   on the machine promptly, outside every stream, whether the printer is
   idle, inside a console command or inside a job (user, 2026-12-12;
-  `docs/explicit-actions-proposal.md`).
+  `docs/proposals/explicit-actions-proposal.md`).
 - The file is the print's plan: an action acts now, and stream targets
   already on the print-time queue (up to about 2 s ahead) still apply when
   their time comes; nothing drops them (user, 2026-12-12, K-148 declined).
@@ -730,13 +726,13 @@ history at revision `d90c92ab`.
   feed (history and its clients, which share no lock with the machine) is
   contained: logged, the feed off until the daemon restarts, printing
   continues; the telemetry sampler, which takes the machine lock, still
-  halts (user, 2026-12-11; `docs/monitor-in-daemon-proposal.md`).
+  halts (user, 2026-12-11).
 - Network: Unix socket by file mode, loopback TCP with a WebSocket `Origin`
   check, no authentication yet; a non-loopback bind only on purpose (user,
   2026-11-30).
 - Remote access assumes a trusted intranet: no TLS; a non-loopback bind
   requires a token (named tokens in a file), loopback may, the Unix socket
-  never does (user, 2026-12-06; `docs/daemon-front-door-proposal.md`).
+  never does (user, 2026-12-06).
   Exception: `--disable-web-auth` (`ks-printer serve` and `ks-moonraker`,
   K-716, K-759) drops the token, the trusted-range and the Origin checks
   for a non-loopback bind; the default listen address stays loopback and
@@ -760,8 +756,7 @@ history at revision `d90c92ab`.
   and token; there is no separate monitor binary, unit, port or proxy, and
   telemetry can be turned off. The feed stays a diagnostic stream, not the
   daemon API; the host renders nothing (user, 2026-12-11, replacing the
-  separate tool of 2026-11-28 and the reverse proxy of 2026-12-06;
-  `docs/monitor-in-daemon-proposal.md`). Diagnostics
+  separate tool of 2026-11-28 and the reverse proxy of 2026-12-06). Diagnostics
   in the state document never cause a state push by themselves (user,
   2026-12-03).
 - Web front end: Svelte 5, TypeScript and Vite in one project that the
@@ -769,7 +764,7 @@ history at revision `d90c92ab`.
 
 ## Extensions and macros
 
-Design: `docs/extensions-proposal.md` (PROPOSED).
+Design: `docs/proposals/extensions-proposal.md` (PROPOSED).
 
 - Extensions are Python in a separate process (an extension host the
   daemon starts and supervises, talking over the daemon API), not
@@ -791,7 +786,7 @@ Design: `docs/extensions-proposal.md` (PROPOSED).
   **extension**, out of process at command time over the daemon API,
   and **motion stages**, shared libraries the daemon loads and calls at
   print time behind one small ABI per stage kind, with no host API
-  (user, 2026-12-14; `docs/plugin-interface-proposal.md`).
+  (user, 2026-12-14; `docs/proposals/plugin-interface-proposal.md`).
 - An extension and its stage share no memory and never call each
   other: the host carries parameters and live controls down and a trace
   back. A parameter change applies at the motor's next rest, without a
@@ -810,7 +805,7 @@ Design: `docs/extensions-proposal.md` (PROPOSED).
 
 ## Design intentions, not built
 
-From `docs/extensions-and-api.md` and `docs/config.md`; revisit when the
+From `docs/config.md`; revisit when the
 work starts.
 
 - Native Rust extensions as crates in a custom host build (superseded
@@ -819,9 +814,7 @@ work starts.
   `printer.cfg` compatibility. Moonraker compatibility is a **separate
   program** in front of the daemon (`ks-moonraker`, K-718): the daemon's
   own API stays as it is and gains nothing Moonraker-shaped, and the shim
-  is a client like any other (user, 2026-12-13;
-  `docs/moonraker-shim-proposal.md`, whose section 4 holds the shim's own
-  door rules).
+  is a client like any other (user, 2026-12-13).
 - Config: KDL with includes; the host never rewrites user files (overlays
   with recorded base values). Macros are evaluated command by command with
   live state.

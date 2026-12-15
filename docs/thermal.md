@@ -1142,7 +1142,7 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   abort hold (the daemon, `Machine::hold_abort`, K-142) the flag is not
   cleared by the wait: it stays raised, so later operations of the same
   command end at once, and is consumed when the command ends. Timeout at most
-  30 min. docs/std-heater-macros-proposal.md, "As built".
+  30 min.
 * G-code: M104/M109 (S waits only when heating, R either way), M140/M190,
   M105 (`T:<now> /<target> B:..`), M106 S0-255 [P], M107. `data/test-data/heat.gcode`
   runs on the simulator (206 s machine time). The builtins
@@ -1221,8 +1221,7 @@ Simulated hotend: gain 607 (true 597), τ 231 s (224), dead time 1.8 s
   stop or fault is not counted as pending. An all-off does not drop the
   queue, so it gives each heater a fresh counter: targets queued before
   it are no-ops when due and no longer count.
-* Console heater changes during a daemon job (`docs/daemon-proposal.md`
-  section 16, PROPOSED): `M104`/`M140`/`M106`/`M107` from the console act
+* Console heater changes during a daemon job (PROPOSED): `M104`/`M140`/`M106`/`M107` from the console act
   at once through `set_temperature`/`set_fan` (the same checks as an idle
   console); while the job prints, a target below the extrusion minimum
   for the extruder's heater is refused, so the console cannot cause the

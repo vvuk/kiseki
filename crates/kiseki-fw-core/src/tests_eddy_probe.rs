@@ -560,7 +560,7 @@ fn stream_batches_are_decimated_and_rate_bounded() {
     );
 }
 
-/// Row "eddy probe trigger" (`docs/firmware-contexts-proposal.md` section 4):
+/// Row "eddy probe trigger" (`docs/proposals/firmware-contexts-proposal.md` section 4):
 /// M reads the eddy probe cell while L is mid-write (a collision): it sees no
 /// new sample that tick and fires on the next, with the same trigger tick;
 /// the stop is late by one motion tick, no fault.

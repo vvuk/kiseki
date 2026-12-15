@@ -4,8 +4,7 @@
 
 //! Resonance slice 1a on the simulated Ender 3 (virtual time): a job
 //! gives back the input shapers in force at its start on every end (done,
-//! cancel, abort, emergency stop, fault; user decision 9 of
-//! `docs/resonance-measurement-proposal.md`), and the macro names of the
+//! cancel, abort, emergency stop, fault; user decision 9), and the macro names of the
 //! limits, the last move's cruise speed and the shapers.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 

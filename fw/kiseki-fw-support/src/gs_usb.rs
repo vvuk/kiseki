@@ -2,11 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The gs_usb device side of the CAN bridge (`docs/can-bridge-proposal.md`,
-//! slice 1; interface facts and their sources in `docs/gs-usb-interface.md`),
-//! without USB or CAN hardware: control requests, the host-frame codec, the
-//! echo slots, error frames and the receive overflow flag. One channel,
-//! classic CAN only.
+//! The gs_usb device side of the CAN bridge (interface facts and their
+//! sources in `docs/gs-usb-interface.md`), without USB or CAN hardware:
+//! control requests, the host-frame codec, the echo slots, error frames
+//! and the receive overflow flag. One channel, classic CAN only.
 //!
 //! The caller (the bridge firmware) owns the hardware and drives [`GsUsb`]
 //! from three places:

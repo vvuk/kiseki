@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! How a motor's driver is reached: the route of one entry of the build-time
-//! driver table (`docs/driver-table-proposal.md` section 2.1). The build
+//! driver table. The build
 //! script renders one per motor as `board::DRIVER_ROUTE`; the firmware's
 //! one driver task (`kiseki-fw-stm32` `drivers.rs`) dispatches on it with
 //! [`job_route`]. fw-core never sees routes.

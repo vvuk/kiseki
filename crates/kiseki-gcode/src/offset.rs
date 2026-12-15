@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The live G-code offset (`docs/gcode-offset-proposal.md`): a user
+//! The live G-code offset: a user
 //! offset `u = [x, y, z]` (mm), separate from G92, added to every G-code
 //! move target from the next planned move on:
 //!

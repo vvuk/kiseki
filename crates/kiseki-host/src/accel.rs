@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Accelerometer stream on the host: batches to indexed samples with
-//! timestamps (`docs/resonance-measurement-proposal.md` 3.4).
+//! timestamps.
 //!
 //! [`AccelStream`] takes the [`AccelBatch`]es of one stream in arrival order
 //! and keeps:

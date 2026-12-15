@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The cross-context mechanisms between the three cores
-//! (`docs/firmware-contexts-proposal.md` section 3): single-writer atomic
+//! (`docs/proposals/firmware-contexts-proposal.md` section 3): single-writer atomic
 //! words, stop words, sequence-locked cells and SPSC rings.
 //!
 //! Rules, each checked by construction:
@@ -888,7 +888,7 @@ impl<const M: usize, const Q: usize> Shared<M, Q> {
     /// and L's producer, each with the words it reads, and the borrow
     /// checker forbids a second split while they live. Step 3 does this
     /// once at start-up on the `'static` `Shared` and moves each end into
-    /// its context (`docs/firmware-contexts-proposal.md` section 12).
+    /// its context (`docs/proposals/firmware-contexts-proposal.md` section 12).
     #[cfg(test)]
     pub(crate) fn split_ends(&mut self) -> (StopEnd<'_, M, Q>, PushEnd<'_, M, Q>) {
         let (prod, cons) = self.segs.split();

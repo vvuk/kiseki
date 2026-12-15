@@ -834,7 +834,7 @@ fn topic_sequence_is_one_counter_across_cores() {
 
 // ------------------------------------------------------------ contexts
 //
-// Safety-table rows (`docs/firmware-contexts-proposal.md` section 4) with
+// Safety-table rows (`docs/proposals/firmware-contexts-proposal.md` section 4) with
 // the cores run one at a time (`schedule.rs`): triggers and keepalive are
 // M's alone, so their ticks do not depend on when H or L run.
 

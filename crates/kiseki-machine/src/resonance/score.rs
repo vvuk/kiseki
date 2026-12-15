@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Scoring of the shapers and the suggestion (section 3.6 steps 4 and 5,
-//! as decided in decision 10: proposal section 12). The shaper maths is
+//! as decided). The shaper maths is
 //! [`crate::shaping`]'s: [`impulses`] and [`residual`] are the functions
 //! the motion path runs.
 //!
@@ -17,7 +17,7 @@
 //! `V = sqrt(Σ w_i R_i² / Σ w_i)` (modes at different frequencies do not
 //! interfere in the energy). For one mode `V = R`.
 //!
-//! **Robustness** (decision 10): `V(s)` with every mode's frequency moved
+//! **Robustness**: `V(s)` with every mode's frequency moved
 //! by the common factor `s`, worst over `|s - 1| <= TOLERANCE`. A common
 //! factor scales every `w_i` alike, so the weights stay those of the fit.
 
@@ -29,7 +29,7 @@ use kiseki_config::{
 use std::f64::consts::PI;
 
 /// The frequency tolerance the predicted vibration must hold within
-/// (decision 10: the direction DECIDED, the value PROPOSED).
+/// (the direction DECIDED, the value PROPOSED).
 pub(crate) const TOLERANCE: f64 = 0.05;
 
 /// Points of the coarse grid over `±TOLERANCE` the frequency search
@@ -177,14 +177,14 @@ pub(crate) fn best_of(
     (s, predicted(&imp, modes, 1.0), worst(&s, modes))
 }
 
-/// A shaper passes decision 7's target (as decision 10 defines it) when
+/// A shaper passes the suggestion's target when
 /// both its nominal and its worst-case predicted vibration are at most
 /// `limit`.
 pub(crate) fn passes(nominal: f64, worst: f64, limit: f64) -> bool {
     nominal <= limit && worst <= limit
 }
 
-/// The suggestion rule (decision 7, DECIDED; the target as decision 10):
+/// The suggestion rule (DECIDED):
 /// of `(nominal, worst, length)` per candidate, the shortest that passes;
 /// if none passes, the one of least worst case, flagged. Returns the index
 /// and whether it is flagged; `None` for an empty list.
@@ -300,7 +300,7 @@ mod tests {
         }
     }
 
-    /// Decision 7 with decision 10's target at its boundaries: exactly
+    /// The suggestion's target at its boundaries: exactly
     /// 10 % (nominal and worst) passes; a nominal pass with a worst case a
     /// hair over does not, and the next passing candidate is taken; the
     /// shortest passing wins over a longer one that leaves less; none

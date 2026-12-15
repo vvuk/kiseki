@@ -9,7 +9,7 @@
 //! after the other, stopping at the first error. A handful of Klipper
 //! commands are not G-code in Kiseki at all but typed API methods; the
 //! front ends send them, so they are intercepted here
-//! (`docs/moonraker-shim-proposal.md` section 7):
+//!:
 //!
 //! | script line | what the shim does |
 //! |---|---|

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The speed and flow factors (`M220`, `M221`, `factors.set`;
-//! `docs/explicit-actions-proposal.md` section 5) as a shared value.
+//! `docs/proposals/explicit-actions-proposal.md` section 5) as a shared value.
 //!
 //! One [`MotionFactors`] cell is held per daemon session and shared by the
 //! console interpreter and every job's interpreter, like the live G-code

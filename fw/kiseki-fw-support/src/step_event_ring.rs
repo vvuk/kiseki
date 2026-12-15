@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Precise-ring step output (`docs/g0-precise-ring-proposal.md`, K-736):
+//! Precise-ring step output (K-736):
 //! the step events of every motor merged in the motion tick into one
 //! time-ordered ring of ready-to-write BSRR words, played by a minimal
 //! compare interrupt.
@@ -21,9 +21,9 @@
 //!   whose next step is due within the tick's group window of the event
 //!   and whose own earliest allowed time (least period, DIR setup) has
 //!   come; one motor's steps are always separate events. The event holds
-//!   one set word per STEP port (`W` ports, `docs/h7-precise-ring-
-//!   proposal.md` section 3: the G0 is `W = 1`, the Sovol Zero's H750
-//!   `W = 3`); a motor contributes its STEP bit (and any analyser mirror
+//!   one set word per STEP port (`W` ports,
+//!   `docs/proposals/h7-precise-ring-proposal.md` section 3: the G0 is
+//!   `W = 1`, the Sovol Zero's H750 `W = 3`); a motor contributes its STEP bit (and any analyser mirror
 //!   bits) to its ports' words ([`Merger::with_ports`]), and the player
 //!   writes every non-zero set word in port order, the high time, every
 //!   reset word ([`RingPlayer`]);
@@ -102,7 +102,7 @@ pub const STAGE: usize = 2;
 /// [`RingEvent::port`] of a STEP event.
 pub const STEP_EVENT: u8 = 0xFF;
 /// Most STEP ports a precise-ring image writes (the Manta M8P V2.0's
-/// five; `docs/h7-precise-ring-proposal.md` section 3).
+/// five; `docs/proposals/h7-precise-ring-proposal.md` section 3).
 pub const MAX_STEP_PORTS: usize = 5;
 
 /// One ring entry: BSRR writes due at a device tick. `W`: the STEP ports
@@ -1521,7 +1521,7 @@ pub const fn g0_ring(motors: u32, tracks: u32) -> RingLimits {
 }
 
 /// The H7 precise-ring motion tick: 800 device ticks of 8 MHz, 10 kHz
-/// (user decision 2026-12-14, `docs/h7-precise-ring-proposal.md`
+/// (user decision 2026-12-14, `docs/proposals/h7-precise-ring-proposal.md`
 /// decision 2).
 pub const H7_RING_PERIOD: u32 = 800;
 
@@ -1569,7 +1569,7 @@ impl H7RingCost {
 
 /// The STM32H7's costs at 400 MHz, 50 cycles per device tick. `event` and
 /// `fill` are fitted to hwtest 394 (K-766, H750 on the Sovol Zero,
-/// 2026-12-14, `docs/h7-precise-ring-proposal.md` "hwtest 394 refit");
+/// 2026-12-14, `docs/proposals/h7-precise-ring-proposal.md` "hwtest 394 refit");
 /// `step` and `step_track` keep the estimate's split under the measured
 /// total; `push`, `other` and `other_per_motor` are still **ESTIMATES**
 /// (not separable without a debug probe: the tick wall includes the

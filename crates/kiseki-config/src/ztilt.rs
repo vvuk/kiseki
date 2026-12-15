@@ -82,7 +82,7 @@ pub struct ZTiltConfig {
     /// Default: `max-total-correction` (PROPOSED).
     pub max_skew: f64,
     /// Coarse steps for a need over `max-correction` within the caps
-    /// (`docs/ztilt-coarse-level-proposal.md`): `None` when on (the
+    ///: `None` when on (the
     /// default), else why they are off: `coarse #false`, or the nozzle
     /// cannot reach the pivots' centre where the steps park it.
     pub coarse_off: Option<String>,
@@ -125,8 +125,7 @@ impl ZTiltConfig {
     /// or below the bed at `home_probe` for every bed Z tilt may correct
     /// from freshly enabled motors, mm: every plane whose screw corrections
     /// `c_i` satisfy `|c_i| <= max-total-correction` and `max - min of c_i
-    /// <= max-skew` (`D_cap`, `docs/ztilt-coarse-level-proposal.md`
-    /// section 2). The allowed gradients form a convex polygon, so the
+    /// <= max-skew` (`D_cap`). The allowed gradients form a convex polygon, so the
     /// maximum is at one of its vertices.
     pub fn cap_depth(&self, home_probe: (f64, f64), offset: (f64, f64)) -> f64 {
         let pts: Vec<(f64, f64)> = self
@@ -632,7 +631,7 @@ pub(crate) fn resolve(
                 };
                 // Eddy probe with the travel guard on: the racking needs
                 // no travel clearance where the guard covers the slope it
-                // gives the bed (`docs/eddy-travel-guard-proposal.md`, "As
+                // gives the bed ("As
                 // built: slice 3"). The correction move is not a travel:
                 // its own rule below (`correction_clearance_problem`).
                 let pv: Vec<(f64, f64)> = pivots.iter().map(|p| (p.1, p.2)).collect();

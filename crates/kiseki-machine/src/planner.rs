@@ -43,7 +43,7 @@
 //!
 //! Single moves (`Machine::move_to`, homing). Continuous motion with
 //! lookahead is `lookahead`, `trajectory` and the print-time queue; input
-//! shaping and pressure advance: `docs/motion-shaping-proposal.md`.
+//! shaping and pressure advance: `shaping`.
 
 use kiseki_host::motion::{decel_to_rest, segment_from_poly};
 use kiseki_motion_eval::{D1_LIMIT, MAX_DURATION, ONE, d1_frac_bits, d2_frac_bits};

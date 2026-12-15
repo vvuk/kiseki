@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The `gcode-offset` node: limits of the live G-code offset
-//! (`SET_GCODE_OFFSET`, `docs/gcode-offset-proposal.md` section 5).
+//! (`SET_GCODE_OFFSET`).
 
 use crate::Origin;
 use kiseki_kdl::kdl::KdlNode;

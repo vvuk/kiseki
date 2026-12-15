@@ -29,7 +29,7 @@
 #             set, then the full set; `full/NAME` is accepted), without the
 #             fixed steps.
 #
-# Each file is one image (docs/fw-test-configs-proposal.md): `cargo fw plan
+# Each file is one image: `cargo fw plan
 # <file>` names its checks (`test:` line) and ELF, then the build,
 # then `fw/check-tick-code.sh <elf>` at once if the header has `tick-code`,
 # `fw/check-boot-stack.sh <elf>` and `fw/check-h7-ram.sh <elf>` (before

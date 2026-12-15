@@ -6,8 +6,7 @@ Status: **DRAFT / PROPOSED** (2026-12-13). Evaluation of porting
 execution versus host-side trajectory filtering.
 
 Sources in Kiseki: `docs/motion.md`, `docs/decisions.md`,
-`docs/extensions-proposal.md`, `docs/step-timing-proposal.md`,
-`docs/h7-dma-step-output-proposal.md`, `docs/dev/12-status.md`,
+`docs/proposals/extensions-proposal.md`, `docs/dev/12-status.md`,
 `crates/kiseki-motion-eval/src/lib.rs`,
 `crates/kiseki-fw-core/src/motion.rs`,
 `fw/kiseki-fw-support/src/{step_interval,step_ring}.rs`,
@@ -259,7 +258,7 @@ every `0.2–0.8 mm` inside a single long straight `Piece`:
   a new KDL node (e.g. `plugin "phase-correction" path="..." { ... }`).
 - **Dynamic G-code dispatch:** `kiseki-gcode::Command` is currently a
   closed enum. Add an extension dispatch table before/alongside it
-  (matching `docs/extensions-proposal.md`) so plugins register
+  (matching `docs/proposals/extensions-proposal.md`) so plugins register
   `PHASE_CORRECTION_*` commands with named parameters and run them in a
   daemon command session without blocking `estop` or `state.get`.
 - **State & storage:** Publish plugin JSON state under an `ext` namespace
@@ -421,7 +420,7 @@ Notes on the ABI:
 **Open decisions for the user:**
 1. Should native Rust `.so` plugins be supported directly in Kiseki
    alongside (or ahead of) the Python extension host in
-   `docs/extensions-proposal.md`, or only for motion-filter plugins?
+   `docs/proposals/extensions-proposal.md`, or only for motion-filter plugins?
 2. Should calibration accelerometer streaming share the `Machine` lock
    model via a dedicated `CalibrationSession` handle (allowing
    `queue_move` while streaming, unlike `accel_record`)?

@@ -981,7 +981,7 @@ fn build_request(
 /// `build --printer URL [--token-file FILE] [--out FILE]`: the daemon's
 /// request fetched, built as `build <request zip>` builds it, the images
 /// zip uploaded once (nothing when any device fails), the daemon's result
-/// per image printed (`docs/remote-fw-build-proposal.md` section 6.4).
+/// per image printed.
 fn build_for_printer(
     url: &str,
     token_file: Option<&str>,

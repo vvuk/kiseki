@@ -203,8 +203,7 @@ so press "motors off" (or send `M84`) if you walk away.
   does not publish which kinematics the config chose.
 * **Some figures stand still**: speed and extrusion factors read 100 %,
   filament used reads 0 (in the history too), and `M117` messages do not
-  show. The daemon does not publish them yet; the full list is in
-  `docs/moonraker-shim-proposal.md`. The layer count does show, when the
+  show. The daemon does not publish them yet. The layer count does show, when the
   slicer wrote it in the file.
 * The emergency stop leaves the printer in what a front end calls
   "shutdown"; its "firmware restart" button clears the fault and brings

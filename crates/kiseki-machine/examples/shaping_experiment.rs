@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Offline numbers for `docs/motion-shaping-proposal.md`: how input
+//! Offline numbers for the input shaping design: how input
 //! shaping (ZV and ZVD, Singer and Seering 1990) and pressure advance
 //! change a trapezoid move, and what representing the result on the wire
 //! costs (segments per second, error vs segment length).

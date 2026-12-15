@@ -4,8 +4,7 @@
 
 //! Uploads (`PUT /api/files/NAME`) and the server's shutdown on real
 //! sockets against a daemon on the real clock whose config did not load
-//! (the server never needs a machine) (`docs/daemon-proposal.md`,
-//! section 15).
+//! (the server never needs a machine).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 // Real sockets on the real clock.
 #![allow(clippy::disallowed_methods)]

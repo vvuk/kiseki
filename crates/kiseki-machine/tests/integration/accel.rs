@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The accelerometer stream end to end on the simulator, in virtual time
-//! (`docs/resonance-measurement-proposal.md` sections 3.4, 4, 5 and 13):
+//! (5 and 13):
 //! the CoreXY with the EBB36's ADXL345 (`configs/sim/corexy-accel-ebb36.kdl`)
 //! brought up and homed, the stream started on the device, ordinary queued
 //! moves run, and the samples the host assembles held against the

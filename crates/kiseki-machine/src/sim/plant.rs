@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The simulated printer's mechanical plant
-//! (`docs/resonance-measurement-proposal.md` section 5): how the toolhead,
+//!: how the toolhead,
 //! where the accelerometer sits, follows the position the motors command.
 //!
 //! Textbook linear dynamics in the time domain, deliberately independent of

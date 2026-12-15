@@ -1120,7 +1120,7 @@ fn suggestion_reduces_ringing() {
     }
 }
 
-/// The suggestion follows decision 7 with decision 10's target on real
+/// The suggestion follows the suggestion rule with its target on real
 /// results, and prefers a shorter shaper that passes to a longer one that
 /// leaves less (review finding 3: on the 48 Hz, ζ 0.08 plant `zv` really
 /// leaves 0.1 %, and at most 7 % with the mode 5 % off, so it passes and
@@ -1244,7 +1244,7 @@ fn half_power_cross_check_flags_a_bad_peak() {
 #[derive(Clone, Copy, Debug)]
 enum Move {
     /// One acceleration edge (3000 mm/s² from then on): a corner, the
-    /// reference of the score (decision 10). The ringing is the position
+    /// reference of the score. The ringing is the position
     /// error's rms over 1 s with the steady deflection removed.
     Edge,
 }
@@ -1304,8 +1304,8 @@ fn assert_modes(r: &AxisResult, plant: Plant, f_tol: f64, z_tol: f64) {
     assert!(!r.unresolved);
 }
 
-/// The suggestion's real ringing after a corner (review finding 9,
-/// decision 10): on the plant at most the predicted value plus [`MARGIN`],
+/// The suggestion's real ringing after a corner (review finding 9):
+/// on the plant at most the predicted value plus [`MARGIN`],
 /// and with every plant frequency moved by -5 % and +5 % at most the
 /// worst case plus [`MARGIN`]. For a resolved suggestion that passes, the
 /// real ringing is then within 10 % + [`MARGIN`].

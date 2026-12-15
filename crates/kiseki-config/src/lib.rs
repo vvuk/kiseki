@@ -509,7 +509,7 @@ pub struct Setting<T> {
 }
 
 /// `device { firmware { ... } }`: properties of the firmware image built for
-/// this device (`docs/firmware-build-proposal.md` section 3). Every key is
+/// this device. Every key is
 /// optional; the host ignores them at run time (`cargo fw` reads them).
 /// Syntax is checked here; what depends on the board (pins, motor names, the
 /// chip family) is checked by `cargo fw` with the firmware build
@@ -535,12 +535,11 @@ pub struct FirmwareConfig {
     /// `socket-modules "<motor>=<kind>[@<address>]" ...`: the register-bus
     /// modules in the board's sockets, board mode of `cargo fw` only
     /// (a printer config names them on each stepper's `driver` line; user
-    /// decision 2026-12-08, `docs/driver-table-proposal.md` section 2.2).
+    /// decision 2026-12-08).
     pub socket_modules: Option<Setting<Vec<String>>>,
     /// `comm-pin-idle "<socket>=<state>" ...`: the state of the comm pin of
     /// a socket no module uses (`pull-up` default, `pull-down`, `float`,
-    /// `untouched`, `low`, `high`; `docs/driver-table-proposal.md`
-    /// section 2.4).
+    /// `untouched`, `low`, `high`).
     pub comm_pin_idle: Option<Setting<Vec<String>>>,
     /// `hardware-pwm #true|#false`: hardware PWM where a PWM output's pin
     /// has a timer channel (`#false`: every PWM output on software PWM).
@@ -622,7 +621,7 @@ pub struct DeviceConfig {
     pub firmware: FirmwareConfig,
     /// `bridge "can" interface="can0"`: the device's image forwards the
     /// board's CAN link to the host as a USB CAN interface
-    /// (`docs/can-bridge-proposal.md`); `None` for most devices.
+    ///; `None` for most devices.
     pub bridge: Option<BridgeConfig>,
     /// Where it is defined.
     pub origin: Origin,
@@ -1218,8 +1217,7 @@ impl PrinterConfig {
     }
 
     /// [`PrinterConfig::load_firmware`] of a config held in memory as
-    /// layers (board mode of `cargo fw`,
-    /// `docs/board-mode-config-proposal.md` 2.3): `layers[0]` is the base
+    /// layers (board mode of `cargo fw`): `layers[0]` is the base
     /// (with `format-version`), every later one is applied on the result as
     /// an include layer is (same type and name replaces the node whole,
     /// `remove` takes one out and must find it). Each layer's name is the
@@ -1654,7 +1652,7 @@ pub struct FirmwareNeopixel {
 
 /// A register-bus driver module in a board socket as a firmware image sees
 /// it: one entry of the `socket-modules` build option
-/// (`docs/driver-table-proposal.md` section 2.2).
+///.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FirmwareModule {
     /// Index of the device it is on.
@@ -2159,10 +2157,9 @@ fn board_mode_modules(
 }
 
 /// `firmware { comm-pin-idle "M2=low" ... }` of device `di` (the full
-/// load's and the firmware view's one check, `docs/driver-table-proposal.md`
-/// section 2.4): each entry names a board socket with a comm pin that no
-/// module of the table uses (`with_module`: the motor indices that have
-/// one), with a known state, each socket once. What needs the image (the
+/// load's and the firmware view's one check): each entry names a board
+/// socket with a comm pin that no module of the table uses
+/// (`with_module`: the motor indices that have one), with a known state, each socket once. What needs the image (the
 /// SPI bus it opens, a pin another feature claims) is `cargo fw`'s
 /// and the full load's claim. Returns the entries that passed: (socket
 /// name, comm pin).

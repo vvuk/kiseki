@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Host tests of `motor_group` (`docs/motor-groups-proposal.md` section 9,
+//! Host tests of `motor_group` (`docs/proposals/motor-groups-proposal.md` section 9,
 //! slice 1): `GroupMerger` with every group split against `Merger`
 //! (identical ring events and statistics), the schedule table, the track
 //! handover at join and split played on the pins (merger, ring and

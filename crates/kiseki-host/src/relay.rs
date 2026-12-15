@@ -1541,8 +1541,7 @@ mod tests {
 
     /// A CAN link whose host interface vanishes (a USB CAN adapter or a
     /// mainboard's CAN bridge reset: its raw sockets fail): the hub counts
-    /// it as link lost, the other links stay (docs/can-bridge-proposal.md,
-    /// "The daemon while `can0` is down or absent").
+    /// it as link lost, the other links stay ("The daemon while `can0` is down or absent").
     #[test]
     fn a_vanished_can_interface_fails_the_link() {
         use kiseki_link::canlink::CanLink;

@@ -2,7 +2,7 @@
 // Format: Kiseki board definition (docs/board-definition.md). KDL v2.
 //
 // A build-check fixture for the one driver task (driver table slice 2,
-// bean ksk-0dnm; docs/driver-table-proposal.md section 4): a soldered
+// bean ksk-0dnm): a soldered
 // TMC2209 on a USART driver bus and a soldered TMC5160 on a hardware SPI
 // bus in one STM32G0 image. No repo board has that mix yet. The pins are
 // the SKR Mini E3 V3.0's (its TMC bus on USART4, its SPI1 header bus), the

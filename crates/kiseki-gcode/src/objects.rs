@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Exclude object (`docs/exclude-object-proposal.md`): cancel one labelled
+//! Exclude object: cancel one labelled
 //! object of a running print while the rest of the plate prints.
 //!
 //! - The slicer's markers `EXCLUDE_OBJECT_DEFINE` / `_START` / `_END`

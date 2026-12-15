@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Eddy-probe calibration through the daemon
-//! (`docs/eddy-calibration-daemon-proposal.md`): the daemon's view of a
+//!: the daemon's view of a
 //! calibration session and the conversions to the API types. The machine
 //! layer is the truth for whether a session is open; the daemon adds the
 //! session id `eddy.accept` names and what the state document shows. Z is

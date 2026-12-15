@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The eddy travel guard settings, `probing { guard-height; guard-slope }`
-//! (`docs/eddy-travel-guard-proposal.md`, "As built: slice 2"): parsing,
+//!: parsing,
 //! defaults, the per-travel height, and the load-time refusals.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 

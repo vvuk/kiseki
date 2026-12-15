@@ -1,6 +1,6 @@
 // TEST FIXTURE, simulator only: the Trident printer config with an eddy
 // probe as the Z endstop instead of its switch probe, for Z tilt with the
-// eddy probe (docs/bed-probing-proposal.md, slice b). The real Trident has
+// eddy probe. The real Trident has
 // no eddy coil: this is NOT a hardware config. The coil (an LDC1612) sits on
 // the EBB36's I2C header (I2C.3 = PB3 SCL, I2C.4 = PB4 SDA; the firmware
 // checks build that EBB36 image: fw/test-configs/ebb36-i2c-spi-adxl.kdl), on the

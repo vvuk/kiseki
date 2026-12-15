@@ -5,7 +5,7 @@
 // The connection to the monitor's feed: WebSocket `/monitor/ws` with
 // reconnect and backoff, and `/monitor/history` range requests, on the
 // server that served the page. `ks-printer` serves the feed itself
-// (docs/monitor-in-daemon-proposal.md): `404` when it runs with
+//: `404` when it runs with
 // `--no-telemetry`, `503` when the feed's places are taken or a fault in
 // the feed turned it off until the daemon restarts.
 import { ReconnectingSocket } from '../socket';

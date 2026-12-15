@@ -5,7 +5,7 @@
 //! The options of one firmware image, read from a resolved-options file.
 //!
 //! Both firmware `build.rs` files read every option through
-//! [`BuildOptions`] (`docs/firmware-build-proposal.md`, section 5):
+//! [`BuildOptions`]:
 //! `KISEKI_FW_BUILD_OPTIONS=<path>` names an options file (KDL, one node per
 //! option: `link "usb"`; a relative path is relative to `fw/`), which
 //! `cargo fw` writes. Without it the build fails at once: a bare
@@ -405,7 +405,7 @@ impl BuildOptions {
     /// The build hash of an image built with these options on top of the
     /// base hash (`Device::build_hash`: board and link) and no extra cargo
     /// feature: what the firmware build script reports and the host
-    /// expects (slice 4 of `docs/firmware-build-proposal.md`).
+    /// expects.
     pub fn build_hash(&self, base: u64) -> u64 {
         self.build_hash_with_features(base, &[])
     }
@@ -800,7 +800,7 @@ impl SocketModuleKind {
 
 /// One entry of the `socket-modules` option: the
 /// register-bus driver module a printer config puts into a board socket
-/// (`docs/driver-table-proposal.md` section 2.2). `plain` modules and
+///. `plain` modules and
 /// sockets without a module are not listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SocketModule {
@@ -904,7 +904,7 @@ pub fn render_socket_modules(modules: &[SocketModule]) -> String {
 }
 
 /// The state a socket's comm pin is held in while no module uses it (the
-/// `comm-pin-idle` option, `docs/driver-table-proposal.md` section 2.4).
+/// `comm-pin-idle` option).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommPinIdle {
     /// Input with the MCU's pull-up (the default).

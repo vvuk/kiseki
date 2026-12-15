@@ -6,7 +6,7 @@
 //! name from the HTTP path. Pure: the table, the name rule, the query
 //! string.
 //!
-//! The rule (`docs/moonraker-shim-proposal.md` section 3): strip the
+//! The rule: strip the
 //! leading `/` of the path and replace every `/` with `.`
 //! (`/server/files/list` -> `server.files.list`). An endpoint whose verbs
 //! carry different meanings ([`Route::verb_names`]) gets one name per
@@ -20,7 +20,7 @@
 //! of them, but it pairs that with an API key and `force_logins`, which
 //! this shim has not got: a `GET` that moves the printer is a request any
 //! web page can make with one `<img>` tag, with no `Origin` header and no
-//! preflight (`docs/moonraker-shim-proposal.md` section 4). No front end
+//! preflight. No front end
 //! uses the `GET` form.
 //!
 //! `HEAD` is served wherever `GET` is, as Moonraker's Tornado does; the

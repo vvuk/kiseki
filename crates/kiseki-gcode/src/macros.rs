@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Running extended G-code macros (`docs/extensions-proposal.md` section
+//! Running extended G-code macros (`docs/proposals/extensions-proposal.md` section
 //! 4): a layer in front of the interpreter that yields ordinary G-code
 //! lines, one step at a time.
 //!
@@ -94,7 +94,7 @@ pub struct StateView<'a> {
 }
 
 /// The objects a macro reads that this crate does not read itself
-/// (`docs/api-object-model-proposal.md` section 7.4): the daemon
+/// (`docs/proposals/api-object-model-proposal.md` section 7.4): the daemon
 /// (`ks-printer`) supplies them, built by the same functions as its
 /// published model. Machine-sourced objects are built from a live look at
 /// the machine; the daemon builds `daemon` and `job` freshly at

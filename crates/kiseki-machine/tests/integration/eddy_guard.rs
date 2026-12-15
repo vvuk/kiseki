@@ -2,9 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The eddy travel guard, slices 1 and 2 (`docs/eddy-travel-guard-proposal.md`,
-//! beans ksk-3mdo and ksk-hmok), in virtual time: the X/Y travel of a bed
-//! measurement, its Z descent to the scan height and eddy Z homing's move to
+//! The eddy travel guard, slices 1 and 2 (beans ksk-3mdo and ksk-hmok), in virtual
+//! time: the X/Y travel of a bed measurement, its Z descent to the scan height and eddy Z homing's move to
 //! the Z `xy-position` (also Z tilt's travel back to it) stop before a bed
 //! that comes within the guard height under the coil, on the simulated eddy
 //! Trident (CoreXY, coil on the EBB36: the stop relayed by the host), the
@@ -699,7 +698,7 @@ fn far_readings_during_the_travel_are_ignored() {
 /// the guard height of every X/Y travel is `2.5 % x (|offset| 41.23 + 50 x
 /// 11 ms) + 0.1` = 1.145 mm (slice 2 after its review; 0.75 in slice 1),
 /// so for a slope along X the simulator covers up to 1.145 / 40.2 = 2.85 %
-/// (`docs/eddy-travel-guard-proposal.md` "Coverage"; the guarantee, for a
+/// (the guarantee, for a
 /// slope in any direction, is 2.5 %). The bed is knocked after homing (pivoting
 /// about X90, so the guard can trigger inside the X range): at 2.5 % the
 /// guard stops with the nozzle about 0.11 mm above the bed (within 0.02 of

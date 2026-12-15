@@ -4,7 +4,7 @@
 
 //! A test-only kinematics ([`TestKin`], the `Kinematics::Test` variant):
 //! the seam's failure paths run end to end on the simulator with it
-//! (`docs/kinematics-trait-proposal.md` "Slice 5", Lific K-593).
+//! (Lific K-593).
 //!
 //! Compiled only for this crate's tests and with the `test-kinematics`
 //! feature, which only dev-dependencies turn on: a normal build has no

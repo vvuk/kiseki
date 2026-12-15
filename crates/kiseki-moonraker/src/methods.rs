@@ -13,8 +13,7 @@
 //!   WebSocket, waited for over HTTP;
 //! * a valid empty answer, for what Moonraker has and Kiseki has not
 //!   (updates, announcements, webcams, power, the job queue, history).
-//!   These are listed in `docs/moonraker-shim-proposal.md` section 9; a
-//!   front end needs them to come up at all.
+//!   A front end needs them to come up at all.
 
 use crate::configroot;
 use crate::db;

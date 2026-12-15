@@ -9,13 +9,13 @@ the model to be shaped for more than one toolhead (section 3.2). The
 three choices of section 7.7 were DECIDED (a) by the user the same day. Feature ksk-htax, daemon slice 4,
 epic ksk-a7ay.
 
-This **revisits decision 3 of [daemon-proposal.md](daemon-proposal.md)**
+This **revisits decision 3 of the daemon design**
 (2026-11-30: typed state document first, generic object model deferred
 to the extension work). The user decided on 2026-12-06 to have the
 object model now (decision 1 below).
 
 The token, the monitor stream through the daemon's port and the control
-page gaps are in [daemon-front-door-proposal.md](daemon-front-door-proposal.md).
+page gaps were built separately (the front door).
 They build on this model and come after it in the slice plan (section 10).
 
 Sources: `crates/kiseki-api/src/lib.rs` (the state document, methods,
@@ -24,8 +24,7 @@ fixture), `crates/kiseki-printer/src/core.rs` and `convert.rs`
 `crates/kiseki-config/src/macros/expr.rs` (`StateRef`) and `mod.rs`
 (the `printer.` name resolver), `crates/kiseki-gcode/src/macros.rs`
 (`StateView::read`), `docs/user/09-macros.md`, the shipped configs in
-`configs/printers/`, [daemon-proposal.md](daemon-proposal.md) sections
-4, 12 and 17, [extensions-proposal.md](extensions-proposal.md) section 3,
+`configs/printers/`, [extensions-proposal.md](extensions-proposal.md) section 3,
 `web/src/lib/api/`, `web/src/lib/control/view.svelte.ts`.
 
 ## 1. What it is and is not
@@ -49,7 +48,7 @@ Whatever a page shows, a generic client can show too.
 **Is not:**
 
 * A write model. Changes stay typed methods (`namespace.verb`, queued or
-  immediate, as in section 3 of daemon-proposal.md). There is no "set
+  immediate, as in the daemon's API). There is no "set
   field X": a field has no single meaning for queued versus immediate,
   for refusals, or for the units an action takes.
 * A history store. The monitor keeps history.
@@ -204,7 +203,7 @@ Each field has a **class**:
 | `toolhead` | toolhead | the same fields as the active `toolheads.t<n>`; `id` names it (live) | view (section 3.2) |
 | `shaper` | shaper | `x.type`, `y.type` **M** (`zv`, `mzv`, `zvd`, `none`); `x.frequency`, `x.damping`, `y.frequency`, `y.damping` **M** (Hz, ratio; `null` without a shaper) (live) | new (`Machine::shapers`) |
 | `gcode_offset` | gcode_offset | `x`, `y`, `z` **M** (live) | `gcode_offset` |
-| `factors` | factors | `speed`, `flow` **M** (percent; live) | new (K-685, `docs/explicit-actions-proposal.md` section 5) |
+| `factors` | factors | `speed`, `flow` **M** (percent; live) | new (K-685, `docs/proposals/explicit-actions-proposal.md` section 5) |
 | `heaters.<name>` | heater | `temp` **M**, `target` **M**, `duty`, `control` (live); `max_target` (static); `c_per_code` (diagnostic) | `heaters[]`, `diagnostics.heaters[]` |
 | `fans.<name>` | fan | `duty` **M** (the duty the fan runs at), `set_duty`, `heater` (static), `forced` (live) | `fans[]` |
 | `sensors.<name>` | sensor | `temp` **M**, `fault` (live) | `sensors[]` |
@@ -908,7 +907,7 @@ readable. Where it differs from section 7.4, and why:
   extension schema's type (section 7.6) is left to OM3.
   Since plugins slice P1a a plugin whose manifest declares an `object`
   types its fields at load (an undeclared field is a load error) and the
-  read enforces that type (`docs/plugin-interface-proposal.md` "As
+  read enforces that type (`docs/proposals/plugin-interface-proposal.md` "As
   built: P1a").
 * **`toolheads.t<n>` other than `t0`** exists on no config, so it is a
   load error ("no toolhead named `t1` (toolheads: t0)").
@@ -1163,9 +1162,7 @@ case (no bean now).
 
 ## 11. Decisions (DECIDED by the user, 2026-12-06)
 
-Numbers 7 and 8 are in
-[daemon-front-door-proposal.md](daemon-front-door-proposal.md),
-section 10.
+Numbers 7 and 8 belong to the front door work (built).
 
 1. **Reopen decision 3: build an object model now.** DECIDED (a):
    typed objects keyed by config name, built from the same look as

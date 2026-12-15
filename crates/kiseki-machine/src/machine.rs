@@ -258,7 +258,7 @@ pub fn open_links_with(
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut can: Vec<Option<MachineLink>> = cfg.devices.iter().map(|_| None).collect();
     // A device that bridges a CAN interface comes up before discovery on
-    // that interface (docs/can-bridge-proposal.md): its tty is opened first.
+    // that interface: its tty is opened first.
     for (i, d) in cfg.devices.iter().enumerate() {
         if d.bridge.is_some() {
             can[i] = Some(open_serial(d)?);
@@ -713,7 +713,7 @@ pub(crate) struct Inner {
     /// `kin`'s linear map ([`KinematicsModel::linear`]), taken once at
     /// bring-up ([`exact_map`], which refuses a kinematics without one):
     /// what the exact-segment path builds `MotorMap`s from
-    /// (`docs/kinematics-trait-proposal.md` section 4). Never changes.
+    ///. Never changes.
     pub lin: LinearMap,
     pub opts: MachineOptions,
     // Devices before the hub: their clients hold hub links.
@@ -1192,7 +1192,7 @@ impl Machine {
             }
             // The build hash: board, the exact link and the firmware
             // options the config derives (the function `cargo fw`
-            // uses; `docs/firmware-build-proposal.md` section 6).
+            // uses).
             let build = cfg.expected_build(idx);
             if info.board_hash != build.hash {
                 let board_file = d.board_file.display().to_string();
@@ -1302,7 +1302,7 @@ impl Machine {
                 // session (raised after the identify drain, or still queued
                 // on the device), so that a serious one behind a `HostLost`
                 // latch is not lost. Records published before this host
-                // connected are gone (docs/daemon-proposal.md, section 13).
+                // connected are gone.
                 for e in &drained {
                     if let Event::Fault(f) = e
                         && cleared != Some(*f)
@@ -2660,8 +2660,8 @@ impl Machine {
         }
     }
 
-    /// Put back the input shapers `saved` (a job's end, decision 9 of
-    /// `docs/resonance-measurement-proposal.md`). Pressure advance is not
+    /// Put back the input shapers `saved` (a job's end).
+    /// Pressure advance is not
     /// touched. Equal to those in force: nothing to do. With nothing
     /// queued and nothing running (always so after a finished job's
     /// drain, a cancel, a fault or an emergency stop) the settings are
@@ -3198,7 +3198,7 @@ impl Machine {
     }
 
     /// What the eddy travel guard recorded at its last stop
-    /// (`docs/eddy-travel-guard-proposal.md`): `None` when the last probing
+    ///: `None` when the last probing
     /// procedure (`probe.at`, Z tilt, bed mesh) had no guard stop. Cleared
     /// when the next one starts.
     pub fn guard_stop(&self) -> Option<crate::GuardStop> {
@@ -3583,7 +3583,7 @@ impl Machine {
     /// machine started (on the machine's clock), and the source location
     /// that took it. A [`Machine::halt`] waits at most this long for the
     /// lock (plus the halt's own work), so it is the measured part of the
-    /// emergency-stop bound (`docs/daemon-proposal.md`, section 13).
+    /// emergency-stop bound.
     pub fn longest_lock_hold(&self) -> (Duration, Option<String>) {
         let (d, at) = self.inner.longest_hold();
         (d, at.map(|l| format!("{}:{}", l.file(), l.line())))
@@ -6080,7 +6080,7 @@ impl Machine {
     }
 
     /// An output action's heater target (`heater.set_target`,
-    /// `docs/explicit-actions-proposal.md` section 6): under one hold of
+    /// `docs/proposals/explicit-actions-proposal.md` section 6): under one hold of
     /// the machine lock, checked in order, then set at once as
     /// [`Machine::set_temperature`]:
     /// 1. the name and the target's limits;

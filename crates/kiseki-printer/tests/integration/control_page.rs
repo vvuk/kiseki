@@ -5,7 +5,7 @@
 //! The control page's typed methods (`machine.jog`, `heater.set_target`,
 //! `heater.off_all`, `fan.set`) on the simulated Ender 3 config, in
 //! virtual time, through in-process clients
-//! (`docs/daemon-front-door-proposal.md` sections 5 and 7).
+//!.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{
@@ -584,7 +584,7 @@ fn queued_off_all_runs_after_the_heater_changes_before_it() {
 }
 
 /// An action is not queued (K-683, section 6 of
-/// docs/explicit-actions-proposal.md): a raise sent before a
+/// docs/proposals/explicit-actions-proposal.md): a raise sent before a
 /// `heater.off_all` was accepted and still waiting for the actions thread
 /// is dropped (`cancelled`, decision 5); one sent after it is applied at
 /// once and turned off when the queued all-off runs (the stop came first

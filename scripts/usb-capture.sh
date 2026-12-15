@@ -3,7 +3,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #
-# USB capture on a printer host (ksk-g0ot, docs/usb-traffic-proposal.md
+# USB capture on a printer host (ksk-g0ot, docs/proposals/usb-traffic-proposal.md
 # "Measurement"). Runs ON the host (copy it there, or pipe it through ssh:
 # `ssh <host> 'bash -s' -- start < scripts/usb-capture.sh`). Needs sudo for
 # usbmon and the tracer. Touches no board: it only records.

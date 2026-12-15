@@ -678,7 +678,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
             }
             "bridge" => {
                 // `bridge "<board CAN link>" interface="<host interface>"`
-                // (docs/can-bridge-proposal.md); no `bitrate=`: the OS sets
+                //; no `bitrate=`: the OS sets
                 // the bridge's rate.
                 // `bitrate` is listed so that it gets its own message below.
                 shape(ctx, c, 1, &["interface", "bitrate"], false);

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `ks console`: an interactive session with a running
-//! `ks-printer` (`docs/binaries-proposal.md` section 6; replaces the
+//! `ks-printer` (replaces the
 //! standalone `machine` REPL).
 //!
 //! A line whose first word is a `ks` command runs that command

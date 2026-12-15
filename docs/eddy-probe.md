@@ -224,8 +224,6 @@ biased, only noisier).
 
 ## Firmware (STM32, implemented, not run on hardware)
 
-> Board-declared probes, `from=` and board mode as a config: `docs/board-mode-config-proposal.md` (PROPOSAL, ksk-g6xe).
-
 The LDC1612 driver is one task for both firmware crates (user decision
 2026-12-01): `fw/kiseki-fw-support/src/ldc1612_task.rs` (feature
 `ldc1612-task`: configure, poll, the session and the outer loop with
@@ -268,7 +266,7 @@ probe bus, 0 otherwise.
   codes, so naming the board bus's own pins also matches) and answers
   `EddyProbeError::Bus` on a mismatch, so a config/build mismatch is refused at
   bring-up. Since the build hash folds in the bus pins
-  (`docs/firmware-build-proposal.md` slice 4), a printer config's bring-up
+ , a printer config's bring-up
   refuses such an image earlier, on its hash, and this device-side check is
   defence in depth; it is reached only with `ks-printer ...
   --allow-firmware-mismatch` (hardware test 91). Ender 3 example config: `i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5"`
@@ -351,8 +349,7 @@ probe bus, 0 otherwise.
   (an image without the probe bus answers them `UnknownKey`, no longer
   `NoSuchEddyProbe`; about 1.4 KB on the EBB36). The standalone `ks --config ... machine`
   command `eddy-probe` printed it after the reading; since that path was
-  removed (slice 6 of `docs/binaries-proposal.md`) nothing shows it (an
-  open point of that slice). A poll with DATA is three 47-bit
+  removed nothing shows it (an open point). A poll with DATA is three 47-bit
   reads, so the real SCL period is about `poll / 141` (10 µs = 100 kHz
   nominal), read without a logic analyser.
 * **Poll** on that rule while fw-core has
@@ -856,8 +853,7 @@ spot; with a mesh, home at the fixed `xy-position`). The X/Y limits are
 the only bed geometry known: a coil inside them but off the metal (an
 edge, a clip) is not detected and, with the Z travel bound, the nozzle
 reaches the bed (the accepted trade-off below). The move to
-`xy-position` is guarded by the travel guard (slice 2 of
-[eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), unless
+`xy-position` is guarded by the travel guard (unless
 `probing { guard-height "off" }`): when the coil already reads within the
 guard height (+ 0.25 mm) before it, Z first lifts by the homing lift
 (blind when Z is not homed) and must then read farther; a bed that comes
@@ -868,8 +864,7 @@ until Z homes (the lift before the move and the one after a stop
 together, each counted before it runs; a daemon restart starts the count
 afresh); after that a homing that would need the lift is refused before
 it moves ("Z did not move"), and a stop leaves Z where it stopped, its
-message then saying to raise Z before homing (the proposal's "As built:
-slice 2" and its follow-up).
+message then saying to raise Z before homing (as built).
 
 **Already past the trigger at arm** (the reading was far a moment ago):
 one bounded lift, then a fresh stationary reading that must be far, then
@@ -1181,7 +1176,7 @@ refused (machine layer, CLI too); `disable`/M84, `reload` and
 
 **Step by step, through the daemon** (the standalone `ks --config
 ... machine` session this section first described was removed in slice 6
-of `docs/binaries-proposal.md`):
+of the binaries split):
 
 **One running daemon** (review finding 1; the user's Z is belted
 through a geared motor and **drops** when the drivers release). The
@@ -1251,7 +1246,7 @@ it: `ks-printer serve --config configs/printers/ender3-skr-mini-test-fixture.kdl
 
 ## Bed mesh by static readings (implemented, PROPOSED, 2026-11-28, ksk-lddy)
 
-> Built ([bed-probing-proposal.md](bed-probing-proposal.md), slices a
+> Built (slices a
 > and b, ksk-owpg and ksk-61mc): these readings are the eddy side of the
 > one bed measurement (`crates/kiseki-machine/src/probe.rs`,
 > `Inner::measure_bed`) that the mesh, `probe-at` and Z tilt share ("Z
@@ -1264,8 +1259,7 @@ measures each grid point without a descent and without a device trigger:
 1. Z to the `probing` `scan-height` (the reading height, e.g. 2.5 mm), then
    across at `speed` with the coil over the grid point (the nozzle at
    point - `offset`); the toolhead stops. The travel across is guarded
-   (the eddy travel guard, ksk-3mdo,
-   [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md)): one
+   (the eddy travel guard, ksk-3mdo): one
    triggered move of the X/Y motors with this device trigger armed at the
    guard height of that travel (the larger of `guard-height`, default
    `min(1.0, (scan-height - D) / 2)`, and what `guard-slope`, default

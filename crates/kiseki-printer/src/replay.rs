@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-printer replay FILE` (`docs/monitor-in-daemon-proposal.md`
-//! decision 5): a recording of the monitor's stream served the way the
+//! `ks-printer replay FILE`: a recording of the monitor's stream served the way the
 //! daemon serves its live feed, with the web app's static files, so the
 //! Monitor page (and `ks monitor`) work offline. No machine, no
 //! config, no token: loopback by default, and a warning otherwise.

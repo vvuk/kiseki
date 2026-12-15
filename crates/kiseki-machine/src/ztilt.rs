@@ -33,12 +33,12 @@
 //! a correction (the bed moved there too): on success Z is homed again
 //! (PROPOSED; with the eddy probe Z stays homed and its reference is first
 //! shifted by the predicted bed shift at the homing point, [`home_shift`],
-//! so the re-homing's approach floor bounds it:
-//! `docs/bed-probing-proposal.md` decision 3 (b)); on a failure after a
+//! so the re-homing's approach floor bounds it);
+//! on a failure after a
 //! correction, the re-homing's included, Z is left unhomed and the message
 //! says which corrections stay applied.
 //!
-//! Coarse steps (`docs/ztilt-coarse-level-proposal.md`, ksk-kejx): a need
+//! Coarse steps (ksk-kejx): a need
 //! over `max-correction` within `max-total-correction` and `max-skew` is
 //! corrected first in steps of at most `max-correction` along the plane's
 //! own direction, each with the nozzle parked over the pivots' centre and
@@ -74,7 +74,7 @@ pub enum ZTiltEvent {
         /// Per Z stepper: name, correction this round.
         corrections: Vec<(String, f64)>,
     },
-    /// A coarse step applied (`docs/ztilt-coarse-level-proposal.md`): the
+    /// A coarse step applied: the
     /// plane's need scaled by `alpha` to at most `max-correction`.
     CoarseCorrected {
         /// Coarse step (1-based).
@@ -384,8 +384,7 @@ impl Inner {
     /// Home Z again after corrections `moved` (whole microsteps, since Z
     /// was last homed) changed the bed under the homing point. With the
     /// eddy probe Z stays homed and its reference is first shifted by the
-    /// predicted bed shift (decision 3 (b) of
-    /// docs/bed-probing-proposal.md), so the re-homing is an ordinary homed
+    /// predicted bed shift, so the re-homing is an ordinary homed
     /// eddy homing whose approach floor bounds every motion toward the bed.
     /// On failure Z is not homed and the error starts with `what`.
     fn zt_rehome(
@@ -525,7 +524,7 @@ impl Inner {
     }
 
     /// Park for a coarse step or its undo
-    /// (`docs/ztilt-coarse-level-proposal.md` section 4): the procedure's
+    ///: the procedure's
     /// travel (guarded with the eddy probe) to the nozzle over the pivots'
     /// centre `G`, then Z up to `z` if it is higher. Inside the pivots' hull
     /// the bed under the nozzle changes by a convex combination of the
@@ -693,7 +692,7 @@ impl Inner {
 
     /// The probe-and-correct rounds of [`Inner::z_tilt_run`], with coarse
     /// steps first when the bed needs more than `max-correction`
-    /// (`docs/ztilt-coarse-level-proposal.md`); `run` is kept current for
+    ///; `run` is kept current for
     /// the caller's fault message.
     fn z_tilt_rounds(
         &mut self,

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The assumption `docs/daemon-proposal.md` section 1 left open: may a
+//! The assumption the daemon design left open: may a
 //! thread outside a virtual world wake a participant with
 //! `Monitor::notify_all`?
 //!

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Motor groups on the precise-ring output (`docs/motor-groups-proposal.md`
+//! Motor groups on the precise-ring output (`docs/proposals/motor-groups-proposal.md`
 //! section 7, K-810): motors that get identical steps share one step
 //! schedule, one merger track, one bit in each STEP event per member.
 //!

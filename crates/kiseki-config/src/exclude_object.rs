@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The `exclude-object` node: how a skipped stretch of a print file is
-//! left (`docs/exclude-object-proposal.md` section 14, items 7 and 11).
+//! left.
 
 use crate::Origin;
 use kiseki_kdl::kdl::KdlNode;

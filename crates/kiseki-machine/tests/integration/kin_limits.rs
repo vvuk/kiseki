@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The per-motor limit sites that ask the kinematics
-//! (`docs/kinematics-trait-proposal.md` section 4, slice 3, K-591), each
+//! (K-591), each
 //! made to bind on the CoreXY simulator config and its value pinned
 //! against a figure worked out here from the belts' shares (`a` = x + y,
 //! `b` = x - y), not from the machine's map:

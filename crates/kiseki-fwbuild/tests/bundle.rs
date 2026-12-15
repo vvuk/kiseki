@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The zip reader of a firmware built on another machine
-//! (`kiseki_fwbuild::bundle`, `docs/remote-fw-build-proposal.md` 5.2): the
+//! (`kiseki_fwbuild::bundle`): the
 //! two formats round trip, and every rule refuses the zip that breaks it.
 //! The hostile zips are made with the `zip` writer and, where the writer
 //! would not make them, by editing the bytes of its headers.

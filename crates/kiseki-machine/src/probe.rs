@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The bed's height at a point, for both probe kinds (bean ksk-owpg,
-//! `docs/bed-probing-proposal.md`, `docs/host-architecture.md` "Probe at a
+//! `docs/host-architecture.md` "Probe at a
 //! point"): the one measurement `probe.at`, the bed mesh and Z tilt call.
 //!
 //! [`Inner::bed_probe`] resolves which probe measures (the Z endstop's

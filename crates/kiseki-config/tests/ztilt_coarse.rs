@@ -2,9 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Z tilt coarse steps, the config side (`docs/ztilt-coarse-level-proposal.md`,
-//! slice 1, ksk-kejx): `D_cap` against a brute force over the gradient,
-//! the proposal's table, `coarse #false`, the pivots' centre out of reach,
+//! Z tilt coarse steps, the config side (ksk-kejx): `D_cap` against a
+//! brute force over the gradient, the table of caps, `coarse #false`, the pivots' centre out of reach,
 //! and the load note for a config whose caps reach past what a pass reads.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 

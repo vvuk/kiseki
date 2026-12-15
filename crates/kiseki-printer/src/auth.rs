@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! API tokens for the TCP port (`docs/daemon-front-door-proposal.md`
-//! section 3, DECIDED 2026-12-06).
+//! API tokens for the TCP port (DECIDED 2026-12-06).
 //!
 //! The token file is `<data>/tokens` ([`TOKEN_FILE`]): one `NAME TOKEN`
 //! per line, blank lines and `#` comments ignored, mode 0600. A file that

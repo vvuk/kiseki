@@ -3,8 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A simulated accelerometer, an ADXL345 or a LIS2DW12
-//! ([`SimAccelSpec::chip`]; `docs/resonance-measurement-proposal.md`
-//! section 5 and "LIS2DW12"), read by the simulated device's accelerometer
+//! ([`SimAccelSpec::chip`]), read by the simulated device's accelerometer
 //! task as the firmware's reads the chip.
 //!
 //! The chip's oscillator runs from the configuration at its nominal output

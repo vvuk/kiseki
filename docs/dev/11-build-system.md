@@ -120,9 +120,7 @@ tables. The lower 32 bits hash three things:
 The host refuses any difference at startup; the flash step refuses a
 change of the word, and a running image whose hash it cannot decode
 (one from before the split), unless a flag allows it (a config-hash
-change is a note). Details: `docs/firmware-build-proposal.md` "Build hash, as
-revised".
-
+change is a note). 
 The host computes the same value from the printer config, using the same
 function that the build tool derives its options with. An image built with
 other options than the config asks for is therefore refused at connect.
@@ -153,7 +151,7 @@ not read (K-775). The names below are the options file's nodes.
 | `status-pin` | status LED pin |
 | `spare-pins` | header pins exposed to the host as toggle pins |
 | `unused-motors` | steppers kept as inert slots. `cargo fw` adds every motor no config stepper uses (not in board mode) |
-| `socket-modules` | the register-bus modules in board sockets, `<socket>=<kind>[@<address>]` in board motor order (`M1=tmc2209,M3=tmc5160,M5=tmc2209@1`). From the steppers' `driver` modules, or board mode's `firmware { socket-modules }`. With the board file it gives the per-motor driver table, `tables::driver_table`, rendered as `board::DRIVER` and `board::DRIVER_ROUTE`; the firmware does not read them yet ([driver-table-proposal.md](../driver-table-proposal.md), slice 1) |
+| `socket-modules` | the register-bus modules in board sockets, `<socket>=<kind>[@<address>]` in board motor order (`M1=tmc2209,M3=tmc5160,M5=tmc2209@1`). From the steppers' `driver` modules, or board mode's `firmware { socket-modules }`. With the board file it gives the per-motor driver table, `tables::driver_table`, rendered as `board::DRIVER` and `board::DRIVER_ROUTE`; the firmware does not read them yet |
 | `i2c-bus` | the I2C bus (the eddy probe's): a board `i2c-bus` name or `<scl>,<sda>`; unset: no bus. `cargo fw` derives it from the config's `i2c-bus` declaration; the bus clock and pull-ups are set at run time (was `KISEKI_EDDY_PROBE` until 2026-12-08) |
 | `spi-bus` | the SPI bus: any board `spi-bus` name, or `<sck>,<miso>,<mosi>` for the driver bus's wires bit-banged; unset: no bus. From the config's `spi-bus` declaration |
 | `accelerometer` | the board accelerometer to read (EBB36 `ADXL345`, Sovol Zero toolhead `LIS2DW`; STM32G0 and STM32F103 only): builds the task for its chip (the resource's `kind=`: ADXL345 or LIS2DW12); its bus must be in `spi-bus`. From the config's `accelerometer` node |
@@ -283,7 +281,6 @@ A dual-core chip must not enable the `single-core` feature of
 ## The firmware build tool
 
 Code: [`crates/kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs).
-Design: [`docs/firmware-build-proposal.md`](../firmware-build-proposal.md).
 
 `cargo fw` is an alias for running `ks-fw`. It has two
 modes:
@@ -295,8 +292,7 @@ modes:
 * **Board mode**, `cargo fw build --board <board> [--config-node KDL]...`.
   The tool makes a printer config in memory, with one device `main` on the
   board's first link, adds the `--config-node` layers, and then derives
-  the options exactly as in printer-config mode
-  ([`docs/board-mode-config-proposal.md`](../board-mode-config-proposal.md)).
+  the options exactly as in printer-config mode.
 
 In both modes the tool writes an options file, passes it as
 `KISEKI_FW_BUILD_OPTIONS`, and runs cargo inside `fw/` with the crate,

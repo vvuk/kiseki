@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The firmware paths (`docs/remote-fw-build-proposal.md` section 6,
-//! K-788) on real sockets against a daemon whose config did not load, with
+//! The firmware paths (K-788) on real sockets against a daemon whose config did not load, with
 //! a stand-in `ks-fw` (a shell script that logs its arguments and copies
 //! what it was given): the request zip, the upload's framing and limit
 //! counted on the bytes received, one upload at a time, the staged file

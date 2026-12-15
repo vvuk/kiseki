@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Timed step output on the STM32G0 (`step-output "precise-interrupt"`; bean
-//! ksk-3kkc, `docs/step-timing-proposal.md` section 3(a): per-motor step
+//! ksk-3kkc: per-motor step
 //! intervals, user decision 2026-11-29).
 //!
 //! The motion interrupt (SysTick, level 1 in this build) turns each sample

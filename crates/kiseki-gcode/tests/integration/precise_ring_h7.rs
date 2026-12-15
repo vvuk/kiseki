@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Precise-ring step output on the STM32H7 end to end
-//! (`docs/h7-precise-ring-proposal.md` section 9, K-765): the Sovol Zero
+//! (`docs/proposals/h7-precise-ring-proposal.md` section 9, K-765): the Sovol Zero
 //! (`configs/printers/sovol-zero.kdl`) with `precise-ring` on its
 //! STM32H750 main board (X, Y, Z on three STEP ports: the merger's
 //! per-port words, the event ring and the player on a simulated counter;

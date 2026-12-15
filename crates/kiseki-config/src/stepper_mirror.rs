@@ -10,7 +10,7 @@
 //! except a STEP mirror on a device built with `step-output
 //! "precise-ring"`, which may be on the port of any STEP pin of the
 //! device's steppers (its ring event writes a word per STEP port,
-//! `docs/h7-precise-ring-proposal.md` decision 7). Derived into the
+//! `docs/proposals/h7-precise-ring-proposal.md` decision 7). Derived into the
 //! image's `step-mirror` build option.
 
 use crate::{Errs, Origin, Ref, parse};

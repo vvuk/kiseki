@@ -4,7 +4,7 @@
 
 //! Output actions (`fan.set`, `heater.set_target`) on the `daemon-actions`
 //! thread, apart from every G-code stream (K-683,
-//! `docs/explicit-actions-proposal.md` section 11), on the simulated
+//! `docs/proposals/explicit-actions-proposal.md` section 11), on the simulated
 //! Ender 3 config in virtual time.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 

@@ -3,8 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `ks [--socket SOCK] COMMAND`: the client of a running
-//! `ks-printer` over its Unix socket (`docs/binaries-proposal.md`
-//! section 6; one JSON message per line, types in `kiseki-api`).
+//! `ks-printer` over its Unix socket (one JSON message per line, types in `kiseki-api`).
 //!
 //! ```text
 //! ks [--socket SOCK] COMMAND

@@ -6,8 +6,7 @@
 //! in-process clients: `files.list` and `files.delete` off the intake
 //! (an `estop` is served while a file request hangs), the running job's
 //! file protected, and the job journal (`interrupted` after a restart
-//! mid-print, a corrupt journal ignored) (`docs/daemon-proposal.md`,
-//! section 15).
+//! mid-print, a corrupt journal ignored).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{

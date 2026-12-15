@@ -15,10 +15,10 @@ slots, ports)`), which leaves bigfoot's Manta M8P V2.0 (X, Y and three Z)
 at 3 steps per 100 us tick on precise-ring against a need of 6.8 (the
 cost model after the hwtest 394 refit, K-803).
 
-Read first: `docs/h7-precise-ring-proposal.md` (cost model, section 6),
+Read first: `docs/proposals/h7-precise-ring-proposal.md` (cost model, section 6),
 `docs/host-architecture.md` ("Position convention", "Z tilt"),
 `docs/triggered-stops.md`, `docs/config.md` ("Kinematics and steppers",
-"Includes"), `docs/firmware-contexts-proposal.md` (who owns what on the
+"Includes"), `docs/proposals/firmware-contexts-proposal.md` (who owns what on the
 device).
 
 **Naming.** "Stop group" (`GroupRef`, `Capabilities::groups`,
@@ -629,7 +629,7 @@ joined; plain images never change.
 | later | unify `Merger` and `GroupMerger` after hwtest 6 and a user decision; groups on burst, precise-dma, precise-interrupt: one issue each when wanted | - | - |
 
 The `motor-offset` refusal (section 3) is built with the plugin seam (P4
-of `docs/plugin-interface-proposal.md`), not in these slices.
+of `docs/proposals/plugin-interface-proposal.md`), not in these slices.
 
 Hwtests the build will need (not created yet; after the Manta bring-up,
 hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
@@ -655,7 +655,7 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
 
 ## 13. Where older text disagrees
 
-* `docs/h7-precise-ring-proposal.md` section 6: "Eight-motor H7 boards ...
+* `docs/proposals/h7-precise-ring-proposal.md` section 6: "Eight-motor H7 boards ...
   limit of 2 ... not useful for printing" and `tracks` = motor slots: true
   of plain images, which keep it; group images count schedules as live
   tracks (pointer there).
@@ -666,7 +666,7 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
 * `docs/config.md` "several motors in parallel": a role of several
   steppers becomes a motor group, with new errors and `group=#false`
   (pointer there).
-* `docs/plugin-interface-proposal.md` 5.2: a `motor-offset` stage on a
+* `docs/proposals/plugin-interface-proposal.md` 5.2: a `motor-offset` stage on a
   grouped role's motor is refused at configure (pointer there).
 * `docs/host-architecture.md` "Faults": "The host does not reattach to
   running firmware: on host restart, firmware resets" disagrees with the
@@ -678,7 +678,7 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
 * The handover of the schedule table rewrite from the link context to the
   motion context on the device: only the table and the tracks' `pin`,
   `last`, `allowed` change (section 7); built in slice 2 (fw-core hook)
-  and slice 4 (firmware), following `docs/firmware-contexts-proposal.md`.
+  and slice 4 (firmware), following `docs/proposals/firmware-contexts-proposal.md`.
 * The DIR event per port for a group: one event with per-port DIR words
   (a ring format change) if hwtest 1 shows the gap between ports matters.
 * Whether QGL (four Z, not built) needs anything beyond split and join.

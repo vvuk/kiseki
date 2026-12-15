@@ -2,10 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Precise-ring step output end to end (`docs/g0-precise-ring-proposal.md`,
-//! K-736): the Ender 3 example on a simulated device at 5 kHz with the
-//! precise-ring back end (the firmware's merger, event ring and player
-//! on a simulated counter), the scenarios of `timed.rs`: homing, a
+//! Precise-ring step output end to end (K-736): the Ender 3 example on a
+//! simulated device at 5 kHz with the precise-ring back end (the
+//! firmware's merger, event ring and player on a simulated counter), the scenarios of `timed.rs`: homing, a
 //! constant speed move and a real print fragment, in virtual time.
 //! Checked as for precise-interrupt: positions bit-exact (motors = host
 //! mirror = targets), every step in its own sample's window, within the

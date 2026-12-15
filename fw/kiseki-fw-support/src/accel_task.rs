@@ -3,9 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The accelerometer sampling task (feature `accel-task`, or `ldc1612-task`,
-//! which the firmware crates enable;
-//! `docs/resonance-measurement-proposal.md` 3.3, "As built: slice 5" and
-//! "LIS2DW12"): the hardware counterpart of the simulator's accelerometer
+//! which the firmware crates enable):
+//! the hardware counterpart of the simulator's accelerometer
 //! task, driving fw-core's accelerometer module (`kiseki_fw_core::accel`)
 //! the same way, for any chip described by an [`AccelChip`]
 //! (`crate::adxl345::Adxl345`, `crate::lis2dw12::Lis2dw12`).

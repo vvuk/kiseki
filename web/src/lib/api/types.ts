@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Typed model of the daemon API (docs/daemon-proposal.md, section 4).
+// Typed model of the daemon API.
 // Mirrors crates/kiseki-api/src/lib.rs; schema-check.ts makes the type
 // checker compare it with fixture.json, which a Rust test writes from the
 // Rust types. `null` stands for a Rust `None`.
@@ -881,7 +881,7 @@ export interface JobStartResult {
   total_lines: N;
 }
 
-// The object model (docs/api-object-model-proposal.md). Per-kind types,
+// The object model (docs/proposals/api-object-model-proposal.md). Per-kind types,
 // checked against one full instance of each kind in fixture.json.
 
 export interface Axes3 {

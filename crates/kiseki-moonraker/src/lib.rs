@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `ks-moonraker`: a Moonraker-compatible API in front of the Kiseki
-//! daemon (`docs/moonraker-shim-proposal.md`), so that the Klipper web
+//! daemon, so that the Klipper web
 //! front ends (Fluidd, Mainsail) can drive a Kiseki printer.
 //!
 //! It is a client of `ks-printer`, never part of it: one connection over
@@ -38,8 +38,7 @@
 //!   nowhere to put a late answer, so it waits on its own thread.
 //!
 //! Clean-room: Moonraker's own code and docs, and Klipper's status object
-//! shapes, were read under a grant for this task only (user, 2026-12-13;
-//! `docs/moonraker-shim-proposal.md` section 1). Nothing is copied or
+//! shapes, were read under a grant for this task only (user, 2026-12-13). Nothing is copied or
 //! ported: every line here is written fresh against the API this crate
 //! must speak. The front ends themselves (Fluidd, Mainsail) stay
 //! off-limits and have never been run against this.

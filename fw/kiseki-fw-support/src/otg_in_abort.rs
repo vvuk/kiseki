@@ -135,7 +135,7 @@ pub fn abort_armed<R: OtgIn>(r: &mut R, spin: u32) -> Aborted {
 
 /// The same sequence for IN endpoint `ep` alone, if it has a transfer
 /// enabled: what the CAN bridge runs on its gs_usb IN endpoint at a MODE
-/// reset (`docs/can-bridge-proposal.md`, "MODE reset"), so a frame of the
+/// reset ("MODE reset"), so a frame of the
 /// closed session that the core already holds is never delivered after
 /// the next MODE start. embassy-usb-synopsys-otg 0.3.3 has no per-endpoint
 /// IN abort of its own (its only cancel is inside

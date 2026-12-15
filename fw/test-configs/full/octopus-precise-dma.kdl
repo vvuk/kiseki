@@ -4,7 +4,7 @@
 
 // Octopus V1.1 H723 with precise-dma step output (K-650): the STEP and
 // DIR pins of its eight motors on five ports, five rings (hardware test
-// (f) of docs/h7-dma-step-output-proposal.md).
+// (f)).
 test-build board="btt-octopus-v1.1-h723" {
     clippy
 }

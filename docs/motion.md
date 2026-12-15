@@ -75,9 +75,7 @@ Worst case over durations <= N: 2^8: 2.0e-4; 2^12: 2.0e-4; 2^16: 8.3e-4;
 2^18 (cubic max): 0.042; 2^24 (order <= 2): 0.0039 µstep.
 
 The resonance excitation hands the segment generator exact cubics
-(`MotorGen::add_cubic`) within the limits and bounds above; its figure is in
-[resonance-measurement-proposal.md](resonance-measurement-proposal.md)
-"As built: slice 4".
+(`MotorGen::add_cubic`) within the limits and bounds above.
 
 ## Ending at rest
 
@@ -103,8 +101,7 @@ Code: `crates/kiseki-machine/src/planner.rs`, tests
   (accel), `v` (cruise), `v(n3-k)/n3` (decel, `decel_to_rest`, ends at
   rest), `v = 1/((n1+n3)/2 + 1 + nc)`. Speed and acceleration never exceed
   the continuous plan's.
-* Cartesian and CoreXY are linear (the seam for non-linear kinematics:
-  [kinematics-trait-proposal.md](kinematics-trait-proposal.md); the type
+* Cartesian and CoreXY are linear (the seam for non-linear kinematics; the type
   and trait are built in `kiseki_config::kinematics`, and every caller,
   homing and config validation included, asks the trait; config load and
   bring-up refuse a kinematics without `linear()`, so segments are never
@@ -700,11 +697,10 @@ H723.
 **Tick rate 5 kHz** (timed builds only; G0 burst builds run at 10 kHz, the
 H723 is unchanged). Reported as `motion_tick_ticks` = 1600; the step
 lead is two ticks (400 us), so ordinary stops play out up to about 600
-us. The chord error at the proposal's aggressive case (Trident, 20 000
+us. The chord error at the aggressive case (Trident, 20 000
 mm/s^2, 1e6 mm/s^3) is a T^2 / 8 = 0.016 step plus 0.064 j T^3 = 8e-5
 step: 1.0 us at 100 mm/s (16 000 steps/s), still near the 1 us
-resolution the handler groups at (`docs/step-timing-proposal.md`
-section 2). Housekeeping runs one chore per motion tick in eight slots,
+resolution the handler groups at. Housekeeping runs one chore per motion tick in eight slots,
 so every chore runs at a quarter of the burst build's rate (PROPOSED,
 accepted for now by the user decision): heater and fan PWM edge
 resolution 800 us (fan at 100 Hz: 12.5 duty steps; heater 100 ms period:
@@ -714,7 +710,7 @@ probe batch flush and sensor sampling up to 1.6 ms later, supervisor
 beat checked every 31 board slots (49.6 ms). All thermal safety bounds
 are hundreds of milliseconds (`docs/thermal.md`).
 
-Design: `docs/step-timing-proposal.md` (accepted 2026-11-29; mechanism
+Accepted 2026-11-29 (mechanism
 changed by user decision the same day: per-motor step intervals instead
 of the slot table of rounds A and B). Code:
 `fw/kiseki-fw-support/src/step_interval.rs` (filler, queues, the event
@@ -874,8 +870,8 @@ kHz: worst 0.86 us.)
 **Experimental; the default is burst. Never run on hardware** (its
 hardware tests are filed for K-736 slice 3 on the G0 and as hwtests 394
 to 396 on the Sovol Zero's H750). Design, decisions and the review
-amendments: `docs/g0-precise-ring-proposal.md` (K-736) and
-`docs/h7-precise-ring-proposal.md` (K-764, the STM32H7: a 10 kHz tick,
+amendments: K-736 and
+`docs/proposals/h7-precise-ring-proposal.md` (K-764, the STM32H7: a 10 kHz tick,
 a word per STEP port). Code:
 `kiseki-fw-support` `step_event_ring` (merger, ring, player, cost model;
 host-tested and run by the simulator), the firmware glue
@@ -896,7 +892,7 @@ before an event, waits for its tick, writes it (STEP: set word, 3 ticks =
 375 ns high, reset word), and arms the next or plays it in the same run
 when it is within 2 us (at most four STEP writes per run).
 
-**STEP ports** (`docs/h7-precise-ring-proposal.md` section 3, K-765). An
+**STEP ports** (`docs/proposals/h7-precise-ring-proposal.md` section 3, K-765). An
 event holds one BSRR set word per STEP port (`EventRing<N, W>`, slots of
 2 + W words); the G0 is W = 1 (the same three-word slot and the same pin
 writes). A motor puts its STEP bit, and any analyser STEP mirror bit, in
@@ -972,7 +968,7 @@ STM32H7 devices at 10 kHz with the H7 model and the board's STEP ports,
 `SimTimedSpec::h7`); host tests and the end-to-end figures are in the
 proposal's section 10 (worst error 0.4 us at one step per tick or more,
 7.1 us at the slowest steps checked; X cruise within one device tick of
-125 us) and, for the H7, in `docs/h7-precise-ring-proposal.md` "As
+125 us) and, for the H7, in `docs/proposals/h7-precise-ring-proposal.md` "As
 built".
 
 ## Validation at enqueue (fw-core, implemented, impl)
@@ -1034,7 +1030,7 @@ Code: `crates/kiseki-motion-eval/src/lib.rs` (`prepare`,
   push, the epoch check and the credit bookkeeping, the reply encode.
   Estimate (pending hardware run): a few hundred device ticks, against
   855 / 3255 measured with validation inside. In the context split
-  (`docs/firmware-contexts-proposal.md` step 3) L owns the tail itself, so
+  (`docs/proposals/firmware-contexts-proposal.md` step 3) L owns the tail itself, so
   the hand-over is the ring push and atomics and needs no lock.
 
 ## Bit-exactness requirement

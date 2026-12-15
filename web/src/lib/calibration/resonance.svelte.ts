@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The resonance measurement on the calibration page
-// (docs/resonance-measurement-proposal.md slice 6): a front end to the
+//: a front end to the
 // daemon's `resonance.check`, `.measure`, `.last` and `.apply`.
 //
 // The daemon owns the measurement and decides everything: this page sends

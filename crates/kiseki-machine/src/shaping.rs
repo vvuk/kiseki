@@ -4,8 +4,7 @@
 
 //! Input shaping and pressure advance: the trajectory transform between
 //! velocity planning and segment generation (pure; no I/O). See
-//! `docs/host-architecture.md`, "Input shaping and pressure advance", and
-//! `docs/motion-shaping-proposal.md`.
+//! `docs/host-architecture.md`, "Input shaping and pressure advance".
 //!
 //! # Model
 //!

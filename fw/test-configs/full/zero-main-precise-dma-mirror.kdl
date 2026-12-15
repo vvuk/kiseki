@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Sovol Zero main board, precise-dma bench image (hardware tests of
-// docs/h7-dma-step-output-proposal.md section 14): `bench-stream`
+// Sovol Zero main board, precise-dma bench image (hardware tests):
+// `bench-stream`
 // (drivers released, the precise-dma timing page) with the analyser
 // mirrors in the rings' words: Y and Z STEP and DIR, X DIR, and the
 // motion-tick marker on PC9. A mirror shares its pin's port and ring;

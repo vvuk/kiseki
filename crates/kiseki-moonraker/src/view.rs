@@ -6,8 +6,7 @@
 //! model. Pure: a [`kiseki_api::objects::Model`] and a little context in,
 //! a map of Klipper objects out. No I/O, no state of its own.
 //!
-//! The mapping and every placeholder are tabled in
-//! `docs/moonraker-shim-proposal.md` (sections 5 and 6). In short:
+//! The mapping and every placeholder are in this module. In short:
 //!
 //! | Kiseki | Klipper |
 //! |---|---|

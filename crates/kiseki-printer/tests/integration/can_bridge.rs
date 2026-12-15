@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The daemon with a mainboard as the CAN adapter (`bridge "can"`,
-//! docs/can-bridge-proposal.md "The daemon while `can0` is down or absent")
+//! The daemon with a mainboard as the CAN adapter (`bridge "can"`)
 //! in virtual time: an interface that never appears leaves the daemon in
 //! `no-device` with the cause; the interface vanishing with the mainboard
 //! faults the session with the toolhead's link lost; a reconnect (the

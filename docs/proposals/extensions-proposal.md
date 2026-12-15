@@ -4,12 +4,11 @@ Status: **PROPOSED** (2026-12-03, bean ksk-u9b3; section 4 brought in
 line with the user's macro decisions of the same day). Slice 1 (section
 4) is built: see "As built: slice 1" at the end; the rest is not. The
 user decisions of 2026-12-03 (rows under "Extensions and macros" in
-[decisions.md](decisions.md)) are the frame; everything else is PROPOSED
+[decisions.md](../decisions.md)) are the frame; everything else is PROPOSED
 or OPEN as marked, and section 12 lists what needs the user.
 
-Sources: [daemon-proposal.md](daemon-proposal.md) sections 1 to 7 and the
-as-built sections, [config.md](config.md) "Macros",
-[host-architecture.md](host-architecture.md) "Print-time queue", and the
+Sources: the daemon's code and docs, [config.md](../config.md) "Macros",
+[host-architecture.md](../host-architecture.md) "Print-time queue", and the
 code: `crates/kiseki-printer/src/core.rs` (intake, command thread,
 `console_route`, `console_batch`), `crates/kiseki-machine/src/queue.rs`
 and `machine.rs` (`queue_move`, `wait_idle`), `crates/kiseki-time`
@@ -160,7 +159,7 @@ extension-host connection may call. The Python `printer` object is a
 typed client of it. Reasons: every new method is then usable by front
 ends and the CLI too; the schema fixture check covers it; there is no
 second layer to keep in step. The older "two declared layers" text
-(extensions-and-api.md) is superseded by this; front-end-only commands
+(since removed) is superseded by this; front-end-only commands
 an extension declares are its own namespace (section 5.3).
 
 New general methods (any client): `session.open`, `session.close`,
@@ -997,12 +996,12 @@ streams, per-move hooks, in-process Python, `{}` on console lines.
 | older text | this proposal |
 |---|---|
 | decisions.md "Design intentions": Python in-process on one interpreter thread | separate process (user, 2026-12-03); replaced there |
-| extensions-and-api.md: two declared API layers | one API plus the `ext.*` namespace and per-extension namespaces (3.1) |
-| extensions-and-api.md: per-move hooks allowed, batched | out of scope for now (user, 2026-12-03); section 9 |
+| the old extension design: two declared API layers | one API plus the `ext.*` namespace and per-extension namespaces (3.1) |
+| the old extension design: per-move hooks allowed, batched | out of scope for now (user, 2026-12-03); section 9 |
 | config.md "Macros": "Klipper-style G-code macros with Jinja-type templates" | extended G-code in `gcode-macro` nodes of the printer config, `{}` expressions evaluated line by line (section 4); no templates |
 | config.md: expression language candidates incl. minijinja, Rhai, Lua, "macros as host extensions" | our own small typed language (4.3); no second scripting engine (user, 2026-12-03) |
-| daemon-proposal.md section 7: an in-process caller is a participant thread submitting through `DaemonHandle` | the extension bridge is that participant; the interpreter is out of process |
-| daemon-proposal.md section 7: macros "expand to queued commands" | they run inside the caller's command on the caller's thread, line by line, not as separate queued commands (a separate queued command could be overtaken by another client's) |
+| the daemon design: an in-process caller is a participant thread submitting through `DaemonHandle` | the extension bridge is that participant; the interpreter is out of process |
+| the daemon design: macros "expand to queued commands" | they run inside the caller's command on the caller's thread, line by line, not as separate queued commands (a separate queued command could be overtaken by another client's) |
 
 ## 12. Decisions needed from the user
 

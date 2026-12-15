@@ -246,7 +246,7 @@ pub const SIM_INPUTS: usize = 2;
 
 /// One entry of a simulated image's driver table: the register-bus driver
 /// of a motor, as the firmware's build-time table holds it
-/// (`docs/driver-table-proposal.md` section 2.1).
+///.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SimDriver {
     /// The chip.
@@ -772,7 +772,7 @@ impl SimTx {
 }
 
 /// How the simulated device runs its cores (motion M, housekeeping H,
-/// link L; `docs/firmware-contexts-proposal.md`).
+/// link L; `docs/proposals/firmware-contexts-proposal.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SimSchedule {
     /// The firmware's fixed order: every request handled on arrival,

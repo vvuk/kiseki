@@ -5,7 +5,7 @@
 //! `ks-fw` (`cargo fw` in a checkout): builds the firmware image of one device
 //! of a printer config, or of a board with no config.
 //!
-//! A thin driver (`docs/firmware-build-proposal.md`): [`args`] parses the
+//! A thin driver: [`args`] parses the
 //! command line, [`plan`] resolves it, with the board file and the chip table
 //! of `kiseki-board`, into a [`plan::Plan`] (the resolved-options file text,
 //! the cargo command line, the environment rules, the output paths; a pure

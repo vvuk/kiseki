@@ -270,8 +270,7 @@ excluded objects at the end.
 The slicer writes the label lines themselves (`EXCLUDE_OBJECT_DEFINE`,
 `EXCLUDE_OBJECT_START`, `EXCLUDE_OBJECT_END`). A label line that cannot be
 read is skipped with a note and never stops a print. A job can have at
-most 1024 objects, and a name can be at most 128 bytes. The full behaviour is in
-[`docs/exclude-object-proposal.md`](../exclude-object-proposal.md).
+most 1024 objects, and a name can be at most 128 bytes.
 
 ## Macros
 

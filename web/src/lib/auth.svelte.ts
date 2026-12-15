@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The API token of a daemon on the network
-// (docs/daemon-front-door-proposal.md section 3): the page asks
+//: the page asks
 // `GET /api/auth` whether it must log in; `POST /api/login` with the token
 // sets an `HttpOnly` cookie that the browser sends with the WebSocket
 // handshake and uploads. The page never keeps the token itself. A server

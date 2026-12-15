@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The firmware source id (`docs/remote-fw-build-proposal.md` 4.1, user
+//! The firmware source id (user
 //! decision 2026-12-14): SHA-256 over the source the firmware is built
 //! from, computed by `ks-fw` when it runs, in a release package and in a
 //! checkout alike. Two trees with the same id build the same code from the

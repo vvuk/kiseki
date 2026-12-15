@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Precise-ring step output (`step-output "precise-ring"`; EXPERIMENTAL):
-//! the STM32G0 (K-736, `docs/g0-precise-ring-proposal.md`) and the
-//! STM32H7 (K-764, `docs/h7-precise-ring-proposal.md`, not run on
+//! the STM32G0 (K-736) and the
+//! STM32H7 (K-764, `docs/proposals/h7-precise-ring-proposal.md`, not run on
 //! hardware). One module for both families; what differs:
 //!
 //! | | G0 | H7 |

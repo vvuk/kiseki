@@ -5,7 +5,7 @@
 //! Kinematics: toolhead position (X, Y, Z in mm, motor frame: the bed mesh
 //! already applied) to motor positions (mm of travel along each motor, one
 //! per stepper in config order) and back, and what callers need beyond the
-//! two maps (`docs/kinematics-trait-proposal.md` section 3).
+//! two maps.
 //!
 //! - [`KinematicsModel`] is the contract: structure (which motors an axis
 //!   moves, which axes a motor determines, constant shares), the two
@@ -144,7 +144,7 @@ pub enum HomeKind {
 }
 
 /// What the host knows about how motors move the toolhead
-/// (`docs/kinematics-trait-proposal.md` section 3.1). Motor indices are
+///. Motor indices are
 /// the steppers in config order, extruder steppers included (never moved
 /// by the kinematics).
 ///
@@ -271,7 +271,7 @@ pub trait KinematicsModel {
 }
 
 /// The refusal of a kinematics whose motors are not linear functions of
-/// the toolhead (`docs/kinematics-trait-proposal.md` section 4): segments
+/// the toolhead: segments
 /// would have to be fitted, which this version does not do.
 pub const NEEDS_FITTED_SEGMENTS: &str =
     "this kinematics needs fitted segments, which this version does not have";
@@ -341,7 +341,7 @@ impl Kinematics {
 }
 
 /// What homing an axis `PerAxis` needs of the kinematics
-/// (`docs/kinematics-trait-proposal.md` section 5.3): every motor of the
+///: every motor of the
 /// axis has a [`KinematicsModel::const_share`] along it, since the homing
 /// moves, the triggered approach's segments and the sensorless sampler's
 /// speed are the axis distance times that share. `name(i)` names motor

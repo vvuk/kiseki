@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks monitor` (`docs/monitor-in-daemon-proposal.md` decision 6):
+//! `ks monitor`:
 //! the monitor's terminal UI, a one-line-per-second summary (`--plain`)
 //! and recording (`--record FILE[.gz]`), all over the daemon's TCP port at
 //! `/monitor/ws` (`ks-printer replay` serves the same path). The daemon

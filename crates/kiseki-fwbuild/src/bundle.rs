@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The two zips of a firmware built on another machine
-//! (`docs/remote-fw-build-proposal.md` 5.1, 5.2): the **request zip**
+//!: the **request zip**
 //! (`ks-fw build-request`: every device's key and the board files its build
 //! reads) and the **images zip** (`ks-fw build <request zip>`: the images and
 //! their keys). A zip is recognised by its first entry, a manifest whose

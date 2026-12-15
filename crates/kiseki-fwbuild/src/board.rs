@@ -5,7 +5,7 @@
 //! Board mode: `cargo fw build --board <board> [--config-node KDL]...` builds
 //! a printer config made in memory, one device `main` on the board with its
 //! first link, plus the `--config-node` layers
-//! (`docs/board-mode-config-proposal.md` section 2). From the loaded view on
+//!. From the loaded view on
 //! it is printer-config mode ([`crate::printer::plan_view`]): one derivation,
 //! so a board-mode image and a printer config with the same device carry
 //! the same options and the same build hash.

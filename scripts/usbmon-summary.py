@@ -2,7 +2,7 @@
 # This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
-"""Summarise a usbmon text capture (ksk-g0ot, docs/usb-traffic-proposal.md).
+"""Summarise a usbmon text capture (ksk-g0ot, docs/proposals/usb-traffic-proposal.md).
 
 Input: the text API of usbmon (`/sys/kernel/debug/usb/usbmon/<bus>u` or
 `<bus>t`), one URB event per line:
@@ -20,7 +20,7 @@ that device's bulk endpoints are COBS-decoded (as far as usbmon captured
 them, 32 bytes by default) and counted by message key; with --gs DEV the
 gs_usb host frames are counted by CAN id.
 
-A Kiseki CAN bridge image (docs/can-bridge-proposal.md) carries both on
+A Kiseki CAN bridge image carries both on
 one device: gs_usb on bulk IN 1 / OUT 2, the Kiseki CDC data on bulk IN 3 /
 OUT 1 (interrupt IN 2). Give the device to both options and the endpoints
 to each: `--cdc 5 --cdc-eps i3,o1 --gs 5 --gs-eps i1,o2`. Without

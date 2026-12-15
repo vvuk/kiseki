@@ -2,18 +2,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The eddy travel guard (beans ksk-3mdo, slice 1, and ksk-hmok, slice 2;
-//! `docs/eddy-travel-guard-proposal.md`): the low travels with the eddy
-//! probe as the Z endstop run as triggered moves ([`GuardedTravel`]): the
-//! X/Y travel of a bed measurement ([`Inner::measure_bed`]: `probe.at`, Z
-//! tilt, bed mesh), its Z descent to `scan-height`, and eddy Z homing's
-//! move to the Z `xy-position` (which is also Z tilt's travel back to the
-//! homing point when it homes Z again). The trigger is the
-//! device's eddy threshold ([`TriggerCondition::EddyProbe`], the one Z homing
-//! arms) at the **guard height** `g`: the calibrated height under the coil
-//! fell to `g` or below. The motors stop on the device (relayed by the host
-//! when the coil is on another device, with the keepalive), and the
-//! measurement is refused with where it happened and how close the bed was;
+//! The eddy travel guard (beans ksk-3mdo, slice 1, and ksk-hmok, slice 2): the low travels with
+//! the eddy probe as the Z endstop run as triggered moves ([`GuardedTravel`]): the X/Y travel
+//! of a bed measurement ([`Inner::measure_bed`]: `probe.at`, Z tilt, bed mesh), its Z descent
+//! to `scan-height`, and eddy Z homing's move to the Z `xy-position` (which is also Z tilt's
+//! travel back to the homing point when it homes Z again). The trigger is the device's eddy
+//! threshold ([`TriggerCondition::EddyProbe`], the one Z homing arms) at the **guard height**
+//! `g`: the calibrated height under the coil fell to `g` or below. The
+//! motors stop on the device (relayed by the host when the coil is on
+//! another device, with the keepalive), and the measurement is refused with where it happened and how close the bed was;
 //! the machine stays Ready.
 //!
 //! The guard height of each travel is
@@ -294,7 +291,7 @@ impl Inner {
 
     /// A homing that failed after motion has just unhomed every axis
     /// (`Machine::home`): when the failure is a guard stop, its record and
-    /// its message say so (`docs/eddy-travel-guard-proposal.md`, "As
+    /// its message say so ("As
     /// built: slice 2"). Any other error is returned as it is.
     pub(crate) fn guard_stop_unhomed_every_axis(&mut self, e: MachineError) -> MachineError {
         if !guard_stopped(&e) {

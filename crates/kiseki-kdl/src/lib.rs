@@ -677,7 +677,7 @@ pub fn ranged_nonzero(ctx: &mut Ctx<'_>, c: &KdlNode, lo: f64, hi: f64) -> Optio
 /// nor `"` or a control character: a name is part of an API object id
 /// (`heaters.bed`) and of a macro name (`printer.heaters.bed.temp`),
 /// where a `.` would split it and a quote or control character could not
-/// be written (`docs/api-object-model-proposal.md` section 3.1).
+/// be written (`docs/proposals/api-object-model-proposal.md` section 3.1).
 pub fn name_arg(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<String> {
     let e = arg(ctx, node, 0, "a name")?;
     let s = v_str(ctx, e)?;

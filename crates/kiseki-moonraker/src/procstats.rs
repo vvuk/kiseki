@@ -12,8 +12,7 @@
 //! uptime, the distribution, and a Pi's `device-tree` model. What needs
 //! a library or a privilege — the list of systemd services and their
 //! state, a Pi's throttling flags, the host's IP addresses — is left
-//! empty rather than guessed (`docs/moonraker-shim-proposal.md`
-//! section 6).
+//! empty rather than guessed.
 //!
 //! The ring of [`SAMPLES`] samples is filled by one thread, once a
 //! second ([`poll`]), for as long as the shim runs; the

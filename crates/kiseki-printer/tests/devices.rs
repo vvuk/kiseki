@@ -4,9 +4,8 @@
 
 //! Slice 2 in virtual time: the daemon's device lifecycle with a link
 //! source that behaves as real devices do (absent, present, unplugged),
-//! backed by the simulated printer (`docs/daemon-proposal.md`, section
-//! 13). The real link source itself (`real_source` over a serial link) is
-//! driven in real time by `tests/real_device.rs`.
+//! backed by the simulated printer. The real link source itself
+//! (`real_source` over a serial link) is driven in real time by `tests/real_device.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{

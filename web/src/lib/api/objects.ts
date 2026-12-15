@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The page's copy of the daemon's object model
-// (docs/api-object-model-proposal.md sections 3 and 4): one
+// (docs/proposals/api-object-model-proposal.md sections 3 and 4): one
 // `objects.subscribe` per connection, its full values, then the deltas of
 // topic `objects`.
 //

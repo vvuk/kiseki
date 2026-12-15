@@ -148,7 +148,7 @@ can0]` lists the ids present (passive: it changes nothing on the bus).
 * Simulated devices report `id=` if given, else the device name.
 
 **`bridge "<board CAN link>" interface="<if>"`** (device node, at most one;
-`docs/can-bridge-proposal.md`, user decision 2026-12-08): the device's
+user decision 2026-12-08): the device's
 image forwards the board's CAN link to the host as a gs_usb CAN interface
 on the same USB device; the devices whose `link "can" interface=` is
 `<if>` are reached through it. Rules (load errors, with file and line): the
@@ -280,7 +280,7 @@ a missing role (with a suggestion), a role the kinematics does not have
 (CoreXY has no `x` role), a stepper that drives no role. (Designed, not
 built: a role of several steppers becomes a motor group, with new
 errors and a `group=#false` opt-out:
-[motor-groups-proposal.md](motor-groups-proposal.md).)
+[motor-groups-proposal.md](proposals/motor-groups-proposal.md).)
 
 **CoreXY sign convention**: with motor travel in mm of belt, `a = x + y`
 and `b = x - y`. In words: moving the head toward +X turns both A and B
@@ -346,8 +346,7 @@ bring-up sets it up over its line; the line's pin is claimed.
 
 A `tmc2209` module on a socket with a `comm-pin` is configured over that
 line. The module is a build fact: `cargo fw` puts it in the image's
-driver table (`socket-modules` below,
-[driver-table-proposal.md](driver-table-proposal.md)), so its motor is
+driver table (`socket-modules` below), so its motor is
 gated from boot, and bring-up sets it up and verifies it like a soldered
 TMC2209 (a config whose modules differ from the image's is refused by the
 build-hash check: rebuild the image). `run-current` is
@@ -541,7 +540,7 @@ commands that can never affect motion, temperature or safety: `M73`
 (line number), `SET_PRINT_STATS_INFO`. The object labels
 `EXCLUDE_OBJECT_DEFINE`, `EXCLUDE_OBJECT_START`, `EXCLUDE_OBJECT_END` were
 on this list until they became built-in commands (exclude object, user
-decision 2026-12-06; `docs/exclude-object-proposal.md`). Any other
+decision 2026-12-06). Any other
 unknown command stops the job. Never on the list, until implemented:
 `M104`, `M109`, `M140`, `M190`, `M106`, `M107`, `M201`-`M205`, `G2`/`G3`,
 `M600`, `M486` (object cancel), `T<n>`. `G10` and `G11` are implemented
@@ -575,7 +574,7 @@ Decided by the user 2026-12-02 (ksk-xnrj).
 A name is not empty and contains no `.`, `:`, `@`, `"` or control
 character: the reference syntax uses the first three, and a name becomes
 part of an API object id (`heaters.bed`) and of a macro name
-(`printer.heaters.bed.temp`; `docs/api-object-model-proposal.md` section
+(`printer.heaters.bed.temp`; `docs/proposals/api-object-model-proposal.md` section
 3.1). Anything else is refused at load.
 
 Every named top-level node of a printer config shares one namespace, so
@@ -622,8 +621,7 @@ device's id) names the id the board had before a rename. It is never part of the
 image and the host never connects to or uses a device found under it; when the device is
 not found under `id=` but one under `previous-id=` is present (USB by id, CAN
 discovery) or answers Identify with it, the host reports an error that this board has old
-firmware and must be rebuilt and flashed for this device (text in
-`docs/firmware-build-proposal.md`, "Slice 3 as built"). On a `path=` link the id is only
+firmware and must be rebuilt and flashed for this device On a `path=` link the id is only
 known from the Identify reply, so the host opens the port and sends Identify, and nothing
 more, before refusing it. Two devices may not share a `previous-id`.
 
@@ -681,7 +679,7 @@ device (the bus's `speed-khz` and `internal-pull-ups` are not build options: the
 device applies them at run time, user decision 2026-12-02) (see `docs/user/04-building-firmware.md`).
 Every option is in the image's build hash; the link kind, `bootloader`
 (its offset) and `flash-kib` are also in the hash's must-match word
-(`docs/firmware-build-proposal.md` "Build hash, as revised"), so changing one
+, so changing one
 of them needs `--allow-link-change` or `--force-firmware-change` when the
 board is flashed, while any other option change is a note there and a
 refusal at startup until the board is reflashed. A `flash-kib` or a
@@ -690,8 +688,7 @@ with every such value, so a change between two of them is only a note at
 flash time (still a refusal at startup). On an RP2040 device a bootloader
 offset is refused: its image starts at the beginning of flash.
 
-**Steppers and the image** (driver table slice 1,
-[driver-table-proposal.md](driver-table-proposal.md) section 2.2; user decisions
+**Steppers and the image** (driver table slice 1; user decisions
 2026-12-08). Two build options come from the steppers:
 
 * `unused-motors`: every board stepper (motor 0 to 7) that no config stepper
@@ -839,7 +836,7 @@ Rules:
   |delta w_i|` of the 0.5 mm approach floor if the coil then fails (for
   example 0.1 mm with pivots 10 mm off, T 2, homing at the middle; 0.2 mm
   with the real Trident's T 4; more at a homing point outside the pivot
-  triangle; table in [bed-probing-proposal.md](bed-probing-proposal.md)).
+  triangle).
   Measure the pivot coordinates to within a few mm, for example by
   moving the coil to each screw with the eddy probe. A bed that flexes
   is not covered; a rigid non-flat bed is.
@@ -867,8 +864,7 @@ Rules:
   the nozzle by at most `max-correction + 0.5` mm (a point that low would
   need more than `max-correction` at a screw, refused anyway).
 
-**Coarse steps** ([ztilt-coarse-level-proposal.md](ztilt-coarse-level-proposal.md),
-built on the simulator). A bed whose fitted plane needs more than
+**Coarse steps** (built on the simulator). A bed whose fitted plane needs more than
 `max-correction` at a screw, but whose whole need stays within
 `max-total-correction` and `max-skew`, is levelled in coarse steps of at
 most `max-correction` (the plane's own direction, scaled), at most
@@ -929,8 +925,8 @@ would report "did not trigger"; the config computes the worst case over
 the allowed tilts and refuses it (home Z nearer the middle of the pivots or
 lower `max-correction`).
 
-**With the eddy probe** (bed probing slice b, ksk-61mc; rules PROPOSED,
-[bed-probing-proposal.md](bed-probing-proposal.md)). The probe measures
+**With the eddy probe** (bed probing slice b, ksk-61mc; rules PROPOSED).
+The probe measures
 with stationary readings at `probing { scan-height }`, so there is no
 descent and no descent floor; instead:
 
@@ -969,7 +965,7 @@ z-tilt { ...; point 10 40; ...; max-correction 1; max-total-correction 2; max-sk
   Simulated eddy Trident: 2 mm over 355.5 mm is 0.56 %, inside the
   default 2.5 %, so `scan-height` may go down to what the reading window
   and the guard rule allow (1.94, set by its bed mesh; eddy travel guard
-  slice 3, [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md)).
+  slice 3).
 * **The correction move** (every eddy config, the guard on or off): while
   the Z motors move together (one move, one profile) the toolhead stays
   parked at `scan-height` over a probe point, and the travel guard does
@@ -1099,7 +1095,7 @@ motion):
   outside its window when it runs, before any motion.
 
 **Eddy travel guard** (`guard-height`, `guard-slope`;
-[eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), slices 1
+slices 1
 and 2; PROPOSED names and default). With the eddy probe as the Z endstop
 the coil watches the low travels: the X/Y travel to each point, the Z
 descent to `scan-height` before it, and eddy Z homing's move to the Z
@@ -1122,7 +1118,7 @@ guard height is the larger of two figures:
   0.011 + 0.1`, `v_z` the speed Z moves down at: the Z homing `speed`,
   else Z's `max-velocity` (an eddy Z endstop always has a `homing` block,
   so in practice its `speed`). The same in every direction
-  (`docs/eddy-travel-guard-proposal.md`, "The slope rule and coverage").
+  ("The slope rule and coverage").
   Ender 3 with the Eddy USB (41.2 mm, 50 mm/s): 1.145 mm on every X/Y
   move, 1.186 on the descent.
 
@@ -1179,8 +1175,7 @@ scan-height 2.5 }`).
 
 Added 2026-12-03 (ksk-d1rt).
 
-Limits of `SET_GCODE_OFFSET` and the `gcode_offset.*` API
-([gcode-offset-proposal.md](gcode-offset-proposal.md)). Code:
+Limits of `SET_GCODE_OFFSET` and the `gcode_offset.*` API. Code:
 `crates/kiseki-config/src/gcode_offset.rs`.
 
 ```kdl
@@ -1196,8 +1191,7 @@ apply to every move.
 
 Added 2026-12-06 (ksk-iro8).
 
-How a skipped object of a print file is left
-([exclude-object-proposal.md](exclude-object-proposal.md), section 14).
+How a skipped object of a print file is left.
 Code: `crates/kiseki-config/src/exclude_object.rs`; the G-code layer reads
 it from the machine's config (`Interpreter`, `objects.rs`).
 
@@ -1288,11 +1282,8 @@ Z would be outside `position-min`..`position-max` (raise Z first). Clear at or a
 ### Accelerometer and resonance test
 
 Read by the resonance measurement (`resonance.check`, `resonance.measure`;
-simulator only, [user/06-running-kiseki.md](user/06-running-kiseki.md#measuring-resonances),
-[resonance-measurement-proposal.md](resonance-measurement-proposal.md) "As
-built: slice 4"). The firmware reads the sensor since slice 5 (section 14
-there;
-never run on hardware). The accelerometer names the declared `spi-bus` it
+simulator only, [user/06-running-kiseki.md](user/06-running-kiseki.md#measuring-resonances)).
+The firmware reads the sensor since slice 5 (never run on hardware). The accelerometer names the declared `spi-bus` it
 is on (`bus=`, required; user decision 2026-12-08): the board bus the
 sensor's board resource names, by `from=` (the sensor is read with
 hardware SPI, so the pin form is refused), on the same device, and not the
@@ -1327,7 +1318,7 @@ The chip is the board's (`kind=` of its `accelerometer` resource): the
 ADXL345 (800, 1600, 3200 Hz) or the ST LIS2DW12 (800 and 1600 Hz; a
 `sample-rate 3200` with a LIS2DW12 declared is refused). There is no axis
 mapping: the measurement fits the sensor's orientation, however it is
-mounted (`docs/resonance-measurement-proposal.md` 3.6 and 17).
+mounted.
 
 What the measurement does with each value:
 
@@ -1363,9 +1354,7 @@ simulator's CAN model, which is deliberately pessimistic (two frame times
 per frame), not from measurements; the real figures need slice 5's hardware
 test. Above the known fit on CAN a queued move, on any board, faults the
 machine with "clock model too poor" while the stream runs: this is accepted
-behaviour, and the remedy is the lower rate
-([resonance-measurement-proposal.md](resonance-measurement-proposal.md)
-13.1). The
+behaviour, and the remedy is the lower rate. The
 breakout form (`kind= spi-bus= cs=` in the config) is not built.
 `configs/sim/corexy-accel-ebb36.kdl` is the simulator example.
 
@@ -1413,7 +1402,7 @@ stepper-mirror {
 - Except with `step-output "precise-ring"` on the device: its step
   events carry a BSRR word for each STEP port, so a STEP mirror may be on
   the port of any STEP pin of the device's steppers (K-774,
-  `docs/h7-precise-ring-proposal.md` decision 7). On the Sovol Zero X's
+  `docs/proposals/h7-precise-ring-proposal.md` decision 7). On the Sovol Zero X's
   STEP can then be mirrored on PA10 (`main:EXP1.3`, port A of Z's STEP):
   it is set in the same event as X's STEP, in port A's write, so it shows
   X's step timing but not port E's own edge. DIR mirrors keep the rule
@@ -2109,8 +2098,8 @@ with `settings` (the chip settings it was made with), `frequency-range`,
 
 ## Macros
 
-Built (slice 1 of [extensions-proposal.md](extensions-proposal.md),
-section 4 and "As built: slice 1"; user guide:
+Built (slice 1 of [extensions-proposal.md](proposals/extensions-proposal.md),
+section 4; user guide:
 [docs/user/09-macros.md](user/09-macros.md)).
 
 ```kdl
@@ -2135,7 +2124,7 @@ The whole config is built first; then every body is compiled against it
 (`crates/kiseki-config/src/macros/`): expressions parsed and
 type-checked, `printer.` names resolved against the object model's
 schema and the objects this config gives (every field of every object;
-`docs/api-object-model-proposal.md` section 9, "As built: OM1b"), blocks matched, command words checked
+`docs/proposals/api-object-model-proposal.md` section 9, "As built: OM1b"), blocks matched, command words checked
 (built-in, harmless or a macro), the parameters of a call checked, the
 call graph searched for recursion, locals checked to be set on every
 path before they are read, a `*` outside `{}` in a command line refused.
@@ -2153,8 +2142,8 @@ once it has executed).
 
 ## Plugins
 
-Slice P1a of [plugin-interface-proposal.md](plugin-interface-proposal.md)
-(section 3 and "As built: P1a"): the manifest is read and checked; no
+Slice P1a of [plugin-interface-proposal.md](proposals/plugin-interface-proposal.md)
+(section 3): the manifest is read and checked; no
 plugin code runs yet, so every plugin command fails "plugin NAME is not
 running".
 
@@ -2183,7 +2172,7 @@ The manifest, `<path>/plugin.kdl` (its errors name that file):
 | `stage "name" kind="motor-offset" lib="path" { control "name" default= min= max= }` | a motion stage, checked only (needs `stage` in `needs`); nothing loads it |
 
 At load, with no plugin code run: a plugin command named like a macro,
-or like another plugin's command, is an error naming both (PROPOSED, pending the user: `docs/plugin-interface-proposal.md` section 3); a macro call
+or like another plugin's command, is an error naming both (PROPOSED, pending the user: `docs/proposals/plugin-interface-proposal.md` section 3); a macro call
 to a plugin command is checked like a call to a macro (unknown key, a
 quoted value for a number or bool, a literal of the wrong type or out of
 range, a required parameter missing); `printer.ext.<plugin>.<field>` is
@@ -2205,7 +2194,7 @@ Nothing below this heading is built.
 - Includes use the same whole-node replace / explicit remove rules as board
   files.
 - Expression language for config conditions: the macro expression
-  language of [extensions-proposal.md](extensions-proposal.md) section 4
+  language of [extensions-proposal.md](proposals/extensions-proposal.md) section 4
   (built for macros) is PROPOSED for conditionals (4.9).
 - No compatibility with Klipper `printer.cfg`.
 

@@ -21,8 +21,7 @@
 //! * **A section is only there when the printer has the thing.** No
 //!   `probe` without a probe, no `neopixel` without one.
 //! * **A value the daemon does not publish is left out**, unless a front
-//!   end needs it to draw a control at all; those few are placeholders
-//!   and are listed in `docs/moonraker-shim-proposal.md` section 6.
+//!   end needs it to draw a control at all; those few are placeholders.
 
 use crate::view::{Names, ViewCtx, heater_of, led_of, num, onum};
 use kiseki_api::objects::{ConfigObj, Model, Object, ShaperObj};

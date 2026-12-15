@@ -221,7 +221,7 @@ fn an_unsettled_entry_point_is_taken_in_next_tick() {
 
 // ------------------------------------------------------------ safety rows
 //
-// `docs/firmware-contexts-proposal.md` section 4, one test per row that
+// `docs/proposals/firmware-contexts-proposal.md` section 4, one test per row that
 // fw-core can show (the others are board code: guards, beats, panic).
 
 fn tick_cores(d: &mut Dev, tx: &mut Tx, h: bool) -> Tick {

@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The control page's enable rules (docs/daemon-front-door-proposal.md
-// section 5) and the console line of a macro call. The daemon stays the
+// The control page's enable rules and the console line of a macro call. The daemon stays the
 // authority: a control enabled here may still be refused, and the refusal
 // is shown.
 import type { MacroInfo, Summary } from '../api/types';

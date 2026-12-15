@@ -7,7 +7,7 @@
 //!
 //! One test binary for the crate's integration tests: each module was a
 //! test binary of its own, merged so the crate's tests compile and link
-//! once (docs/iteration-speed-proposal.md). A test is named
+//! once. A test is named
 //! `<module>::<test>`, e.g. `cargo test-quick -E 'test(/^thermal::/)'`.
 //! Run these through nextest only (one process per test); plain
 //! `cargo test` would run them as threads of one process, and some

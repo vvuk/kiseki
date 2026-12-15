@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The macro rule of `docs/api-object-model-proposal.md` section 7.8 (OM1b),
+//! The macro rule of `docs/proposals/api-object-model-proposal.md` section 7.8 (OM1b),
 //! generated from the types with no hand-kept table: on a simulated
 //! printer, idle after homing and one move, every leaf of every object of
 //! the model is a macro name (`printer.<id>.<leaf>`) that loads with the

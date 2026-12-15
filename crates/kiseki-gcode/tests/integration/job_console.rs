@@ -5,8 +5,7 @@
 //! Console lines given to a running job ([`JobHandle::inject`]), on the
 //! simulated Ender 3 in virtual time: order, the job's result unchanged,
 //! heater and fan changes at once, while paused, refusals, cancel with
-//! lines waiting, modal state not leaking (`docs/daemon-proposal.md`
-//! section 16).
+//! lines waiting, modal state not leaking.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_config::{LoadOptions, PrinterConfig};
@@ -718,7 +717,7 @@ fn a_console_macro_yielding_heater_builtins_obeys_the_guard() {
     down(m, sim);
 }
 
-/// OM0 (`docs/api-object-model-proposal.md` section 7.2): a console macro
+/// OM0 (`docs/proposals/api-object-model-proposal.md` section 7.2): a console macro
 /// reads the job's real state in the model's words, `running` while the
 /// job runs and `paused` during a pause, and the renamed names read live.
 #[test]

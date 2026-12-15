@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The object model of the API (`docs/api-object-model-proposal.md`):
+//! The object model of the API (`docs/proposals/api-object-model-proposal.md`):
 //! every published thing as a named object of a kind with a fixed set of
 //! fields, readable by id and field path (`objects.get`), followed with
 //! change-only deltas (`objects.subscribe`, topic `objects`), and described
@@ -946,7 +946,7 @@ impl Model {
         })
     }
 
-    /// The state document as a view of the model (`docs/api-object-model-proposal.md`
+    /// The state document as a view of the model (`docs/proposals/api-object-model-proposal.md`
     /// section 3.4): collections back into arrays, the active toolhead back
     /// into `machine.position` and `machine.homed`, axes back into arrays.
     /// `t_s` is the daemon's clock now.

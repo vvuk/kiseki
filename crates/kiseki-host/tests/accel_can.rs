@@ -4,8 +4,7 @@
 
 //! The accelerometer stream on a simulated CAN link, host client to
 //! simulated device in virtual time, every frame the device sends watched
-//! with its instant (`docs/resonance-measurement-proposal.md` section 13,
-//! review findings F1 to F4 of ksk-qrcv):
+//! with its instant (review findings F1 to F4 of ksk-qrcv):
 //!
 //! * a restart without taking the old stream's batches yields only the new
 //!   stream's (F4);

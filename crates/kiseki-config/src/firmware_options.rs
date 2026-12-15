@@ -6,7 +6,7 @@
 //! derivation behind `cargo fw build --config <printer.kdl>` and, folded into the
 //! image's build hash ([`expected_build_hash`]), the host's check that a
 //! device runs an image built for this config
-//! (`docs/firmware-build-proposal.md`, sections 2 to 4 and 6). One function
+//!. One function
 //! for both, so the two cannot drift.
 
 use crate::{FirmwareView, Setting};
@@ -158,7 +158,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         );
     }
 
-    // CAN bridge (docs/can-bridge-proposal.md): the board's CAN link as a
+    // CAN bridge: the board's CAN link as a
     // gs_usb interface beside the USB link. No bit rate: the OS sets it.
     if let Some(b) = &d.bridge {
         let node = format!("bridge \"{}\" ({})", b.link, at(&b.origin));
@@ -229,7 +229,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         if !matches!(family, ChipFamily::G0 | ChipFamily::F1) {
             return Err(format!(
                 "device `{}`: accelerometer \"{}\" ({}) is on an {} device: the accelerometer is read by the \
-                 STM32G0 and STM32F103 firmware only so far (docs/resonance-measurement-proposal.md slice 7); \
+                 STM32G0 and STM32F103 firmware only so far; \
                  an image would claim a sensor it cannot read",
                 d.name,
                 a.name,
@@ -406,8 +406,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             at(&s.origin)
         ));
     }
-    // Socket modules (the driver table, docs/driver-table-proposal.md
-    // section 2.2): the steppers' register-bus modules, or board mode's
+    // Socket modules (the driver table): the steppers' register-bus modules, or board mode's
     // `firmware { socket-modules }`, in board motor order.
     let modules: Vec<&crate::FirmwareModule> = view
         .socket_modules

@@ -520,7 +520,7 @@ fn two_oneshots_in_parallel_listen_nowhere_and_leave_nothing() {
 }
 
 /// `--telemetry --listen ADDR` gives a one-shot the monitor feed on its
-/// port (`docs/monitor-in-daemon-proposal.md` decision 4); without
+/// port; without
 /// `--listen` the flag is refused, and no raw socket is left behind.
 #[test]
 fn a_oneshot_serves_the_monitor_feed_with_telemetry_and_listen() {

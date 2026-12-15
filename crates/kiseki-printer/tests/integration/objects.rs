@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The API object model (`docs/api-object-model-proposal.md`, slice OM1)
+//! The API object model (`docs/proposals/api-object-model-proposal.md`, slice OM1)
 //! on the simulator in virtual time: `objects.list`, `objects.schema`,
 //! `objects.get`, `objects.subscribe` / `objects.unsubscribe` and the
 //! `objects` topic (first snapshot, then deltas with no gap; diagnostics

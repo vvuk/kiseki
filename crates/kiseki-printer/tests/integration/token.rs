@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! API tokens on the TCP port (`docs/daemon-front-door-proposal.md`
-//! section 3): refusal to start, `401` on every `/api/` path without a
+//! API tokens on the TCP port: refusal to start, `401` on every `/api/` path without a
 //! token (WebSocket before the upgrade, upload before the body), the web
 //! app's files open, the login exchange and its cookie, Bearer, the Origin
 //! rule kept, the Unix socket untouched, a removed token's connection

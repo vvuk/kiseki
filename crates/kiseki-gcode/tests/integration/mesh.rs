@@ -124,7 +124,7 @@ fn trident_eddy_home_z_tilt_mesh_and_a_heated_print() {
 /// Z_TILT_ADJUST on the switch Trident with a bed needing 2.6 mm at the
 /// rear screw (more than max-correction 2, within the caps): the console
 /// shows the coarse step, its check, the hand-over and the summary
-/// (`docs/ztilt-coarse-level-proposal.md`).
+///.
 #[test]
 fn trident_z_tilt_coarse_step_on_the_console() {
     let cfg = load("trident-manta-ebb36.kdl");

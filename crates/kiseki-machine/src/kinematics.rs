@@ -6,7 +6,6 @@
 //! machine holds and the linear implementation, defined in
 //! [`kiseki_config::kinematics`] (so that config validation asks the same
 //! kinematics the machine builds) and re-exported here so machine paths stay
-//! `kiseki_machine::kinematics::…`. Design:
-//! `docs/kinematics-trait-proposal.md`.
+//! `kiseki_machine::kinematics::…`.
 
 pub use kiseki_config::kinematics::*;

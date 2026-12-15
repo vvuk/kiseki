@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The monitor's feed in the daemon (`docs/monitor-in-daemon-proposal.md`
-//! slice 2): a daemon on the simulated printer in virtual time, its
+//! The monitor's feed in the daemon: a daemon on the simulated printer in virtual time, its
 //! telemetry sampler feeding [`Feed`] through the in-process sink, the TCP
 //! port serving `/monitor/ws` (the `monitor` record, hello, backlog,
 //! `backlog_end`, then live records) and `/monitor/history`; the token,

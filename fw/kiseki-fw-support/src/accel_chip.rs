@@ -7,9 +7,7 @@
 //! and of a stream start, the registers read back, how its FIFO count reads.
 //! Pure (no bus, no time); each chip's module implements [`AccelChip`]
 //! (`adxl345`, `lis2dw12`) and is host-tested against its datasheet. The
-//! task itself (`accel_task`) is the same for every chip
-//! (`docs/resonance-measurement-proposal.md` "As built: slice 5" and
-//! "LIS2DW12").
+//! task itself (`accel_task`) is the same for every chip.
 
 use kiseki_proto::{AccelConfig, AccelError, AccelKind};
 

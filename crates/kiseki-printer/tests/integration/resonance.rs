@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The resonance measurement through the daemon, in virtual time
-//! (`docs/resonance-measurement-proposal.md` 3.8 and "As built: slice 4"):
+//! The resonance measurement through the daemon, in virtual time:
 //! `resonance.check`, `resonance.measure`, `resonance.last`,
 //! `resonance.apply` on the simulated CoreXY with the EBB36's ADXL345
 //! (`configs/sim/corexy-accel-ebb36.kdl`, plant X 48 Hz ζ 0.08, Y 37 Hz

@@ -98,7 +98,7 @@ pub struct Motor {
 
 /// One entry of the build-time driver table: the register-bus driver of a
 /// motor, from the board file and the printer config's socket modules
-/// (`docs/driver-table-proposal.md` section 2.1).
+///.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DriverEntry {
     /// The chip.
@@ -1973,7 +1973,7 @@ pub fn driver_spi_render(r: &Resources) -> String {
     )
 }
 
-/// The build-time driver table (`docs/driver-table-proposal.md` section 2):
+/// The build-time driver table:
 /// per motor, the register-bus driver from the board file (a soldered
 /// TMC2209 on the UART driver bus or on its own line, a soldered TMC5160
 /// on the image's SPI bus) or from `modules`, the `socket-modules` option
@@ -2152,8 +2152,7 @@ pub fn driver_table(
     Ok(())
 }
 
-/// The `comm-pin-idle` option (`docs/driver-table-proposal.md` section
-/// 2.4; user decision 2026-12-08): the state of each listed socket's comm
+/// The `comm-pin-idle` option (user decision 2026-12-08): the state of each listed socket's comm
 /// pin while no driver uses it, set as [`Motor::comm_idle`]. `spi` is the
 /// image's `spi-bus` option. Call after [`driver_table`]. Returns the
 /// build warnings.
@@ -2292,7 +2291,7 @@ pub fn comm_pin_idle(
 ///   floats onto the bus; the TMC5160's CSN has no internal pull, datasheet
 ///   Rev. 1.17 p. 12) and `idle_comm_pins!` (every comm pin without an
 ///   entry, unused motors' included: input with pull-up, user decision
-///   2026-12-08; `docs/driver-table-proposal.md` section 2.4). The first
+///   2026-12-08). The first
 ///   two are rendered only when an entry uses them (their users are built
 ///   under `cfg(driver_lines)` and `cfg(driver_spi)`).
 pub fn driver_table_render(r: &Resources) -> String {
@@ -2555,7 +2554,7 @@ pub fn accelerometer(
     let name = spec.trim();
     if family == Family::H7 {
         return Err(format!(
-            "accelerometer `{name}`: the accelerometer is read by the STM32G0 and STM32F103 firmware only so far (not the STM32H7; docs/resonance-measurement-proposal.md slice 7)"
+            "accelerometer `{name}`: the accelerometer is read by the STM32G0 and STM32F103 firmware only so far (not the STM32H7)"
         ));
     }
     let list = || {
@@ -3010,7 +3009,7 @@ pub fn precise_interrupt_bits(r: &Resources) -> Result<String, String> {
     ))
 }
 
-/// `step-output "precise-ring"` (`docs/h7-precise-ring-proposal.md`
+/// `step-output "precise-ring"` (`docs/proposals/h7-precise-ring-proposal.md`
 /// section 3): the board's DIR ports (A = 0, ascending) and per motor
 /// its STEP set word on each STEP port ([`step_ports`] order, at most
 /// [`crate::step_event_ring::MAX_STEP_PORTS`]) and (STEP port index, DIR
@@ -3171,8 +3170,7 @@ pub fn precise_ring_bits(r: &Resources, mirrors: &[(usize, bool, &str)]) -> Resu
     ))
 }
 
-/// The timers a `step-output "precise-dma"` image takes (STM32H7,
-/// `docs/h7-dma-step-output-proposal.md` section 3): added to the family's
+/// The timers a `step-output "precise-dma"` image takes (STM32H7): added to the family's
 /// reserved timers, so no `pwm=` or LED chain may claim them.
 pub const PRECISE_DMA_TIMERS: [(u8, &str); 2] = [
     (
@@ -3212,8 +3210,7 @@ pub fn precise_dma_timers(r: &Resources) -> Result<(), String> {
     Ok(())
 }
 
-/// `step-output "precise-dma"` (`docs/h7-dma-step-output-proposal.md`
-/// section 3): one playback ring per GPIO port that carries a STEP or DIR
+/// `step-output "precise-dma"`: one playback ring per GPIO port that carries a STEP or DIR
 /// pin of a driven motor, numbered in order of first use (motor order,
 /// STEP before DIR: the Sovol Zero's rings are E, D, A, as the
 /// simulator's), at most [`crate::step_ring::MAX_RINGS`]. Rendered as
@@ -3319,9 +3316,9 @@ pub type MirrorPin = (usize, bool, String);
 
 /// [`step_mirror`], and the parsed motor mirrors ([`MirrorPin`]), the
 /// list [`precise_ring_bits`] takes. `any_step_port`
-/// (`step-output "precise-ring"` images only, `docs/h7-precise-ring-
-/// proposal.md` decision 7): a STEP mirror may be on **any STEP port of
-/// the image**, not only its motor's (the ring's events carry a word per
+/// (`step-output "precise-ring"` images only,
+/// `docs/proposals/h7-precise-ring-proposal.md` decision 7): a STEP
+/// mirror may be on **any STEP port of the image**, not only its motor's (the ring's events carry a word per
 /// STEP port, so the mirror is set in that port's word of the motor's
 /// events). Such a mirror has no `MIRROR_BITS` entry and no
 /// `MIRROR_PAIRS` pair (both name pins of the motor's own STEP port, for
@@ -5801,7 +5798,7 @@ mod tests {
         assert!(s.contains("[kiseki_fw_support::driver_route::Route::Spi, kiseki_fw_support::driver_route::Route::Uart,"), "{s}");
     }
 
-    /// Every refusal of the resolver (`docs/driver-table-proposal.md` 2.3).
+    /// Every refusal of the resolver.
     #[test]
     fn driver_table_refusals() {
         let manta = board_file("btt-manta-m8p-v2.0");

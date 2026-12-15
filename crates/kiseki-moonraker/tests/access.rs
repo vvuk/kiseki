@@ -5,7 +5,7 @@
 //! What the shim's door does, over real sockets and without a daemon:
 //! the requests a browser page can forge, the CORS rules, a static file,
 //! a download's headers and the connection bounds
-//! (`docs/moonraker-shim-proposal.md` section 4).
+//!.
 //!
 //! Every `printer.*` method answers `503` here (no daemon is connected),
 //! which is exactly what makes these tests sharp: a refusal at the door

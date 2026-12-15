@@ -1228,7 +1228,7 @@ fn watchdog_is_on_by_default_for_every_bootloader_and_chip() {
     }
 }
 
-/// The driver table's `socket-modules` (docs/driver-table-proposal.md 2.2):
+/// The driver table's `socket-modules`:
 /// the Trident's Manta carries its five modules and leaves the three
 /// motors no stepper uses unused; board mode takes `firmware {
 /// socket-modules }` and keeps every motor; what the build script's

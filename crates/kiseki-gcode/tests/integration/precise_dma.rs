@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Precise step output by DMA playback end to end
-//! (`docs/h7-dma-step-output-proposal.md` section 12, K-645): the Sovol
+//! (K-645): the Sovol
 //! Zero (`configs/printers/sovol-zero.kdl`) with `precise-dma` on its
 //! STM32H750 main board (X, Y, Z; the toolhead keeps burst output), the
 //! firmware's ring renderer fed by fw-core and a simulated pacer playing

@@ -3,8 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The accelerometer stream shares the device's transmit queue with
-//! everything else the device sends (delta review D1 of ksk-qrcv,
-//! `docs/resonance-measurement-proposal.md` 13.1): on a simulated CAN link
+//! everything else the device sends (delta review D1 of ksk-qrcv): on a simulated CAN link
 //! whose transmit path drains slower than the stream's share, the device's
 //! thermal reports keep their period, a non-latching fault record goes out
 //! at once, a latched fault waits behind at most the stream's bounded

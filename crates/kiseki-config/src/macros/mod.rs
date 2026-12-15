@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `gcode-macro` nodes: extended G-code macros declared in the printer config
-//! (`docs/extensions-proposal.md` section 4, `docs/config.md` "Macros").
+//! (`docs/proposals/extensions-proposal.md` section 4, `docs/config.md` "Macros").
 //!
 //! The node is parsed with the rest of the file; once the whole config is
 //! built, every body is compiled ([`compile`]): each line is lexed, its
@@ -966,7 +966,7 @@ impl Scope for Names<'_> {
     }
 }
 
-/// Every object of the model a config gives (`docs/api-object-model-proposal.md`
+/// Every object of the model a config gives (`docs/proposals/api-object-model-proposal.md`
 /// section 3.3), in the model's order: id and kind. The daemon's model
 /// has exactly these ids (a test in `ks-printer` checks it); a macro
 /// name starts with one of them.
@@ -1346,7 +1346,7 @@ fn no_object(ids: &[(String, Kind)], p: &[&str], full: &str) -> String {
 }
 
 /// The new name of a macro state name renamed to the object model's path
-/// (`docs/api-object-model-proposal.md` section 7.2), for the load error;
+/// (`docs/proposals/api-object-model-proposal.md` section 7.2), for the load error;
 /// there are no aliases. Only the old leaves that were built map; `None`
 /// for anything else, which gets the "unknown printer name" error.
 fn renamed(p: &[&str]) -> Option<String> {
@@ -1549,7 +1549,7 @@ pub(crate) fn compile(raws: &[RawMacro], cfg: &PrinterConfig) -> Result<Macros, 
 /// The plugins' commands: their parameters compiled (as a macro's), and
 /// their names against the macros and each other. A macro and a plugin
 /// command, or two plugins' commands, with one name are a load error
-/// (the static form of `docs/extensions-proposal.md` 4.8: the
+/// (the static form of `docs/proposals/extensions-proposal.md` 4.8: the
 /// manifests are read with the config, so neither shadows the other
 /// unseen).
 pub(crate) fn compile_plugins(

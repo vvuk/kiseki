@@ -38,7 +38,7 @@ fn flashes_through_katapult_and_comes_back() {
 
 /// A CAN bridge image (tty at `-if01`, USB id 1d50:606f): the reboot finds
 /// the application by its by-id name and so does the wait for the new
-/// image; the VID:PID is never consulted (docs/can-bridge-proposal.md).
+/// image; the VID:PID is never consulted.
 #[test]
 fn a_bridge_image_is_found_at_if01_before_and_after() {
     let _g = lock();

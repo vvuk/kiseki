@@ -168,8 +168,7 @@ X/Y travel of every bed measurement with the eddy probe, its Z descent to
 `scan-height` and eddy Z homing's move to `xy-position` are triggered
 moves, armed with the eddy trigger at a guard height per move from
 `probing { guard-height; guard-slope }`, the stop relayed when the coil is
-on another device;
-[eddy-travel-guard-proposal.md](../eddy-travel-guard-proposal.md)), and
+on another device), and
 **probing at a point** (`probe.rs`: the
 switch probe's triggered descents, or the eddy probe's stationary readings
 at the probing `scan-height`; one measurement, the bed surface Z, for `probe-at`,

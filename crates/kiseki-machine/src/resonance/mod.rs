@@ -6,8 +6,6 @@
 //! acceleration of one axis and the accelerometer samples of a sweep, the
 //! axis' modes, the remaining vibration of each input shaper, the
 //! suggested shaper and its config text.
-//! `docs/resonance-measurement-proposal.md`, section 3.6, and its
-//! "As built: slice 2".
 //!
 //! Steps ([`analyse`]):
 //!
@@ -42,13 +40,13 @@
 //! 6. **Scale**: `g1 = g0 / g_model`, `g_model` the same rms gain of the
 //!    fitted model at unit scale over the same band; refused outside 0.8
 //!    to 1.25.
-//! 7. **Scoring** of `zv`, `mzv`, `zvd` (decision 10, `score`): the
+//! 7. **Scoring** of `zv`, `mzv`, `zvd` (`score`): the
 //!    predicted remaining vibration, the position ringing a shaper leaves
 //!    after a corner on the fitted modes (each weighted by its share of the
 //!    unshaped ringing) as a fraction of the unshaped ringing, computed
 //!    with [`crate::shaping::residual`]; and its worst case with every
 //!    mode's frequency moved by a common factor within ±5 %. The
-//!    **suggestion** (decision 7): the shortest shaper whose nominal and
+//!    **suggestion**: the shortest shaper whose nominal and
 //!    worst-case values are both at most 10 %; flagged when none is, or
 //!    when the modes are unresolved.
 
@@ -106,7 +104,7 @@ pub struct Options {
     scale_range: (f64, f64),
     /// Largest fraction of lost samples.
     lost_max: f64,
-    /// The suggestion's target remaining vibration (decision 7).
+    /// The suggestion's target remaining vibration.
     suggest_limit: f64,
     /// Most modes reported.
     max_modes: usize,
@@ -420,10 +418,10 @@ pub struct AxisResult {
     pub candidates: Vec<Candidate>,
     /// Index of the suggested candidate in `candidates`.
     pub suggested: usize,
-    /// The suggested candidate (decision 7).
+    /// The suggested candidate.
     pub suggestion: Candidate,
     /// The frequency tolerance the candidates' `worst` holds within, as a
-    /// fraction (0.05: ±5 %; decision 10, the value PROPOSED).
+    /// fraction (0.05: ±5 %; the value is PROPOSED).
     pub tolerance: f64,
     /// The suggestion is not backed by the target: no candidate passes
     /// (the suggestion is the one of least worst case), or the

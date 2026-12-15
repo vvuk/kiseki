@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Firmware built on another machine (`docs/remote-fw-build-proposal.md`
-//! section 5): the request a printer makes ([`make_request`]), the plans a
+//! Firmware built on another machine: the request a printer makes ([`make_request`]), the plans a
 //! desktop makes of it ([`plan_request`]) and the images zip it returns
 //! ([`image_of`]), and the printer's import of that zip ([`import`]). The
 //! zips themselves are [`crate::bundle`]'s.

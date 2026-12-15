@@ -3,7 +3,7 @@
 // USB to the H616 host on the same PCB; its X/Y TMC5160s on a bit-banged
 // SPI bus, Z its TMC2209 on the PA6 line. The main board is also the host's
 // CAN interface (`bridge "can"`: a gs_usb interface `can0` on its USB
-// device; docs/can-bridge-proposal.md "As built: the H750 bridge").
+// device).
 // Toolhead: Sovol's STM32F103CB board (`sovol-zero-toolhead`) on that CAN
 // bus at 1 Mbit/s: the extruder (its TMC2209 on the PA12 line, K-639),
 // hotend heater and thermistor, part and hotend fans, the X endstop, a
@@ -40,9 +40,9 @@ device "main" board="sovol-zero-main" {
     // image; each machine's file gives its own (configs/machines/).
     link "usb" id="zero-main"
     // The toolhead's CAN bus, forwarded to the host as can0. The OS sets
-    // the bit rate (1 Mbit/s; can-bridge-proposal.md "Bit rate").
+    // the bit rate (1 Mbit/s).
     bridge "can" interface="can0"
-    // DMA playback of the steps (docs/h7-dma-step-output-proposal.md): the
+    // DMA playback of the steps: the
     // Zero's default (user, 2026-12-11), after the bench hardware tests
     // 374 to 376.
     firmware { step-output "precise-dma"; }

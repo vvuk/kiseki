@@ -1,6 +1,6 @@
 # Kiseki device firmware
 
-> **Firmware is built with `cargo fw`** ("The build tool" below, run from the top directory; `docs/firmware-build-proposal.md`, `docs/fw-test-configs-proposal.md`). The per-option `KISEKI_*` variables, the default board and the `fw/` aliases are gone (user decision 2026-12-08): a bare `cargo build` in `fw/` fails at once, and a set `KISEKI_*` option variable is no longer read (ignored; K-775: only `KISEKI_FW_*` names are the tool's own, and those are refused). Every checked image is a test config in `fw/test-configs/` (`scripts/check-fw.sh`). Measurements below that name the old variables record how an image was built then.
+> **Firmware is built with `cargo fw`** ("The build tool" below, run from the top directory). The per-option `KISEKI_*` variables, the default board and the `fw/` aliases are gone (user decision 2026-12-08): a bare `cargo build` in `fw/` fails at once, and a set `KISEKI_*` option variable is no longer read (ignored; K-775: only `KISEKI_FW_*` names are the tool's own, and those are refused). Every checked image is a test config in `fw/test-configs/` (`scripts/check-fw.sh`). Measurements below that name the old variables record how an image was built then.
 
 A separate Cargo workspace (its own `Cargo.toml`, `Cargo.lock`, `target/` and
 `.cargo/config.toml` with `target = "thumbv6m-none-eabi"` for rust-analyzer
@@ -112,7 +112,7 @@ in the hwtest beans (`beans list -S hwtest`).
   for private testing only (bean blt-pq1s). An image with a CAN bridge
   (`can-bridge`, see "CAN bridge") presents 1d50:606f, which
   the kernel's `gs_usb` table lists, with gs_usb at interface 0, so its tty
-  is `-if01` instead of `-if00` (`docs/can-bridge-proposal.md`). The host
+  is `-if01` instead of `-if00`. The host
   identifies Kiseki boards by the strings below, never by VID:PID.
   Manufacturer "Kiseki", product "Kiseki device", serial number = the
   device id (`docs/protocol.md` "Device id"; a printer config's
@@ -271,7 +271,7 @@ in the hwtest beans (`beans list -S hwtest`).
   the image has no step path: `tick-in-ram` then places only SysTick and
   the segment functions, the image carries `__kiseki_no_motors` for
   `check-tick-code.sh`, and `step-output "precise-interrupt"` is refused.
-* Driver table (`docs/driver-table-proposal.md`, slices 1 and 2):
+* Driver table:
   `socket-modules "M1=tmc2209,M3=tmc5160,M5=tmc2209@1"` names the
   register-bus modules in the board's sockets (board motor order, address
   0 left out; `cargo fw` derives it from the steppers' `driver`
@@ -535,8 +535,7 @@ extra argument, with line and column). The build reruns when the file changes. A
 options (`flash-kib`, `can-bitrate`, `heat-without-watchdog`, `steps-per-tick-limit`,
 `allow-placeholder`, `size-budget-pct`); every other option takes a quoted
 string (`device-id "0123456789ab"`), and a bare number there is an error that
-says so. Before the variables were removed (slice 4 of
-`docs/fw-test-configs-proposal.md`), the images from the file and from the
+says so. Before the variables were removed, the images from the file and from the
 variables were measured byte-identical for the default SKR, the SKR with
 the probe options, the SKR timed bench image, EBB36 (CAN, USB, probe), the
 Octopus H723 and the RP2040. `cargo fw options-file PATH --test-config FILE` writes a
@@ -608,11 +607,11 @@ config, so a config with PLACEHOLDERs elsewhere builds. The board-dependent chec
 `firmware` node run with this crate's own `kiseki_fw_support::tables` functions. Measured
 byte-identical (when the direct `fw/` builds still existed) to the direct builds with the
 equivalent variables (same checkout path and target directory; table in
-`docs/firmware-build-proposal.md`, "Slice 3 as built"). The
+the slice 3 notes). The
 EBB36 CAN image of `trident-manta-ebb36.kdl` `tool` (baked id, logging off) is 88 648
 bytes of flash (text 88 480 + data 168; 72.1 % of its 120 KiB window; 2026-12-05).
 
-**For a board** (board mode, `docs/board-mode-config-proposal.md`): a printer config
+**For a board** (board mode): a printer config
 made in memory (one device `main` on the board, its first link) plus the
 `--config-node` layers, then the printer-config path above; `cargo fw plan` shows the config made.
 
@@ -674,7 +673,7 @@ hex>.elf` (and `.uf2` for the RP2040; board mode's device is `main`), with
 `<same stem>.key` beside it (`saved.rs`). `YYYYMMDD` is the package's
 build date (UTC, RELEASE's `built`), so the directories sort by age and a
 release unpacked over another starts an empty directory. The key (format
-2 since K-785, `docs/remote-fw-build-proposal.md` 4.2) is everything that
+2 since K-785) is everything that
 goes into the image, since the build hash leaves out the device id and
 most bench options (K-737 finding 2): `source <firmware source id>`,
 board, one `board-file <name> <length> <FNV-64>` line per file of the
@@ -735,8 +734,7 @@ the same build hash, a miss on the next lookup). On a hit, `--out DIR`
 copies the saved ELF and makes the UF2 again from it (`kiseki-uf2` is
 outside the source id, so a saved `.uf2` may come from another `ks-fw`).
 
-**Built on another machine** (K-786, `docs/remote-fw-build-proposal.md`
-section 5; user guide: `docs/user/05-flashing.md` "Building on another
+**Built on another machine** (K-786; user guide: `docs/user/05-flashing.md` "Building on another
 machine"). `ks-fw build-request [--config ...] --out FILE` plans every
 device (no cargo, `target_dir: None`) and writes the **request zip**
 (`bundle.rs`): first entry `KISEKI-BUILD-REQUEST` (`kiseki build request
@@ -850,8 +848,7 @@ review of ksk-kxs9). The build hash did not change (`extra_features` never
 counted `default` or a chip feature), so a hardware result taken on an
 image from before is on the same code, not on the same bytes.
 
-History, from before the development path was removed (slice 4 of
-`docs/fw-test-configs-proposal.md`, user decision 2026-12-08): each image
+History, from before the development path was removed: each image
 was built by `cargo fw` and by the direct command from `fw/` with the
 `KISEKI_*` variables (a clean environment, the same checkout path, the same
 `fw/target`), whole ELF compared with `cmp`. Since ksk-npum the tool always
@@ -1724,7 +1721,7 @@ build. Recorded OPEN in `docs/decisions.md`.
 
 ## Execution contexts (ksk-dhie step 3)
 
-`docs/firmware-contexts-proposal.md` section 13 has the design and the
+`docs/proposals/firmware-contexts-proposal.md` section 13 has the design and the
 list of remaining interrupt-masked sections. In short:
 
 * `motion::install` splits fw-core's `Shared` (a `StaticCell`, .bss) once
@@ -1773,7 +1770,7 @@ list of remaining interrupt-masked sections. In short:
 
 ## Interrupt priorities
 
-The scheme of `docs/firmware-contexts-proposal.md` section 2, step 1
+The scheme of `docs/proposals/firmware-contexts-proposal.md` section 2, step 1
 (ksk-dhie): set explicitly at boot, the same logical levels on every chip
 (`kiseki_fw_support::irq_prio`, host-tested):
 
@@ -1903,7 +1900,7 @@ only, with no motor driven (hwtest 172,
   budget; no check builds it); 93 652 bytes (76.2 %) with logging off
   since ksk-npum (2026-12-05).
 
-Bean ksk-3kkc, `docs/step-timing-proposal.md` section 3(a) (mechanism:
+Bean ksk-3kkc (mechanism:
 per-motor step intervals, user decision 2026-11-29), `docs/motion.md`
 "Precise-interrupt step output". The default build is still the
 burst output; with the option off the motion tick's step path is
@@ -2132,8 +2129,8 @@ default and is back at 85 %: the timed image is 93 652 bytes).
 
 **Experimental option; the default is `burst`. Never run on hardware**
 (hwtests of K-736 slice 3 on the SKR, 394 to 396 on the Sovol Zero,
-below). Design and decisions: `docs/g0-precise-ring-proposal.md` (K-736)
-and, for the STM32H7, `docs/h7-precise-ring-proposal.md` (K-764); the
+below). Design and decisions: K-736
+and, for the STM32H7, `docs/proposals/h7-precise-ring-proposal.md` (K-764); the
 rules: `docs/motion.md` "Precise-ring step output"; the shared code:
 `kiseki-fw-support` `step_event_ring` (host-tested, and run by the
 simulator).
@@ -2161,7 +2158,7 @@ words), the analyser mirrors folded in (`step-mirror` parsed by
 
 The shared `step_event_ring` code is generic over the STEP ports of an
 event (`EventRing<N, W>`, `Merger<M, W>`, `RingPlayer<W>`;
-`docs/h7-precise-ring-proposal.md`, K-765): the G0 image uses the
+`docs/proposals/h7-precise-ring-proposal.md`, K-765): the G0 image uses the
 defaults, W = 1, with the same slot layout and the same BSRR writes as
 before (`StepIo::step_port_word` and `StepIo::settle` keep their default
 bodies here). A `StepIo` declares its STEP ports (`StepIo::STEP_PORTS`,
@@ -2260,7 +2257,7 @@ before it and after it have the same section sizes (text 137 596, data
 ### On the STM32H7 (K-764; EXPERIMENTAL, not run on hardware)
 
 The same module (`src/precise_ring.rs`) and the same glue; what differs
-(`docs/h7-precise-ring-proposal.md`, decisions of 2026-12-14):
+(`docs/proposals/h7-precise-ring-proposal.md`, decisions of 2026-12-14):
 
 * **Motion tick 10 kHz** (`step_event_ring::H7_RING_PERIOD`, 800 device
   ticks; user decision 2), reported as `motion_tick_ticks` 800: the
@@ -2323,8 +2320,7 @@ Sizes (2026-12-14, flash = vector table + `.text` + `.rodata` +
 
 ## Precise-dma step output (`step-output "precise-dma"`, STM32H7) -- run on the Sovol Zero only
 
-Built for the H723 and the H750 (`src/precise_dma.rs`, K-650; design and
-decisions `docs/h7-dma-step-output-proposal.md`; how it works,
+Built for the H723 and the H750 (`src/precise_dma.rs`, K-650; how it works,
 `docs/dev/06a-dma-step-output.md`). Run on the Sovol Zero's H750 only:
 bench hardware tests 374 to 376 and 380, mostly with the drivers released;
 the Zero's config uses it (user, 2026-12-11), and the owner has printed
@@ -2592,8 +2588,7 @@ test config. Hardware tests 329 to 332, and 341 for the Sovol Zero.
 
 ## Accelerometer (ADXL345, LIS2DW12, `accelerometer`) -- not run on hardware
 
-Resonance measurement slice 5 (`docs/resonance-measurement-proposal.md`,
-section 14). `accelerometer "<board resource>"` (EBB36: `ADXL345`)
+Resonance measurement slice 5. `accelerometer "<board resource>"` (EBB36: `ADXL345`)
 builds the accelerometer task for the resource's chip (`kind=`) into the image; its bus must be opened too,
 `spi-bus "<the resource's board spi-bus>"` (EBB36: `SPI2`), else the
 build fails. `cargo fw` sets the first from the printer config's
@@ -3670,7 +3665,7 @@ An H723 or H750 image can also be the host's CAN adapter: the board's CAN
 link (FDCAN1; on the Manta PD0/PD1 through its SN65HVD1050, on the Sovol
 Zero main board PB8/PB9, transceiver not documented) as a gs_usb
 interface beside the CDC-ACM link, so Linux's `gs_usb` driver makes it
-`can0` (`docs/can-bridge-proposal.md`, "As built: slice 2"; user setup in
+`can0` (user setup in
 `docs/user/03-printer-configuration.md`, "A mainboard as the CAN
 adapter"). A printer config's `bridge "can" interface="can0"` on the
 device makes `cargo fw` build it; by hand:
@@ -3720,7 +3715,7 @@ cargo fw build --board sovol-zero-main --config-node 'bridge "can" interface="ca
   364 / 28 792; 2026-12-09); with the bridge and DRV-SPI 148 148 / 364 / 32 592.
 * H750 (ksk-px0s): the same driver; FDCAN, CCU, message RAM, timestamp
   source and OTG_FS checked against RM0433 Rev 9 and DS12556 Rev 8
-  (`docs/can-bridge-proposal.md`, "As built: the H750 bridge").
+ .
 
 Hardware tests, in order: 322 (pins, clock, CCU bypass, transceiver),
 316 (enumeration and binding), 317 (EBB36 through the bridge), 318 (flow

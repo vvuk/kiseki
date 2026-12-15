@@ -378,8 +378,7 @@ PROPOSED.
 * **Build hash.** The device reports a **device build hash** in identify
   (`DeviceInfo::board_hash`): SHA-256 over the board hash and the chosen
   link's name (`Device::build_hash`), with the image's firmware-shaping
-  build options folded in on top (`docs/firmware-build-proposal.md`
-  section 6). `ks-device board check` prints the base per link, and
+  build options folded in on top. `ks-device board check` prints the base per link, and
   bring-up compares the reported hash with the one computed from the
   config. The exact link name is covered, not only its kind: two links of
   one kind have different tables. **Any board-file change, or another
@@ -460,8 +459,7 @@ on a socket with a `comm-pin` is configured over that line: the firmware
 build puts the module in the image's driver table (`socket-modules`,
 derived from the config; a `Line` entry, the line idle as input with
 pull-up), so its motor is gated from boot, and bring-up configures it
-([tmc2209.md](tmc2209.md) "Socket lines";
-[driver-table-proposal.md](driver-table-proposal.md)). A module fitted
+([tmc2209.md](tmc2209.md) "Socket lines"). A module fitted
 where the config names none (or `plain`) is not in the table: never
 addressed, ungated, current from VREF.
 The comm pin of a socket without a module is an input with pull-up from
@@ -700,9 +698,8 @@ Decided 2026-11-25.
   mainboard's CAN port) as composable fragments.
 * Current and thermal ratings per output (MOSFET limits, fuse ratings).
 * USB-to-CAN bridge description. It needs a link-to-link `bridge` node once a bridge
-  board exists. (The CAN bridge proposal, `can-bridge-proposal.md`, proposes
-  instead a `bridge "can"` node in the printer config's device, with no board-file
-  change: the board's existing `link "can"` and `link "usb"` suffice.)
+  board exists. (The built CAN bridge is a `bridge "can"` node in the printer config's device,
+  with no board-file change: the board's existing `link "can"` and `link "usb"` suffice.)
 * Display and encoder descriptions. Displays are attachments and belong in printer
   config or a module file.
 * Non-STM32 capability tables (RP2040).

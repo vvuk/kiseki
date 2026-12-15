@@ -323,7 +323,7 @@ impl JobHandle {
     pub fn cancel(&self) {
         self.flags.cancel.store(true, Ordering::SeqCst);
     }
-    /// Give the job a console line (`docs/daemon-proposal.md` section 16):
+    /// Give the job a console line:
     /// the runner runs it at its next look at the flags (between file
     /// lines, macro steps and arc chords, while pausing, paused or waiting
     /// for a heater) and calls
@@ -372,8 +372,7 @@ impl JobHandle {
         self.objects.summary()
     }
 
-    /// Exclude the object `name` (`docs/exclude-object-proposal.md`
-    /// section 4.3): `Ok(true)` newly excluded, `Ok(false)` already
+    /// Exclude the object `name`: `Ok(true)` newly excluded, `Ok(false)` already
     /// excluded. Refused without a running job (not started, final), while
     /// cancelling, for a file without labels, an unknown name, or the last
     /// object not excluded. It takes effect at the next line the runner
@@ -617,18 +616,16 @@ impl Job {
     ///
     /// On every end the toolhead limits are the config's again and the
     /// input shapers those in force when the job started
-    /// ([`Machine::restore_shaping`]; user decision 9 of
-    /// `docs/resonance-measurement-proposal.md`).
+    /// ([`Machine::restore_shaping`]; user decision 9).
     pub fn run(mut self, m: &Machine, mut on_status: impl FnMut(&JobStatus)) -> JobReport {
         // `SET_VELOCITY_LIMIT` lasts one job: the config's toolhead limits
         // at its start and again at its end (user decision 2026-12-02).
         m.reset_toolhead_limits();
         // Shapers changed by the job last only for the job: those in force
-        // now come back at its end, on every path (user decision 9 of
-        // `docs/resonance-measurement-proposal.md`, 2026-12-06).
+        // now come back at its end, on every path (user decision 9, 2026-12-06).
         let shapers = m.shapers();
-        // Every print starts at the rates its file assumes (decision 6 of
-        // `docs/explicit-actions-proposal.md`); reset again at its end.
+        // Every print starts at the rates its file assumes
+        //; reset again at its end.
         self.opts.factors.reset();
         let mut r = Runner {
             m,
@@ -724,8 +721,7 @@ impl Job {
         // Firmware retraction is forgotten with the job: the console
         // starts unretracted, without a hop.
         r.it.clear_retraction();
-        // The speed and flow factors last one job (decision 6 of
-        // `docs/explicit-actions-proposal.md`): back to 100 % on every
+        // The speed and flow factors last one job: back to 100 % on every
         // end, before the final state is visible.
         r.it.factors.reset();
         r.set_state(state);
@@ -1247,8 +1243,8 @@ impl Runner<'_> {
         }
     }
 
-    /// One console line during the job; `docs/daemon-proposal.md`
-    /// section 16, "What a console line may do during a job".
+    /// One console line during the job (what it may
+    /// do while a job runs).
     fn console_line(&mut self, line: &str) -> Result<Vec<String>, InjectError> {
         if let Some((def, args)) = crate::macros::called(&self.m.config().macros, line) {
             let args = args.map_err(InjectError::Refused)?;

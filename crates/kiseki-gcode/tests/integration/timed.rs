@@ -2,10 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Precisely timed step output end to end (`docs/step-timing-proposal.md`,
-//! interval mechanism, user decision 2026-11-29): the Ender 3 example on a
-//! simulated device at 5 kHz (the G0 timed firmware's rate) with the G0
-//! timed back end (per-motor
+//! Precisely timed step output end to end (interval mechanism, user decision
+//! 2026-11-29): the Ender 3 example on a simulated device at 5 kHz (the
+//! G0 timed firmware's rate) with the G0 timed back end (per-motor
 //! entries, the firmware's event handler on a simulated counter), homing,
 //! a constant speed move and a real print fragment, in virtual time.
 //! Checked: every position the host sees is bit-exact (motors = host

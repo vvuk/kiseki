@@ -213,7 +213,7 @@ impl Bench {
     }
 
     /// The board runs a CAN bridge image: its tty is interface 1 and it
-    /// presents the gs_usb VID:PID (docs/can-bridge-proposal.md).
+    /// presents the gs_usb VID:PID.
     pub fn bridge_image(mut self) -> Self {
         self.tty = "usb-Kiseki_Kiseki_device_skr-if01".into();
         self.app_id = "1d50:606f".into();

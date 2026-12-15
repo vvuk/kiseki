@@ -8,7 +8,7 @@ decision 7 on 2026-12-13). Slice 1 (K-683) built, simulator only
 ## 1. The problem
 
 The daemon has one command thread and one FIFO command queue
-(`docs/daemon-proposal.md` section 3). Typed `fan.set` and
+(the daemon's command intake). Typed `fan.set` and
 `heater.set_target` calls are routed like G-code
 (`crates/kiseki-printer/src/core.rs`, `intake`, arm
 `Call::HeaterSetTarget | Call::FanSet`):
@@ -61,8 +61,7 @@ at each planned move.
 Already outside the streams, unchanged: `estop`, `machine.abort`,
 `machine.skip_dwell`, `job.pause`/`resume`/`cancel`, `queue.clear`.
 Not changed: `heater.off_all` stays queued and idle-only (user decision
-2026-12-07). Console G-code lines during a job keep the job injection of
-`docs/daemon-proposal.md` section 16 (they are the console's stream,
+2026-12-07). Console G-code lines during a job keep the job injection of the daemon (they are the console's stream,
 joining the job between its lines in their order).
 
 ## 4. Where actions run (decision 1, DECIDED 2026-12-12)
@@ -278,7 +277,7 @@ Unchanged from today and now DECIDED (2026-12-12): a stream's
 (`queue_temperature`, `queue_fan`), up to about 2 s after the line was
 read. A target queued before an action still lands after it. An action
 sets the output now; the file's next target (queued or not) sets it
-again. The `docs/daemon-proposal.md` section 16 text "the file is the
+again. The daemon's rule "the file is the
 print's plan" stands.
 
 K-148: its heater and fan part ("drop queued targets older than a console
@@ -443,11 +442,11 @@ release.
 | host RAM | one thread (default stack), an inbox of at most 16 calls, one small cell |
 | host CPU | one thread wake per output action; one uncontended mutex per planned move for the factors (the offset already takes one); unmeasured, negligible |
 | latency | cells: at intake. Outputs: the machine lock's next free moment, which is the end of the running machine operation that holds it (section 4): seconds for a homing, minutes for a switch-probe mesh; at once during waits, motion drains, calibration and measurement |
-| API | `factors.set` (new, action class), the `factors` object; `fan.set`, `heater.set_target`, `gcode_offset.*` reclassed as actions; `docs/daemon-proposal.md` section 3 gets the class row |
+| API | `factors.set` (new, action class), the `factors` object; `fan.set`, `heater.set_target`, `gcode_offset.*` reclassed as actions |
 
 | slice | issue | crates | what | rough size |
 |---|---|---|---|---|
-| 1 | K-683 | `kiseki-api` (the action class), `kiseki-machine` (conditional set, calibration guard), `kiseki-printer`, `kiseki-gcode` | `daemon-actions` thread with the fatal and panic path; `fan.set`, `heater.set_target` through it in every state; the conditional set; crossing rule; `estop_seq` and stop epoch; console line and event per action (also `gcode_offset.*`, keeping section 4's intake rule); `typed_line`/`inject_typed` removed; tests; daemon-proposal section 3 and 16 updates. Checks: `check-host.sh`, `check-web.sh` (`kiseki-api` changed) | 500-700 lines, as much in tests |
+| 1 | K-683 | `kiseki-api` (the action class), `kiseki-machine` (conditional set, calibration guard), `kiseki-printer`, `kiseki-gcode` | `daemon-actions` thread with the fatal and panic path; `fan.set`, `heater.set_target` through it in every state; the conditional set; crossing rule; `estop_seq` and stop epoch; console line and event per action (also `gcode_offset.*`, keeping section 4's intake rule); `typed_line`/`inject_typed` removed; tests; the daemon design text updated. Checks: `check-host.sh`, `check-web.sh` (`kiseki-api` changed) | 500-700 lines, as much in tests |
 | 2 | K-685 | `kiseki-gcode`, `kiseki-api`, `kiseki-printer` | `MotionFactors` cell read in `linear`, `factors.set`, the `factors` object, lifetime (decision 6), tests. Depends on K-705 or its corrected pattern. Checks: `check-host.sh`, `check-web.sh` (a new object kind) | 250-400 lines |
 | 3 | K-684 | `kiseki-cli` | `heater set/off`, `fan set`, `speed`, `flow`, immediate in the console; tests, user guide | 200-300 lines |
 | 4 | K-686 | `web` | speed and flow controls, sent on release | 150-250 lines |

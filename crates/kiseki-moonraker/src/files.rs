@@ -13,7 +13,7 @@
 //!
 //! One root only (`gcodes`), flat: the daemon's store has no
 //! directories, so making, moving or copying one is refused with a clear
-//! message (`docs/moonraker-shim-proposal.md` section 8).
+//! message.
 
 use crate::jsonrpc::RpcError;
 use crate::options::Options;

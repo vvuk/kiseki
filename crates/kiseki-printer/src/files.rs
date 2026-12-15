@@ -4,7 +4,7 @@
 
 //! The G-code directory: one flat directory, names are single path
 //! components, nothing outside it is ever opened
-//! (`docs/daemon-proposal.md`, section 5). Slice 1 lists and opens;
+//!. Slice 1 lists and opens;
 //! slice 3a adds [`store`] (the upload: a temporary name, then a rename)
 //! and [`delete`].
 

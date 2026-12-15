@@ -1,6 +1,6 @@
 # gs_usb device interface (facts for Kiseki)
 
-The CAN bridge ([can-bridge-proposal.md](can-bridge-proposal.md)) makes a
+The CAN bridge makes a
 Kiseki mainboard look like a gs_usb CAN adapter to Linux. Kiseki only needs
 the external interface below: how the kernel driver binds, which requests a
 device answers, and the frame layout on the bulk endpoints. Everything here
@@ -27,7 +27,7 @@ Legend: **k** = read in the kernel source; **cl** = read in candleLight;
 | fact | basis |
 |---|---|
 | The static id table has six entries, every one `USB_DEVICE_INTERFACE_NUMBER(vid, pid, 0)`: 1d50:606f (the original USB2CAN / candleLight), 1209:2323 (candleLight), 1cd2:606f, 16d0:10b8, 16d0:0f30, 1209:ca01 (the last added after 6.12). So the static table binds **interface 0 only** of a listed VID:PID | k, every version read |
-| Kiseki's placeholder 1209:0001 is not listed. Bridge images present **1d50:606f** instead (user decision 2026-12-08, can-bridge-proposal.md), so the static table binds gs_usb to their interface 0 | k |
+| Kiseki's placeholder 1209:0001 is not listed. Bridge images present **1d50:606f** instead (user decision 2026-12-08), so the static table binds gs_usb to their interface 0 | k |
 | The only id-specific behaviour for 1d50:606f: a quirk (CANtact Pro data bit timing) applied when the manufacturer string is `LinkLayer Labs`, the product `CANtact Pro` and sw_version <= 2; IDENTIFY is used only with sw_version > 1 | k |
 | `cdc_acm` binds by interface class and subclass (no entry for 1d50:606f), so CDC-ACM interfaces of a 1d50:606f device bind as on any id | k (`drivers/usb/class/cdc-acm.c`, master) |
 | No other kernel driver lists 1d50:606f | **UNVERIFIED** (only gs_usb and cdc_acm read) |

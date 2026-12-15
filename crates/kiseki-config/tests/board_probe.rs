@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! A board's `eddy-probe` node named by a printer config with `from=`
-//! (docs/board-mode-config-proposal.md section 3): merge, child override,
+//!: merge, child override,
 //! refusals, an unnamed board probe staying invisible.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 

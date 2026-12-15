@@ -68,7 +68,7 @@ H723 stays a supported board without a printer.
 | `configs/machines/` | the owner's printers (`bigfoot` Trident, `deadender` Ender 3, `crankyfrank` Sovol Zero): hardware tests run with these, calibrations go here |
 | `configs/sim/` | simulator-only boards and the printers that need them |
 | `data/test-data/` | test G-code used by tests, docs and hardware tests |
-| `docs/` | design and decisions; `docs/dev/` developer guide, `docs/user/` user guide, `docs/handoff/` agents' handoff notes and review files |
+| `docs/` | design and decisions; `docs/dev/` developer guide, `docs/user/` user guide, `docs/proposals/` designs not yet fully built |
 | `scripts/` | check scripts, landing gate, deploy, remote runner, USB capture, agent sync |
 | `.claude/agents/` | agent role definitions |
 
@@ -95,11 +95,12 @@ open questions) and `docs/dev/README.md` (how the internals work; chapter
 | `docs/katapult-interface.md`, `docs/gs-usb-interface.md` | external interface facts with sources |
 | `docs/hardware-test-queue.md` | board notes, common setup, how hwtest issues work |
 | `fw/README.md` | firmware: build tool, images, size budgets, flashing, per-feature notes |
-| `docs/extensions-and-api.md`, `docs/prior-art.md` | extension and API design; Prunt and printhor compared |
+| `docs/prior-art.md` | Prunt and printhor compared |
 
-Each feature's design is in `docs/<feature>-proposal.md` (design,
-decisions, "as built"); find the one for your area with
-`ls docs/*-proposal.md`. Their status is in `docs/dev/12-status.md`.
+Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
+(design, decisions, "as built"); their status is in
+`docs/dev/12-status.md`. A proposal is deleted once every slice is built
+(hwtests still pending do not count).
 
 ## Working rules
 
@@ -265,7 +266,9 @@ Roles are in `.claude/agents/`.
 - Reports: the full report goes in the file your brief names; the reply is
   a short summary (what the brief asks, exact check results with their
   durations, commit ids, the file path), saying plainly what was not done
-  or not verified. Send exactly one final message, as your last action,
+  or not verified. Handoff and review notes go in
+  `~/proj/kiseki-docs/handoff/` outside the repo, never under `docs/`.
+  Send exactly one final message, as your last action,
   with nothing of yours still running.
 
 <!-- lific:begin -->

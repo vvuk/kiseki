@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The motion interrupt and the two execution contexts (ksk-dhie step 3,
-//! `docs/firmware-contexts-proposal.md`).
+//! `docs/proposals/firmware-contexts-proposal.md`).
 //!
 //! fw-core's [`Shared`] state is split once at boot ([`install`]) into:
 //!
@@ -59,12 +59,11 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// (`kiseki_fw_support::step::G0_BURST_PERIOD`, 800 device ticks; user
 /// decision 2026-11-30, replacing 20 kHz so that four motors fit, hardware
 /// test #73). G0 timed (`step-output "precise-interrupt"` or `"precise-ring"`): 5 kHz
-/// (`step_interval::G0_TIMED_PERIOD`; user decision 2026-11-30;
-/// `docs/step-timing-proposal.md` section 4). F103 burst: 10 kHz, the
+/// (`step_interval::G0_TIMED_PERIOD`; user decision 2026-11-30). F103 burst: 10 kHz, the
 /// G0's (unmeasured on the F103; hardware test beans of ksk-ve3r). H7
 /// burst and precise-dma: 20 kHz. H7 precise-ring: 10 kHz
 /// (`step_event_ring::H7_RING_PERIOD`; user decision 2026-12-14,
-/// `docs/h7-precise-ring-proposal.md` decision 2). The
+/// `docs/proposals/h7-precise-ring-proposal.md` decision 2). The
 /// housekeeping rotation's rates follow the motion tick (so an H7
 /// precise-ring image runs every chore at half the burst image's rate).
 #[cfg(all(any(chip_family = "g0", chip_family = "f1"), not(step_event_irq)))]

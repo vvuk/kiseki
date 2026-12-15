@@ -5,7 +5,7 @@
 //! The ADXL345 sampling task: the shared accelerometer task
 //! ([`crate::accel_task`]) with the ADXL345's chip description
 //! ([`crate::adxl345::Adxl345`]). What the task does for this chip
-//! (`docs/resonance-measurement-proposal.md` "As built: slice 5"):
+//!:
 //!
 //! * at start: standby (POWER_CTL 0);
 //! * a configuration job: DEVID (0xE5), then standby, interrupt outputs

@@ -5,7 +5,7 @@
 //! The daemon's sockets, in real time: a Unix socket (one JSON message
 //! per line, file mode 0600) and a TCP port that upgrades `/api/ws` to a
 //! WebSocket (one message per text frame) and serves the web app's files
-//! (`docs/daemon-proposal.md`, section 4).
+//!.
 //!
 //! Threads here are plain OS threads: an acceptor per listener, a reader
 //! and a writer per Unix connection, one thread per WebSocket. They never
@@ -23,7 +23,7 @@
 //! page open in a browser on the same machine could drive the printer
 //! through the loopback port.
 //!
-//! API tokens (`docs/daemon-front-door-proposal.md` section 3, module
+//! API tokens (module
 //! [`crate::auth`]): on a TCP port bound to an address that is not
 //! loopback, or with [`ServerOptions::require_token`], and not with
 //! [`ServerOptions::disable_token`], every request under
@@ -41,7 +41,7 @@
 //! logged at most once a minute, never with the value presented. The Unix
 //! socket never needs a token.
 //!
-//! The monitor's feed (`docs/monitor-in-daemon-proposal.md`, module
+//! The monitor's feed (module
 //! [`crate::monitor`]): with [`ServerOptions::feed`],
 //! [`crate::monitor::WS_PATH`] and [`crate::monitor::HISTORY_PATH`] are
 //! served by the feed on the connection's thread, under the same token
@@ -752,8 +752,7 @@ pub const OVERFLOW_READ: Duration = Duration::from_millis(250);
 /// request is a few dozen); a longer one is answered `busy`.
 pub const OVERFLOW_MAX_REQUEST: usize = 4096;
 /// Longest wait for the answer to an `estop` sent over such a connection
-/// (the stop itself is bounded well below this: docs/daemon-proposal.md
-/// section 12).
+/// (the stop itself is bounded well below this).
 const OVERFLOW_ESTOP_WAIT: Duration = Duration::from_secs(5);
 
 /// A Unix connection beyond [`MAX_CONNECTIONS`], on the accept thread: it

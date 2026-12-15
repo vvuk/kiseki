@@ -13,7 +13,7 @@
 //! method answered late (anything that waits for the daemon) never holds
 //! the connection up.
 //!
-//! Who may talk to it (`docs/moonraker-shim-proposal.md` section 4): a
+//! Who may talk to it: a
 //! client on loopback or in a `--trusted` range; anything else is
 //! answered `401`. A browser page's `Origin` must be in the `--cors`
 //! list; a request without an `Origin` (a program) is served, unless the

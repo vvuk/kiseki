@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The USB-to-CAN bridge (`docs/can-bridge-proposal.md`, slice 2; build
+//! The USB-to-CAN bridge (build
 //! option `can-bridge`, `cfg(can_bridge)`, STM32H7: the H723 and
 //! the H750): the board's CAN link (FDCAN1) as a gs_usb interface (interface 0, bulk IN
 //! 0x81 / OUT 0x02) beside the CDC-ACM link, so Linux's `gs_usb` driver
@@ -12,8 +12,8 @@
 //! module is the register-level driver and the tasks.
 //!
 //! The H750 (RM0433 Rev 9) has the same FDCAN, CCU and message RAM at the
-//! same addresses as the H723 (RM0468 Rev 3), checked fact by fact in
-//! `docs/can-bridge-proposal.md` ("As built: the H750 bridge"): FDCAN1 at
+//! same addresses as the H723 (RM0468 Rev 3), checked fact by fact:
+//! FDCAN1 at
 //! 0x4000_A000, the CCU at 0x4000_A800, the message RAM (2560 words, shared
 //! with FDCAN2, which no image uses) at 0x4000_AC00 (RM0433 p. 135); the
 //! same register layout; TIM3 as the external timestamp counter and as

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The job journal (`docs/daemon-proposal.md`, section 5 and section 15):
+//! The job journal:
 //! `job.json` in the data directory, rewritten atomically (a temporary
 //! file, synced, then renamed) when the job starts, on every job state
 //! change and layer change, and at its end; never on a timer. At start a
@@ -83,8 +83,7 @@ pub fn restore(path: &Path) -> Result<Option<JobReport>, String> {
         status.state = INTERRUPTED.into();
         status.waiting = None;
         status.remaining_s = None;
-        // Exclusions are not journalled (`docs/exclude-object-proposal.md`
-        // section 6): the report says which file was printing.
+        // Exclusions are not journalled: the report says which file was printing.
         status.current_object = None;
         status.excluded_objects.clear();
         status.object_count = 0;

@@ -1,7 +1,6 @@
 // SIMULATOR ONLY. The flying-gantry CoreXY of corexy-4z-ebb36.kdl with the
 // EBB36's on-board ADXL345 declared as the toolhead accelerometer, for the
-// resonance measurement's simulator tests (docs/resonance-measurement-proposal.md
-// slice 3). The STM32G0 firmware reads it (slice 5, never run on
+// resonance measurement's simulator tests. The STM32G0 firmware reads it (never run on
 // hardware); no real printer config declares it yet.
 //
 // Run it on the simulator:  ks-printer serve --config configs/sim/corexy-accel-ebb36.kdl --sim

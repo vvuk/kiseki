@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Precise step output by DMA playback (`step-output "precise-dma"`,
-//! `docs/h7-dma-step-output-proposal.md` sections 4 to 6): the motion
+//! Precise step output by DMA playback (`step-output "precise-dma"`): the motion
 //! tick's side, without the hardware.
 //!
 //! One ring of [`RING`] BSRR words per GPIO port that carries a STEP or

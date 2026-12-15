@@ -711,7 +711,7 @@ pub struct Join {
 }
 
 /// `eddy-probe "<name>" bus="<i2c-bus>" { ... }`: an eddy-current probe
-/// fitted to the board (docs/board-mode-config-proposal.md section 3).
+/// fitted to the board.
 ///
 /// A board object, not a printer object: a printer config names it with
 /// `eddy-probe "<n>" from="<device>:<name>"`. This crate checks the node

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Eddy-probe calibration through the daemon
-//! (`docs/eddy-calibration-daemon-proposal.md`, ksk-ffhm) on the simulated
+//! (ksk-ffhm) on the simulated
 //! Ender 3 with its eddy probe, in virtual time, through in-process
 //! clients: the whole procedure (Z brought to the bed by
 //! `machine.force_move`) ending in Z homing without a restart, an accept

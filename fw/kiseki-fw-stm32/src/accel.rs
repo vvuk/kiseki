@@ -5,9 +5,7 @@
 //! Accelerometer driver: the shared sampling task
 //! (`kiseki_fw_support::accel_task`, host-tested) for the build's chip
 //! (`board::AccelChip`, from the board resource's `kind=`: the ADXL345 or
-//! the LIS2DW12) on this crate's SPI bus ([`crate::spi_bus`]) and link lock
-//! (`docs/resonance-measurement-proposal.md` "As built: slice 5" and
-//! "LIS2DW12").
+//! the LIS2DW12) on this crate's SPI bus ([`crate::spi_bus`]) and link lock.
 //!
 //! A thread-mode task, never the motion interrupt. Each hand-off below
 //! takes the link lock (site `Other`) for a few µs: one FIFO entry stored

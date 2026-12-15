@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Firmware built on another machine, the daemon's part
-//! (`docs/remote-fw-build-proposal.md` section 6, K-788): the build
+//! (K-788): the build
 //! request of the printer config and the upload of an images zip, both
 //! done by the release package's own `ks-fw` run as a child process. The
 //! daemon links no zip reader and no cargo logic: everything inside a zip

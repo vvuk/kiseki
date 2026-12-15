@@ -23,7 +23,7 @@ chip questions (memory, bus, priorities) the G0 never had.
 
 References: RM0433 Rev 9 (STM32H742/743/750), RM0468 Rev 3 (H723),
 DDI0403E.b (ARMv7-M ARM), all in `~/proj/kiseki-docs/`; the H7 facts of
-`docs/h7-dma-step-output-proposal.md` and `fw/kiseki-fw-stm32/src/chip/
+`fw/README.md` "Precise-dma step output" and `fw/kiseki-fw-stm32/src/chip/
 h7.rs` are reused, not re-derived.
 
 ## 1. What it is and is not
@@ -193,8 +193,7 @@ the firmware changes mechanism; the `NVIC::unmask` safety argument
 player touches; any GPIO ODR read-modify-write anywhere would race the
 player (to check: embassy writes BSRR). DECIDED (decision 4): not in the first build; hwtest 394 measures the PRIMASK jitter first.
 
-**Stops and faults.** The G0's table (`docs/g0-precise-ring-proposal.md`
-section 4) holds unchanged: the glue is chip-neutral (`cfg(step_event_
+**Stops and faults.** The G0's table (`docs/motion.md` "Precise-ring step output") holds unchanged: the glue is chip-neutral (`cfg(step_event_
 irq)` in `hal.rs`, `motion.rs`). H7 specifics:
 
 | condition | behaviour |
@@ -229,7 +228,7 @@ T = 100 us; new constant `step_event_ring::H7_RING_PERIOD = 800`.
 | play-out after a stop (lead + current tick) | up to about 300 us | about 150 us (dma: ring up to ~141 slots ahead) |
 | ring occupancy at the limit | about 3 ticks x (22 events + DIRs) = about 75 of 256 | - |
 | housekeeping rotation | every chore at half the H7 burst rate (the rotation's slots follow the motion tick, as the G0 timed build's quarter) | as today |
-| chord error, aggressive case of `step-timing-proposal.md` section 2 | about 250 ns (it grows with T squared: 63 ns at 20 kHz x 4) | 63 ns |
+| chord error, aggressive case of the timed step output | about 250 ns (it grows with T squared: 63 ns at 20 kHz x 4) | 63 ns |
 | overrun guard budget (`tick_guard::budget`) | 700 device ticks | 350 |
 | toolhead (F103 burst) | 10 kHz: the same tick as the main board | main 20 kHz, toolhead 10 kHz |
 
@@ -369,7 +368,7 @@ measures the busy per write at the new lead (profiles a and c) and
   motors get more): usable for tests, not for printing, until measured
   costs raise it.
   (PROPOSED elsewhere: in images with motor groups,
-  `docs/motor-groups-proposal.md` counts schedules as live merger tracks
+  `docs/proposals/motor-groups-proposal.md` counts schedules as live merger tracks
   instead of motor slots; images without a group keep this, K-809.)
 * **Player run cap and entry overhead** (added in the slice 1 fix round,
   review findings 2 and 4). The G0's `RingTiming::for_tick` caps a run
@@ -486,9 +485,8 @@ run on the SKR, as decision 8 allows.
 
 ## 12. Where older text disagrees
 
-* `docs/g0-precise-ring-proposal.md` section 1 "Is not: For STM32H7
-  (which has precise-dma)": this proposal adds the H7 (pointer added
-  there); its section 3 "STEP pins sit on one GPIO port (build.rs
+* The G0 precise-ring design's "Is not: For STM32H7
+  (which has precise-dma)": this proposal adds the H7; its "STEP pins sit on one GPIO port (build.rs
   enforced)" becomes a G0 case of section 3 here.
 * `docs/decisions.md` (step output row): it said "precise-ring ... G0
   only"; the user's decision of 2026-12-14 (H7 allowed, 10 kHz) is

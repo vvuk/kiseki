@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Firmware built on another machine (`docs/remote-fw-build-proposal.md`
-//! section 5, K-786): `build-request` on a printer package, `build` of the
+//! Firmware built on another machine (K-786): `build-request` on a printer package, `build` of the
 //! request zip on a desktop package, `import` of the images zip, and
 //! `flash` of the imported images without cargo; the refusals of each
 //! step. The builds use a cargo stand-in, except

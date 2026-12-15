@@ -4,7 +4,7 @@
 
 //! The daemon core on the simulated Ender 3 config, in virtual time,
 //! driven through in-process clients (`LocalClient`): no sockets, no real
-//! time, deterministic (`docs/daemon-proposal.md`, section 8).
+//! time, deterministic.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{

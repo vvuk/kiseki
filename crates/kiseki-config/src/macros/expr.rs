@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The expression language of extended G-code (`docs/extensions-proposal.md`
+//! The expression language of extended G-code (`docs/proposals/extensions-proposal.md`
 //! section 4.3): lexer, parser with the type check (at config load) and
 //! evaluator (when the line runs).
 //!
@@ -103,7 +103,7 @@ pub use super::number::Num;
 
 /// A live state name (`printer.`), read when the expression is evaluated.
 /// The names are the object model's paths
-/// (`docs/api-object-model-proposal.md` section 7): an object's id and one
+/// (`docs/proposals/api-object-model-proposal.md` section 7): an object's id and one
 /// leaf of its kind's schema, so every field of every object is a name.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StateRef {

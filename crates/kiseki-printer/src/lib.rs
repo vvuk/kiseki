@@ -4,7 +4,7 @@
 
 //! `ks-printer`: one long-running process per printer that owns the
 //! machine, accepts commands from several clients at once, runs one print
-//! job at a time and publishes state (`docs/daemon-proposal.md`).
+//! job at a time and publishes state.
 //!
 //! Slices 1 and 2: a simulated printer ([`sim_source`]) or the config's
 //! real devices ([`real_source`]); bring-up retried while no device

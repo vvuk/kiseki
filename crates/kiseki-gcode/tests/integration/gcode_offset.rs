@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The live G-code offset (`docs/gcode-offset-proposal.md` section 8) on
+//! The live G-code offset on
 //! the simulated Ender 3 in virtual time: the target rule (a change rides
 //! on the next move naming any of X/Y/Z), G90/G91, G92, M114, homing and
 //! force-move, MOVE=1, limits, the bed mesh looked up at the shifted XY,

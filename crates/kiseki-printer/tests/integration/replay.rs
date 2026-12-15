@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-printer replay` (`docs/monitor-in-daemon-proposal.md` slice 3):
+//! `ks-printer replay`:
 //! a recording served with the daemon's feed code and the web app's files:
 //! the `monitor` record says `replay`, then hello, backlog, `backlog_end`;
 //! `ended` comes when the recording is over; `/monitor/history` answers

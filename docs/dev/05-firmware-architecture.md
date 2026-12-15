@@ -16,7 +16,7 @@ on I2C and the coil thermistor. See [`docs/rp2040.md`](../rp2040.md).
 
 References: [`fw/README.md`](../../fw/README.md) for behaviour notes and
 measurements, and
-[`docs/firmware-contexts-proposal.md`](../firmware-contexts-proposal.md)
+[`docs/proposals/firmware-contexts-proposal.md`](../proposals/firmware-contexts-proposal.md)
 for the design of the context split.
 
 ## The three cores

@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The device's `bridge "can" interface=` node (docs/can-bridge-proposal.md,
-//! slice 3): validation against the board file and the derived build option.
+//! The device's `bridge "can" interface=` node: validation against the
+//! board file and the derived build option.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_board::build_options::OptionKey;

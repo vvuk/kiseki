@@ -7,7 +7,7 @@ one-shot command (`check`, `run`, `exec`), through the same core.
 debug tool, which talks to one device without a printer config.
 
 API tokens and extensions are designed but not built
-([`docs/extensions-and-api.md`](../extensions-and-api.md)). The object
+([`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md)). The object
 model is built ("State and sessions" below), except extensions
 publishing into it.
 
@@ -399,7 +399,7 @@ the commands that are waiting.
 configured thing (`heaters.bed`, `fans.part`, `toolheads.t0`, ...) plus
 singletons (`daemon`, `machine`, `motion`, `toolhead`, `job`, ...), each
 of a kind with a fixed set of fields
-([`docs/api-object-model-proposal.md`](../api-object-model-proposal.md)).
+([`docs/proposals/api-object-model-proposal.md`](../proposals/api-object-model-proposal.md)).
 The kinds are structs in `kiseki-api` (`objects.rs`); the model is built
 from the publisher's look by one builder per kind (`model.rs`) at least
 every 250 ms and after every command. The typed state document is a view
@@ -434,17 +434,15 @@ the new config.
 **Eddy calibration** (`eddy.rs`). `eddy.start`, `eddy.status`,
 `eddy.accept` and `eddy.abort` run a calibration session. During a session
 the machine layer refuses X/Y motion, and Z is brought to the bed with
-`machine.force_move`
-([`docs/eddy-calibration-daemon-proposal.md`](../eddy-calibration-daemon-proposal.md)).
+`machine.force_move`.
 
 **The live G-code offset.** `SET_GCODE_OFFSET` and the immediate
 `gcode_offset.set` and `gcode_offset.adjust` requests keep one user offset
 per daemon session, separate from `G92`. The G-code layer adds it to every
-move target, before bed-mesh compensation
-([`docs/gcode-offset-proposal.md`](../gcode-offset-proposal.md)).
+move target, before bed-mesh compensation.
 
 **Speed and flow factors** (K-685,
-[`docs/explicit-actions-proposal.md`](../explicit-actions-proposal.md)
+[`docs/proposals/explicit-actions-proposal.md`](../proposals/explicit-actions-proposal.md)
 "As built: slice 2"). `kiseki_gcode::MotionFactors` is a second session
 cell built like the offset: `M220 S`/`M221 S` lines of any stream write
 it when they are read, `factors.set {speed?, flow?}` (percent, 1 to 1000)
@@ -463,7 +461,7 @@ limits and a cold extrusion, queueing nothing), then `wait_idle`. It goes
 around the console interpreter, so the console's `G90`/`G91`, its G-code
 E and its offset bookkeeping are untouched and no G-code offset applies.
 `heater.set_target` and `fan.set` are output actions (K-683,
-[`docs/explicit-actions-proposal.md`](../explicit-actions-proposal.md)
+[`docs/proposals/explicit-actions-proposal.md`](../proposals/explicit-actions-proposal.md)
 "As built: slice 1"): the intake refuses them by state from the published
 snapshot and `live` (never the machine lock), checks the name and range
 against the config, and hands them to the `daemon-actions` thread with
@@ -493,8 +491,7 @@ which turns every heater off as every fault does; already faulted, answered
 `fault`. Idle: `Machine::turn_off_heaters`. Test hook
 `DaemonHandle::hold_commands` (feature `test-hooks`) lines commands up in
 the queue with nothing running, `hold_after_command` holds the command
-thread between an answer and the command's end ([`docs/daemon-front-door-proposal.md`](../daemon-front-door-proposal.md)
-section 14).
+thread between an answer and the command's end.
 
 ### Files and the job journal
 
@@ -566,8 +563,7 @@ The TypeScript types of the web pages are checked against the Rust types
 through a fixture (`crates/kiseki-api/tests/fixture.rs`,
 `web/src/lib/api/schema-check.ts`).
 
-References: [`docs/daemon-proposal.md`](../daemon-proposal.md),
-[`docs/binaries-proposal.md`](../binaries-proposal.md) and the user
+Reference: the user
 guide's [Running Kiseki](../user/06-running-kiseki.md).
 
 ## Virtual time

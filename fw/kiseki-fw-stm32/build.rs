@@ -322,7 +322,7 @@ fn main() {
             );
             format!("*(.bss.*{n} .bss.*{n}.* .bss.*{n}17h*)")
         };
-        // precise-ring (docs/h7-precise-ring-proposal.md section 4): the
+        // precise-ring (docs/proposals/h7-precise-ring-proposal.md section 4): the
         // event ring, the player's state and its statistics beside the
         // motion statics (single-cycle, CPU only), an ASSERT each.
         let (ring, ring_asserts) = if opt(OptionKey::StepOutput).as_deref() == Some("precise-ring")
@@ -430,17 +430,17 @@ fn main() {
     if ram_tick {
         println!("cargo::rustc-cfg=tick_in_ram");
     }
-    // Step output (bean ksk-3kkc, docs/step-timing-proposal.md): `burst`
+    // Step output (bean ksk-3kkc): `burst`
     // (default: every sample's steps as one burst in the motion tick),
     // `precise-interrupt` (G0 only: steps placed inside the tick, played by the TIM2
     // compare interrupt; motion tick 5 kHz), `precise-ring` (G0 and H7:
     // the motion tick merges every motor's steps into a ring of BSRR
     // writes a minimal TIM2 compare interrupt plays, `precise_ring.rs`,
-    // docs/g0-precise-ring-proposal.md, K-736, and
-    // docs/h7-precise-ring-proposal.md, K-764; motion tick 5 kHz on the
+    // K-736, and
+    // docs/proposals/h7-precise-ring-proposal.md, K-764; motion tick 5 kHz on the
     // G0, 10 kHz on the H7) or
     // `precise-dma` (H7 only: timer-paced DMA playback of per-port rings,
-    // `precise_dma.rs`, docs/h7-dma-step-output-proposal.md; motion tick
+    // `precise_dma.rs`; motion tick
     // 20 kHz).
     let step_output = opt(OptionKey::StepOutput);
     let (precise_interrupt, precise_ring, precise_dma) = match step_output.as_deref() {
@@ -506,7 +506,7 @@ fn main() {
         println!("cargo::rustc-cfg=step_precise_interrupt");
     }
     // (The H7 has no tick-in-ram: its code runs from flash through the
-    // I-cache, docs/h7-precise-ring-proposal.md decision 3.)
+    // I-cache, docs/proposals/h7-precise-ring-proposal.md decision 3.)
     if event_irq && !ram_tick && family == Family::G0 {
         println!(
             "cargo::warning=step-output \"{}\" without tick-in-ram: the step event interrupt runs from flash (wait states; not the measured configuration)",
@@ -894,7 +894,7 @@ fn main() {
             device.link.name, board.id
         )),
     }
-    // The USB-to-CAN bridge (docs/can-bridge-proposal.md): the board's CAN
+    // The USB-to-CAN bridge: the board's CAN
     // link named by `can-bridge` as a gs_usb interface beside the USB
     // link (`cfg(can_bridge)`, `can_bridge.rs`). No build-time bit rate: the
     // OS sets it (`can-bitrate` is not used by the bridge).
@@ -1275,8 +1275,7 @@ fn main() {
     if shared_sensor_dma {
         println!("cargo::rustc-cfg=shared_sensor_dma");
     }
-    // Accelerometer (`accelerometer` on the bus `spi-bus` names;
-    // docs/resonance-measurement-proposal.md "As built: slice 5"): the
+    // Accelerometer (`accelerometer` on the bus `spi-bus` names): the
     // accelerometer task (the board resource's chip) and its SPI bus, only
     // in an image built for it. STM32G0 and STM32F103 (SPI2) only;
     // `tables::accelerometer` refuses the H7 (no H7 board has a sensor
@@ -1423,7 +1422,7 @@ fn main() {
     // their input slots unavailable, so before render).
     // precise-ring images: a STEP mirror may be on any STEP port (its
     // word in the ring's events, decision 7 of
-    // docs/h7-precise-ring-proposal.md); the parsed list goes to
+    // docs/proposals/h7-precise-ring-proposal.md); the parsed list goes to
     // `tables::precise_ring_bits` below.
     println!("cargo::rustc-check-cfg=cfg(step_mirror)");
     let mut mirror_pins: Vec<kiseki_fw_support::tables::MirrorPin> = Vec::new();
@@ -1599,7 +1598,7 @@ fn main() {
     // pins out of the input table.
     kiseki_fw_support::tables::driver_spi(&mut res, family)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
-    // The driver table (docs/driver-table-proposal.md section 2): per motor,
+    // The driver table: per motor,
     // its register-bus driver from the board file and the socket modules
     // (`socket-modules`, which `cargo fw` derives from the
     // printer config's stepper `driver` lines). Rendered as `DRIVER`,

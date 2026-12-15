@@ -4,8 +4,7 @@
 
 //! Plain-text renderings of API values for terminals: the one-shot
 //! `ks-printer run` progress line and `ks` (status, temps,
-//! job lines, events, batches; `docs/binaries-proposal.md` section 2,
-//! "Progress output", and section 6). Pure formatting, no I/O.
+//! job lines, events, batches). Pure formatting, no I/O.
 
 use crate::{
     BatchFailure, BatchStats, Event, HeaterHold, HeaterState, JobStatus, Level, LinkCounters,

@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Z tilt with the eddy probe as the Z endstop (bed probing slice b,
-//! `docs/bed-probing-proposal.md`) on the simulated eddy Trident
+//! Z tilt with the eddy probe as the Z endstop (bed probing slice b) on the simulated eddy Trident
 //! (`configs/sim/trident-eddy.kdl`: three Z motors on the Manta, the coil on
 //! the EBB36 20 mm behind the nozzle, readings at `lift` 3), in virtual
 //! time: convergence, noise, every guard of the switch path (max-correction,

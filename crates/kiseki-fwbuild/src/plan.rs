@@ -67,8 +67,7 @@ pub struct Plan {
     pub frame_check: bool,
 }
 
-/// What `plan` says of a test config (`docs/fw-test-configs-proposal.md`
-/// 4.2).
+/// What `plan` says of a test config.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestInfo {
     /// The header's `clippy`.

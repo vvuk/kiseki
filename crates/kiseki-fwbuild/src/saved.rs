@@ -20,7 +20,7 @@
 //! the directories sort by age and a new release unpacked over an old one
 //! starts an empty one.
 //!
-//! The key (format 2, `docs/remote-fw-build-proposal.md` 4.2) holds
+//! The key (format 2) holds
 //! everything that goes into the image, not only the build hash (which
 //! leaves out the device id and most bench options, K-737 review finding
 //! 2): the firmware [`crate::source`] id, board, every file of the board's

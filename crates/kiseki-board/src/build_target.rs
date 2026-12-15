@@ -6,7 +6,7 @@
 //! feature and profile build the image for a board file's `mcu`.
 //!
 //! One table, read by every firmware `build.rs` (and by the firmware build
-//! tool of `docs/firmware-build-proposal.md`), so a build script and the tool
+//! tool), so a build script and the tool
 //! cannot disagree. The table is data only: per-family code generation
 //! (RAM, ports, reserved timers) stays in `kiseki-fw-support`.
 
@@ -104,7 +104,7 @@ pub(crate) fn h7_bridge_part(chip: &str) -> bool {
 }
 
 /// Why no firmware for `chip` (a board file `mcu`) can be the host's
-/// USB-to-CAN bridge (`docs/can-bridge-proposal.md`), or `None` when one
+/// USB-to-CAN bridge, or `None` when one
 /// can. The one rule both sides read: the firmware build scripts
 /// (`kiseki_fw_support::chip::can_bridge_refusal`, for `can-bridge`)
 /// and the printer config's derivation of the build options (a `bridge`
@@ -121,11 +121,10 @@ pub fn can_bridge_refusal(chip: &str) -> Option<String> {
         Some(ChipFamily::H7) if h7_bridge_part(chip) => None,
         Some(ChipFamily::H7) => Some(format!(
             "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only ({chip} is another H7 part; \
-             its FDCAN and OTG facts are not checked; docs/can-bridge-proposal.md)"
+             its FDCAN and OTG facts are not checked)"
         )),
         Some(ChipFamily::G0) => Some(format!(
-            "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only ({chip} is an STM32G0; \
-             docs/can-bridge-proposal.md)"
+            "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only ({chip} is an STM32G0)"
         )),
         // A bridge is USB and CAN at once, which the F103 cannot run.
         Some(ChipFamily::F1) => usb_can_refusal(chip, true, true),

@@ -6,15 +6,14 @@ links, clocks, heaters, events. Bean ksk-5pdk.
 User decisions (2026-11-28): the host renders nothing and spends as close
 to nothing as possible on the monitor; there is a terminal UI (useful over
 ssh) and a web UI with real charts (part 2: `web/`, see "Web UI" below).
-Decided by the user on 2026-12-11 (`docs/monitor-in-daemon-proposal.md`):
+Decided by the user on 2026-12-11:
 the feed runs **in the daemon process** and is served on its TCP port;
 the terminal UI and recording are `ks monitor`; a recording is
 served by `ks-printer replay`. There is no `kiseki-monitor` binary and
 no raw telemetry socket any more (slice 3). This page describes what is
 built.
 
-The tap is a **diagnostic stream, not the host's public API**
-(`docs/extensions-and-api.md`): fields may change with any release.
+The tap is a **diagnostic stream, not the host's public API**: fields may change with any release.
 
 ## Parts
 

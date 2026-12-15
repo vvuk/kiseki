@@ -1330,7 +1330,7 @@ pub fn hal_interrupt_config(config: &mut embassy_stm32::Config) {
 
 /// The priority scheme of this build (`kiseki_fw_support::irq_prio`):
 /// burst and precise-dma SysTick 0, every line 2; precise-ring (the G0's
-/// timed scheme, `docs/h7-precise-ring-proposal.md` section 5) TIM2 (the
+/// timed scheme, `docs/proposals/h7-precise-ring-proposal.md` section 5) TIM2 (the
 /// step event interrupt, NVIC position 28, RM0433 Rev 9 Table 147,
 /// p. 754) 0, SysTick 1, every other line 2.
 #[cfg(not(step_event_irq))]

@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The two halves of a device build hash (user decision 2026-12-10, K-622;
-//! `docs/firmware-build-proposal.md` "Build hash, as revised").
+//! The two halves of a device build hash (user decision 2026-12-10, K-622).
 //!
 //! The 64-bit hash an image reports in identify (`Identity::build_hash`,
 //! `DeviceInfo::board_hash`) is one `u64` on the wire. Its upper 32 bits are

@@ -1401,7 +1401,7 @@ fn a_bootloader_flash_size_is_refused() {
     assert!(e.contains("flash-size"), "{e}");
 }
 
-/// `bridge "can"` (docs/can-bridge-proposal.md): `can-bridge` is derived
+/// `bridge "can"`: `can-bridge` is derived
 /// from the config, in printer-config and board mode alike, for the chip
 /// the bridge firmware exists for (the STM32H723); any other chip is
 /// refused with the firmware build scripts' own reason (so no image claims

@@ -133,8 +133,7 @@ fn main() {
     if opt(OptionKey::SpiBus).is_some_and(|v| v.trim() != "off") {
         fail(
             "`spi-bus`: the RP2040 image has no SPI bus (no SPI stepper driver; the \
-             accelerometer is read by the STM32G0 and STM32F103 firmware only so far, \
-             docs/resonance-measurement-proposal.md slice 7)",
+             accelerometer is read by the STM32G0 and STM32F103 firmware only so far)",
         );
     }
     // No CAN on the RP2040: an image must not claim the bridge (in the

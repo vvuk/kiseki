@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Accelerometer stream state (HAL-independent;
-//! `docs/resonance-measurement-proposal.md` 3.3, 3.4 and 4).
+//! Accelerometer stream state (HAL-independent).
 //!
 //! Nothing here touches the bus and nothing runs in the motion interrupt:
 //! everything is L's (thread mode). Board code runs an accelerometer task
@@ -28,7 +27,7 @@
 //! live in the board's [`crate::LedPort`] (decision 5: an image without the
 //! sensor is the size it was before the module existed).
 //!
-//! What a stream can delay (`docs/resonance-measurement-proposal.md` 13.1):
+//! What a stream can delay:
 //! no batch is made while a trigger is armed (a start is refused, an arm
 //! ends the stream and drops its unsent batches), so `Triggered` and
 //! `TriggerAlive` never queue behind one. A batch goes only into an empty
@@ -56,8 +55,7 @@ use kiseki_proto::{
     AccelConfig, AccelStatus, Tick, VarSeq, tick_diff,
 };
 
-/// Accelerometers fw-core handles per device (the first build: one,
-/// `docs/resonance-measurement-proposal.md` 3.7).
+/// Accelerometers fw-core handles per device (the first build: one).
 pub const MAX_ACCELS: usize = 1;
 
 /// The board's accelerometers. Every item has a default (none).

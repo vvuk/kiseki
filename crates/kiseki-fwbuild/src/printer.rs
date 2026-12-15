@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Printer-config mode: one device of a printer config becomes the build
-//! options of its image (`docs/firmware-build-proposal.md` sections 2 to 4).
+//! options of its image.
 //!
 //! The config is read with [`PrinterConfig::load_firmware`]: the devices, the
 //! declared buses and their users' bus facts, and the `neopixel` nodes,

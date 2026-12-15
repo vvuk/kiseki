@@ -161,7 +161,7 @@ fn background_service_keeps_clocks_fresh() {
     sim.stop();
 }
 
-/// Slice 4 (`docs/firmware-build-proposal.md` section 6): an image built with
+/// Slice 4: an image built with
 /// no firmware options (a direct build without the
 /// `KISEKI_*` variables) is refused with a text that says so and what the
 /// config asks for; the whole message, in virtual time.
@@ -320,7 +320,7 @@ fn a_refused_later_device_leaves_earlier_ones_untouched() {
 /// `on_fault` is reached in pass 2 when bring-up goes on: the control case
 /// reports it; with device 1 refused, nothing is cleared on device 0 and
 /// the fault stays on the board for the next bring-up that passes pass 1
-/// (`docs/daemon-proposal.md` section 13).
+///.
 #[test]
 fn a_refused_later_device_leaves_an_ordinary_fault_uncleared() {
     let cfg = config("corexy-4z-ebb36.kdl");

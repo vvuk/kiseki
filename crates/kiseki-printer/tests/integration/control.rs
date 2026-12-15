@@ -4,7 +4,7 @@
 
 //! `config.reload` (and its SIGHUP path), `machine.abort`, `queue.clear`
 //! and `log.get` on the simulated Ender 3 config, in virtual time, through
-//! in-process clients (`docs/daemon-proposal.md`, section 14).
+//! in-process clients.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_api::{

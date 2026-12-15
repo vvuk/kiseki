@@ -95,8 +95,8 @@ reverse.
 ## Precisely timed steps
 
 Two build options place steps at their proper instants inside each motion
-tick instead of in a burst. The design is
-[`docs/step-timing-proposal.md`](../step-timing-proposal.md).
+tick instead of in a burst. Their rules are in
+[`docs/motion.md`](../motion.md).
 
 On the STM32H7, `firmware { step-output "precise-dma" }` plays per-port
 rings of BSRR words through timer-paced DMA, one word per microsecond,
@@ -177,7 +177,7 @@ Three kinds of bus exist:
 | SPI (TMC5160), one chip select per driver: a soldered `cs=` or a socket module's comm pin, push-pull high from boot | Octopus and Manta sockets with a `tmc5160` module, Sovol Zero main board X/Y; only when the config declares the bus | `driver_spi.rs`, `kiseki_fw_support::soft_spi` ([tmc5160.md](../tmc5160.md)) |
 
 A socket's module is a build fact (the image's driver table, from the
-printer config's `socket-modules`; `docs/driver-table-proposal.md`): like
+printer config's `socket-modules`): like
 a soldered driver, its motor is gated from boot until configured, and
 bring-up sets up every driver alike (there is no attach). A module fitted
 where the config says `plain` or nothing has no entry: never addressed,

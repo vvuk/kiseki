@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  // Resonance measurement (docs/resonance-measurement-proposal.md slice 6):
+  // Resonance measurement:
   // check, measure X or Y, the result with its plot and candidates, the
   // config text and "apply now". The daemon owns the measurement and its
   // numbers; this page shows them.

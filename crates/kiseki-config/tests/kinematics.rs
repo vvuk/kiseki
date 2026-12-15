@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The [`KinematicsModel`] contract, written once over `K:
-//! KinematicsModel` (`docs/kinematics-trait-proposal.md` section 8) and
+//! KinematicsModel` and
 //! run for the linear kinematics of the repo's cartesian, CoreXY 3-Z and
 //! CoreXY 4-Z configs and an explicit cartesian with two Z motors, both
 //! through the [`Kinematics`] enum and on its [`Linear`] variant directly.

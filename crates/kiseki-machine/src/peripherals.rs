@@ -208,7 +208,7 @@ pub(crate) struct Peripherals {
     /// A heater calibration runs (`Machine::calibrate_heater_with`): the
     /// heater it drives and the fan it records with, if any. Marked and
     /// cleared under the machine lock; an output action on either is
-    /// refused while set (`docs/explicit-actions-proposal.md` section 6).
+    /// refused while set (`docs/proposals/explicit-actions-proposal.md` section 6).
     pub calibrating: Option<(usize, Option<usize>)>,
 }
 

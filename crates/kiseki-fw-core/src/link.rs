@@ -8,7 +8,7 @@
 //! rings, driver and eddy probe jobs, eddy probe sampling and batches, input
 //! configuration, and the single publisher of `Fault` records (user
 //! decision 2026-11-28) and of H's messages
-//! (`docs/firmware-contexts-proposal.md` sections 2 and 3).
+//! (`docs/proposals/firmware-contexts-proposal.md` sections 2 and 3).
 //!
 //! Requests owned by M or H are forwarded as commands; the owner answers.
 //! Nothing L does for a request needs M to be held off: decode, checks
@@ -1844,7 +1844,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
     }
 
     /// Every stream off (halt, fault clear, host link lost, host-loss
-    /// timeout, a latched fault): `docs/resonance-measurement-proposal.md` 4.
+    /// timeout, a latched fault).
     fn stop_accels<H: LinkHal>(hal: &mut H) {
         if let Some(port) = hal.accel_port() {
             for st in port.accels.iter_mut() {

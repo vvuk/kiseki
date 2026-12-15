@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-api`: the wire types of the daemon API (`docs/daemon-proposal.md`,
-//! section 4), the single source of its schema. No I/O.
+//! `kiseki-api`: the wire types of the daemon API, the single source of its schema. No I/O.
 //!
 //! One JSON message per line (Unix socket) or per text frame (WebSocket):
 //!
@@ -105,7 +104,7 @@ pub const MAX_UPLOAD: u64 = 256 << 20;
 /// `GET`: the build request zip of the daemon's printer config, made by
 /// its release package's `ks-fw build-request` (`application/zip`). `404`
 /// [`ErrorCode::Unavailable`] outside a release package
-/// (`docs/remote-fw-build-proposal.md` section 6).
+///.
 pub const FIRMWARE_REQUEST_PATH: &str = "/api/firmware/request";
 /// `PUT` with an images zip as the body (a `Content-Length`, or chunked):
 /// handed to the package's `ks-fw import`; answers a [`FirmwareImport`].
@@ -176,7 +175,7 @@ pub fn default_socket() -> Option<std::path::PathBuf> {
 pub const NO_DEFAULT_SOCKET: &str =
     "XDG_RUNTIME_DIR is not set, so there is no default socket: give the socket path";
 
-/// How a method is served (`docs/daemon-proposal.md`, section 3).
+/// How a method is served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Class {
@@ -186,7 +185,7 @@ pub enum Class {
     /// Acts now, never waits for the queue.
     Immediate,
     /// Sets a machine output or a live value apart from every G-code
-    /// stream (`docs/explicit-actions-proposal.md`): never waits for the
+    /// stream (`docs/proposals/explicit-actions-proposal.md`): never waits for the
     /// queue or a running command; answered when applied (an output waits
     /// only while an operation holds the machine, such as a homing).
     Action,
@@ -490,7 +489,7 @@ pub struct HeaterCalibrateParams {
 }
 
 /// `resonance.check` / `resonance.measure` parameters
-/// (`docs/resonance-measurement-proposal.md` 3.8): the axis, and values that
+///: the axis, and values that
 /// may only narrow the config's `resonance-test` (anything else is refused).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -706,7 +705,7 @@ pub enum Call {
     JobObjects,
     /// `job.exclude_object` -> [`Ack`]: exclude one object of the running
     /// (or paused) job, by its exact name; the rules of the G-code
-    /// `EXCLUDE_OBJECT` (`docs/exclude-object-proposal.md` section 4.3).
+    /// `EXCLUDE_OBJECT`.
     JobExcludeObject(ExcludeObjectParams),
     /// `estop` -> [`EstopResult`].
     Estop,

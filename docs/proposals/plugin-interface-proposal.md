@@ -9,8 +9,7 @@ the host, replacing sections 5.4 and 6 of
 Sources: [extensions-proposal.md](extensions-proposal.md) (the extension
 host, sessions, lockstep; slice 1 built, the rest not),
 [api-object-model-proposal.md](api-object-model-proposal.md) section 7.6,
-[resonance-measurement-proposal.md](resonance-measurement-proposal.md)
-sections 3.5, 15 and 19, [decisions.md](decisions.md) "Extensions and
+the resonance measurement code, [decisions.md](../decisions.md) "Extensions and
 macros" and "Design intentions", the phase-correction proposal, and for
 Shake&Tune only its README and the command list of its documentation
 index (what it does for the user; none of its code was read).
@@ -295,7 +294,7 @@ What the host guarantees and enforces, so the stage does not have to:
   uncorrected move, never a wrong one.
 - The adaptive cubic fitter of the draft's 5.1 is host code and serves
   every `motor-offset` stage.
-- **Motor groups** (user, 2026-12-14; `docs/motor-groups-proposal.md`
+- **Motor groups** (user, 2026-12-14; `docs/proposals/motor-groups-proposal.md`
   section 3, K-809): a joined group has one step stream, so a stage on a
   motor of a grouped kinematics role is refused at configure, with an
   error naming the role and pointing to its opt-out (`group=#false`).

@@ -6,7 +6,7 @@
 //! sent. Pure: a selection, the last values sent, and the difference
 //! against a fresh [`crate::view::Objects`].
 //!
-//! Moonraker's contract (`docs/moonraker-shim-proposal.md` section 5.3):
+//! Moonraker's contract:
 //! `printer.objects.query` and `.subscribe` answer with a **full**
 //! snapshot of the fields asked for; afterwards every change of those
 //! fields goes out as `notify_status_update [delta, eventtime]`, where

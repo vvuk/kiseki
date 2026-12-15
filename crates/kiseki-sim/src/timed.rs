@@ -8,7 +8,7 @@
 //! (`kiseki_fw_support::step_interval`: filler, per-motor queues, the
 //! event handler) or precise-ring (`kiseki_fw_support::step_event_ring`:
 //! the merger, the event ring, the ring player; the G0's one STEP port or
-//! the H7's several, `docs/h7-precise-ring-proposal.md`). Selected by
+//! the H7's several, `docs/proposals/h7-precise-ring-proposal.md`). Selected by
 //! [`crate::SimConfig::step_output`]; the burst recording stays the
 //! default.
 //!
@@ -84,18 +84,17 @@ pub enum SimStepOutput {
     /// ([`crate::SimOutputs::step_log`]).
     #[default]
     Burst,
-    /// Precisely timed steps (`docs/step-timing-proposal.md`).
+    /// Precisely timed steps.
     PreciseInterrupt(SimTimedSpec),
     /// Precisely timed steps merged into one event ring in the motion
     /// tick and played by a minimal compare interrupt
-    /// (`docs/g0-precise-ring-proposal.md`, `docs/h7-precise-ring-
-    /// proposal.md`). A simulated printer gives it to its STM32G0 and
-    /// STM32H7 devices (the H7 ones with [`SimTimedSpec::h7`]), as the
+    /// (`docs/proposals/h7-precise-ring-proposal.md`). A simulated printer
+    /// gives it to its STM32G0 and STM32H7 devices (the H7 ones with [`SimTimedSpec::h7`]), as the
     /// firmware builds it for those; [`SimTimedSpec::handler_late`]
     /// delays every player entry.
     PreciseRing(SimTimedSpec),
     /// Precise steps by DMA playback of per-port rings
-    /// (`docs/h7-dma-step-output-proposal.md`; [`crate::precise_dma`]).
+    /// ([`crate::precise_dma`]).
     /// A simulated printer gives it to its STM32H7 devices only, as the
     /// firmware builds it for those only.
     PreciseDma(crate::precise_dma::SimDmaSpec),

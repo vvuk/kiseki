@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The firmware source id (K-785, `docs/remote-fw-build-proposal.md` 4.1):
+//! The firmware source id (K-785):
 //! the same for a checkout and a release package of the same source,
 //! vendored or not; changed by any edit of the source; blind to build
 //! output, `fw/vendor` and what is not firmware source.

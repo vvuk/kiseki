@@ -150,7 +150,7 @@ gcode-macro "OTHER" restore-modes=#false visible=#false group="calibration" {
     assert!(!calls(&c, "G1 X1"));
 }
 
-/// OM0 (`docs/api-object-model-proposal.md` section 7.2): every state
+/// OM0 (`docs/proposals/api-object-model-proposal.md` section 7.2): every state
 /// name is the object model's path; each old name is a load error that
 /// names its new one (no aliases).
 #[test]
@@ -1118,7 +1118,7 @@ fn computed_line_text_escapes_values_in_quotes() {
     assert_eq!(s, "T=\"q\\\"q\\\\r\" U=q\"q\\r");
 }
 
-/// OM1b (`docs/api-object-model-proposal.md` sections 7.4 and 7.8 item 6):
+/// OM1b (`docs/proposals/api-object-model-proposal.md` sections 7.4 and 7.8 item 6):
 /// every leaf of every object of the config's model is a macro name with
 /// the schema's type, `printer.toolheads.t0.*` beside `printer.toolhead.*`;
 /// a name that is no schema path is a load error saying what exists.

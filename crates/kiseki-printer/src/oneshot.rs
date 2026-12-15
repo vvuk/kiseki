@@ -4,7 +4,7 @@
 
 //! The one-shot commands of `ks-printer` (`run FILE`, `exec LINE...`)
 //! as library functions over an in-process [`LocalClient`]
-//! (`docs/binaries-proposal.md` sections 2, 3 and 8; slice 1).
+//!.
 //!
 //! The binary brings the daemon core up with no listener, waits for the
 //! session ([`wait_ready`]), runs one of [`run_job`] or [`exec_lines`] and
@@ -110,7 +110,7 @@ fn note_lines(n: usize, last: &mut usize, out: &mut dyn FnMut(Out)) {
 }
 
 /// The hint added to a bring-up refused because another process owns a
-/// device (`docs/binaries-proposal.md` decision 6).
+/// device.
 pub const OWNED_HINT: &str =
     "hint: a running ks-printer owns this printer; send it commands with ks";
 

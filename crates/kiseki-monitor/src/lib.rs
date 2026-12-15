@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `kiseki-monitor`: the monitor's library (`docs/monitor.md`,
-//! `docs/monitor-in-daemon-proposal.md`). The daemon runs the feed
+//! `kiseki-monitor`: the monitor's library (`docs/monitor.md`). The daemon runs the feed
 //! in-process and serves it on its TCP port; `ks monitor` is the
 //! terminal client; `ks-printer replay` serves a recording. Nothing
 //! here reads the host's machine: the host only writes counters.

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The FDCAN side of the CAN bridge that needs no hardware
-//! (`docs/can-bridge-proposal.md`, slice 2; the firmware's driver is
+//! (the firmware's driver is
 //! `kiseki-fw-stm32/src/can_bridge.rs`): the message RAM layout of FDCAN1,
 //! the element formats, the controller's INIT/CCE sequences over a register
 //! trait, the timestamp extension, the bus state from the status registers

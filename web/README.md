@@ -6,8 +6,8 @@ Svelte 5 + TypeScript + Vite; charts with uPlot. Three sections
 (`#/control`, fed by `ks-printer`; `docs/user/06-running-kiseki.md`) and the
 calibration page (`#/calibration`, fed by `ks-printer`: one section per
 procedure in `src/lib/calibration/procedures.ts`: the eddy probe
-(`docs/eddy-calibration-daemon-proposal.md` section 15) and the resonance
-measurement (`docs/resonance-measurement-proposal.md` section 16)). Each page
+ and the resonance
+measurement). Each page
 talks to the server that served it. The monitor's feed (`/monitor/ws`,
 `/monitor/history`) is served by `ks-printer` itself, so every page
 works on the daemon's port (`ks-printer replay FILE` answers the same
@@ -18,7 +18,7 @@ message). `npm run dev` proxies `/api/` and `/monitor/` to the daemon. A configu
 meant to grow here as a further route.
 
 The control page and the calibration page read the daemon's object model
-(`docs/api-object-model-proposal.md`) through one store per connection,
+(`docs/proposals/api-object-model-proposal.md`) through one store per connection,
 `src/lib/api/objects.ts`: each part of a page says which objects it wants
 (`store.want(owner, {daemon: null, 'heaters.*': null, ...})`; `null` is
 every field, `collection.*` every member); the store lists the objects
@@ -33,7 +33,7 @@ The daemon has no `state` topic any more; `state.get` remains.
 The control page's buttons send one request per click and never re-send
 one (`src/lib/control/view.svelte.ts`); which are enabled follows the
 daemon's `summary` (`src/lib/control/controls.ts`, the table of
-`docs/daemon-front-door-proposal.md` section 5) and the daemon's refusal
+enable rules) and the daemon's refusal
 is shown in the banner. Jog (`machine.jog`, one at a time: disabled
 while one runs), per-axis home, heater targets and all off
 (`heater.set_target`, `heater.off_all`; all off enabled only while the

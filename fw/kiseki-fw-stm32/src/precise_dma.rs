@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Precise step output by DMA playback on the STM32H7 (`step-output
-//! "precise-dma"`, `docs/h7-dma-step-output-proposal.md`; H723 and H750).
+//! "precise-dma"`; H723 and H750).
 //!
 //! One ring of [`RING`] BSRR words per GPIO port that carries a STEP or
 //! DIR pin of a driven motor (`board::DMA_RING_PORTS`, at most five). TIM5

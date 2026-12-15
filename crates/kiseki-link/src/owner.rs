@@ -84,7 +84,7 @@ pub const USB_NAME_PREFIX: &str = "usb-Kiseki_Kiseki_device_";
 pub const USB_NAME_SUFFIX: &str = "-if00";
 /// Suffix of the CDC-ACM interface of a CAN bridge image: its gs_usb
 /// interface is interface 0, the CDC interfaces follow
-/// (`docs/can-bridge-proposal.md`, user decision 2026-12-08).
+/// (user decision 2026-12-08).
 pub const USB_NAME_SUFFIX_BRIDGE: &str = "-if01";
 /// Every suffix a Kiseki device's tty can have.
 pub const USB_NAME_SUFFIXES: &[&str] = &[USB_NAME_SUFFIX, USB_NAME_SUFFIX_BRIDGE];

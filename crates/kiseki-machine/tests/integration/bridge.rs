@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A mainboard as the host's CAN interface (`bridge "can"`,
-//! docs/can-bridge-proposal.md slice 3) in virtual time: bring-up waits for
+//! A mainboard as the host's CAN interface (`bridge "can"`) in virtual time: bring-up waits for
 //! the bridge's interface after the bridging device's link is up, checks
 //! that the interface is that device's by its USB strings, names a failed
 //! bridging device as the cause of a missing interface, and the toolhead's

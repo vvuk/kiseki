@@ -1,6 +1,6 @@
 [package]
 name = "kiseki-printer"
-description = "The Kiseki host daemon: owns the machine, serialises commands from several clients, runs one print job, publishes state (docs/daemon-proposal.md). Slices 1 and 2: real devices or a simulated printer."
+description = "The Kiseki host daemon: owns the machine, serialises commands from several clients, runs one print job, publishes state. Slices 1 and 2: real devices or a simulated printer."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

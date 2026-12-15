@@ -3,8 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `accelerometer` and `resonance-test`: the sensors of the resonance
-//! measurement and its limits (`docs/resonance-measurement-proposal.md`
-//! 3.7, decisions 3 and 4). Parsed and bounded here; the measurement is
+//! measurement and its limits. Parsed and bounded here; the measurement is
 //! `kiseki_machine::measure` (slice 4). The device carrying an accelerometer
 //! gets the firmware option `accelerometer` (`crate::firmware_options`,
 //! slice 5).
@@ -39,7 +38,7 @@ pub const MAX_CAN_SHARE: f64 = kiseki_proto::ACCEL_CAN_SHARE_PCT as f64 / 100.0;
 /// transmit path (1600 Hz at 1 Mbit/s, 25 %): above it, up to
 /// [`MAX_CAN_SHARE`], a stream is accepted with a warning that it is
 /// expected to lose samples until slice 5 measures the path on hardware
-/// (`docs/resonance-measurement-proposal.md` 13.1; ksk-dq4h). The
+/// (ksk-dq4h). The
 /// expectation and its loss figures come from the simulator's CAN model,
 /// which is deliberately pessimistic (two frame times per frame); they are
 /// not measurements: the real figures need slice 5's hardware test. A

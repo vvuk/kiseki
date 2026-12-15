@@ -28,8 +28,8 @@ pub const GUARD_SLOPE_LIMIT_PCT: f64 = 20.0;
 /// the default distance is [`default_guard_height`].
 pub const GUARD_HEIGHT_MAX: f64 = 1.0;
 
-/// `guard-slope` when not set, percent. PROPOSED (decision 3 of
-/// `docs/eddy-travel-guard-proposal.md`, not yet confirmed by the user):
+/// `guard-slope` when not set, percent. PROPOSED (not yet confirmed
+/// by the user):
 /// a round figure above the slope at which the Ender's nozzle meets a bed
 /// tied to Z 0 at the homing point (2.13 %), whose guard height (1.145 mm
 /// on every X/Y move, 1.186 mm on the descent) still fits every repo
@@ -58,7 +58,7 @@ pub fn default_guard_height(scan_height: f64, depth: f64) -> f64 {
 }
 
 /// The eddy travel guard's settings, `probing { guard-height; guard-slope }`
-/// (`docs/eddy-travel-guard-proposal.md`, "As built: slice 2"). Each has a
+///. Each has a
 /// default; per move the guard height is the larger of the distance and
 /// what the slope needs for that kind of move at its speed
 /// ([`TravelGuard::height_for`]). Only with an eddy probe as the Z
@@ -90,7 +90,7 @@ impl Default for TravelGuard {
 }
 
 /// What a guarded move adds to the slope rule
-/// (`docs/eddy-travel-guard-proposal.md`, "The slope rule"): `lead` (mm
+/// ("The slope rule"): `lead` (mm
 /// of horizontal distance the bed may rise over at the slope between what
 /// the coil reads and where the nozzle is) and `drop` (mm of height lost
 /// directly while stopping).

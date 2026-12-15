@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The resonance measurement's excitation (`docs/resonance-measurement-proposal.md`
-//! 3.5 and section 15): a chirped triangle wave of acceleration on one axis,
+//! The resonance measurement's excitation: a chirped triangle wave of acceleration on one axis,
 //! emitted straight into the per-motor segment generators (no lookahead, no
 //! shaping).
 //!

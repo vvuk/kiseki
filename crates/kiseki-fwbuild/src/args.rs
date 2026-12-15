@@ -33,7 +33,7 @@
 use kiseki_board::build_options::OptionKey;
 
 /// The generic firmware-option flags of the first board mode, removed
-/// (`docs/board-mode-config-proposal.md` 2.4, user decision 2026-12-02): each
+/// (user decision 2026-12-02): each
 /// is refused with the `--config-node` that says the same. The table lives
 /// in `kiseki-board`, which refuses the former option variables with it.
 pub use kiseki_board::build_options::FORMER_FLAGS as REMOVED_FLAGS;
@@ -85,7 +85,7 @@ pub struct Args {
     /// (set by [`crate::testcfg`], never by the command line).
     pub test_layer: Option<(std::path::PathBuf, String)>,
     /// Firmware built on another machine
-    /// (`docs/remote-fw-build-proposal.md`).
+    ///.
     pub remote: Option<Remote>,
 }
 
@@ -608,7 +608,7 @@ every device of the config (build: into --out DIR, or a release package's builds
 with an in-memory config of one device `main` on its first link, changed by --config-node \
 (docs/user/04-building-firmware.md).
 
-  test config mode (fw/test-configs/, docs/fw-test-configs-proposal.md): --test-config FILE, a \
+  test config mode (fw/test-configs/): --test-config FILE, a \
 .kdl file whose first node is `test-build board=\"<id or path>\"` (board mode; the rest of the \
 file is its config nodes) or `test-build config=\"<printer.kdl>\" device=\"<name>\"`; paths \
 are relative to the file. Children: `clippy`, `tick-code` (the checks scripts/check-fw.sh \
@@ -713,7 +713,7 @@ fn refuse_former(argv: &[String]) -> Result<(), String> {
         if let Some((_, node)) = REMOVED_FLAGS.iter().find(|(n, _)| *n == name) {
             return Err(format!(
                 "--{name} is gone: say it in the config: {node} \
-                 (with a printer config: edit the config; docs/board-mode-config-proposal.md)"
+                 (with a printer config: edit the config)"
             ));
         }
     }

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Precisely timed step output by per-motor step intervals
-//! (`docs/step-timing-proposal.md` sections 2, 3(a), 5; `docs/motion.md`
+//! (`docs/motion.md`
 //! "Step output"; mechanism DECIDED by the user on 2026-11-29, replacing
 //! the slot table of rounds A and B).
 //!

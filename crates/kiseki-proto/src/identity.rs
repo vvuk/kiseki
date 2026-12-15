@@ -515,7 +515,6 @@ pub struct Identity {
 /// and options built in the same directory are byte-identical
 /// (`fw/rustc-remap.sh`), so they have the same id; any change of code,
 /// data or build identity gives another one (up to a 2^-32 chance).
-/// `docs/firmware-build-proposal.md`, "Image id".
 ///
 /// On the wire 4 bytes, little-endian, fixed width (not a varint): the
 /// whole room the identify reply has after its frozen core

@@ -3,8 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Golden output of the kinematics, recorded on `main` before the
-//! kinematics seam (`docs/kinematics-trait-proposal.md` section 4, slice 0,
-//! Lific K-588). Six fixed simulator jobs in virtual time (on four
+//! kinematics seam. Six fixed simulator jobs in virtual time (on four
 //! configs; the Trident's split in three to keep each test short) and
 //! every segment request each simulated device receives is pinned per
 //! motor (stream start flag, with a stream start's tick and end flag,

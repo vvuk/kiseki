@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-fw build --printer URL` (`docs/remote-fw-build-proposal.md` section
-//! 6.4): the client of a printer daemon's firmware paths. [`fetch_request`]
+//! `ks-fw build --printer URL`: the client of a printer daemon's firmware paths. [`fetch_request`]
 //! gets the request zip (`GET /api/firmware/request`), [`upload_images`]
 //! sends the images zip (`PUT /api/firmware/images`) and turns the answer
 //! into the lines to print. The build between them is `ks-fw build

@@ -4,7 +4,7 @@
 
 //! A thin G-code layer over [`kiseki_machine::Machine`].
 //!
-//! Layering (`docs/extensions-and-api.md`): G-code is one front end of the
+//! Layering: G-code is one front end of the
 //! core API. Every command maps to machine calls; this crate parses words
 //! and keeps the modal state (absolute/relative, feed rate, G92 offsets,
 //! speed and flow factors). Moves go into the machine's print-time queue
@@ -2405,7 +2405,7 @@ impl Interpreter {
                 // A plugin's command (the dispatch table's plugin entries,
                 // from the manifests): no extension host serves one yet,
                 // so the call fails as a command, never a fault
-                // (`docs/plugin-interface-proposal.md` "As built: P1a").
+                // (`docs/proposals/plugin-interface-proposal.md` "As built: P1a").
                 if let Some((p, _)) = m.config().plugin_command(&name) {
                     return Err(MachineError::Refused(format!(
                         "{name}: plugin {} is not running",

@@ -117,8 +117,7 @@ printer is a mainboard that bridges USB to CAN, with the toolhead on that bus. T
 mainboard forwards CAN frames to the host, so it sees the stop broadcast itself
 and can act on it directly. The host is not in the stop path at all.
 
-**Not built.** The bridge design ([can-bridge-proposal.md](can-bridge-proposal.md),
-ksk-pg52) forwards frames only; the mainboard receiving and acting on the stop
+**Not built.** The bridge design (ksk-pg52) forwards frames only; the mainboard receiving and acting on the stop
 broadcast itself is blt-q5qq and ksk-zpqc, and the bridge's controller is off
 the bus while the host has the interface down. Until those land, a toolhead
 sensor reaches the mainboard's motors only **through the host**, and on a bridge
@@ -154,8 +153,7 @@ turns it into the local path.
 
 * **Decelerating stop.** Immediate stop gives the least overshoot and is safe at
   homing speeds. A ramped stop for high-speed triggers can be added as a parameter.
-  The eddy travel guard ([eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md),
-  slices 1 and 2 built on the simulator) makes this immediate stop at
+  The eddy travel guard (slices 1 and 2 built on the simulator) makes this immediate stop at
   probing and homing travel speeds (up to 200 mm/s probing, the
   kinematics' `max-velocity` for eddy Z homing's move to `xy-position`) and unhomes the stopped X/Y axes after a
   stop above a keep-homed speed (50 mm/s, a constant until measured)

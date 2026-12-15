@@ -3,8 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `job.objects` and `job.exclude_object` through the daemon on the
-//! simulated Ender 3, in virtual time (`docs/exclude-object-proposal.md`
-//! section 7, slice 2), on the reduced OrcaSlicer files in
+//! simulated Ender 3, in virtual time, on the reduced OrcaSlicer files in
 //! `configs/printers/`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 

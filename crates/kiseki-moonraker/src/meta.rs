@@ -13,7 +13,7 @@
 //! file) and `;Key: value` (Cura's header, and OrcaSlicer's header
 //! block). Every field is optional: what is not there is not answered.
 //! The field names are Moonraker's, because that is the API a front end
-//! reads (`docs/moonraker-shim-proposal.md` section 8.1); nothing here
+//! reads; nothing here
 //! is ported from its parser.
 //!
 //! Thumbnails are `; thumbnail begin <w>x<h> <size>` blocks of base64

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Plugins: the `plugin.kdl` manifest and the printer config's `plugin`
-//! node (`docs/plugin-interface-proposal.md` section 3, "As built: P1a").
+//! node (`docs/proposals/plugin-interface-proposal.md` section 3, "As built: P1a").
 //!
 //! The manifest is read when the config is parsed, before any plugin code
 //! runs (nothing here starts a process or loads a library). Its commands

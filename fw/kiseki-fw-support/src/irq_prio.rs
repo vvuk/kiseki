@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Interrupt priority scheme (`docs/firmware-contexts-proposal.md`
+//! Interrupt priority scheme (`docs/proposals/firmware-contexts-proposal.md`
 //! section 2, step 1 of its migration plan).
 //!
 //! Logical levels, the same on every chip family:
@@ -16,7 +16,7 @@
 //!
 //!
 //! **Timed step output** (`step-output "precise-interrupt"`, G0 only; bean
-//! ksk-3kkc, `docs/step-timing-proposal.md` section 3(a), user decision
+//! ksk-3kkc, user decision
 //! 2026-11-29): the step event interrupt (TIM2 compare) takes level 0
 //! and the motion tick moves to level 1 ([`Scheme::precise_interrupt`]):
 //!

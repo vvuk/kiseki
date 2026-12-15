@@ -4,7 +4,7 @@
 
 //! Measuring the bed at a point (`Machine::probe_point`, `probe.at`) with
 //! both probe kinds on the simulator, in virtual time
-//! (`docs/bed-probing-proposal.md`, `docs/host-architecture.md` "Probe at a
+//! (`docs/host-architecture.md` "Probe at a
 //! point"): the switch probe on the Voron Trident and the eddy probe on the
 //! Ender 3 fixture give the same bed-surface Z for the same bed relative to
 //! their homing points; the eddy probe's value, its refusals before motion,

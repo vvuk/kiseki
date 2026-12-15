@@ -5,7 +5,7 @@
 //! Telemetry tap (`docs/monitor.md`): a low-rate sampler that copies the
 //! machine's counters into [`kiseki_telemetry`] snapshots and hands them,
 //! with their JSON lines, to an in-process [`Sink`] (the daemon's monitor
-//! feed, `docs/monitor-in-daemon-proposal.md`). A diagnostic tap, not the
+//! feed). A diagnostic tap, not the
 //! public API.
 //!
 //! Cost and isolation:

@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Z tilt coarse steps (`docs/ztilt-coarse-level-proposal.md`, slice 1,
-//! ksk-kejx), in virtual time, with both probe kinds: the eddy fixture
+//! Z tilt coarse steps, in virtual time, with both probe kinds: the eddy fixture
 //! `configs/sim/trident-eddy.kdl` and the switch Trident
 //! `configs/printers/trident-manta-ebb36.kdl`, each also with the real
 //! Trident's limits (`max-correction 2`, `max-total-correction 4`,

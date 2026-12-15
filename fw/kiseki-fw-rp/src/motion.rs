@@ -5,7 +5,7 @@
 //! The motion interrupt and the two execution contexts, for a device
 //! without motors (`docs/rp2040.md`, "The eddy-probe-only device").
 //!
-//! The same split as the STM32 firmware (`docs/firmware-contexts-proposal.md`
+//! The same split as the STM32 firmware (`docs/proposals/firmware-contexts-proposal.md`
 //! step 3): fw-core's [`Shared`] state is split once at boot into
 //! `MotionCtx` (M and H), owned by the **SysTick exception** alone
 //! ([`MOTION`], an `IrqCell`: no lock), and `LinkCtx` (L) in thread mode

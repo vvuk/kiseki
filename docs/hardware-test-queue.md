@@ -111,7 +111,7 @@ them with this table; the deployed tree has only the new names:
 **A test that runs `ks-printer serve --config configs/printers/<x>.kdl ...` (bring-up
 from a config) needs an image built for that config**: `cargo fw
 configs/printers/<x>.kdl --device <name>`. The build hash an image reports folds
-in the firmware options (`docs/firmware-build-proposal.md` section 6), so a
+in the firmware options, so a
 generic-board image (`<board> --board ...`, the default image) is refused by the
 config's bring-up with `ERROR: device ... runs firmware that was not built for
 this config ...` (hardware test 223). Tests that talk to the board without a

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Exclude object (`docs/exclude-object-proposal.md`) on the simulated
+//! Exclude object on the simulated
 //! Ender 3 config, in virtual time. Each file runs twice in identical
 //! worlds, once as printed and once with an object excluded, and after
 //! every line outside a dropped stretch the two runs are compared: the

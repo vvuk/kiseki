@@ -403,9 +403,7 @@ between listing the objects and excluding one, the request is refused with
 From the API, `job.objects` returns the objects with their outlines and
 the bed limits, and `job.exclude_object {name, job?}` excludes one. The
 state document's `job` carries `current_object`, `excluded_objects` and
-`object_count`. Exclusions are not kept across a daemon restart. The
-details are in
-[`docs/exclude-object-proposal.md`](../exclude-object-proposal.md).
+`object_count`. Exclusions are not kept across a daemon restart.
 
 ### What the console accepts during a print
 
@@ -1298,8 +1296,7 @@ whole state document at once; there is no `state` topic any more
 instead.
 
 The API is not stable yet (`"api":0`). The message types are defined in
-`crates/kiseki-api` and described in
-[`docs/daemon-proposal.md`](../daemon-proposal.md).
+`crates/kiseki-api`.
 
 ## Not built yet
 

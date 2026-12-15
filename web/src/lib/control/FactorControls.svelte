@@ -4,7 +4,7 @@
   file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -->
 
-<!-- Speed and flow factors (`factors.set`, docs/explicit-actions-proposal.md
+<!-- Speed and flow factors (`factors.set`, docs/proposals/explicit-actions-proposal.md
      sections 5 and 10). A slider sends on release only (`onchange`), never
      while dragging; the number shown is the `factors` object's, not the
      slider's position. While the user holds a slider (or a key-driven

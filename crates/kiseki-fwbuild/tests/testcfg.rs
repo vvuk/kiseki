@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Test config mode (`docs/fw-test-configs-proposal.md`): a test config's
+//! Test config mode: a test config's
 //! plan is the plan of its `same as:` command; no cargo is run.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

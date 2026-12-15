@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `ks` - the client of a running `ks-printer`
-//! (`docs/binaries-proposal.md` section 6; `client.rs`, the interactive
+//! (`client.rs`, the interactive
 //! session `console.rs`):
 //!
 //! ```text
@@ -36,8 +36,7 @@ mod term;
 mod tests_client;
 mod tui;
 
-/// Device-level commands that moved to `ks-device` (slice 4 of
-/// `docs/binaries-proposal.md`): the name of a removed command (found in
+/// Device-level commands that moved to `ks-device`: the name of a removed command (found in
 /// any argument position) or a link option.
 const MOVED: &[&str] = &[
     "identify",

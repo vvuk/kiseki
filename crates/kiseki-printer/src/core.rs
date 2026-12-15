@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The daemon core: session, command queue, intake, publisher
-//! (`docs/daemon-proposal.md`, sections 1 to 3). Everything here takes
+//!. Everything here takes
 //! time and blocks only through `kiseki_time`.
 //!
 //! Threads (spawned through the clock):
@@ -28,7 +28,7 @@
 //!   derives events, hands each object subscriber its delta.
 //!
 //! The emergency stop is a latch ([`Live::latched`]): see [`intake`]'s
-//! `estop` arm and `docs/daemon-proposal.md`, section 12.
+//! `estop` arm.
 //!
 //! Clients are [`Sink`]s: whatever a core thread hands them must never
 //! block (the server's are bounded queues, [`LocalClient`] is a monitor).
@@ -129,7 +129,7 @@ const SHUTDOWN_MAX_POLLS: u32 = 250;
 /// a file system (intake: the latch file; publisher) before it halts the
 /// machine (heaters off) and closes the session without it; and for the
 /// files thread, which is only waited for after the machine is closed
-/// (`docs/daemon-proposal.md`, section 15, "Shutdown").
+/// ("Shutdown").
 pub const SHUTDOWN_JOIN_MAX: Duration = Duration::from_secs(2);
 /// How long [`Daemon::shutdown`] waits, after the machine is closed, for
 /// the journal writer to put the last record on disk.
@@ -294,7 +294,7 @@ struct ClientEntry {
 }
 
 /// One connection's object subscription: what it selected and what it
-/// was last sent (`docs/api-object-model-proposal.md` section 4).
+/// was last sent (`docs/proposals/api-object-model-proposal.md` section 4).
 struct ObjSub {
     select: Selection,
     /// At least [`STATE_INTERVAL`] between two deltas.
@@ -308,7 +308,7 @@ struct ObjSub {
 
 /// The object model of the last build. `values` (every object as JSON) is
 /// computed lazily: a pass with no object subscriber or reader never pays
-/// for it (`docs/api-object-model-proposal.md` note 11 / hwtest 307).
+/// for it (`docs/proposals/api-object-model-proposal.md` note 11 / hwtest 307).
 struct Built {
     model: Model,
     values: OnceLock<BTreeMap<String, Value>>,
@@ -426,7 +426,7 @@ struct Inbox {
 
 /// Output actions (`fan.set`, `heater.set_target`) that may wait for the
 /// actions thread, the one it is applying included; one more is refused
-/// `busy` (`docs/explicit-actions-proposal.md` section 4).
+/// `busy` (`docs/proposals/explicit-actions-proposal.md` section 4).
 pub const ACTIONS_BOUND: usize = 16;
 
 /// One output action, as the intake accepted it.
@@ -561,12 +561,12 @@ struct Published {
 
 struct Shared {
     clock: Clock,
-    /// The live G-code offset of the session (`docs/gcode-offset-proposal.md`):
+    /// The live G-code offset of the session:
     /// shared by the console interpreter and every job's; kept across
     /// recover, reconnect and reload, 0 at daemon start.
     gcode_offset: GcodeOffset,
     /// The speed and flow factors of the session
-    /// (`docs/explicit-actions-proposal.md` section 5): shared as the
+    /// (`docs/proposals/explicit-actions-proposal.md` section 5): shared as the
     /// offset is, written by `M220`/`M221` lines and `factors.set`, 100 %
     /// at daemon start and at every job's start and end; kept across
     /// recover, reconnect and reload.
@@ -1166,7 +1166,7 @@ impl Shared {
     }
 
     /// Hand each object subscriber the changes of its selection in `b`
-    /// (`docs/api-object-model-proposal.md` section 4.2): nothing for
+    /// (`docs/proposals/api-object-model-proposal.md` section 4.2): nothing for
     /// diagnostic fields alone; at most one delta per its interval unless
     /// `force` (the connection the caller is about to answer: the answer
     /// must not precede the state it caused) or the change is urgent (a new
@@ -1961,7 +1961,7 @@ impl DaemonHandle {
     /// Test hook (feature `test-hooks`): while `on`, the actions thread
     /// holds the action it takes next between its intake and its set (the
     /// stops and the calibration race of section 11 of
-    /// `docs/explicit-actions-proposal.md`). [`DaemonHandle::action_held`]
+    /// `docs/proposals/explicit-actions-proposal.md`). [`DaemonHandle::action_held`]
     /// tells when it holds one.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
@@ -2157,8 +2157,7 @@ impl DaemonHandle {
     }
 
     /// `job.start` of a file given by any path, from inside the process
-    /// only (the one-shot `ks-printer run FILE`,
-    /// `docs/binaries-proposal.md` section 3): the job runs `path`, under
+    /// only (the one-shot `ks-printer run FILE`): the job runs `path`, under
     /// its file name, with no copy into the G-code directory. On the wire
     /// `job.start` still names a file of the G-code directory. Queued and
     /// answered exactly as a `job.start` with request id `id`.
@@ -2721,8 +2720,7 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str, answer: Option<ClientId>) -> E
     if let Some(j) = job {
         r.dropped += j.drop_injected("cancelled by an emergency stop") as u32;
     }
-    // 5. Output actions not yet taken by the actions thread (section 8 of
-    //    docs/explicit-actions-proposal.md): after the halt, answered
+    // 5. Output actions not yet taken by the actions thread: after the halt, answered
     //    `cancelled`. One already taken is dropped by its `estop_seq` in
     //    the set's stop check.
     let waiting: Vec<Action> = s.actions.lock().items.drain(..).collect();
@@ -3022,7 +3020,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         // An output action: to the actions thread in every state that has
         // a machine, never behind the queue or a job's lines
-        // (docs/explicit-actions-proposal.md sections 4, 6 and 8).
+        // (docs/proposals/explicit-actions-proposal.md sections 4, 6 and 8).
         call @ (Call::HeaterSetTarget(_) | Call::FanSet(_)) => {
             return action_intake(s, c, id, call);
         }
@@ -4324,7 +4322,7 @@ fn batch_answer(s: &Shared, client: ClientId, id: u64, r: BatchResult) {
 }
 
 /// The daemon's [`ObjectSource`] for macros
-/// (`docs/api-object-model-proposal.md` section 7.4): every object field
+/// (`docs/proposals/api-object-model-proposal.md` section 7.4): every object field
 /// `kiseki-gcode` does not read itself. Machine-sourced objects are built
 /// by the publisher's builders from a live look at the machine (taken now,
 /// on the thread that runs the macro, under the machine lock every macro
@@ -4512,10 +4510,10 @@ impl CommandThread {
         // alone is what every daemon exit leaves behind (a warning); any
         // other (a halt, a heater or sensor fault, a stall), latched or
         // only reported, latches the daemon as an emergency stop would,
-        // until a `machine.recover` (docs/daemon-proposal.md, section
-        // 13). Latched and kept in the latch file as each is cleared on
-        // its board, before the rest of the bring-up, so that a crash
-        // during the bring-up does not lose it.
+        // until a `machine.recover`. Latched
+        // and kept in the latch file as each is cleared on its board,
+        // before the rest of the bring-up, so that a crash during the
+        // bring-up does not lose it.
         let mut held = Vec::new();
         let mut on_fault = |f: &kiseki_machine::ClearedFault| {
             if bring_up_fault_is_benign(&f.fault) {
@@ -4885,7 +4883,7 @@ impl CommandThread {
                     // newer one, the estop's write may have come before
                     // the removal; the file is written again here. Either
                     // order ends latched, in memory (the estop set it) and
-                    // on disk (docs/daemon-proposal.md, section 15).
+                    // on disk.
                     let res = s.remove_latch_file();
                     let rewrite = {
                         let mut l = lock(&s.live);
@@ -5045,7 +5043,7 @@ impl CommandThread {
         }
     }
 
-    /// The `eddy.*` methods (docs/eddy-calibration-daemon-proposal.md).
+    /// The `eddy.*` methods.
     fn eddy(&mut self, m: &Arc<Machine>, client: ClientId, call: Call) -> Result<Value, ApiError> {
         let s = self.s.clone();
         let method = call.method();

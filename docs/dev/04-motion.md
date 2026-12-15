@@ -135,8 +135,8 @@ constant share (`per_axis_homing_shares`). The rows are written once, in
 `Linear::from_roles`. Adding a kinematics (a kind and its roles, a type
 implementing the trait, a variant of the enum, what each method answers,
 what stays refused) is described in the module docs of
-[`kinematics.rs`](../../crates/kiseki-config/src/kinematics.rs) and in
-[kinematics-trait-proposal.md](../kinematics-trait-proposal.md) section 5. A role
+[`kinematics.rs`](../../crates/kiseki-config/src/kinematics.rs).
+A role
 (`x`, `a`, `z`, `e`, ...) can drive several steppers. Bed-mesh compensation is applied in the machine layer by adding a
 Z offset per point and subdividing long moves (`mesh.rs`).
 

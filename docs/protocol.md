@@ -196,8 +196,7 @@ options it was built for: 32 bits of `hash64` (FNV-1a 64 with the
 SplitMix64 finaliser) over the image's loadable bytes, each `PT_LOAD`
 segment of the ELF in address order as `load address (u32 LE) ++ length
 (u32 LE) ++ bytes`, with the id's own 4 bytes taken as zero
-(`identity::compute_image_id`; how the build writes it:
-`docs/firmware-build-proposal.md`, "Image id"). `0` (`ImageId::NONE`:
+(`identity::compute_image_id`). `0` (`ImageId::NONE`:
 firmware older than the field, a simulated device) and `0xffffffff`
 (`ImageId::UNSTAMPED`: an image not built by `ks-fw build`) mean not
 known; the hash never gives either. A Kiseki device always sends it, also
@@ -235,7 +234,7 @@ or an id of all 0x00 or all 0xFF bytes, `identity::uid_hash_is_informative`;
 the wire changes: the device reports the full id. The firmware uses the same string as the USB serial number,
 so the port shows as `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`
 (`-if01` on an image with a CAN bridge, whose gs_usb interface is interface
-0: `docs/can-bridge-proposal.md`).
+0).
 Simulated devices take the config's `id=`, else the device name, or
 `ks-sim --id`.
 
@@ -299,8 +298,7 @@ as "far" (only ERR_AHE, `EDDY_PROBE_FAR_ALLOWED`); such a conversion arrives as
 flags"). `TriggerCondition::Probe { probe, above, threshold, count
 }` arms a probe threshold (worst `TriggerArm` 20 B).
 
-Accelerometer (keys 0x3c.., topic 0x50; ksk-qrcv,
-[resonance-measurement-proposal.md](resonance-measurement-proposal.md) section 13):
+Accelerometer (keys 0x3c.., topic 0x50; ksk-qrcv):
 `kiseki/accel/cfg` (0x3c) `AccelConfig { accel, kind: Adxl345, rate:
 Hz800|Hz1600|Hz3200, range: G2..G16 }` -> `Result<AccelChipId { devid },
 AccelError>` (a bus job of board code, as the eddy probe's; refused
@@ -358,9 +356,7 @@ fault records, replies) keep their time however slowly the link drains,
 and at most 3 batches (30 frames: the queued one and the two the
 firmware's CAN path holds) sit ahead of any of them. The device bounds
 only its own stream: two devices driven past the config's summed-share
-check can together fill the bus (outside the supported path). Section 13
-of the proposal has the bounds and what the 50 % share does for the other
-nodes.
+check can together fill the bus (outside the supported path).
 
 Addressable LED chains (keys 0x38.., topic 0x6c; [thermal.md](thermal.md)
 "Addressable LEDs"): `kiseki/led/info` (0x38) `()` -> `LedInfo { chains,
@@ -412,8 +408,7 @@ Describe: it never restarts the host-loss timer. The meaning change is
 folded into `SCHEMA_HASH` by `SEMANTIC_REVISION` (below).
 
 The hash is two halves (user decision 2026-12-10, K-622;
-`kiseki_board::build_word`, tables in `docs/firmware-build-proposal.md`
-"Build hash, as revised"). The **upper 32 bits** are the must-match word:
+`kiseki_board::build_word`). The **upper 32 bits** are the must-match word:
 6 reserved bits (0), an 8-bit board-name hash seeded with the CPU code, an
 8-bit CPU code, a 4-bit variant (STM32: the flash size the image was linked
 for; RP2040: its boot2), a 4-bit bootloader-offset code and a 2-bit link
@@ -434,7 +429,7 @@ resolved options (an options file or the `KISEKI_*` variables, same text
 either way); the host computes the same value from the printer config with
 `kiseki_config::firmware_options::expected_build`, the function that also
 derives the options `cargo fw build --config <config> --device D` builds with
-(`docs/firmware-build-proposal.md` section 6).
+.
 
 `Capabilities::max_steps_per_tick` (protocol 10) is the most microsteps
 one motor may emit in one motion tick; above it the device emits the steps
@@ -800,7 +795,7 @@ it gates enable and heater commands. Tests:
   the `Machine`'s service thread keeps the session alive meanwhile
   (`kiseki-printer/tests/integration/idle_liveness.rs`: enabled, then 30 s of
   virtual time idle on a bare config at 1 s; it replaced the standalone
-  prompt's test, removed in slice 6 of `docs/binaries-proposal.md`).
+  prompt's test, removed with the standalone prompt).
 
 ## Driver register bus (protocol 7, PROPOSED)
 
@@ -847,7 +842,7 @@ which registers and values ([tmc2209.md](tmc2209.md)).
 
 Every register-bus driver of an image is fixed when it is built: the
 build-time driver table (board file plus the printer config's socket
-modules, [driver-table-proposal.md](driver-table-proposal.md)) gives each
+modules) gives each
 motor its chip, address and transport (a soldered TMC2209 on the UART
 driver bus or on its own line, a soldered TMC5160 on SPI, a module in a
 socket: a TMC2209 on the socket's line or a TMC5160 on SPI with the line as
@@ -960,8 +955,7 @@ Design and safety argument: [thermal.md](thermal.md). Keys chosen from
   next tick, before its body runs. Same lock-out as `InterruptPriority`,
   link up. PROPOSED.
 - The DMA step playback's lock-outs (`step-output "precise-dma"`, the
-  STM32H7; [h7-dma-step-output-proposal.md](h7-dma-step-output-proposal.md)
-  section 5), each `System`, `Shutdown`, same lock-out as
+  STM32H7), each `System`, `Shutdown`, same lock-out as
   `InterruptPriority`, link up:
   - `FaultCode::StepGateClosed`, `detail` = steps dropped: the dead-man
     gate closed (no motion tick retriggered it for four motion ticks)
@@ -1095,7 +1089,7 @@ byte stream. Each datagram is one frame:
   zero-length last packet, so the host's CDC driver passes the bytes on
   without waiting for more.
   (A proposal to pack several queued frames per transfer and pad instead
-  of a zero-length packet, same byte stream: `docs/usb-traffic-proposal.md`
+  of a zero-length packet, same byte stream: `docs/proposals/usb-traffic-proposal.md`
   C3, PROPOSED, ksk-g0ot.)
 - The host opens the port at 115200 baud (ignored by CDC-ACM), never 1200.
 - Sessions: replies queued for an earlier host session must not answer the
@@ -1191,9 +1185,8 @@ interface's bit rate is set by the OS (`ip link set can0 type can bitrate
 host's discovery timeouts by `link "can" ... bitrate=` in the printer
 config (`DiscoveryOptions::for_bitrate`); all three must agree. (A
 mainboard bridge takes its rate from the OS and has no built rate; the
-toolhead's built rate and the config must still agree with the OS:
-`can-bridge-proposal.md` "Bit rate", decided 2026-12-08; built, not run
-on hardware.)
+toolhead's built rate and the config must still agree with the OS
+(decided 2026-12-08; built, not run on hardware).)
 
 ### CAN discovery (DECIDED 2026-11-26/27, protocol PROPOSED)
 

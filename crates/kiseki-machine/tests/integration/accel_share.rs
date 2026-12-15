@@ -4,7 +4,7 @@
 
 //! A hotend on the device that streams its accelerometer, over a CAN link
 //! that drains slower than the stream's share (delta review D1 of
-//! ksk-qrcv, `docs/resonance-measurement-proposal.md` 13.1): the CoreXY
+//! ksk-qrcv): the CoreXY
 //! with the EBB36 toolhead (`configs/sim/corexy-accel-ebb36.kdl`), the
 //! toolhead's transmit queue drained as the firmware's CAN path
 //! (`kiseki_sim::SimTx::firmware_can`), the sensor 10 % fast.

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The monitor's live feed, as a library for a host that serves HTTP itself
-//! (`docs/monitor-in-daemon-proposal.md`): a WebSocket loop over an accepted
+//!: a WebSocket loop over an accepted
 //! connection, the range reply, the [`Hub`] that fans records out, and the
 //! monitor's own state ([`MonitorStatus`]). No static files, no listener:
 //! the caller routes `/monitor/ws` ([`WS_PATH`]) to [`serve_websocket`] and

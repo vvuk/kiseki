@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The object model from the publisher's look
-//! (`docs/api-object-model-proposal.md` section 3.4): one builder per
+//! (`docs/proposals/api-object-model-proposal.md` section 3.4): one builder per
 //! kind, from the same look the state document comes from. The state
 //! document is then a view of the model ([`kiseki_api::objects::Model::state_doc`]).
 
@@ -580,7 +580,7 @@ pub(crate) fn build(s: &Statics, d: &DaemonPart, look: Option<&Look<'_>>) -> Vec
 }
 
 /// A machine-sourced object built now from a live look at `m`, for a
-/// macro (`docs/api-object-model-proposal.md` section 7.4): the same
+/// macro (`docs/proposals/api-object-model-proposal.md` section 7.4): the same
 /// builder the publisher calls, on a look taken now (`machine.age_s` 0).
 /// `None`: `id` is not machine-sourced (the daemon's own objects and
 /// `sim` come from the published model). `Some(None)`: no such object.

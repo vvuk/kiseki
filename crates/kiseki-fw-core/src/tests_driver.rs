@@ -783,7 +783,7 @@ fn a_table_entry_is_gated_from_boot() {
 }
 
 /// Host loss: the host-loss timeout halts and releases every driver; the
-/// configured flags stay (RAM, docs/driver-table-proposal.md section 5),
+/// configured flags stay (RAM),
 /// and an unconfigured entry stays gated.
 #[test]
 fn host_loss_releases_and_keeps_the_flags() {

@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Precise step output by DMA playback in the simulator
-//! (`docs/h7-dma-step-output-proposal.md`, `step-output "precise-dma"`):
+//! (`step-output "precise-dma"`):
 //! the firmware's renderer (`kiseki_fw_support::step_ring`) fed by the same
 //! hand-over as the interval mechanism (`step_interval::Filler::entry` per
 //! sample, two motion ticks ahead), and a simulated pacer that plays one

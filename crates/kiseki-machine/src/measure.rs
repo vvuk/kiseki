@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The resonance measurement run (`docs/resonance-measurement-proposal.md`
-//! 3.2, section 4 and section 15): pre-flight, accelerometer stream, the
+//! The resonance measurement run: pre-flight, accelerometer stream, the
 //! excitation as the queue's exclusive source (`crate::excite`), the
 //! recording against the analytic commanded acceleration, the analysis
 //! (`crate::resonance`).
@@ -501,8 +500,7 @@ impl Machine {
         Ok(c)
     }
 
-    /// Measure the resonances of one axis (`docs/resonance-measurement-proposal.md`
-    /// sections 3 and 14): pre-flight, the accelerometer stream, the
+    /// Measure the resonances of one axis: pre-flight, the accelerometer stream, the
     /// excitation, the analysis. Blocks for the whole sweep (about a
     /// minute); `progress` is called from this thread, without the
     /// machine's lock held, at least every 50 ms during the excitation, so

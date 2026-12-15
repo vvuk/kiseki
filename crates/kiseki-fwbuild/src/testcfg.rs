@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Test config mode: `cargo fw build --test-config <test-config.kdl>`
-//! (`docs/fw-test-configs-proposal.md` sections 3 and 4).
+//!.
 //!
 //! A test config is a `.kdl` file whose first node is `test-build`. The
 //! header names the board (`board=`, board mode) or a printer config and

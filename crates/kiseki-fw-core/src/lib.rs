@@ -307,7 +307,7 @@ pub trait StepOutput {
     /// [`StepOutput::step`] was called (a poll without steps may skip it).
     /// Default: nothing buffered.
     fn flush_steps(&mut self) {}
-    /// Timed step output (`docs/step-timing-proposal.md`): device ticks by
+    /// Timed step output: device ticks by
     /// which every sample is evaluated *before* its instant, so its steps
     /// can be placed inside its own window `[at, at + motion tick)`.
     /// `0` (default): the burst output; samples are evaluated at their
@@ -669,7 +669,7 @@ pub struct Counters {
 ///
 /// Three cores that cannot reach each other's state ([`MotionCore`],
 /// [`HouseCore`], [`LinkCore`]) joined only by [`Shared`]
-/// (`docs/firmware-contexts-proposal.md`). This type is the step-2
+/// (`docs/proposals/firmware-contexts-proposal.md`). This type is the step-2
 /// wrapper: it owns all three and the board, and every entry point runs
 /// the core it belongs to and then lets the others absorb what it
 /// published, in a fixed order, so behaviour equals the single-lock

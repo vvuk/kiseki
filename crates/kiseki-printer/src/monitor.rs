@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The monitor's feed in the daemon (`docs/monitor-in-daemon-proposal.md`
-//! sections 3.3 and 4): the telemetry sampler's in-process sink feeds the
+//! The monitor's feed in the daemon: the telemetry sampler's in-process sink feeds the
 //! `monitor-feed` thread, which keeps the history (a byte budget) and fans
 //! records out to the WebSocket clients of [`kiseki_monitor::feed::WS_PATH`];
 //! [`kiseki_monitor::feed::HISTORY_PATH`] answers time ranges. Both paths

@@ -4,7 +4,7 @@
 
 //! Print jobs on a kinematics with a region it cannot reach (the
 //! test-only kinematics, `kiseki_config::kinematics::testing`, a keep-out
-//! disc on the bed; `docs/kinematics-trait-proposal.md` "Slice 5", K-593):
+//! disc on the bed; K-593):
 //! a G1, an arc, a macro and an exclude-object rejoin that cross it are
 //! refused at the move that crosses (nothing of that move is queued; an
 //! arc's earlier chords and a macro's earlier moves were, and may have

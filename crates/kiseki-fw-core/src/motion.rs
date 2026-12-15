@@ -5,7 +5,7 @@
 //! M, the motion core: per-motor evaluators and the consumer side of the
 //! segment rings, the pin schedule, stop groups and triggers, driver
 //! enables, the tick-overrun lockout and M's fault latch
-//! (`docs/firmware-contexts-proposal.md` sections 2 and 3).
+//! (`docs/proposals/firmware-contexts-proposal.md` sections 2 and 3).
 //!
 //! Reaches the other cores only through its [`MotionPort`]: it consumes
 //! segments and [`MotionCmd`]s, reads the stop words of H and L, and

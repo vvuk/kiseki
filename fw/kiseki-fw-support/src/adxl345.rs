@@ -8,8 +8,7 @@
 //! no time); host-tested.
 //!
 //! Every fact is from the Analog Devices ADXL345 datasheet **Rev. 0**
-//! (2009), the only revision at hand (`docs/resonance-measurement-proposal.md`
-//! "As built: slice 5" lists what rests on it alone). Register addresses
+//! (2009), the only revision at hand. Register addresses
 //! and the values slice 3 already uses live in [`kiseki_proto::adxl345`];
 //! the ones only a driver needs are here.
 

@@ -935,7 +935,7 @@ impl SimPrinter {
         // A device that bridges the bus: its link is up already (spawned
         // above); bring-up waits for the bridge's interface and checks it
         // is that device's, through the real path's gate
-        // (`bridge::gate_bridged`, docs/can-bridge-proposal.md) with the
+        // (`bridge::gate_bridged`) with the
         // simulated interface as its probe. The one simulated bus stands
         // for every interface the config's CAN devices name.
         let mut bridging = None;

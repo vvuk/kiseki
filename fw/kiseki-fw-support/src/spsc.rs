@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Single-producer single-consumer rings for passing values between
-//! execution contexts (`docs/firmware-contexts-proposal.md` section 3).
+//! execution contexts (`docs/proposals/firmware-contexts-proposal.md` section 3).
 //!
 //! * One writer per index: the producer stores `tail`, the consumer stores
 //!   `head`. Only atomic `load` and `store` are used (no compare-and-swap,

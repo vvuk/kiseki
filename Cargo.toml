@@ -38,7 +38,7 @@ postcard-rpc = { version = "0.12.1", default-features = false }
 postcard-schema = { version = "0.2.6", default-features = false, features = ["derive"] }
 serde_json = "1.0.145"
 # MIT. JSON Schema of the API object model, derived from the Rust types
-# (docs/api-object-model-proposal.md section 5).
+# (docs/proposals/api-object-model-proposal.md section 5).
 schemars = { version = "1.2.1", default-features = false, features = ["derive", "std"] }
 thiserror = "2.0.17"
 rust_decimal = { version = "1.43", default-features = false, features = ["std", "maths"] }
@@ -81,7 +81,7 @@ debug = false
 # Line tables only in dev and test builds (the test profile inherits): a
 # panic and every backtrace frame keep their file:line, but the test
 # executables are about half the size and an edit that relinks many of them
-# is several times faster (docs/iteration-speed-proposal.md). A debugger
+# is several times faster. A debugger
 # session wants full debug info: CARGO_PROFILE_DEV_DEBUG=true
 # CARGO_PROFILE_TEST_DEBUG=true, best with its own --target-dir
 # (docs/development.md "Test speed").

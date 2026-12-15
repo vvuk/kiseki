@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The resonance measurement end to end on the simulator, in virtual time
-//! (`docs/resonance-measurement-proposal.md` sections 4, 5 and 14): the
+//! (5 and 14): the
 //! CoreXY with the EBB36's ADXL345 (`configs/sim/corexy-accel-ebb36.kdl`),
 //! the independent time-domain plant of slice 3 (`kiseki_machine::sim::plant`,
 //! no code shared with the analysis), the excitation through the print-time

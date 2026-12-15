@@ -4,7 +4,7 @@
 
 //! The kinematics seam's failure paths end to end on the simulator, with
 //! the test-only kinematics (`kiseki_config::kinematics::testing`,
-//! `docs/kinematics-trait-proposal.md` "Slice 5", Lific K-593): each test
+//! Lific K-593): each test
 //! switches on one behaviour (an unreachable region, no position, missing
 //! or wider shares, motor-space homing, no exact map) and checks the end
 //! state, not only the error: homed axes, machine state, motors at rest,

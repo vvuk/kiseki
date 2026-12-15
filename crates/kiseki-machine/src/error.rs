@@ -79,8 +79,7 @@ pub enum MachineError {
         got: String,
     },
     /// The image does not match what the config asks for: another board
-    /// definition, another link, or other firmware options (the build hash,
-    /// `docs/firmware-build-proposal.md` section 6). The whole text is
+    /// definition, another link, or other firmware options (the build hash). The whole text is
     /// [`crate::devices::board_mismatch_error`].
     #[error("{}", crate::devices::board_mismatch_error(.device, .why))]
     BoardMismatch {
@@ -221,8 +220,7 @@ pub enum MachineError {
     Refused(String),
     /// The kinematics has no toolhead position for where the motors stand
     /// (`KinematicsModel::toolhead_from_motors` gave none; a non-linear
-    /// kinematics before homing, `docs/kinematics-trait-proposal.md`
-    /// section 7). The operation stopped at that point.
+    /// kinematics before homing). The operation stopped at that point.
     #[error("no toolhead position for the current motor positions; home first (`home` or G28)")]
     NoPosition,
     /// A resonance measurement ended without a result (stream, lost

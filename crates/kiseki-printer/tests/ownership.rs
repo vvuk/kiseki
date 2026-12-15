@@ -614,9 +614,8 @@ fn a_simulator_daemon_takes_no_lock() {
 }
 
 /// Review finding 5 (first written for the standalone `ks
-/// --config ... machine` session, removed in slice 6 of
-/// `docs/binaries-proposal.md`): a running `ks-printer` one-shot with
-/// the motors enabled owns its printer for its whole run: a second
+/// --config ... machine` session, since removed):
+/// a running `ks-printer` one-shot with the motors enabled owns its printer for its whole run: a second
 /// one-shot and a plain `ks-device` are refused by the lock, naming
 /// it; after it ends the plain device tool talks to the device. (That an
 /// owner keeps the board's USB identity across a reset is

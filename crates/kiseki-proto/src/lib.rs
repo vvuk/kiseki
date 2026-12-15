@@ -1926,7 +1926,7 @@ pub struct EddyProbeBatch {
 // ---------------------------------------------------------------- accelerometer
 
 /// Samples per [`AccelBatch`] (8 x 6 bytes of data; the batch is exactly
-/// [`MIN_LINK_MESSAGE`] at its worst encoding, `docs/resonance-measurement-proposal.md` 3.4).
+/// [`MIN_LINK_MESSAGE`] at its worst encoding).
 pub const ACCEL_BATCH_LEN: usize = 8;
 /// Bytes of one raw sample in [`AccelBatch::data`]: X, Y, Z as little-endian `i16`.
 pub const ACCEL_SAMPLE_BYTES: usize = 6;
@@ -2182,7 +2182,7 @@ pub mod accel_timing {
 
     /// Nominal samples between two polls: a quarter of the FIFO, so a poll
     /// may be 24 sample periods late before the FIFO is full
-    /// (`docs/resonance-measurement-proposal.md` 3.3).
+    ///.
     pub const POLL_SAMPLES: u32 = 8;
 
     /// The poll period at `rate`, µs: [`POLL_SAMPLES`] nominal sample
@@ -2344,8 +2344,8 @@ pub type AccelConfigResult = Result<AccelChipId, AccelError>;
 /// Request of [`AccelStreamEp`]: start (`on`) or stop streaming accelerometer
 /// `accel` in [`AccelBatch`]es. Boots off; the device stops it by itself on
 /// halt, fault clear, a latched fault, host link loss, host-loss timeout, a
-/// bus error, a trigger armed on the device and the stream's time limit
-/// (`docs/resonance-measurement-proposal.md` 4). The device sends nothing of
+/// bus error, a trigger armed on the device and the stream's time limit.
+/// The device sends nothing of
 /// a new stream before its reply.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccelStream {

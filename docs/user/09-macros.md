@@ -179,7 +179,7 @@ example `printer.heaters.bed.duty` is the field `duty` of the object
 `heaters.bed`, and `printer.toolhead.live_position.x` is the member `x` of
 the field `live_position` of the object `toolhead`. Where a macro and the
 API use the same path, they give the same value, unit and words
-([the object model proposal](../api-object-model-proposal.md), section 7).
+([the object model proposal](../proposals/api-object-model-proposal.md), section 7).
 
 **Listing the names.** The objects of your printer and their fields are
 what the API's `objects.list` and `objects.schema` return (see
@@ -354,7 +354,7 @@ PA_TOWER (printer.kdl:251): G1 X137.5 Y97.5 E0.598 F2400: (the reason)
 ```
 
 The complete rules for quoting and substitution are in
-[`docs/extensions-proposal.md`](../extensions-proposal.md).
+[`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md).
 
 ## Pressure-advance tower
 
@@ -425,8 +425,7 @@ frequency of X and Y with a test print and a ruler. The result is the
 
 **Nothing of this has been printed on hardware yet.** The simulator shows
 the planned moves, not the ripples, so how readable the ripples are on a
-real print is not known. The design is in
-[`docs/resonance-measurement-proposal.md`](../resonance-measurement-proposal.md).
+real print is not known.
 
 ### How it works
 

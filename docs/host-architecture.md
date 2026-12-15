@@ -8,11 +8,10 @@ threads", "Layering (implemented)" and "Machine (implemented)" describe
 code. Everything else is the agreed direction for the host daemon (DESIGN):
 no object model, no Python. The
 print-time queue with lookahead is implemented ("Print-time queue").
-The daemon is specified in [daemon-proposal.md](daemon-proposal.md)
-(accepted 2026-11-30); its section 11 lists where it differs from the
-DESIGN text here, and it wins where they disagree. Its first slice is
+The daemon was accepted 2026-11-30; where it differs from the
+DESIGN text here, the daemon (and the code) wins. The daemon's first slice is
 built on the simulator only (`crates/kiseki-printer`, `crates/kiseki-api`,
-`crates/kiseki-httpd`; proposal section 12): a daemon process that owns a
+`crates/kiseki-httpd`): a daemon process that owns a
 simulated machine, with a JSON API on a Unix socket and a loopback
 WebSocket. It uses the layers below unchanged (`Machine`, `Interpreter`,
 `Job`), on `kiseki-time` threads.
@@ -33,7 +32,7 @@ WebSocket. It uses the layers below unchanged (`Machine`, `Interpreter`,
   segment generation, streaming under credit, clock sync, device
   supervision. No Python on this path.
 - Python per-move hooks are allowed upstream of the planner, batched
-  ([extensions-and-api.md](extensions-and-api.md)).
+  (not built; see `docs/proposals/extensions-proposal.md`).
 
 ## Time (implemented: `kiseki-time`, PROPOSED)
 
@@ -204,7 +203,7 @@ Code: `crates/kiseki-machine/src/{machine,homing,planner,kinematics}.rs`.
   first, then its interface is waited for (up to 5 s, existing and up) and
   checked by its USB strings in sysfs (`bridge.rs`, the simulator's model
   behind the same `NetProbe` seam; a missing interface names a failed
-  bridging device as the cause: `docs/can-bridge-proposal.md`); for each CAN
+  bridging device as the cause); for each CAN
   interface, **bring-up discovery** (`kiseki_host::can_discovery::bring_up`:
   guard listen, refused if another host is active unless
   `OpenOptions::force_can_reset` / `--force-can-reset`; reset every node
@@ -387,11 +386,10 @@ Details: [thermal.md](thermal.md).
   hold it for microseconds and cannot start while the halt waits. Without
   a daemon nothing else changes: `ks`'s signal halt is now prompt
   too. Tests: `crates/kiseki-machine/tests/integration/halt.rs`; daemon sweeps in
-  `crates/kiseki-printer/tests/integration/daemon.rs` (docs/daemon-proposal.md
-  section 12).
+  `crates/kiseki-printer/tests/integration/daemon.rs`.
 * The standalone `ks --config` (removed in slice 6 of
-  `docs/binaries-proposal.md`; the one-shots of `ks-printer` have
-  their own signal rules there, section 2 and 15) handled SIGINT and
+  the binaries split; the one-shots of `ks-printer` have
+  their own signal rules) handled SIGINT and
   SIGTERM (`ctrlc` crate, MIT or Apache-2.0), installed before bring-up: `Machine::halt` (abort: the
   running operation returns promptly; then a machine fault: heaters off,
   every device halted; a homing approach is stopped and disarmed at once,
@@ -635,7 +633,7 @@ Sources of traffic, and the gaps found and fixed:
   --config` session owns by id is refused under every name, also while
   its port is closed (absent, re-enumerated under another `ttyACM*`,
   between retries); a USB board's node lock goes with its port
-  (ksk-67fo; `docs/daemon-proposal.md` section 13 "Device ownership").
+  (ksk-67fo).
 * Dropping the `Machine` without `shutdown` (host exits) halts every
   device and releases every motor, best effort, at most 200 ms per
   request (`impl Drop for Machine`; see "Halt and exit paths"). Where a request
@@ -752,7 +750,7 @@ the trigger tick (mirror; "Position convention"); motors that move only this axi
 every gantry Z motor) are referenced individually, coupled ones (CoreXY)
 by a shift along the axis. ClockQuality refusals are retried 3 times,
 then refused (not a fault).
-**Through the kinematics** (`docs/kinematics-trait-proposal.md` 5.3):
+**Through the kinematics**:
 homing asks `homing(axis)`. `PerAxis` (cartesian and CoreXY, every
 axis) is the sequence above: the back-offs, the approaches' segments and
 the reference are the axis distance times each motor's `const_share`
@@ -950,7 +948,7 @@ tilt". `Machine::z_tilt_adjust(progress)` (G-code `Z_TILT_ADJUST`).
 Measuring the bed at a point is shared with the bed mesh and `probe.at`:
 `crates/kiseki-machine/src/probe.rs`, "Probe at a point" below.
 
-> [bed-probing-proposal.md](bed-probing-proposal.md): both slices are
+> Bed probing: both slices are
 > built on the simulator: slice a (one measurement for both probe kinds,
 > `probe.at` with the eddy probe) and slice b (Z tilt with the eddy probe
 > as the Z endstop, "With the eddy probe" below). Nothing of slice b has
@@ -997,8 +995,7 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
   lost link is still caught by the service thread and faults). Z tilt
   and the mesh wrap the text in their own errors.
 * **Eddy travel guard** (`guard.rs`, beans ksk-3mdo and ksk-hmok, slices
-  1 and 2 of
-  [eddy-travel-guard-proposal.md](eddy-travel-guard-proposal.md), PROPOSED
+  1 and 2, PROPOSED
   constants and defaults): unless `probing { guard-height "off" }`, the Z
   descent to `scan-height` (when Z is above it) and the X/Y travel to the
   point are each one triggered move
@@ -1105,7 +1102,7 @@ the plane at its pivot, so the bed stays planar). For an exactly planar,
 rigid bed one round converges up to a microstep; real beds need a few.
 
 **Moving one motor without losing position.** (With motor groups,
-PROPOSED in [motor-groups-proposal.md](motor-groups-proposal.md), K-809,
+PROPOSED in [motor-groups-proposal.md](proposals/motor-groups-proposal.md), K-809,
 the correction runs with the Z group split, so the fold below is
 unchanged; the join after it takes each member's integer microstep
 offset from its leader from the raw positions.) All Z motors of the round
@@ -1176,8 +1173,7 @@ one round reaches 2.5 µm (a microstep) on the Trident example; tests in
 `crates/kiseki-machine/tests/integration/ztilt.rs` and
 `crates/kiseki-gcode/tests/integration/print.rs` (G28, Z_TILT_ADJUST, heated print).
 
-**Coarse steps** (ksk-kejx, slice 1 of
-[ztilt-coarse-level-proposal.md](ztilt-coarse-level-proposal.md), decided
+**Coarse steps** (ksk-kejx, slice 1, decided
 2026-12-07; built on the simulator, both probe kinds). The run keeps a
 `Run` state: `total` (every correction of the run: the caps), `phase`
 (the corrections since Z was last homed: undo and re-homing), the
@@ -1247,7 +1243,7 @@ force), `crates/kiseki-gcode/tests/integration/mesh.rs`
 `trident_z_tilt_coarse_step_on_the_console`.
 
 **With the eddy probe** (bed probing slice b, ksk-61mc, PROPOSED on the
-recommended options of [bed-probing-proposal.md](bed-probing-proposal.md),
+recommended options,
 none confirmed by the user). Z tilt runs with `endstop eddy-probe=` as the
 Z endstop; everything above (rounds, plane fit, `max-correction`,
 `max-total-correction`, `max-skew`, divergence and undo, the unknown
@@ -1268,14 +1264,13 @@ racking after a fault, the messages) is the same code, fed by
   range is refused at that point ("level it by hand first"). (A need
   over `max-correction` within the caps whose points read is levelled by
   coarse steps, above; on every repo config every bed within the caps
-  reads, `docs/ztilt-coarse-level-proposal.md` section 2.) Before any
+  reads.) Before any
   correction: nothing was corrected, Z stays homed. After a correction:
   the run's corrections are undone (as a divergence) and the message
   mentions mis-declared pivots, since a doubled tilt looks like this.
   Any other reading failure after a correction (errors, far, stale,
   spread) is undone too, without the pivot hint.
-* *Re-homing after corrections* (PROPOSED, `docs/bed-probing-proposal.md`
-  decision 3 (b)): Z stays homed. Its reference is first shifted by the
+* *Re-homing after corrections* (PROPOSED): Z stays homed. Its reference is first shifted by the
   bed shift the corrections caused under the coil's homing point,
   `ztilt::home_shift`: the plane through the pivots' applied totals (whole
   microsteps moved; least squares with more than three pivots) at the Z
@@ -1293,8 +1288,7 @@ racking after a fault, the messages) is the same code, fed by
   pivots and the pivot coordinates' error times the corrections: at most
   `max-total-correction x sum |delta w_i|`, for example 0.1 mm (fixture,
   T 2) or 0.2 mm (real Trident, T 4) with pivots 10 mm off at X150 Y100,
-  about 1.6x that at a homing point outside the pivot triangle; table in
-  bed-probing-proposal.md; a rigid non-flat bed does not matter, a bed
+  about 1.6x that at a homing point outside the pivot triangle; a rigid non-flat bed does not matter, a bed
   that flexes is not bounded). The
   shift is geometry, not `max-total-correction`: with the Trident's
   pivots and totals within ±2 mm it is at most 0.057 mm at the fixture's
@@ -1615,7 +1609,7 @@ Printer state is a tree of named objects (motors, heaters, sensors,
 extension objects). Object state is published generically to the API layer.
 
 > Designed for the remote API in
-> [api-object-model-proposal.md](api-object-model-proposal.md) (accepted,
+> [api-object-model-proposal.md](proposals/api-object-model-proposal.md) (accepted,
 > 2026-12-06): typed objects keyed by config name, built from the
 > publisher's look; the state document becomes a view of them.
 
@@ -1990,14 +1984,11 @@ the measurement returns, as after a console line, so an abort meant for the
 measurement ends with it (a `TEMPERATURE_WAIT` sent next would otherwise be
 refused as aborted and turn the heaters off).
 
-Figures, bounds and the exit paths:
-[resonance-measurement-proposal.md](resonance-measurement-proposal.md)
-"As built: slice 4".
+Figures, bounds and the exit paths: see the resonance measurement code and tests.
 
 ## Input shaping and pressure advance (implemented on the simulator; user-accepted as built 2026-11-30)
 
-Bean ksk-flk6; design history in
-[motion-shaping-proposal.md](motion-shaping-proposal.md). Code:
+Bean ksk-flk6. Code:
 `crates/kiseki-machine/src/shaping.rs` (pure), used by `queue.rs`
 `commit_move`. Nothing on the wire or in the evaluator changes; the
 bit-exact mirror is untouched. With neither feature set the stage does not
@@ -2228,8 +2219,7 @@ when they are already in force (a slicer that repeats `M900 K<same>` does
 not stop the toolhead). `M900` takes `K` only; any other parameter is an
 error like any unknown parameter.
 
-*Shapers changed by a job last for that job* (user decision 9 of
-[resonance-measurement-proposal.md](resonance-measurement-proposal.md),
+*Shapers changed by a job last for that job* (user decision 9,
 2026-12-06; ksk-w4zz). `Job::run` records `Machine::shapers()` (X and Y)
 at its start, beside the toolhead-limit reset, and gives them to
 `Machine::restore_shaping` at its single end point, which every end state
@@ -2449,8 +2439,8 @@ and while paused.
   job's start ("Input shaping and pressure advance", *Shapers changed by
   a job*).
 * **CLI** (the standalone `ks --config FILE [--sim] print FILE`
-  until slice 6 of `docs/binaries-proposal.md`; today `ks-printer
-  run --config CONFIG [--sim] FILE`, section 15 there): a live progress
+  until slice 6 of the binaries split; today `ks-printer
+  run --config CONFIG [--sim] FILE`): a live progress
   line on a TTY (`\r`, every 500 ms machine time; one line per state
   change), plain lines every 10 s otherwise; keys `p`/`r`/`c` on a TTY
   (cbreak via `stty`, restored on every exit: normal, signal, panic);

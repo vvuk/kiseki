@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The one driver task (`docs/driver-table-proposal.md` section 4): every
+//! The one driver task: every
 //! stepper driver register job of the image, whatever its transport.
 //!
 //! The build-time driver table (`board::DRIVER_ROUTE`, from the board file

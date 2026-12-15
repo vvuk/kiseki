@@ -6,10 +6,7 @@ start ([chapter 6](06-step-output-and-drivers.md)). The CPU never touches
 a STEP or DIR pin at step time: it writes the pin changes into RAM ahead
 of time, and a timer-paced DMA copies them to the GPIO ports.
 
-This chapter explains how that works. The design, with its decisions and
-the bench results, is
-[`docs/h7-dma-step-output-proposal.md`](../h7-dma-step-output-proposal.md);
-the firmware notes, sizes and limits per board are in `fw/README.md`
+This chapter explains how that works. The firmware notes, sizes and limits per board are in `fw/README.md`
 "Precise-dma step output".
 
 | what | where |

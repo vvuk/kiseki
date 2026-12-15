@@ -2,10 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-printer`: the host daemon (`docs/daemon-proposal.md`), slices 1
+//! `ks-printer`: the host daemon, slices 1
 //! and 2: the config's real devices, or a simulated printer with `--sim`;
-//! and the same core as a one-shot command (`docs/binaries-proposal.md`,
-//! slice 1: `check`, `run FILE` / `print FILE`, `exec LINE...`).
+//! and the same core as a one-shot command (`check`, `run FILE` / `print FILE`, `exec LINE...`).
 //!
 //! ```text
 //! ks-printer serve [OPTIONS] [--config FILE]         the daemon
@@ -49,7 +48,7 @@
 //!   the loopback port (`--no-listen`: the owner-only socket alone). An
 //!   address that is not loopback is reachable from the network: every
 //!   `/api/` request there needs an API token, and the daemon refuses to
-//!   start without one (`docs/daemon-front-door-proposal.md` section 3).
+//!   start without one.
 //! * `--require-token`: the same on a loopback port (behind a local proxy).
 //! * `--disable-web-auth`: no token and no Origin check on any
 //!   address (the listen address stays the default; `--listen 0.0.0.0`
@@ -66,7 +65,7 @@
 //! * Telemetry (`docs/monitor.md`): on by default in the daemon. The
 //!   sampler feeds the monitor's feed in this process, served on the TCP
 //!   port at `/monitor/ws` and `/monitor/history` under the same token
-//!   check (`docs/monitor-in-daemon-proposal.md`); a panic in the feed
+//!   check; a panic in the feed
 //!   turns it off and nothing else. `--telemetry-history-mb N`: the
 //!   feed's history, N MB (default 32, 4 to 1024). `--no-telemetry`: no
 //!   sampler and no feed; the two paths answer `404`. `--no-listen`: no
@@ -173,8 +172,7 @@ impl Cmd {
 }
 
 /// Whether the monitor's feed runs: the daemon with a TCP port (the feed's
-/// only way out: `--no-listen` has no monitor client,
-/// `docs/monitor-in-daemon-proposal.md` decision 6) and telemetry on, or a
+/// only way out: `--no-listen` has no monitor client) and telemetry on, or a
 /// one-shot with `--telemetry` and `--listen`.
 fn serves_feed(o: &Opts) -> bool {
     if o.cmd.oneshot() {
@@ -236,9 +234,8 @@ enum Parsed {
     Replay(cli::ReplayArgs),
 }
 
-/// A usage error: exit 64 with a subcommand (`docs/binaries-proposal.md`
-/// section 2), 1 for the daemon as before. Clap's own (help and version
-/// included), or one of ours.
+/// A usage error: exit 64 with a subcommand, 1 for the daemon as before.
+/// Clap's own (help and version included), or one of ours.
 struct Usage {
     code: i32,
     err: Result<clap::Error, String>,
@@ -1128,7 +1125,7 @@ fn run(o: Opts) -> Result<i32, String> {
         return Ok(oneshot::exit_code_after_shutdown(code, &sigs));
     }
     // The firmware paths: the release package's own ks-fw, run as a child
-    // (docs/remote-fw-build-proposal.md section 6); none in a checkout.
+    //; none in a checkout.
     let firmware =
         match kiseki_printer::firmware::locate_tool(std::env::current_exe().ok().as_deref()) {
             None => None,

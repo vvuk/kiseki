@@ -2,9 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A device that bridges a CAN bus (`bridge "can" interface="can0"`,
-//! `docs/can-bridge-proposal.md`): before discovery on the bridged
-//! interface the host waits for the interface to exist and be up, and
+//! A device that bridges a CAN bus (`bridge "can" interface="can0"`):
+//! before discovery on the bridged interface the host waits for the interface to exist and be up, and
 //! checks that it belongs to the bridging device by the strings of its USB
 //! device (manufacturer `Kiseki`, serial = the device id), never by the
 //! VID:PID. The interface is seen through [`NetProbe`]: sysfs on a real
