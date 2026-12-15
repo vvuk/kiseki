@@ -347,6 +347,42 @@ heater "hotend" output="main:HE0" sensor="main:TH0" {
 * G-code expects fixed names: the tool heater is `hotend`, the bed is
   `bed`, and the part-cooling fan is `part`.
 
+**A bed that heats weakly near its maximum.** While a heater is on at
+full power, the host's "not heating" rule wants it to rise at least
+`heating-rise` within `heating-window` (a bed: 2 °C per 60 s), and the
+device's own rule at least `device-rise` within `device-window` (a bed:
+2 °C per 90 s). Close to the most it can reach at full power a healthy
+bed rises slower than that. An Ender-like bed held at 100-110 °C, more
+so with the part fan on, can therefore fault with "not heating" (or the
+device's `HeatingStalled`) although nothing is wrong. If that happens,
+either keep `max-target` well below what the bed reaches at full power,
+or ask for less rise per window:
+
+```kdl
+heater "bed" output="main:HB" sensor="main:THB" {
+    sensor-type "ntc-100k-3950"
+    max-temp 120
+    max-target 110
+    control "bang-bang" { hysteresis 1; }
+    runaway {
+        heating-rise 1        // °C ...
+        heating-window 60     // ... per 60 s: 1 °C/min instead of 2
+        device-rise 1.5       // °C ...
+        device-window 120     // ... per 120 s (the device's longest window)
+    }
+}
+```
+
+The config check refuses a pair that is too strict for a bed (at least
+30 s per °C, and at least 30 s + 15 s per °C) and its help gives values
+that load; `heating-rise` and `device-rise` are at least 0.5 °C,
+`device-window` at most 120 s. The price of a slower rule is a later
+fault when a bed's thermistor has come loose: a heater at full power
+whose reading does not follow it is caught after a longer time. Keep the
+device's rule the more lenient of the two (it is the backstop), and
+relax only the bed that needs it. The full table of `runaway` keys and
+their bounds is in the reference (`docs/config.md`, "Heaters").
+
 ### Fans, sensors and LEDs
 
 ```kdl

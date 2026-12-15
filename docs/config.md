@@ -1743,8 +1743,20 @@ led "case" output="main:FAN3" { default 0; max-power 1.0; }             // LED s
   with a first-order sensor lag, ±0.1 °C noise from one seed, no ADC
   quantisation, the device rules emulated in °C, a few fixed
   surroundings. Not covered: a bed held close to its full-power
-  equilibrium trips "not heating" even with the defaults (K-783);
-  surroundings hotter than the passive ceiling need it raised.
+  equilibrium trips "not heating" even with the defaults (K-783; the
+  simulated Ender-like bed at 100 °C with the part fan on, or 110 °C
+  without); surroundings hotter than the passive ceiling need it raised.
+* A bed that heats weakly near its maximum (K-783, documented, not
+  changed; user decision 2026-12-15): close to its full-power
+  equilibrium a healthy bed rises slower than the defaults ask (2 °C per
+  60 s on the host, 2 °C per 90 s on the device). Keep `max-target` well
+  below that equilibrium, or relax both rules within the bounds above,
+  for example `heating-rise 1; heating-window 60` (1 °C/min; the bound
+  for 1 °C is 45 s) and `device-rise 1.5; device-window 120` (the bound
+  for 1.5 °C is 52.5 s; 120 s is the device's cap). The check refuses a
+  stricter pair and names values that load. A slower rule faults a
+  heater whose sensor came loose later; the device rule stays the more
+  lenient backstop. User guide: 03, "Heaters".
 * `stuck-grace` is at least 10 s: it is also the window of the "stuck on"
   rate rule, and a shorter window never sees a rise, which would switch
   that rule off. `passive-ceiling` is at most `max-temp` - `stuck-rise`, so
