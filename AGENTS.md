@@ -165,8 +165,8 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
 - The path to `main`: build, independent review, one fix round, rebase onto
   the latest `main` (no conflicted commit), then
   `scripts/landing-gate.sh ... land` in the branch's workspace. The gate
-  alone advances `main`. One gate runs at a time; if another holds the
-  lock, follow its message.
+  alone advances `main`. One gate run (with or without `land`) runs at a
+  time; a run waits for the lock by itself.
 - Once a branch has landed, clean up at once: delete its bookmark
   (`jj bookmark delete <n>`, and any other bookmark on commits now in
   `main`), `jj workspace forget <n>` and remove the directory. Leave no
@@ -184,32 +184,41 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
 
 **Checks**
 
-| script | what | when |
-|---|---|---|
-| `scripts/check-host.sh [affected]` | `cargo test-quick`, doc-tests, clippy, fmt, the device crates' no_std build | everyday (`affected`: only the changed crates and dependents) |
-| `scripts/check-fw-config.sh` | `cargo fw plan ...` for every board, device and option, flash dry runs | everyday; add a line for a new board, config, device or option |
-| `scripts/check-fw.sh [NAME...]` | fmt, fw-support tests, every image in `fw/test-configs/` | when the change touches what `fw/` builds |
-| `scripts/check-fw.sh full` | also `fw/test-configs/full/` and the F1 refusals | gate word `fw-full`: a change to build options or board selection |
-| `scripts/check-web.sh` | web front end (Node 22) | when `web/`, the telemetry format or `kiseki-api` changed |
-| `scripts/check-miri.sh` | both Miri lines (nightly) | gate word `miri` only, for `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval`, `kiseki-link` |
-| `scripts/landing-gate.sh [fw\|fw-full] [web] [miri\|skip-miri] [land]` | the everyday checks, `cargo test-gate`, `cargo test-realtime` alone, the named sets; `land` advances `main` | once, on the rebased result; `--help` for its refusals |
+Every check run goes through `scripts/landing-gate.sh` (`--help`): one
+run at a time on the machine, under one lock it waits for (a waiting `land`
+goes first; exit 75, only when the wait runs out, means try later). Never
+wrap it in `timeout` or a retry loop: the wait can take 90 minutes, and each
+step inside has its own `timeout 600`. Its parts are the check
+scripts below; it runs `fw-config` and `host` unless told `no-fw-config` or
+`no-host`, and the others when named.
 
-- Your own validation is the everyday checks, plus `check-fw.sh` and
-  `check-web.sh` when the change touches what they build. Never run Miri,
-  `cargo test-gate` or `check-fw.sh full` for your own validation;
+| gate word | script | what | when |
+|---|---|---|---|
+| `fw-config` (default) | `check-fw-config.sh` | `cargo fw plan ...` for every board, device and option, flash dry runs | always; add a line for a new board, config, device or option |
+| `host` (default) | `check-host.sh` | fmt, clippy, the device crates' no_std build, `cargo test-quick`, doc-tests; with `land`: `cargo test-gate`, then `cargo test-realtime` alone | always (`affected`: only the changed crates' and dependents' tests) |
+| `fw` | `check-fw.sh` | fmt, fw-support tests, every image in `fw/test-configs/` | when the change touches what `fw/` builds |
+| `fw-full` | `check-fw.sh full` | also `fw/test-configs/full/` and the F1 refusals | a change to build options or board selection |
+| `web` | `check-web.sh` | web front end (Node 22) | when `web/`, the telemetry format or `kiseki-api` changed |
+| `miri` | `check-miri.sh` | both Miri lines (nightly) | with `land` only, for `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval`, `kiseki-link` |
+| `land` | | the landing gate: refuses `no-host`, `no-fw-config`, `affected`; needs the current `main`; advances `main` | once, on the rebased result |
+
+- Your own validation is a gate run without `land`, with `fw` and `web`
+  when the change touches what they build (`no-host no-fw-config` for
+  documentation only; the gate suggests it). Never run the check scripts
+  directly, Miri, `cargo test-gate` or `fw-full` for your own validation;
   `skip-miri` only on the user's word.
-- Iterate on one crate first: `cargo test-quick -E 'package(x)'` or
-  `scripts/check-host.sh affected`, never `-p x` (it rebuilds the
-  dependencies).
+- Iterate on one crate first: `cargo test-quick -E 'package(x)'`, rerun
+  failing tests with `cargo nextest run -E 'test(=...)'`, then a gate run
+  with `affected`; never `-p x` (it rebuilds the dependencies).
 - Slow tests and the serial real-time tests (`.config/nextest.toml`,
   `docs/development.md` "Slow tests") run outside the gate only when the
   task touches their area (`cargo nextest run --profile gate -E '...'`;
   `cargo test-realtime` in a call of its own). A new test of 10 s or more
   joins the slow list. Tests need `cargo-nextest` 0.9.123 or newer.
-- Run each check once, under `timeout 600` for long runs; a timeout is a
-  failure to diagnose, not to retry. No repeated or "under load" runs
-  unless chasing a timing bug. Every wait loop in a threaded test has an
-  iteration cap. Leave no background processes.
+- Run each check once; long runs outside the gate under `timeout 600`. A
+  timeout is a failure to diagnose, not to retry. No repeated or "under
+  load" runs unless chasing a timing bug. Every wait loop in a threaded
+  test has an iteration cap. Leave no background processes.
 - A new board or build option gets a `cargo fw plan` line in
   `check-fw-config.sh` and its most complete image as a test config in
   `fw/test-configs/` (variations in `full/`).
@@ -256,16 +265,16 @@ Roles are in `.claude/agents/`.
   `land` when your brief says so.
 - Only the `bench` agent touches the physical board (no `probe-rs`, no
   flashing, no serial device).
-- Run builds, tests and checks in the foreground: one shell call,
-  `timeout 600 <command>`, with the tool's own timeout at its maximum. The
-  harness backgrounds any call over about 3 minutes and a background wait
-  ends your turn early, so keep each call under about 150 s: compile first
-  (`cargo nextest run --workspace --no-run`), then `cargo test-quick`;
-  firmware images one or a few per call. Several short calls still count
-  as running the check once. The exception is `scripts/landing-gate.sh`:
-  one call, which may be backgrounded; wait for its result. Use the
-  background only for a process something must talk to (a daemon under
-  test), and stop it yourself.
+- Validate with a gate run ("Checks"), not with `cargo test-quick` or the
+  check scripts. It is one call, never under `timeout`, that may first wait
+  for the lock and may be backgrounded; wait for its result.
+- Run other builds and tests (iterating with `-E`) in the foreground: one
+  shell call, `timeout 600 <command>`, with the tool's own timeout at its
+  maximum. The harness backgrounds any call over about 3 minutes and a
+  background wait ends your turn early, so keep each call under about 150 s
+  (compile first: `cargo nextest run --workspace --no-run`). Use the
+  background otherwise only for a process something must talk to (a daemon
+  under test), and stop it yourself.
 - Reports: the full report goes in the file your brief names; the reply is
   a short summary (what the brief asks, exact check results with their
   durations, commit ids, the file path), saying plainly what was not done

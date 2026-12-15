@@ -392,18 +392,22 @@ From the repository root unless noted.
 
 There are two levels of checking:
 
-* The **everyday checks** are what you run on your own work:
-  `scripts/check-host.sh` (`cargo test-quick`, every test except the slow
-  ones listed in `.config/nextest.toml`; the doc-tests, clippy and fmt)
-  and `scripts/check-fw-config.sh`, plus `scripts/check-fw.sh` and
-  `scripts/check-web.sh` when the change touches what they build.
-* The **landing gate** runs once, on the rebased result, before `main` is
-  advanced: `scripts/landing-gate.sh`. It adds the full test run (`cargo
-  test-gate`), then the serial step (`cargo test-realtime`: the real-time
+Both go through `scripts/landing-gate.sh`, which runs one check run at a
+time per machine under one lock (a waiting landing goes first;
+`docs/development.md` "The gate runner").
+
+* A **validation run** (the gate without `land`) is what you run on your
+  own work: `scripts/check-fw-config.sh` and `scripts/check-host.sh` (fmt,
+  clippy, the no_std build, then `cargo test-quick`, every test except the
+  slow ones listed in `.config/nextest.toml`, and the doc-tests), plus the
+  words `fw` and `web` when the change touches what they build.
+* The **landing gate** (`land`) runs once, on the rebased result, before
+  `main` is advanced. It runs the full test run (`cargo test-gate`)
+  instead, then the serial step (`cargo test-realtime`: the real-time
   tests with absolute latency bounds that parallel load breaks, one at a
   time, run once the gate run has finished), and the firmware, web and
-  Miri checks named by its words. One gate runs at a time per machine;
-  with `land` it advances `main` before releasing the lock.
+  Miri checks named by its words; it advances `main` before releasing the
+  lock.
 * The firmware checks have a **normal** set (one image per chip family
   and feature) and a **full** set (`scripts/check-fw.sh full`: every
   variation), run on demand or daily.
@@ -427,7 +431,7 @@ test that takes 10 s or more goes on the slow list. See "Slow tests" in
 | tick-code guard | `scripts/check-fw.sh skr` (every test config with `tick-code` in its header, in `scripts/check-fw.sh`) |
 | Miri | `scripts/check-miri.sh` (the two commands above) |
 | web front end | `scripts/check-web.sh` |
-| the landing gate | `scripts/landing-gate.sh [fw\|fw-full] [web] [miri\|skip-miri] [land]` (`--help`) |
+| validation run, landing gate | `scripts/landing-gate.sh [no-host] [no-fw-config] [affected] [fw\|fw-full] [web] [miri\|skip-miri] [land]` (`--help`) |
 
 Tests that need a virtual CAN interface (`vcan0`) skip themselves when it is
 absent.

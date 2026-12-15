@@ -3,59 +3,119 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-# The landing gate (AGENTS.md "Workflow"): run once on the branch rebased
-# onto the latest `main`, in the branch's workspace, just before `main` is
-# advanced. Only one landing gate runs at a time on this machine.
+# The check runner of every agent (AGENTS.md "Checks"). Without `land` it is
+# a validation run: an agent's own checks of its branch. With `land` it is
+# the landing gate: run once on the branch rebased onto the latest `main`,
+# it advances `main` when everything passed. Every run, of either kind, takes
+# one lock for this user on this machine, so only one runs at a time.
 #
 # Usage: scripts/landing-gate.sh [WORD...]
 #
-# Always run: the build tool's resolve lines (check-fw-config.sh), the host
-# checks with every test but the serial step's (check-host.sh gate), then
-# the serial step `cargo test-realtime` on its own. Words add:
+# Parts, on by default:
 #
+#   fw-config  the build tool's resolve lines (check-fw-config.sh)
+#   host       without land: the everyday host checks (check-host.sh: fmt,
+#              clippy, the no_std build, `cargo test-quick`, doc-tests);
+#              with land: `check-host.sh gate` (`cargo test-gate` instead of
+#              test-quick), then the serial step `cargo test-realtime` alone
+#
+# Words:
+#
+#   no-fw-config, no-host  leave that part out (e.g. a documentation-only
+#            change); refused with land
+#   affected the host tests limited to the crates the branch changed and
+#            their dependents (check-host.sh affected); refused with land
 #   fw       the normal firmware checks (check-fw.sh)
 #   fw-full  every firmware variation (check-fw.sh full; instead of fw)
 #   web      the web front end (check-web.sh)
-#   miri     both Miri lines (check-miri.sh); required when the branch
-#            touches what they cover (MIRI_PATHS below): the gate refuses
-#            to start without it or skip-miri
+#   miri     both Miri lines (check-miri.sh); with land, required when the
+#            branch touches what they cover (MIRI_PATHS below): the gate
+#            refuses to start without it or skip-miri
 #   skip-miri  run no Miri and do not refuse for Miri's paths: only when the
 #            user has said to land this branch without Miri (the summary,
 #            and so the report, says Miri was skipped)
-#   land     once everything has passed, advance `main` to the tested
-#            commit (`@-`; the working copy `@` must be empty) while still
-#            holding the lock, so the next gate starts from the new main
+#   land     the landing gate: the branch must contain the current `main`,
+#            have something to land and an empty working copy; once
+#            everything has passed, `main` is advanced to the tested commit
+#            (`@-`) while still holding the lock. Nothing else moves main.
 #   all      fw web miri
+#   host, fw-config  the default parts, named explicitly
 #
-# Before running anything the gate checks that the branch contains the
-# current `main` and has no conflicted commit; after the run, that `main`
-# has not moved. At the end (or on a failure) it prints the duration of
-# each part and the total: give these to the user in the report. Exit status: 0 passed (and landed with `land`); 1 a check
-# failed; 2 usage; 3 the branch is not on the current main (rebase, then
-# run again); 75 another landing gate holds the lock (nothing was run).
+# Without land the branch need not be on the current main; what it changed
+# is taken against its fork point with main. When every changed file is
+# documentation (scripts/affected-filter.sh), the run suggests
+# `no-host no-fw-config`.
+#
+# The lock: a run waits for it (up to 90 minutes, printing the holder) and
+# runs once it has it; a waiting land run goes before waiting runs without
+# land. At the end (or on a failure) the run prints the mode, the skipped
+# parts, the duration of each part and the total: give these to the user in
+# the report. Exit status: 0 passed (and landed with land); 1 a check
+# failed; 2 usage; 3 the branch is not ready (with land: not on the current
+# main, nothing to land; any run: conflicted commits, working copy changed
+# during the run); 75 the wait for the lock ran out (nothing was run); 130
+# interrupted by a signal (main was not moved).
 set -euo pipefail
-# Normal priority for the gate and every check it runs (the everyday checks
-# run niced; scripts/checks-lib.sh, docs/development.md "Test speed").
-export KISEKI_CHECK_NICE=0
-source "$(dirname "$0")/checks-lib.sh"
-cd "$ROOT"
 
+# The lock protocol (one gate run at a time, land first):
+# - LOCK is one file for this user on this machine. The run holds it on its
+#   own descriptor 9, which the parts do not get (9>&-): the lock is released
+#   when the run exits or is killed, whatever the way, and a process a test
+#   leaves behind cannot keep it.
+# - The holder writes "pid, start, workspace, words" to LOCK.info (shown to
+#   waiters; it is overwritten by the next holder, so a stale one is
+#   harmless).
+# - A waiting run polls `flock -n` every POLL seconds until it gets the lock
+#   or WAIT_LIMIT runs out (exit 75).
+# - A land run, while it waits, keeps a marker LOCK.land.<pid> holding its
+#   process start time (/proc/<pid>/stat). A run without land does not try
+#   the lock while the marker of a live such process exists, so a land run
+#   gets the lock when the current holder finishes; at most a run without
+#   land that tried in the same instant goes first. A marker of a process
+#   that is gone (killed with SIGKILL), or whose pid another process now
+#   has, is ignored and removed. The land run removes its marker once it
+#   holds the lock, and on exit.
+# - Runs of the same kind have no order among them.
+# - Signals: INT, TERM or HUP to the run alone lets the command in progress
+#   finish, then exits 130; to the process group it stops everything. Either
+#   way main has not moved. Signals are ignored for the last step of a
+#   landing (moving main), so that it cannot be reported as failed after main
+#   moved.
 LOCK="/tmp/kiseki-landing-gate-$(id -u).lock"
 INFO="$LOCK.info"
 BUSY=75
+WAIT_LIMIT=$((90 * 60))
+POLL=5
 
-# Paths whose change requires the Miri lines (AGENTS.md "Checks").
+# Normal priority for a landing and every check it runs; a validation run
+# keeps the everyday checks' nice (scripts/checks-lib.sh, docs/development.md
+# "Test speed").
+for arg in "$@"; do [ "$arg" != land ] || export KISEKI_CHECK_NICE=0; done
+source "$(dirname "$0")/checks-lib.sh"
+cd "$ROOT"
+
+# Paths whose change requires the Miri lines at landing (AGENTS.md "Checks").
 MIRI_PATHS=(fw/kiseki-fw-support crates/kiseki-fw-core crates/kiseki-proto
     crates/kiseki-motion-eval crates/kiseki-link scripts/check-miri.sh)
+# Where the branch left main: what it changed is taken from here (with land,
+# the branch contains main, so this is main).
+FORK='heads(::@ & ::main)'
 
 usage() {
-    sed -n '/^# Usage:/,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2
+    sed -n '/^# Usage:/,/^set -euo/p' "$ROOT/scripts/landing-gate.sh" | sed '$d; s/^# \{0,1\}//' >&2
     exit 2
 }
+refuse() { echo "landing-gate: $*" >&2; exit 2; }
 
-fw="" web=0 miri=0 skip_miri=0 land=0
+host=1 fw_config=1 no_host=0 no_fw_config=0 named_host=0 named_fw_config=0
+affected=0 fw="" web=0 miri=0 skip_miri=0 land=0
 for arg in "$@"; do
     case "$arg" in
+        host) named_host=1 ;;
+        no-host) no_host=1 host=0 ;;
+        fw-config) named_fw_config=1 ;;
+        no-fw-config) no_fw_config=1 fw_config=0 ;;
+        affected) affected=1 ;;
         fw) [ "$fw" = full ] || fw=normal ;;
         fw-full) fw=full ;;
         web) web=1 ;;
@@ -67,94 +127,157 @@ for arg in "$@"; do
         *) echo "landing-gate: unknown word '$arg'" >&2; usage ;;
     esac
 done
-if [ "$miri" = 1 ] && [ "$skip_miri" = 1 ]; then
-    echo "landing-gate: 'miri' and 'skip-miri' together" >&2
-    exit 2
+[ "$miri" = 0 ] || [ "$skip_miri" = 0 ] || refuse "'miri' and 'skip-miri' together"
+[ "$named_host" = 0 ] || [ "$no_host" = 0 ] || refuse "'host' and 'no-host' together"
+[ "$named_fw_config" = 0 ] || [ "$no_fw_config" = 0 ] || refuse "'fw-config' and 'no-fw-config' together"
+[ "$affected" = 0 ] || [ "$host" = 1 ] || refuse "'affected' limits the host tests; not with 'no-host'"
+if [ "$land" = 1 ]; then
+    [ "$no_host" = 0 ] || refuse "'land' runs every part: not with 'no-host'"
+    [ "$no_fw_config" = 0 ] || refuse "'land' runs every part: not with 'no-fw-config'"
+    [ "$affected" = 0 ] || refuse "'land' runs every test: not with 'affected'"
 fi
 
-# --- One gate at a time --------------------------------------------------
-# The script re-runs itself under flock(1). -o: the lock's descriptor is not
-# passed on, so a process a test leaves behind cannot keep the lock; it is
-# released when this script exits or is killed.
-if [ -z "${LANDING_GATE_HOLDS_LOCK:-}" ]; then
-    command -v flock >/dev/null || { echo "landing-gate: flock(1) not found (util-linux)" >&2; exit 1; }
-    true >>"$LOCK" || { echo "landing-gate: cannot create the lock file $LOCK" >&2; exit 1; }
-    rc=0
-    LANDING_GATE_HOLDS_LOCK=1 flock -n -o -E "$BUSY" "$LOCK" "$0" "$@" || rc=$?
-    if [ "$rc" -eq "$BUSY" ]; then
-        holder="$(cat "$INFO" 2>/dev/null || echo "unknown")"
+# --- One gate run at a time (the protocol above) ---------------------------
+# The start time of process $1 (field 22 of /proc/<pid>/stat); nothing if it
+# is gone or a zombie. The command name (field 2) may contain spaces.
+start_time() {
+    local stat="" f
+    { read -r -d '' stat <"/proc/$1/stat" || true; } 2>/dev/null
+    read -ra f <<<"${stat##*) }"
+    [ "${f[0]:-Z}" = Z ] || echo "${f[19]}"
+}
+land_waiting() {
+    local m t
+    for m in "$LOCK".land.*; do
+        [ -e "$m" ] || continue
+        t="$(start_time "${m##*.}")"
+        if [ -n "$t" ] && [ "$(cat "$m" 2>/dev/null)" = "$t" ]; then return 0; fi
+        rm -f "$m"
+    done
+    return 1
+}
+command -v flock >/dev/null || { echo "landing-gate: flock(1) not found (util-linux)" >&2; exit 1; }
+true >>"$LOCK" || { echo "landing-gate: cannot create the lock file $LOCK" >&2; exit 1; }
+exec 9>>"$LOCK"
+# For the whole run: bash acts on a trapped signal once the running command
+# has ended, so a signal to this process alone does not leave a check running
+# without the lock.
+trap 'exit 130' INT TERM HUP
+marker=""
+if [ "$land" = 1 ]; then
+    marker="$LOCK.land.$$"
+    trap 'rm -f "$marker"' EXIT
+    # Moved into place: a waiter never sees a marker without its content.
+    start_time $$ >"$LOCK.new.$$"
+    mv "$LOCK.new.$$" "$marker"
+fi
+deadline=$((SECONDS + WAIT_LIMIT))
+shown=""
+while :; do
+    if [ "$land" = 1 ] || ! land_waiting; then
+        ! flock -n 9 || break
+        why="holder: $(cat "$INFO" 2>/dev/null || echo "unknown")"
+    else
+        why="a landing is waiting and goes first"
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
         cat >&2 <<EOF
 
-landing-gate: ANOTHER LANDING IS IN PROGRESS. Nothing was run.
-  holder: $holder
-
-Only one landing gate runs at a time, because a landing moves main and every
-other gate run on the old main is wasted. What to do:
-  1. Wait: run \`sleep 30\`, then run this same command again. Repeat until
-     it starts (a gate can take several minutes; do not start other heavy
-     checks meanwhile).
-  2. Before each retry, check whether main moved:
-       jj log -r 'main' --no-graph -T 'commit_id.short() ++ " " ++ description.first_line()'
-     If it did, rebase first: jj rebase -b <your-bookmark> -d main
-     (resolve any conflict) and then retry. The gate also checks this itself
-     and stops at once if your branch is not on the current main.
+landing-gate: gave up after $(fmt_secs "$WAIT_LIMIT") waiting for the lock. Nothing was run.
+  $why
+Another gate run is still going. Run this same command again later; with
+'land', first check whether main moved (jj log -r main) and rebase if it did.
 EOF
+        exit "$BUSY"
     fi
-    exit "$rc"
-fi
-
-# Not passed on: the checks (cargo fw) refuse every KISEKI_FW_* variable.
-unset LANDING_GATE_HOLDS_LOCK
+    if [ "$why" != "$shown" ]; then
+        echo "landing-gate: $(date +%T) waiting for the lock (up to $(fmt_secs "$WAIT_LIMIT") in all); $why" >&2
+        shown="$why"
+    fi
+    sleep "$POLL"
+done
+[ -z "$marker" ] || rm -f "$marker"
 started="$(date +%s)"
 echo "pid $$, started $(date '+%F %T'), workspace $ROOT, words: ${*:-(none)}" >"$INFO"
-trap 'rm -f "$INFO"' EXIT
+# 75 means "the lock wait ran out": no failure of a run may look like it.
+trap 'rc=$?; rm -f "$INFO"; [ "$rc" -ne "$BUSY" ] || exit 1' EXIT
 
 jjq() { jj --ignore-working-copy log --no-graph "$@"; }
 
-# --- Preflight: the branch is on the current main ------------------------
+# --- Preflight -------------------------------------------------------------
 jj status >/dev/null # snapshot the working copy once
 main_start="$(jjq -r main -T commit_id)"
 wc_start="$(jjq -r @ -T commit_id)"
-if [ -z "$(jjq -r 'main & ::@' -T commit_id)" ]; then
-    cat >&2 <<EOF
+if [ "$land" = 1 ]; then
+    if [ -z "$(jjq -r 'main & ::@' -T commit_id)" ]; then
+        cat >&2 <<EOF
 landing-gate: the working copy does not contain the current main ($(jjq -r main -T 'commit_id.short()')).
 Main has moved since you rebased. Rebase (jj rebase -b <your-bookmark> -d main),
 resolve any conflict, and run the gate again.
 EOF
-    exit 3
+        exit 3
+    fi
+    if [ -z "$(jjq -r 'main..@ ~ empty()' -T commit_id)" ]; then
+        echo "landing-gate: nothing between main and the working copy: nothing to land." >&2
+        exit 3
+    fi
+    if [ "$(jjq -r @ -T 'if(empty, "empty")')" != "empty" ]; then
+        echo "landing-gate: 'land' needs an empty working copy (the tested commit is @-). Commit first (jj commit)." >&2
+        exit 3
+    fi
 fi
-if [ -n "$(jjq -r '(main..@) & conflicts()' -T 'commit_id ++ "\n"')" ]; then
+if [ -n "$(jjq -r "($FORK)..@ & conflicts()" -T 'commit_id ++ "\n"')" ]; then
     echo "landing-gate: the branch has conflicted commits (jj log -r 'main..@'); resolve them first." >&2
     exit 3
 fi
-if [ -z "$(jjq -r 'main..@ ~ empty()' -T commit_id)" ]; then
-    echo "landing-gate: nothing between main and the working copy: nothing to land." >&2
-    exit 3
-fi
-if [ "$land" = 1 ] && [ "$(jjq -r @ -T 'if(empty, "empty")')" != "empty" ]; then
-    echo "landing-gate: 'land' needs an empty working copy (the tested commit is @-). Commit first (jj commit)." >&2
-    exit 3
-fi
 
-changed="$(jj --ignore-working-copy diff --from main --to @ --name-only)"
+notes=()
+note() { notes+=("$1"); say "note: $1"; }
+if [ "$(jjq -r "$FORK" -T '"x\n"' | wc -l)" -gt 1 ]; then
+    # Criss-cross history. Against main the diff can only be larger.
+    note "the branch and main have several latest common ancestors; what changed is taken against main"
+    FORK=main
+fi
+changed="$(jj --ignore-working-copy diff --from "$FORK" --to @ --name-only)"
 touches() { grep -qE "^($(IFS='|'; echo "$*"))(/|$)" <<<"$changed"; }
-if [ "$miri" = 0 ] && [ "$skip_miri" = 0 ] && touches "${MIRI_PATHS[@]}"; then
+miri_touched=0
+touches "${MIRI_PATHS[@]}" && miri_touched=1
+if [ "$land" = 1 ] && [ "$miri" = 0 ] && [ "$skip_miri" = 0 ] && [ "$miri_touched" = 1 ]; then
     cat >&2 <<EOF
 landing-gate: the branch touches what Miri covers (${MIRI_PATHS[*]}).
 Add the word 'miri', or 'skip-miri' only if the user said to land without Miri.
 EOF
     exit 2
 fi
-[ -n "$fw" ] || ! touches fw || say "note: the branch touches fw/ and 'fw' was not given; add it if the change touches what fw/ builds"
+[ -n "$fw" ] || ! touches fw || note "the branch touches fw/ and 'fw' was not given; add it if the change touches what fw/ builds"
 [ "$web" = 1 ] || ! touches web crates/kiseki-api crates/kiseki-telemetry \
-    || say "note: the branch touches web/, kiseki-api or kiseki-telemetry and 'web' was not given"
+    || note "the branch touches web/, kiseki-api or kiseki-telemetry and 'web' was not given"
+selection=""
+[ "$land" = 1 ] || [ "$host$fw_config" = 00 ] || selection="$("$ROOT/scripts/affected-filter.sh" 2>/dev/null || true)"
+[ "$selection" != none ] || note "the branch changes documentation only; 'no-host no-fw-config' would skip those parts"
+
+if [ "$land" = 1 ]; then mode="landing (land)"; else mode="validation (no land; main is not moved)"; fi
+# What `affected` ran, from the same filter check-host.sh asks.
+host_label="check-host (fmt, clippy, no_std, cargo test-quick, doc-tests)"
+if [ "$affected" = 1 ]; then
+    case "$selection" in
+        none) limit="no tests, no doc-tests (documentation only)" ;;
+        "") limit="every test (the change cannot be limited to crates)" ;;
+        *) limit="tests of the affected crates only: $selection" ;;
+    esac
+    mode="$mode, affected"
+    host_label="check-host affected (fmt, clippy, no_std; $limit)"
+fi
+skipped=()
+[ "$fw_config" = 1 ] || skipped+=("fw-config (no-fw-config)")
+[ "$host" = 1 ] || skipped+=("host (no-host)")
 
 # The parts' durations (each part also prints its own steps').
 PARTS=()
 part() {
     local label="$1" t=$SECONDS
     shift
-    "$@" || { PARTS+=("$((SECONDS - t))"$'\t'"$label (FAILED)"); return 1; }
+    "$@" 9>&- || { PARTS+=("$((SECONDS - t))"$'\t'"$label (FAILED)"); return 1; }
     PARTS+=("$((SECONDS - t))"$'\t'"$label")
 }
 gate_summary() {
@@ -165,31 +288,49 @@ gate_summary() {
             printf '  %10s  %s\n' "$(fmt_secs "${line%%$'\t'*}")" "${line#*$'\t'}"
         done
         printf '  %10s  total\n' "$(fmt_secs $(($(date +%s) - started)))"
+        printf '  mode: %s\n' "$mode"
+        for line in "${notes[@]}"; do
+            printf '  note: %s\n' "$line"
+        done
+        if [ "${#skipped[@]}" -gt 0 ]; then
+            printf '  skipped: %s\n' "$(IFS=,; echo "${skipped[*]}" | sed 's/,/, /g')"
+        fi
         if [ "$skip_miri" = 1 ]; then
             printf '  Miri: skipped (skip-miri)\n'
-        elif [ "$miri" = 0 ]; then
+        elif [ "$miri" = 1 ]; then
+            :
+        elif [ "$miri_touched" = 1 ]; then
+            printf "  Miri: not run (the branch touches what it covers: the landing gate needs 'miri')\n"
+        else
             printf '  Miri: not run (the branch does not touch what it covers)\n'
         fi
     } >&2
 }
 failed() {
     gate_summary
-    cat >&2 <<EOF
-
-landing-gate: FAILED after $(fmt_secs $(($(date +%s) - started))). main was not moved.
-Fix the failure (in the commits it belongs to), then run the gate again.
-EOF
+    if [ "$land" = 1 ]; then
+        printf '\nlanding-gate: FAILED after %s. main was not moved.\n' "$(fmt_secs $(($(date +%s) - started)))" >&2
+    else
+        printf '\nlanding-gate: FAILED after %s (validation).\n' "$(fmt_secs $(($(date +%s) - started)))" >&2
+    fi
+    echo "Fix the failure (in the commits it belongs to), then run the gate again." >&2
 }
-trap 'rc=$?; [ "$rc" -eq 0 ] || failed; rm -f "$INFO"' EXIT
+trap 'rc=$?; [ "$rc" -eq 0 ] || failed; rm -f "$INFO"; [ "$rc" -ne "$BUSY" ] || exit 1' EXIT
 
-say "landing gate on $(jjq -r @ -T 'commit_id.short()') (main $(jjq -r main -T 'commit_id.short()')): fw=${fw:-no} web=$web miri=$miri skip-miri=$skip_miri land=$land"
+say "landing-gate, $mode, on $(jjq -r @ -T 'commit_id.short()') (main $(jjq -r main -T 'commit_id.short()')): fw-config=$fw_config host=$host affected=$affected fw=${fw:-no} web=$web miri=$miri skip-miri=$skip_miri"
 
 # --- The checks ------------------------------------------------------------
-part "check-fw-config" "$ROOT/scripts/check-fw-config.sh"
-part "check-host gate (cargo test-gate, doc-tests, clippy, fmt, no_std)" "$ROOT/scripts/check-host.sh" gate
-# In a subshell, so that a failing step returns to part() instead of exiting.
-realtime() { (SCRIPT_NAME=test-realtime; SCRIPT_START=$SECONDS; step cargo test-realtime); }
-part "cargo test-realtime (serial step)" realtime
+[ "$fw_config" = 0 ] || part "check-fw-config" "$ROOT/scripts/check-fw-config.sh"
+if [ "$land" = 1 ]; then
+    part "check-host gate (fmt, clippy, no_std, cargo test-gate, doc-tests)" "$ROOT/scripts/check-host.sh" gate
+    # In a subshell, so that a failing step returns to part() instead of exiting.
+    realtime() { (SCRIPT_NAME=test-realtime; SCRIPT_START=$SECONDS; step cargo test-realtime); }
+    part "cargo test-realtime (serial step)" realtime
+elif [ "$host" = 1 ] && [ "$affected" = 1 ]; then
+    part "$host_label" "$ROOT/scripts/check-host.sh" affected
+elif [ "$host" = 1 ]; then
+    part "$host_label" "$ROOT/scripts/check-host.sh"
+fi
 case "$fw" in
     normal) part "check-fw (normal)" "$ROOT/scripts/check-fw.sh" ;;
     full) part "check-fw full" "$ROOT/scripts/check-fw.sh" full ;;
@@ -199,7 +340,7 @@ esac
 
 # --- Postflight ------------------------------------------------------------
 jj status >/dev/null
-if [ "$(jjq -r main -T commit_id)" != "$main_start" ]; then
+if [ "$land" = 1 ] && [ "$(jjq -r main -T commit_id)" != "$main_start" ]; then
     echo "landing-gate: main moved during the run (a landing without the gate?). Rebase and run the gate again." >&2
     exit 3
 fi
@@ -212,10 +353,11 @@ fi
 if [ "$(jjq -r @ -T 'if(empty, "empty")')" = "empty" ]; then tested_rev=@-; else tested_rev=@; fi
 tested="$(jjq -r "$tested_rev" -T 'commit_id.short()')"
 gate_summary
-say "landing gate PASSED in $(fmt_secs $(($(date +%s) - started))) on $tested"
 if [ "$land" = 1 ]; then
+    say "landing gate PASSED in $(fmt_secs $(($(date +%s) - started))) on $tested"
+    trap '' INT TERM HUP # from here on the outcome must be reported as it is
     step jj bookmark set main -r "$tested"
     say "landed: main is now $tested. Now delete the bookmark (jj bookmark delete <name>), forget the workspace (jj workspace forget <name>) and remove its directory."
 else
-    say "not landed (no 'land'). Advance main now, before another gate starts: jj bookmark set main -r $tested"
+    say "validation PASSED in $(fmt_secs $(($(date +%s) - started))) on $tested (not landed: only 'land' moves main)"
 fi

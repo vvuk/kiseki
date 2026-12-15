@@ -3,18 +3,20 @@
 ## Checks
 
 The checks are scripts (each step under `timeout 600`, stopping at the
-first failure). Each prints every step's duration and ends with the steps
-of 10 s or more and the total; agents report these numbers (`AGENTS.md`
-"Checks") so the cost of the checks can be tracked:
+first failure). Agents run them as the parts of `scripts/landing-gate.sh`
+("The gate runner" below), so that one check run at a time loads the
+machine. Each prints every step's duration and ends with the steps of 10 s
+or more and the total; agents report these numbers (`AGENTS.md` "Checks")
+so the cost of the checks can be tracked:
 
 | script | contents |
 |---|---|
-| `scripts/check-host.sh [gate \| affected]` | the host workspace block below: tests (`cargo test-quick`; `gate`: `cargo test-gate`; `affected`: `cargo test-quick` limited to the changed crates and their dependents, "Test speed"), doc-tests, clippy, fmt, the device crates' no_std cross-build |
+| `scripts/check-host.sh [gate \| affected]` | the host workspace block below: fmt, clippy, the device crates' no_std cross-build first (they fail fast), then the tests (`cargo test-quick`; `gate`: `cargo test-gate`; `affected`: `cargo test-quick` limited to the changed crates and their dependents, "Test speed") and doc-tests |
 | `scripts/check-fw-config.sh` | `cargo fw plan ...` for every board, printer config device and build option, and the flash plans; builds no image |
 | `scripts/check-fw.sh [full] [--out DIR] [NAME...]` | the firmware workspace: the test configs of the normal set or of every variation ("Firmware checks: normal and full" below); `--out DIR` keeps each image in `DIR/<name>/`, `NAME` builds only those files |
 | `scripts/check-web.sh` | `npm ci`, check, lint, test, build in `web/` |
 | `scripts/check-miri.sh` | the two Miri lines (landing gate only) |
-| `scripts/landing-gate.sh [WORD...]` | the landing gate, one at a time ("The landing gate" below) |
+| `scripts/landing-gate.sh [WORD...]` | the gate runner: an agent's validation run, or with `land` the landing gate; one run at a time ("The gate runner" below) |
 
 Host workspace (repo root; `fw/` is a separate workspace and not included):
 
@@ -110,31 +112,51 @@ is in the serial step). Do not use `cargo nextest run -p <crate>` or
 dependencies, so cargo builds a second copy of them next to the
 workspace's, and every later edit compiles both.
 
-### The landing gate
+### The gate runner
 
-`scripts/landing-gate.sh [fw|fw-full] [web] [miri|skip-miri] [land]` (`--help`), in
-the branch's workspace, on the chain rebased onto the latest `main`:
+`scripts/landing-gate.sh [WORD...]` (`--help` lists the words), in the
+branch's workspace. It runs the parts `fw-config` (`check-fw-config.sh`)
+and `host` (`check-host.sh`) unless `no-fw-config` or `no-host` is given,
+then the sets the words name (`fw`, `fw-full`, `web`, `miri`). Without
+`land` it is a validation run (an agent's own checks; the branch need not
+be rebased); with `land` it is the landing gate.
 
-1. It takes a lock (`flock` on `/tmp/kiseki-landing-gate-<uid>.lock`).
-   When another gate holds it, it runs nothing, prints who holds it and
-   what to do (wait about 30 s, check whether `main` moved, rebase if it
-   did, run again) and exits 75.
-2. It refuses to start (exit 3) when the working copy does not contain the
-   current `main`, a commit between them is conflicted, or there is
-   nothing to land; and (exit 2) when the branch touches what Miri covers
-   and neither `miri` nor `skip-miri` was given. `skip-miri` runs no Miri
-   and is only for a branch the user said to land without it; the summary
-   says Miri was skipped. It notes `fw/`, `web/` or `kiseki-api`
-   changes when `fw`/`web` were not given.
-3. It runs `check-fw-config.sh`, `check-host.sh gate`, `cargo test-realtime`
-   on its own, then the sets the words name, and prints each part's
-   duration and the total at the end (also on a failure).
-4. It fails (exit 3) when `main` or the working copy changed during the
-   run.
-5. With `land` (the working copy `@` must be empty; the tested commit is
-   `@-`) it advances `main` to the tested commit before releasing the
-   lock, so the next gate starts from the new `main`. Without `land` it
-   prints the command to do it.
+1. **The lock.** Every run, of either kind, holds one lock (`flock` on
+   `/tmp/kiseki-landing-gate-<uid>.lock`). A run that finds it held waits
+   in the script, printing the holder (from `<lock>.info`), and gives up
+   with exit 75 only after 90 minutes, so do not wrap the gate in
+   `timeout`. A waiting `land` run goes first: it keeps a marker
+   `<lock>.land.<pid>` holding its process start time, and a run without
+   `land` does not try the lock while such a process lives. The run holds
+   the lock on a descriptor its parts do not get, so it is released
+   whenever the run exits or is killed, and a process a test leaves behind
+   cannot keep it. The serial step keeps its own lock as well
+   (`scripts/realtime-lock.sh`).
+2. **Preflight.** Any run refuses (exit 3) a conflicted commit on the
+   branch. With `land` it also refuses (exit 3) a working copy that does
+   not contain the current `main`, nothing to land, or a working copy that
+   is not empty; and (exit 2) a branch that touches what Miri covers
+   without `miri` or `skip-miri`, and the words `no-host`, `no-fw-config`
+   and `affected`. `skip-miri` runs no Miri and is only for a branch the
+   user said to land without it. What the branch changed is taken against
+   its fork point with `main` (`heads(::@ & ::main)`, or `main` if there
+   are several). It notes `fw/`, `web/` or `kiseki-api` changes when
+   `fw`/`web` were not given, and, without `land`, a branch whose changes
+   are all documentation, where `no-host no-fw-config` would do.
+3. **The checks.** Without `land`: `check-fw-config.sh`, `check-host.sh`
+   (or `check-host.sh affected`). With `land`: `check-fw-config.sh`,
+   `check-host.sh gate`, then `cargo test-realtime` on its own. Then the
+   sets the words name. At the end (also on a failure) it prints each
+   part's duration, the total, the mode, the parts left out, what
+   `affected` limited the tests to, the notes and whether Miri ran.
+4. **Postflight.** It fails (exit 3) when the working copy changed during
+   the run, and with `land` when `main` moved. With `land` it then
+   advances `main` to the tested commit (`@-`) while still holding the
+   lock. Nothing else moves `main`.
+
+On INT, TERM or HUP a run stops once the command in progress has ended (at
+once when the process group is signalled), exits 130 and has not moved
+`main`; signals are ignored while a landing moves it.
 
 ### Firmware checks: normal and full
 
@@ -252,9 +274,9 @@ Build settings for fast iteration (user decisions 2026-12-09):
   `kiseki-config`, `kiseki-kdl`, `kiseki-gcode`; `Cargo.toml`).
 - **One test binary per large crate** ("nextest only" above): an edit to a
   library relinks one binary instead of dozens.
-- **Niced everyday checks.** The check scripts run at `nice -n 10` when an
-  agent runs them; the landing gate runs them, and its serial step, at
-  normal priority, so the run that advances `main` gets the CPU first
+- **Niced everyday checks.** The check scripts run at `nice -n 10`, also
+  in a validation run of the gate; a landing (`land`) runs them, and its
+  serial step, at normal priority, so the run that advances `main` gets the CPU first
   (`scripts/checks-lib.sh`, `KISEKI_CHECK_NICE`: an integer 0 (off) to 19;
   without `nice` on the path the checks run un-niced with a warning).
 - **Affected crates only, opt-in.** `scripts/check-host.sh affected` runs
@@ -267,8 +289,8 @@ Build settings for fast iteration (user decisions 2026-12-09):
   files. A diff of documentation only (`*.md` outside `crates/`,
   `.claude/`, anything under `docs/`) runs no test and no doc-test, and
   still runs clippy, fmt and the no_std build. No change at all runs every
-  test. It prints what it chose and why. For iterating only: the check
-  before review stays the full `scripts/check-host.sh`.
+  test. It prints what it chose and why. For iterating only (the gate word
+  `affected`): the check before review stays the full validation run.
 
 ## Running a printer on the simulator
 

@@ -18,7 +18,7 @@ You review a Kiseki branch you did not write. Your job is to break its claims, n
 2. For each claim (in the handoff, docs, commit messages), find evidence for or against: by reading, and by writing experiment tests that try to violate it. Prefer a deterministic reproduction in virtual time over an argument.
 3. Always look at: every stop, fault, host-loss and shutdown path; anything that can keep a heater or motor energised; limits on the wire; behaviour with the feature off (existing users unchanged); races and lock order; input a client or config file controls (no panics); whether the tests actually assert the claim or only look after the fact; docs against code; DECIDED/PROPOSED used correctly; no hardware claims without a queue entry.
 4. Observe during, not only after: for timing and safety claims, measure what happens between request and effect at many instants, dense around boundaries. Keep sweeps inside the 600 s bound by choosing instants deliberately.
-5. Run the checks the brief names, once.
+5. Run the checks the brief names, once, through `scripts/landing-gate.sh` without `land` (`AGENTS.md` "Checks"; it waits for the machine-wide lock by itself).
 
 ## Output
 

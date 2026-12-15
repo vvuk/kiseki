@@ -13,10 +13,10 @@
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # The everyday checks run niced (docs/development.md "Test speed"): with
-# several agents building at once, the landing gate, which runs at normal
+# several agents building at once, a landing, which runs at normal
 # priority, gets the CPU first. A check script re-executes itself once under
 # `nice -n $KISEKI_CHECK_NICE` (default 10); the environment marks it so
-# nested check scripts do not nice again. landing-gate.sh sets
+# nested check scripts do not nice again. landing-gate.sh with `land` sets
 # KISEKI_CHECK_NICE=0 for itself and every check it runs.
 _nice="${KISEKI_CHECK_NICE:-10}"
 case "$_nice" in
