@@ -19,8 +19,9 @@
 //!
 //! One bring-up per interface per run: several devices on one bus share it.
 
-/// Flags shared by every CAN-using command.
+/// Flags shared by every CAN-using command (read only on Linux).
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct CanFlags {
     /// `--force-can-reset`.
     pub force: bool,

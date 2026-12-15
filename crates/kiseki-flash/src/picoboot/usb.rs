@@ -167,17 +167,14 @@ pub fn same_device(
     }
 }
 
-/// Opens the boot device that was scanned (`want`) and claims its PICOBOOT
-/// interface (vendor class 0xff, subclass 0, protocol 0, one bulk OUT and
-/// one bulk IN endpoint). The device must be the same one: the same port
-/// path, ids, bus, address and serial, else it is refused (it was
-/// unplugged and another plugged in between the scan and now). `Err` says
-/// why; a permission error says so.
-pub fn open(want: &BootDevice) -> Result<NusbPicoboot, String> {
+/// The USB device that is `want`: the same port path (its sysfs name),
+/// ids, bus, address and serial.
+#[cfg(target_os = "linux")]
+fn find_device(want: &BootDevice) -> Result<nusb::DeviceInfo, String> {
     use nusb::MaybeFuture;
     let usb_path = want.usb_path.as_str();
     let mut refused = None;
-    let info = nusb::list_devices()
+    nusb::list_devices()
         .wait()
         .map_err(|e| format!("cannot list USB devices: {e}"))?
         .find(|d| {
@@ -201,7 +198,26 @@ pub fn open(want: &BootDevice) -> Result<NusbPicoboot, String> {
         })
         .ok_or_else(|| {
             refused.unwrap_or_else(|| format!("no RP2040 boot device on USB {usb_path}"))
-        })?;
+        })
+}
+
+/// Boot devices are found by their Linux sysfs path, which other systems
+/// do not have.
+#[cfg(not(target_os = "linux"))]
+fn find_device(_want: &BootDevice) -> Result<nusb::DeviceInfo, String> {
+    Err("RP2040 PICOBOOT flashing is only available on Linux".into())
+}
+
+/// Opens the boot device that was scanned (`want`) and claims its PICOBOOT
+/// interface (vendor class 0xff, subclass 0, protocol 0, one bulk OUT and
+/// one bulk IN endpoint). The device must be the same one: the same port
+/// path, ids, bus, address and serial, else it is refused (it was
+/// unplugged and another plugged in between the scan and now). `Err` says
+/// why; a permission error says so.
+pub fn open(want: &BootDevice) -> Result<NusbPicoboot, String> {
+    use nusb::MaybeFuture;
+    let usb_path = want.usb_path.as_str();
+    let info = find_device(want)?;
     let dev = info.open().wait().map_err(|e| {
         if e.kind() == nusb::ErrorKind::PermissionDenied {
             format!("permission denied opening the boot device on USB {usb_path}")

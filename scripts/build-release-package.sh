@@ -15,18 +15,24 @@ set -eu
 
 usage() {
     cat <<'EOF'
-usage: scripts/build-release-package.sh TARGET [--no-vendor]
+usage: scripts/build-release-package.sh TARGET [--no-vendor] [--id ID]
+                                         [--bin-dir DIR]
 
   TARGET        a Rust target triple, optionally with a glibc version for
                 cargo-zigbuild: aarch64-unknown-linux-gnu.2.31 builds for
                 aarch64 Linux with glibc 2.31 or newer
   --no-vendor   do not vendor the crates.io dependencies of fw/ (building
                 the firmware then downloads them)
+  --id ID       name the release ID (a tag such as v0.1.0) instead of by
+                its change and commit
+  --bin-dir DIR take the programs from DIR, built for TARGET elsewhere
+                (the release workflow builds the macOS ones on macOS),
+                instead of building them
 
 Writes target/release-package/kiseki-<id>-<TARGET>.tar.gz (with -novendor
 before .tar.gz under --no-vendor) and prints its path. <id> is the jj
-change and commit, as scripts/deploy.sh names a deploy. It unpacks to
-kiseki/:
+change and commit, as scripts/deploy.sh names a deploy (in a git checkout
+without jj, as CI has: the commit). It unpacks to kiseki/:
 
   bin/          ks-printer, ks, ks-device, ks-fw, ks-moonraker (release)
   configs/      the repository's configs/
@@ -46,19 +52,27 @@ never uses this one's images.
 
 Files packaged: those of configs/, fw/ and the crates that are in the working
 copy and not ignored (so uncommitted new files are included; ignored
-calibration files and build output are not).
+calibration files and build output are not). In a git checkout without
+jj: the files git tracks.
 
-Needs jj, cargo-zigbuild and zig, the Rust target, python3, and npm (or a
-built web/dist).
+Needs jj (or git), cargo-zigbuild and zig and the Rust target (unless
+--bin-dir), rsync, GNU tar, python3, and npm (or a built web/dist).
 EOF
 }
 
 target=
 vendor=1
+id=
+bindir=
 while [ $# -gt 0 ]; do
     case $1 in
     -h | --help) usage; exit 0 ;;
     --no-vendor) vendor= ;;
+    --id | --bin-dir)
+        [ $# -ge 2 ] && [ -n "$2" ] || { echo "release: $1 needs a value" >&2; exit 2; }
+        if [ "$1" = --id ]; then id=$2; else bindir=$(cd "$2" && pwd); fi
+        shift
+        ;;
     -*) echo "release: unknown option $1" >&2; usage >&2; exit 2 ;;
     *)
         [ -z "$target" ] || { echo "release: too many arguments" >&2; usage >&2; exit 2; }
@@ -68,21 +82,38 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$target" ] || { usage >&2; exit 2; }
+# The id becomes part of file names (and ks-fw's builds/ directory).
+case $id in
+*[!A-Za-z0-9._+-]*) echo "release: --id may only have letters, digits and ._+-: $id" >&2; exit 2 ;;
+esac
 # The Rust triple: the target without zigbuild's glibc suffix.
 triple=${target%%.*}
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-jj root >/dev/null 2>&1 || { echo "release: needs a jj working copy" >&2; exit 2; }
+if jj root >/dev/null 2>&1; then
+    vcs=jj
+elif git rev-parse --git-dir >/dev/null 2>&1; then
+    vcs=git
+else
+    echo "release: needs a jj working copy or a git checkout" >&2; exit 2
+fi
 t0=$(date +%s)
 
-# The id, as scripts/deploy.sh makes it.
-if [ "$(jj log -r @ --no-graph -T 'empty')" = true ]; then
-    rev=@-; dirty=
+# The id, as scripts/deploy.sh makes it, and the commit line of RELEASE.
+if [ $vcs = jj ]; then
+    if [ "$(jj log -r @ --no-graph -T 'empty')" = true ]; then
+        rev=@-; dirty=
+    else
+        rev=@; dirty=-dirty
+    fi
+    [ -n "$id" ] ||
+        id=$(jj log -r "$rev" --no-graph -T 'change_id.short(8) ++ "-" ++ commit_id.short(8)')$dirty
+    commit=$(jj log -r "$rev" --no-graph -T 'commit_id ++ " " ++ description.first_line()')
 else
-    rev=@; dirty=-dirty
+    [ -n "$id" ] || id=$(git rev-parse --short=8 HEAD)
+    commit=$(git log -1 --format='%H %s')
 fi
-id=$(jj log -r "$rev" --no-graph -T 'change_id.short(8) ++ "-" ++ commit_id.short(8)')$dirty
 suffix=-novendor
 [ -z "$vendor" ] || suffix=
 name=kiseki-$id-$target$suffix
@@ -93,10 +124,17 @@ mkdir -p "$out"
 # Leave nothing behind on failure.
 trap 'rm -rf "$stage" "$out/vendor.toml" "$out/vendor.log" "$out/files"' EXIT
 
-echo "== host programs ($target)"
-cargo zigbuild --release --target "$target" \
-    -p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-fwbuild \
-    -p kiseki-moonraker
+if [ -z "$bindir" ]; then
+    echo "== host programs ($target)"
+    cargo zigbuild --release --target "$target" \
+        -p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-fwbuild \
+        -p kiseki-moonraker
+    # Cargo's real target directory (CARGO_TARGET_DIR, build.target-dir).
+    tdir=$(cargo metadata --no-deps --format-version 1 --locked | python3 -I -c '
+import json, sys
+print(json.load(sys.stdin)["target_directory"])')
+    bindir=$tdir/$triple/release
+fi
 t1=$(date +%s)
 
 echo "== web app"
@@ -111,14 +149,10 @@ t2=$(date +%s)
 
 rm -rf "$stage"
 mkdir -p "$pkg/bin" "$pkg/web"
-# Cargo's real target directory (CARGO_TARGET_DIR, build.target-dir).
-tdir=$(cargo metadata --no-deps --format-version 1 --locked | python3 -I -c '
-import json, sys
-print(json.load(sys.stdin)["target_directory"])')
 for b in ks-printer ks ks-device ks-fw ks-moonraker; do
-    [ -f "$tdir/$triple/release/$b" ] ||
-        { echo "release: $tdir/$triple/release/$b was not built" >&2; exit 1; }
-    cp -p "$tdir/$triple/release/$b" "$pkg/bin/"
+    [ -f "$bindir/$b" ] || { echo "release: no $bindir/$b" >&2; exit 1; }
+    cp -p "$bindir/$b" "$pkg/bin/"
+    chmod +x "$pkg/bin/$b"
 done
 cp -a web/dist "$pkg/web/dist"
 
@@ -136,10 +170,14 @@ for p in m["packages"]:
 [ -n "$crates" ] || { echo "release: found no host crates under fw/'s dependencies" >&2; exit 1; }
 
 # The files in the working copy that jj does not ignore (what .gitignore
-# names, build output and per-machine calibration files, is left out).
+# names, build output and per-machine calibration files, is left out); in
+# a git checkout, the files git tracks.
 # shellcheck disable=SC2086 # word splitting of the crate list is wanted
-jj file list -r @ configs fw $crates Cargo.toml LICENSE >"$out/files" ||
-    { echo "release: jj file list failed" >&2; exit 1; }
+if [ $vcs = jj ]; then
+    jj file list -r @ configs fw $crates Cargo.toml LICENSE >"$out/files"
+else
+    git -c core.quotePath=false ls-files -- configs fw $crates Cargo.toml LICENSE >"$out/files"
+fi || { echo "release: listing the files failed" >&2; exit 1; }
 rsync -a --files-from="$out/files" ./ "$pkg/"
 for f in Cargo.toml fw/Cargo.toml fw/Cargo.lock configs/boards crates/kiseki-proto/Cargo.toml; do
     [ -e "$pkg/$f" ] || { echo "release: the package has no $f" >&2; exit 1; }
@@ -174,7 +212,7 @@ fi
     echo "id       $id"
     echo "target   $target"
     echo "built    $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "commit   $(jj log -r "$rev" --no-graph -T 'commit_id ++ " " ++ description.first_line()')"
+    echo "commit   $commit"
     if [ -n "$vendor" ]; then echo "vendored yes"; else echo "vendored no"; fi
 } >"$pkg/RELEASE"
 

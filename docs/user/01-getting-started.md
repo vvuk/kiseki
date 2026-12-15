@@ -138,9 +138,20 @@ priority for the relay threads" in
 
 A release package is a single tarball you copy to the printer's computer
 and unpack. Unlike a deploy it holds no firmware images. It holds the
-firmware source, so firmware can be built on that computer. Make one on
-your own machine, which needs the same tools as for `deploy.sh` plus `jj`,
-`python3` and Node 22 for the web pages:
+firmware source, so firmware can be built on that computer.
+
+Every tagged release (`v*`) has packages attached on its GitHub releases
+page, built by `.github/workflows/release.yml`:
+`kiseki-<tag>-x86_64-unknown-linux-gnu.2.31.tar.gz` (64-bit x86 Linux),
+`kiseki-<tag>-aarch64-unknown-linux-gnu.2.31.tar.gz` (64-bit ARM Linux,
+such as a Raspberry Pi) and `kiseki-<tag>-aarch64-apple-darwin.tar.gz`
+(macOS on Apple silicon). The Linux programs run with glibc 2.31 or newer
+(Debian 11 or newer). On macOS, CAN and RP2040 (PICOBOOT) flashing are
+not available. There is no Windows package yet.
+
+To make a package yourself, from your own checkout, your machine needs
+the same tools as for `deploy.sh` plus `jj`, `python3` and Node 22 for
+the web pages:
 
 ```sh
 scripts/build-release-package.sh aarch64-unknown-linux-gnu.2.31

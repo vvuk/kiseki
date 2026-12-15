@@ -741,14 +741,7 @@ impl Env for SystemEnv {
         iface: &str,
         filters: &[(u32, u32)],
     ) -> Result<Box<dyn crate::katapult::can::CanPort>, String> {
-        use kiseki_link::socketcan_io::SocketCanIo;
-        let io = if filters.is_empty() {
-            SocketCanIo::open(iface)
-        } else {
-            SocketCanIo::open_filtered(iface, filters)
-        }
-        .map_err(|e| format!("CAN interface {iface}: {e:?}"))?;
-        Ok(Box::new(SockPort(io)))
+        open_can_port(iface, filters)
     }
 
     fn rp_boot_devices(&self) -> Vec<crate::picoboot::usb::BootDevice> {
@@ -872,9 +865,38 @@ fn send_bounded(
     Ok(())
 }
 
+/// Opens SocketCAN interface `iface`, with `filters` (none: every frame).
+#[cfg(target_os = "linux")]
+fn open_can_port(
+    iface: &str,
+    filters: &[(u32, u32)],
+) -> Result<Box<dyn crate::katapult::can::CanPort>, String> {
+    use kiseki_link::socketcan_io::SocketCanIo;
+    let io = if filters.is_empty() {
+        SocketCanIo::open(iface)
+    } else {
+        SocketCanIo::open_filtered(iface, filters)
+    }
+    .map_err(|e| format!("CAN interface {iface}: {e:?}"))?;
+    Ok(Box::new(SockPort(io)))
+}
+
+/// CAN goes through SocketCAN, which only Linux has.
+#[cfg(not(target_os = "linux"))]
+fn open_can_port(
+    iface: &str,
+    _filters: &[(u32, u32)],
+) -> Result<Box<dyn crate::katapult::can::CanPort>, String> {
+    Err(format!(
+        "CAN interface {iface}: CAN (SocketCAN) is only available on Linux"
+    ))
+}
+
 /// A SocketCAN socket as a [`crate::katapult::can::CanPort`].
+#[cfg(target_os = "linux")]
 struct SockPort(kiseki_link::socketcan_io::SocketCanIo);
 
+#[cfg(target_os = "linux")]
 impl crate::katapult::can::CanPort for SockPort {
     fn send(&mut self, f: &kiseki_link::can::CanFrame) -> Result<(), String> {
         // The kernel's transmit queue can be full for a moment at 1 Mbit/s:

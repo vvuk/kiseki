@@ -865,7 +865,10 @@ fn home_sim(delay: Duration) -> Res {
 struct HomeOpts {
     sensor_serial: Option<String>,
     sensor_can: Option<String>,
+    // CAN only on Linux (SocketCAN).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     sensor_id: Option<String>,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     can: can_open::CanFlags,
     motor_serial: Option<String>,
     motors: Vec<u8>,
@@ -1170,6 +1173,7 @@ fn real_main() -> Res {
     }
     let sim = t.sim;
     let (serial, can) = (t.serial.clone(), t.can.first().cloned());
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let can_id = t.id.clone();
     if sim {
         // One simulated device in virtual time. `tick-bench` gets the bench

@@ -884,7 +884,8 @@ at most (`aarch64-linux-gnu-objdump -T bin/ks-printer | grep -o
 'GLIBC_[0-9.]*' | sort -uV | tail -1`).
 
 **Release package** (`scripts/build-release-package.sh TARGET
-[--no-vendor]`, `--help`; K-722): the same cross-build for any target
+[--no-vendor] [--id ID] [--bin-dir DIR]`, `--help`; K-722): the same
+cross-build for any target
 (`aarch64-unknown-linux-gnu.2.31`), packed with `configs/`, `web/dist/` and
 the firmware source into `target/release-package/kiseki-<id>-<TARGET>.tar.gz`
 (`<id>` as a deploy's). The host crates under `crates/` are the path
@@ -900,6 +901,20 @@ made on first use). Measured 2026-12-13: 45 MB
 vendored, 8.8 MB with `--no-vendor`; a host `ks-fw` copied into an
 unpacked vendored package built `deadender.kdl` `main` and `eddy` with
 `CARGO_NET_OFFLINE=true` and an empty `CARGO_HOME`.
+
+**Release workflow** (`.github/workflows/release.yml`, K-771): a pushed
+tag `v*` builds the package for `x86_64-unknown-linux-gnu.2.31`,
+`aarch64-unknown-linux-gnu.2.31` and `aarch64-apple-darwin`, named by the
+tag (`--id`), and attaches them to the tag's GitHub release (created if
+missing; re-running replaces the files). A run by hand
+(workflow_dispatch) keeps the packages as run artifacts, named by the
+commit. CI checks out with git, so the script uses git when there is no
+jj working copy (the files git tracks, the commit). The Linux programs
+are cross-built in the script with cargo-zigbuild; the macOS ones are
+built natively on a macOS runner and packaged on Linux with `--bin-dir`.
+On macOS, `ks-fw flash` refuses CAN (SocketCAN) and RP2040 PICOBOOT,
+which are Linux only. Windows is not built: the host programs do not
+build there yet (K-772).
 
 Flashing from the printer host: the deployed `ks-fw` is `cargo
 fw` without cargo; `ks-fw flash --elf FILE` writes a prebuilt image

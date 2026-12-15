@@ -1,0 +1,129 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+# Builds the release packages (scripts/build-release-package.sh) when a tag
+# v* is pushed and attaches them to the tag's GitHub release, creating it
+# if there is none. Run by hand (workflow_dispatch), it builds the packages
+# as artifacts of the run and publishes nothing.
+#
+# Linux packages are cross-built with cargo-zigbuild against glibc 2.31.
+# The macOS programs are built on a macOS runner and packaged on Linux
+# (--bin-dir). Windows is not built: the host programs do not build there
+# yet (K-772).
+name: release packages
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-programs:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Build the host programs
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin \
+            -p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-fwbuild \
+            -p kiseki-moonraker
+      - uses: actions/upload-artifact@v7
+        with:
+          name: programs-aarch64-apple-darwin
+          path: |
+            target/aarch64-apple-darwin/release/ks-printer
+            target/aarch64-apple-darwin/release/ks
+            target/aarch64-apple-darwin/release/ks-device
+            target/aarch64-apple-darwin/release/ks-fw
+            target/aarch64-apple-darwin/release/ks-moonraker
+          if-no-files-found: error
+          retention-days: 1
+
+  # Every package waits for the macOS programs: a release gets all its
+  # packages or none (publish needs every leg).
+  package:
+    needs: macos-programs
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu.2.31
+            rust-target: x86_64-unknown-linux-gnu
+          - target: aarch64-unknown-linux-gnu.2.31
+            rust-target: aarch64-unknown-linux-gnu
+          - target: aarch64-apple-darwin
+            prebuilt: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-target }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # Host links on x86_64 Linux ask for mold (.cargo/config.toml).
+      - name: Install mold
+        if: ${{ !matrix.prebuilt }}
+        run: sudo apt-get update && sudo apt-get install -y mold
+      - uses: mlugg/setup-zig@v2
+        if: ${{ !matrix.prebuilt }}
+        with:
+          version: 0.17.1
+      - uses: taiki-e/install-action@v2
+        if: ${{ !matrix.prebuilt }}
+        with:
+          tool: cargo-zigbuild
+      - uses: actions/download-artifact@v8
+        if: ${{ matrix.prebuilt }}
+        with:
+          name: programs-${{ matrix.target }}
+          path: ${{ runner.temp }}/programs
+      - name: Build the package
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN_DIR: ${{ matrix.prebuilt && format('{0}/programs', runner.temp) || '' }}
+          # The tag names the release; a run by hand is named by its commit.
+          RELEASE_ID: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -- "$TARGET"
+          [ -z "$BIN_DIR" ] || set -- "$@" --bin-dir "$BIN_DIR"
+          [ -z "$RELEASE_ID" ] || set -- "$@" --id "$RELEASE_ID"
+          scripts/build-release-package.sh "$@"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.target }}
+          path: target/release-package/kiseki-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    # Only a pushed tag publishes; a run by hand never does, even on a tag.
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: packages
+      - name: Attach the packages to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes
+          gh release upload "$TAG" packages/*.tar.gz --clobber
