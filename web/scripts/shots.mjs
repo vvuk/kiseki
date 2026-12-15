@@ -47,7 +47,8 @@ for (const scheme of ['dark', 'light']) {
       // Hover a chart: synchronised crosshair and values.
       const plot = page.locator('.u-over:visible').first();
       await plot.waitFor({ timeout: 5000 }).catch(() => {});
-      const b = await plot.boundingBox();
+      // A tab without charts (control, calibration): no hover shots.
+      const b = (await plot.count()) ? await plot.boundingBox({ timeout: 1000 }).catch(() => null) : null;
       if (b) {
         await page.mouse.move(b.x + b.width * 0.85, b.y + b.height / 2);
         await page.waitForTimeout(300);

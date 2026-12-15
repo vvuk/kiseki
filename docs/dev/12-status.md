@@ -275,6 +275,20 @@ run on hardware.
 
 ## In progress
 
+* **Web UI redesign** (K-842, `docs/proposals/web-ui-proposal.md`).
+  Stage 0 (K-843) is built on its own branch (`web-ui-s0`), reviewed and
+  fixed, not landed: Kiseki's tokens and the two schemes (Paper,
+  Graphite) on Tailwind 4 without its reset, Bits UI and shadcn-svelte
+  components in `web/src/lib/ui`, Lucide icons, Inter and JetBrains Mono
+  bundled; the shell around the three pages: top bar with the state
+  pill, a chip per heater, devices up, settings menu, log out and the
+  emergency stop, the banner, tabs left, top or at the bottom below
+  900 px; the shell's own connection (the control and calibration pages
+  keep theirs). Component tests, a browser check of the stop
+  (`web/scripts/estop-check.mjs`) and screenshots against a `--sim`
+  daemon; not viewed on a real printer. `web/README.md`, the proposal's
+  section 14.
+
 * **Driver table**. All four slices are
   built: the `socket-modules` build option from the steppers' socket
   modules (board mode: `firmware { socket-modules }`), motors no stepper

@@ -29,15 +29,22 @@ export function apiUrl(loc: { protocol: string; host: string } = location): stri
   return (loc.protocol === 'https:' ? 'wss://' : 'ws://') + loc.host + WS_PATH;
 }
 
+export type Delivery = 'answered' | 'unsent' | 'lost';
+
 /** A refused or failed request: branch on `code`. */
 export class ApiFailure extends Error {
   code: ErrorCode;
   summary: Summary | null;
-  constructor(e: ApiError) {
+  /** `answered`: the daemon's error answer; `unsent`: no connection to
+   *  send it on (code `io`); `lost`: sent, but the answer was lost with
+   *  the connection, so the daemon may or may not have acted (code `io`). */
+  delivery: Delivery;
+  constructor(e: ApiError, delivery: Delivery = 'answered') {
     super(e.message);
     this.name = 'ApiFailure';
     this.code = e.code;
     this.summary = e.summary;
+    this.delivery = delivery;
   }
 }
 
@@ -145,7 +152,7 @@ export class ApiClient {
   call<M extends Method>(method: M, params: Methods[M]['params']): Promise<Methods[M]['result']> {
     const ws = this.sock.ws;
     if (!ws || this.link !== 'open') {
-      return Promise.reject(new ApiFailure({ code: 'io', message: 'not connected to the daemon', summary: null }));
+      return Promise.reject(new ApiFailure({ code: 'io', message: 'not connected to the daemon', summary: null }, 'unsent'));
     }
     const id = this.nextId++;
     const req: Request<M> = { id, method, params };
@@ -155,7 +162,7 @@ export class ApiClient {
         ws.send(JSON.stringify(req));
       } catch {
         this.pending.delete(id);
-        reject(new ApiFailure({ code: 'io', message: 'the connection to the daemon is closed', summary: null }));
+        reject(new ApiFailure({ code: 'io', message: 'the connection to the daemon is closed', summary: null }, 'unsent'));
       }
     });
   }
@@ -188,7 +195,7 @@ export class ApiClient {
   private failPending(message: string): void {
     const all = [...this.pending.values()];
     this.pending.clear();
-    for (const p of all) p.reject(new ApiFailure({ code: 'io', message, summary: null }));
+    for (const p of all) p.reject(new ApiFailure({ code: 'io', message, summary: null }, 'lost'));
   }
 
 }

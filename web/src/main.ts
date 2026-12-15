@@ -4,7 +4,10 @@
 
 import { mount } from 'svelte';
 import App from './App.svelte';
-import './styles/theme.css';
+// Fonts are bundled into web/dist: the printer's network may be offline.
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
+import './styles/app.css';
 import { theme } from './lib/theme.svelte';
 
 theme.apply();

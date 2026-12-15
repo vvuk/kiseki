@@ -1,0 +1,408 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// @vitest-environment jsdom
+// The shell against a fake daemon: the state pill per summary, heater
+// chips from the objects, the emergency stop (one request per click,
+// enabled only with an open link), the banner, the tabs and theme
+// settings.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
+import fixture from '../api/fixture.json';
+import { ApiClient } from '../api/client';
+import { ALL, delta, jobObj, LIST, serve } from '../api/objects-testkit';
+import type { JobStatus, ObjectValue } from '../api/types';
+import { FakeSocket } from '../calibration/testkit';
+import { Auth, type Fetch } from '../auth.svelte';
+import { THEME_KEY, Theme } from '../theme.svelte';
+import ActivityIcon from '@lucide/svelte/icons/activity';
+import type { Route } from '../../routes';
+import { App, SHELL_WANT } from './app.svelte';
+import { Prefs, TABS_KEY } from './prefs.svelte';
+import Shell from './Shell.svelte';
+
+// The app's tabs without their pages (the monitor needs a canvas).
+const routes: Route[] = [
+  { path: '/monitor', label: 'Monitor', component: ActivityIcon, icon: ActivityIcon },
+  { path: '/control', label: 'Control', component: ActivityIcon, icon: ActivityIcon },
+  { path: '/calibration', label: 'Calibration', component: ActivityIcon, icon: ActivityIcon },
+];
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const mounted: { c: object; app: App }[] = [];
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  for (const m of mounted.splice(0)) {
+    void unmount(m.c);
+    m.app.stop();
+  }
+  document.body.innerHTML = '';
+  delete document.documentElement.dataset.theme;
+});
+
+const daemon = (summary: string) => ({ ...ALL.daemon, summary, queue_running: null }) as unknown as ObjectValue;
+
+/** A shell on a fake socket; `open` false leaves the link connecting. */
+async function shell(opts: { open?: boolean; objects?: Record<string, ObjectValue>; token?: boolean } = {}) {
+  const sockets: FakeSocket[] = [];
+  const app = new App(
+    (h) =>
+      new ApiClient(h, 'ws://test/api/ws', () => {
+        const s = new FakeSocket();
+        sockets.push(s);
+        return s;
+      }),
+    () => {},
+  );
+  // What `/api/auth` answers (a test changes it, then calls `auth.check`).
+  const answer = { status: 200, body: { required: !!opts.token, ok: true, name: opts.token ? 'desk' : null } as unknown };
+  const f: Fetch = async () => ({ ok: answer.status < 300, status: answer.status, json: async () => answer.body });
+  const auth = new Auth(f);
+  await auth.check();
+  const theme = new Theme();
+  const prefs = new Prefs();
+  app.start();
+  const s = sockets[0];
+  if (opts.open !== false) {
+    s.onopen?.();
+    s.push(fixture.hello);
+    await serve(s, opts.objects ?? { daemon: daemon('idle') });
+  }
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  const children = createRawSnippet(() => ({ render: () => '<p data-testid="page">page</p>' }));
+  const c = mount(Shell, { target, props: { app, theme, prefs, auth, routes, current: routes[1], children } });
+  mounted.push({ c, app });
+  flushSync();
+  const q = (id: string) => target.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const qa = (id: string) => [...target.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)];
+  return { app, s, sockets, theme, prefs, auth, answer, target, q, qa };
+}
+
+const printing = () => {
+  const j = { ...(fixture.notifications.job.data as unknown as JobStatus), state: 'running', progress: 0.42, remaining_s: 5880 } as JobStatus;
+  return {
+    daemon: daemon('printing'),
+    job: jobObj(j),
+    'heaters.bed': { ...ALL['heaters.bed'], temp: 60, target: 60 } as unknown as ObjectValue,
+  };
+};
+const faulted = () => ({
+  daemon: daemon('faulted'),
+  machine: { ...ALL.machine, reason: 'heater bed: no heating', release_in_s: 589 } as unknown as ObjectValue,
+});
+
+async function push(s: FakeSocket, changed: Record<string, ObjectValue>, more: { added?: string[] } = {}) {
+  s.push(delta(changed, more));
+  await tick();
+  flushSync();
+}
+
+describe('Shell', () => {
+  it('follows what the top bar shows, and nothing more', async () => {
+    const { s } = await shell();
+    const sub = s.last('objects.subscribe').params as { select: Record<string, unknown> };
+    expect(Object.keys(sub.select).sort()).toEqual(['daemon', 'devices.main', 'heaters.bed', 'job', 'machine']);
+    expect(Object.keys(SHELL_WANT)).toContain('heaters.*');
+  });
+
+  it('puts the summary in the state pill, with the job while printing', async () => {
+    const { s, q } = await shell();
+    expect(q('state-label')!.textContent).toBe('Idle');
+    expect(q('state-pill')!.dataset.tone).toBe('ok');
+    const j = { ...(fixture.notifications.job.data as unknown as JobStatus), state: 'running', progress: 0.42, remaining_s: 5880 } as JobStatus;
+    await push(s, { daemon: daemon('printing'), job: jobObj(j) });
+    expect(q('state-label')!.textContent).toBe('Printing');
+    expect(q('state-detail')!.textContent).toBe('42% · 1h 38m left');
+    await push(s, { daemon: daemon('paused') });
+    expect(q('state-label')!.textContent).toBe('Paused');
+    expect(q('state-pill')!.dataset.tone).toBe('warn');
+    await push(s, { daemon: daemon('faulted'), machine: { reason: 'heater bed: no heating' } as ObjectValue });
+    expect(q('state-label')!.textContent).toBe('Faulted');
+    expect(q('state-detail')!.textContent).toBe('heater bed: no heating');
+    expect(q('banner-fault')!.textContent).toMatch(/heater bed: no heating/);
+    await push(s, { daemon: daemon('no-device') });
+    expect(q('state-label')!.textContent).toBe('No device');
+    expect(q('banner-fault')).toBeNull();
+  });
+
+  it('shows every heater with its temperature and target', async () => {
+    const { s, qa, q } = await shell({
+      objects: { daemon: daemon('idle'), 'heaters.bed': { ...ALL['heaters.bed'], temp: 59.84, target: 60 } as unknown as ObjectValue },
+    });
+    let chips = qa('heater-chip');
+    expect(chips.map((c) => c.dataset.heater)).toEqual(['bed']);
+    expect(chips[0].querySelector('[data-testid="heater-now"]')!.textContent).toBe('59.8');
+    expect(chips[0].querySelector('[data-testid="heater-target"]')!.textContent).toBe('/ 60°');
+    // A heater the config adds later joins the chips; a target of 0 is off.
+    await push(s, { 'heaters.hotend': { ...ALL['heaters.bed'], temp: 210.04, target: 0 } as unknown as ObjectValue }, { added: ['heaters.hotend'] });
+    chips = qa('heater-chip');
+    expect(chips.map((c) => c.dataset.heater)).toEqual(['bed', 'hotend']);
+    expect(chips[1].querySelector('[data-testid="heater-now"]')!.textContent).toBe('210.0');
+    expect(chips[1].querySelector('[data-testid="heater-target"]')).toBeNull();
+    // The fixture's one device has a failed link.
+    expect(q('devices')!.getAttribute('aria-label')).toBe('0 of 1 devices up');
+  });
+
+  it('enables the stop only with an open link', async () => {
+    const { s, q, sockets } = await shell({ open: false });
+    const stop = q('estop') as HTMLButtonElement;
+    expect(stop.disabled).toBe(true);
+    expect(q('state-label')!.textContent).toBe('Connecting');
+    s.onopen?.();
+    flushSync();
+    expect(stop.disabled).toBe(false);
+    s.close();
+    flushSync();
+    expect(stop.disabled).toBe(true);
+    expect(q('banner-link')).not.toBeNull();
+    expect(q('state-label')!.textContent).toBe('Disconnected');
+    expect(sockets[0].of('estop')).toHaveLength(0);
+  });
+
+  it('sends exactly one estop per click, and shows a refusal', async () => {
+    const { s, q } = await shell();
+    const stop = q('estop') as HTMLButtonElement;
+    stop.click();
+    await tick();
+    expect(s.of('estop')).toHaveLength(1);
+    expect(s.last('estop').params).toEqual({});
+    s.refuse('estop', 'io', 'device gone');
+    await tick();
+    flushSync();
+    expect(q('banner-failure')!.textContent).toMatch(/estop: io: device gone/);
+    // Nothing is re-sent; the next click is the next request.
+    await tick();
+    expect(s.of('estop')).toHaveLength(1);
+    stop.click();
+    await tick();
+    flushSync();
+    expect(s.of('estop')).toHaveLength(2);
+    // A new request clears the old refusal.
+    expect(q('banner-failure')).toBeNull();
+    s.answer('estop', { output: [] });
+    await tick();
+    flushSync();
+    expect(q('banner-failure')).toBeNull();
+  });
+
+  it('keeps the tabs where the setting puts them', async () => {
+    const { prefs, q, qa } = await shell();
+    expect(q('shell')!.dataset.tabs).toBe('left');
+    expect(qa('tab').map((a) => a.textContent?.trim())).toEqual(['Monitor', 'Control', 'Calibration']);
+    expect(qa('tab').map((a) => a.getAttribute('aria-current'))).toEqual([null, 'page', null]);
+    expect(qa('tab')[2].getAttribute('href')).toBe('#/calibration');
+    prefs.setTabs('top');
+    flushSync();
+    expect(q('shell')!.dataset.tabs).toBe('top');
+    expect(localStorage.getItem(TABS_KEY)).toBe('top');
+    expect(new Prefs().tabs).toBe('top');
+    prefs.setTabs('left');
+    expect(localStorage.getItem(TABS_KEY)).toBeNull();
+  });
+
+  it('keeps the colour scheme the menu chose', async () => {
+    const { theme } = await shell();
+    expect(theme.choice).toBe('system');
+    theme.set('dark');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(localStorage.getItem(THEME_KEY)).toBe('dark');
+    expect(new Theme().choice).toBe('dark');
+    const v = theme.version;
+    theme.set('system');
+    expect(localStorage.getItem(THEME_KEY)).toBeNull();
+    expect(document.documentElement.dataset.theme).toBe(theme.system);
+    expect(theme.version).toBe(v + 1);
+  });
+
+  it('sets the scheme and the tabs from its menu', async () => {
+    const { theme, prefs, q } = await shell();
+    const open = async () => {
+      const t = q('settings-menu')!;
+      t.focus();
+      t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await tick();
+      flushSync();
+    };
+    const item = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    await open();
+    expect(item('settings-content')).not.toBeNull();
+    item('scheme-dark')!.click();
+    flushSync();
+    expect(theme.choice).toBe('dark');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    item('tabs-top')!.click();
+    flushSync();
+    expect(prefs.tabs).toBe('top');
+    expect(q('shell')!.dataset.tabs).toBe('top');
+  });
+
+  it('offers log out only with a token in use', async () => {
+    const a = await shell();
+    expect(a.q('logout')).toBeNull();
+    const b = await shell({ token: true });
+    expect(b.q('logout')).not.toBeNull();
+  });
+  // Review finding 2: after a log out the top bar showed the last state as
+  // current and the stop looked ready.
+  it('shows no printer state and disables the stop after a log out', async () => {
+    const { app, s, q, qa, auth, answer } = await shell({ objects: { ...printing(), ...faulted() }, token: true });
+    expect(q('banner-fault')).not.toBeNull();
+    expect(qa('heater-chip')).toHaveLength(1);
+    // What App.svelte does when `/api/auth` says a login is needed.
+    answer.body = { required: true, ok: false, name: null };
+    await auth.check();
+    app.followAuth(auth.needed);
+    flushSync();
+    expect(app.link).toBe('closed');
+    const stop = q('estop') as HTMLButtonElement;
+    expect(stop.disabled).toBe(true);
+    expect(stop.title).toMatch(/Log in/);
+    expect(q('state-label')!.textContent).toBe('Not logged in');
+    expect(q('state-pill')!.dataset.tone).toBe('off');
+    expect(qa('heater-chip')).toHaveLength(0);
+    expect(q('devices')).toBeNull();
+    expect(q('banner-fault')).toBeNull();
+    expect(q('banner-link')).toBeNull();
+    stop.click();
+    await tick();
+    expect(s.of('estop')).toHaveLength(0);
+    // Logged in again: a new connection, nothing shown until its snapshot.
+    answer.body = { required: true, ok: true, name: 'desk' };
+    await auth.check();
+    app.followAuth(auth.needed);
+    flushSync();
+    expect(q('state-label')!.textContent).toBe('Connecting');
+  });
+
+  it('stops reconnecting and says so when the token is removed', async () => {
+    const { app, s, q, auth, answer } = await shell({ token: true });
+    // The daemon closes the connection of a removed token...
+    s.close();
+    flushSync();
+    expect(q('banner-link')).not.toBeNull();
+    // ...and `/api/auth` then says a login is needed.
+    answer.body = { required: true, ok: false, name: null };
+    await auth.check();
+    app.followAuth(auth.needed);
+    flushSync();
+    expect(app.link).toBe('closed');
+    expect(q('banner-link')).toBeNull();
+    expect(q('state-label')!.textContent).toBe('Not logged in');
+    expect((q('estop') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('says Not connected once stopped without a login needed', async () => {
+    const { app, q } = await shell({ objects: printing() });
+    app.stop();
+    flushSync();
+    expect(q('state-label')!.textContent).toBe('Not connected');
+    expect(q('state-detail')).toBeNull();
+  });
+
+  // Review finding 6: the shell's stop waited for `/api/auth`.
+  it('connects while /api/auth gives no answer', async () => {
+    const { app } = await shell({ open: false });
+    app.stop();
+    // A 5xx while the daemon restarts, or a proxy's own error page.
+    const a = new Auth(async () => ({ ok: false, status: 503, json: async () => ({}) }));
+    await a.check();
+    expect(a.status).toBeNull();
+    expect(a.problem).not.toBeNull();
+    app.followAuth(a.needed);
+    expect(app.link).toBe('connecting');
+  });
+
+  // Review finding 3: open but not live showed the previous connection.
+  it('shows the state as updating after a reconnect until the snapshot, and unknown when refused', async () => {
+    const { app, s, sockets, q, qa } = await shell({ objects: { ...printing(), ...faulted(), daemon: daemon('printing') } });
+    expect(q('state-label')!.textContent).toBe('Printing');
+    s.close();
+    flushSync();
+    await sleep(600);
+    const s2 = sockets[1];
+    s2.onopen?.();
+    s2.push(fixture.hello);
+    await tick();
+    flushSync();
+    expect(app.live).toBe(false);
+    expect(q('state-label')!.textContent).toBe('Updating');
+    expect(q('state-detail')).toBeNull();
+    expect(q('state-pill')!.dataset.tone).toBe('off');
+    expect(qa('heater-chip')).toHaveLength(0);
+    expect(q('devices')).toBeNull();
+    // The stop can send: enabled.
+    expect((q('estop') as HTMLButtonElement).disabled).toBe(false);
+    // The list answers, the subscribe is refused: state unknown, with why.
+    s2.push({ id: s2.last('objects.list').id, result: LIST });
+    await tick();
+    s2.refuse('objects.subscribe', 'busy', 'too many subscribers');
+    await tick();
+    flushSync();
+    expect(q('state-label')!.textContent).toBe('State unknown');
+    expect(q('state-detail')!.textContent).toMatch(/too many subscribers/);
+    expect(q('state-pill')!.dataset.tone).toBe('warn');
+    expect(qa('heater-chip')).toHaveLength(0);
+    // The retry works: the state is back.
+    await sleep(600);
+    await serve(s2, printing());
+    flushSync();
+    expect(q('state-label')!.textContent).toBe('Printing');
+    expect(qa('heater-chip')).toHaveLength(1);
+  });
+
+  it('drops a fault banner across a reconnect to a restarted daemon until the snapshot', async () => {
+    const { s, sockets, q } = await shell({ objects: faulted() });
+    expect(q('banner-fault')).not.toBeNull();
+    s.close();
+    await sleep(600);
+    const s2 = sockets[1];
+    s2.onopen?.();
+    s2.push({ ...fixture.hello, instance: 'another' });
+    await tick();
+    flushSync();
+    expect(q('banner-fault')).toBeNull();
+    expect(q('state-label')!.textContent).toBe('Updating');
+    await serve(s2, { daemon: daemon('idle') });
+    flushSync();
+    expect(q('state-label')!.textContent).toBe('Idle');
+    expect(q('banner-fault')).toBeNull();
+  });
+
+  // Review finding 4: a stop lost with the connection is not "Refused".
+  it('says a stop lost with the connection may have been sent, and never re-sends it', async () => {
+    const { app, s, sockets, q } = await shell();
+    (q('estop') as HTMLButtonElement).click();
+    await tick();
+    expect(s.of('estop')).toHaveLength(1);
+    s.close();
+    await tick();
+    flushSync();
+    const b = q('banner-failure')!;
+    expect(b.querySelector('[data-kind]')!.getAttribute('data-kind')).toBe('unanswered');
+    expect(b.textContent).toMatch(/No answer to estop/);
+    expect(b.textContent).toMatch(/may or may not have reached the daemon/);
+    expect(b.textContent).not.toMatch(/Refused/);
+    await sleep(600);
+    const s2 = sockets[1];
+    s2.onopen?.();
+    s2.push(fixture.hello);
+    await serve(s2, { daemon: daemon('faulted') });
+    flushSync();
+    expect(s2.of('estop')).toHaveLength(0);
+    // Without a link the request is not sent at all.
+    app.stop();
+    await app.estop();
+    flushSync();
+    expect(q('banner-failure')!.textContent).toMatch(/Not sent: estop: not connected/);
+  });
+
+  // Review finding 7: the printer's name at phone width (the media query
+  // itself is checked in a browser: scripts/estop-check.mjs screenshots).
+  it('has the printer name for narrow screens in the second row', async () => {
+    const { q } = await shell();
+    expect(q('printer-name')!.textContent).toBe(fixture.hello.printer);
+    expect(q('heater-chips')!.querySelector('[data-testid="printer-name-narrow"]')!.textContent).toBe(fixture.hello.printer);
+  });
+});

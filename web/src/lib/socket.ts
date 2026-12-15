@@ -5,7 +5,9 @@
 // A WebSocket with reconnect and backoff, shared by the daemon API client
 // and the monitor feed.
 
-export type Link = 'connecting' | 'open' | 'reconnecting';
+/** `closed`: the page stopped the socket (`stop`, a log out); nothing
+ *  connects until `start`. */
+export type Link = 'connecting' | 'open' | 'reconnecting' | 'closed';
 
 /** Reconnect delay after `attempt` failures, ms: 0.5 s doubling to 8 s. */
 export function backoff(attempt: number): number {
@@ -51,17 +53,26 @@ export class ReconnectingSocket {
 
   start(): void {
     this.stopped = false;
+    this.link = 'connecting';
+    this.attempt = 0;
+    this.handlers.change();
     this.open();
   }
 
+  /** Close for good (until `start`): the link becomes `closed` at once,
+   *  so nothing shows it as open or reconnecting after a log out. */
   stop(): void {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
     // Clear the reference first: a close() that fires onclose at once then
     // fails the identity check and does not report a lost connection.
     const ws = this.ws;
     this.ws = null;
     ws?.close();
+    this.link = 'closed';
+    this.attempt = 0;
+    this.handlers.change();
   }
 
   private open(): void {
@@ -74,6 +85,7 @@ export class ReconnectingSocket {
     }
     this.ws = ws;
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.link = 'open';
       this.attempt = 0;
       this.handlers.open();

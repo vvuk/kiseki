@@ -59,15 +59,6 @@
   // X/Y offset entry (blank: that axis stays).
   let offX = $state<number | null>(null);
   let offY = $state<number | null>(null);
-  const tone = $derived(
-    summary === null
-      ? 'muted'
-      : summary === 'faulted' || summary === 'config-error'
-        ? 'fault'
-        : summary === 'idle' || summary === 'printing'
-          ? 'ok'
-          : 'warn',
-  );
   const conn = $derived(
     view.link === 'open'
       ? { label: 'connected', tone: 'ok' }
@@ -102,34 +93,17 @@
   }
 </script>
 
+<!-- The printer's name, the daemon's state, the emergency stop, a lost
+     connection and a fault are the shell's (src/lib/shell); this page's
+     own connection and the age of its values stay here. -->
 <div class="status">
   <div class="who">
-    <h1>{view.hello?.printer ?? 'Kiseki'}</h1>
-    <span class="chip {tone}" title="The daemon's state">{summary ?? 'no state yet'}</span>
-    {#if machine}<span class="chip">{machine.state}</span>{/if}
-    <span class="chip {conn.tone}">{conn.label}</span>
+    {#if machine}<span class="chip" title="The machine's state">{machine.state}</span>{/if}
+    <span class="chip {conn.tone}" title="This page's own connection to the daemon">{conn.label}</span>
     {#if !view.live}<span class="chip warn" role="status" title={view.staleWhy ?? ''}>values not live</span>{/if}
   </div>
-  <button class="stop" disabled={view.link !== 'open'} onclick={() => view.run('estop', {})} title="Heaters off, every device halted; the motors stay enabled">
-    Emergency stop
-  </button>
 </div>
 
-{#if view.problem}
-  <p class="banner" role="alert">{view.problem}</p>
-{:else if view.link === 'reconnecting'}
-  <p class="banner warn" role="status">
-    The daemon does not answer at this address. This page talks to <code>ks-printer</code> on the port that served it.
-  </p>
-{/if}
-{#if summary === 'faulted'}
-  <p class="banner" role="alert">
-    Faulted: {machine?.reason ?? 'no reason given'}. Heaters are off and every device is halted.
-    {#if machine?.release_in_s != null}The motors are released in {clock(machine.release_in_s)}.{/if}
-    {#if machine?.fault_released}The motors are released.{/if}
-    Nothing recovers by itself: fix the cause, then Recover.
-  </p>
-{/if}
 {#if config && !config.ok}
   <div class="banner" role="alert">
     The config does not load ({config.file}):
@@ -386,12 +360,6 @@
     align-items: center;
     gap: var(--s2) var(--s3);
   }
-  h1 {
-    margin: 0;
-    font-size: var(--f-xl);
-    font-weight: 650;
-    overflow-wrap: anywhere;
-  }
   .chip {
     font-size: var(--f-sm);
     padding: 2px var(--s2);
@@ -505,21 +473,6 @@
     background: var(--accent);
     border-color: var(--accent);
     color: #fff;
-  }
-  .stop {
-    background: var(--fault);
-    border-color: var(--fault);
-    color: #fff;
-    font-weight: 650;
-    padding: var(--s2) var(--s5);
-    min-height: 44px;
-  }
-  .stop:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--fault) 85%, #000);
-  }
-  .stop:disabled {
-    background: var(--surface-2);
-    border-color: var(--border);
   }
   .row {
     display: flex;

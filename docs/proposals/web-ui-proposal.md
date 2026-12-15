@@ -89,7 +89,10 @@ schema checks against the Rust types, and the component tests.
 - **Heater chips**: every heater with current and target, and the
   sensors the user pins. A click opens the Temperatures panel as a
   popover, so a target can be changed from any tab.
-- **Emergency stop**: one click, no confirmation, as today.
+- **Emergency stop**: one click, no confirmation, as today. It takes the
+  first click whatever is open: no overlay (menu, tooltip, popover,
+  dialog, sheet) blocks pointer events on the page or covers the top bar
+  (section 14, "The emergency stop and overlays").
 - **Banner**: the daemon's refusals and faults, with the action that
   resolves them (Recover, Reconnect, Reload config). Replaces the control
   page's banner and applies to every tab.
@@ -336,7 +339,7 @@ Each stage is one branch, lands on its own and leaves the app usable.
 
 | stage | content | result |
 |---|---|---|
-| 0 | tokens and themes, fonts, icons, Bits UI; the shell: top bar with state pill, heater chips and stop, banner, tabs left or top; one connection per app. The three existing pages shown as three fixed tabs inside it | the new frame around today's content |
+| 0 | tokens and themes, fonts, icons, Bits UI; the shell: top bar with state pill, heater chips and stop, banner, tabs left or top; the shell's own connection (one connection per app is stage 1, section 14). The three existing pages shown as three fixed tabs inside it | the new frame around today's content |
 | 1 | the layout document and its store (`localStorage`), `Grid.svelte` on gridstack, the panel frame and registry, edit mode with the grid settings and the panel library; today's control panels ported as they are onto a default Dashboard | movable, resizable panels; parity with today's control page |
 | 2 | the printing panels redesigned with basic and advanced forms: Job, Temperatures (with chart), Live tune, Toolhead, Console, Files, Objects, Macros, Machine, Fans | mockups 1 and 3 |
 | 3 | the Monitor's panels as panel types and a default Monitor tab; Bed mesh and Input shaper panels; the Calibrate tab | the old routes are gone |
@@ -382,3 +385,117 @@ real printer" is the acceptance of each stage.
 A G-code viewer, a job queue, print history, a configuration editor,
 several printers in one page, user accounts, a theme editor, panels from
 extensions. The layout model and the registry leave room for each.
+
+## 14. As built: stage 0 (K-843)
+
+Not landed; on its own branch for review. `web/README.md` describes the
+structure.
+
+- **Libraries** (in `web/package.json`, nothing Cargo sees): Tailwind
+  4.3.5 through `@tailwindcss/vite`, Bits UI 2.24.1, the shadcn-svelte
+  registry 1.8.2 (button, tooltip, dropdown menu, popover, copied into
+  `web/src/lib/ui/` with their MIT licence; their `tailwind-variants`
+  3.3.1, `tailwind-merge` 3.7.3, `clsx` 2.1.1, `tw-animate-css` 1.5.0),
+  `@lucide/svelte` 1.92.0 imported per icon, `@fontsource-variable/inter`
+  5.3.2 and `@fontsource-variable/jetbrains-mono` 5.3.1 bundled. The main
+  chunk grew from about 270 kB to 465 kB (155 kB gzipped); the warning
+  limit is 500 kB.
+- **Tailwind without its reset.** Only Tailwind's theme and utilities are
+  imported, not preflight, so the three existing pages render as before
+  inside the shell. The base rules moved into the `base` layer so a
+  utility class wins over them.
+- **Tokens.** `theme.css` keeps the existing names (`--surface`,
+  `--text-2`, `--dev-N`, `--ser-N`, `--ramp-N`, spacing, type) as the
+  palette and adds `--accent-fg`, `--accent-soft`, `--accent-text`,
+  `--hot`, `--cool`, `--chamber`, `--estop`, then semantic tokens over
+  them: `--heater-extruder|bed|chamber`, `--state-idle|printing|paused|
+  busy|warn|fault|off`, `--tint`, `--panel-radius`, `--radius-control`,
+  `--control-h`, `--gap`, `--bar-h`, `--rail-w`. The colours are the
+  mockups': Graphite `#0d1014` ground, `#6aa5ff` accent, orange nozzle,
+  blue bed, green chamber; Paper `#f3f4f6` ground, `#1d5fd6` accent.
+  shadcn's names map onto them in `app.css` (`primary` is the accent,
+  `accent` its soft tint). Accent and density (stage 4) would override
+  `--accent*` and `--control-h`/`--gap`/`--bar-h`.
+- **Heater colours by name**: a heater whose name contains `bed` or
+  `plate` takes the bed colour, `chamber` or `enclosure` the chamber
+  colour, `hotend`, `extruder`, `nozzle`, `tool` or `e<N>` the extruder
+  colour; any other a series colour by its position.
+- **State pill words**: Idle, Printing, Paused, Bringing up
+  (`connecting`), No device, Config error, Faulted, Shut down. Only a
+  live view shows the printer's state: the link open and this
+  connection's snapshot applied. Otherwise the pill says why there is
+  none: "Connecting", "Disconnected · reconnecting", "Updating" (open, the
+  snapshot not here yet: after every reconnect, also to a restarted
+  daemon), "State unknown" with the reason (the subscribe refused; the
+  store retries five times, then a reconnect tries again), "Not logged
+  in" (the login form shows) or "Not connected" (the page closed the
+  link). The heater chips, the devices and the fault banner follow the
+  same rule: never the last connection's values. Printing and paused add
+  `42% · 1h 38m left` (the parts the `job` object has), faulted the
+  machine's reason, idle "running G28" while a command runs. Idle has a
+  neutral pill with a green dot; every other state is tinted in its
+  colour. The pill is not yet a popover (Machine panel, stage 2).
+- **Heater chips** show every heater, `now / target°` with the target
+  only when above 0. Sensors pinned by the user are stage 2.
+- **Devices**: "N devices up" (or "N of M devices up" in amber) with the
+  failed links in a tooltip; the text is hidden between 900 and 1279 px.
+- **Printer name**: after the brand above 900 px; below 900 px it leads
+  the second row (before the heater chips), truncated.
+- **Emergency stop**: red, "EMERGENCY STOP", "STOP" below 560 px; one
+  `estop` per click, also while one is in flight; enabled whenever the
+  link is open, live or not (it can send then), disabled otherwise (not
+  while the page refuses the daemon's API version, as before). Its
+  title says why when disabled ("Log in to use the emergency stop",
+  "Not connected"). The shell's connection opens unless a login is
+  known to be needed, without waiting for `/api/auth` (which may fail
+  while the socket works), as the pages' own do.
+- **The emergency stop and overlays.** The stop takes the first click
+  (or Enter, Space) whatever is open. Two independent guards: no overlay
+  blocks pointer events on the page (the dropdown menu and popover
+  wrappers in `web/src/lib/ui/` default Bits UI's `preventScroll`, which
+  sets `pointer-events: none` on `<body>`, to off; the tooltip never
+  set it), and the stop has `pointer-events: auto`, so it takes the click
+  even under a `<body>` set to none. No overlay may cover the top bar (a
+  later dialog's or sheet's backdrop starts below it). Before the fix, a
+  click on the stop with the settings menu open only closed the menu.
+  `web/scripts/estop-check.mjs` checks it in Chromium at 1440 and 390 px
+  (menu open: one click one `estop`; a tooltip open; from the keyboard
+  with the menu open, Tab reaches the stop, Enter and Space each send
+  one; after log out the stop is disabled and no state shows). It runs
+  by hand against a `--sim` daemon, not in `npm test` (it needs a
+  Chromium).
+- **Log out.** The login form replaces the page and the shell's link is
+  `closed` (a new `Link` value of the socket: stopped by the page): the
+  pill says "Not logged in", no heaters, devices, fault banner or
+  reconnect banner, and the stop is disabled. After a token is removed
+  while the page is open, the same once `/api/auth` says so.
+- **Banner** (stage 0): an API version mismatch, the lost connection,
+  the fault with its reason and the motors' release (while live), a
+  failed stop (dismissible): "Refused" for the daemon's error answer,
+  "No answer" when the connection was lost after it was sent (it may or
+  may not have reached the daemon; never re-sent), "Not sent" without a
+  connection. No action buttons yet (Recover stays on the
+  control tab); config errors and the daemon's `last_error` stay on the
+  control page.
+- **Settings menu** (a dropdown in the top bar): colour scheme (follow
+  the system, Paper, Graphite; `localStorage` `kiseki.theme` as before)
+  and tabs left or top (`kiseki.tabs`, default left). Log out is its own
+  icon button next to it, shown only with a token in use.
+- **Tabs**: a 76 px rail of icon and label (not collapsible yet), or a
+  strip under the top bar; below 900 px a bottom bar whatever the
+  setting. Icons: Activity (Monitor), Sliders (Control), Crosshair
+  (Calibration).
+- **One connection for the shell**: `App` (`src/lib/shell/app.svelte.ts`)
+  with its own `ApiClient` and `ObjectStore`. The control and calibration
+  pages still open theirs: two WebSockets on those tabs. Sharing one
+  needs a fan-out of the client's handlers and one store for all wants;
+  that is the stage 1 split of `control/view.svelte.ts`.
+- **The control page** lost its printer heading, state chip, emergency
+  stop, API-version and reconnect banners and fault banner (the shell's
+  now). It keeps the machine's state, its own connection's state, "values
+  not live", the config errors, `last_error` and its own refusals. The
+  calibration page and the monitor are unchanged (each keeps its own
+  heading; the eddy and resonance sections keep their own stop button).
+- **A fix on the way**: "values not live" on the control page and the
+  eddy section stayed on after the subscription went live (their `live`
+  read plain fields of the store); both views now mirror them as state.

@@ -4,23 +4,48 @@
   file, You can obtain one at https://mozilla.org/MPL/2.0/.
 */
 
-/* Kiseki web theme: tokens for both schemes, following the system setting
-   (data-theme="light"|"dark" on <html> forces one). Colour has a fixed
-   meaning: --dev-N is device N everywhere, --warn and --fault are states,
-   --ser-N tells apart series inside one panel (motors, heaters). */
+/* Kiseki web theme: CSS custom properties on <html>, in two layers.
+
+   1. The palette, one block per scheme: "Paper" (light, the default
+      block) and "Graphite" (dark, data-theme="dark"). theme.svelte.ts
+      sets data-theme from the system setting or the user's choice.
+   2. Semantic tokens over the palette (scheme-independent): per-heater
+      colours, state colours, radii, spacing, the type scale. app.css
+      maps both layers into Tailwind's theme (`bg-surface`, `text-fault`,
+      `bg-primary`, ...).
+
+   Colour has a fixed meaning in every theme: --fault red, --warn amber,
+   --estop the emergency stop; --dev-N is device N everywhere; --ser-N
+   tells series apart inside one panel. Canvas code reads all of them
+   through `cssVar` (theme.svelte.ts) and redraws when `theme.version`
+   moves.
+
+   Later (stage 4): an accent choice overrides --accent, --accent-fg,
+   --accent-soft and --accent-text (data-accent="..."), and a density
+   overrides --control-h, --gap and --bar-h (data-density="compact"). */
+
 :root {
-  --bg: #f5f6f8;
+  /* Palette: Paper */
+  --bg: #f3f4f6;
   --surface: #ffffff;
   --surface-2: #eef0f3;
-  --border: #dde1e7;
-  --text: #151922;
+  --border: #d9dde4;
+  --text: #161a22;
   --text-2: #4a5263;
-  --text-3: #737c8d;
+  --text-3: #5f6878;
   --grid: #e7eaee;
-  --accent: #2563eb;
+  --accent: #1d5fd6;
+  --accent-fg: #ffffff;
+  --accent-soft: #e3ecfc;
+  --accent-text: #1a52b8;
   --ok: #15803d;
   --warn: #b45f00;
   --fault: #cf2b2b;
+  --hot: #c2570c;
+  --cool: #1d5fd6;
+  --chamber: #15803d;
+  --estop: #c62828;
+  --estop-hover: #a91f1f;
   --dev-0: #2563eb;
   --dev-1: #0d9488;
   --dev-2: #7c3aed;
@@ -41,37 +66,32 @@
   --ramp-3: #e9a12c;
   --ramp-4: #d9452b;
   --shadow: 0 1px 2px rgb(16 24 40 / 6%);
-
-  --s1: 4px;
-  --s2: 8px;
-  --s3: 12px;
-  --s4: 16px;
-  --s5: 24px;
-  --s6: 32px;
-  --r: 8px;
-  --f-xs: 11px;
-  --f-sm: 12px;
-  --f-md: 14px;
-  --f-lg: 16px;
-  --f-xl: 20px;
-  --font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'Roboto Mono', Menlo, Consolas, monospace;
+  --shadow-pop: 0 8px 24px rgb(16 24 40 / 14%);
   color-scheme: light;
 }
 
 :root[data-theme='dark'] {
-  --bg: #0e1116;
+  /* Palette: Graphite */
+  --bg: #0d1014;
   --surface: #151a21;
-  --surface-2: #1c222b;
-  --border: #29303b;
-  --text: #e5e8ee;
-  --text-2: #a4acba;
-  --text-3: #707a8a;
+  --surface-2: #1d232d;
+  --border: #2a313c;
+  --text: #e6e9ef;
+  --text-2: #a7afbd;
+  --text-3: #8690a0;
   --grid: #222832;
   --accent: #6aa5ff;
+  --accent-fg: #0b1420;
+  --accent-soft: #1b2a44;
+  --accent-text: #9cc3ff;
   --ok: #4cc38a;
   --warn: #f0a73a;
   --fault: #f46b6b;
+  --hot: #ff9a4d;
+  --cool: #6aa5ff;
+  --chamber: #7bd88f;
+  --estop: #d13438;
+  --estop-hover: #e04549;
   --dev-0: #6aa5ff;
   --dev-1: #34c6b4;
   --dev-2: #b293f7;
@@ -92,39 +112,92 @@
   --ramp-3: #f2b544;
   --ramp-4: #f2634a;
   --shadow: none;
+  --shadow-pop: 0 8px 28px rgb(0 0 0 / 45%);
   color-scheme: dark;
 }
 
-* {
-  box-sizing: border-box;
+:root {
+  /* Semantic: per-heater colours (`heaterColor` in src/lib/shell/status.ts
+     picks one by the heater's name; other heaters take --ser-N). */
+  --heater-extruder: var(--hot);
+  --heater-bed: var(--cool);
+  --heater-chamber: var(--chamber);
+
+  /* Semantic: states, as the state pill and the banner show them. */
+  --state-idle: var(--ok);
+  --state-printing: var(--ok);
+  --state-paused: var(--warn);
+  --state-busy: var(--accent);
+  --state-warn: var(--warn);
+  --state-fault: var(--fault);
+  --state-off: var(--text-3);
+  /* How much of a state colour tints its background and its border. */
+  --tint: 14%;
+  --tint-border: 40%;
+
+  /* Radii */
+  --r: 8px;
+  --radius-control: 7px;
+  --panel-radius: 10px;
+  --radius-pill: 999px;
+
+  /* Spacing (the existing pages' scale) and control sizes */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --gap: 12px;
+  --control-h: 34px;
+  --bar-h: 56px;
+  --rail-w: 76px;
+
+  /* Type */
+  --f-xs: 11px;
+  --f-sm: 12px;
+  --f-md: 14px;
+  --f-lg: 16px;
+  --f-xl: 20px;
+  --font: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', 'Cascadia Mono', 'Roboto Mono', Menlo, Consolas, monospace;
 }
-html,
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font);
-  font-size: var(--f-md);
-  line-height: 1.4;
-  -webkit-font-smoothing: antialiased;
-}
-.num {
-  font-variant-numeric: tabular-nums;
-}
-:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 4px;
-}
-button {
-  font: inherit;
-  color: inherit;
-}
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
+
+/* Base rules in the `base` layer, so Tailwind's utilities win over them.
+   (Tailwind's own reset, preflight, is not used: the existing pages are
+   styled without it.) */
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+  html,
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: var(--f-md);
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
 }

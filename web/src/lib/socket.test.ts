@@ -79,4 +79,35 @@ describe('reconnecting socket', () => {
     expect(seen).toEqual([]);
     expect(sock.ws).toBeNull();
   });
+  it('says closed after stop, also while it was reconnecting, and connecting after start', () => {
+    vi.useFakeTimers();
+    const sockets: FakeSocket[] = [];
+    const links: string[] = [];
+    const sock = new ReconnectingSocket(
+      { open: () => {}, message: () => {}, close: () => {}, change: () => links.push(sock.link) },
+      'ws://test/ws',
+      () => {
+        const s = new FakeSocket();
+        sockets.push(s);
+        return s;
+      },
+    );
+    sock.start();
+    sockets[0].open();
+    sock.stop();
+    expect(sock.link).toBe('closed');
+    expect(links).toEqual(['connecting', 'open', 'closed']);
+    // A lost connection, then a stop before the retry (a removed token).
+    sock.start();
+    sockets[1].open();
+    sockets[1].close();
+    expect(sock.link).toBe('reconnecting');
+    sock.stop();
+    expect(sock.link).toBe('closed');
+    expect(sock.attempt).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(sockets.length).toBe(2);
+    expect(sock.link).toBe('closed');
+    vi.useRealTimers();
+  });
 });

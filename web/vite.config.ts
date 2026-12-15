@@ -4,6 +4,8 @@
 
 import { defineConfig } from 'vitest/config';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
+import tailwindcss from '@tailwindcss/vite';
+import { fileURLToPath } from 'node:url';
 
 // `npm run dev` proxies the API and the monitor's feed to a running
 // `ks-printer` (KISEKI_DAEMON overrides the address). The daemon checks
@@ -12,7 +14,10 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 const daemon = process.env.KISEKI_DAEMON ?? 'http://127.0.0.1:8780';
 
 export default defineConfig({
-  plugins: [svelte()],
+  // Tailwind 4 reads `src/styles/app.css` (not under vitest: the tests
+  // need no styles); `$lib` is the alias the shadcn-svelte components in
+  // `src/lib/ui` import from.
+  plugins: [...(process.env.VITEST ? [] : [tailwindcss()]), svelte()],
   base: './',
   server: {
     proxy: {
@@ -23,7 +28,12 @@ export default defineConfig({
       '/api': daemon,
     },
   },
-  build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 400 },
+  // One chunk of about 465 kB (155 kB gzipped) since Bits UI joined;
+  // splitting the routes is a later step.
+  build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 500 },
   test: { include: ['src/**/*.test.ts'], environment: 'node' },
-  resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
+  resolve: {
+    alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) },
+    ...(process.env.VITEST ? { conditions: ['browser'] } : {}),
+  },
 });

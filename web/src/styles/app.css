@@ -1,0 +1,68 @@
+/*
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+*/
+
+/* The app's stylesheet: Tailwind 4 (its theme and utilities, without its
+   reset), the animations the ui/ components use, and Kiseki's tokens
+   (theme.css) mapped into Tailwind's theme. The tokens stay CSS custom
+   properties on <html>, so a scheme change needs no rebuild and canvas
+   code reads them with `cssVar`. */
+@layer theme, base, components, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities);
+@import 'tw-animate-css';
+@import './theme.css';
+
+/* `dark:` follows the scheme theme.svelte.ts applies, not the system's. */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+@theme inline {
+  /* The names the shadcn-svelte components use, on Kiseki's tokens. */
+  --color-background: var(--bg);
+  --color-foreground: var(--text);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--text);
+  --color-popover: var(--surface);
+  --color-popover-foreground: var(--text);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--accent-fg);
+  --color-secondary: var(--surface-2);
+  --color-secondary-foreground: var(--text);
+  --color-muted: var(--surface-2);
+  --color-muted-foreground: var(--text-2);
+  --color-accent: var(--accent-soft);
+  --color-accent-foreground: var(--accent-text);
+  --color-destructive: var(--fault);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--accent);
+
+  /* Kiseki's own names. */
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-brand: var(--accent);
+  --color-brand-soft: var(--accent-soft);
+  --color-brand-text: var(--accent-text);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-fault: var(--fault);
+  --color-estop: var(--estop);
+  --color-estop-hover: var(--estop-hover);
+  --color-hot: var(--hot);
+  --color-cool: var(--cool);
+  --color-chamber: var(--chamber);
+
+  --radius-sm: 5px;
+  --radius-md: var(--radius-control);
+  --radius-lg: var(--r);
+  --radius-xl: var(--panel-radius);
+
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+  --shadow-md: var(--shadow-pop);
+}

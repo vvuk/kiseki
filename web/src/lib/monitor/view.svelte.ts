@@ -5,6 +5,7 @@
 // Display state shared by every chart on the monitor page: the time
 // window, pause, zoom, hidden devices, and the redraw tick.
 import { auth } from '../auth.svelte';
+import type { Link } from '../socket';
 import { Feed, fetchHistory, probeFeed, wsUrl, type FeedProblem } from './feed';
 import { Store } from './store';
 import type { Snapshot } from '../telemetry/types';
@@ -23,7 +24,7 @@ export class MonitorView {
   tick = $state(0);
   /** Moves on a stream reset or a colour change: charts are rebuilt. */
   epoch = $state(0);
-  link = $state<'connecting' | 'open' | 'reconnecting'>('connecting');
+  link = $state<Link>('connecting');
   windowS = $state(120);
   paused = $state(false);
   zoom = $state<[number, number] | null>(null);

@@ -69,6 +69,10 @@ export class EddyCalView {
   /** The objects followed (replaced on every change). */
   objs = $state.raw<Objects>(NO_OBJECTS);
   store: ObjectStore;
+  /** The store's `live` and `error`, mirrored as state: the store's own
+   *  fields are plain, so a page reading only them would not update. */
+  private storeLive = $state(false);
+  private storeError = $state<string | null>(null);
   /** Page time (ms) of the last change of the objects. */
   changedAt = $state(0);
   /** Page time (ms) the shown reading arrived; null when it was there
@@ -161,7 +165,7 @@ export class EddyCalView {
   /** The values shown are current: the connection is open and the
    *  store's subscription is live and not refused. */
   get live(): boolean {
-    return this.link === 'open' && this.store.live && this.store.error === null;
+    return this.link === 'open' && this.storeLive && this.storeError === null;
   }
 
   /** Why the values are not current (`null` when they are): reconnecting,
@@ -169,7 +173,7 @@ export class EddyCalView {
   get staleWhy(): string | null {
     if (this.live) return null;
     if (this.link !== 'open') return 'reconnecting to the daemon';
-    if (this.store.error) return this.store.error;
+    if (this.storeError) return this.storeError;
     return 'waiting for the current values';
   }
 
@@ -187,6 +191,8 @@ export class EddyCalView {
   }
 
   private onObjects(): void {
+    this.storeLive = this.store.live;
+    this.storeError = this.store.error;
     if (this.store.live && this.pending === 'objects.subscribe') this.pending = null;
     if (this.store.view === this.objs) return;
     // A snapshot (a subscribe answer) never tells a reading's age: the

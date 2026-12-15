@@ -53,6 +53,7 @@
   const conn = $derived.by((): { label: string; tone: 'ok' | 'warn' | 'fault' | 'muted'; detail: string } => {
     void view.tick;
     const m = meta.monitor;
+    if (view.link === 'closed') return { label: 'closed', tone: 'muted', detail: 'The page closed the WebSocket' };
     if (view.link === 'connecting') return { label: 'connecting', tone: 'muted', detail: 'Opening the WebSocket to the monitor' };
     if (view.link === 'reconnecting')
       return { label: 'monitor away', tone: 'warn', detail: `The monitor is not reachable; retrying (attempt ${view.feed.attempt})` };

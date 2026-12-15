@@ -107,7 +107,10 @@ describe('api client', () => {
     expect(sockets[0].sent[1].params).toEqual({ topics: ['job'] });
     const lost = client.call('machine.home', { axes: [] });
     sockets[0].close();
-    await expect(lost).rejects.toMatchObject({ code: 'io' });
+    // Sent, the answer lost: the daemon may have acted on it.
+    await expect(lost).rejects.toMatchObject({ code: 'io', delivery: 'lost' });
+    // Nothing to send on: never sent.
+    await expect(client.call('machine.home', { axes: [] })).rejects.toMatchObject({ code: 'io', delivery: 'unsent' });
     expect(client.link).toBe('reconnecting');
     expect(client.attempt).toBe(1);
     client.stop();
@@ -127,6 +130,8 @@ describe('api client', () => {
     // FakeSocket.close() fires onclose at once; the page's reason wins.
     client.stop();
     expect(sockets[0].closed).toBe(true);
-    await expect(pending).rejects.toMatchObject({ code: 'io', message: 'the page closed the connection' });
+    await expect(pending).rejects.toMatchObject({ code: 'io', message: 'the page closed the connection', delivery: 'lost' });
+    // Stopped by the page: `closed`, not connecting or reconnecting.
+    expect(client.link).toBe('closed');
   });
 });

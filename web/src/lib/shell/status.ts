@@ -1,0 +1,128 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// What the shell's top bar shows, as pure functions of the daemon's
+// objects and the link: the state pill, the heater chips, the devices.
+import type { Objects } from '../api/objects';
+import type { DaemonObj, DeviceObj, HeaterObj, JobObj, MachineObj, Summary } from '../api/types';
+import type { Link } from '../socket';
+import { dash } from '../monitor/format';
+
+/** A state's colour: `ok` green, `busy` accent, `warn` amber, `fault`
+ *  red, `off` grey. */
+export type Tone = 'ok' | 'busy' | 'warn' | 'fault' | 'off';
+
+export interface Pill {
+  /** The state in words (`Printing`). */
+  label: string;
+  /** What goes with it (`42% · 1h 38m left`, a fault's reason), or null. */
+  detail: string | null;
+  tone: Tone;
+}
+
+const WORDS: Record<Summary, [string, Tone]> = {
+  idle: ['Idle', 'ok'],
+  printing: ['Printing', 'ok'],
+  paused: ['Paused', 'warn'],
+  connecting: ['Bringing up', 'busy'],
+  'no-device': ['No device', 'warn'],
+  'config-error': ['Config error', 'fault'],
+  faulted: ['Faulted', 'fault'],
+  shutdown: ['Shut down', 'off'],
+};
+
+/** Seconds as `1h 38m`, `12m`, `40s` (null: unknown). */
+export function timeLeft(s: number | null | undefined): string | null {
+  if (s == null || !Number.isFinite(s) || s < 0) return null;
+  const x = Math.round(s);
+  if (x < 60) return `${x}s`;
+  const h = Math.floor(x / 3600);
+  const m = Math.floor((x - h * 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+/** A job's progress as `42% · 1h 38m left` (the parts it has). */
+export function jobDetail(j: JobObj | null): string | null {
+  if (!j || j.state === 'none') return null;
+  const parts: string[] = [];
+  if (j.progress != null && Number.isFinite(j.progress)) parts.push(`${Math.floor(j.progress * 100)}%`);
+  const left = timeLeft(j.remaining_s);
+  if (left) parts.push(`${left} left`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/** The state pill. Only a live view (the link open and this
+ *  connection's snapshot applied) shows the printer's state; otherwise
+ *  the pill says why there is none: the page closed the link (`closed`,
+ *  a log out), connecting, disconnected, the snapshot not here yet
+ *  (`Updating`), or refused (`State unknown`, with the reason). The
+ *  objects held from an earlier connection are never shown as current. */
+export function pill(link: Link, objs: Objects, live: boolean, error: string | null = null): Pill {
+  if (link === 'closed') return { label: 'Not connected', detail: null, tone: 'off' };
+  if (link === 'reconnecting') return { label: 'Disconnected', detail: 'reconnecting', tone: 'fault' };
+  if (link !== 'open') return { label: 'Connecting', detail: null, tone: 'off' };
+  if (error !== null) return { label: 'State unknown', detail: error, tone: 'warn' };
+  const d = live ? objs.get<DaemonObj>('daemon') : null;
+  if (!d) return { label: 'Updating', detail: null, tone: 'off' };
+  const [label, tone] = WORDS[d.summary] ?? [d.summary, 'off'];
+  let detail: string | null = null;
+  switch (d.summary) {
+    case 'printing':
+    case 'paused':
+      detail = jobDetail(objs.get<JobObj>('job'));
+      break;
+    case 'faulted':
+      detail = objs.get<MachineObj>('machine')?.reason ?? null;
+      break;
+    case 'idle':
+      detail = d.queue_running ? `running ${d.queue_running}` : null;
+      break;
+  }
+  return { label, detail, tone };
+}
+
+export interface HeaterChip {
+  name: string;
+  /** `244.8` (or a dash). */
+  now: string;
+  /** `245°` when a target is set, null when the heater is off. */
+  target: string | null;
+  /** The CSS custom property of its colour. */
+  color: string;
+}
+
+/** The colour token of heater `name` (`index` in the daemon's order):
+ *  the extruder, bed and chamber colours by name, others a series colour. */
+export function heaterColor(name: string, index: number): string {
+  const n = name.toLowerCase();
+  if (/bed|plate/.test(n)) return 'var(--heater-bed)';
+  if (/chamber|enclosure/.test(n)) return 'var(--heater-chamber)';
+  if (/hotend|extruder|nozzle|tool|^e\d*$/.test(n)) return 'var(--heater-extruder)';
+  return `var(--ser-${(index + 2) % 8})`;
+}
+
+/** Every heater, in the daemon's order. */
+export function heaterChips(objs: Objects): HeaterChip[] {
+  return objs.members<HeaterObj>('heaters').map(({ name, value: h }, i) => ({
+    name,
+    now: h.temp != null && Number.isFinite(h.temp) ? h.temp.toFixed(1) : dash,
+    target: h.target != null && h.target > 0 ? `${Math.round(h.target)}°` : null,
+    color: heaterColor(name, i),
+  }));
+}
+
+export interface Devices {
+  up: number;
+  total: number;
+  /** `main: timeout` for each device whose link failed. */
+  down: string[];
+}
+
+/** The devices and how many have a working link (null: none known). */
+export function devices(objs: Objects): Devices | null {
+  const all = objs.members<DeviceObj>('devices');
+  if (all.length === 0) return null;
+  const down = all.filter((d) => d.value.link_failed != null).map((d) => `${d.name}: ${d.value.link_failed}`);
+  return { up: all.length - down.length, total: all.length, down };
+}
