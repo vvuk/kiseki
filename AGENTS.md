@@ -166,8 +166,11 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
   the latest `main` (no conflicted commit), then
   `scripts/landing-gate.sh ... land` in the branch's workspace. The gate
   alone advances `main`. One gate runs at a time; if another holds the
-  lock, follow its message. Afterwards `jj workspace forget <n>` and remove
-  the directory.
+  lock, follow its message.
+- Once a branch has landed, clean up at once: delete its bookmark
+  (`jj bookmark delete <n>`, and any other bookmark on commits now in
+  `main`), `jj workspace forget <n>` and remove the directory. Leave no
+  landed bookmark or workspace behind.
 - One feature per branch, landed soon. A cross-cutting change to shared
   foundations (test infrastructure, a rename, the protocol framework, the
   time abstraction) lands before other work starts; avoid two in-flight

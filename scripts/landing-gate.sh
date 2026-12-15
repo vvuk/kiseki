@@ -215,7 +215,7 @@ gate_summary
 say "landing gate PASSED in $(fmt_secs $(($(date +%s) - started))) on $tested"
 if [ "$land" = 1 ]; then
     step jj bookmark set main -r "$tested"
-    say "landed: main is now $tested. Forget the workspace (jj workspace forget <name>) and remove its directory."
+    say "landed: main is now $tested. Now delete the bookmark (jj bookmark delete <name>), forget the workspace (jj workspace forget <name>) and remove its directory."
 else
     say "not landed (no 'land'). Advance main now, before another gate starts: jj bookmark set main -r $tested"
 fi
