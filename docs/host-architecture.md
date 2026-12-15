@@ -1613,9 +1613,23 @@ command thread                          motion thread ("machine-motion")
 * **Runs.** A run is one stream per motor on every device, from rest to
   rest, started with the adaptive lead (100 ms or more) at one host
   instant converted per device. Motors that do not move hold (merged hold
-  segments). A run starts when the window holds a horizon of motion, is
-  full, a flush asks (M400, homing, a single move) or the input has been
-  quiet for 20 ms (`gather`).
+  segments). A run starts when the window holds a horizon of motion
+  before its last move, is full, a flush asks (M400, homing, a single
+  move) or the input has been quiet for 20 ms (`gather`). The last move
+  does not count: the first commit takes moves up to the horizon, and a
+  commit that reaches the window's last move commits it with the run's
+  stop. Counting it, a run of 10 mm moves at 80 mm/s queued back to back
+  started with two moves in the window, committed both and stopped at the
+  end of the second (K-386). The cost: any burst with less than the
+  horizon of motion before its last move, a lone move included, waits the
+  20 ms of `gather` (it could be followed at once), where it started at
+  once before (two 12 mm moves at 80 mm/s: 125 ms to first motion instead
+  of 105). A burst with more starts as before. `gather` ("quiet") also
+  passes while the command thread is blocked on `PENDING_AHEAD` behind a
+  window capped by its 2 s window time (a short move, then one longer
+  than about 1.75 s); the commit then holds the window's last move back
+  while more items wait in `pending`, so it is not committed with the
+  run's stop, and the next pass pulls the moves after it.
 * **Horizon (PROPOSED 250 ms).** A move is committed (segments generated,
   queued for sending) once it starts less than 250 ms ahead of print time;
   later moves stay replannable. Choice: well above the device queue time

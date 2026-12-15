@@ -260,9 +260,9 @@ pub struct QueueOptions {
     /// Queued items the command thread may be ahead of the window
     /// (backpressure: `queue_move` blocks beyond).
     pub pending: usize,
-    /// A run starts once its window holds `horizon` of motion, the window is
-    /// full, a flush (M400, homing) asks, or the input has been quiet this
-    /// long. PROPOSED 20 ms.
+    /// A run starts once its window holds `horizon` of motion before its
+    /// last move (K-386), the window is full, a flush (M400, homing) asks,
+    /// or the input has been quiet this long. PROPOSED 20 ms.
     pub gather: Duration,
     /// Motion-thread period while a run streams. PROPOSED 1 ms.
     pub period: Duration,
@@ -326,7 +326,9 @@ pub struct MotionStats {
     pub moves: u64,
     /// Dwells committed.
     pub dwells: u64,
-    /// Moves that started from rest inside a run (a full stop).
+    /// Moves that started from rest inside a run (a full stop). A run that
+    /// ends and a new one that starts are not counted here: a stop between
+    /// runs shows in `runs`.
     pub stops: u64,
     /// Planned motion time committed, s.
     pub planned_s: f64,
@@ -1270,7 +1272,7 @@ impl Inner {
             }
         }
         // Pull queued items into the window.
-        let (flush, quiet) = {
+        let (flush, quiet, more) = {
             let mut s = q.lock();
             let mut pulled = false;
             let mut planned: Option<f64> = None;
@@ -1347,11 +1349,12 @@ impl Inner {
                 .last_push
                 .is_none_or(|t| clk.elapsed(t) >= self.opts.queue.gather);
             let flush = s.flush;
+            let more = !s.pending.is_empty();
             if pulled {
                 drop(s);
                 q.notify_all();
             }
-            (flush, quiet)
+            (flush, quiet, more)
         };
         // An abort raised before the dwell was taken just above (its kick
         // already consumed): the dwell ends now, not after its whole time
@@ -1378,7 +1381,19 @@ impl Inner {
                 self.set_idle(q, eng);
                 return Ok(eng.idle_until);
             }
-            let planned: f64 = eng.plan.iter().map(|p| p.1.duration()).sum();
+            // Motion before the window's last move: the first commit takes
+            // moves up to the horizon (less the start lead), and a commit
+            // that reaches the last move ends the run with its stop. While
+            // more input may come, the run waits until the horizon is
+            // covered without the last move, so the first commit does not
+            // reach it (K-386). A quiet input or a flush starts it at once:
+            // any burst with less than the horizon before its last move (a
+            // lone move included) waits the `gather`. "Quiet" is also true
+            // while the command thread is blocked on `PENDING_AHEAD` behind
+            // a window capped by `window_time`; `commit` then holds the
+            // window's last move back while `pending` is not empty.
+            let n = eng.plan.len().saturating_sub(1);
+            let planned: f64 = eng.plan.iter().take(n).map(|p| p.1.duration()).sum();
             let full = eng.window.len() >= self.opts.queue.window_moves
                 || planned >= self.opts.queue.horizon.as_secs_f64();
             if !(full || flush || quiet) {
@@ -1389,7 +1404,7 @@ impl Inner {
             self.start_run(eng)?;
         }
         self.skip_run_dwell(q, eng);
-        self.commit(eng)?;
+        self.commit(eng, more)?;
         {
             // The dwell under way inside the run, for `Machine::skip_dwell`.
             let from = match (&eng.run, eng.window.front()) {
@@ -1969,8 +1984,11 @@ impl Inner {
         Ok(())
     }
 
-    /// Commit window moves that start within the horizon.
-    fn commit(&mut self, eng: &mut Engine) -> Result<(), Lost> {
+    /// Commit window moves that start within the horizon. With `more`
+    /// (items wait in `pending`, the window is capped by `window_time`),
+    /// the window's last move is not committed: it is not the run's last,
+    /// and the next pass pulls what follows it (K-386 review).
+    fn commit(&mut self, eng: &mut Engine, more: bool) -> Result<(), Lost> {
         let now = self.clock().now();
         let Some(run) = &eng.run else { return Ok(()) };
         if run.finished_planning {
@@ -2046,6 +2064,9 @@ impl Inner {
             // `plan` and `window` stay parallel (one entry per move): a
             // break here would drop the popped move below silently.
             debug_assert_eq!(eng.plan.len(), eng.window.len());
+            if more && eng.cold.is_none() && eng.window.len() == 1 && started_ok {
+                break;
+            }
             let Some(w) = eng.window.pop_front() else {
                 break;
             };

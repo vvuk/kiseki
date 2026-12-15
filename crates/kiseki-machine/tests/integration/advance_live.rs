@@ -426,18 +426,19 @@ fn advance_turned_on_inside_a_shaped_run() {
         }
     });
     assert!(run.setter < 0.01, "{}", run.setter);
-    // The toolhead slows near x = 20 at the start of this run, with or
-    // without the changes and without a shaper too (lookahead start-up,
-    // bean ksk-jt2j), so the speed is measured from x = 60. Turning the
-    // advance on and off (g = 4) slows the junctions at x = 100 and 160 so
-    // that the extruder's speed step stays within `instantaneous-velocity`
-    // (review ksk-9ubx #1); between them the feed holds.
-    assert!(run.min_speed(60.0, 200.0) > 5.0);
+    assert_eq!(run.runs, 1);
+    // Measured over the whole run (past the start and end ramps). Turning
+    // the advance on and off (g = 4) slows the junctions at x = 100 and
+    // 160 so that the extruder's speed step stays within
+    // `instantaneous-velocity` (review ksk-9ubx #1); before, between and
+    // after them the feed holds.
+    assert!(run.min_speed(25.0, 215.0) > 5.0);
+    assert!(run.min_speed(25.0, 90.0) > 80.0 * 0.99);
     assert!(run.min_speed(115.0, 145.0) > 80.0 * 0.99);
     assert!(
-        run.e_step_in(60.0, 200.0) <= 1.0 + STEP_RAMP,
+        run.e_step_in(20.0, 220.0) <= 1.0 + STEP_RAMP,
         "{}",
-        run.e_step_in(60.0, 200.0)
+        run.e_step_in(20.0, 220.0)
     );
     assert!(run.e_peak() <= v_lim * 1.001);
     // On while x is in (100, 160): the lead there is K r v.
@@ -598,4 +599,108 @@ fn advance_change_waits_when_no_junction_speed_holds_the_limits() {
     assert_eq!(m.shaping().advance, 0.6);
     check_all(&m, &sim);
     m.shutdown().unwrap();
+}
+
+/// K-386: a straight run of collinear moves queued in a tight loop holds
+/// its feed from the end of its start ramp to the start of its end ramp,
+/// with no shaper and with one (it slowed to about 0.4 mm/s at the end of
+/// the second move: the run started with two moves in the window and its
+/// first commit took both, the second with the run's final stop).
+#[test]
+fn straight_run_keeps_its_speed_from_the_start() {
+    let feed = 80.0;
+    for shaper in [false, true] {
+        let mut cfg = cfg_with(0.0, 0.01);
+        if shaper {
+            cfg.axes[0].input_shaper = Some(kiseki_config::ShaperConfig {
+                kind: kiseki_config::ShaperKind::Mzv,
+                frequency: 40.0,
+                damping: 0.1,
+            });
+        }
+        let (m, sim) = up(&cfg, &sim_opts([20.0, 100.0, 0.3]));
+        let run = straight(&m, &sim, 20, R, feed, &|_, _| {});
+        // The ramps: 1.6 mm at 2000 mm/s^2, plus the shaper's smoothing.
+        let v = run.min_speed(25.0, 215.0);
+        println!(
+            "shaper {shaper}: least speed {v:.2} mm/s, time {:.3} s",
+            run.time
+        );
+        assert_eq!(run.runs, 1, "shaper {shaper}");
+        assert!(v > feed * 0.99, "shaper {shaper}: {v}");
+        m.shutdown().unwrap();
+    }
+}
+
+/// K-386 review: a short move, then one longer than the window time
+/// (2 s), then more collinear moves, queued back to back, are one run.
+/// The window was capped at the first two, the command thread blocked on
+/// `PENDING_AHEAD`, the run started on the quiet input, and its first
+/// commit committed the long move as the window's last, with the run's
+/// stop, although more moves waited.
+#[test]
+fn short_then_long_move_at_the_start_is_one_run() {
+    let cfg = cfg_with(0.0, 0.01);
+    let (m, sim) = up(&cfg, &sim_opts([20.0, 100.0, 0.3]));
+    m.queue_move([Some(10.0), Some(100.0), None], None, 150.0)
+        .unwrap();
+    m.wait_idle().unwrap();
+    let s0 = m.motion_stats();
+    m.queue_move([Some(15.0), None, None], None, 80.0).unwrap();
+    m.queue_move([Some(215.0), None, None], None, 80.0).unwrap();
+    for i in 1..=10 {
+        m.queue_move([Some(215.0 + 2.0 * i as f64), None, None], None, 80.0)
+            .unwrap();
+    }
+    m.wait_idle().unwrap();
+    let s1 = m.motion_stats();
+    assert_eq!(m.state(), State::Ready);
+    check_all(&m, &sim);
+    assert_eq!(s1.runs - s0.runs, 1, "a stop between collinear moves");
+    assert_eq!(s1.stops - s0.stops, 0);
+    m.shutdown().unwrap();
+}
+
+/// K-386: a latency bound on the start rule, not a test of its fix (the
+/// rule before K-386 meets it too). A burst of moves (2, 3 or 20 moves
+/// from 20 to 220 mm, queued back to back) starts moving within the start
+/// lead after the first is queued; a move alone may wait the gather time
+/// first. Any burst with less than the horizon of motion before its last
+/// move waits the gather too (two 12 mm moves at 80 mm/s: 125 ms, 105
+/// before K-386); these bursts have more.
+#[test]
+fn first_move_latency() {
+    let cfg = cfg_with(0.0, 0.01);
+    let o = QueueOptions::default();
+    let lead = MachineOptions::default().lead.as_secs_f64();
+    for n in [1usize, 2, 3, 20] {
+        let (m, sim) = up(&cfg, &sim_opts([20.0, 100.0, 0.3]));
+        m.queue_move([Some(20.0), Some(100.0), None], None, 150.0)
+            .unwrap();
+        m.wait_idle().unwrap();
+        let s0 = sim.motor_steps();
+        let t0 = m.clock().now();
+        for i in 0..n {
+            let x = 20.0 + 200.0 * (i + 1) as f64 / n as f64;
+            m.queue_move([Some(x), None, None], None, 80.0).unwrap();
+        }
+        let mut k = 0;
+        while sim.motor_steps() == s0 && k < 5000 {
+            m.clock().sleep(std::time::Duration::from_micros(200));
+            k += 1;
+        }
+        let t = m.clock().elapsed(t0).as_secs_f64();
+        println!(
+            "{n} moves: motion {:.1} ms after the first was queued",
+            t * 1e3
+        );
+        let bound = if n == 1 {
+            lead + o.gather.as_secs_f64()
+        } else {
+            lead
+        };
+        assert!(t < bound + 0.01, "{n} moves: {t} s");
+        m.wait_idle().unwrap();
+        m.shutdown().unwrap();
+    }
 }
