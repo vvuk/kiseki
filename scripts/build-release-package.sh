@@ -45,6 +45,9 @@ without jj, as CI has: the commit). It unpacks to kiseki/:
                 same file for file in every package of one source
   crates/       the host crates fw/ uses by path, and Cargo.toml (the
                 workspace they inherit their package fields from)
+  CONFIGS.sha256  sha256 of every file under configs/ (paths from the
+                package root), for an upgrade to tell edits from the
+                shipped files
   LICENSE, RELEASE
 
 ks-fw adds builds/ when it first builds an image there: every image it
@@ -187,6 +190,11 @@ rsync -a --files-from="$out/files" ./ "$pkg/"
 for f in Cargo.toml fw/Cargo.toml fw/Cargo.lock configs/boards crates/kiseki-proto/Cargo.toml; do
     [ -e "$pkg/$f" ] || { echo "release: the package has no $f" >&2; exit 1; }
 done
+
+# What this package ships under configs/ (sha256sum format, paths from
+# the package root, as deploy.sh's CONFIGS.sha256): scripts/install.sh tells
+# the user's edits from the release's files by it on an upgrade.
+(cd "$pkg" && find configs -type f -exec sha256sum {} + | sort -k2) >"$pkg/CONFIGS.sha256"
 
 # Every package ships the root .cargo/config.toml, so unpacking a
 # --no-vendor package over a vendored one replaces the source replacement.

@@ -149,6 +149,42 @@ such as a Raspberry Pi) and `kiseki-<tag>-aarch64-apple-darwin.tar.gz`
 (Debian 11 or newer). On macOS, CAN and RP2040 (PICOBOOT) flashing are
 not available. There is no Windows package yet.
 
+**The installer.** `scripts/install.sh` picks the package for the machine,
+unpacks it to `~/kiseki` and, if you say yes, installs the systemd user
+unit:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh | bash
+```
+
+It checks the package before touching anything, and refuses an existing
+`~/kiseki` that is not a release package install (a `deploy.sh` tree, a
+checkout). An upgrade (a downgrade works the same way) moves the old
+tree to `~/kiseki.prev`, which the next upgrade replaces, so copy out
+anything else you keep there; an existing `~/kiseki.prev` that is not a
+release install stops the upgrade before anything is changed. It carries
+over `builds/`, `fw/target/` and the files and links in `configs/` the
+release does not ship (not empty directories). A file in `configs/` that
+the release ships and you changed (told by `CONFIGS.sha256`, below; with no
+such list in the old install, any that differs) stays yours, and the
+release's copy is written beside it as `<name>.new`; the installer lists
+those at the end, for you to merge. Unchanged files take the release's
+copy. A running `kiseki` service is stopped only after asking (that
+cancels a print) and started again, also when the install fails. A
+`ks-printer serve` you started by hand is not stopped; the installer warns
+about it. The unit sets `KISEKI_CONFIG` to `~/.config/kiseki/printer.kdl`
+(`$XDG_CONFIG_HOME` of the installing shell); without that file the
+service is enabled but not started. If the systemd user manager is not
+reachable (no session bus: `ssh` without a login session, `sudo`), the
+service steps are skipped with a warning. Questions are read from the
+terminal; without one the answer is no. `KISEKI_VERSION`, `KISEKI_DIR`
+(no `.` or `..` components; the unit is written only for a path without
+white space or `% $ \ " '`), `KISEKI_SERVICE=yes|no`, `KISEKI_YES=1`
+and `KISEKI_FORCE=1` (reinstall the same version) answer or override;
+`--help` lists them. The releases carry no checksum of the download: it is
+trusted on HTTPS alone. `scripts/test-install.sh` tests the installer
+against fake packages.
+
 To make a package yourself, from your own checkout, your machine needs
 the same tools as for `deploy.sh` plus `jj`, `python3` and Node 22 for
 the web pages:
@@ -179,6 +215,7 @@ The package unpacks to `kiseki/`:
 | `web/dist/` | the web pages |
 | `fw/`, `crates/`, `Cargo.toml` | the firmware source and the host crates it uses |
 | `.cargo/config.toml` | (vendored packages) tells cargo to take the crates.io dependencies from `fw/vendor/` |
+| `CONFIGS.sha256` | sha256 of every file under `configs/` (paths from the package root, as `deploy.sh`'s list): an upgrade tells your edits from shipped files by it |
 | `RELEASE` | version, target, commit, and whether the sources are vendored |
 | `builds/` | made by `ks-fw`: every image it builds, kept for a later flash, one directory per release |
 

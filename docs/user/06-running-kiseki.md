@@ -37,7 +37,12 @@ The web pages must be built once before they can be served:
 ```
 
 To run Kiseki as a service, adapt the systemd user unit in
-`docs/user/examples/kiseki.service`; the Monitor page needs
+`docs/user/examples/kiseki.service`. A release package install
+(`scripts/install.sh`, [Getting started](01-getting-started.md#installing-from-a-release-package))
+offers to write one for you, `~/.config/systemd/user/kiseki.service`,
+that runs `ks-printer serve` with `KISEKI_CONFIG` set to
+`~/.config/kiseki/printer.kdl` (see "Which printer config" below; the unit
+is rewritten by an upgrade, so keep changes elsewhere). The Monitor page needs
 nothing more (see [The web pages](#the-web-pages)).
 
 **Moving from an older install.** Before the programs were renamed
