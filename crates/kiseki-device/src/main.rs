@@ -297,10 +297,28 @@ where
                 );
             }
         }
-        Cmd::ClearFault => match c.clear_fault()? {
-            Some(f) => kiseki_term::outln!("cleared {f:?}"),
-            None => kiseki_term::outln!("no fault was latched"),
-        },
+        Cmd::ClearFault => {
+            let cleared = c.clear_fault()?;
+            // A locked-out device (a `TickOverrun` or `StepGateClosed`
+            // lock-out, ...) answers `None` and sends the fault it holds
+            // again (K-662): that is not "no fault".
+            let held = c.drain_events().into_iter().rev().find_map(|e| match e {
+                kiseki_host::Event::Fault(f) => {
+                    kiseki_machine::lock_out_cause(&f).map(|why| (f, why))
+                }
+                _ => None,
+            });
+            match (cleared, held) {
+                (_, Some((f, why))) => {
+                    return Err(format!(
+                        "the device is locked out until it is reset: {why} ({f:?}); clear-fault cannot clear it"
+                    )
+                    .into());
+                }
+                (Some(f), None) => kiseki_term::outln!("cleared {f:?}"),
+                (None, None) => kiseki_term::outln!("no fault was latched"),
+            }
+        }
         Cmd::Call { path, json } => {
             let args: serde_json::Value = serde_json::from_str(json.as_deref().unwrap_or("null"))?;
             // The schema this binary was built with needs no file (a
@@ -1283,6 +1301,37 @@ mod led_cmd_tests {
             "/nonexistent-schema-dir",
         )
         .unwrap();
+    }
+
+    /// K-662: `clear-fault` on a locked-out device (here `StepGateClosed`,
+    /// the precise-dma lock-out) says it is locked out until reset and
+    /// fails, not "no fault was latched"; with nothing latched it says so.
+    #[test]
+    fn clear_fault_on_a_locked_out_device_names_the_lock_out() {
+        let clock = kiseki_time::World::new(6);
+        let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
+        let sim = spawn_virtual(
+            CanLink::with_clock(d, 0x101, 0x100, clock.clone()),
+            SimConfig::default(),
+        );
+        let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
+        run(&mut c, &cmd(&["clear-fault"]), "/nonexistent-schema-dir").unwrap();
+        sim.inject_fault(
+            kiseki_proto::Fault {
+                source: kiseki_proto::FaultSource::System,
+                code: kiseki_proto::FaultCode::StepGateClosed,
+                severity: kiseki_proto::Severity::Shutdown,
+                tick: 0,
+                detail: 3,
+            },
+            true,
+        );
+        let e = run(&mut c, &cmd(&["clear-fault"]), "/nonexistent-schema-dir").unwrap_err();
+        let e = e.to_string();
+        assert!(
+            e.contains("locked out until it is reset") && e.contains("dead-man gate closed"),
+            "{e}"
+        );
     }
 
     /// `led` against a simulated device that has a chain (and one that has

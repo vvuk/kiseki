@@ -1250,6 +1250,7 @@ where
 /// the other lock-outs latch until the device is reset).
 fn is_lock_out(f: &Fault) -> bool {
     f.severity == kiseki_proto::Severity::Shutdown && f.code != kiseki_proto::FaultCode::HostLost
+        || kiseki_machine::lock_out_cause(f).is_some()
 }
 
 /// One pass over the chosen profiles (`--repeat` runs several). The flag is

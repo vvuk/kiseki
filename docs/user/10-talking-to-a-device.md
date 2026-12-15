@@ -42,7 +42,7 @@ instead, or stop that program.
 | `identify` | Show the board's identity, capabilities, bootloader, reset cause, watchdog and any latched fault. |
 | `clock` | Estimate the device's clock against the host's. |
 | `halt` | Stop all motion. |
-| `clear-fault` | Clear a latched fault. A lock-out ends only with a reset. |
+| `clear-fault` | Clear a latched fault. A lock-out ends only with a reset: the command then names it and fails. |
 | `host-timeout [off\|SECONDS]` | Show or set the host-loss timeout. |
 | `driver ...` | TMC2209 drivers; see [below](#drivers-and-motors). |
 | `motor enable\|disable M` | Energise or release a motor. |
