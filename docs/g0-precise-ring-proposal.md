@@ -143,8 +143,8 @@ Runs at **5 kHz** (`G0_TIMED_PERIOD = 1600` device ticks, `LEAD_TICKS =
    `CATCH_UP`: up to two samples per motor per tick, motor by motor, each
    with its own `at`; no common window is assumed). A third is counted
    lost (InternalError), as is the excess of a sample above `i16::MAX`.
-2. **Tick end (`tick_end(ring, now)`):** nothing staged: nothing to do.
-   Otherwise:
+2. **Tick end (`tick_end(ring, now)`):** the expiry of old instants
+   (below) on every tick; nothing staged: nothing more. Otherwise:
    * **Group window, once per tick:** the base `group` (4 ticks = 0.5 us)
      when the staged step total is within `event_budget` per staged
      window (a catch-up tick stages two windows), else `T / event_budget`
@@ -152,7 +152,10 @@ Runs at **5 kHz** (`G0_TIMED_PERIOD = 1600` device ticks, `LEAD_TICKS =
    * **Per-motor state across ticks:** the planned DIR level (`pin`; 0
      unknown), the last step (`last`), the earliest next step (`allowed`
      = last + `min_period`, or DIR event + `dir_setup`). Instants older
-     than 2^30 ticks are forgotten (a long idle, a wrapped counter).
+     than 2^30 ticks are forgotten at every motion tick, idle ones too
+     (a long idle, a wrapped counter). Until K-802 the check ran only in
+     a tick with staged steps, so an idle of 2^32 - 2^30 to 2^32 ticks
+     left them looking up to 2^30 ahead.
    * **Merge loop:** each motor's next action and its earliest time:
      * DIR (the entry's direction differs from `pin`): first step time -
        `dir_setup`, and not before `last + high + dir_hold` (the hold

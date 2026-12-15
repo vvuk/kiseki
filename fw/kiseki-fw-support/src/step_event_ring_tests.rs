@@ -958,6 +958,51 @@ fn wraps_and_long_idle() {
     assert!(last.wrapping_sub(later_base) < 10 * T, "played on time");
 }
 
+/// An idle of 2^32 - 2^29 ticks (469 s at 8 MHz), idle ticks in between:
+/// the instants of the move before are forgotten while idle, not wrapped
+/// into the fresh window ahead of the next move (K-802). The idle ticks
+/// stride 2^22 ticks (the board ticks every `T`; expiry depends on `now`
+/// only).
+#[test]
+fn idle_near_a_wrap_forgets_the_last_move() {
+    let base = 1000;
+    let mut rig = Rig::new(base, 0, 28);
+    let mut p = 0i64;
+    let mut now = base;
+    for k in 0..12 {
+        if k < 6 {
+            p = rig.sample(2, p, 3 << CHORD_BITS, now.wrapping_add(LEAD));
+        }
+        rig.end_tick(now);
+        now = now.wrapping_add(T);
+    }
+    // 2^32 - 2^29 = 896 strides of 2^22.
+    let idle_end = base.wrapping_add(896 << 22);
+    for i in 1..896u32 {
+        rig.end_tick(base.wrapping_add(i << 22));
+    }
+    now = idle_end;
+    // The rig's order check compares with the last due before the idle,
+    // which after 2^32 - 2^29 ticks wraps to look later than any new due:
+    // a harness artefact, so it restarts here (the merger's order across
+    // the idle is what `clamped` below checks).
+    rig.last_due = None;
+    let clamped = rig.merger.stats.clamped;
+    for k in 0..10 {
+        if k < 4 {
+            p = rig.sample(2, p, 2 << CHORD_BITS, now.wrapping_add(LEAD));
+        }
+        rig.end_tick(now);
+        now = now.wrapping_add(T);
+    }
+    assert_eq!(rig.merger.stats.lost, 0);
+    assert_eq!(rig.merger.stats.clamped, clamped, "held by a stale instant");
+    let pins = decode(&rig);
+    assert_eq!(pins[2].len(), rig.want[2].len());
+    let last = pins[2].last().unwrap().rise;
+    assert!(last.wrapping_sub(idle_end) < 10 * T, "played on time");
+}
+
 // ------------------------------------------------------------ limit
 
 #[test]

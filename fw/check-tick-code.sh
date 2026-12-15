@@ -98,7 +98,8 @@ kiseki_fw_support::step_interval::recip_change|300|'
 # with tick-in-ram); recip_change as for precise-interrupt. Bounds from
 # the first build with about 10 % room (2026-12-14, skr-precise-ring:
 # SysTick 2881, TIM2 192, step_timed_out 207, Merger::tick_end 1322,
-# recip_change 263).
+# recip_change 263); Merger::tick_end 1346 since K-802 (expiry on every
+# tick, 2026-12-14).
 CHECKS_RING='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
 kiseki_fw_core::motion::start_segment|200|
 kiseki_fw_core::motion::segment_done|180|

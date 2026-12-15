@@ -612,7 +612,8 @@ pub struct Merger<const M: usize, const W: usize = 1> {
 
 /// Device ticks within which a remembered instant still counts (either
 /// side of the motion tick's `now`): 2^30, 134 s at 8 MHz. Older ones are
-/// forgotten, so a wrapped counter never makes them look ahead.
+/// forgotten at every motion tick ([`Merger::tick_end`]), so a wrapped
+/// counter never makes them look ahead.
 const FRESH: u32 = 1 << 30;
 
 #[inline(always)]
@@ -772,12 +773,18 @@ impl<const M: usize, const W: usize> Merger<M, W> {
     /// Work: per event a pass over the motors; per step a few compares.
     /// Out of line: one function for the board's `tick-in-ram` list and
     /// its code bound (`fw/check-tick-code.sh`), not inlined into the tick.
+    ///
+    /// The board calls it on every motion tick, idle ones too: its expiry
+    /// is the only thing that ages the remembered instants. Skipping idle
+    /// ticks for 2^32 - 2^30 to 2^32 device ticks wraps a stale instant
+    /// into the fresh window, up to 2^30 ahead, and silently delays the
+    /// next move by up to that much (K-802).
     #[inline(never)]
     pub fn tick_end<const N: usize>(&mut self, ring: &EventRing<N, W>, now: u32) -> bool {
+        self.expire(now);
         if self.staged == 0 {
             return false;
         }
-        self.expire(now);
         // The budget is per motion tick of windows: a catch-up tick stages
         // two windows' samples, which play over two ticks.
         let windows = self
