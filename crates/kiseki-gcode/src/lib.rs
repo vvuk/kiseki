@@ -2586,7 +2586,7 @@ impl Interpreter {
         if target.iter().any(Option::is_some) || e_target.is_some() {
             let speed = self.feed / 60.0 * if has_xyz { self.speed_factor } else { 1.0 };
             m.queue_move(target, e_target, speed)
-                .map_err(|err| self.name_the_hop(err, xyz[2], absolute))?;
+                .map_err(|err| self.name_the_hop(err))?;
             self.moves += 1;
             self.offset_applied = applied;
         }
@@ -2668,7 +2668,7 @@ impl Interpreter {
                     min: ac.min,
                     max: ac.max,
                 };
-                return Err(self.name_the_hop(err, xyz[2], self.absolute));
+                return Err(self.name_the_hop(err));
             }
         }
         for (k, p) in chords.points.iter().enumerate() {
@@ -2771,28 +2771,29 @@ impl Interpreter {
         Ok(false)
     }
 
-    /// A Z limit refusal of a move made while hopped names the hop: the
-    /// Z in the error is not the one in the G-code. `z`: the move's Z word,
-    /// `absolute`: whether that word is absolute.
-    fn name_the_hop(&self, e: MachineError, z: Option<f64>, absolute: bool) -> MachineError {
+    /// A Z limit refusal of a move made while hopped names the hop, but
+    /// only when the hop is the cause: the move ends above the Z maximum
+    /// and would be inside it without the hop (K-428). The machine Z is
+    /// given with the hop included, not as G-code Z plus the hop, which
+    /// would not add up under a `G92` or G-code offset. Any other Z limit
+    /// refusal (below the minimum, or over the maximum even without the
+    /// hop) stays the plain limit error.
+    fn name_the_hop(&self, e: MachineError) -> MachineError {
         match e {
             MachineError::OutOfLimits {
                 axis: kiseki_config::Axis::Z,
                 value,
                 min,
                 max,
-            } if self.hop > 0.0 => {
-                let hop = self.hop;
-                let what = match z {
-                    Some(v) if absolute => {
-                        format!("Z {v} plus the {hop} mm z-hop of G10 is machine Z {value:.3}")
-                    }
-                    _ => format!(
-                        "the move ends at machine Z {value:.3} with the {hop} mm z-hop of G10"
-                    ),
-                };
+            } if self.hop > 0.0
+                && value > max
+                && value - self.hop <= max
+                && value - self.hop >= min =>
+            {
                 MachineError::Refused(format!(
-                    "{what}, outside the axis limits {min}..{max} (the hop stays until G11)"
+                    "the move ends at machine Z {value:.3} with the {} mm z-hop of G10 included, \
+                     above the axis limits {min}..{max}; it fits without the hop, which stays until G11",
+                    self.hop
                 ))
             }
             e => e,

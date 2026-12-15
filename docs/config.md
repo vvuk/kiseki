@@ -1568,9 +1568,12 @@ retraction turned off in the slicer (the error says both).
   is limit-checked like any move: refused above the Z limit, the
   retraction already queued stays (retracted, no hop).
 - While hopped, a `G1 Z` that is inside the limits without the hop can be
-  refused above them; the error names the G-code Z, the hop and the
-  machine Z (`Z 5.8 plus the 0.4 mm z-hop of G10 is machine Z 6.200,
-  outside the axis limits 0..6`). Nothing is queued and the state stays.
+  refused above them; the error names the hop and the machine Z with the
+  hop included (`the move ends at machine Z 6.200 with the 0.4 mm z-hop
+  of G10 included, above the axis limits 0..6; it fits without the hop,
+  which stays until G11`). A move refused for any other reason (below the
+  minimum, or above the maximum even without the hop) gets the plain
+  limit error. Nothing is queued and the state stays.
 - A refused `G10` (cold extruder) leaves the state unretracted; a refused
   `G11` unretract leaves it retracted (the hop, if lowered, is gone).
 - Queued motion dropped while the machine stays Ready (an abort during a

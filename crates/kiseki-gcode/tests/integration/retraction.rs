@@ -509,12 +509,12 @@ fn z_limit_while_hopped_names_the_hop() {
         (
             1,
             "G1 Z5.8",
-            "Z 5.8 plus the 0.4 mm z-hop of G10 is machine Z 6.200",
+            "machine Z 6.200 with the 0.4 mm z-hop of G10 included",
         ),
         (
             2,
             "G91\nG1 Z0.8",
-            "machine Z 6.200 with the 0.4 mm z-hop of G10",
+            "machine Z 6.200 with the 0.4 mm z-hop of G10 included",
         ),
     ] {
         let mut lines = l.lines().collect::<Vec<_>>();
@@ -535,6 +535,36 @@ fn z_limit_while_hopped_names_the_hop() {
         assert_eq!(ze(&m), before);
         assert!(it.retracted && it.hop == 0.4);
     }
+    // K-428: the hop is named only when it is the cause. Below the
+    // minimum, or over the maximum even without the hop, the refusal is
+    // the plain limit error; under a G92 offset the machine Z is given
+    // with the hop included (not as G-code Z plus the hop).
+    run(&mut it, &m, "G90\n");
+    for l in ["G1 Z-1", "G1 Z10"] {
+        match it.run_line(&m, l, 3) {
+            Err(GcodeError::Machine {
+                source: e @ MachineError::OutOfLimits { .. },
+                ..
+            }) => assert!(!e.to_string().contains("hop"), "{l}: {e}"),
+            r => panic!("{l}: {r:?}"),
+        }
+        assert_eq!(ze(&m), before, "{l}");
+    }
+    // G-code Z 4 is machine Z 5.4 (the hopped height) after G92 Z4.
+    run(&mut it, &m, "G92 Z4\n");
+    match it.run_line(&m, "G1 Z4.7", 4) {
+        Err(GcodeError::Machine {
+            source: MachineError::Refused(why),
+            ..
+        }) => assert!(
+            why.contains("machine Z 6.100 with the 0.4 mm z-hop of G10 included")
+                && why.contains("0..6"),
+            "{why}"
+        ),
+        r => panic!("G92: {r:?}"),
+    }
+    assert_eq!(ze(&m), before);
+    run(&mut it, &m, "G92 Z5\n");
     // Without the hop the same Z is fine.
     run(&mut it, &m, "G90\nG11\nG1 Z5.8 F600\nM400\n");
     assert!(close(ze(&m).0, 5.8));
@@ -761,12 +791,12 @@ fn hopped_arc_over_the_z_limit_is_refused_before_anything_is_queued() {
         (
             1,
             "G2 X90 Y100 I20 J0 Z5.8 F300",
-            "Z 5.8 plus the 0.4 mm z-hop of G10 is machine Z 6.200",
+            "machine Z 6.200 with the 0.4 mm z-hop of G10 included",
         ),
         (
             2,
             "G91\nG3 X40 Y0 I20 J0 Z0.8 F300",
-            "machine Z 6.200 with the 0.4 mm z-hop of G10",
+            "machine Z 6.200 with the 0.4 mm z-hop of G10 included",
         ),
     ] {
         let mut lines = l.lines().collect::<Vec<_>>();
