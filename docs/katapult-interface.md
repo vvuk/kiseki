@@ -1,18 +1,15 @@
 # Katapult external interface (facts for Kiseki)
 
-Kiseki firmware can hand a board back to the Katapult bootloader so that
-Katapult's own flashtool can flash it (blt-0fv4). Kiseki never speaks the
-Katapult or Klipper protocol; it only needs the facts below.
-(Since flash slice 2, ksk-ymwh: `cargo fw flash ...` speaks
-Katapult's documented flash protocol over USB serial with its own client,
-section "Flash protocol" below and "What the flash client relies on";
-built and tested on the simulator only.)
+Kiseki firmware hands a board back to the Katapult bootloader (a RAM
+request word and a reset), and `ks-fw flash` writes images with its own
+client of Katapult's documented flash protocol over USB serial or CAN
+(`crates/kiseki-flash`, `katapult/`). Kiseki speaks no Klipper protocol;
+it needs only the facts below.
 
-Katapult is GPL-3.0. By a narrow exception granted by the project owner
-(2026-11-26), its documentation and, where the documentation is silent, the
-minimum of its source were consulted **only** for these external-interface
-facts. No code, structure or comments were copied. Klipper source was not
-read. Everything here is written in our own words.
+Katapult is GPL-3.0. By the exception in `AGENTS.md` its documentation and,
+where the documentation is silent, the minimum of its source were
+consulted **only** for these external-interface facts. No code, structure
+or comments were copied. Everything here is in our own words.
 
 Repository: `github.com/Arksine/katapult` (branch `master`, read 2026-11-26).
 Legend: **doc** = stated in the README; **src** = read from the named source
@@ -37,8 +34,8 @@ them in a Katapult build (see `fw/README.md`).
 
 ## Katapult and the independent watchdog (IWDG)
 
-Checked 2026-11-27 for ksk-898b against `github.com/Arksine/katapult`
-(default branch, commit `3b973a48`, dated 2026-10-01).
+Checked against `github.com/Arksine/katapult` (default branch, commit
+`3b973a48`, dated 2026-10-01).
 
 | fact | source | basis |
 |---|---|---|
@@ -61,7 +58,7 @@ serve the PDF here. Section numbers as in the mirror.
 | Starting the IWDG forces the LSI on; it cannot be disabled afterwards | RM0444 §5.2.14 (mirror) | high |
 | "A system reset sets all registers to their reset value unless otherwise specified in the register descriptions"; sources: NRST low, WWDG, IWDG, software reset, low-power security reset, option byte loader reset, POR/BOR | RM0444 §5.1.2 (mirror) | high |
 | On a power reset caused by Standby/Shutdown exit, "Registers outside the V_CORE domain (RTC, WKUP, IWDG, and Standby/Shutdown mode control) are not impacted" | RM0444 §5.1.1 (mirror) | high; note it places the IWDG **outside** the core domain |
-| **Whether a system reset (software reset, NRST) stops a software-started IWDG** | not stated: §28 says only that it cannot be stopped; §5.1.2's "all registers" is generic, and §5.1.1 puts the IWDG outside the V_CORE domain, which makes survival across a system reset plausible. A community report on another family (H7) describes the IWDG continuing after a software reset | the manual does not settle it; **measured 2026-12-02 on the SKR Mini E3 V3.0 (STM32G0B1), hardware test #45: it stops.** After the firmware's software reset into Katapult with the IWDG running (500 ms timeout), Katapult stayed enumerated for 12 s twice and flashed. Not measured on another chip family |
+| **Whether a system reset (software reset, NRST) stops a software-started IWDG** | not stated: §28 says only that it cannot be stopped; §5.1.2's "all registers" is generic, and §5.1.1 puts the IWDG outside the V_CORE domain, which makes survival across a system reset plausible. A community report on another family (H7) describes the IWDG continuing after a software reset | the manual does not settle it; **measured on the SKR Mini E3 V3.0 (STM32G0B1), hwtest 45: it stops** (Katapult stayed enumerated for 12 s twice after the reset with a 500 ms IWDG running, and flashed). Not measured on another chip family |
 | The board's option bytes select the software watchdog (factory default) | — | uncertain, not read from the board; with the hardware watchdog selected, Katapult itself would be reset periodically |
 
 Consequence. If the IWDG survived the reset
@@ -88,13 +85,11 @@ unknown and the run asks on a terminal) is the last resort. No
 application-side mechanism removes the dependency: the firmware does not
 run while Katapult flashes, so it cannot feed or stop the IWDG then, and a
 timeout long enough for a whole flashing session (the IWDG maximum is about
-32 s at /256) would no longer catch hangs usefully. Until test #45 the IWDG was off by default in `katapult` builds (2026-11-27).
-Since 2026-12-03 (user decision, `docs/decisions.md`) **the IWDG is on in
-every image**, every bootloader (`watchdog "off"` /
-`firmware { watchdog #false }` opts out, with a build warning). Measured on
-the SKR Mini E3 V3.0 only (#45); the EBB36 (#88) and the Octopus H723
-(#110) are not measured, and on such a board the recovery above applies if
-the IWDG did survive.
+32 s at /256) would no longer catch hangs usefully. **The IWDG is on in
+every image** (`docs/decisions.md` "Safety: heaters"; `firmware { watchdog
+#false }` opts out, with a build warning). On the EBB36 (hwtest 88) and
+the Octopus H723 (hwtest 110) it is not measured, and on such a board the
+recovery above applies if the IWDG did survive.
 
 Stock SD-card bootloader: its behaviour with a running IWDG is
 **unknowable** here (closed vendor binary). It runs after every reset, also
@@ -135,7 +130,7 @@ in the Octopus board files.
 ## STM32H723 (Octopus V1.1 H723)
 
 Read 2026-11-27 from `src/stm32/Kconfig` and `src/stm32/Makefile`
-(`master`, commit not shown), for ksk-rm47.
+(`master`, commit not shown).
 
 | fact | source | basis |
 |---|---|---|
@@ -150,7 +145,7 @@ Read 2026-11-27 from `src/stm32/Kconfig` and `src/stm32/Makefile`
 Kiseki's H723 image therefore links RAM as the AXI SRAM `0x2400_0000`,
 128 KiB, with the slot as its own region (as on the G0).
 
-### The H7 entry path and the request write (ksk-rjfh)
+### The H7 entry path and the request write
 
 Read 2026-12-05 at commit `bc1ecea`, the commit of the Katapult the user
 built for the Manta (`v0.0.1-96-gbc1ecea`): `src/generic/armcm_canboot.c`,
@@ -178,54 +173,45 @@ STM32H7 facts (not Katapult's), RM0468 Rev 3:
 | The first 128 KiB at `0x2400_0000` are AXI SRAM under every `TCM_AXI_SHARED` setting (the shared 192 KiB is mapped above them) | §2.4, Table 8, p. 140 |
 | A system reset "resets all registers"; the section says nothing about clearing SRAM (none of the reset sources is listed as clearing it) | §8.4.2, p. 311 |
 
-Cause of ksk-rjfh (inference from the above, consistent with hwtest 271):
-until 2026-12-05 the image wrote the slot as two 32-bit stores with a
-`DMB` between them (seen in the Manta ELF's disassembly), i.e. two writes
-narrower than the AXI SRAM's 64-bit ECC word. The general rule is ST's
-AN5342 Rev 9 §2 "ECC overview", p. 4 (Table 4: H72x/H73x AXI SRAM ECC is
-64 bits): a write smaller than the ECC word is a read-modify-write, the ECC
-"does not write the value immediately" but "waits for the next write
-access", and "a write operation is not completed in case of reset"; the
-remedy is "a dummy incomplete word write after each regular one", to an
-address "within the same memory". RM0468 Rev 3 §2.4 p. 140 is the part's
-own statement, for a half word: it "is not really written to the SRAM
-after reset". So Katapult read whatever the
-word held before and started the application. The G0B1 is unaffected: its
-SRAM has at most a parity bit per byte, no ECC word (RM0444 Rev 6 §2.3,
-pp. 66-67), and the request lands there (hwtest 231).
+Why the H7 request is one 64-bit store: a write narrower than the AXI
+SRAM's 64-bit ECC word is a read-modify-write that the ECC "does not write
+the value immediately" but "waits for the next write access", and "a write
+operation is not completed in case of reset"; the remedy is "a dummy
+incomplete word write after each regular one", to an address "within the
+same memory" (ST AN5342 Rev 9 §2 "ECC overview", p. 4; Table 4: H72x/H73x
+AXI SRAM ECC is 64 bits; RM0468 Rev 3 §2.4 p. 140 says the same for a half
+word). Two 32-bit stores were therefore lost across the reset, and
+Katapult started the application (hwtest 271). The G0B1 is unaffected: its
+SRAM has at most a parity bit per byte (RM0444 Rev 6 §2.3, pp. 66-67).
 
-Since ksk-rjfh the H7 image writes the slot with one `STRD` of both words
-to the 8-byte aligned slot (one whole ECC word in one access; the D-cache
-is off, so nothing needs cleaning), then `DSB`, then one store to another
-AXI SRAM word and a `DSB`: this is ST's dummy incomplete write (AN5342
-above), **required** (it completes a write the ECC still holds if the
-`STRD` did not reach the controller as one whole 64-bit write, which is
-inferred, not cited), so it must stay even if hwtest 273 passes. Then `SCB::sys_reset` (`chip::h7::store_katapult_request`).
-The D-cache must stay off, or the slot's line (and the dummy word's) be
-cleaned before the reset, or the slot be in a non-cacheable region: a dirty
-line is not written back by the reset (the code notes this at
-`enable_icache` and at the store). The G0 keeps its two 32-bit stores. Whether the request now lands on the
-Manta: hwtest 273, **uncertain until tested**.
+The H7 image writes the slot with one `STRD` of both words to the 8-byte
+aligned slot (one whole ECC word in one access; the D-cache is off), then
+`DSB`, then one store to another AXI SRAM word and a `DSB`: ST's dummy
+incomplete write, **required** (the `STRD` reaching the controller as one
+64-bit write is inferred, not cited). Then `SCB::sys_reset`
+(`chip::h7::store_katapult_request`). The D-cache must stay off, or the
+slot's line (and the dummy word's) be cleaned before the reset, or the
+slot be in a non-cacheable region: a dirty line is not written back by the
+reset. The G0 keeps its two 32-bit stores. On the Manta: hwtest 273.
 
-## STM32F103 (Sovol Zero toolhead, ksk-ve3r)
+## STM32F103 (Sovol Zero toolhead)
 
 Read 2026-12-08 from `src/stm32/Kconfig`, `src/flashcmd.c`,
 `src/stm32/flash.c` and `src/generic/armcm_link.lds.S` (`master`, commit
-not shown), for the F1 fix round of ksk-ve3r.
+not shown).
 
 | fact | source | basis |
 |---|---|---|
 | Every F103 build is named `stm32f103xe` (the `MCU` default `if MACH_STM32F103`), whatever the part: the name in a stock F103 setup says nothing about the part | `src/stm32/Kconfig` (`MCU`) | src |
-| `RAM_SIZE` is `0x5000` (20 KiB, "Ram size of stm32f103x8") on every F103 but the x6 (`0x2800`), `RAM_START` `0x20000000`: the request slot is `0x2000_4FF8`..`0x2000_4FFF` on an F103xE too. On a part with more RAM than that, Kiseki's layout keeps the slot there, links `.data`/`.bss` above it (`0x2000_5000`, 44 KiB on a 64 KiB part) and puts its stack below it, from the slot down to `0x2000_0000` (ksk-151w; `kiseki_fw_support::boot::katapult_layout`); the one F103 with a build row, the Sovol Zero toolhead's F103xB (K-549), has exactly 20 KiB, so its slot is simply the end of its RAM; there the image puts its stack at the bottom of RAM and the statics between it and the slot (K-618) | `src/stm32/Kconfig` (`RAM_START`, `RAM_SIZE`) | src |
+| `RAM_SIZE` is `0x5000` (20 KiB, "Ram size of stm32f103x8") on every F103 but the x6 (`0x2800`), `RAM_START` `0x20000000`: the request slot is `0x2000_4FF8`..`0x2000_4FFF` on an F103xE too. On a part with more RAM than that, Kiseki's layout keeps the slot there, links `.data`/`.bss` above it (`0x2000_5000`, 44 KiB on a 64 KiB part) and puts its stack below it, from the slot down to `0x2000_0000` (`kiseki_fw_support::boot::katapult_layout`); the one F103 with a build row, the Sovol Zero toolhead's F103xB (K-549), has exactly 20 KiB, so its slot is simply the end of its RAM; there the image puts its stack at the bottom of RAM and the statics between it and the slot (K-618) | `src/stm32/Kconfig` (`RAM_START`, `RAM_SIZE`) | src |
 | `FLASH_SIZE` is `0x10000` (64 KiB, "Flash size of stm32f103x8") for every F103, with no prompt (not a menuconfig choice); it sizes Katapult's own link region (`rom` in the linker script) | `src/stm32/Kconfig` (`FLASH_SIZE`), `src/generic/armcm_link.lds.S` | src |
 | The block write refuses only addresses below the application start (`CONFIG_LAUNCH_APP_ADDRESS`); no upper bound from `FLASH_SIZE` was found in the write path, and the F103 erase-page size is read from the chip's own flash-size register (1 KiB below 256 KiB, else 2 KiB). So an F103 image past `0x0801_0000` (on the toolhead's 128 KiB xB, flash runs to `0x0802_0000`) is probably written; **uncertain** until hwtest 335 flashes one (assumption 6 below) | `src/flashcmd.c`, `src/stm32/flash.c` | src |
 | Application offsets offered for the F103: 8 KiB (`0x2000`), 20, 28, 32, 34 (Chitu) and 64 KiB, and 2 and 16 KiB HID-bootloader layouts; the Sovol stock setup uses 8 KiB | `src/stm32/Kconfig` (`STM32_FLASH_START_*`) | src |
 | Clock: 72 MHz from a crystal by default (`CLOCK_FREQ` 72000000 `if MACH_STM32F103`, 64 MHz with the internal reference), so Katapult hands over with the PLL running; Kiseki stops it before its own clock setup (`chip/f1.rs` `stop_pll`) | `src/stm32/Kconfig` (`CLOCK_FREQ`) | src |
 
-An F1 image with the USB link (ksk-pirk) is flashed by Katapult's USB
-build the same way as the G0's: the client's MCU check accepts
-`stm32f103xe` for an STM32F103CB, and the request slot is the same
-0x2000_4FF8. Not run: no F103 USB board yet (hwtest 343).
+An F1 image with the USB link is flashed by Katapult's USB build the same
+way as the G0's: the client's MCU check accepts `stm32f103xe` for an
+STM32F103CB, and the request slot is the same 0x2000_4FF8 (hwtest 343).
 
 ## USB enumeration
 
@@ -243,7 +229,7 @@ Read 2026-11-27 (README, `src/Kconfig`, `src/stm32/Kconfig`,
 | fact | source | basis |
 |---|---|---|
 | The README says CAN support "is currently limited to stm32 F-series, rp2040, and rp2350 devices" | README | doc |
-| But the STM32 Kconfig enables FDCAN for the G0B1 (`HAVE_STM32_FDCANBUS` default y for G0B1, H7, G4) and offers "CAN bus (on PB0/PB1)" for FDCAN chips: the EBB36's pins | `src/stm32/Kconfig` | src; the two disagree: **uncertain** until hardware test 88 |
+| But the STM32 Kconfig enables FDCAN for the G0B1 (`HAVE_STM32_FDCANBUS` default y for G0B1, H7, G4) and offers "CAN bus (on PB0/PB1)" for FDCAN chips: the EBB36's pins | `src/stm32/Kconfig` | src; the two disagree: **uncertain** until hwtest 88 |
 | F4 (F446, F407/F429) use bxCAN (`HAVE_STM32_CANBUS`) | `src/stm32/Kconfig` | src |
 | The CAN bit rate is a build option, `CANBUS_FREQUENCY`, default 1000000; nothing mentions autobaud, so Katapult runs at the rate it was built for | `src/Kconfig`, README | src + doc |
 | Boot entry (RAM request word, empty application, button, double reset) has no transport-specific branch: the same RAM request works for a USB or a CAN build | `src/bootentry.c` | src |
@@ -268,47 +254,9 @@ Consequence: with Kiseki running, the reboot is done with `ks-device
 bootloader` (or the touch by hand with `stty`, see `fw/README.md`), then
 flashtool is pointed at the Katapult device.
 
-## What Kiseki relies on
-
-1. The 1200-baud touch (USB) and the `kiseki/bootloader/enter` endpoint
-   (`ks-device bootloader`, USB or CAN) are Kiseki's own triggers (the touch is a
-   widespread CDC-ACM convention, not a Katapult requirement); both use the
-   same reset path.
-2. On it, a Katapult build writes `0x5984E3FA6CA1589B` to the last 8 bytes of
-   RAM and performs a system reset.
-3. Katapult then stays in the bootloader and enumerates with its own USB ids;
-   the user flashes with Kiseki's own client (`cargo fw flash ...`,
-   flash slice 2, facts in "What the flash client relies on") or with
-   Katapult's flashtool.
-
-## What the flash client relies on (slice 2)
-
-Every Katapult fact `crates/kiseki-flash` (`katapult/`, `katflow.rs`)
-depends on. None is verified on hardware yet (hardware tests 231, 232).
-
-| fact the client uses | source | verified on hardware |
-|---|---|---|
-| frame layout `01 88` cmd N payload CRC `99 03`, 8..128 bytes | protocol.md; user description 2026-12-01 | no |
-| CRC-16/MCRF4XX over cmd, N, payload, low byte first | user description; consistent with protocol.md's examples | no |
-| ACK `0xA0` with word 0 = the command; NACK `0xF1`; error `0xF2`; busy `0xF3` | protocol.md; user description | no |
-| first bad frame one NACK, then silence until a valid frame; a corrupted length waits for that many bytes | user statement 2026-12-01 | no |
-| CONNECT `0x11` (no payload) -> version, application start, block size, MCU string, NUL, version string | protocol.md | no; that CONNECT takes no payload is our reading |
-| SEND_BLOCK `0x12` payload = address word + one block; reply echoes the address as word 1; first block at the application start | protocol.md | no |
-| EOF `0x13` flushes; reply word 1 = pages written (informational: a reply with the echo only is accepted) | protocol.md | no |
-| REQUEST_BLOCK `0x14` payload = address word; reply = address word + exactly one block | protocol.md | no |
-| COMPLETE `0x15`: reply, then the application starts | protocol.md | no |
-| COMPLETE in a session with nothing written (after a CONNECT mismatch, a failed read-back check or an interrupt before the first block) is accepted and starts the old application | **assumption**; the messages say "should start" | no |
-| REQUEST_BLOCK returns the flash's contents (not a buffer of what was sent) | **assumption** (question 4); the read-back is an early diagnostic only, the come-back check proves the write | no |
-| bytes that are not `0x01` outside a frame are dropped without a reply (the filler before a resend relies on it) | our reading of "drop bytes up to the next `0x01`" | no |
-| no whole-area erase; each page or sector erased inside the SEND_BLOCK of its first block, unless already blank; the reply comes after the erase, and nothing is served meanwhile (up to 4 s on the H723) | user statement 2026-12-01; `src/stm32/flash.c` (section "Flash erase and resends") | no; hwtest 271 failed on it before ksk-n7vv |
-| USB id `1d50:6177` (default; configurable at Katapult build time), CDC-ACM | `src/Kconfig`, README (section "USB enumeration") | no |
-| the USB device appears on the same port path after the reset, within 10 s | assumption (same physical port) | no |
-| the MCU string contains the chip name to its line (`stm32g0b1`) | **not in the recorded facts**: guess, question to the user | no |
-
 ## Assumptions not yet confirmed
 
-The interface facts above leave six questions open (put to the user
-2026-12-01, flash slice 2 handoff). The client keeps every assumed answer
+The interface facts leave these questions open. The client keeps every assumed answer
 in one place, `crates/kiseki-flash/src/katapult/assumed.rs` (one item per
 question; a reply that contradicts one is reported naming it), so an answer
 is a small change there and in the simulated bootloader's defaults
@@ -323,7 +271,7 @@ SEND_BLOCK's reply can only be seen by sending one; it is checked on the
 first block. Every message after Katapult is reached names both
 recoveries: the same run again with `--port <node>`, and, if that fails
 the same way, the debug probe (`--flash-method probe-rs --dead-board`,
-hardware test 229), which does not depend on any of these assumptions.
+hwtest 229), which does not depend on any of these assumptions.
 
 | # | assumption | where the client relies on it | if it is wrong | revealed by |
 |---|---|---|---|---|
@@ -334,12 +282,12 @@ hardware test 229), which does not depend on any of these assumptions.
 | 5 | SEND_BLOCK of a block already written in the session (a resend after a lost reply) is accepted. **Answered by the source** (2026-12-05, "Flash erase and resends"): on STM32 an identical resend is acknowledged without writing; a different block where one is written gets the error reply | the retry rule (`client::transact`) | an error reply to the resend: it arrives late, while the next block waits; one error reply is answered by waiting and one resend, so a late one is never taken as a refusal of another block; only a resend of the same block refused twice fails (partial image, bootloader intact) | only with lost replies; not 231 |
 | 6 | Katapult rejects an address past its flash; it reports no flash size | `kiseki_board::model::Mcu::window_end_kib` (the chip's flash end: Kiseki assumes a Katapult built for the whole flash, "STM32H723" above; the one source of the writable window, used by the firmware's flash budget and memory.x, the `plan` plan and the flash step); `katflow::check_extent` | the client never sends such an address: an image past the end is refused before anything is touched, and an image whose last block, padded to the block size CONNECT reported, would end past it is refused right after CONNECT (COMPLETE sent, nothing read or written). A Katapult built for less than the chip's flash (a default H723 one) is sent such an address: if it rejects it, the write fails part-way and the board waits in Katapult with no runnable application (rebuild Katapult for the whole flash); if it does not, the result is unknown | — |
 
-Four more for Katapult on CAN (flash slice 4, ksk-z91r; questions 7 to
-10, `assumed.rs` the same way):
+Four more for Katapult on CAN (questions 7 to 10, `assumed.rs` the same
+way):
 
 | # | assumption | where the client relies on it | if it is wrong | revealed by |
 |---|---|---|---|---|
-| 7 | Katapult on CAN takes the CAN frames of one command frame sent `CAN_FRAME_GAP` (200 us) apart; its receive buffering is not stated | `assumed::CAN_FRAME_GAP`, `can::NodePort::send` | frames lost: the command gets no reply and is resent (slice 2's rule); every command lost the same way: the session fails before the first SEND_BLOCK (CONNECT or GET_CANBUS_ID), nothing written | 236 (resend counts) |
+| 7 | Katapult on CAN takes the CAN frames of one command frame sent `CAN_FRAME_GAP` (200 us) apart; its receive buffering is not stated | `assumed::CAN_FRAME_GAP`, `can::NodePort::send` | frames lost: the command gets no reply and is resent (the USB rule); every command lost the same way: the session fails before the first SEND_BLOCK (CONNECT or GET_CANBUS_ID), nothing written | 236 (resend counts) |
 | 8 | GET_CANBUS_ID's results are the 6 UUID bytes in the query reply's order, then two zero bytes | `assumed::CANBUS_ID_AT`, `client::get_canbus_id` | a layout error naming question 8 before CONNECT: nothing written, the board waits in Katapult with its old image (power-cycle) | 236 |
 | 9 | a board that just reset into Katapult has no node id and answers the query within 50 ms (`CAN_QUERY_WAIT`), within 10 s of the request | `canflow::wait_for_node` | no node appears under the computed UUID: failure, nothing written, the UUIDs seen are listed; `--katapult-uuid` with the right one is the way | 236 |
 | 10 | set node id has no reply and takes effect at once | `can::set_node`, then GET_CANBUS_ID | GET_CANBUS_ID unanswered: refused before CONNECT, nothing written | 236 |
@@ -349,10 +297,10 @@ Two more readings the client depends on, not among the six questions:
 | reading | where | if wrong |
 |---|---|---|
 | after a bad frame the bootloader rescans the swallowed bytes, or discards them (either works) | the filler of 128 bytes without `0x01` sent before a resend after a timeout (`assumed::FILLER`) | — both are handled; tested with a simulated bootloader of each kind |
-| REQUEST_BLOCK has no side effect (erases nothing, starts no write state of the session, leaves no page buffer) and is accepted before the first SEND_BLOCK (`assumed::REQUEST_BLOCK_BEFORE_SEND`) | the read-back check before writing (`client::preflight`) | refused: the check fails, COMPLETE, nothing written (**safe**); a read that altered the session's state (for example what the first block is checked against): shown by hardware test 231's first lines |
+| REQUEST_BLOCK has no side effect (erases nothing, starts no write state of the session, leaves no page buffer) and is accepted before the first SEND_BLOCK (`assumed::REQUEST_BLOCK_BEFORE_SEND`) | the read-back check before writing (`client::preflight`) | refused: the check fails, COMPLETE, nothing written (**safe**); a read that altered the session's state (for example what the first block is checked against): shown by hwtest 231's first lines |
 | COMPLETE with nothing written starts the old application | the refusals after CONNECT | the board waits in Katapult: power-cycle (messages say "should start") |
 
-## Flash protocol (facts used by flash slice 2)
+## Flash protocol
 
 Read 2026-12-01 from Katapult's `protocol.md` at the repository root
 (`raw.githubusercontent.com/Arksine/katapult/master/protocol.md`; commit
@@ -362,7 +310,7 @@ not shown). Documentation only, no source.
 |---|---|---|
 | Frame: `0x01 0x88`, command byte, payload length in 4-byte words, payload, CRC16 little endian, `0x99 0x03` | protocol.md | doc |
 | CRC covers command, length and payload; called "CRC16-CCITT", no parameters given | protocol.md | doc |
-| The example frames `01 88 f1 00 68 95 99 03` (NACK) and `01 88 f2 00 00 bf 99 03` (error) match CRC-16/MCRF4XX (reflected poly 0x1021, init 0xFFFF, no final xor), not XMODEM, CCITT-FALSE or KERMIT | computed here from the doc's examples | inference, now confirmed by the user-provided description below; not yet checked against a real Katapult (slice 2 hardware test). The doc's busy example (`f3`) repeats the error frame's CRC, apparently a typo |
+| The example frames `01 88 f1 00 68 95 99 03` (NACK) and `01 88 f2 00 00 bf 99 03` (error) match CRC-16/MCRF4XX (reflected poly 0x1021, init 0xFFFF, no final xor), not XMODEM, CCITT-FALSE or KERMIT | computed here from the doc's examples | inference, confirmed by the user-provided description below. The doc's busy example (`f3`) repeats the error frame's CRC, apparently a typo |
 | Integers little endian; payloads multiples of 4 bytes | protocol.md | doc |
 | CONNECT `0x11` -> protocol version (3 low bytes), application start address, block size (bytes, "typically 64"), MCU type string, NUL, software version string | protocol.md | doc |
 | SEND_BLOCK `0x12`: address + block (short last block padded `0xFF`); first block at the start address; reply echoes the address | protocol.md | doc |
@@ -371,18 +319,17 @@ not shown). Documentation only, no source.
 | COMPLETE `0x15`: reply, then reset into the application | protocol.md | doc |
 | GET_CANBUS_ID `0x16`: 6-byte UUID + 2 zero bytes | protocol.md | doc |
 | ACK `0xA0` (payload begins with the 4-byte command echo); NACK `0xF1` (malformed, retry); error `0xF2`; busy `0xF3`; the last three carry no payload | protocol.md | doc |
-| CAN arbitration ids for admin/query/set-id and node id assignment | not in protocol.md | **unknown**; to read from the README (or minimal source) before a CAN client is built |
+| CAN arbitration ids for admin/query/set-id and node id assignment | not in protocol.md | user-provided description, below |
 | Katapult does not erase the application area; it wipes one page/sector just before it writes it | user statement 2026-12-01 | user-stated, **not verified by us** |
 
-### Flash erase and resends (2026-12-05, ksk-n7vv)
+### Flash erase and resends
 
 Read 2026-12-05 from `github.com/Arksine/katapult` (default branch,
 commit `3b973a48`): `protocol.md` (silent on erasing and timing), then,
 where it is silent, the minimum of the source: `src/flashcmd.c` (the
 SEND_BLOCK and EOF handlers) and `src/stm32/flash.c` (the STM32 block
 write). For interface facts only, as the exception allows; no code,
-structure or comments copied. Prompted by hardware test 271: the Manta M8P
-V2.0 (STM32H723) failed at the first block with a USB write timeout.
+structure or comments copied.
 
 | fact | source | basis |
 |---|---|---|
@@ -398,7 +345,7 @@ V2.0 (STM32H723) failed at the first block with a USB write timeout.
 | EOF erases and writes nothing on STM32 (it reports the count of pages started); COMPLETE replies, then starts the application 100 ms later | `src/flashcmd.c` | src |
 | REQUEST_BLOCK reads the flash itself (open question 4) | `src/flashcmd.c` (reads from the application flash) | src; the client still treats the read-back as a diagnostic only |
 
-What the client does with this (`katapult/client.rs`, ksk-n7vv): a command
+What the client does with this (`katapult/client.rs`): a command
 is given up only when nothing acceptable came back for 10 s since its first
 send (`Retry::stall_bound`, more than twice the H723's 4 s maximum, the
 slowest erase of any supported chip); resends after a timeout are spaced
@@ -412,7 +359,7 @@ with "no reply from Katapult to SEND_BLOCK for 10.0 s", the block and its
 address, and the board waits in Katapult (run the same command again with
 `--port <node> --yes`, or `--katapult-uuid <uuid> --yes` on CAN). Tested
 on the simulated Katapult (`SimKatapult::erase_stall`, buffered and
-blocking writes, CAN); not yet on hardware (hardware test 271 again).
+blocking writes, CAN).
 
 ### Frame and CRC: user-provided description (2026-12-01)
 
@@ -447,7 +394,7 @@ Differences from `protocol.md` (as read 2026-12-01):
 |---|---|---|---|
 | D1 | lists busy `0xF3` | lists only `0xA0`, `0xF1`, `0xF2` | accept `0xF3` as "retry later" anyway; harmless if never sent |
 | D2 | no maximum frame length | 8..128 bytes, N <= 30 | the client never sends N > 30 (a 64-byte block + address is N = 17) and treats a longer frame as bad |
-| D3 | NACK means "did not receive a well-formed command, retry" | see "NACK and resynchronisation" below (user statement 2026-12-01): only the FIRST bad frame is answered, with a NACK | the client resends on NACK **and** on a reply timeout; settled by the user's statement, still to be seen on a real Katapult (slice 2 hardware test) |
+| D3 | NACK means "did not receive a well-formed command, retry" | see "NACK and resynchronisation" below (user statement 2026-12-01): only the FIRST bad frame is answered, with a NACK | the client resends on NACK **and** on a reply timeout |
 | D4 | no resynchronisation rule | drop to the next `0x01` | our simulated Katapult and our reply parser resynchronise the same way |
 | D5 | CRC named "CRC16-CCITT" without parameters | full MCRF4XX parameters | none: consistent with our inference |
 
@@ -477,9 +424,8 @@ either reading.
 
 ### CAN identifiers and node id assignment: user-provided description (2026-12-01)
 
-Source: the user's description of Katapult's external CAN interface, not
-verified by us on hardware (hardware test of flash slice 4). Standard 11-bit
-identifiers.
+Source: the user's description of Katapult's external CAN interface (hwtest
+236). Standard 11-bit identifiers.
 
 Fixed identifiers:
 
@@ -495,8 +441,7 @@ bus may carry both. Checked against Kiseki's identifier map
 `0x200` upwards (Katapult node ids from 128) lie in Kiseki's unassigned range
 `0x180..=0x6FF`, so there is no collision; Kiseki's own nodes use the same
 `0x100 + 2N` mapping for `N` in `0..=63` (`0x100..=0x17F`), so a Katapult node
-must never be given a node id below 128. Slice 4 marks these ranges in the
-identifier map.
+must never be given a node id below 128 (marked in the identifier map).
 
 Admin commands on `0x3F0` (byte 0 is the command; other values are ignored):
 
@@ -514,8 +459,7 @@ replies whose last byte is `0x11`.
 
 UUID: 6 bytes from fasthash64 (seed `0xA16231A7`) of the chip's unique id,
 the hash's LOW 6 bytes, least significant first, in the order they travel
-(corrected 2026-12-02 by the user: the earlier text here said "the first 6
-bytes"); see "fasthash64 and the CAN UUID" below. Kiseki computes it from
+; see "fasthash64 and the CAN UUID" below. Kiseki computes it from
 the `uid_hash` its own firmware reports (user decision 2026-12-02), so the
 node is matched exactly; a board already waiting in Katapult is named by
 the user with `--katapult-uuid`.
@@ -556,17 +500,15 @@ bootloader through Kiseki's own bootloader request):
 4. On `0x3F0`: `[0x11, uuid..., 128]`; the node now listens on `0x200` and replies on `0x201`.
 5. The framed protocol over `0x200`/`0x201`: connect, write blocks, EOF, complete. `CMD_GET_CANBUS_ID` (`0x16`) confirms the UUID of the node being talked to.
 
-What the CAN flash does with this (ksk-z91r): step 2 (`[0x12]`) is NOT sent: a board that just reset into
-Katapult has no node id (question 9), and the set-id rule frees id 128
-from a stale holder; step 3 is the wait (query until the computed UUID
-answers); step 4 as described; step 5 starts with GET_CANBUS_ID.
-
-Points for slice 4 that this raised: step 2 clears the ids of EVERY Katapult
-node on the bus (harmless to nodes not in Katapult; say so in the plan
-output); a bus shared with devices of another firmware must not be disturbed
-(Kiseki sends only `0x00`, `0x11`, `0x12` on `0x3F0`); the one-interface
-ownership lock (`can-<if>.lock`) already keeps a second Kiseki host off the
-bus during the flash.
+What the CAN flash does with this: step 2 (`[0x12]`) is NOT sent (it
+would clear the ids of every Katapult node on the bus; a board that just
+reset into Katapult has no node id, question 9, and the set-id rule frees
+id 128 from a stale holder); step 3 is the wait (query until the computed
+UUID answers); step 4 as described; step 5 starts with GET_CANBUS_ID.
+Kiseki sends only `0x00` and `0x11` on `0x3F0`, so a bus shared with
+devices of another firmware is not disturbed; the interface ownership
+lock (`can-<if>.lock`) keeps a second Kiseki host off the bus during the
+flash.
 
 ### fasthash64 and the CAN UUID: user-provided description (2026-12-02)
 
@@ -600,5 +542,5 @@ Test vectors (input `00 01 02 ...`, seed `0xA16231A7`; pinned in
 
 Kiseki's `kiseki/describe` `uid_hash` is this hash of the chip id (user
 decision 2026-12-02; `0` still means "no chip id"), so the Katapult UUID of
-a running board is `uid_hash`'s low 6 bytes. Not yet compared with a real
-Katapult's query reply: hardware test 238.
+a running board is `uid_hash`'s low 6 bytes (hwtest 238 compares it with
+a real Katapult's query reply).

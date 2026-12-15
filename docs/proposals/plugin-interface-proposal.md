@@ -10,7 +10,7 @@ Sources: [extensions-proposal.md](extensions-proposal.md) (the extension
 host, sessions, lockstep; slice 1 built, the rest not),
 [api-object-model-proposal.md](api-object-model-proposal.md) section 7.6,
 the resonance measurement code, [decisions.md](../decisions.md) "Extensions and
-macros" and "Design intentions", the phase-correction proposal, and for
+plugins", the phase-correction proposal, and for
 Shake&Tune only its README and the command list of its documentation
 index (what it does for the user; none of its code was read).
 

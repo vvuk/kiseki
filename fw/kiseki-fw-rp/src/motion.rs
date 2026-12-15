@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The motion interrupt and the two execution contexts, for a device
-//! without motors (`docs/rp2040.md`, "The eddy-probe-only device").
+//! without motors (`docs/rp2040.md`, "The probe-only device").
 //!
 //! The same split as the STM32 firmware (`docs/proposals/firmware-contexts-proposal.md`
 //! step 3): fw-core's [`Shared`] state is split once at boot into

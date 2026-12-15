@@ -102,7 +102,7 @@ fn main() {
             fail(format!(
                 "board file {} still holds placeholders ({what}).\n\
                  Every line marked PLACEHOLDER must be replaced from the board's schematic and the \
-                 `placeholder` line removed (docs/rp2040.md, \"Board facts needed\").\n\
+                 `placeholder` line removed (docs/rp2040.md, \"Board facts\").\n\
                  `--set allow-placeholder=1` builds a test image that must never be flashed.",
                 board_path.display()
             ));
@@ -190,11 +190,11 @@ fn main() {
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
     println!("cargo:rustc-link-arg-bins=-Tsize_budget.x");
-    // Flash size budget (fw/README.md "Size"): the link fails above it.
+    // Flash size budget (fw/README.md "Size budget"): the link fails above it.
     // The image is far below the flash; the budget catches growth.
     let x = format!(
         "ASSERT(__sidata + (__edata - __sdata) - ORIGIN(BOOT2) <= {SIZE_BUDGET}, \
-         \"kiseki-fw-rp image above its {SIZE_BUDGET}-byte budget (fw/README.md, Size)\");\n"
+         \"kiseki-fw-rp image above its {SIZE_BUDGET}-byte budget (fw/README.md, Size budget)\");\n"
     );
     std::fs::write(out.join("size_budget.x"), x).unwrap_or_else(|e| fail(e.to_string()));
 

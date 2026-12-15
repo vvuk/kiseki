@@ -3,7 +3,7 @@
 Status: **PROPOSED** (2026-12-03, bean ksk-u9b3; section 4 brought in
 line with the user's macro decisions of the same day). Slice 1 (section
 4) is built: see "As built: slice 1" at the end; the rest is not. The
-user decisions of 2026-12-03 (rows under "Extensions and macros" in
+user decisions of 2026-12-03 (rows under "Extensions and plugins" in
 [decisions.md](../decisions.md)) are the frame; everything else is PROPOSED
 or OPEN as marked, and section 12 lists what needs the user.
 
@@ -81,8 +81,8 @@ daemon has no "accepted, keep going" answer today; this proposal adds it.
   `bed_mesh_calibrate`, today's `SET_INPUT_SHAPER`) wait for the queue to
   drain before they act; their await resolves when they have finished,
   because the machine call returns only then. This is stated per method.
-- **State reads have two views** (config.md, "Queued versus
-  instantaneous state", decided 2026-11-25): `printer.queued.position`
+- **State reads have two views** (config.md, "G-code
+  behaviour", decided 2026-11-25): `printer.queued.position`
   (`Machine::queued_pose`: where the queue ends) and `printer.toolhead.live_position`
   (`Machine::position`: where the toolhead is). Temperatures and sensor
   values exist only "now".
@@ -583,7 +583,7 @@ extension, not the connection (user decision 2).
 | `ext.progress {fraction, text}` | progress of the command it is serving (job progress if it is the job) |
 | `ext.log {level, message}` | an `event` with the extension's name |
 | `ext.method.add {verb, class}` | API namespace registration: `<name>.<verb>` becomes callable by any client, class `read` or `queued` (queued: runs in a session the daemon opens); immediate methods are not offered to extensions. Slice 5 |
-| `ext.overlay.write {path, value}` | writes a calibration result to the extension's own overlay file, recorded with its base value (config.md "Ownership"); refused for keys outside the extension's declared section. Slice 5, with the overlay design |
+| `ext.overlay.write {path, value}` | writes a calibration result to the extension's own overlay file, recorded with its base value (config.md "Not built"); refused for keys outside the extension's declared section. Slice 5, with the overlay design |
 | `ext.yield {waiting}` | lockstep marker (section 6) |
 
 Daemon to host: responses, `ext.invoke {ext, command, params, session}`
@@ -995,7 +995,7 @@ streams, per-move hooks, in-process Python, `{}` on console lines.
 
 | older text | this proposal |
 |---|---|
-| decisions.md "Design intentions": Python in-process on one interpreter thread | separate process (user, 2026-12-03); replaced there |
+| decisions.md (an earlier design intention): Python in-process on one interpreter thread | separate process (user, 2026-12-03); replaced there |
 | the old extension design: two declared API layers | one API plus the `ext.*` namespace and per-extension namespaces (3.1) |
 | the old extension design: per-move hooks allowed, batched | out of scope for now (user, 2026-12-03); section 9 |
 | config.md "Macros": "Klipper-style G-code macros with Jinja-type templates" | extended G-code in `gcode-macro` nodes of the printer config, `{}` expressions evaluated line by line (section 4); no templates |

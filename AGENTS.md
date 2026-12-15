@@ -81,7 +81,7 @@ open questions) and `docs/dev/README.md` (how the internals work; chapter
 | doc | subject |
 |---|---|
 | `docs/overview.md` | goals, host/firmware split, timing domains, glossary |
-| `docs/development.md` | checks in detail, slow tests, test layout, time in tests, lints, cross-build, deploy |
+| `docs/development.md` | checks in detail, slow tests, lints, CLI messages, cross-build, deploy |
 | `docs/user/` | user guide: building, flashing, config, programs, G-code, safety, hardware status |
 | `docs/protocol.md` | wire protocol as implemented |
 | `docs/motion.md` | segment format, fixed point, limits, error bounds, step output |

@@ -13,7 +13,7 @@ license.workspace = true
 # would be a second feature (and target).
 # Second-stage bootloader: `boot2-generic-03h` works with any QSPI flash
 # that answers the 03h read command (slow, uncached-miss reads), until the
-# board's flash part is known (docs/rp2040.md, "Board facts needed").
+# board's flash part is known (docs/rp2040.md, "Board facts").
 rp2040 = ["dep:embassy-rp", "embassy-rp/rp2040", "embassy-rp/boot2-generic-03h"]
 
 [dependencies]

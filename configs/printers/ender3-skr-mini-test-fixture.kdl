@@ -14,7 +14,7 @@
 //   * `run-current` against the motor's rated current (and `max-current`
 //     to the rating): too high overheats motor and driver.
 //   * the probe (`eddy-probe "eddy"` below): every VERIFY there, then the
-//     calibration (docs/eddy-probe.md, "User procedure"). Without a
+//     calibration (docs/user/06-running-kiseki.md, "Calibrating the eddy probe"). Without a
 //     calibration file Z homing refuses. NOTHING of the probe path has
 //     run on hardware yet (docs/hardware-test-queue.md).
 format-version 1

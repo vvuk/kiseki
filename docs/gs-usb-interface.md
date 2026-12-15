@@ -34,7 +34,7 @@ Legend: **k** = read in the kernel source; **cl** = read in candleLight;
 | `new_id` (not used by Kiseki since the 1d50:606f decision) takes `vid pid [bInterfaceClass [refVid refPid]]`; with a non-zero class the dynamic id matches by VID:PID and interface class on any interface number | k (`driver.c`, ABI doc) |
 | Endpoints: kernels before the fix use **fixed** endpoint numbers, bulk IN 1 (0x81) and bulk OUT 2 (0x02). From the fix on, the probe looks up the first bulk IN and bulk OUT of the interface (`usb_find_common_endpoints`). The fix is in mainline v6.13 and was backported: present in stable v6.12.10 (absent in v6.12.1), v6.6.80 (absent in v6.6.60), v6.1.150; absent in v5.15.180 | k |
 | Consequence: a device that wants every kernel puts its gs_usb endpoints at **0x81 IN and 0x02 OUT** | derived |
-| Which kernel the Raspberry Pi packages carry (bigfoot is pinned to `6.12.25+rpt`, ksk-q81f) | **UNVERIFIED**: the Pi tree follows stable, so 6.12.25 should have the fix; 0x81/0x02 makes it irrelevant |
+| Which kernel the Raspberry Pi packages carry (bigfoot is pinned to `6.12.25+rpt`) | **UNVERIFIED**: the Pi tree follows stable, so 6.12.25 should have the fix; 0x81/0x02 makes it irrelevant |
 
 ## Control requests
 

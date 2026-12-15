@@ -1,9 +1,8 @@
 # Hardware test queue
 
-Every hardware test is a Lific issue (user decision 2026-12-02, moved
-from beans to Lific 2026-12-09): one issue per
-test, titled `hwtest NNN: <what it checks>`. This file keeps only the
-board notes and the common setup every test assumes; nothing per test.
+Every hardware test is a Lific issue, one per test, titled `hwtest NNN:
+<what it checks>`. This file keeps the rules, the board notes and the
+common setup every test assumes; nothing per test.
 
 ## How hwtest issues work
 
@@ -13,8 +12,8 @@ board notes and the common setup every test assumes; nothing per test.
   (after the highest existing `hwtest` title).
 - **Body:** Closes / Equipment / Setup / Do / Expected, then the recorded
   results with the observed numbers, and a line `Implementation: <issue id>`
-  naming the issue whose hardware claim it checks (older tests name a
-  bean id: see the Lific page "Bean to Lific mapping"). The
+  naming the issue whose hardware claim it checks (an older test may name
+  a bean id: the Lific page "Bean to Lific mapping" maps it). The
   implementation issue names the hwtest issues in turn.
 - **Label, module, plans:** label `hwtest`, module `hardware-test`.
   The tests are grouped in one Lific plan per printer or board
@@ -36,50 +35,43 @@ board notes and the common setup every test assumes; nothing per test.
 
 ## Board notes
 
-Board: BTT SKR Mini E3 V3.0 (STM32G0B1) in the Ender 3, firmware
-`fw/kiseki-fw-stm32` (see `fw/README.md` for building and flashing).
+**Every board file assumes Katapult**: the default image is a `katapult`
+build with the IWDG on (`firmware { watchdog #false }` opts out for bench
+work; such an image does not heat). A test written for the stock SD-card
+bootloader needs `--config-node 'bootloader "sd-card" offset=0x2000'` on
+the build.
 
-**Since 2026-11-27 every board file assumes Katapult** (user decision):
-the default image is a `katapult` build, with the IWDG on like every
-image since 2026-12-03 (`firmware { watchdog #false }` opts out for
-bench work; such an image does not heat). A test written for the stock SD-card bootloader (SD
-card flashing, `NotSupported` in #46 (c)) needs `--config-node 'bootloader "sd-card" offset=0x2000'`
-on the build.
+**Ender 3**: BTT SKR Mini E3 V3.0 (STM32G0B1), firmware
+`fw/kiseki-fw-stm32` (`fw/README.md`).
 
-
-**Sovol Zero toolhead (STM32F103, CAN)**, hwtest epic ksk-klkn (333 to
-338, 343 to 345): the board file `configs/boards/sovol-zero-toolhead.board.kdl` has
-the stock setup's pins (ksk-fxtx) but no status LED (the image has none). The part read as an
-STM32F103xB (128 KiB flash, 20 KiB RAM; hwtest 333, K-549, through
-Katapult over CAN) and the images are built as the STM32F103CB; the
-package marking and DEV_ID are not read yet (they need SWD). The image
-drives the extruder, its TMC2209 on the PA12 line (K-639).
-Images: `cargo fw build --board sovol-zero-toolhead` (opt-level s, logging off by default; add `log #true` to the
-`firmware` node for a debug image; with both sensors and logging on, add
-`unused-motors "E"` too: that image has no room for the extruder).
+**Sovol Zero toolhead (STM32F103, CAN)**: the board file
+`configs/boards/sovol-zero-toolhead.board.kdl` has the stock setup's pins
+but no status LED. The part reads as an STM32F103xB (128 KiB flash, 20 KiB
+RAM; hwtest 333) and the images are built as the STM32F103CB; the package
+marking and DEV_ID are not read (they need SWD). The image drives the
+extruder, its TMC2209 on the PA12 line. Debug image: add `log #true` to
+the `firmware` node; with both sensors and logging on, add
+`unused-motors "E"` too (no room for the extruder).
 
 ## Common setup
 
 From the repository root unless noted. Firmware images are built with
 `cargo fw` (`docs/user/04-building-firmware.md`): `--board <board-id>`
-plus the option flags, `--set key=value` for bench options, `--features` for
-cargo features, and `CARGO_TARGET_DIR=<dir>` in front for a separate
-directory (relative to `fw/`, as before). It is the only way: the
-`KISEKI_*` option variables are ignored (not read) and a bare `cargo build` in `fw/`
-fails (user decision 2026-12-08). An older issue or bean that spells a
-`KISEKI_X=v` variable means the config node or `--set` that
-`cargo fw` names when the variable is set (`KISEKI_WATCHDOG=on` is
-`--config-node 'firmware { watchdog #true }'`, `KISEKI_STEPS_PER_TICK_LIMIT=25` is
-`--set steps-per-tick-limit=25`). Under the debug probe: `cargo fw debug-run`; a cargo profile
-level: `--set opt-level=V`.
+plus `--config-node` for options, `--set key=value` for bench options,
+`--features` for cargo features; `cargo fw debug-run` under the debug
+probe. An older issue that spells a `KISEKI_X=v` variable means the config
+node or `--set` of the same option (`KISEKI_WATCHDOG=on` is
+`--config-node 'firmware { watchdog #true }'`,
+`KISEKI_STEPS_PER_TICK_LIMIT=25` is `--set steps-per-tick-limit=25`); the
+variables themselves are no longer read.
 
 **Trident** (main board: a BTT Manta M8P V2.0 (STM32H723) with the host, a
 Raspberry Pi CM5, on it, ssh host `bigfoot`; toolhead: an EBB36 V1.2 on CAN
 through a USB-CAN adapter on the CM5; two toolheads, only one is in the
-config, at present toolhead 1, `trident-ebb36-7572`; nothing is built on the CM5): its `main` image builds (H723
-thermistors on ADC1, ksk-eipv; readings: hwtest 272), and hwtest 270 (board facts)
-comes before its first Kiseki power-up. The Octopus H723 tests (74, 106 to
-131) are for an Octopus, which the Trident does not have. Deploy the tree from this machine with `scripts/deploy.sh bigfoot
+config, at present toolhead 1, `trident-ebb36-7572`; nothing is built on
+the CM5): hwtest 270 (board facts) comes before its first Kiseki
+power-up. The Octopus H723 tests (74, 106 to 131) are for an Octopus,
+which the Trident does not have. Deploy the tree from this machine with `scripts/deploy.sh bigfoot
 configs/machines/bigfoot.kdl` (host programs, the `main` and
 `tool` images under `fw/`, configs, web app into `~/kiseki/<id>/`,
 `~/kiseki/current` pointing at it), then run the commands of a test there
@@ -109,23 +101,24 @@ them with this table; the deployed tree has only the new names:
 | `kiseki-device --sim-bench ...` | `ks-device --sim tick-bench ...` |
 
 **A test that runs `ks-printer serve --config configs/printers/<x>.kdl ...` (bring-up
-from a config) needs an image built for that config**: `cargo fw
-configs/printers/<x>.kdl --device <name>`. The build hash an image reports folds
+from a config) needs an image built for that config**: `cargo fw build
+--config configs/printers/<x>.kdl --device <name> --out DIR`. The build hash an image reports folds
 in the firmware options, so a
 generic-board image (`<board> --board ...`, the default image) is refused by the
 config's bring-up with `ERROR: device ... runs firmware that was not built for
-this config ...` (hardware test 223). Tests that talk to the board without a
-config (`--serial`, `--can`, `devices`) take any image. Where an entry below
-says "the default image" and then runs a config, build the config's image
-instead (the hardware session of 2026-11-30 ran before this check existed).
+this config ...` (hwtest 223). Tests that talk to the board without a
+config (`--serial`, `--can`, `devices`) take any image. Where a test says
+"the default image" and then runs a config, build the config's image
+instead.
 
-**Run hardware tests with the owner's machine configs** (user decision
-2026-12-08): `configs/machines/bigfoot.kdl` (the Trident) and
-`configs/machines/deadender.kdl` (the Ender 3). Each includes the tested,
+**Run hardware tests with the owner's machine configs**:
+`configs/machines/bigfoot.kdl` (the Trident),
+`configs/machines/deadender.kdl` (the Ender 3) and
+`configs/machines/crankyfrank.kdl` (the Sovol Zero). Each includes the tested,
 representative config in `configs/printers/` and replaces the nodes that
 belong to that one machine; a test that names
-`configs/printers/trident-manta-ebb36.kdl` or `ender3-skr-mini-eddy.kdl` runs
-with the machine config instead (same images: the overrides change no
+`configs/printers/trident-manta-ebb36.kdl`, `ender3-skr-mini-eddy.kdl` or
+`sovol-zero.kdl` runs with the machine config instead (same images: the overrides change no
 firmware option). A config change a hardware test leads to goes:
 
 * into the machine config when it is specific to that instance of the
@@ -149,15 +142,11 @@ simulator fixture: eddy probe on EXP1.4/EXP1.5 and the LED driver;
 `ender3-skr-mini-eddy.kdl`, the real printer: no eddy probe on `main` (the Eddy USB
 is its own device) and no LED driver), and a Trident
 has one image per device. **Switching between configs on the same board needs a
-reflash** with the other config's image. The image now on the bench board predates
-the build-option check (it reports only the board and link): the first
-`--config` bring-up with it is refused ("predates build-option checking"); build
-and flash the config's image once with `cargo fw`. Cargo features
+reflash** with the other config's image. Cargo features
 (`bench-stream`, `tick-profile`, `panic-test`, `watchdog-test`, ...) are part of
 the hash too, and so are the bench options that change the image
 (`test-pwm-outputs`, `test-neopixel`, `steps-per-tick-limit`, `step-mirror`,
-`boot-marker`; since the review of ksk-uxyw), so a config always refuses a test
-or bench image. (A config's own `stepper-mirror` derives `step-mirror`: the host
+`boot-marker`), so a config always refuses a test or bench image. (A config's own `stepper-mirror` derives `step-mirror`: the host
 then expects that term, and refuses the image without it.)
 
 **Escape hatch for tests that deliberately run a config against another image**
@@ -168,7 +157,7 @@ not the config). A hash mismatch is
 then a `WARNING: device ... runs firmware that was NOT built for this config`
 line naming both hashes and bring-up goes on; every other check (schema, id,
 previous-id, link kind, the device's own refusals) stays. The entries below say
-where it is used. Without it a mismatch is the refusal of #223.
+where it is used. Without it a mismatch is the refusal of hwtest 223.
 
 ```sh
 # Firmware (default board file). Add --config-node 'firmware { spare-pins "IO.1" }' for tests 11
@@ -191,7 +180,7 @@ The defmt log (`cargo fw debug-run --config <input>`, with `--port <tty>` or
 `--dead-board` for a board-mode image; or `probe-rs attach ...`) is
 needed for tests 1, 9 and 13. Without a probe, skip the log checks.
 
-**Configuration before use (protocol 8).** The firmware refuses to enable
+**Configuration before use.** The firmware refuses to enable
 or stream a motor until its TMC2209 is configured: every test that enables
 or streams a motor first runs, once per firmware boot and motor,
 
@@ -205,15 +194,13 @@ fails with `NoReply` and enable/stream fail with "driver not configured"
 (test 28). So tests 13, 14, 22, 23-24 and every `move` needs VM.
 
 > **HAZARD: motors stay energised for 5 s after the host goes quiet.**
-> Since protocol 9 the device releases every driver once it has heard
-> nothing from a host for its host-loss timeout (default 5 s at every
-> boot): after `ks-device` exits, an enabled motor is released about 5 s
+> The device releases every driver once it has heard nothing from a host
+> for its host-loss timeout (default 5 s at every boot): after `ks-device` exits, an enabled motor is released about 5 s
 > later, and a USB unplug or port close stops motion at once and releases
 > 5 s later (tests 40-42 check this). Between two `ks-device` invocations
 > a motor therefore holds only if the next one starts within 5 s. A test
 > that needs it to hold longer runs `$DEVICE --serial $DEV host-timeout off`
-> first (RAM only; a reset restores 5 s), and then the old rule applies:
-> the motor stays energised until `motor disable`, a reset or a `Shutdown`
+> first (RAM only; a reset restores 5 s); the motor then stays energised until `motor disable`, a reset or a `Shutdown`
 > fault. End every test that enables a motor with
 > `$DEVICE --serial $DEV motor disable <motor>`, and keep a hand near the
 > power switch.

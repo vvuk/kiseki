@@ -754,7 +754,7 @@ pub const MAX_PWM_OUTPUTS: u8 = 4;
 
 /// The warning for a `points` curve read above its highest point: a
 /// warning, not a refusal (the fit's form there is a choice, the points'
-/// own error dominates; docs/thermal.md "Sensor curves").
+/// own error dominates; docs/thermal.md "Sensor models").
 fn extrapolated(
     user: &str,
     pts: Option<Points>,

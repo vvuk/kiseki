@@ -1,17 +1,10 @@
 # Monitor: telemetry tap, the daemon's feed, `ks monitor`
 
 Live statistics while a print runs: queue health, segment rates, motion,
-links, clocks, heaters, events. Bean ksk-5pdk.
-
-User decisions (2026-11-28): the host renders nothing and spends as close
-to nothing as possible on the monitor; there is a terminal UI (useful over
-ssh) and a web UI with real charts (part 2: `web/`, see "Web UI" below).
-Decided by the user on 2026-12-11:
-the feed runs **in the daemon process** and is served on its TCP port;
-the terminal UI and recording are `ks monitor`; a recording is
-served by `ks-printer replay`. There is no `kiseki-monitor` binary and
-no raw telemetry socket any more (slice 3). This page describes what is
-built.
+links, clocks, heaters, events. The host renders nothing and spends as
+little as possible on it. The feed runs **in the daemon process** on its
+TCP port; the terminal UI and recording are `ks monitor`; a recording is
+served by `ks-printer replay`; the web UI is `web/` ("Web UI" below).
 
 The tap is a **diagnostic stream, not the host's public API**: fields may change with any release.
 
@@ -30,69 +23,14 @@ The tap is a **diagnostic stream, not the host's public API**: fields may change
 
 ## Running
 
-```sh
-# Simulated Trident print, held to real time so it can be watched (the
-# daemon has the feed by default; a one-shot needs --telemetry --listen):
-ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim \
-    --telemetry --listen 127.0.0.1:8780 --sim-pace 1 data/test-data/test-print.gcode
-# In another terminal (same machine, or --url HOST:PORT; --token-file FILE
-# where the daemon needs a token):
-ks monitor
-# Summary lines instead of the UI; record (gzip when the name ends in .gz):
-ks monitor --plain --record run.jsonl.gz
-# Replay a recording: the web app and the feed on 127.0.0.1:8780 (build
-# web/ first), then watch it in a browser or with ks monitor:
-ks-printer replay run.jsonl.gz --speed 4
-```
-
-`ks monitor [--plain] [--record FILE[.gz]] [--url [ws://]HOST:PORT[/PATH]]
-[--token-file FILE]` reads `/monitor/ws` of the daemon's TCP port (default
-`127.0.0.1:8780`; `--url` also takes the feed path). A daemon with no TCP
-port (`--no-listen`) has no monitor client. The first line of
-`--token-file` is sent as `Authorization: Bearer`; a port that needs a
-token and gets none says so (`401`) in the status line. There is no TLS: a
-tunnel gives it. The reader reconnects every second while the daemon is
-away (a connect gives up after 2 s); a daemon restart is a new stream (a
-new hello): the history is dropped and the TUI starts over.
-
-`--record` asks for `cap=0`: the hello and the events come, the backlog's
-snapshots do not, so a recording holds the live stream only. After a
-reconnect the backlog's events are written unless the recording has them
-already (the events from the gap are kept; the last 4096 event lines are
-remembered, so an older one the backlog still holds can be written twice),
-and a hello only if it differs from the last. It is written until `q`, Ctrl-C, SIGTERM, or the
-end of a replay (`--plain` exits by itself when a replay says `ended`); the
-gzip trailer is written then.
-
-`--sim-pace N` (N >= 0.01) holds a virtual-time simulation to N times real time (a daemon
-participant sleeps in real time while it holds the run token, so the
-interleaving is that of an unpaced run with the same daemon). Without it a
-simulation runs as fast as the CPU allows and the monitor sees snapshots
-every 50 ms of *virtual* time, far faster than real time (they are dropped
-when the monitor cannot read them fast enough). `--sim-realtime` (real-time
-simulation) works with the tap too.
-
-At most 8 feed WebSockets are served at once; a ninth is `503`.
-
-### TUI
-
-Default when stdin and stdout are terminals (`--plain` or no terminal: a
-summary line per second, ending with the longest motion pass and longest link send of the last second; `ks monitor`). Panels: header (printer, machine state, job,
-progress gauge, ETA, window, dropped snapshots); queued motion per device
-over time with the guarantee line; per-motor queue fill heat strip (segments
-outstanding / queue depth, red = low, the worst moment per column) for the
-selected device; toolhead speed and planned-ahead over time; segments/s per
-device (1 s mean) against the link limit with sparklines, merge share, step
-rates and directions per motor; links and clocks table (bytes and messages
-per second over 1 s, clock ppm, uncertainty, round trip, drops, relay counts,
-the tap's own lock hold in the title); the queue chart plots the least queued
-motion of each interval; a fan shows the duty it runs at, and while held
-on (heater link or cooling backstop) the heater's name, or `(held)`
-without one;
-heater temperatures and targets over time; events. Keys: `space`/`p` pause
-the display (data keeps arriving), `+`/`-` window 10 s .. 30 min, `tab`/`d`
-next device, `q`/`esc`/Ctrl-C quit. Below 120x40 a compact layout (queue
-chart, heat strip, speed sparkline, thermal line, events) fits 80x24.
+Commands, options and keys (`ks monitor`, `--plain`, `--record`,
+`ks-printer replay`, `--sim-pace`): [user/07-other-commands.md](user/07-other-commands.md)
+"Telemetry and the monitor". Facts the feed relies on: a virtual-time
+simulation without `--sim-pace N` runs as fast as the CPU allows, so the
+feed sees snapshots every 50 ms of *virtual* time and drops what a client
+cannot read; a recording writes the backlog's events on a reconnect unless
+it has them (the last 4096 event lines are remembered); at most 8 feed
+WebSockets are served at once (a ninth is `503`).
 
 ### Web (the daemon's port, or `ks-printer replay`)
 
@@ -203,102 +141,44 @@ thread. The `monitor` record says `mode` `live`, `status` `running`.
 History: `--telemetry-history-mb N` (default 32, 4 to 1024): line bytes
 plus 100 bytes per entry; the full-rate tier keeps at most 5 minutes or
 half the budget, the decimated tier (a min/max pair per second) the rest,
-oldest dropped first; events (500 at most) are outside the budget. With the
-measured 2548-byte Trident line, 32 MB holds the full 5 minutes (about
-15 MB) and about 55 minutes of minima and maxima. The history lives in
-memory only: a daemon restart starts empty. A `session.reconnect` starts a
-new stream (a new hello), which the pages see as a new session.
+oldest first; events (500 at most) are outside the budget. 32 MB holds
+about 55 minutes of a Trident. Memory only: a restart starts empty; a
+`session.reconnect` starts a new stream.
 
-Panics (safety rule, `docs/decisions.md`, decision 1 of 2026-12-11): every
-piece of feed code runs inside `monitor::contain`, which sets a
-thread-local mark and catches the unwind: the feed thread's whole body,
-and on a connection thread the WebSocket loop and the range reply. The
-daemon's panic hook (`kiseki_printer::panic_hook`) prints a panic with the
-mark set and records nothing else, so it neither starts the exit timer nor
-halts the machine. After a caught panic the feed is failed for good: the
-clients' queues are dropped (their loops end), the feed thread ends (so
-the sampler loses its sink and falls back to its 500 ms watch), both paths
-answer `503`, and a `warn` event "monitor failed: ...; telemetry off until
-the daemon restarts; printing is not affected" goes to the log and the
-control page; no automatic restart. The feed shares no lock with the
-machine or the daemon core; the sampler only `try_send`s to it. A panic
-anywhere else, the sampler included (it holds the machine lock), halts the
-machine and exits 70 as before. An abort (allocation failure, stack
-overflow) is not contained; the byte budget bounds the feed's memory.
+Panics ([decisions.md](decisions.md)): all feed code runs inside
+`monitor::contain`; the daemon's panic hook prints a contained panic and
+neither halts the machine nor starts the exit timer. After a caught panic
+the feed is failed for good: clients dropped, the feed thread ends (the
+sampler loses its sink), both routes answer `503`, a `warn` event says
+telemetry is off until the daemon restarts. The feed shares no lock with
+the machine or the daemon core. A panic anywhere else, the sampler
+included, halts the machine and exits 70. An abort (allocation failure,
+stack overflow) is not contained; the byte budget bounds the feed's
+memory.
 
 ### Web UI (`web/`)
 
-A Svelte 5 + TypeScript app (`web/README.md`: build, dev server, checks).
-Hash-routed app shell (`#/monitor`; `#/control` is the daemon's page,
-fed by `ks-printer` and not by the monitor: `docs/user/06-running-kiseki.md`;
-a configuration section later). Colour has a fixed meaning: one colour per device on every chart,
-amber for a warning (guarantee line, a drop), red for a fault; series
-within one panel (motors, heaters) use a separate palette. Dark and light
-follow the system; the "Theme" button forces one (remembered per browser).
+A Svelte 5 + TypeScript app (`web/README.md`: build, dev server, checks),
+hash-routed (`#/monitor`; `#/control` is the daemon's own page, fed by
+`ks-printer`, not the monitor). Panels: a status strip (per device queued
+motion against the guarantee, heaters, links), header (state, connection,
+job, progress), queue health, segment queues, toolhead path, motors,
+motion, links and clocks, thermal, events, host cost (`tap.hold_us`
+against the 500 µs budget of hardware test 141). Rules the page keeps:
 
-* **Status strip** (always at the top): one tile per device with the
-  queued motion now and its least over the last 10 s against the guarantee
-  (red below it, amber within 1.2x), speed and planned-ahead, each heater
-  (temperature, target, duty; amber more than 10 °C off target), each
-  device's link (round trip, drops; red when failed), each with a 60 s
-  sparkline. Answers "is this print healthy?" at a glance.
-* **Empty states**: without a stream the page says whether it waits for
-  the monitor or for the host, and how to start a print with telemetry.
-* **Header**: printer, machine state, connection (`live`, `loading` the
-  backlog, `reconnecting` with backoff 0.5 s to 8 s, `host away` when the
-  monitor has lost the tap, `replay`/`replay ended`), job file and state
-  (heater it waits for), progress bar, layer, Z, elapsed, remaining, line.
-* **Toolbar**: window 30 s / 2 min / 10 min / all (keys 1-4, also after
-  clicking a button), pause (space: the whole page freezes, charts,
-  numbers and bars together; data keeps arriving), zoom out (`-`), reset
-  zoom (Esc), device show/hide, real drops only: "snapshots missing (tap)"
-  from the monitor's `dropped`, "lost on the way to this page" from `seq`
-  gaps in live records. Dragging across a chart zooms every chart to that
-  range; a range older than the page holds is fetched from `/history`
-  with one request per zoom (only the chart the drag started on acts,
-  never two requests at once, a range already asked for is not asked
-  again).
-* **Queue health**: least queued motion per interval per device
-  (`queued_min_interval_s`), dashed the least since start, the guarantee
-  as a threshold line; per device the labelled pairs now / least / time
-  below the guarantee. "No motion queued" over the chart while idle.
-* **Segment queues**: per motor, `outstanding / queue_depth` as a heat
-  strip over the window (least fill per 3 px column, device colour from
-  light to full; blank while no run streams) and the current fill. Few
-  segments queued is normal (merged segments are long): starvation shows
-  in Queue health, in time, not here.
-* **Toolhead**: the last 30 s of the XY path, square, coloured by speed,
-  travel (no extrusion between two samples) thin and dashed, fitted to
-  the path (the hello carries no bed size yet: bean ksk-tcro).
-* **Motors**: step rate per motor (1 s mean, signed).
-* **Motion**: toolhead speed; segments/s per device (1 s rate from the
-  `segments` counters), scaled to the data (an off-scale link limit is an
-  edge label) with link use as a percentage of each link's limit below it;
-  planned ahead against
-  the lookahead window; merged share; window, pending, moves.
-* **Links and clocks**: tx/rx bytes/s (1 s rates from the counters),
-  clock round trip and uncertainty per device (1 s means); a table (stacked
-  label/value pairs on a phone) with messages/s,
-  drift, RTT (window minimum), drop counters, link state; relay counts.
-* **Thermal**: temperature with dashed target per heater, duty; fans
-  (the duty they run at; while a heater link holds one on, a muted tag
-  names the heater, with the set duty in its tooltip).
-* **Events**: newest first; selecting one zooms to +-15 s around it. Every
-  chart marks events on its time axis (grey info, amber warn, red fault).
-* **Host cost**: the tap's lock hold per snapshot and its maximum against
-  the 500 us budget of hardware test 141.
-
-Legends show the newest value of each series ("now") and, while hovering,
-the values at the cursor; the crosshair is synchronised across charts.
-Charts are created once per stream (or device set or theme) and fed
-decimated data (min and max per 2 px column) at most 20 times a second;
-the page keeps 30 min at full rate and beyond that thins the oldest half,
-every four samples into two (minima at the first time, maxima at the
-last; positions picked), so no dip is ever thinned away. The page resets
-on a new `session` in the monitor record, and as a fallback (an older
-monitor) when `seq` or time go backwards outside the held range. Rates are computed client-side over 1 s from the
-cumulative counters. A hello with an unknown `format` shows a message and
-nothing else.
+* Colour has a fixed meaning: one colour per device on every chart, amber
+  for a warning, red for a fault.
+* Drops shown are real ones only: the monitor's `dropped` (missing at the
+  tap) and `seq` gaps in live records (never in the backlog).
+* Dragging a chart zooms every chart; a range older than the page holds is
+  fetched from `/monitor/history`, one request per zoom.
+* Charts get decimated data (min and max per 2 px column, at most 20 Hz);
+  the page keeps 30 min at full rate and thins the oldest half by min/max
+  pairs, so no dip is thinned away. Rates are computed client-side from
+  cumulative counters.
+* The page resets on a new `session` in the monitor record (or, from an
+  older monitor, when `seq` or time go backwards). A hello with an unknown
+  `format` shows a message and nothing else.
 
 ### Record and replay
 
@@ -314,16 +194,11 @@ The `monitor` record says `mode` `replay` and, once the recording is over,
 `ended` `true`; the server then keeps serving until stopped (SIGINT or
 SIGTERM). It serves the web app's files too, so the Monitor page works
 offline (no token, no `/api/`: the Control page has nothing to talk to);
-`ks monitor --url 127.0.0.1:8780` watches it as a daemon. A
-file whose first line is not a monitor record is refused at start ("not a
-recording"). A non-loopback `--listen` prints a warning: no
-authentication, and no `Origin` check either (the recording is read-only
-and public by its nature). SIGINT or SIGTERM stops playing within about
-100 ms even in the middle of a long wait. Lines over
-1 MiB are refused. Sample: `crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`
-(about 75 s of a simulated Trident print: the end of heat-up, layer 1 and
-part of layer 2 of `data/test-data/test-print.gcode`; snapshots before
-t = 150 s removed, the events kept).
+`ks monitor --url 127.0.0.1:8780` watches it as a daemon. A file
+whose first line is not a monitor record is refused; lines over 1 MiB are
+refused. A non-loopback `--listen` warns: no authentication and no
+`Origin` check (a recording is read-only). Sample:
+`crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz`.
 
 ## Stream format (`FORMAT` 1)
 
@@ -427,18 +302,12 @@ The first look emits the current machine and job state.
   fields (the event queue), on a daemon thread (a daemon participant in a
   virtual world).
 * **With a sink**: every 50 ms the sampler takes the queue lock (one
-  length read) and the machine lock once for a copy: counters, the
-  per-motor stream fill, the motors' live positions (the same evaluation
-  `Machine::position` does), clock model numbers (`ClockModel::min_rtt`
-  scans the 128-sample window), heater and fan fields, hub counters. That
-  lock is the one the motion thread holds while it plans and feeds; the
-  motion thread can wait for it for at most that copy. The copy is
-  timed (real time, in virtual runs too) and reported in every snapshot as
-  `tap.hold_us` and `tap.hold_max_us`; hardware test 141 reads it on a Pi 5
-  and requires `hold_max_us` under 500. Estimated 5 to 15 us on a desktop
-  and 20 to 60 us on a Pi 5 for the Trident (a dozen small allocations;
-  no I/O, no link lock).
-  Rates, events and JSON run after the lock is released.
+  length read) and the machine lock once for a copy (counters, stream
+  fill, live motor positions, clock model numbers, heaters, fans, hub
+  counters). The motion thread can wait for that copy and no more; it is
+  timed and reported in every snapshot as `tap.hold_us` and
+  `tap.hold_max_us` (hardware test 141 requires `hold_max_us` under 500 on
+  a Pi 5). Rates, events and JSON run after the lock is released.
 * **Never back-pressure**: the sink is a bounded channel the sampler only
   `try_send`s into (64 deep); a snapshot is dropped when it is full or
   hello and events still wait (the feed counts the `seq` gap); a feed
@@ -453,32 +322,7 @@ The first look emits the current machine and job state.
 * **Daemon**: the in-process sink is always attached, so the
   daemon samples at 20 Hz whenever a machine is up (the cost below "With
   clients"), whether or not a page is open.
-* **Determinism**: the tap is off unless asked for (on by default in the
-  daemon). With it on, the run
-  stays deterministic (the sampler is an ordinary participant) but is not
-  the same interleaving as an untapped run: the sampler takes the machine
-  lock, which costs no virtual time but can reorder events at the same
-  instant. `crates/kiseki-machine/tests/integration/telemetry.rs` runs the same
-  scenario twice tapped (identical plan, queue minima, guarantee times,
-  sync checkpoints), twice with no tap constructed (identical in all of
-  that), and compares tapped with untapped (identical plan, queue minima
-  within 1 ms). `--sim-pace` only stretches real time (it sleeps holding the
-  token, at most 5 s a step); its wakeups reorder events like the tap's.
-
-## Not covered (yet)
-
-* **Device-side counters** (a wire change, later phase, bean ksk-7h4j):
-  motion tick time against its budget, tick overruns, step-slot use per
-  tick, CAN interrupt latency, main-loop headroom, device queue
-  underruns as the device sees them.
-* **Transport counters below the hub**: `SerialLinkStats` (CRC, COBS,
-  overflow, write timeouts) and `CanLinkStats` (loss events, duplicates,
-  malformed, foreign frames) live inside the split link halves owned by
-  the hub's reader and writer threads; exposing them needs a shared stats
-  handle from `SplitLink` (bean ksk-7h4j). CAN has no retransmits to count.
-* **Planner internals** that are not counters: per-move junction speeds
-  and limits (which limit bounded a move), lookahead replans. Cheap to add
-  as counters if wanted.
-* **Wall-clock timestamps**: `t_s` is monotonic; recordings carry no date.
-* **Control**: the tap is read-only; pause/cancel are on the CLI and, for
-  a printer run by `ks-printer`, on its API.
+* **Determinism**: with the tap on a virtual run stays deterministic (the
+  sampler is an ordinary participant) but its machine-lock takes can
+  reorder events at one instant, so a tapped run is not the same
+  interleaving as an untapped one (`crates/kiseki-machine/tests/integration/telemetry.rs`).

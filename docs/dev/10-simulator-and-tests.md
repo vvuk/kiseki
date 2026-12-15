@@ -139,6 +139,41 @@ Properties that follow from virtual time (chapter 9):
   jitter it injected, never from a scheduling margin.
 * A hang is a failure with a message, not a stuck test run.
 
+Rules for a virtual-time test:
+
+* machine tests: `SimOptions { clock: Some(World::new(1)), .. }`
+  (`tests/common::sim_opts` does it), optional `delay`, `delay_up`
+  (asymmetric), `jitter` (seeded by `seed`), `record_steps`;
+* host tests: `kiseki_link::vlink::link_pair(&clock, mtu, seed)` or
+  `vlink::can_pair` under `CanLink::with_clock`, devices with
+  `kiseki_sim::spawn_virtual`;
+* waiting in the test: an explicit clock, `clock.sleep`, `clock.now()`,
+  `clock.elapsed(t)` (machine tests use `m.clock()`); extra threads with
+  `clock.spawn(..)` (`clock.spawn_daemon(..)` for a periodic housekeeping
+  loop) or, inside `std::thread::scope`, `clock.spawn_scoped(s, name, ..)`
+  joined before the scope ends. There are no ambient
+  `kiseki_time::{now, sleep, elapsed}`;
+* a custom link wrapper must forward `BlockingLink::clock` (`Hub::attach`
+  refuses a link on another clock with `HostError::ClockMismatch`);
+* no serial execution, no retries for scheduler noise.
+
+A virtual world fails fast instead of hanging (`docs/host-architecture.md`,
+"Time"): a deadlock (every non-daemon participant blocked without a
+deadline: at once when nothing is scheduled, else after the stall limit,
+default 60 s virtual) panics every participant with "virtual world
+deadlocked: ..." listing each thread, its wait kind, source location and
+deadline; a panicking scheduled callback poisons the world; a participant
+holding the run token for 30 s of real time (real sleep, real I/O, `std`
+mutex deadlock) trips the watchdog; `World::set_time_budget` caps virtual
+time. Tests of these run the failing world on a helper thread with a
+real-time timeout (`kiseki-time` `fails_within`).
+
+**Limitation: zero host processing time.** In virtual time the host is
+infinitely fast: "host too slow to feed a stream", "start lead too short
+because of real processing" and relay latency that depends on OS
+scheduling cannot happen in any virtual test. Only the real-time tests
+below exercise them.
+
 A few tests deliberately run in real time, because they are about real
 threads or real file descriptors:
 
@@ -160,6 +195,18 @@ per-user machine-wide lock taken by a nextest wrapper keeps two serial
 steps from different workspaces apart too, but not from other load;
 [development](../development.md) "Checks").
 
+Real-time tests mark themselves with `#![allow(clippy::disallowed_methods)]`.
+The real-time machine tests (`tests/realtime.rs`) retry an operation the
+clock policy refused ("try again") at most three times, as a real caller
+would. Five relay tests in `triggered_links.rs` are `#[ignore]`d real-time
+variants of logic covered in virtual time; `pty_relay_latency_distribution`
+among them is the only measurement of the real relay latency distribution:
+
+```sh
+cargo test --release -p kiseki-host --test triggered_links \
+    pty_relay_latency_distribution -- --ignored --nocapture
+```
+
 ### Where the tests are
 
 | area | where |
@@ -178,6 +225,75 @@ steps from different workspaces apart too, but not from other load;
 | the flash step: flow, refusals, identity rules, faults at each stage, interrupts | `crates/kiseki-flash/src/tests*.rs` and `picoboot/`, in virtual time against simulated bootloaders; `crates/kiseki-flash/tests/` runs the tool end to end against fakes. No test touches a real device. |
 | UF2 and ELF image handling | `crates/kiseki-uf2/src/lib.rs` (segments, E14 fill and check, hostile input) |
 | firmware support code | `fw/kiseki-fw-support/src/` (unit tests in each module) |
+| the virtual-time scheduler: sleeps, interleaving with perturbation, fail-fast worlds | `crates/kiseki-time/src/lib.rs` |
+| the API fixture for the web types (`KISEKI_UPDATE_FIXTURE=1` rewrites it) | `crates/kiseki-api/tests/fixture.rs` |
+
+### Kinematics golden tests
+
+`crates/kiseki-machine/tests/integration/kin_golden.rs` (K-588). Six
+simulator jobs in virtual time: the Ender 3 (cartesian: homing, `move_to`,
+`force_move`, a shaped print with pressure advance), the Trident (CoreXY,
+three Z: sensorless homing and Z tilt; a bed mesh and a shaped print with
+pressure advance under it; limits made to bind with a homing that backs
+off on both belts and a CoreXY `force_move`), the eddy Trident (eddy Z homing, a guarded
+probe, a probe the travel guard stops) and the four-Z CoreXY with an
+accelerometer (a resonance excitation). They pin, per device and motor,
+every segment request the simulated device received (with each stream's
+start tick; count and FNV-1a digest of the debug text, with a checkpoint
+every 16 entries), the TMC2209 register writes per chip, and the reports
+and final positions (f64 as `to_bits`; the machine's, the status's and the
+telemetry's); a table test pins both
+position maps and the shares bit for bit. Each job runs twice, the second
+time with random real-time yields at every thread hand-off, and the two
+must agree. A failure names fixture, device, motor and the first
+divergence (the exact entry for the short streams, a 16-entry window for
+segment streams), and dumps every stream under
+`target/tmp/kin-golden/` for a diff against the same dump on the base.
+`KISEKI_GOLDEN_PRINT=1` with `--no-capture` prints the constants.
+Re-record them only for an intended change of motion output, with the
+reason in the commit; never to make a kinematics change pass. A change to
+a config the jobs read (`trident-manta-ebb36.kdl`, the Ender 3 fixture,
+`configs/sim/`) moves them too and re-records on `main` in the commit that
+changes the config.
+
+### The test-only kinematics
+
+`kiseki_config::kinematics::testing` (K-593; used by the `kin_nonlinear.rs`
+tests of `kiseki-machine`, `kiseki-gcode` and `kiseki-printer`). A test that needs a
+kinematics answering what no cartesian or CoreXY does (a point it cannot
+reach, no toolhead position, no constant share, wider shares, motor-space
+homing, no exact map) installs it on a loaded config:
+
+```rust
+use kiseki_config::kinematics::testing::{Region, Switch, TestOptions, install};
+let sw = Switch::new();
+let mut cfg = config("ender3-skr-mini-test-fixture.kdl");
+install(&mut cfg, TestOptions {
+    reach: Some(Region { centre: [60.0, 150.0], radius: 10.0, keep_out: true }),
+    no_position: Some(sw.clone()),     // sw.set(true): no position from now on
+    ..Default::default()
+});
+```
+
+The rows come from the config's steppers (cartesian or CoreXY); every
+option is off by default, and then the variant runs exactly as the linear
+kinematics. `TestOptions` documents each option: `warp` (no exact map:
+bring-up refuses it), `reach` (a disc it reaches, or one it does not),
+`blind` (no position while a motor's travel is in a band: `(i, -inf, 1.0)`
+on every motor of a printer homing to 0 gives none until every axis is
+homed), `no_position` (a `Switch` the test sets at any moment), `varying`
+(no constant share along an axis), `spread` and `worst_extra` (wider
+shares), `motors_homing` (`HomeKind::Motors`), `gate` (a `Switch` that
+turns `varying` and `motors_homing` on after the printer homed). The
+variant keeps the exact map wherever it offers one, so the simulator's
+physics (which runs on `linear()`) agrees with the host. It exists only
+in test builds: the `test-kinematics` feature of `kiseki-config` is
+turned on by the dev-dependencies of `kiseki-config`, `kiseki-machine`,
+`kiseki-gcode` and `kiseki-printer`, never by a normal or release build
+(not by `sim`, which the daemon always builds), and its config names
+(`kinematics "test-warp"`, `"test-varying-x"`) parse only there. Not even
+the `kiseki-printer` binary of a workspace test build has it (another
+member depends on `kiseki-printer` normally): test it in process.
 
 ## Schedule and interleaving tests
 
@@ -261,16 +377,14 @@ region, so growth is noticed when it happens
 
 ## The hardware test queue
 
-Every test that needs real hardware is a bean titled `hwtest NNN: ...`
-(`beans list -S hwtest`). Each one names the equipment, the commands, the
-expected results, the recorded results and the bean of the implementation
-it checks. [`docs/hardware-test-queue.md`](../hardware-test-queue.md)
-describes the common setup.
-
-Whenever the firmware gains something that only hardware can confirm, an
-hwtest bean is added. The rule is that nothing has run on hardware unless
-its hwtest bean says so. [Chapter 12](12-status.md) summarises the
-results.
+Every test that needs real hardware is a Lific issue titled `hwtest NNN:
+...` (label `hwtest`), naming the equipment, the commands, the expected
+results, the recorded results and the implementation issue it checks.
+Nothing has run on hardware unless its hwtest issue says so; whenever the
+firmware gains something only hardware can confirm, an hwtest issue is
+added. [`docs/hardware-test-queue.md`](../hardware-test-queue.md) "How
+hwtest issues work" has the rules and the common setup;
+[chapter 12](12-status.md) summarises the results.
 
 ## How to run each check
 

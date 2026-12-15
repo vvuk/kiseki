@@ -12,21 +12,15 @@ with driver sockets) with its MCU variants
 `sovol-zero-main` (STM32H750; no schematic published, sourced from the
 vendor's pin definition and the stock configuration).
 
-## Goals
+## Scope
 
-* One standalone KDL v2 file per board, or per board revision when the wiring
-  differs. A board cannot be used until it has one.
-* **Describes the board, not the printer.** The file records what is soldered on
-  and how the connectors are labelled. What the printer attaches to each connector
-  belongs in the printer config.
-* The same file serves two consumers:
-  * **Host.** It provides the named resources that the printer config refers to.
-  * **Firmware build.** It provides the chip, clocks, link, buses, flash layout and
-    the pin table.
-* Declarative only: no includes, conditionals or expressions. Those stay in the
-  printer config.
-* Small: the vocabulary covers what the first boards need, and the format can grow
-  through `format-version`.
+One standalone KDL v2 file per board (or per revision when the wiring
+differs) that **describes the board, not the printer**: what is soldered on
+and how the connectors are labelled. Two consumers: the host (the named
+resources the printer config refers to) and the firmware build (chip,
+clocks, link, buses, flash layout, pin table). Declarative only: the one
+layering mechanism is `based-on` ("Basing one board on another"); no
+conditionals or expressions.
 
 ## Conventions
 
@@ -92,7 +86,7 @@ thermistor "TH0" pin="PA0" pullup-ohm=4700
 `jumper` node. A `termination jumper=` and a thermistor's `jumper` child
 *declare* their jumper; there is no top-level node for those.
 
-**I2C bus settings** (ksk-i5di, names PROPOSED). `speed-khz` (100 or 400;
+**I2C bus settings**. `speed-khz` (100 or 400;
 unset: 400) and `internal-pull-ups` (`#true`/`#false`; unset: `#false`)
 give the bus's clock and the MCU's pull-ups as the board needs them. The
 device applies them at run time when a probe on the bus is configured. A
@@ -110,8 +104,7 @@ is 10..=50 000, default 100, and only allowed with `pwm=`.
   (`crates/kiseki-board/src/timers.rs`, from the datasheet; a pin not
   listed is an error naming the file). One `pwm-output` per channel, one frequency
   per timer.
-* A heater takes neither property: heaters stay on software PWM (user
-  decision 2026-11-30).
+* A heater takes neither property: heaters stay on software PWM.
 * The firmware build also refuses timers it uses itself (TIM2, TIM3, on
   the G0 TIM16): [thermal.md](thermal.md) "PWM outputs: hardware timer or software".
 * An absent `pwm=` is left out of the hash.
@@ -137,7 +130,7 @@ config cannot use it.
   TIM1_CH2N.
 * An absent `timer=` is left out of the hash.
 
-**On-board eddy probe** (ksk-m73k). The node holds board facts only: its
+**On-board eddy probe**. The node holds board facts only: its
 children are `chip` and `reference-clock`, in the printer config's grammar
 ([config.md](config.md) "Eddy-current probe").
 
@@ -162,7 +155,7 @@ children are `chip` and `reference-clock`, in the printer config's grammar
 
 ### One namespace per board
 
-User decision 2026-12-02 (ksk-xnrj): every named node of a board file
+Every named node of a board file
 shares one namespace, so a name alone says which object it is. After
 `based-on` layering (a node of the same type and name merges into the
 earlier one and is one node; a `remove` frees the name), no two nodes may
@@ -198,7 +191,7 @@ without `@` says it is an MCU pin. The check is `kiseki_kdl::check_namespace`,
 shared with the printer config (`docs/config.md` "One namespace per
 config").
 
-Names the shipped files chose because of this rule (PROPOSED): the SKR
+Names the shipped files chose because of this rule: the SKR
 Mini E3 V3.0's `spi-bus` is `"SPI1-BUS"` (the header `SPI1` keeps its
 silkscreen name), the Eddy USB's `i2c-bus` is `"LDC-I2C"` (the probe keeps
 `LDC`), and the EBB36's inputs on PB6, PB5 and PB7 are `ENDSTOP-PB6`,
@@ -212,7 +205,7 @@ The printer config instantiates a board under a device name. It then refers to t
 board's resources as `<device>:<resource>`, or to a sub-part as
 `<device>:<resource>.<part>`.
 
-Where the board file is (user decision 2026-12-01): `board=` is a bare id (never a
+Where the board file is: `board=` is a bare id (never a
 path); it is looked for in each `--board-dir`, the config's directory, `boards/`
 beside the config and `../boards/` from it, first match wins. The id is the file
 stem, so the board hash is the same wherever the file was found. A board's `based-on`
@@ -273,7 +266,7 @@ firmware) reads the file in `build.rs` and generates the following:
    system clock and PLL settings are firmware policy per chip family, not board data.
 
    The `mcu` node's `tick-in-ram` is a build option, not a board fact
-   (decided 2026-11-29): run the motion tick's code from SRAM. Absent means
+   run the motion tick's code from SRAM. Absent means
    the family's default (STM32G0 on; H723 off, not implemented there,
    OPEN). `tick-in-ram "on|off"` overrides it per build, like the
    other device-instance choices. It is not in the board hash. Details:
@@ -306,7 +299,7 @@ firmware) reads the file in `build.rs` and generates the following:
    to drive a device whose board hash differs from the file it loaded. At runtime
    the host configures resources by **index**. Names never go over the wire.
 
-   How the indices are assigned (STM32 firmware, PROPOSED; code and tests
+   How the indices are assigned (STM32 firmware; code and tests
    in `fw/kiseki-fw-support/src/tables.rs` and
    `crates/kiseki-board/src/inputs.rs`):
 
@@ -318,8 +311,7 @@ firmware) reads the file in `build.rs` and generates the following:
    * **Inputs** (trigger conditions): the device's input table (below).
    * `led`s belong to the firmware: the status LED is the `led` named
      `STATUS`, else the first `led` (`Board::status_led()`, used by both
-     firmware builds), used for state patterns (user decision
-     2026-11-26). A `status-pin` build option replaces it. A board without an `led`
+     firmware builds), used for state patterns. A `status-pin` build option replaces it. A board without an `led`
      (and a build without `status-pin`) has no status LED: the image
      drives no pin. `normal="steady"` on the status `led` shows it steady
      on while the host is connected instead of the 1 s / 1 s blink (K-595);
@@ -339,9 +331,6 @@ Steppers get their timer or motion-tick binding from firmware policy, not
 from the board file.
 
 ## Pulls and the input table
-
-Decided by the user 2026-11-26 (bean blt-hrs4); spelling and table order
-PROPOSED.
 
 * **Two different things.** `external-pull=` is a board fact: a resistor
   fitted on the board (SKR endstop inputs: 10K to 3.3V; EBB36 `Probe.1`
@@ -433,8 +422,7 @@ PROPOSED.
 
 ## Socketed drivers
 
-Boards with stepstick sockets (Octopus) describe the socket, not the module
-(PROPOSED 2026-11-27):
+Boards with stepstick sockets (Octopus) describe the socket, not the module:
 
 ```kdl
 stepper "MOTOR0" connector="MOTOR0" {
@@ -500,7 +488,7 @@ pins must be its peripheral's pins on the chip, other pins are written
 `gpio` ([tmc5160.md](tmc5160.md)). The board file only describes the
 wiring: an image opens that bus only when the printer config declares it
 (`spi-bus "<name>" from="<device>:<board spi-bus>"`, [config.md](config.md)
-"SPI buses"; user decision 2026-12-08).
+"SPI buses").
 
 ## Revisions and variants
 
@@ -511,7 +499,7 @@ wiring: an image opens that bus only when the printer config declares it
   open question.
 * User-selectable jumpers stay in the board file as `jumper` nodes, and the printer
   config states their position.
-* **One PCB sold with several MCUs** (DECIDED by the user 2026-11-27): a chip-independent
+* **One PCB sold with several MCUs**: a chip-independent
   **abstract base** without an `mcu` node, plus one thin variant per chip,
   `<base>-<chip>`, `based-on` the base and carrying only the `mcu` node and
   chip-dependent links (the CAN peripheral name). Loading the base itself
@@ -528,52 +516,29 @@ wiring: an image opens that bus only when the printer config declares it
 * **Larger mods** (a re-wired driver, an added thermistor pull-up): a new file
   `<new-id>.board.kdl` that is `based-on` the vendor board (see below).
 
-## Alternatives considered
+## Rules and why
 
-1. **Connector-centric names (silkscreen) vs. function-centric names (`x_step`,
-   `extruder_heater`).** Function names presume a printer role, but the board does
-   not know whether `ZBM` drives Z2 or a second extruder.
-   **Recommendation: silkscreen names.** Printer roles live in the printer config.
-2. **Soldered drivers nested under the motor port vs. separate `driver` nodes linked
-   by name.** Nesting matches the hardware: the soldered driver *is* the port. A
-   separate node only helps boards where one driver feeds several ports, and
-   `also-connector` covers that case.
-   **Recommendation: nest.** Socketed boards use `driver "socket"`, and the printer
-   config names the module plugged in.
-3. **MCU capability data in the board file vs. a chip database.** Listing AF numbers,
-   ADC channels, timers and flash sizes in each board file duplicates
-   stm32-data, which embassy already depends on. It also invites copy errors.
-   **Recommendation: chip database.** The board names the part, and the build and
-   host query stm32-metapac metadata. The host needs this data too, which raises
-   packaging questions (see open questions). For RP2040 and later non-STM32 chips, a
-   small hand-written table per family is enough.
-4. **Typed resource nodes (`heater`, `fan`, `thermistor`) vs. generic `pin`
-   nodes with a `kind=` tag.** Generic nodes keep the schema tiny, but every kind
-   needs different required facts (pull-up, level), and these end up as
-   ad-hoc optional properties.
-   **Recommendation: typed nodes** with a closed vocabulary, plus `header` for
-   anything not dedicated.
-
-## Decisions of 2026-11-25
-
-* **References** are `main:X`, `main:EXP1.8` and the raw-pin escape `main:@PB9`.
-  A stepper's signals are `main:X.step`, `.dir`, `.enable`, `.diag`. Header pins
-  are referred to by number only; a pin's `label=` is informational.
-* **Peripheral instances are named explicitly** (`"USART4"`). The build does not
-  search for a peripheral that fits the pins.
-* **The bootloader is recorded** as the board ships. A device instance in the
-  printer config can override it (`bootloader "can" offset=0x2000`).
-* **Total flash is stated** as `flash-kib`, so the firmware build has a size to
-  check against. A device instance can override it, for chips that have more flash
-  than their part number says.
-* **The host reads the board file at runtime** and checks its hash against the one
-  the device reports.
-* **No MCU package, no supply or voltage information.** `connector=` stays as a
-  reference-only label.
-* **No tiers.** What fits on a board is found per board, not by class. An optional
-  `constrained #true` under `board` marks a board that is short of flash or RAM,
-  so the build can leave out optional features such as extensive logging. What it
-  turns off is firmware policy and is not yet defined.
+* **Silkscreen names**, not printer roles: the board does not know whether
+  `ZBM` drives Z2 or a second extruder; roles live in the printer config.
+* **Soldered drivers nest under their motor port** (the driver *is* the
+  port); socketed boards use `driver "socket"` and the printer config names
+  the module.
+* **Typed resource nodes** (`heater`, `fan`, `thermistor`, ...) with a
+  closed vocabulary, plus `header` for anything not dedicated.
+* **No MCU capability data in the file**: the board names the part;
+  alternate functions, ADC channels and timers come from the chip data the
+  build already uses.
+* **References** are `main:X`, `main:EXP1.8` and the raw-pin escape
+  `main:@PB9`; a stepper's signals are `main:X.step`, `.dir`, `.enable`,
+  `.diag`. Header pins are referred to by number; `label=` is informational.
+* **Peripheral instances are named explicitly** (`"USART4"`); the build does
+  not search for one that fits the pins.
+* **The bootloader is recorded** as the board ships; a device in the
+  printer config can override it (`bootloader "katapult" offset=0x2000`).
+  **Total flash is stated** (`flash-kib`), also overridable.
+* **The host reads the board file at run time** and checks its hash against
+  the one the device reports.
+* No MCU package, supply or voltage information; `connector=` is a label.
 
 ## Basing one board on another
 
@@ -646,13 +611,9 @@ The rule is the printer config's (user decisions 2026-12-14; `docs/config.md`
   (`--board-dir`, the config's directory, `boards/`, `../boards/`) is the
   printer config's search rule (`docs/config.md`). The build option `board`
   carries the resolved file's path to the build script; the path is not part
-  of the build hash or of the image (impl, DECIDED-consistent with the search
-  decision of 2026-12-01).
+  of the build hash or of the image.
 * The same mechanism covers user board mods: a user file based on the vendor
   board, kept beside the printer config.
-
-Decided 2026-11-25: whole-node replacement and explicit `remove`; replaced
-2026-12-14 (user) by the merge rule above, the same for printer configs.
 
 ## File naming and validation
 
@@ -682,8 +643,6 @@ Decided 2026-11-25: whole-node replacement and explicit `remove`; replaced
 
 ## Choosing a link
 
-Decided 2026-11-25.
-
 * **The board lists every link it can offer.** Links may share pins with each
   other (USB and CAN both on PA11/PA12, with no jumper), because a firmware image
   is built with exactly one of them.
@@ -707,25 +666,3 @@ Decided 2026-11-25.
   (non-chosen links' pins are left out). The firmware build script takes
   these choices as `link`, `bootloader` and `flash-kib`,
   which `cargo fw` sets from the printer config (`fw/README.md`).
-
-
-
-## Open questions
-
-1. **Chip database on the host.** Should the host vendor a pruned copy of
-   stm32-data JSON, or should the build emit a per-board capability file next to the
-   firmware image?
-
-## Deferred
-
-* Expansion modules or daughter boards (EXP1-attached displays, CAN toolheads on a
-  mainboard's CAN port) as composable fragments.
-* Current and thermal ratings per output (MOSFET limits, fuse ratings).
-* USB-to-CAN bridge description. It needs a link-to-link `bridge` node once a bridge
-  board exists. (The built CAN bridge is a `bridge "can"` node in the printer config's device,
-  with no board-file change: the board's existing `link "can"` and `link "usb"` suffice.)
-* Display and encoder descriptions. Displays are attachments and belong in printer
-  config or a module file.
-* Non-STM32 capability tables (RP2040).
-* LED/status-pin policy (heartbeat, fault indication).
-* Machine-checkable source citations per fact (currently comments).

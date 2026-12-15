@@ -117,7 +117,7 @@ How our bytes become transfers:
   received is one IN. Single frame up to 6 data bytes, else START plus
   continuations (protocol.md "CAN framing").
 
-Message and frame sizes (protocol.md "Measured sizes"; frame = n + 5):
+Message and frame sizes (protocol.md "Message size"; frame = n + 5):
 
 | message | bytes | frame | CAN frames |
 |---|---|---|---|

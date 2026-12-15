@@ -167,7 +167,7 @@ i2c-bus "ldc-i2c" from="eddy:LDC-I2C"
 // Its trigger reaches the Z motor on `main` through the host relay.
 eddy-probe "probe" from="eddy:LDC" bus="ldc-i2c" {
     fin-divider 2           // coil below 6 MHz (f_IN < f_REF / 4)
-    fref-divider 1          // f_REF 12 MHz (docs/eddy-probe.md, "Dividers with a 12 MHz CLKIN")
+    fref-divider 1          // f_REF 12 MHz (docs/eddy-probe.md, "Reference clock and dividers")
     drive-current 15        // VERIFY: no amplitude flag at 0..5 mm (test 94)
     sample-rate 250
     deglitch "10mhz"

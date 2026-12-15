@@ -7,8 +7,8 @@ other docs. Decisions are indexed in [decisions.md](decisions.md).
 
 A 3D-printer control stack: Rust firmware for microcontroller boards plus a
 Rust host daemon on a small Linux machine. Feature baseline is Klipper/Kalico
-(what a user can do), not their design or code. Clean-room: never read or port
-Klipper, Kalico, Marlin or grbl code. Licence MPL-2.0.
+(what a user can do), not their design or code; the work is clean-room
+(`AGENTS.md`). Licence MPL-2.0.
 
 ## Why
 
@@ -46,13 +46,9 @@ motivate a new stack:
  device firmware (Rust, Embassy)          -- step generation, pins, sensors
 ```
 
-Implemented today (hardware-free spike): protocol crate, CAN framing, a
-device core that runs in a simulator, a host library that syncs clocks and
-streams motion bit-exactly, a CLI, a board-definition loader, and a first
-machine layer (printer config, bring-up, cartesian/CoreXY kinematics, a
-print-time queue with lookahead, homing, heaters, probing, Z tilt, bed mesh,
-a G-code layer with print jobs), all proven on the simulator. The host
-daemon (object model, extensions, API) is DESIGN only; see [host-architecture.md](host-architecture.md).
+What is built and what runs where: [`docs/dev/12-status.md`](dev/12-status.md);
+the host side in detail: [host-architecture.md](host-architecture.md);
+Python extensions are designed, not built.
 
 ### Motion split
 
@@ -71,8 +67,8 @@ they run the same integer arithmetic. Details: [motion.md](motion.md),
   (offset + rate, least squares over `GetClock` exchanges) and converts host
   time to each device's ticks. A clock model is required for every device.
   Code: `crates/kiseki-host/src/clock.rs`.
-- **Host-internal** (DESIGN): command time (sequential, Python may run) and
-  print time (Rust-only dedicated threads), split at the planner.
+- **Host-internal**: command time (sequential; extensions will run here)
+  and print time (dedicated Rust threads), split at the planner.
 
 Cross-device sync target: 25 us, a placeholder, not measured.
 

@@ -181,7 +181,8 @@ const _: () = assert!(TIM2_CLOCK_HZ.is_multiple_of(crate::hal::TICK_HZ));
 // motion statics are in the DTCM (`build.rs`, `kiseki_fw_support::chip::
 // dtcm`), whose content after a power-on is undefined and whose ECC is
 // checked on every read and on every partial-word write (a read-modify-
-// write); what a never-written word does then is not stated. So every word
+// write; RM0433 Rev 9 pp. 137, 140; RM0468 Rev 3 pp. 140, 144); what a
+// never-written word does then is not stated. So every word
 // of the region, `__kiseki_dtcm_start` to `__kiseki_dtcm_end` (`memory.x`:
 // the whole `DTCM` region, 8-byte aligned at both ends, ASSERTed), is
 // written here with whole-word stores (`STM` of two zero registers), before

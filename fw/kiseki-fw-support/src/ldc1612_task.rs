@@ -69,7 +69,7 @@
 //! 0.10.0 `I2c::new_inner`: `reset::reset` of the block), so nothing a
 //! cancelled transfer left in the peripheral survives into the next
 //! session; the GPIO clear in between finishes any byte a slave was
-//! still sending (`docs/eddy-probe.md` "Bus recovery").
+//! still sending (`docs/eddy-probe.md` "Firmware").
 //!
 //! Poll rule (ksk-yr89; user decision 2026-12-01): the poll period is
 //! `ldc1612::poll_us` (1 ms at 400 kHz, 2 ms at 100 kHz), counted from

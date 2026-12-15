@@ -119,7 +119,7 @@ impl Inner {
 
     /// The machine's answer to an approach that a device ended early with
     /// no trigger: the existing fault policy for a device found halted
-    /// (`docs/host-architecture.md`, "Fault policy"): fault the machine
+    /// (`docs/host-architecture.md`, "Faults"): fault the machine
     /// (every device halted, homing lost) and report what happened.
     pub(crate) fn halted_approach(
         &mut self,
