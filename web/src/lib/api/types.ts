@@ -52,6 +52,8 @@ export const ERROR_CODES = [
   'io',
   'too-large',
   'unauthorized',
+  'unavailable',
+  'timeout',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export const TOPICS = ['event', 'console', 'job', 'objects'] as const;

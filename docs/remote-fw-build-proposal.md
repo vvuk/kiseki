@@ -663,3 +663,88 @@ None open: every question is answered (section 2, decisions 1 to 10).
   a test: the window is inside one process.
 - **`$CARGO`** (review finding 8): a bare name (no path separator) is
   looked up in `PATH`, as the command that runs it does.
+
+### Slice 2a (K-788)
+
+- **Where**: `crates/kiseki-printer/src/firmware.rs` (finding `ks-fw`, the
+  child runner, staging, the chunked decoder) and `server::firmware` (the
+  route, after the token check of every `/api/` path). The wire types are
+  in `kiseki-api`: `FIRMWARE_REQUEST_PATH`, `FIRMWARE_IMAGES_PATH`,
+  `MAX_FIRMWARE_UPLOAD` (128 MiB), `FirmwareImport`, `FirmwareRefused`,
+  `ToolRun`, `FirmwareToolError`, and two new error codes, `unavailable`
+  (`404`) and `timeout` (`504`) (the web types and fixture follow).
+  `kiseki-fwbuild` is unchanged (`import --origin` was there since 1b).
+- **Finding `ks-fw`** (6.1): `<dir of current_exe>/ks-fw` when the
+  directory above holds `fw/Cargo.toml` and `configs/` (the rule of
+  `plan::package_root`, repeated in `firmware::locate_tool`: the daemon
+  does not link `kiseki-fwbuild`). No package or no `ks-fw` there (a
+  checkout): both paths `404` with code `unavailable`. One-shots
+  (`run`, `exec`) serve no firmware paths.
+- **Request**: `ks-fw build-request --config <the daemon's config file,
+  canonical> [--board-dir D].. [--include-dir D].. --out
+  <data>/firmware-upload/request-<pid>-<n>-<random>.zip`; the zip read back
+  (at most 4 MiB, `ks-fw`'s own request limit) and removed; `200`
+  `application/zip` with `Content-Disposition: attachment;
+  filename="request.zip"`. One request at a time, `GET` and `HEAD` alike
+  (its own atomic slot, apart from the upload's; another is `429`
+  `busy`): at most one request child and 4 MiB of buffer at once. A failed
+  run is `500` `io` with the run. The
+  response header for a config file changed since the last load (6.1) is
+  **not built**: the request is always made from the file on disk.
+- **Upload**: `PUT` only; `Content-Length` or `Transfer-Encoding: chunked`
+  (decoded by `firmware::Chunked`: extensions and trailers dropped, lines
+  of at most 1 KiB, malformed `400`); both at once, another transfer
+  coding or neither `400`. A `Content-Length` over the limit is `413`
+  unread; the limit is also counted on the bytes received while they are
+  written (a chunked body is refused at the byte that passes it), and only
+  the announced length is read. One upload at a time (an atomic slot taken
+  before any body is read; a second `429` `busy`, unread). `Expect:
+  100-continue` answered. The body must arrive within the G-code upload's
+  deadline for the declared `Content-Length` (60 s plus 1 s per 100 kB);
+  a chunked body declares none and gets the deadline for 128 MiB (about
+  22 min). A sign (`+`) or any non-digit in a `Content-Length`, or
+  non-hex in a chunk size, is `400`. Staged with
+  `create_new` as `<data>/firmware-upload/images-<pid>-<n>-<random>.zip`
+  (directory mode 0700), not `fsync`ed (read at once through the page
+  cache, deleted after: durability is not wanted, and a 128 MiB sync would
+  compete with a print's reads on an SD card), then `ks-fw import <file> --origin
+  <text>`. The staged file is removed when the upload ends however it ends
+  (the slot's drop), and every file in the directory at start.
+- **Origin text**: `daemon token NAME from IP` (the name of a valid token
+  the request carried, also on a port that needs none), else `daemon
+  without a token from IP`.
+- **Answers**: `200` with `{stored, refused: [], tool: {exit, stderr}}` when
+  `ks-fw` exited 0; `422` with the same shape when it named any image but
+  exited otherwise (some refused); `400` `bad-request` with the run
+  (`{code, message, tool}`) when it named none (the zip refused whole: the
+  message ends with its last standard-error line); `504` `timeout` with the
+  run; `500` `io` when it cannot be started. Events: `info` "firmware: N
+  images stored (token NAME|no token, IP, SIZE bytes)", `warn` with ", M
+  refused" or "an upload was refused".
+- **Children**: `std::process::Command` (no shell), stdin null, `NO_COLOR=1`,
+  the daemon's working directory and environment; polled every 20 ms on
+  the real `kiseki_time` clock, killed at 60 s or when the server shuts
+  down (`Server::shutdown` does not wait for a child; the request then
+  answers `503` `unavailable`) (the direct child only: a
+  grandchild of a hung `ks-fw` is not stopped; its pipes are then not waited
+  for beyond 2 s). The first 64 KiB of standard output and of standard
+  error are kept; the rest is read and dropped. Exit status `None` when
+  killed or ended by a signal.
+- **Tests**: `kiseki-printer` `tests/integration/firmware.rs` with a
+  stand-in `ks-fw` (a shell script): the request's arguments and staged
+  `--out`, an upload's `--origin` and the bytes `ks-fw` saw, `422` with
+  stored and refused, the limit by header, by chunked bytes and a lying
+  `Content-Length` both ways, a second upload `429` while the first is
+  sending, a second request (GET and HEAD) `429` while the first runs,
+  shutdown killing a 30 s child at once, a `+` in a length or chunk size
+  `400`, nothing staged after success, refusal, failure, timeout (a
+  0.5 s limit) and a restart, the token rule on a port bound off loopback
+  (`401` before `ks-fw` runs; the token's name in the origin), `404
+  unavailable`; unit tests for the decoder, the import lines and
+  `locate_tool`. `kiseki-fwbuild` `tests/remote.rs`
+  `the_daemon_serves_the_request_and_imports_the_images`: the real `ks-fw`
+  in a printer package behind a real daemon server: the request zip reads
+  as the Ender's request, a desktop package builds it (cargo stand-in), the
+  upload stores both images with the origin line, and `flash --dry-run`
+  without cargo uses them (about 1.3 s).
+- Not run on a printer: hwtest 401 (K-791), after slice 2b.

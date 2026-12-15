@@ -55,6 +55,11 @@
 //! connection's thread (never on a core thread). Refused while `NAME` is
 //! the running job's file.
 //!
+//! Firmware (K-788, [`crate::firmware`]): `GET /api/firmware/request` and
+//! `PUT /api/firmware/images` on the TCP port, behind the token like every
+//! `/api/` path and under the uploads' `Origin` rule; the package's
+//! `ks-fw` does the work as a child process ([`ServerOptions::firmware`]).
+//!
 //! [`Server::shutdown`] (and a drop) stops the acceptors, closes every
 //! connection and joins every thread this module started.
 //!
@@ -70,8 +75,8 @@ use crate::auth::Tokens;
 use crate::core::{ClientId, DaemonHandle, Sink};
 use crate::monitor::{HISTORY_PATH as MONITOR_HISTORY_PATH, WS_PATH as MONITOR_WS_PATH};
 use kiseki_api::{
-    AUTH_PATH, ApiError, ErrorCode, FILES_PATH, LOGIN_PATH, LOGOUT_PATH, Level, Notification,
-    ServerMessage, TOKEN_COOKIE, WS_PATH,
+    AUTH_PATH, ApiError, ErrorCode, FILES_PATH, FIRMWARE_IMAGES_PATH, FIRMWARE_REQUEST_PATH,
+    LOGIN_PATH, LOGOUT_PATH, Level, Notification, ServerMessage, TOKEN_COOKIE, WS_PATH,
 };
 use kiseki_httpd::tungstenite::{self, Message};
 use std::collections::VecDeque;
@@ -296,6 +301,9 @@ pub struct ServerOptions {
     /// The monitor's feed the TCP port serves; `None` (`--no-telemetry`,
     /// a one-shot): the monitor paths answer `404`.
     pub feed: Option<crate::monitor::Feed>,
+    /// The firmware paths ([`crate::firmware`]); `None` (not a release
+    /// package, a one-shot): they answer `404 unavailable`.
+    pub firmware: Option<Arc<crate::firmware::Firmware>>,
 }
 
 /// The running server. [`Server::shutdown`] or a drop stops it: no new
@@ -313,6 +321,8 @@ pub struct Server {
     limit: Arc<kiseki_httpd::Limit>,
     ctl: Arc<Ctl>,
     acceptors: Vec<JoinHandle<()>>,
+    /// The firmware paths: told to kill a running child at shutdown.
+    firmware: Option<Arc<crate::firmware::Firmware>>,
 }
 
 type Closer = Box<dyn Fn() + Send>;
@@ -456,6 +466,10 @@ impl Server {
         if let Some(t) = &self.tokens {
             t.wake();
         }
+        // A running `ks-fw` child is killed, not waited for.
+        if let Some(fw) = &self.firmware {
+            fw.stop();
+        }
         // Wake the acceptors (each looks at `stop` after every accept).
         if let Some(p) = &self.unix {
             let _ = UnixStream::connect(p);
@@ -575,6 +589,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         limit: limit.clone(),
         ctl: ctl.clone(),
         acceptors: Vec::new(),
+        firmware: opts.firmware.clone(),
     };
     if let Some(p) = &opts.unix {
         let l = bind_unix(p)?;
@@ -658,6 +673,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
             refusals: Refusals::default(),
             feed: opts.feed.clone(),
             any_origin: opts.disable_token,
+            firmware: opts.firmware.clone(),
         });
         if let (true, Some(tokens)) = (required, &opts.tokens) {
             server
@@ -994,6 +1010,8 @@ struct HttpAuth {
     feed: Option<crate::monitor::Feed>,
     /// Every origin is allowed (`--disable-web-auth`).
     any_origin: bool,
+    /// The firmware paths (`None`: `404 unavailable`).
+    firmware: Option<Arc<crate::firmware::Firmware>>,
 }
 
 impl HttpAuth {
@@ -1186,6 +1204,11 @@ fn http_conn(
         .map(|n| ctl.register_named(closer_tcp(&s, None), Some(n)));
     if name.is_some() && auth.name(&head) != name {
         return unauthorized(s, &req.method, left);
+    }
+    if req.path == FIRMWARE_REQUEST_PATH || req.path == FIRMWARE_IMAGES_PATH {
+        // A valid token on a port that needs none still names the sender.
+        let who = name.clone().or_else(|| auth.name(&head));
+        return firmware(h, s, &allowed, auth.firmware.as_deref(), who.as_deref());
     }
     if let Some(raw) = req.path.strip_prefix(FILES_PATH) {
         if req.method == "GET" || req.method == "HEAD" {
@@ -1390,7 +1413,8 @@ fn http_status(code: ErrorCode) -> &'static str {
     match code {
         ErrorCode::BadRequest | ErrorCode::UnknownMethod => "400 Bad Request",
         ErrorCode::State | ErrorCode::Busy => "409 Conflict",
-        ErrorCode::NotFound => "404 Not Found",
+        ErrorCode::NotFound | ErrorCode::Unavailable => "404 Not Found",
+        ErrorCode::Timeout => "504 Gateway Timeout",
         ErrorCode::TooLarge => "413 Content Too Large",
         ErrorCode::Refused => "403 Forbidden",
         ErrorCode::Unauthorized => "401 Unauthorized",
@@ -1699,6 +1723,162 @@ fn upload(h: &DaemonHandle, mut s: TcpStream, allowed: &[String]) -> std::io::Re
             // answer rather than a reset.
             let _ = s.shutdown(std::net::Shutdown::Write);
             r
+        }
+    }
+}
+
+/// The firmware paths ([`crate::firmware`]): `GET
+/// /api/firmware/request` answers the request zip, `PUT
+/// /api/firmware/images` takes an images zip (a `Content-Length` of at
+/// most the limit, or chunked, counted as received; one at a time) and
+/// answers a [`kiseki_api::FirmwareImport`]. The token was checked by the
+/// caller; the `Origin` rule as for the uploads. Every answer closes the
+/// connection.
+fn firmware(
+    h: &DaemonHandle,
+    mut s: TcpStream,
+    allowed: &[String],
+    fw: Option<&crate::firmware::Firmware>,
+    token: Option<&str>,
+) -> std::io::Result<()> {
+    use crate::firmware::{Failure, Framing};
+    let mut r = BufReader::new(s.try_clone()?);
+    let head = match read_head(&mut r) {
+        Ok(hd) => hd,
+        Err(e) => return reply_error(&mut s, "GET", &e),
+    };
+    let method = head.method.clone();
+    let peer = s.peer_addr().ok();
+    let fail = |s: &mut TcpStream, f: &Failure| {
+        let r = kiseki_httpd::reply(s, &method, f.status, "application/json", &f.body);
+        // An unread body: end the sending side so the client sees the
+        // answer rather than a reset.
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        r
+    };
+    let Some(fw) = fw else {
+        return fail(&mut s, &Failure::unavailable());
+    };
+    if !origin_allowed(head.get("origin"), allowed) {
+        return reply_error(
+            &mut s,
+            &method,
+            &ApiError::new(ErrorCode::Refused, "origin not allowed"),
+        );
+    }
+    if head.path == FIRMWARE_REQUEST_PATH {
+        if method != "GET" && method != "HEAD" {
+            return fail(
+                &mut s,
+                &Failure::bad_request(format!(
+                    "{method}: the request zip is GET {FIRMWARE_REQUEST_PATH}"
+                )),
+            );
+        }
+        return match fw.request() {
+            Ok(zip) => kiseki_httpd::reply_with(
+                &mut s,
+                &method,
+                "200 OK",
+                "application/zip",
+                kiseki_httpd::NO_STORE,
+                &[(
+                    "Content-Disposition",
+                    "attachment; filename=\"request.zip\"",
+                )],
+                &zip,
+            ),
+            Err(f) => fail(&mut s, &f),
+        };
+    }
+    if method != "PUT" {
+        return fail(
+            &mut s,
+            &Failure::bad_request(format!("{method}: images are PUT {FIRMWARE_IMAGES_PATH}")),
+        );
+    }
+    let framing = match (head.get("transfer-encoding"), head.get("content-length")) {
+        (Some(te), None) if te.eq_ignore_ascii_case("chunked") => Framing::Chunked,
+        (Some(_), _) => {
+            return fail(
+                &mut s,
+                &Failure::bad_request(
+                    "only `Transfer-Encoding: chunked` alone, without a Content-Length, is taken",
+                ),
+            );
+        }
+        (None, Some(v)) => match crate::firmware::parse_decimal(v) {
+            Some(n) => Framing::Length(n),
+            None => return fail(&mut s, &Failure::bad_request("a malformed Content-Length")),
+        },
+        (None, None) => {
+            return fail(
+                &mut s,
+                &Failure::bad_request("a Content-Length (or chunked encoding) is needed"),
+            );
+        }
+    };
+    if let Framing::Length(n) = framing
+        && n > fw.max_upload()
+    {
+        return fail(&mut s, &Failure::too_large(fw.max_upload()));
+    }
+    let Some(mut up) = fw.begin_upload() else {
+        return fail(&mut s, &Failure::busy("upload"));
+    };
+    if head
+        .get("expect")
+        .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
+    {
+        s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+    }
+    // Bounded overall, not only per read.
+    let mut body = BufReader::new(Deadline::new(&mut r, fw.upload_deadline(framing)));
+    let staged = up.stage(&mut body, framing);
+    drop(body);
+    let size = match staged {
+        Ok(n) => n,
+        Err(f) => return fail(&mut s, &f),
+    };
+    let origin = crate::firmware::origin(token, peer);
+    let from = peer.map_or_else(|| "?".to_string(), |p| p.ip().to_string());
+    let who = token.map_or_else(|| "no token".to_string(), |t| format!("token {t}"));
+    let result = up.import(&origin);
+    // The staged file goes now, before the answer.
+    drop(up);
+    match result {
+        Ok(imp) => {
+            let level = if imp.refused.is_empty() {
+                Level::Info
+            } else {
+                Level::Warn
+            };
+            let refused = if imp.refused.is_empty() {
+                String::new()
+            } else {
+                format!(", {} refused", imp.refused.len())
+            };
+            h.note(
+                level,
+                format!(
+                    "firmware: {} images stored{refused} ({who}, {from}, {size} bytes)",
+                    imp.stored.len()
+                ),
+            );
+            let code = if imp.refused.is_empty() && imp.tool.exit == Some(0) {
+                "200 OK"
+            } else {
+                "422 Unprocessable Content"
+            };
+            let body = serde_json::to_vec(&imp).unwrap_or_default();
+            kiseki_httpd::reply(&mut s, "PUT", code, "application/json", &body)
+        }
+        Err(f) => {
+            h.note(
+                Level::Warn,
+                format!("firmware: an upload was refused ({who}, {from}, {size} bytes)"),
+            );
+            fail(&mut s, &f)
         }
     }
 }

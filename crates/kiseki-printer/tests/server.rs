@@ -67,6 +67,7 @@ fn config_error_daemon_with(
             require_token: false,
             disable_token: false,
             feed: None,
+            firmware: None,
         },
     )
     .unwrap();

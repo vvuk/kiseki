@@ -938,15 +938,19 @@ name = "kiseki-fwbuild"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "kiseki-api",
  "kiseki-board",
  "kiseki-config",
  "kiseki-flash",
  "kiseki-fw-support",
  "kiseki-kdl",
+ "kiseki-machine",
+ "kiseki-printer",
  "kiseki-sim",
  "kiseki-term",
  "kiseki-time",
  "kiseki-uf2",
+ "serde_json",
  "sha2",
  "zip",
 ]

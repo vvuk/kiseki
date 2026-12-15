@@ -68,6 +68,7 @@ fn start(
             require_token: require,
             disable_token: false,
             feed: None,
+            firmware: None,
         },
     )
 }

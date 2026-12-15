@@ -27,6 +27,7 @@ mod exclude_object;
 mod failed_bringup;
 mod fatal;
 mod files;
+mod firmware;
 mod gaps;
 mod idle_liveness;
 mod kin_nonlinear;

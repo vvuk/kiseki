@@ -521,6 +521,47 @@ allows (a name outside the format, a link or directory entry, an entry
 larger than the limits, encryption, a damaged or cut-short file); nothing
 is written from a refused zip.
 
+### Through the daemon
+
+A daemon run from a release package serves the same two zips over its
+HTTP port, so a desktop can fetch the request and send the images back
+without copying files by hand:
+
+| path | what |
+|---|---|
+| `GET /api/firmware/request` | the request zip of the daemon's config file (its `--board-dir` and `--include-dir` passed on) |
+| `PUT /api/firmware/images` | an images zip as the body (a `Content-Length` or chunked, at most 128 MiB): stored as `ks-fw import` stores it |
+
+```sh
+curl -H "Authorization: Bearer $(cat desk.token)" -o req.zip http://printer:8780/api/firmware/request
+ks-fw build req.zip --out images.zip
+curl -H "Authorization: Bearer $(cat desk.token)" -T images.zip http://printer:8780/api/firmware/images
+```
+
+(`ks-fw build --printer URL`, which does all three, is not built yet.)
+The daemon runs its package's own `ks-fw` for both (`build-request`, then
+`import` with `--origin "daemon token NAME from ADDRESS"`), so every check
+above applies unchanged; `flash` shows that origin with the image. The
+paths take the same token as the rest of the API (on loopback without
+`--require-token`, none; `--disable-web-auth` opens them like every other
+path): **anyone who may use the API may store an image** in `builds/`. Nothing
+is flashed by an upload; the next `ks-fw flash` at the printer uses an
+image only when its key matches the config exactly.
+
+The upload answers `200` with `{"stored": [...], "refused": [], "tool":
+{"exit": 0, "stderr": ""}}` when every image was stored, `422` with the
+same shape when any was refused (the others are stored), `400` with the
+tool's exit status and standard error when `ks-fw import` refused the zip
+whole, `413` past 128 MiB (counted on the bytes received, whatever the
+`Content-Length` said), `429` while another upload is being taken (one at a
+time; a second request for the request zip, `GET` or `HEAD`, is `429` too), `504` when `ks-fw` ran longer than 60 s (it is stopped), and `404`
+with code `unavailable` from a daemon that does not run from a release
+package (a checkout). The upload is staged in
+`<data>/firmware-upload/` and removed once `ks-fw` is done with it, and
+anything left there is removed when the daemon starts. The request is made
+from the config file as it is on disk now, not the config the daemon has
+loaded.
+
 ## Changing what a board runs
 
 When the board's running image answers on its link, the tool compares the

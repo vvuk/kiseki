@@ -700,3 +700,132 @@ fn a_custom_board_file_travels_and_builds_with_its_build_hash() {
     assert_eq!(format!("{h:#018x}"), want);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The daemon's firmware paths with this crate's real `ks-fw` in a
+/// printer package (K-788): `GET /api/firmware/request` answers a zip
+/// `ks-fw` reads as the request of the daemon's config; the desktop builds
+/// it (cargo stand-in); `PUT /api/firmware/images` hands the images zip to
+/// the package's `ks-fw import`, which stores both images under `builds/`
+/// with the daemon's origin; nothing stays staged; `flash` then uses them
+/// with no cargo.
+#[test]
+fn the_daemon_serves_the_request_and_imports_the_images() {
+    use std::io::{Read as _, Write as _};
+    let printer = release_package("dm-printer", Some(RELEASE));
+    let desk = release_package("dm-desk", Some(DESK_RELEASE));
+    let (pfake, dfake) = (printer.join("fake"), desk.join("fake"));
+    std::fs::create_dir_all(&pfake).unwrap();
+    let cargo = fake_cargo(&dfake);
+    let data = printer.join("daemon-data");
+    std::fs::create_dir_all(data.join("gcode")).unwrap();
+    let (source, _) = kiseki_printer::sim_source(kiseki_machine::sim::SimOptions::default());
+    let daemon = kiseki_printer::Daemon::spawn(
+        &kiseki_time::Clock::real(),
+        kiseki_printer::DaemonOptions::new(
+            "broken",
+            Err(vec!["broken.kdl:1:1: error: example".into()]),
+            source,
+            data.join("gcode"),
+        ),
+    )
+    .unwrap();
+    let (fw, _) =
+        kiseki_printer::firmware::Firmware::new(kiseki_printer::firmware::FirmwareOptions::new(
+            printer.join("bin/ks-fw"),
+            printer.join(ENDER),
+            data.clone(),
+        ))
+        .unwrap();
+    let staging = fw.staging().to_path_buf();
+    let srv = kiseki_printer::server::start(
+        &daemon.handle(),
+        kiseki_printer::server::ServerOptions {
+            tcp: Some("127.0.0.1:0".into()),
+            firmware: Some(std::sync::Arc::new(fw)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let http = |head: &str, body: &[u8]| -> (u16, Vec<u8>) {
+        let mut s = std::net::TcpStream::connect(srv.tcp_addr().unwrap()).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+            .unwrap();
+        s.write_all(head.as_bytes()).unwrap();
+        s.write_all(body).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let code = String::from_utf8_lossy(&out[..end])
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        (code, out[end..].to_vec())
+    };
+    // The printer's request, through the daemon.
+    let (code, zip) = http("GET /api/firmware/request HTTP/1.1\r\nHost: x\r\n\r\n", b"");
+    assert_eq!(code, 200, "{}", String::from_utf8_lossy(&zip));
+    std::fs::write(desk.join("req.zip"), &zip).unwrap();
+    let req = Request::parse(&bundle::read(&desk.join("req.zip")).unwrap()).unwrap();
+    assert_eq!(req.config, "ender3-skr-mini-eddy.kdl");
+    assert_eq!(req.devices.len(), 2);
+    assert!(std::fs::read_dir(&staging).unwrap().next().is_none());
+    // The desktop builds it.
+    let staged = stage_request(&desk, &dfake, &desk.join("req.zip"));
+    let (code, text, err) = ks(
+        &desk.join("bin/ks-fw"),
+        &desk,
+        &cargo,
+        &dfake,
+        &["build", "req.zip", "--out", "images.zip"],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    // The upload, through the daemon.
+    let images = std::fs::read(desk.join("images.zip")).unwrap();
+    let (code, body) = http(
+        &format!(
+            "PUT /api/firmware/images HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
+            images.len()
+        ),
+        &images,
+    );
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(code, 200, "{body}");
+    let imp: kiseki_api::FirmwareImport = serde_json::from_str(&body).unwrap();
+    let mut want: Vec<String> = staged.iter().map(|(_, p)| saved::file_stem(p)).collect();
+    let mut got = imp.stored.clone();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want, "{body}");
+    assert!(imp.refused.is_empty() && imp.tool.exit == Some(0), "{body}");
+    assert!(std::fs::read_dir(&staging).unwrap().next().is_none());
+    let rel = saved::release(&printer).unwrap();
+    for (_, p) in &staged {
+        let key = std::fs::read_to_string(
+            saved::dir(&printer, &rel).join(format!("{}.key", saved::file_stem(p))),
+        )
+        .unwrap();
+        assert!(
+            key.contains("\ninfo origin daemon without a token from 127.0.0.1\n"),
+            "{key}"
+        );
+    }
+    srv.shutdown();
+    daemon.shutdown();
+    // The printer flashes them with no cargo.
+    let (code, text, err) = ks(
+        &printer.join("bin/ks-fw"),
+        &printer,
+        Path::new(NO_CARGO),
+        &pfake,
+        &["flash", "--config", ENDER, "--dry-run"],
+    );
+    assert_eq!(code, Some(0), "{text}\n{err}");
+    assert_eq!(
+        text.matches("using saved image builds/").count(),
+        2,
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&printer);
+    let _ = std::fs::remove_dir_all(&desk);
+}

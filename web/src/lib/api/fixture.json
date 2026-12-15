@@ -21,7 +21,9 @@
       "not-found",
       "io",
       "too-large",
-      "unauthorized"
+      "unauthorized",
+      "unavailable",
+      "timeout"
     ],
     "field_class": [
       "live",

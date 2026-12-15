@@ -86,6 +86,12 @@ impl SocketCanIo {
         owner: Option<crate::owner::Ownership>,
     ) -> Result<Self, SocketCanError> {
         let sock = CanSocket::open(ifname)?;
+        // `socketcan` creates the socket without `SOCK_CLOEXEC` (and offers
+        // no way to ask for it), so a child the daemon starts (`ks-fw`,
+        // K-788) would inherit it. Set it at once: the only gap is between
+        // the `socket(2)` call and this one, during which no other thread
+        // of the daemon starts a child (CAN is opened at bring-up).
+        set_cloexec(&sock)?;
         // Every read and write is non-blocking: `try_*` never waits, and a
         // timed receive waits only in `poll` (see `recv_frame_timeout`).
         sock.set_nonblocking(true)?;
@@ -102,6 +108,17 @@ impl SplitCanIo for SocketCanIo {
     fn split(self) -> (Self, Self) {
         (self.clone(), self)
     }
+}
+
+/// Set close-on-exec on `fd`: a child process started later does not
+/// inherit it.
+fn set_cloexec(fd: &impl std::os::fd::AsRawFd) -> std::io::Result<()> {
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    let fd = fd.as_raw_fd();
+    let cur = fcntl(fd, FcntlArg::F_GETFD).map_err(std::io::Error::from)?;
+    let flags = FdFlag::from_bits_truncate(cur) | FdFlag::FD_CLOEXEC;
+    fcntl(fd, FcntlArg::F_SETFD(flags)).map_err(std::io::Error::from)?;
+    Ok(())
 }
 
 /// Linux `ENOBUFS`: the interface transmit queue is full (raw CAN sockets
@@ -177,5 +194,37 @@ impl BlockingCanIo for SocketCanIo {
             }
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd as _;
+
+    /// Whether a child started now sees descriptor `fd`.
+    fn child_sees(fd: i32) -> bool {
+        std::process::Command::new("sh")
+            .args(["-c", &format!("test -e /proc/self/fd/{fd} 2>/dev/null")])
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// K-788 review finding 4: a descriptor made close-on-exec is not
+    /// inherited by a child process (the CAN socket itself needs a `vcan`
+    /// interface and is not opened here).
+    #[test]
+    fn set_cloexec_hides_the_descriptor_from_children() {
+        let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let fd = sock.as_raw_fd();
+        // std opens with close-on-exec; clear it as `socketcan` leaves it.
+        {
+            use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+            fcntl(fd, FcntlArg::F_SETFD(FdFlag::empty())).unwrap();
+        }
+        assert!(child_sees(fd), "without the flag the child inherits it");
+        set_cloexec(&sock).unwrap();
+        assert!(!child_sees(fd), "with the flag it does not");
     }
 }

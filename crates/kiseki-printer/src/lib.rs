@@ -21,6 +21,8 @@
 //!   verbs, the server's constant-time check and reload).
 //! * [`monitor`]: the monitor's feed (`/monitor/ws`, `/monitor/history`)
 //!   fed by the telemetry sampler, its panics contained.
+//! * [`firmware`]: the firmware paths (request zip, images upload) run
+//!   by the release package's own `ks-fw` as a child process.
 //!
 //! The wire types are `kiseki-api`'s.
 
@@ -36,6 +38,7 @@ mod convert;
 pub mod core;
 mod eddy;
 pub mod files;
+pub mod firmware;
 pub mod journal;
 mod model;
 pub mod monitor;

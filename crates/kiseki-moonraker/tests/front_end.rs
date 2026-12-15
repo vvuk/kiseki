@@ -135,6 +135,7 @@ impl Rig {
                 require_token: false,
                 disable_token: false,
                 feed: None,
+                firmware: None,
             },
         )
         .expect("the daemon's own listeners bound");
@@ -200,6 +201,7 @@ impl Rig {
                     require_token: false,
                     disable_token: false,
                     feed: None,
+                    firmware: None,
                 },
             )
             .expect("served again"),

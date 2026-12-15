@@ -109,7 +109,8 @@ fn away() -> RpcError {
 /// A daemon error as a JSON-RPC one (the codes a front end branches on).
 pub fn from_api(e: &ApiError) -> RpcError {
     let code = match e.code {
-        ErrorCode::NotFound => 404,
+        ErrorCode::NotFound | ErrorCode::Unavailable => 404,
+        ErrorCode::Timeout => 504,
         ErrorCode::Unauthorized => 401,
         ErrorCode::TooLarge => 413,
         ErrorCode::Busy => 503,
@@ -495,6 +496,8 @@ mod tests {
     fn daemon_errors_keep_their_meaning() {
         let cases = [
             (ErrorCode::NotFound, 404),
+            (ErrorCode::Unavailable, 404),
+            (ErrorCode::Timeout, 504),
             (ErrorCode::Unauthorized, 401),
             (ErrorCode::TooLarge, 413),
             (ErrorCode::Busy, 503),

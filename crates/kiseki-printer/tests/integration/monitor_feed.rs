@@ -110,6 +110,7 @@ impl Rig {
                 disable_token: false,
                 tokens,
                 feed: feed.clone(),
+                firmware: None,
             },
         )
         .unwrap();

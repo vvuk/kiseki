@@ -29,6 +29,12 @@ kiseki-time.workspace = true
 clap.workspace = true
 # the simulator's driver table, checked against the build script's
 kiseki-sim.workspace = true
+# the daemon's firmware paths run this crate's ks-fw: one real round trip
+# through them (tests/remote.rs)
+kiseki-printer.workspace = true
+kiseki-api.workspace = true
+kiseki-machine = { workspace = true, features = ["sim"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -1072,6 +1072,7 @@ fn run(o: Opts) -> Result<i32, String> {
                     require_token: false,
                     disable_token: false,
                     feed: feed.clone(),
+                    firmware: None,
                 },
             ) {
                 Ok(s) => {
@@ -1126,6 +1127,45 @@ fn run(o: Opts) -> Result<i32, String> {
         }
         return Ok(oneshot::exit_code_after_shutdown(code, &sigs));
     }
+    // The firmware paths: the release package's own ks-fw, run as a child
+    // (docs/remote-fw-build-proposal.md section 6); none in a checkout.
+    let firmware =
+        match kiseki_printer::firmware::locate_tool(std::env::current_exe().ok().as_deref()) {
+            None => None,
+            Some(tool) => {
+                let mut fo = kiseki_printer::firmware::FirmwareOptions::new(
+                    tool,
+                    std::fs::canonicalize(&o.config).unwrap_or_else(|_| o.config.clone()),
+                    data.clone(),
+                );
+                fo.board_dirs = o.board_dirs.clone();
+                fo.include_dirs = o.include_dirs.clone();
+                match kiseki_printer::firmware::Firmware::new(fo) {
+                    Ok((fw, left)) => {
+                        if left > 0 {
+                            daemon.handle().note(
+                                kiseki_api::Level::Info,
+                                format!(
+                                    "firmware: removed {left} staged file(s) left by an earlier run"
+                                ),
+                            );
+                        }
+                        Some(std::sync::Arc::new(fw))
+                    }
+                    Err(e) => {
+                        let staging = data.join(kiseki_printer::firmware::STAGING_DIR);
+                        daemon.handle().note(
+                            kiseki_api::Level::Error,
+                            format!(
+                                "firmware: {}: {e}; the firmware paths are off",
+                                staging.display()
+                            ),
+                        );
+                        None
+                    }
+                }
+            }
+        };
     let srv = server::start(
         &daemon.handle(),
         ServerOptions {
@@ -1137,6 +1177,7 @@ fn run(o: Opts) -> Result<i32, String> {
             require_token: o.require_token,
             disable_token: o.disable_token,
             feed: feed.clone(),
+            firmware: firmware.clone(),
         },
     )
     .map_err(|e| format!("listen: {e}"));

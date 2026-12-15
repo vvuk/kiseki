@@ -219,6 +219,8 @@ fn enums() -> Value {
         ErrorCode::Io,
         ErrorCode::TooLarge,
         ErrorCode::Unauthorized,
+        ErrorCode::Unavailable,
+        ErrorCode::Timeout,
     ];
     for v in &error_code {
         match v {
@@ -232,7 +234,9 @@ fn enums() -> Value {
             | ErrorCode::NotFound
             | ErrorCode::Io
             | ErrorCode::TooLarge
-            | ErrorCode::Unauthorized => {}
+            | ErrorCode::Unauthorized
+            | ErrorCode::Unavailable
+            | ErrorCode::Timeout => {}
         }
     }
     for v in &TOPICS {

@@ -102,6 +102,66 @@ pub struct LoginRequest {
 /// `too-large` before any of it is written).
 pub const MAX_UPLOAD: u64 = 256 << 20;
 
+/// `GET`: the build request zip of the daemon's printer config, made by
+/// its release package's `ks-fw build-request` (`application/zip`). `404`
+/// [`ErrorCode::Unavailable`] outside a release package
+/// (`docs/remote-fw-build-proposal.md` section 6).
+pub const FIRMWARE_REQUEST_PATH: &str = "/api/firmware/request";
+/// `PUT` with an images zip as the body (a `Content-Length`, or chunked):
+/// handed to the package's `ks-fw import`; answers a [`FirmwareImport`].
+/// One upload at a time (a second answers `429` [`ErrorCode::Busy`]).
+pub const FIRMWARE_IMAGES_PATH: &str = "/api/firmware/images";
+/// Largest images zip taken, bytes (128 MiB, the images zip's own limit
+/// in `ks-fw`), counted on the bytes received: `413`
+/// [`ErrorCode::TooLarge`].
+pub const MAX_FIRMWARE_UPLOAD: u64 = 128 << 20;
+
+/// How a `ks-fw` run of the daemon ended (the firmware paths).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolRun {
+    /// The exit status; `None` when it was killed (over its time limit)
+    /// or ended by a signal.
+    pub exit: Option<i32>,
+    /// Its standard error, at most 64 KiB (the start; cut at a character).
+    pub stderr: String,
+}
+
+/// One image `ks-fw import` refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareRefused {
+    /// The image's file stem.
+    pub stem: String,
+    /// Why.
+    pub reason: String,
+}
+
+/// The answer to `PUT` [`FIRMWARE_IMAGES_PATH`]: `200` when every image
+/// was stored, `422` when `ks-fw import` refused any (the others are
+/// stored).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareImport {
+    /// The stems stored under the package's `builds/`.
+    pub stored: Vec<String>,
+    /// The images refused.
+    pub refused: Vec<FirmwareRefused>,
+    /// The `ks-fw import` run.
+    pub tool: ToolRun,
+}
+
+/// The error answer of a firmware path whose `ks-fw` run failed: the
+/// [`ApiError`] fields and the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareToolError {
+    /// What kind ([`ErrorCode::Io`] for a failed run,
+    /// [`ErrorCode::Timeout`] for one killed at its limit,
+    /// [`ErrorCode::BadRequest`] for a zip `ks-fw import` refused whole).
+    pub code: ErrorCode,
+    /// For people.
+    pub message: String,
+    /// The run.
+    pub tool: ToolRun,
+}
+
 /// The default Unix socket: `$XDG_RUNTIME_DIR/kiseki.sock`. `None`
 /// without `XDG_RUNTIME_DIR`: there is no fallback to a fixed name in a
 /// world-writable directory (another user could sit on it and a client
@@ -163,6 +223,12 @@ pub enum ErrorCode {
     /// A TCP request without a valid API token where one is required
     /// (HTTP `401`; never on the Unix socket). See [`AUTH_PATH`].
     Unauthorized,
+    /// What was asked for does not exist in this daemon (the firmware
+    /// paths of a daemon that does not run from a release package).
+    Unavailable,
+    /// A step the daemon ran (a `ks-fw` child) took longer than its time
+    /// limit and was stopped (HTTP `504`).
+    Timeout,
 }
 
 /// The client-facing summary of the daemon state (section 2).
