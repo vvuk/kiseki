@@ -97,7 +97,7 @@ group is disarmed. A triggered stop is not a fault.
 | the trigger never comes | the homing move is an ordinary stream planned to rest over a bounded distance; it ends "not triggered" and nothing faults |
 | the sensor device or the host dies mid-move | **keepalive**: while armed, the sensor device sends `trigger/alive`, the host relays it as `group/alive`; a motor device that misses it for the timeout stops the group and raises `KeepaliveLost`. Defaults: 10 ms interval, 50 ms timeout |
 | a member motor is started before its group can stop it | **start gate**: a stream start on a member is refused (`GroupNotArmed`) until the first keepalive arrived, or for a local group until the trigger is armed |
-| the input is already triggered when armed | reported as its own outcome (`AlreadyTriggered`), so homing can back off first |
+| the input is already triggered when armed, or triggers after the arm before any member ran a sample (K-798) | reported as its own outcome (`AlreadyTriggered`; the trigger tick is set only in the second case), so homing can back off first |
 | a stop message is lost | the hub repeats the stop every 5 ms (`STOP_RESEND`) until the motor device confirms |
 
 ## The host relay

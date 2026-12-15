@@ -992,7 +992,7 @@ returns `PointProbe { nozzle, probe, z, samples, spread, kind }`:
   before any motion, a guard height above `scan-height - D - 0.25` for
   any of the three moves (the config load check, `guard_problem`). The stop is relayed by the host when
   the coil is on another device (keepalive 50 ms). A guard stop (trigger,
-  the bed already within `g` at arm, or a trigger after every motor
+  the bed already within `g` at arm or before any motor moved, or a trigger after every motor
   finished) keeps the machine Ready: the motors' read-back is the
   position; a stationary reading at the stop; Z up by `scan-height - g +
   1` mm (`GUARD_LIFT_MARGIN`, clamped to `position-max`); if the planned

@@ -701,6 +701,13 @@ impl Inner {
         }
         match &rep.outcome {
             Outcome::Triggered => {}
+            // A trigger tick: it fired after the arm, before the descent
+            // started (K-798); none: the arm was refused.
+            Outcome::AlreadyTriggered if rep.trigger_tick.is_some() => {
+                return Err(probe_err(
+                    "the probe triggered after the descent was armed but before it started (nothing moved): a glitch or noise on the probe input; check the probe (wiring, `trigger=`)",
+                ));
+            }
             Outcome::AlreadyTriggered => {
                 return Err(probe_err(
                     "the probe was already triggered when the descent was armed: check the probe (stuck, wiring, `trigger=`)",

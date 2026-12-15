@@ -305,7 +305,7 @@ What the device does, unchanged (`motion.rs:1636-1665`):
 | `Far` (amplitude-high tolerated: off the metal, a hole, past the sheet edge) | counted as not past | ignored: no bed near is the safe direction |
 | error data, `STATUS` error, bus error | stop, `EddyProbeError` `StopMotion` fault latched | **machine fault** (as in homing) |
 | no fresh sample within `stale_ticks` (26 ms) | stop, `EddyProbeStale` fault latched | **machine fault** |
-| already past at arm | arm refused `AlreadyTriggered`, nothing moves | refusal "the bed is already within g at the start" |
+| already past at arm, or past after the arm before any motor ran a sample (K-798) | arm refused, or trigger and stop before the stream starts: `AlreadyTriggered`, nothing moves | refusal "the bed is already within g at the start" |
 | no fresh sample at arm, or the latest sample at arm an error | `EddyProbeNotReady`, nothing moves | refusal (as homing, `eddy_probe.rs:1287-1294`) |
 
 At arm the device looks at its **latest sample only**
@@ -564,7 +564,8 @@ change (`SCHEMA_HASH` unchanged).
   the homing group-run factored out of `triggered_sampled` (homing
   unchanged). Clock-quality refusals retried 3 times.
 - **Outcome mapping.** `Triggered`, `AlreadyTriggered` (a guard stop at
-  the start: nothing moved) and `StopUnconfirmed` with every motor already
+  the start: nothing moved; at arm, or after the arm before any motor ran
+  a sample, K-798) and `StopUnconfirmed` with every motor already
   finished (`every_motor_finished_before_the_trigger`) are guard stops;
   `NotTriggered` at the planned end is the travel done; ended early with
   no trigger is the halted-device fault; `Fault` (eddy error, stale,

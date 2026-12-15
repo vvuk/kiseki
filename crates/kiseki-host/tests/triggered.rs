@@ -1332,3 +1332,354 @@ fn sensor_device_lag_is_refused_when_members_span_devices() {
     }
     assert!(refused > 0, "the starved sensor device was never refused");
 }
+
+/// Fires the sensor right before a chosen `motion/start` request leaves the
+/// host: when armed, it lets `skip` starts pass, waits `pre` of virtual
+/// time, then raises `level` (the sensor's input) and waits `hold` before
+/// it hands the next start to the hub. The sensor fires in that wait and
+/// the relay writes its stop to the motor device first, so the start
+/// reaches a device whose group is already stopped. Sits above the hub
+/// (the client's link): the waits take no hub lock.
+///
+/// With `inject` set it instead holds off the device's motion context
+/// (`starve`), sends the chosen start at once, raises `level` and writes
+/// the group's stop itself right behind the start on the same link. The
+/// device's link side accepts the start; the motion context, let run again
+/// once both have arrived (the client's wait for the reply, which leaves
+/// with the motion tick), takes the stop in first and drops the start
+/// before taking it up. (The virtual device otherwise
+/// runs its motion context on every datagram, so it would take the start
+/// up before the stop arrives.)
+struct FireBeforeStart {
+    inner: RigLink,
+    plan: Arc<FirePlan>,
+    /// This link starved its device's motion context: let it go once the
+    /// start and the stop have arrived.
+    starving: bool,
+}
+
+#[derive(Default)]
+struct FirePlan {
+    armed: std::sync::atomic::AtomicBool,
+    skip: AtomicU32,
+    level: Arc<std::sync::atomic::AtomicBool>,
+    pre: std::sync::Mutex<Duration>,
+    inject: std::sync::Mutex<Option<GroupRef>>,
+    /// The motor device, for `inject` (its motion context is held off).
+    starve: std::sync::Mutex<Option<Arc<SimHandle>>>,
+}
+
+impl FirePlan {
+    fn arm(&self, skip: u32) {
+        self.arm_with(skip, Duration::ZERO, None);
+    }
+
+    fn arm_with(&self, skip: u32, pre: Duration, inject: Option<GroupRef>) {
+        *self.pre.lock().unwrap() = pre;
+        *self.inject.lock().unwrap() = inject;
+        self.skip.store(skip, Ordering::SeqCst);
+        self.level.store(false, Ordering::SeqCst);
+        self.armed.store(true, Ordering::SeqCst);
+    }
+}
+
+impl FireBeforeStart {
+    /// Before `msg` goes out; `Some`: write this stop right after it.
+    fn hold(&mut self, msg: &[u8]) -> Option<GroupRef> {
+        self.release();
+        if !self.plan.armed.load(Ordering::SeqCst)
+            || !split(msg).is_ok_and(|(h, _)| h.key == StartStream::REQ_ID)
+        {
+            return None;
+        }
+        if self.plan.skip.load(Ordering::SeqCst) > 0 {
+            self.plan.skip.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        self.plan.armed.store(false, Ordering::SeqCst);
+        if let Some(g) = *self.plan.inject.lock().unwrap() {
+            let s = self.plan.starve.lock().unwrap();
+            s.as_ref()
+                .expect("inject needs the device")
+                .starve_motion(1, 1);
+            self.starving = true;
+            self.plan.level.store(true, Ordering::SeqCst);
+            return Some(g);
+        }
+        let pre = *self.plan.pre.lock().unwrap();
+        if !pre.is_zero() {
+            self.inner.clock().sleep(pre);
+        }
+        self.plan.level.store(true, Ordering::SeqCst);
+        self.inner.clock().sleep(Duration::from_millis(20));
+        None
+    }
+
+    /// Let the starved motion context run again, after the start and the
+    /// stop sent in this instant have reached the device (link delay
+    /// 1.5 ms).
+    fn release(&mut self) {
+        if std::mem::take(&mut self.starving) {
+            self.inner.clock().sleep(Duration::from_millis(2));
+            if let Some(s) = &*self.plan.starve.lock().unwrap() {
+                s.starve_motion(0, 0);
+            }
+        }
+    }
+
+    fn stop_after(&mut self, g: Option<GroupRef>) -> Result<(), String> {
+        let Some(g) = g else { return Ok(()) };
+        let mut buf = [0u8; 64];
+        let n = encode(&mut buf, GroupStopTopic::TOPIC_ID, 0, &g).unwrap();
+        self.inner.send(&buf[..n])
+    }
+}
+
+impl Link for FireBeforeStart {
+    type Error = String;
+    fn mtu(&self) -> usize {
+        self.inner.mtu()
+    }
+    fn send(&mut self, m: &[u8]) -> Result<(), String> {
+        let g = self.hold(m);
+        self.inner.send(m)?;
+        self.stop_after(g)
+    }
+    fn try_recv(&mut self, b: &mut [u8]) -> Result<Option<usize>, String> {
+        self.release();
+        self.inner.try_recv(b)
+    }
+}
+
+impl BlockingLink for FireBeforeStart {
+    fn clock(&self) -> Clock {
+        self.inner.clock()
+    }
+    fn recv_timeout(&mut self, b: &mut [u8], t: Duration) -> Result<Option<usize>, String> {
+        self.release();
+        self.inner.recv_timeout(b, t)
+    }
+    fn recv_timeout_at(
+        &mut self,
+        b: &mut [u8],
+        t: Duration,
+    ) -> Result<Option<(usize, std::time::Instant)>, String> {
+        self.release();
+        self.inner.recv_timeout_at(b, t)
+    }
+    fn send_at(&mut self, m: &[u8]) -> Result<std::time::Instant, String> {
+        let g = self.hold(m);
+        let at = self.inner.send_at(m)?;
+        self.stop_after(g)?;
+        Ok(at)
+    }
+}
+
+/// Two devices behind the hub, each link a [`FireBeforeStart`] on one
+/// plan: motors 0 and 1 on device 0, the sensor (input 0, driven by the
+/// plan's level) on device 1.
+struct FireRig {
+    plan: Arc<FirePlan>,
+    hub: Hub,
+    sims: Vec<SimHandle>,
+    devs: Vec<Device<FireBeforeStart>>,
+    seq: u8,
+}
+
+impl FireRig {
+    fn new(seed: u64) -> Self {
+        let clock = World::new(seed);
+        let plan = Arc::new(FirePlan::default());
+        let mut hub = Hub::new();
+        let mut sims = Vec::new();
+        let mut devs = Vec::new();
+        for (i, drift) in [75.0, -120.0].into_iter().enumerate() {
+            let (h, d) = link_pair(&clock, 255, i as u64);
+            h.delay_handle().set(Duration::from_micros(1500));
+            d.delay_handle().set(Duration::from_micros(1500));
+            sims.push(spawn_virtual(
+                d,
+                SimConfig {
+                    drift_ppm: drift,
+                    initial_tick: 0xC000_0000u32.wrapping_add(0x1357_9bdf * i as u32),
+                    ..SimConfig::default()
+                },
+            ));
+            let link = FireBeforeStart {
+                inner: hub.attach(h).unwrap(),
+                plan: plan.clone(),
+                starving: false,
+            };
+            devs.push(enabled(Device::connect(Client::new(link), 24).unwrap()));
+        }
+        let level = plan.level.clone();
+        sims[1].set_input(
+            0,
+            InputSource::Custom(kiseki_sim::InputFn(Arc::new(move || {
+                level.load(Ordering::SeqCst)
+            }))),
+        );
+        FireRig {
+            plan,
+            hub,
+            sims,
+            devs,
+            seq: 0,
+        }
+    }
+
+    /// The group of the next move.
+    fn next_group(&self) -> GroupRef {
+        GroupRef {
+            group: 3,
+            seq: self.seq + 1,
+        }
+    }
+
+    fn mv(&mut self, travel: u32) -> Result<TriggeredReport, HostError> {
+        let g = self.next_group();
+        self.seq = g.seq;
+        let mv = TriggeredMove::new(g, members(0, &[0, 1], &homing_move(travel)), trigger_on(1));
+        run(&mv, &mut self.devs, Some(&self.hub))
+    }
+
+    fn position(&mut self, motor: u8) -> PositionReport {
+        self.devs[0]
+            .client
+            .request::<Position>(&GetPosition { motor })
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Lower the sensor, run a move without a trigger, check no faults.
+    fn moves_again(&mut self) {
+        self.plan.level.store(false, Ordering::SeqCst);
+        let rep = self.mv(500).unwrap();
+        assert_eq!(rep.outcome, Outcome::NotTriggered);
+        for d in &mut self.devs {
+            assert!(d.client.clear_fault().unwrap().is_none());
+        }
+    }
+
+    fn end(self) {
+        drop(self.devs);
+        let held = self.plan.starve.lock().unwrap().take();
+        for s in self.sims {
+            let _ = s.stop();
+        }
+        if let Some(s) = held.and_then(Arc::into_inner) {
+            let _ = s.stop();
+        }
+    }
+}
+
+/// K-798: the sensor fires after the arm but before a member's stream
+/// starts (the eddy guard's travel armed with a stale reading, the bed
+/// already within the guard height). The motor device refuses the start
+/// (its group is stopped) and still reports its previous stream's sample
+/// count; the read-back must not evaluate the new mirror there (it gave a
+/// position mismatch). Nothing moved: the outcome is `AlreadyTriggered`,
+/// with the trigger tick and the device's stop kept. Both the trigger
+/// before the first start (every start refused) and before the second
+/// (the first accepted, stopped before its start tick).
+#[test]
+fn trigger_before_the_stream_start_moves_nothing() {
+    let mut r = FireRig::new(798);
+    // A full travel first: the motors' last stream ran 1000+ samples, more
+    // than the next stream is long.
+    let rep = r.mv(2000).unwrap();
+    assert_eq!(rep.outcome, Outcome::NotTriggered);
+    let ran = rep.motors[0].final_stream_ticks;
+    assert!(ran > 600, "{ran}");
+    for skip in [0, 1] {
+        r.plan.arm(skip);
+        let rep = r.mv(500).unwrap_or_else(|e| panic!("skip {skip}: {e}"));
+        println!(
+            "skip {skip}: {:?}, trigger {:?}, stops {:?}",
+            rep.outcome, rep.trigger_tick, rep.stops
+        );
+        assert!(!r.plan.armed.load(Ordering::SeqCst), "never fired");
+        assert_eq!(rep.outcome, Outcome::AlreadyTriggered, "skip {skip}");
+        assert!(rep.trigger_tick.is_some());
+        assert_eq!(
+            rep.stops
+                .iter()
+                .map(|s| (s.device, s.cause))
+                .collect::<Vec<_>>(),
+            [(0, StopCause::StopMessage)]
+        );
+        assert!(rep.late_steps.is_none());
+        for m in &rep.motors {
+            assert_eq!(m.final_position, m.start_position, "skip {skip}: {m:?}");
+            assert_eq!(m.final_stream_ticks, 0);
+            assert_eq!(m.at_trigger, Some(m.start_position));
+            assert_eq!(m.overshoot, Some(0));
+        }
+        // The device kept its previous stream's sample count on the
+        // refused motor (motor 1 always; motor 0 too without a skip).
+        let p = r.position(1);
+        assert!(!p.moving);
+        assert_ne!(p.stream_ticks, 0, "skip {skip}: motor 1 started");
+        // Disarmed everywhere: the same motors move again.
+        r.moves_again();
+    }
+    r.end();
+}
+
+/// K-798 review: a start the device accepted and then dropped, because the
+/// group's stop came in the same instant, before its motion context took
+/// the start up. The device still reports the previous stream's sample
+/// count at the start position; its stop is before the start tick, so the
+/// member counts as not run and nothing moved (`AlreadyTriggered`).
+#[test]
+fn an_accepted_start_dropped_before_take_up_moves_nothing() {
+    let mut r = FireRig::new(7981);
+    let sim = r.sims.remove(0);
+    *r.plan.starve.lock().unwrap() = Some(Arc::new(sim));
+    let rep = r.mv(2000).unwrap();
+    assert_eq!(rep.outcome, Outcome::NotTriggered);
+    let prev = r.position(0).stream_ticks;
+    assert!(prev > 600, "{prev}");
+    r.plan.arm_with(0, Duration::ZERO, Some(r.next_group()));
+    let rep = r.mv(500).unwrap();
+    assert!(!r.plan.armed.load(Ordering::SeqCst), "never fired");
+    assert_eq!(rep.outcome, Outcome::AlreadyTriggered);
+    assert!(rep.trigger_tick.is_some());
+    let stop = rep.stops.iter().find(|s| s.device == 0).unwrap();
+    assert_ne!(stop.cause, StopCause::Disarm);
+    let start = rep.motors[0].start_tick;
+    assert!(tick_diff(start, stop.tick) > 0, "{stop:?} vs start {start}");
+    for m in &rep.motors {
+        assert_eq!(m.final_position, m.start_position, "{m:?}");
+        assert_eq!(m.final_stream_ticks, 0);
+        assert_eq!(m.at_trigger, Some(m.start_position));
+    }
+    // Motor 0's start was accepted but never taken up: the old count.
+    let p = r.position(0);
+    assert_eq!(p.stream_ticks, prev, "motor 0's start was taken up");
+    r.moves_again();
+    r.end();
+}
+
+/// K-798 review: the first member's start is accepted and runs past its
+/// start tick; the trigger fires and its stop reaches the device before
+/// the second member's start (held past the start tick), which the device
+/// refuses because its group is stopped. The motors did not move together
+/// (one ran, the other never did though it should have): an error, not a
+/// trigger at the second motor's start position.
+#[test]
+fn a_member_refused_after_another_ran_is_an_error() {
+    let mut r = FireRig::new(7982);
+    r.plan.arm_with(1, Duration::from_millis(200), None);
+    let before = r.position(0).position;
+    let e = r.mv(8000).unwrap_err();
+    assert!(!r.plan.armed.load(Ordering::SeqCst), "never fired");
+    assert!(
+        matches!(&e, HostError::Invalid(m) if m.contains("did not start together")),
+        "{e}"
+    );
+    let p0 = r.position(0);
+    assert!(p0.stream_ticks > 0 && p0.position != before, "{p0:?}");
+    r.moves_again();
+    r.end();
+}

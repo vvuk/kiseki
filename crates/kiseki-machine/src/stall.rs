@@ -313,13 +313,7 @@ impl Inner {
                     }
                 }
                 Outcome::AlreadyTriggered => {
-                    return Err(self.stall_err(
-                        axis,
-                        format!(
-                            "DIAG of stepper `{}` was active when the stop was armed (at standstill): driver error or wiring; see `driver status`",
-                            s.name
-                        ),
-                    ));
+                    return Err(self.stall_err(axis, stall_already(&s.name, &rep)));
                 }
                 Outcome::NotTriggered if Self::ended_early(&rep) => {
                     return Err(self.halted_approach(&format!("homing {axis}"), &rep));
@@ -498,6 +492,21 @@ impl Inner {
 
 /// "StealthChop and the homing current 0.4 A" for a message: the chopper
 /// and the current, whichever are set.
+/// Why an `AlreadyTriggered` StallGuard move did not move: the DIAG held at
+/// arm time (no trigger tick), or fired after the arm but before the move
+/// started (K-798).
+fn stall_already(stepper: &str, rep: &kiseki_host::trigger::TriggeredReport) -> String {
+    if rep.trigger_tick.is_some() {
+        format!(
+            "DIAG of stepper `{stepper}` fired after the stop was armed but before the move started (nothing moved): noise on the DIAG line or a driver error; see `driver status`"
+        )
+    } else {
+        format!(
+            "DIAG of stepper `{stepper}` was active when the stop was armed (at standstill): driver error or wiring; see `driver status`"
+        )
+    }
+}
+
 fn homing_what(chopper: Option<&str>, current: Option<String>) -> String {
     match (chopper, current) {
         (Some(c), Some(i)) => format!("{c} and {i}"),
@@ -931,11 +940,13 @@ impl Inner {
             Outcome::NotTriggered => false,
             Outcome::AlreadyTriggered => {
                 // The device refuses to start a move whose condition holds
-                // at arm time: nothing moved, so a refusal, and the homed
-                // state (with it the G-code layer's G92 offset) stays.
+                // at arm time, or the DIAG fired before the move started
+                // (K-798): nothing moved, so a refusal, and the homed state
+                // (with it the G-code layer's G92 offset) stays.
                 self.homed[ai] = was;
                 return Err(MachineError::Refused(format!(
-                    "{label}: the DIAG of stepper `{sname}` was active when the stop was armed (at standstill): driver error or wiring; see `driver status`"
+                    "{label}: the {}",
+                    stall_already(sname, &rep)
                 )));
             }
             Outcome::Fault(f) => {
@@ -982,6 +993,30 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// K-798: an `AlreadyTriggered` with a trigger tick fired after the
+    /// arm; without one the DIAG held at arm time.
+    #[test]
+    fn already_triggered_wording_tells_arm_time_from_after_the_arm() {
+        let mut r = kiseki_host::trigger::TriggeredReport {
+            outcome: Outcome::AlreadyTriggered,
+            trigger_tick: None,
+            motors: Vec::new(),
+            stops: Vec::new(),
+            unreachable: Vec::new(),
+            recovered: Vec::new(),
+            reference_uncertainty: None,
+            late_steps: None,
+            step_lags: Vec::new(),
+        };
+        assert!(stall_already("x", &r).contains("was active when the stop was armed"));
+        r.trigger_tick = Some(12);
+        let m = stall_already("x", &r);
+        assert!(
+            m.contains("fired after the stop was armed but before the move started"),
+            "{m}"
+        );
+    }
 
     fn rep(samples: &[u16]) -> StallTuneReport {
         StallTuneReport {

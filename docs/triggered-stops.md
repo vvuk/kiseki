@@ -147,7 +147,8 @@ turns it into the local path.
   group and raises a fault. Without this, a toolhead that resets mid-probe would
   let the gantry drive into the bed.
 * **Already triggered when armed.** Reported at once as its own result, so homing
-  can back off and retry.
+  can back off and retry. A trigger that fires after the arm but before any
+  motor has moved gets the same result: nothing moved.
 
 ## Deliberately left out for now
 
@@ -478,9 +479,31 @@ mirror's position at `now`.
   8. for a spanning group, takes `post_samples` (8) more clock samples on
      every involved device, so the trigger instant lies between samples;
   9. reads every member's final position and checks it bit-exactly against
-     the mirror.
+     the mirror at the samples the device ran. A member whose stream never
+     ran (its start refused with `GroupStopped`, or accepted and then
+     dropped by the stop before the motion context took it up) still
+     reports its previous stream's sample count. It must instead be at its
+     start position with that count unchanged: evaluating the new mirror
+     at the old count gave a false position mismatch (K-798). An accepted
+     start counts as dropped only when the device's disarm ack shows a
+     real stop (not the disarm) at or before the member's start tick;
+     without that, an unchanged count at the start is read against the
+     mirror as always, so a device that ran a stream as long as the
+     previous one without moving is still a mismatch. Its
+     `final_stream_ticks` is reported as 0 and its position at the trigger
+     as its start. A member that never ran although its device stopped
+     only after its start tick, while another member ran samples, is an
+     error (`HostError::Invalid`, "the move's motors did not start
+     together"): its start reached the device after the stop, past the
+     start tick, so the motors did not move together and no position from
+     the move is a measurement. A member that never ran because its
+     device stopped before its start tick is the usual spread of stop
+     latencies over devices and the outcome stays `Triggered`.
 * Result `TriggeredReport`: `outcome` (`Triggered`, `NotTriggered`,
-  `AlreadyTriggered`, `Fault(f)`, `StopUnconfirmed(devices)` when the
+  `AlreadyTriggered` (nothing moved: the arm was refused, or the trigger
+  fired after the arm but before any member ran a sample of its stream,
+  K-798; in the second case the trigger tick and the stops are kept),
+  `Fault(f)`, `StopUnconfirmed(devices)` when the
   trigger fired but a motor device recorded no real stop, or
   `StoppedAtDeadline` when members were still moving at the hard deadline
   and the stop of step 7 stopped them), `recovered` leftovers, the sensor's
@@ -681,7 +704,11 @@ in every group path. `Halt` now additionally disarms all groups.
   tick, zero overshoot, both members same sample, outside motor undisturbed);
   relayed trigger (latency vs injected 2.5 ms, overshoot = latency x speed,
   reference vs ground truth, duplicate and stale stops after disarm);
-  end of travel; already triggered; sensor device vanishing; host relay
+  end of travel; already triggered; a trigger between the arm and the
+  stream starts (`AlreadyTriggered`, K-798: starts refused, one taken up
+  and stopped before its start tick, one accepted and dropped before
+  take-up with the device's motion context held off); a start refused
+  after another member ran (an error, K-798); sensor device vanishing; host relay
   loss; trigger at the first microstep; trigger racing the end of travel;
   spanning group without hub; every stop lost (keepalive fault, motors
   stop near the trigger, not at end of travel); first stop lost (resent,

@@ -244,7 +244,11 @@ pub enum Outcome {
     Triggered,
     /// Full travel without a trigger (not a fault).
     NotTriggered,
-    /// The condition held at arm time; nothing moved.
+    /// Nothing moved: the condition held at arm time (the arm was
+    /// refused; no trigger tick, no stops), or the trigger fired after the
+    /// arm but before any member ran a sample of its stream (K-798: the
+    /// trigger tick and the stops are reported, every motor is at its
+    /// start, and [`TriggeredReport::late_steps`] is `None`).
     AlreadyTriggered,
     /// A device faulted (for example [`FaultCode::KeepaliveLost`]).
     /// The fault stays latched on the device.
@@ -281,7 +285,8 @@ pub struct MotorResult {
     /// Position read back after the move (checked bit-exactly against the
     /// mirror).
     pub final_position: RawPosition,
-    /// Samples the device ran.
+    /// Samples the device ran of this move's stream (0 when the stream
+    /// never ran: the device then still reports its previous stream's).
     pub final_stream_ticks: u32,
     /// `final_position - at_trigger`.
     pub overshoot: Option<i128>,
@@ -402,6 +407,12 @@ struct Member {
     mirror: Mirror,
     start_tick: Tick,
     start_position: RawPosition,
+    /// The device's `stream_ticks` before the move (of its previous
+    /// stream): a member whose stream never ran still reports it.
+    start_stream_ticks: u32,
+    /// The device accepted the stream start. It may still have dropped it
+    /// unrun (a stop that came before its motion context took it up).
+    started: bool,
 }
 
 /// Run a triggered move. `devs[i]` is device `i`; when the group spans
@@ -515,6 +526,8 @@ where
             mirror,
             start_tick: 0,
             start_position: p.position,
+            start_stream_ticks: p.stream_ticks,
+            started: false,
         });
     }
     // The sensor device first: the disarm goes out in this order (see
@@ -568,7 +581,8 @@ where
         }
     }
     if wait.already {
-        let motors = read_back(devs, &members, None, false)?;
+        // Refused at arm: nothing was started.
+        let motors = read_back(devs, &members, None, &[])?;
         return Ok(TriggeredReport {
             outcome: Outcome::AlreadyTriggered,
             trigger_tick: None,
@@ -635,10 +649,14 @@ where
         });
     }
     let conv: Vec<Option<f64>> = members.iter().map(|m| to_device(m.device, devs)).collect();
-    let mut motors = read_back(devs, &members, Some(&conv), true)?;
+    let mut motors = read_back(devs, &members, Some(&conv), &stops)?;
     for (r, m) in motors.iter_mut().zip(&members) {
         r.overshoot = r.at_trigger.map(|p| r.final_position - p);
         r.at_trigger_uncertainty = reference_uncertainty.and_then(|u| {
+            if r.final_stream_ticks == 0 {
+                // Never moved: its position at the trigger is exact.
+                return Some(0.0);
+            }
             let speed = speed_at(m, r.trigger_tick?, &devs[m.device])?;
             Some(u.as_secs_f64() * speed)
         });
@@ -667,14 +685,24 @@ where
                 .any(|s| s.device == *d && s.cause != StopCause::Disarm)
         })
         .collect();
+    // The trigger fired after the arm but before any member ran a sample
+    // of its stream (a member device refused its start because the stop
+    // was already in, or stopped it before its start tick): nothing moved,
+    // the same for the caller as a condition that held at arm time
+    // (K-798). The report keeps the trigger tick, which tells the two
+    // apart. Some members ran while others never did is an error
+    // (`read_back`).
+    let nothing_moved = motors.iter().all(|r| r.final_stream_ticks == 0);
     let outcome = match (fault, trigger_tick) {
         (Some(f), _) => Outcome::Fault(f),
         (None, Some(_)) if !unconfirmed.is_empty() => Outcome::StopUnconfirmed(unconfirmed),
+        (None, Some(_)) if nothing_moved => Outcome::AlreadyTriggered,
         (None, Some(_)) => Outcome::Triggered,
         (None, None) if wait_timed_out => Outcome::StoppedAtDeadline,
         (None, None) => Outcome::NotTriggered,
     };
-    let late_steps = trigger_tick.and_then(|_| {
+    let reference = outcome != Outcome::AlreadyTriggered;
+    let late_steps = trigger_tick.filter(|_| reference).and_then(|_| {
         let eddy = matches!(mv.trigger.condition, TriggerCondition::EddyProbe { .. });
         // The sensor's own device counts too when other devices carry
         // motors: its stamp is shifted by its own lag, and the on-time
@@ -994,6 +1022,7 @@ where
         if !queued(r, &d.client, mv.group)? {
             continue;
         }
+        m.started = true;
         for (i, w) in rest.iter().enumerate() {
             let body = EnqueueSegment {
                 motor: m.motor,
@@ -1103,40 +1132,93 @@ where
     }
 }
 
+/// Check a member's read-back against its mirror: `Ok(true)` when the
+/// device ran the move's stream (its position is the mirror's after the
+/// samples it ran), `Ok(false)` when it never ran it. Anything else is a
+/// mismatch.
+///
+/// Never run means refused (`started` false: the device's group was
+/// already stopped), or accepted and dropped by a stop before the motion
+/// context took it up. The device then still reports its previous
+/// stream's sample count, at the start position. The second case is
+/// accepted only with `stopped_before_start` (the device recorded a real
+/// stop of this arming at or before the member's start tick): without that
+/// evidence an unchanged count at the start is read against the mirror as
+/// always, so a device that ran a stream as long as the previous one
+/// without moving is still a mismatch (K-798).
+fn check_member(
+    m: &Member,
+    p: &PositionReport,
+    stopped_before_start: bool,
+) -> Result<bool, HostError> {
+    let unrun = p.position == m.start_position && p.stream_ticks == m.start_stream_ticks;
+    if m.started {
+        if stopped_before_start && unrun {
+            return Ok(false);
+        }
+        match m.mirror.position_at(u64::from(p.stream_ticks)) {
+            Some(mirror) if mirror == p.position => return Ok(true),
+            Some(mirror) => {
+                return Err(HostError::PositionMismatch {
+                    device: p.position,
+                    mirror,
+                    stream_ticks: p.stream_ticks,
+                });
+            }
+            None => return Err(HostError::Invalid("device ran past the mirror".into())),
+        }
+    }
+    if p.position != m.start_position {
+        return Err(HostError::PositionMismatch {
+            device: p.position,
+            mirror: m.start_position,
+            stream_ticks: p.stream_ticks,
+        });
+    }
+    Ok(false)
+}
+
 fn read_back<L: BlockingLink>(
     devs: &mut [Device<L>],
     members: &[Member],
     conv: Option<&[Option<f64>]>,
-    moved: bool,
+    stops: &[DeviceStop],
 ) -> Result<Vec<MotorResult>, HostError>
 where
     L::Error: std::fmt::Debug,
 {
     let mut out = Vec::new();
+    let mut unrun = None;
     for (i, m) in members.iter().enumerate() {
         let d = &mut devs[m.device];
         let p = d
             .client
             .request::<Position>(&GetPosition { motor: m.motor })?
             .map_err(|e| HostError::Invalid(format!("{e:?}")))?;
-        // Nothing was started when the condition held at arm time: the
-        // device still reports its previous stream, and must not have moved.
-        let mirror = if moved {
-            m.mirror
-                .position_at(u64::from(p.stream_ticks))
-                .ok_or_else(|| HostError::Invalid("device ran past the mirror".into()))?
-        } else {
-            m.start_position
-        };
-        if mirror != p.position {
-            return Err(HostError::PositionMismatch {
-                device: p.position,
-                mirror,
-                stream_ticks: p.stream_ticks,
-            });
+        // A member whose stream never ran (nothing started when the
+        // condition held at arm time, or the stop came before its start)
+        // must be where it was; the device's sample count is its previous
+        // stream's (K-798).
+        let stopped_before_start = stops.iter().any(|s| {
+            s.device == m.device
+                && s.cause != StopCause::Disarm
+                && tick_diff(m.start_tick, s.tick) >= 0
+        });
+        let ran = check_member(m, &p, stopped_before_start)?;
+        // Stopped at or before its start tick, a member would not have
+        // moved even if it had run: only one that should have is out of
+        // step with the others.
+        if !ran && !stopped_before_start {
+            unrun.get_or_insert(i);
         }
         let trigger_tick = conv.and_then(|c| c.get(i).copied().flatten());
         let at_trigger = trigger_tick.map(|t| {
+            // No sample ran: the motor was at its start when the trigger
+            // fired (the stop follows the trigger), whatever the clock
+            // conversion says.
+            if !ran || p.stream_ticks == 0 {
+                return m.start_position;
+            }
             // Samples run at start + k * mt (k = 0, 1, ..); the position at
             // tick t is the one after every sample at or before t.
             let mt = f64::from(d.info.caps.motion_tick_ticks.max(1));
@@ -1159,10 +1241,131 @@ where
             trigger_tick,
             at_trigger,
             final_position: p.position,
-            final_stream_ticks: p.stream_ticks,
+            final_stream_ticks: if ran { p.stream_ticks } else { 0 },
             overshoot: None,
             at_trigger_uncertainty: None,
         });
     }
+    // A member that never ran its stream, though its device's stop came
+    // after its start tick, while another ran samples: the motors did not
+    // move together (its start reached the device after the stop, past the
+    // start tick), so the motion was not the planned one and no position
+    // from it is a measurement. Where every member that never ran was
+    // stopped before its start, the others' samples are the usual spread
+    // of stop latencies over devices: a normal trigger.
+    if let Some(i) = unrun
+        && let Some(r) = out.iter().find(|r| r.final_stream_ticks > 0)
+    {
+        let u = &out[i];
+        return Err(HostError::Invalid(format!(
+            "the move's motors did not start together: motor {}/{} ran {} samples, motor {}/{} never ran its stream (refused or dropped after the stop)",
+            r.device, r.motor, r.final_stream_ticks, u.device, u.motor
+        )));
+    }
     Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::motion::segment_from_poly;
+    use kiseki_motion_eval::ONE;
+
+    /// A member at `start` whose previous stream ran `prev` samples, with
+    /// a 100-sample stream of 1 microstep per sample.
+    fn member(start: RawPosition, prev: u32, started: bool) -> Member {
+        let mut mirror = Mirror::new(start);
+        mirror.push(&segment_from_poly(1.0, 0.0, 0.0, 100)).unwrap();
+        Member {
+            device: 0,
+            motor: 0,
+            mirror,
+            start_tick: 0,
+            start_position: start,
+            start_stream_ticks: prev,
+            started,
+        }
+    }
+
+    fn report(position: RawPosition, stream_ticks: u32) -> PositionReport {
+        PositionReport {
+            motor: 0,
+            tick: 0,
+            stream_ticks,
+            last_completed_seq: None,
+            position,
+            moving: false,
+            enabled: true,
+        }
+    }
+
+    const START: RawPosition = -5000 * ONE as RawPosition;
+
+    #[test]
+    fn a_member_that_ran_its_stream_is_checked_against_the_mirror() {
+        let m = member(START, 14241, true);
+        let at = m.mirror.position_at(40).unwrap();
+        assert!(check_member(&m, &report(at, 40), false).unwrap());
+        // No sample run yet (stopped before its start tick).
+        assert!(check_member(&m, &report(START, 0), false).unwrap());
+        assert!(check_member(&m, &report(START, 0), true).unwrap());
+        let e = check_member(&m, &report(at + 1, 40), false).unwrap_err();
+        assert!(matches!(e, HostError::PositionMismatch { .. }), "{e:?}");
+    }
+
+    /// K-798: a start the device refused (the stop was already in) leaves
+    /// the previous stream's sample count, which the new mirror must not
+    /// be read at.
+    #[test]
+    fn a_refused_start_is_checked_against_the_start_position() {
+        let m = member(START, 14241, false);
+        assert!(!check_member(&m, &report(START, 14241), false).unwrap());
+        let e = check_member(&m, &report(START + ONE as RawPosition, 14241), false).unwrap_err();
+        assert!(
+            matches!(e, HostError::PositionMismatch { mirror, .. } if mirror == START),
+            "{e:?}"
+        );
+    }
+
+    /// An accepted start that a stop dropped before the motion context took
+    /// it up: the device still reports the previous stream at the start.
+    /// Accepted as not run only when the device stopped at or before the
+    /// start tick.
+    #[test]
+    fn an_accepted_start_dropped_unrun_counts_as_not_run() {
+        let m = member(START, 14241, true);
+        assert!(!check_member(&m, &report(START, 14241), true).unwrap());
+        // Previous count 60, within the new mirror (which is past the start
+        // there): still not run, not a mismatch.
+        let m = member(START, 60, true);
+        assert!(!check_member(&m, &report(START, 60), true).unwrap());
+        // Without the stop before the start it is read against the mirror.
+        let e = check_member(&m, &report(START, 60), false).unwrap_err();
+        assert!(matches!(e, HostError::PositionMismatch { .. }), "{e:?}");
+        // Moved away from the start with the old count: a mismatch.
+        let e = check_member(&m, &report(START - ONE as RawPosition, 60), true).unwrap_err();
+        assert!(matches!(e, HostError::PositionMismatch { .. }), "{e:?}");
+    }
+
+    /// Review finding: a device that ran a stream as long as the previous
+    /// one but stayed at the start (its position did not follow) is a
+    /// mismatch, not "never ran", when nothing stopped it before its start.
+    #[test]
+    fn an_equal_length_stream_run_in_place_is_a_mismatch() {
+        let m = member(START, 100, true);
+        let e = check_member(&m, &report(START, 100), false).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                HostError::PositionMismatch {
+                    stream_ticks: 100,
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+        // With a stop before the start it is the dropped start.
+        assert!(!check_member(&m, &report(START, 100), true).unwrap());
+    }
 }
