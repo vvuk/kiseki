@@ -22,6 +22,9 @@ representative and machine configs, `PROTOCOL_VERSION`).
   own API documentation and code, and Klipper's `get_status()` object
   shapes, could be read to build `ks-moonraker` (user, 2026-12-13). It is
   **not** standing; Fluidd and Mainsail stayed off-limits.
+- A third-party licence notice that carries its authors' names (as
+  `web/src/lib/ui/LICENSE.md` does) is an accepted exception to "no
+  personal names in files" (user, 2026-12-15).
 - Nothing is released: renames and removals are done at once, with no
   compatibility aliases; the schema hash guards mismatches (user).
 - Job queue, print history and webcams are not core. The daemon core has a
