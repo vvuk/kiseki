@@ -6,21 +6,26 @@
 
 <script lang="ts">
   // Under the top bar on every tab: why the page cannot use the daemon, a
-  // lost connection, a fault with its reason, and the refusal of a request
-  // the shell sent (the emergency stop): refused, or its answer lost with
-  // the connection (it may have reached the daemon), or not sent.
+  // lost connection (or one never made), a fault with its reason, the
+  // config's errors, the daemon's last error, and the refusal of a request
+  // (any tab's or panel's): refused, or its answer lost with the
+  // connection (it may have reached the daemon), or not sent; one line per
+  // method, each kept until dismissed or until that method is sent again.
   import TriangleAlertIcon from '@lucide/svelte/icons/triangle-exclamation-point';
   import WifiOffIcon from '@lucide/svelte/icons/wifi-off';
   import OctagonAlertIcon from '@lucide/svelte/icons/octagon-exclamation-point';
   import XIcon from '@lucide/svelte/icons/x';
   import { clock } from '../monitor/format';
-  import type { MachineObj } from '../api/types';
+  import type { ConfigObj, DaemonObj, MachineObj } from '../api/types';
   import type { App } from './app.svelte';
 
   let { app }: { app: App } = $props();
 
   const machine = $derived(app.objs.get<MachineObj>('machine'));
   const faulted = $derived(app.summary === 'faulted');
+  // The config's errors and the daemon's last error: only while live.
+  const config = $derived(app.live ? app.objs.get<ConfigObj>('config') : null);
+  const lastError = $derived(app.live ? (app.objs.get<DaemonObj>('daemon')?.last_error ?? null) : null);
 </script>
 
 {#if app.problem}
@@ -28,7 +33,15 @@
     <OctagonAlertIcon class="icon" aria-hidden="true" /><span>{app.problem}</span>
   </p>
 {/if}
-{#if app.link === 'reconnecting'}
+{#if app.link === 'reconnecting' && !app.everOpen}
+  <p class="banner warn" role="status" data-testid="banner-link">
+    <WifiOffIcon class="icon" aria-hidden="true" />
+    <span>
+      Cannot connect to the daemon; retrying{app.attempt > 1 ? ` (attempt ${app.attempt})` : ''}. This page talks to
+      <code>ks-printer</code> on the port that served it.
+    </span>
+  </p>
+{:else if app.link === 'reconnecting'}
   <p class="banner warn" role="status" data-testid="banner-link">
     <WifiOffIcon class="icon" aria-hidden="true" />
     <span>
@@ -44,26 +57,40 @@
       <b>Faulted:</b> {machine?.reason ?? 'no reason given'}. Heaters are off and every device is halted.
       {#if machine?.release_in_s != null}The motors are released in {clock(machine.release_in_s)}.{/if}
       {#if machine?.fault_released}The motors are released.{/if}
-      Nothing recovers by itself: fix the cause, then Recover (Control tab).
+      Nothing recovers by itself: fix the cause, then Recover (the Machine panel).
     </span>
   </p>
 {/if}
-{#if app.failure}
-  <p class="banner warn" role="status" data-testid="banner-failure">
+{#if config && !config.ok}
+  <div class="banner fault" role="alert" data-testid="banner-config">
+    <OctagonAlertIcon class="icon" aria-hidden="true" />
+    <span class="grow">
+      The config does not load ({config.file}):
+      <ul>{#each config.errors as e, i (i)}<li>{e}</li>{/each}</ul>
+    </span>
+  </div>
+{/if}
+{#if lastError}
+  <p class="banner warn" role="status" data-testid="banner-last-error">
+    <TriangleAlertIcon class="icon" aria-hidden="true" /><span class="grow">{lastError}</span>
+  </p>
+{/if}
+{#each app.failures as f (f)}
+  <p class="banner warn" role="status" data-testid="banner-failure" data-method={f.method}>
     <TriangleAlertIcon class="icon" aria-hidden="true" />
-    <span class="grow" data-kind={app.failure.kind}>
-      {#if app.failure.kind === 'refused'}
-        Refused: {app.failure.method}: {app.failure.message}
-      {:else if app.failure.kind === 'unanswered'}
-        No answer to {app.failure.method}: {app.failure.message}. It was sent and may or may not have reached the daemon; the state shows
-        whether it did once the connection is back.
+    <span class="grow" data-kind={f.kind}>
+      {#if f.kind === 'refused'}
+        Refused: {f.method}: {f.message}
+      {:else if f.kind === 'unanswered'}
+        No answer to {f.method}: {f.message}. It was sent and may or may not have reached the daemon; the state shows whether it did once
+        the connection is back.
       {:else}
-        Not sent: {app.failure.method}: {app.failure.message}.
+        Not sent: {f.method}: {f.message}.
       {/if}
     </span>
-    <button class="close" onclick={() => (app.failure = null)} aria-label="Dismiss"><XIcon class="size-4" aria-hidden="true" /></button>
+    <button class="close" onclick={() => app.dismiss(f)} aria-label="Dismiss"><XIcon class="size-4" aria-hidden="true" /></button>
   </p>
-{/if}
+{/each}
 
 <style>
   .banner {
@@ -90,6 +117,12 @@
     flex: none;
     margin-top: 1px;
     color: var(--tone);
+  }
+  ul {
+    margin: var(--s1) 0 0;
+    padding-left: var(--s5);
+    font-family: var(--mono);
+    font-size: var(--f-sm);
   }
   .grow {
     flex: 1;

@@ -24,9 +24,23 @@ export type Want = Record<string, string[] | null>;
 /** The request function of an [`ApiClient`] (a fake in tests). */
 export type Call = <M extends Method>(method: M, params: Methods[M]['params']) => Promise<Methods[M]['result']>;
 
+/** The fields held per id (null: every field), or `all` (the selection
+ *  was `*`): what the snapshot in force answered for. */
+export type Coverage = ReadonlyMap<string, readonly string[] | null> | 'all';
+
+/** `have` (fields held) answers `need` (fields wanted): every field, or
+ *  each wanted path held itself or under a held parent. */
+export function covers(have: readonly string[] | null, need: readonly string[] | null): boolean {
+  if (have === null) return true;
+  if (need === null) return false;
+  return need.every((n) => have.some((h) => n === h || n.startsWith(h + '.')));
+}
+
 /** One immutable look at the objects held: replaced whole on every
  *  change, so a page can keep it in `$state.raw`. */
 export class Objects {
+  private narrowed = new WeakMap<Want, Objects>();
+
   constructor(
     /** The model's generation (null before the first snapshot). */
     readonly generation: number | null,
@@ -38,7 +52,37 @@ export class Objects {
     /** Whether this look came from a snapshot (a subscribe answer), not a
      *  delta: a value already there when the page subscribed. */
     readonly snapshot: boolean = false,
+    /** The fields the values hold per id (the selection of the snapshot
+     *  in force). */
+    private readonly covered: Coverage = new Map(),
   ) {}
+
+  /** Only the objects `want` names, each only once it holds every field
+   *  `want` asks for. A part of the page reads this, not the whole look:
+   *  while a new want's snapshot is on its way the store still holds the
+   *  old selection's objects, some with fewer fields (another part's
+   *  field-limited want); an object is never handed out partial, it is
+   *  absent until its fields arrive. */
+  narrow(want: Want): Objects {
+    const hit = this.narrowed.get(want);
+    if (hit) return hit;
+    const keys = Object.entries(want);
+    const keep = (id: string): boolean => {
+      let named = false;
+      for (const [k, f] of keys) {
+        if (!(k === '*' || k === id || (k.endsWith('.*') && id.startsWith(k.slice(0, -1))))) continue;
+        named = true;
+        const have = this.covered === 'all' ? null : this.covered.get(id);
+        if (have === undefined || !covers(have, f)) return false;
+      }
+      return named;
+    };
+    const ids = this.ids.filter(keep);
+    const values = new Map(ids.map((id) => [id, this.values.get(id)!]));
+    const out = new Objects(this.generation, this.seq, values, ids, this.snapshot, this.covered);
+    this.narrowed.set(want, out);
+    return out;
+  }
 
   /** The object `id` (its selected fields), or null. */
   get<T>(id: string): T | null {
@@ -98,6 +142,16 @@ export function selection(wants: Iterable<Want>, list: ObjectsListResult): Selec
   return out;
 }
 
+/** A selection as a key that does not depend on the order the wants
+ *  came in (a part remounted is the same selection). */
+function keyOf(sel: Selection): string {
+  return JSON.stringify(
+    Object.keys(sel)
+      .sort()
+      .map((id) => [id, sel[id] === null ? null : [...sel[id]].sort()]),
+  );
+}
+
 /** The job's object as the `JobStatus` the pages show (null: no job). */
 export function jobStatus(j: JobObj | null): JobStatus | null {
   if (!j || j.state === 'none') return null;
@@ -135,10 +189,18 @@ export class ObjectStore {
   private list: ObjectsListResult | null = null;
   private values = new Map<string, ObjectValue>();
   private order: string[] = [];
+  /** The fields `values` hold: the selection the snapshot in force
+   *  answered (the values stay those until the next snapshot: deltas of a
+   *  selection being replaced are dropped). */
+  private covered: Coverage = new Map();
   private generation: number | null = null;
   private seq = 0;
   /** The selection subscribed (JSON), null when none. */
   private subscribed: string | null = null;
+  /** The selection of the subscribe in flight (JSON), null when none. */
+  private pending: string | null = null;
+  /** A sync is queued for the end of this task (`later`). */
+  private queued = false;
   private connected = false;
   /** Counts every sync started; an older one's answers are dropped. */
   private token = 0;
@@ -156,12 +218,26 @@ export class ObjectStore {
   /** Follow `want` for `owner` (replaces that owner's want). */
   want(owner: string, want: Want): void {
     this.wants.set(owner, want);
-    void this.sync(false);
+    this.later();
   }
 
   /** `owner` follows nothing any more. */
   drop(owner: string): void {
-    if (this.wants.delete(owner)) void this.sync(false);
+    if (this.wants.delete(owner)) this.later();
+  }
+
+  /** One sync for every want change in this task (a tab mounting eight
+   *  panels subscribes once, not eight times). */
+  private later(): void {
+    // The values in force no longer answer every want: not live from now
+    // (a part reading `live` waits), the subscribe follows.
+    if (this.connected && this.live && this.list && keyOf(selection(this.wants.values(), this.list)) !== this.subscribed) this.set({ live: false });
+    if (this.queued) return;
+    this.queued = true;
+    queueMicrotask(() => {
+      // A sync started since read the wants as they are now.
+      if (this.queued) void this.sync(false);
+    });
   }
 
   /** A (new) connection said hello: list and subscribe again. The values
@@ -182,6 +258,7 @@ export class ObjectStore {
     this.connected = false;
     this.token++;
     this.subscribed = null;
+    this.pending = null;
     this.clearRetry();
     this.retries = 0;
     this.set({ live: false });
@@ -217,7 +294,15 @@ export class ObjectStore {
   }
 
   private async sync(relist: boolean): Promise<void> {
+    this.queued = false;
     if (!this.connected) return;
+    // Nothing new: the selection is the one subscribed, live or with its
+    // answer on the way (checked before the token moves, so that answer
+    // still counts).
+    if (!relist && this.list && this.timer === null) {
+      const key = keyOf(selection(this.wants.values(), this.list));
+      if (key === this.subscribed && (this.live || this.pending === key)) return;
+    }
     this.clearRetry();
     const t = ++this.token;
     try {
@@ -227,25 +312,28 @@ export class ObjectStore {
         this.list = l;
       }
       const sel = selection(this.wants.values(), this.list);
-      const key = JSON.stringify(sel);
+      const key = keyOf(sel);
       if (key === this.subscribed && this.live && !relist) return;
       if (Object.keys(sel).length === 0) {
         if (this.subscribed !== null) await this.call('objects.unsubscribe', {});
         if (t !== this.token) return;
         this.subscribed = null;
-        this.snapshot({ seq: this.seq, generation: this.list.generation, objects: {} });
+        this.snapshot({ seq: this.seq, generation: this.list.generation, objects: {} }, {});
         return;
       }
       // Deltas of the old selection that arrive before the answer are
       // dropped: the answer's full values replace them. Mark the selection
       // before the await, so a drop while it is in flight still unsubscribes.
       this.subscribed = key;
+      this.pending = key;
       this.set({ live: false });
       const r = await this.call('objects.subscribe', { select: sel });
       if (t !== this.token) return;
-      this.snapshot(r);
+      this.pending = null;
+      this.snapshot(r, sel);
     } catch (e) {
       if (t !== this.token) return;
+      this.pending = null;
       // A refused or failed list or subscribe while the connection is up:
       // the set of objects may have changed between the list and the
       // subscribe, so list again after a bounded backoff. The error stays
@@ -261,7 +349,8 @@ export class ObjectStore {
     }
   }
 
-  private snapshot(r: ObjectsGetResult): void {
+  private snapshot(r: ObjectsGetResult, sel: Selection): void {
+    this.covered = '*' in sel ? 'all' : new Map(Object.entries(sel));
     const values = new Map(Object.entries(r.objects));
     const listed = (this.list?.objects ?? []).map((o) => o.id).filter((id) => values.has(id));
     this.order = [...listed, ...[...values.keys()].filter((id) => !listed.includes(id))];
@@ -291,7 +380,7 @@ export class ObjectStore {
   }
 
   private publish(snapshot = false): void {
-    this.view = new Objects(this.generation, this.seq, this.values, this.order, snapshot);
+    this.view = new Objects(this.generation, this.seq, this.values, this.order, snapshot, this.covered);
     this.changed();
   }
 }

@@ -9,10 +9,11 @@
   // move the nozzle down to the bed, confirm. Every step is taken from the
   // daemon's objects.
   import { onDestroy, onMount } from 'svelte';
+  import { useApp } from '../shell/app.svelte';
   import { clock, dash, fmt } from '../monitor/format';
   import { EddyCalView, Z_DOWN, Z_UP, zLabel, type EddyStep } from './eddy.svelte';
 
-  let { view = new EddyCalView(), autostart = true }: { view?: EddyCalView; autostart?: boolean } = $props();
+  let { view = new EddyCalView(useApp()), autostart = true }: { view?: EddyCalView; autostart?: boolean } = $props();
   onMount(() => {
     if (autostart) view.start();
   });

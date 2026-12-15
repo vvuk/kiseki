@@ -7,16 +7,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import fixture from '../api/fixture.json';
-import { ApiClient } from '../api/client';
 import { delta, serve } from '../api/objects-testkit';
 import { FakeSocket } from '../calibration/testkit';
 import FactorControls from './FactorControls.svelte';
-import { ControlView } from './view.svelte';
+import { openApp } from '../shell/app-testkit';
 
+const WANT = { factors: null };
 const tick = () => new Promise<void>((r) => queueMicrotask(r));
 // Fake timers after the page is up (the test kit waits on real ones).
 const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-const mounted: { c: object; view: ControlView }[] = [];
+const mounted: { c: object; view: { stop(): void } }[] = [];
 afterEach(() => {
   vi.useRealTimers();
   for (const m of mounted.splice(0)) {
@@ -28,14 +28,21 @@ afterEach(() => {
 
 async function page(enabled = true) {
   const s = new FakeSocket();
-  const view = new ControlView((h) => new ApiClient(h, 'ws://test/api/ws', () => s));
-  view.start();
-  s.onopen?.();
-  s.push(fixture.hello);
+  const view = openApp(s);
+  view.attach({}, WANT);
   await serve(s);
   const target = document.createElement('div');
   document.body.appendChild(target);
-  const c = mount(FactorControls, { target, props: { view, enabled } });
+  const c = mount(FactorControls, {
+    target,
+    props: {
+      app: view,
+      get objs() {
+        return view.objs.narrow(WANT);
+      },
+      enabled,
+    },
+  });
   mounted.push({ c, view });
   flushSync();
   const q = (id: string) => target.querySelector<HTMLInputElement>(`[data-testid="${id}"]`)!;
@@ -166,7 +173,7 @@ describe('factor controls', () => {
     await tick();
     flushSync();
     expect(p.q('flow-slider').value).toBe('105');
-    expect(p.view.failure).toMatch(/factors.set: state/);
+    expect(`${p.view.failure?.method}: ${p.view.failure?.message}`).toMatch(/factors.set: state/);
   });
 
   it('is disabled when the state does not enable it', async () => {

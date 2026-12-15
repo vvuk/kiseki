@@ -596,7 +596,7 @@ describe('the object model (ksk-ehyq)', () => {
     for (const s of r.sockets) {
       expect(s.of('subscribe').map((q) => q.params)).toEqual([{ topics: ['event', 'console'] }]);
       expect(s.of('state.get')).toEqual([]);
-      expect(s.of('objects.subscribe').map((q) => q.params)).toEqual([{ select: RESONANCE_WANT }]);
+      expect(s.of('objects.subscribe').map((q) => q.params)).toEqual([{ select: expect.objectContaining(RESONANCE_WANT) }]);
     }
     r.view.stop();
   });

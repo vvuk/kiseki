@@ -1,0 +1,291 @@
+<!--
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+-->
+
+<script lang="ts">
+  // The frame around every panel: the header (the drag handle in edit
+  // mode), the title and the panel's own line, "values not live", the
+  // basic/advanced switch (only where a panel has both), maximise (Esc
+  // returns), a menu, remove in edit mode, and an error boundary: a panel
+  // that throws shows its error here and the rest of the tab keeps
+  // working. The frame registers the panel type's wants while mounted.
+  import { onDestroy, untrack } from 'svelte';
+  import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
+  import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
+  import Minimize2Icon from '@lucide/svelte/icons/minimize-2';
+  import XIcon from '@lucide/svelte/icons/x';
+  import * as Menu from '$lib/ui/dropdown-menu';
+  import { NO_OBJECTS } from '../api/objects';
+  import { provideFault, type App } from '../shell/app.svelte';
+  import { AsideSlot, provideAside } from './aside.svelte';
+  import type { PanelPlace } from './layout';
+  import type { PanelDef } from './types';
+
+  let {
+    app,
+    def,
+    place,
+    editing = false,
+    maximised = false,
+    onmaximise,
+    onremove,
+    onview,
+    onoptions,
+  }: {
+    app: App;
+    /** Null: a type this page does not know (kept, shown as a placeholder). */
+    def: PanelDef | null;
+    place: PanelPlace;
+    editing?: boolean;
+    maximised?: boolean;
+    onmaximise?: (on: boolean) => void;
+    onremove?: () => void;
+    onview?: (v: 'basic' | 'advanced') => void;
+    onoptions?: (o: Record<string, unknown>) => void;
+  } = $props();
+
+  const aside = new AsideSlot();
+  provideAside(aside);
+  // A part the panel attached (a model's connection callback) that threw:
+  // shown here like an error of the panel's own rendering.
+  let fault = $state<{ e: unknown } | null>(null);
+  provideFault((e) => (fault = { e }));
+
+  // The panel's wants, for as long as it is mounted (a frame's type and
+  // connection never change: the grid keys frames by panel id).
+  const detach = untrack(() => (def ? app.attach({}, def.want) : () => {}));
+  onDestroy(() => detach());
+  // What the panel may read: its want's objects, complete or absent.
+  const objs = $derived(def ? app.objs.narrow(def.want) : NO_OBJECTS);
+
+  let bw = $state(0);
+  let bh = $state(0);
+  const size = $derived({ w: place.w, h: place.h, px: { w: bw, h: bh } });
+  const options = $derived({ ...(def?.defaults ?? {}), ...place.options });
+  const title = $derived(def?.title ?? `Unknown panel: ${place.type}`);
+  const headId = $derived(`ph-${place.id}`);
+
+  function key(e: KeyboardEvent) {
+    if (maximised && e.key === 'Escape') onmaximise?.(false);
+  }
+</script>
+
+<svelte:window onkeydown={key} />
+
+<section class="frame" class:editing aria-labelledby={headId} data-testid="panel" data-type={place.type} data-id={place.id}>
+  <header class="panel-head" data-testid="panel-head">
+    <h2 id={headId} title={title}>{title}</h2>
+    {#if aside.snippet}<div class="aside">{@render aside.snippet()}</div>{/if}
+    <span class="spacer"></span>
+    {#if def && !app.panelsLive}
+      <span class="stale" role="status" title={app.staleWhy ?? ''} data-testid="panel-stale">values not live</span>
+    {/if}
+    {#if def?.hasAdvanced}
+      <div class="switch" role="radiogroup" aria-label="View">
+        <button role="radio" aria-checked={place.view === 'basic'} onclick={() => onview?.('basic')}>Basic</button>
+        <button role="radio" aria-checked={place.view === 'advanced'} onclick={() => onview?.('advanced')}>Advanced</button>
+      </div>
+    {/if}
+    {#if editing}
+      <button class="icon" onclick={() => onremove?.()} title="Remove this panel from the tab" aria-label={`Remove ${title}`} data-testid="panel-remove">
+        <XIcon class="size-4" aria-hidden="true" />
+      </button>
+    {:else}
+      <button
+        class="icon"
+        onclick={() => onmaximise?.(!maximised)}
+        title={maximised ? 'Back to the tab (Esc)' : 'Fill the tab with this panel (Esc returns)'}
+        aria-label={maximised ? `Restore ${title}` : `Maximise ${title}`}
+        data-testid="panel-maximise"
+      >
+        {#if maximised}<Minimize2Icon class="size-4" aria-hidden="true" />{:else}<Maximize2Icon class="size-4" aria-hidden="true" />{/if}
+      </button>
+      <Menu.Root>
+        <Menu.Trigger class="icon" aria-label={`${title}: menu`} data-testid="panel-menu"><EllipsisIcon class="size-4" aria-hidden="true" /></Menu.Trigger>
+        <Menu.Content align="end" class="w-52">
+          <Menu.Item onSelect={() => onmaximise?.(!maximised)}>{maximised ? 'Back to the tab' : 'Maximise'}</Menu.Item>
+          {#if def?.hasAdvanced}
+            <Menu.Item onSelect={() => onview?.(place.view === 'basic' ? 'advanced' : 'basic')}>{place.view === 'basic' ? 'Advanced view' : 'Basic view'}</Menu.Item>
+          {/if}
+          <Menu.Separator />
+          <Menu.Label class="text-xs font-normal text-text-3">Edit layout to move, resize or remove</Menu.Label>
+        </Menu.Content>
+      </Menu.Root>
+    {/if}
+  </header>
+  <div class="body" bind:clientWidth={bw} bind:clientHeight={bh}>
+    {#if def && fault}
+      <div class="broken" role="alert" data-testid="panel-error">
+        <p><b>This panel stopped:</b> {fault.e instanceof Error ? fault.e.message : String(fault.e)}</p>
+        <p class="muted">The rest of the tab works. Reload the page or try again.</p>
+        <button onclick={() => (fault = null)}>Try again</button>
+      </div>
+    {:else if def}
+      <svelte:boundary onerror={(e) => console.error(`panel ${place.type}:`, e)}>
+        <def.component {app} {objs} view={place.view} {options} setOptions={(o) => onoptions?.(o)} {size} />
+        {#snippet failed(error, reset)}
+          <div class="broken" role="alert" data-testid="panel-error">
+            <p><b>This panel stopped:</b> {error instanceof Error ? error.message : String(error)}</p>
+            <p class="muted">The rest of the tab works. Reload the page or try again.</p>
+            <button onclick={reset}>Try again</button>
+          </div>
+        {/snippet}
+      </svelte:boundary>
+    {:else}
+      <div class="unknown" data-testid="panel-unknown">
+        <p>This page does not know the panel type <code>{place.type}</code> (a newer version's?).</p>
+        <p class="muted">It stays in the layout as it is; remove it in edit mode if it is not wanted.</p>
+      </div>
+    {/if}
+  </div>
+</section>
+
+<style>
+  .frame {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--panel-radius, var(--r));
+    box-shadow: var(--shadow);
+    min-width: 0;
+    overflow: hidden;
+  }
+  .frame.editing {
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    padding: 6px var(--s2) 6px var(--s4);
+    min-height: 40px;
+    border-bottom: 1px solid var(--grid);
+    flex: none;
+    min-width: 0;
+  }
+  .editing header {
+    cursor: move;
+    background: var(--accent-soft);
+    touch-action: none;
+  }
+  h2 {
+    margin: 0;
+    font-size: var(--f-md);
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .aside {
+    font-size: var(--f-sm);
+    color: var(--text-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .spacer {
+    flex: 1;
+  }
+  .stale {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--warn) 50%, var(--border));
+    color: var(--warn);
+    white-space: nowrap;
+    flex: none;
+  }
+  .switch {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    overflow: hidden;
+    flex: none;
+  }
+  .switch button {
+    border: 0;
+    background: transparent;
+    padding: 2px 8px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .switch button[aria-checked='true'] {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  header :global(.icon) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    cursor: pointer;
+    flex: none;
+  }
+  header :global(.icon:hover),
+  header :global(.icon[aria-expanded='true']) {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+  .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--s3) var(--s4) var(--s4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--s3);
+    container: panel / inline-size;
+  }
+  .broken,
+  .unknown {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+    font-size: var(--f-sm);
+  }
+  .broken p,
+  .unknown p {
+    margin: 0;
+  }
+  .broken {
+    color: var(--fault);
+  }
+  .muted {
+    color: var(--text-3);
+  }
+  .broken button {
+    align-self: flex-start;
+    font: inherit;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+  @media (max-width: 560px) {
+    header {
+      padding-left: var(--s3);
+    }
+    .body {
+      padding: var(--s3);
+    }
+  }
+</style>

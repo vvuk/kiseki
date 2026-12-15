@@ -17,8 +17,8 @@
 // A running measurement is the queue's running command
 // (`daemon.queue_running == "resonance.measure"`), whoever started it; its progress
 // is the `resonance` progress events.
-import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
-import { NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
+import { ApiFailure, apiProblem, type ApiClient, type Link } from '../api/client';
+import { NO_OBJECTS, type ObjectStore, type Objects, type Want } from '../api/objects';
 import type {
   DaemonObj,
   Hello,
@@ -34,7 +34,7 @@ import type {
   Summary,
   ToolheadObj,
 } from '../api/types';
-import { auth } from '../auth.svelte';
+import type { App } from '../shell/app.svelte';
 
 export type Axis = 'x' | 'y';
 export const AXES: readonly Axis[] = ['x', 'y'];
@@ -250,40 +250,37 @@ export class ResonanceView {
   /** The results are still to be read on this connection. */
   private unread = false;
 
-  constructor(
-    make: (h: Handlers) => ApiClient = (h) => new ApiClient(h),
-    private authLost: () => void = () => auth.lost(),
-  ) {
-    this.client = make({
-      hello: (h) => this.onHello(h),
-      note: (n) => this.onNote(n),
-      change: () => {
-        this.link = this.client.link;
-        this.attempt = this.client.attempt;
-        if (this.link !== 'open') {
-          this.current = false;
-          this.store.disconnect();
-        }
-      },
-      closed: () => this.authLost(),
-    });
-    this.store = new ObjectStore(
-      (m, p) => this.client.call(m, p),
-      () => this.onObjects(),
-    );
-    this.store.want('resonance', RESONANCE_WANT);
+  private detach: (() => void) | null = null;
+
+  /** On the app's one connection (`App`): the wants join its
+   *  subscription while the page is open; the `event` and `console`
+   *  topics are the app's (G-code run by any client moves the toolhead). */
+  constructor(readonly app: App) {
+    this.client = app.client;
+    this.store = app.store;
   }
 
   start(): void {
-    // `console`: G-code run by any client moves the toolhead.
-    this.client.subscribe(['event', 'console']);
-    this.client.start();
+    if (this.detach) return;
+    this.detach = this.app.attach(
+      {
+        hello: (h) => this.onHello(h),
+        note: (n) => this.onNote(n),
+        change: () => {
+          this.link = this.app.link;
+          this.attempt = this.app.attempt;
+          if (this.link !== 'open') this.current = false;
+        },
+        objects: () => this.onObjects(),
+      },
+      RESONANCE_WANT,
+    );
   }
 
   stop(): void {
     for (const a of AXES) clearTimeout(this.expiry[a]?.timer);
-    this.client.stop();
-    this.store.disconnect();
+    this.detach?.();
+    this.detach = null;
   }
 
   get linked(): boolean {
@@ -396,11 +393,10 @@ export class ResonanceView {
     this.last = null;
     this.progress = [];
     this.unread = true;
-    this.store.connect();
   }
 
   onNote(n: Notification): void {
-    if (n.topic === 'objects') this.store.onDelta(n.data);
+    if (n.topic === 'objects') return;
     else if (n.topic === 'console') this.drop('G-code was run');
     else if (n.topic !== 'event') return;
     else if (n.data.progress === 'resonance') {

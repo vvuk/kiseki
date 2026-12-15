@@ -14,10 +14,13 @@
 // subscribes again and the user presses again. An answer never comes
 // before the objects it changed (the daemon sends this connection's delta
 // first), so nothing is read again after a request.
-import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
-import { NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
-import type { DaemonObj, EddyAcceptResult, EddyCalibrationObj, Hello, MachineObj, Method, Methods, Notification, ToolheadObj } from '../api/types';
-import { auth } from '../auth.svelte';
+//
+// It runs on the app's one connection (`App`): its wants join the app's
+// subscription while the page is open.
+import { ApiFailure, apiProblem, type ApiClient, type Link } from '../api/client';
+import { NO_OBJECTS, type ObjectStore, type Objects, type Want } from '../api/objects';
+import type { DaemonObj, EddyAcceptResult, EddyCalibrationObj, Hello, MachineObj, Method, Methods, ToolheadObj } from '../api/types';
+import type { App } from '../shell/app.svelte';
 
 /** The steps of the procedure. */
 export type EddyStep =
@@ -89,35 +92,35 @@ export class EddyCalView {
   accepted = $state.raw<EddyAcceptResult | null>(null);
   resultDone = $state(false);
 
+  private detach: (() => void) | null = null;
+
   constructor(
-    make: (h: Handlers) => ApiClient = (h) => new ApiClient(h),
+    readonly app: App,
     private now: () => number = () => Date.now(),
-    private authLost: () => void = () => auth.lost(),
   ) {
-    this.client = make({
-      hello: (h) => this.onHello(h),
-      note: (n) => this.onNote(n),
-      change: () => {
-        this.link = this.client.link;
-        this.attempt = this.client.attempt;
-        if (this.link !== 'open') this.store.disconnect();
-      },
-      closed: () => this.authLost(),
-    });
-    this.store = new ObjectStore(
-      (m, p) => this.client.call(m, p),
-      () => this.onObjects(),
-    );
-    this.store.want('eddy', EDDY_WANT);
+    this.client = app.client;
+    this.store = app.store;
   }
 
+  /** Join the app's connection: the wants, then its hello and objects. */
   start(): void {
-    this.client.start();
+    if (this.detach) return;
+    this.detach = this.app.attach(
+      {
+        hello: (h) => this.onHello(h),
+        change: () => {
+          this.link = this.app.link;
+          this.attempt = this.app.attempt;
+        },
+        objects: () => this.onObjects(),
+      },
+      EDDY_WANT,
+    );
   }
 
   stop(): void {
-    this.client.stop();
-    this.store.disconnect();
+    this.detach?.();
+    this.detach = null;
   }
 
   /** The eddy calibration object; null without an eddy probe or a
@@ -183,23 +186,21 @@ export class EddyCalView {
     this.hello = h;
     this.problem = apiProblem(h);
     if (this.pending === null) this.pending = 'objects.subscribe';
-    this.store.connect();
-  }
-
-  onNote(n: Notification): void {
-    if (n.topic === 'objects') this.store.onDelta(n.data);
   }
 
   private onObjects(): void {
     this.storeLive = this.store.live;
     this.storeError = this.store.error;
     if (this.store.live && this.pending === 'objects.subscribe') this.pending = null;
-    if (this.store.view === this.objs) return;
+    // Only what this page's want has been answered for (an object some
+    // other part follows with fewer fields is absent until then).
+    const view = this.store.view.narrow(EDDY_WANT);
+    if (view === this.objs) return;
     // A snapshot (a subscribe answer) never tells a reading's age: the
     // reading was already there when the page subscribed.
-    const first = this.objs.generation === null || this.store.view.snapshot;
+    const first = this.objs.generation === null || view.snapshot;
     const prev = this.eddy;
-    this.objs = this.store.view;
+    this.objs = view;
     this.changedAt = this.now();
     const e = this.eddy;
     if (e?.last_reading_t_s !== prev?.last_reading_t_s) this.readingAt = first || e?.last_reading_t_s == null ? null : this.changedAt;

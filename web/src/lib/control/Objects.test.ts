@@ -7,18 +7,20 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import fixture from '../api/fixture.json';
-import { ApiClient } from '../api/client';
 import { delta, jobObj, serve } from '../api/objects-testkit';
 import type { JobObject, JobObjectsResult, JobStatus, StateDoc } from '../api/types';
 import { FakeSocket } from '../calibration/testkit';
 import Objects from './Objects.svelte';
-import { ControlView } from './view.svelte';
+import { openApp } from '../shell/app-testkit';
+import { ExcludeModel } from './exclude.svelte';
 
+/** What the panel says with no labelled objects to show. */
+const NONE = 'No labelled objects: a job whose file labels its objects shows them here, to exclude one.';
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const base = fixture.results['state.get'] as unknown as StateDoc;
 const jobBase = fixture.notifications.job.data;
 
-const mounted: { c: object; view: ControlView }[] = [];
+const mounted: { c: object; view: { stop(): void } }[] = [];
 afterEach(() => {
   for (const m of mounted.splice(0)) {
     void unmount(m.c);
@@ -29,15 +31,14 @@ afterEach(() => {
 
 async function page() {
   const s = new FakeSocket();
-  const view = new ControlView((h) => new ApiClient(h, 'ws://test/api/ws', () => s));
+  const app = openApp(s);
+  const view = new ExcludeModel(app);
   view.start();
-  s.onopen?.();
-  s.push(fixture.hello);
   await serve(s, { job: jobObj(null) });
   const target = document.createElement('div');
   document.body.appendChild(target);
   const c = mount(Objects, { target, props: { view } });
-  mounted.push({ c, view });
+  mounted.push({ c, view: { stop: () => (view.stop(), app.stop()) } });
   const q = (id: string) => target.querySelector<HTMLElement>(`[data-testid="${id}"]`);
   const qa = (id: string) => [...target.querySelectorAll<HTMLElement>(`[data-testid="${id}"]`)];
   return { s, view, target, q, qa };
@@ -81,12 +82,12 @@ describe('objects panel: when it shows', () => {
     await tick();
     flushSync();
     expect(p.s.sent.filter((r) => r.method === 'job.objects')).toEqual([]);
-    expect(p.target.textContent).toBe('');
+    expect(p.target.textContent).toBe(NONE);
     p.s.push(delta({ job: jobWith({ object_count: 0, current_object: null }) }));
     await tick();
     flushSync();
     expect(p.s.sent.filter((r) => r.method === 'job.objects')).toEqual([]);
-    expect(p.target.textContent).toBe('');
+    expect(p.target.textContent).toBe(NONE);
     expect(p.view.objectsError).toBeNull();
   });
 
@@ -97,7 +98,7 @@ describe('objects panel: when it shows', () => {
     expect(items(p).length).toBe(3);
     p.s.push(delta({ job: jobWith(null) }));
     flushSync();
-    expect(p.target.textContent).toBe('');
+    expect(p.target.textContent).toBe(NONE);
     expect(p.view.objects).toBeNull();
   });
 });
@@ -226,7 +227,10 @@ describe('objects panel: select and confirm', () => {
     p.s.refuse('job.exclude_object', 'state', 'the job has changed since the object list was read');
     await tick();
     flushSync();
-    expect(p.q('objects-error')!.textContent).toContain('the job has changed since the object list was read');
+    // In the shell's banner (the app's failures), not the panel: it is
+    // shown even if the panel is gone by then.
+    expect(p.view.app.failure).toMatchObject({ kind: 'refused', method: 'job.exclude_object' });
+    expect(p.view.app.failure?.message).toContain('the job has changed since the object list was read');
     expect(p.s.of('job.objects').length).toBe(2);
     expect(p.q('confirm')).toBeNull();
     expect(p.s.of('job.exclude_object').length).toBe(1);
@@ -269,7 +273,7 @@ describe('objects panel: refresh', () => {
     p.s.refuse('job.objects', 'state', 'no job');
     await tick();
     flushSync();
-    expect(p.target.textContent).toBe('');
+    expect(p.target.textContent).toBe(NONE);
   });
 });
 
@@ -324,7 +328,7 @@ describe('objects panel: a pick is bound to the list it was made on', () => {
     await tick();
     flushSync();
     expect(p.view.objects).toBeNull();
-    expect(p.target.textContent).toBe('');
+    expect(p.target.textContent).toBe(NONE);
     await answerList(p, plate2('i-2', [150, 60]));
     expect(p.view.objects?.job).toBe('i-2');
     // A reply for a job the status no longer names is dropped even when it is the newest read.

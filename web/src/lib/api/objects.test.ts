@@ -307,3 +307,58 @@ describe('object helpers', () => {
     expect(sparse.excluded_objects).toEqual([]);
   });
 });
+
+describe('object store: what a reader is handed', () => {
+  it('an object held with fewer fields than a want asks for is absent from that want until its snapshot', async () => {
+    const { store, f } = await rig({ toolhead: ['homed'], daemon: ['summary'] });
+    const jog = { toolhead: ['homed'] };
+    const machine = { toolhead: null, daemon: null };
+    expect(store.view.narrow(jog).get('toolhead')).toEqual({ homed: (ALL.toolhead as unknown as ToolheadObj).homed });
+    store.want('machine', machine);
+    // Not live from the moment the want is there.
+    expect(store.live).toBe(false);
+    await tick();
+    // The held `toolhead` has `homed` only: Machine is not handed it.
+    expect(store.view.narrow(machine).get('toolhead')).toBeNull();
+    expect(store.view.narrow(machine).get('daemon')).toBeNull();
+    expect(store.view.narrow(jog).get('toolhead')).not.toBeNull();
+    const sub = f.last('objects.subscribe');
+    sub.resolve({ seq: 12, generation: LIST.generation, objects: pick(ALL, (sub.params as { select: Record<string, string[] | null> }).select) });
+    await tick();
+    expect(store.view.narrow(machine).get<ToolheadObj>('toolhead')?.live_position).toEqual((ALL.toolhead as unknown as ToolheadObj).live_position);
+    // Only what the want names.
+    expect(store.view.narrow(jog).get('daemon')).toBeNull();
+    // The same look narrowed twice is the same object (a page can compare).
+    expect(store.view.narrow(jog)).toBe(store.view.narrow(jog));
+  });
+
+  it('collections and nested paths: a member is handed out when its fields cover the want', async () => {
+    const { store } = await rig({ 'heaters.*': ['temp'], toolhead: ['live_position'] });
+    expect(store.view.narrow({ 'heaters.*': ['temp'] }).members('heaters').length).toBeGreaterThan(0);
+    expect(store.view.narrow({ 'heaters.*': ['temp', 'target'] }).members('heaters')).toEqual([]);
+    expect(store.view.narrow({ toolhead: ['live_position.x'] }).get('toolhead')).not.toBeNull();
+    expect(store.view.narrow({ '*': null }).ids).toEqual([]);
+  });
+
+  it('subscribes once for wants changed together, and not again for the selection in flight', async () => {
+    const { store, f } = await rig({ daemon: ['summary'] });
+    const before = f.open('objects.subscribe').length;
+    store.want('a', { toolhead: null });
+    store.want('b', { job: null });
+    store.want('c', { toolhead: ['homed'] });
+    await tick();
+    expect(f.open('objects.subscribe').length).toBe(before + 1);
+    // A part remounted with the same want while the answer is on its
+    // way, and the same selection asked for again: nothing new is sent.
+    store.drop('a');
+    store.want('a', { toolhead: null });
+    await tick();
+    store.want('b', { job: null });
+    await tick();
+    expect(f.open('objects.subscribe').length).toBe(before + 1);
+    const sub = f.last('objects.subscribe');
+    sub.resolve({ seq: 12, generation: LIST.generation, objects: pick(ALL, (sub.params as { select: Record<string, string[] | null> }).select) });
+    await tick();
+    expect(store.live).toBe(true);
+  });
+});

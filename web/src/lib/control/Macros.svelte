@@ -8,11 +8,11 @@
   // The config's visible macros as buttons; one with parameters opens a
   // small form first. A run is a console line (`gcode.run`), shown in the
   // shared console like a typed one.
-  import Panel from '../monitor/Panel.svelte';
+  import Aside from '../panels/Aside.svelte';
   import type { MacroInfo } from '../api/types';
-  import type { ControlView } from './view.svelte';
+  import type { MacrosModel } from './macros.svelte';
 
-  let { view, enabled }: { view: ControlView; enabled: boolean } = $props();
+  let { view, enabled }: { view: MacrosModel; enabled: boolean } = $props();
 
   const shown = $derived(view.macros.filter((m) => m.visible));
   /** The macro whose form is open. */
@@ -21,7 +21,7 @@
 
   function click(m: MacroInfo) {
     if (m.params.length === 0) {
-      void view.runMacro(m, {});
+      void view.run(m, {});
       return;
     }
     if (open === m.name) {
@@ -34,14 +34,13 @@
 
   function submit(e: SubmitEvent, m: MacroInfo) {
     e.preventDefault();
-    void view.runMacro(m, values);
+    void view.run(m, values);
     open = null;
   }
 </script>
 
 {#if shown.length}
-  <Panel title="Macros" span={12}>
-    {#snippet aside()}<span>run as console lines</span>{/snippet}
+  <Aside><span>run as console lines</span></Aside>
     <div class="row">
       {#each shown as m (m.name)}
         <button class:on={open === m.name} disabled={!enabled} title={m.description} onclick={() => click(m)}>{m.name}{m.params.length ? '…' : ''}</button>
@@ -80,7 +79,8 @@
         </form>
       {/if}
     {/each}
-  </Panel>
+{:else}
+  <p class="muted none">No visible macros in the config.</p>
 {/if}
 
 <style>

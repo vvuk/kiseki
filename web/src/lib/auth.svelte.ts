@@ -126,6 +126,9 @@ export class Auth {
   /** A connection or request was refused or lost: the token may have been
    *  removed; ask again (the login form follows if it was). */
   lost(): void {
+    // While `/api/auth` itself gives no answer, its own paced retry asks
+    // again: a socket failing every few seconds adds no requests.
+    if (this.timer) return;
     void this.check();
   }}
 

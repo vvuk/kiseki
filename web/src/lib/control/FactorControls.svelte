@@ -9,17 +9,21 @@
      only, never while dragging; the number shown is the `factors` object's,
      not the slider's position. -->
 <script lang="ts">
-  import type { ControlView } from './view.svelte';
+  import type { App } from '../shell/app.svelte';
+  import type { Objects } from '../api/objects';
+  import { Actions } from './actions';
   import type { FactorsObj } from '../api/types';
   import { FACTOR_MAX, FACTOR_MIN, FACTOR_STEP } from './controls';
   import ReleaseSlider from './ReleaseSlider.svelte';
 
-  let { view, enabled }: { view: ControlView; enabled: boolean } = $props();
+  // `objs`: the panel's own objects (`factors` complete or absent).
+  let { app, objs, enabled }: { app: App; objs: Objects; enabled: boolean } = $props();
+  const act = $derived(new Actions(app));
 
   type Key = 'speed' | 'flow';
   const KEYS = [['speed', 'Speed'], ['flow', 'Flow']] as const;
 
-  const factors = $derived(view.objs.get<FactorsObj>('factors'));
+  const factors = $derived(objs.get<FactorsObj>('factors'));
   const outside = (key: Key) => {
     const v = factors?.[key];
     return v !== undefined && (v < FACTOR_MIN || v > FACTOR_MAX);
@@ -35,7 +39,7 @@
         min={FACTOR_MIN}
         max={FACTOR_MAX}
         step={FACTOR_STEP}
-        send={(v) => view.setFactors({ [key]: v })}
+        send={(v) => act.setFactors({ [key]: v })}
         label={`${key} factor, %`}
         valuetext={(t) => (outside(key) ? `${factors?.[key]} %, outside the slider's range` : `${t} %`)}
         testid={`${key}-slider`}

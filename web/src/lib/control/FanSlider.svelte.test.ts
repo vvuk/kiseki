@@ -8,16 +8,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import fixture from '../api/fixture.json';
-import { ApiClient } from '../api/client';
 import { ALL, delta, serve } from '../api/objects-testkit';
 import { FakeSocket } from '../calibration/testkit';
 import type { FanObj } from '../api/types';
 import FanSlider from './FanSlider.svelte';
-import { ControlView } from './view.svelte';
+import { openApp } from '../shell/app-testkit';
 
+const WANT = { 'fans.*': null };
 const tick = () => new Promise<void>((r) => queueMicrotask(r));
 const fakeTimers = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-const mounted: { c: object; view: ControlView }[] = [];
+const mounted: { c: object; view: { stop(): void } }[] = [];
 afterEach(() => {
   vi.useRealTimers();
   for (const m of mounted.splice(0)) {
@@ -33,14 +33,12 @@ const BASE = ALL['fans.part'] as unknown as FanObj;
  *  the store, re-read on every delta. `rule` null: set by hand. */
 async function page(over: Partial<FanObj> = {}, enabled = true) {
   const s = new FakeSocket();
-  const view = new ControlView((h) => new ApiClient(h, 'ws://test/api/ws', () => s));
-  view.start();
-  s.onopen?.();
-  s.push(fixture.hello);
+  const view = openApp(s);
+  view.attach({}, WANT);
   await serve(s, { 'fans.part': { ...BASE, rule: null, ...over } as never });
   const target = document.createElement('div');
   document.body.appendChild(target);
-  const props = $state({ view, name: 'part', fan: view.objs.get<FanObj>('fans.part')!, enabled });
+  const props = $state({ app: view, name: 'part', fan: view.objs.get<FanObj>('fans.part')!, enabled });
   const c = mount(FanSlider, { target, props });
   mounted.push({ c, view });
   flushSync();
@@ -139,7 +137,7 @@ describe('fan slider', () => {
     await tick();
     flushSync();
     expect(p.q().value).toBe('50');
-    expect(p.view.failure).toMatch(/fan.set: refused/);
+    expect(`${p.view.failure?.method}: ${p.view.failure?.message}`).toMatch(/fan.set: refused/);
   });
 
   it('shows a held fan at the duty it runs at', async () => {

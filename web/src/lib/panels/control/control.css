@@ -1,0 +1,290 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* The control panels' shared look (stage 1: the old control page's
+   rules, unchanged, under `.cp`; the redesign is stage 2). A child
+   component with its own look (a slider, the factors) sits in `.own`,
+   which these rules leave alone, as the old page's scoped styles did. */
+.cp {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+/* In a panel the console, the events and the files fill the panel's
+   height instead of a fixed one. */
+.cp .fill:not(.own *) {
+  flex: 1 1 auto;
+  min-height: 80px;
+  height: auto;
+  max-height: none;
+}
+.cp .chip:not(.own *) {
+    font-size: var(--f-sm);
+    padding: 2px var(--s2);
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--text-2);
+    white-space: nowrap;
+}
+.cp .chip.ok:not(.own *) {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+}
+.cp .chip.warn:not(.own *) {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+}
+.cp .chip.fault:not(.own *) {
+    color: var(--fault);
+    border-color: color-mix(in srgb, var(--fault) 50%, var(--border));
+}
+.cp button:not(.own *),
+.cp input:not(.own *) {
+    font: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px var(--s3);
+    min-height: 34px;
+}
+.cp button:not(.own *) {
+    cursor: pointer;
+    white-space: nowrap;
+}
+.cp a.button:not(.own *) {
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px var(--s3);
+    text-decoration: none;
+    font-size: var(--f-sm);
+}
+.cp a.button:not(.own *):hover {
+    background: var(--surface-2);
+}
+.cp .set form:not(.own *) {
+    display: flex;
+    gap: var(--s1);
+}
+.cp input.target:not(.own *) {
+    width: 6ch;
+}
+.cp .pick:not(.own *) {
+    font-size: var(--f-sm);
+    color: var(--text-2);
+}
+.cp .pick input:not(.own *) {
+    min-height: 0;
+}
+.cp .jog:not(.own *) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s4);
+    align-items: center;
+    margin-top: var(--s3);
+}
+.cp .pad:not(.own *) {
+    display: grid;
+    grid-template-areas: '. yp .' 'xm . xp' '. ym .';
+    gap: var(--s1);
+}
+.cp .col:not(.own *) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s1);
+}
+.cp button:not(.own *):hover:not(:disabled) {
+    background: var(--surface-2);
+}
+.cp button:not(.own *):disabled {
+    color: var(--text-3);
+    cursor: not-allowed;
+}
+.cp button.primary:not(.own *):not(:disabled) {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+.cp .row:not(.own *) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+    align-items: center;
+}
+.cp .grow:not(.own *) {
+    flex: 1 1 200px;
+    min-width: 0;
+    display: flex;
+}
+.cp .grow > :not(.own *):not(.sr-only) {
+    width: 100%;
+}
+.cp input:not(.own *) {
+    font-family: var(--mono);
+}
+.cp .pos:not(.own *) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--s2);
+    margin: 0;
+}
+.cp .pos div:not(.own *) {
+    background: var(--surface-2);
+    border-radius: 6px;
+    padding: var(--s2) var(--s3);
+}
+.cp dt:not(.own *) {
+    font-size: var(--f-sm);
+    color: var(--text-2);
+}
+.cp dd:not(.own *) {
+    margin: 0;
+    font-size: var(--f-lg);
+}
+.cp table:not(.own *) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--f-md);
+}
+.cp th:not(.own *) {
+    text-align: left;
+    font-weight: 500;
+    font-size: var(--f-sm);
+    color: var(--text-2);
+}
+.cp th:not(.own *),
+.cp td:not(.own *) {
+    padding: var(--s1) var(--s2) var(--s1) 0;
+    border-bottom: 1px solid var(--grid);
+}
+.cp th.num:not(.own *),
+.cp td.num:not(.own *) {
+    text-align: right;
+}
+.cp progress:not(.own *) {
+    width: 100%;
+    height: 10px;
+    accent-color: var(--accent);
+}
+.cp .jobline:not(.own *),
+.cp .stats:not(.own *),
+.cp .reason:not(.own *),
+.cp .empty:not(.own *) {
+    margin: 0;
+}
+.cp .stats:not(.own *) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s1) var(--s4);
+    color: var(--text-2);
+    font-size: var(--f-sm);
+}
+.cp .reason:not(.own *) {
+    color: var(--fault);
+    font-size: var(--f-sm);
+    overflow-wrap: anywhere;
+}
+.cp .empty:not(.own *),
+.cp .muted:not(.own *) {
+    color: var(--text-3);
+    font-size: var(--f-sm);
+}
+.cp .muted:not(.own *) {
+    margin: 0;
+}
+.cp .files:not(.own *) {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 16rem;
+    overflow-y: auto;
+}
+.cp .files li:not(.own *) {
+    display: flex;
+    align-items: center;
+    gap: var(--s2);
+    padding: var(--s1) 0;
+    border-bottom: 1px solid var(--line, transparent);
+}
+.cp .files .name:not(.own *) {
+    flex: 1;
+    overflow-wrap: anywhere;
+}
+.cp .files .size:not(.own *) {
+    color: var(--text-2);
+    font-size: var(--f-sm);
+}
+.cp .console:not(.own *),
+.cp .events:not(.own *) {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    font-size: var(--f-sm);
+}
+.cp .console:not(.own *) {
+    height: 260px;
+    background: var(--surface-2);
+    border-radius: 6px;
+    padding: var(--s2);
+}
+.cp .events:not(.own *) {
+    max-height: 320px;
+}
+.cp .console li:not(.own *),
+.cp .events li:not(.own *) {
+    display: flex;
+    gap: var(--s3);
+    padding: 2px 0;
+}
+.cp .t:not(.own *) {
+    color: var(--text-3);
+    flex: none;
+    min-width: 4ch;
+    text-align: right;
+}
+.cp .body:not(.own *) {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+.cp code:not(.own *) {
+    font-family: var(--mono);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+.cp .in:not(.own *) {
+    color: var(--text);
+}
+.cp .other .in:not(.own *) {
+    color: var(--text-2);
+}
+.cp .out:not(.own *) {
+    color: var(--text-2);
+}
+.cp .err:not(.own *) {
+    color: var(--fault);
+}
+.cp .cut:not(.own *) {
+    color: var(--text-3);
+}
+.cp .lvl:not(.own *) {
+    flex: none;
+    min-width: 5ch;
+    color: var(--text-2);
+}
+.cp .events .warn .lvl:not(.own *) {
+    color: var(--warn);
+}
+.cp .events .error .lvl:not(.own *),
+.cp .events .error .msg:not(.own *) {
+    color: var(--fault);
+}
+.cp .msg:not(.own *) {
+    overflow-wrap: anywhere;
+}

@@ -9,6 +9,7 @@
   // heater, the devices, settings, log out and the emergency stop.
   import OctagonXIcon from '@lucide/svelte/icons/octagon-x';
   import LogOutIcon from '@lucide/svelte/icons/log-out';
+  import PencilIcon from '@lucide/svelte/icons/pencil';
   import * as Tooltip from '$lib/ui/tooltip';
   import SettingsMenu from './SettingsMenu.svelte';
   import { devices, heaterChips, pill, type Tone } from './status';
@@ -16,13 +17,21 @@
   import type { Theme } from '../theme.svelte';
   import type { Prefs } from './prefs.svelte';
   import type { Auth } from '../auth.svelte';
+  import type { LayoutStore } from '../panels/store.svelte';
 
-  let { app, theme, prefs, auth }: { app: App; theme: Theme; prefs: Prefs; auth: Auth } = $props();
+  let {
+    app,
+    theme,
+    prefs,
+    auth,
+    layouts = null,
+    layoutTab = null,
+  }: { app: App; theme: Theme; prefs: Prefs; auth: Auth; layouts?: LayoutStore | null; layoutTab?: string | null } = $props();
 
   // Logged out (the login form shows; the app's link is closed): no
   // printer state at all, and the stop says why it cannot send.
   const st = $derived(
-    auth.needed ? { label: 'Not logged in', detail: null, tone: 'off' as Tone } : pill(app.link, app.objs, app.live, app.storeError),
+    auth.needed ? { label: 'Not logged in', detail: null, tone: 'off' as Tone } : pill(app.link, app.objs, app.live, app.storeError, app.everOpen),
   );
   // Heaters and devices only while live: never the last connection's.
   const chips = $derived(app.live ? heaterChips(app.objs) : []);
@@ -99,6 +108,11 @@
   {/if}
 
   <div class="tools">
+    {#if layouts && layoutTab && !layouts.editing}
+      <button class="edit-btn" onclick={() => layouts.edit(layoutTab)} title="Arrange this tab's panels: move, resize, add, remove" data-testid="edit-layout">
+        <PencilIcon class="size-4" aria-hidden="true" /><span class="etext">Edit layout</span>
+      </button>
+    {/if}
     <SettingsMenu {theme} {prefs} />
     {#if loggedIn}
       <button
@@ -137,7 +151,9 @@
     border-bottom: 1px solid var(--border);
     position: sticky;
     top: 0;
-    z-index: 30;
+    /* Above everything on the page, a panel being dragged included
+       (gridstack lifts it to 10000): the stop is never covered. */
+    z-index: 10001;
   }
   .brand {
     display: inline-flex;
@@ -294,6 +310,26 @@
     gap: var(--s1);
     flex: none;
   }
+  .edit-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--control-h);
+    padding: 0 10px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .edit-btn:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
   .icon-btn {
     display: inline-flex;
     align-items: center;
@@ -342,6 +378,9 @@
     display: none;
   }
   @media (max-width: 1279px) {
+    .etext {
+      display: none;
+    }
     .devs .dtext {
       display: none;
     }

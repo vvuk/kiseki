@@ -1,0 +1,298 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Dashboard's layout in a real browser (jsdom has no layout, so no
+// drag): outside edit mode a drag on a panel header moves nothing; in edit
+// mode a panel is dragged by its header and resized by its corner with
+// the mouse, Save writes the document (`localStorage` `kiseki.layout`) and
+// a reload shows it; a "fit" rows tab fills the window; a panel is
+// maximised. Then: a panel dragged in from the library with the mouse; a
+// panel removed and Cancel (it comes back working); a column change: the
+// screen in edit mode is the draft, Save stores it, a reload shows the
+// same, and Cancel of a column change restores the screen exactly.
+// Screenshots of each step go to OUTDIR.
+//
+// The library drag uses the real (CDP) mouse. gridstack's drag-in sends a
+// bubbling CustomEvent named `dragstart` from the library item when its
+// own mouse drag starts; Playwright's Chromium mouse takes any such event
+// for the start of a native HTML5 drag and waits for the browser's drag
+// data, which never comes, so `mouse.move` hangs (a browser driven by a
+// person has no such wait). The page here stops that CustomEvent at the
+// window before Playwright's listener sees it; native drag events pass.
+//   node scripts/layout-check.mjs URL OUTDIR
+// Needs a Chromium (as scripts/shots.mjs). Exit status 1 when a check fails.
+import { chromium } from 'playwright-core';
+import { existsSync, mkdirSync } from 'node:fs';
+
+const [url = 'http://127.0.0.1:8795/', out = 'layout-shots'] = process.argv.slice(2);
+mkdirSync(out, { recursive: true });
+const exe = process.env.CHROMIUM ?? (existsSync('/snap/bin/chromium') ? '/snap/bin/chromium' : undefined);
+const browser = await chromium.launch({ executablePath: exe, headless: true });
+let failed = 0;
+const check = (ok, what) => {
+  if (!ok) failed++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+};
+const T = (id) => `[data-testid="${id}"]`;
+const stored = (page) => page.evaluate(() => localStorage.getItem('kiseki.layout'));
+const placeOf = (page, id) =>
+  page.evaluate((id) => {
+    const d = JSON.parse(localStorage.getItem('kiseki.layout') ?? 'null');
+    return d?.tabs?.[0]?.panels?.find((p) => p.id === id) ?? null;
+  }, id);
+const box = (page, id) => page.locator(`[data-panel="${id}"]`).boundingBox();
+/** A panel's place in the page (not the viewport). */
+const pagePos = (page, id) =>
+  page.evaluate((id) => {
+    const r = document.querySelector(`[data-panel="${id}"]`).getBoundingClientRect();
+    return { x: Math.round(r.x + scrollX), y: Math.round(r.y + scrollY), w: Math.round(r.width), h: Math.round(r.height) };
+  }, id);
+
+/** The panels' places as drawn, in cells of the grid (from their boxes
+ *  inside the grid element), and how far the boxes are off whole cells. */
+const drawn = (page) =>
+  page.evaluate(() => {
+    const g = document.querySelector('[data-testid="grid"]');
+    const gr = g.getBoundingClientRect();
+    const cols = Number(g.dataset.columns);
+    const row = Number(g.dataset.rowPx);
+    const cw = gr.width / cols;
+    let off = 0;
+    const cells = {};
+    for (const el of g.querySelectorAll('[data-panel]')) {
+      const r = el.getBoundingClientRect();
+      const v = [(r.left - gr.left) / cw, (r.top - gr.top) / row, r.width / cw, r.height / row];
+      cells[el.dataset.panel] = v.map(Math.round);
+      off = Math.max(off, ...v.map((x) => Math.abs(x - Math.round(x))));
+    }
+    return { cols, cells, off: Math.round(off * 100) / 100 };
+  });
+const docCells = (panels) => Object.fromEntries(panels.map((p) => [p.id, [p.x, p.y, p.w, p.h]]));
+const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+
+for (const scheme of ['dark', 'light']) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: scheme });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => {
+    failed++;
+    console.log(`page error: ${e.message}`);
+  });
+  await page.goto(url + '#/dashboard');
+  await page.waitForSelector(T('panel'));
+  await page.waitForTimeout(2500);
+  await page.evaluate(() => localStorage.removeItem('kiseki.layout'));
+  await page.reload();
+  await page.waitForSelector('.grid-stack-static');
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: `${out}/dashboard-${scheme}.png`, fullPage: true });
+
+  if (scheme === 'dark') {
+    // Outside edit mode a drag on a header moves nothing.
+    await page.locator(`[data-panel="jog"]`).scrollIntoViewIfNeeded();
+    const before = await pagePos(page, 'jog');
+    const h = await page.locator(`[data-panel="jog"] ${T('panel-head')}`).boundingBox();
+    await page.mouse.move(h.x + 80, h.y + h.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(h.x + 400, h.y + 200, { steps: 12 });
+    await page.mouse.up();
+    await page.waitForTimeout(300);
+    const after = await pagePos(page, 'jog');
+    check(before.x === after.x && before.y === after.y && (await stored(page)) === null, `outside edit mode a header drag moves nothing (${JSON.stringify(before)} -> ${JSON.stringify(after)})`);
+
+    // Edit mode: drag Jog to the right of Files' row end, resize Events.
+    await page.click(T('edit-layout'));
+    await page.click(T('library-toggle'));
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${out}/edit-library-${scheme}.png`, fullPage: false });
+    await page.click(T('library-toggle'));
+    // Jog to the free cells right of Events' row: hold it over there.
+    await page.locator(`[data-panel="jog"]`).scrollIntoViewIfNeeded();
+    const jog = await page.locator(`[data-panel="jog"] ${T('panel-head')}`).boundingBox();
+    // Move Jog by its header: about seven columns right, three rows down.
+    await page.mouse.move(jog.x + 60, jog.y + jog.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(jog.x + 120, jog.y + 60, { steps: 6 });
+    await page.mouse.move(jog.x + 60 + 700, jog.y + jog.height / 2 + 270, { steps: 20 });
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    await page.locator(`[data-panel="events"]`).scrollIntoViewIfNeeded();
+    // Resize Events by its bottom-right corner: two columns narrower, taller.
+    await page.hover(`[data-panel="events"]`);
+    const ev = await box(page, 'events');
+    const handle = page.locator('[data-panel="events"] > .ui-resizable-se');
+    const hb = await handle.boundingBox();
+    check(!!hb, `resize handle shown in edit mode (${JSON.stringify(hb)})`);
+    if (hb) {
+      const col = ev.width / 5;
+      await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(hb.x - col * 2, hb.y + 100, { steps: 6 });
+      await page.mouse.move(hb.x - col * 2 + 4, hb.y + 2 * 88 + 4, { steps: 10 });
+      await page.waitForTimeout(200);
+      await page.mouse.up();
+      await page.waitForTimeout(400);
+    }
+    await page.screenshot({ path: `${out}/edit-moved-${scheme}.png`, fullPage: true });
+    check((await stored(page)) === null, 'nothing is stored before Save');
+    await page.click(T('layout-save'));
+    await page.waitForTimeout(300);
+    const j = await placeOf(page, 'jog');
+    const e = await placeOf(page, 'events');
+    check(!!j && !(j.x === 0 && j.y === 11), `Save stored the moved Jog: ${JSON.stringify(j && { x: j.x, y: j.y, w: j.w, h: j.h })} (was 0,11 5x4)`);
+    check(!!e && e.w === 3 && e.h > 5, `Save stored the resized Events: ${JSON.stringify(e && { x: e.x, y: e.y, w: e.w, h: e.h })} (was 7,17 5x5)`);
+    await page.reload();
+    await page.waitForSelector('.grid-stack-static');
+    await page.waitForTimeout(1500);
+    const eb = await box(page, 'events');
+    const jb = await pagePos(page, 'jog');
+    check(Math.abs(eb.height - e.h * 88) < 4 && jb.x > 500, `after a reload Events is ${e.h} rows high (${Math.round(eb.height)} px) and Jog is where it was put (x ${jb.x} px)`);
+    await page.screenshot({ path: `${out}/after-reload-${scheme}.png`, fullPage: true });
+
+    // Maximise the console, then Esc.
+    await page.locator(`[data-panel="console"] ${T('panel-maximise')}`).click();
+    await page.waitForTimeout(300);
+    const m = await box(page, 'console');
+    const bar = await page.locator(T('top-bar')).boundingBox();
+    check(m.width > 1200 && m.y >= bar.y + bar.height, `maximised console fills the tab under the top bar (${Math.round(m.width)}x${Math.round(m.height)} at y ${Math.round(m.y)})`);
+    await page.screenshot({ path: `${out}/maximised-${scheme}.png` });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    const r = await box(page, 'console');
+    check(r.width < 1200, `Esc returns the console to its place (${Math.round(r.width)} px wide)`);
+
+    // A "fit" tab: 6 columns, 5 rows fitted to the window.
+    await page.click(T('edit-layout'));
+    await page.locator(T('grid-columns')).fill('6');
+    await page.locator(T('grid-columns')).dispatchEvent('change');
+    await page.selectOption(T('grid-rows-mode'), 'fit');
+    await page.locator(T('grid-rows-count')).fill('5');
+    await page.locator(T('grid-rows-count')).dispatchEvent('change');
+    await page.click(T('layout-save'));
+    await page.waitForTimeout(800);
+    const fit = await page.evaluate(() => {
+      const g = document.querySelector('[data-testid="grid"]');
+      return { row: Number(g.dataset.rowPx), top: g.getBoundingClientRect().top, h: window.innerHeight };
+    });
+    check(Math.abs(fit.row * 5 - (fit.h - fit.top - 16)) < 6, `fit rows: 5 x ${fit.row} px fill ${Math.round(fit.h - fit.top)} px under the bar`);
+    await page.screenshot({ path: `${out}/fit-rows-${scheme}.png` });
+    await page.setViewportSize({ width: 1440, height: 700 });
+    await page.waitForTimeout(500);
+    const fit2 = await page.evaluate(() => Number(document.querySelector('[data-testid="grid"]').dataset.rowPx));
+    check(fit2 < fit.row, `fit rows follow the window: ${fit.row} -> ${fit2} px`);
+    await page.screenshot({ path: `${out}/fit-rows-short-${scheme}.png` });
+  } else {
+    await page.click(T('edit-layout'));
+    await page.click(T('library-toggle'));
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${out}/edit-library-${scheme}.png`, fullPage: false });
+    await page.click(T('layout-cancel'));
+    await page.locator(`[data-panel="machine"] ${T('panel-maximise')}`).click();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${out}/maximised-${scheme}.png` });
+  }
+  await page.evaluate(() => localStorage.removeItem('kiseki.layout'));
+  await ctx.close();
+}
+
+// The library drag, remove and Cancel, and the column count.
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
+  const page = await ctx.newPage();
+  await page.addInitScript(() =>
+    window.addEventListener(
+      'dragstart',
+      (e) => {
+        if (e instanceof CustomEvent) e.stopImmediatePropagation();
+      },
+      true,
+    ),
+  );
+  page.on('pageerror', (e) => {
+    failed++;
+    console.log(`page error: ${e.message}`);
+  });
+  await page.goto(url + '#/dashboard');
+  await page.waitForSelector(T('panel'));
+  await page.evaluate(() => localStorage.removeItem('kiseki.layout'));
+  await page.reload();
+  await page.waitForSelector('.grid-stack-static');
+  await page.waitForTimeout(1500);
+  const reference = await drawn(page);
+
+  // Drag Events in from the library and drop it on the grid.
+  await page.click(T('edit-layout'));
+  await page.click(T('library-toggle'));
+  await page.waitForTimeout(400);
+  const n0 = await page.locator(T('panel')).count();
+  const item = await page.locator('.lib-item[data-type="events"]').boundingBox();
+  const grid = await page.locator(T('grid')).boundingBox();
+  await page.mouse.move(item.x + 30, item.y + 10);
+  await page.mouse.down();
+  const moved = await Promise.race([
+    page.mouse.move(grid.x + 300, grid.y + 200, { steps: 15 }).then(() => true),
+    page.waitForTimeout(5000).then(() => false),
+  ]);
+  await page.mouse.move(grid.x + 310, grid.y + 210, { steps: 3 });
+  await page.mouse.up();
+  await page.waitForTimeout(600);
+  const n1 = await page.locator(T('panel')).count();
+  const added = await page.locator('[data-panel="events-1"]').count();
+  check(moved && n1 === n0 + 1 && added === 1, `library drag with the mouse adds a panel (${n0} -> ${n1}, events-1 ${added ? 'shown' : 'missing'})`);
+  await page.screenshot({ path: `${out}/library-drag-dark.png` });
+  await page.click(T('layout-cancel'));
+  await page.waitForTimeout(400);
+  check((await page.locator(T('panel')).count()) === n0, 'Cancel takes the dragged-in panel away');
+
+  // Remove Machine, Cancel: it comes back working (its own values).
+  await page.click(T('edit-layout'));
+  await page.locator(`[data-panel="machine"] ${T('panel-remove')}`).click();
+  await page.waitForTimeout(1200);
+  await page.click(T('layout-cancel'));
+  await page.waitForTimeout(1500);
+  const errs = await page.locator(T('panel-error')).count();
+  const recover = await page.locator('[data-panel="machine"] button', { hasText: 'Recover' }).count();
+  const allOff = await page.locator('[data-panel="machine"] button', { hasText: 'All heaters off' }).count();
+  check(errs === 0 && recover === 1 && allOff === 1, `Machine after remove and Cancel: ${errs} panel error(s), Recover ${recover}, All heaters off ${allOff}`);
+  await page.locator('[data-panel="machine"]').screenshot({ path: `${out}/machine-after-remove-cancel-dark.png` });
+
+  // Columns 12 -> 5, Cancel: the screen is the reference again.
+  const columns = async (n) => {
+    await page.locator(T('grid-columns')).fill(String(n));
+    await page.locator(T('grid-columns')).dispatchEvent('change');
+    await page.waitForFunction((n) => document.querySelector('[data-testid="grid"]')?.dataset.columns === String(n), n);
+    await page.waitForTimeout(800);
+  };
+  await page.click(T('edit-layout'));
+  await columns(5);
+  const five = await drawn(page);
+  await page.click(T('layout-cancel'));
+  await page.waitForTimeout(800);
+  const back = await drawn(page);
+  check(same(back.cells, reference.cells) && back.off < 0.05, `columns 12 -> 5, Cancel: the screen is as before (${back.cols} columns, off whole cells ${back.off}); at 5 it was ${JSON.stringify(five.cells.machine)} for Machine`);
+
+  // Columns 12 -> 6: what edit mode shows is what Save stores and what a
+  // reload shows.
+  await page.click(T('edit-layout'));
+  await columns(6);
+  const edit = await drawn(page);
+  await page.screenshot({ path: `${out}/columns-6-edit-dark.png`, fullPage: true });
+  await page.click(T('layout-save'));
+  await page.waitForTimeout(500);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('kiseki.layout')).tabs[0].panels);
+  const overlap = saved.some((a, i) => saved.some((b, k) => i !== k && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h));
+  check(same(edit.cells, docCells(saved)) && edit.off < 0.05 && !overlap, `columns 6: the edit screen is the stored document (no overlap ${!overlap}; off whole cells ${edit.off})`);
+  await page.reload();
+  await page.waitForSelector('.grid-stack-static');
+  await page.waitForTimeout(1500);
+  const reloaded = await drawn(page);
+  await page.screenshot({ path: `${out}/columns-6-reload-dark.png`, fullPage: true });
+  check(same(reloaded.cells, edit.cells) && reloaded.cols === 6, `columns 6: a reload shows the same places (${JSON.stringify(reloaded.cells)})`);
+  await page.evaluate(() => localStorage.removeItem('kiseki.layout'));
+  await ctx.close();
+}
+
+await browser.close();
+console.log(failed ? `${failed} check(s) failed` : 'all checks passed');
+process.exit(failed ? 1 : 0);

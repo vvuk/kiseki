@@ -5,7 +5,8 @@
 // Test helpers for the calibration view tests: a fake socket, the
 // objects the eddy page follows, and a connected view.
 import fixture from '../api/fixture.json';
-import { ApiClient, type SocketLike } from '../api/client';
+import type { SocketLike } from '../api/client';
+import { testApp } from '../shell/app-testkit';
 import { ALL, delta, serve } from '../api/objects-testkit';
 import type { AxesBool, EddyCalibrationObj, MachineObj, ObjectValue, Summary, ToolheadObj } from '../api/types';
 import { EddyCalView } from './eddy.svelte';
@@ -62,20 +63,18 @@ export const tick = () => new Promise((r) => setTimeout(r, 0));
 
 export function rig(now?: () => number) {
   const sockets: FakeSocket[] = [];
-  const view = new EddyCalView(
-    (h) =>
-      new ApiClient(h, 'ws://test/api/ws', () => {
-        const s = new FakeSocket();
-        sockets.push(s);
-        return s;
-      }),
-    now,
-  );
+  const app = testApp(() => {
+    const s = new FakeSocket();
+    sockets.push(s);
+    return s;
+  });
+  const view = new EddyCalView(app, now);
+  app.start();
   view.start();
   const s = sockets[0];
   s.onopen?.();
   s.push(fixture.hello);
-  return { view, s, sockets };
+  return { view, app, s, sockets };
 }
 
 const served = new WeakSet<FakeSocket>();

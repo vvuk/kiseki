@@ -5,13 +5,14 @@
 import type { Component } from 'svelte';
 import ActivityIcon from '@lucide/svelte/icons/activity';
 import CrosshairIcon from '@lucide/svelte/icons/crosshair';
-import SlidersIcon from '@lucide/svelte/icons/sliders-horizontal';
+import LayoutGridIcon from '@lucide/svelte/icons/layout-grid';
 import Calibration from './routes/Calibration.svelte';
-import Control from './routes/Control.svelte';
+import Dashboard from './routes/Dashboard.svelte';
 import Monitor from './routes/Monitor.svelte';
 
-/** The app's tabs (stage 0: the three existing pages, fixed). The
- *  monitor and the control page talk to `ks-printer` on the port that
+/** The app's tabs: the Dashboard (a grid of panels from the layout
+ *  document) and, fixed full-page tabs until stage 3, the monitor and
+ *  the calibration page. Each talks to `ks-printer` on the port that
  *  served the page; the configuration front end is added here as a
  *  further entry. */
 export interface Route {
@@ -20,10 +21,14 @@ export interface Route {
   component: Component;
   /** A Lucide icon (imported one by one: only those used are bundled). */
   icon: Component;
+  /** Its layout tab id, when the tab is a grid of panels (Edit layout). */
+  layout?: string;
+  /** Older paths that lead here. */
+  aliases?: string[];
 }
 
 export const routes: Route[] = [
   { path: '/monitor', label: 'Monitor', component: Monitor, icon: ActivityIcon },
-  { path: '/control', label: 'Control', component: Control, icon: SlidersIcon },
+  { path: '/dashboard', label: 'Dashboard', component: Dashboard, icon: LayoutGridIcon, layout: 'dashboard', aliases: ['/control'] },
   { path: '/calibration', label: 'Calibration', component: Calibration, icon: CrosshairIcon },
 ];

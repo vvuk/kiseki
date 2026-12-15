@@ -10,13 +10,14 @@
   // config text and "apply now". The daemon owns the measurement and its
   // numbers; this page shows them.
   import { onDestroy, onMount } from 'svelte';
+  import { useApp } from '../shell/app.svelte';
   import { fmt } from '../monitor/format';
   import type { ResonanceResult } from '../api/types';
   import ResonancePlot from './ResonancePlot.svelte';
   import { hasMissing, plotModel } from './resonance-plot';
   import { AXES, CHECK_TTL_MS, ResonanceView, lastView, pctText, type Axis } from './resonance.svelte';
 
-  let { view = new ResonanceView(), autostart = true }: { view?: ResonanceView; autostart?: boolean } = $props();
+  let { view = new ResonanceView(useApp()), autostart = true }: { view?: ResonanceView; autostart?: boolean } = $props();
   onMount(() => {
     if (autostart) view.start();
   });

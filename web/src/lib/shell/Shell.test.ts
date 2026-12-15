@@ -100,10 +100,10 @@ async function push(s: FakeSocket, changed: Record<string, ObjectValue>, more: {
 }
 
 describe('Shell', () => {
-  it('follows what the top bar shows, and nothing more', async () => {
+  it('follows what the top bar and the banner show, and nothing more', async () => {
     const { s } = await shell();
     const sub = s.last('objects.subscribe').params as { select: Record<string, unknown> };
-    expect(Object.keys(sub.select).sort()).toEqual(['daemon', 'devices.main', 'heaters.bed', 'job', 'machine']);
+    expect(Object.keys(sub.select).sort()).toEqual(['config', 'daemon', 'devices.main', 'heaters.bed', 'job', 'machine']);
     expect(Object.keys(SHELL_WANT)).toContain('heaters.*');
   });
 

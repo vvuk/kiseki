@@ -7,7 +7,7 @@
 // `--sim` daemons), a connected view on a fake socket, the objects it follows.
 import { vi } from 'vitest';
 import recorded from './resonance-recorded.json';
-import { ApiClient } from '../api/client';
+import { testApp } from '../shell/app-testkit';
 import { delta, serve } from '../api/objects-testkit';
 import type { ObjectValue, ResonanceApplyResult, ResonanceLastResult, ResonanceResult, Session, Summary } from '../api/types';
 import { FakeSocket, doc, fixture, tick } from './testkit';
@@ -130,15 +130,13 @@ export function appliedAbove(r: ResonanceResult): ResonanceApplyResult {
 /** A view connected to a fake socket, its first reads answered. */
 export async function rig(d = state(), last: ResonanceLastResult = result('last-empty'), authLost: () => void = () => {}) {
   const sockets: FakeSocket[] = [];
-  const view = new ResonanceView(
-    (h) =>
-      new ApiClient(h, 'ws://test/api/ws', () => {
-        const s = new FakeSocket();
-        sockets.push(s);
-        return s;
-      }),
-    authLost,
-  );
+  const app = testApp(() => {
+    const s = new FakeSocket();
+    sockets.push(s);
+    return s;
+  }, authLost);
+  const view = new ResonanceView(app);
+  app.start();
   view.start();
   const s = sockets[0];
   s.onopen?.();
@@ -146,7 +144,7 @@ export async function rig(d = state(), last: ResonanceLastResult = result('last-
   await serve(s, d);
   s.answer('resonance.last', last);
   await tick();
-  return { view, s, sockets };
+  return { view, app, s, sockets };
 }
 
 /** A passing check of X with the recorded narrow band. */

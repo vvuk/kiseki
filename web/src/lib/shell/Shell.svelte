@@ -6,8 +6,14 @@
 
 <script lang="ts">
   // The frame around every tab: the top bar, the tabs (on the left or
-  // along the top; a bottom bar below 900 px) and the banner over the
+  // along the top; a bottom bar below 900 px) and the banners over the
   // active tab's content.
+  //
+  // Stacking: the top bar is above everything (z-index 10001); the
+  // banners stick under it (z-index 40) so a fault or a refusal stays in
+  // view while the tab scrolls, above anything a panel does (the grid is
+  // its own stacking context, `Grid.svelte`) and under the menus and
+  // tooltips (50). Nothing a panel does covers the bar or the banners.
   import type { Snippet } from 'svelte';
   import * as Tooltip from '$lib/ui/tooltip';
   import TopBar from './TopBar.svelte';
@@ -16,6 +22,7 @@
   import type { Prefs } from './prefs.svelte';
   import type { Theme } from '../theme.svelte';
   import type { Auth } from '../auth.svelte';
+  import type { LayoutStore } from '../panels/store.svelte';
   import type { Route } from '../../routes';
 
   let {
@@ -23,15 +30,30 @@
     theme,
     prefs,
     auth,
+    layouts = null,
     routes,
     current,
     children,
-  }: { app: App; theme: Theme; prefs: Prefs; auth: Auth; routes: Route[]; current: Route; children: Snippet } = $props();
+  }: { app: App; theme: Theme; prefs: Prefs; auth: Auth; layouts?: LayoutStore | null; routes: Route[]; current: Route; children: Snippet } = $props();
+
+  // The top bar's height as drawn (it can wrap on a narrow window): the
+  // banners stick right under it.
+  let barH = $state(0);
+  $effect(() => {
+    const bar = document.querySelector('[data-testid="top-bar"]');
+    if (!bar) return;
+    const read = () => (barH = bar.getBoundingClientRect().height);
+    read();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(read);
+    ro.observe(bar);
+    return () => ro.disconnect();
+  });
 </script>
 
 <Tooltip.Provider delayDuration={300}>
-  <div class="shell" data-tabs={prefs.tabs} data-testid="shell">
-    <TopBar {app} {theme} {prefs} {auth} />
+  <div class="shell" data-tabs={prefs.tabs} data-testid="shell" style:--bar-real={barH ? `${barH}px` : null}>
+    <TopBar {app} {theme} {prefs} {auth} {layouts} layoutTab={auth.needed ? null : (current.layout ?? null)} />
     <nav class="tabs" aria-label="Tabs" data-testid="tabs">
       {#each routes as r (r.path)}
         <a href={`#${r.path}`} aria-current={r === current ? 'page' : undefined} data-testid="tab">
@@ -41,7 +63,7 @@
       {/each}
     </nav>
     <div class="content">
-      <Banner {app} />
+      <div class="banners" data-testid="banners"><Banner {app} /></div>
       {@render children()}
     </div>
   </div>
@@ -98,6 +120,12 @@
     width: 20px;
     height: 20px;
     stroke-width: 1.8;
+  }
+  .banners {
+    position: sticky;
+    top: var(--bar-real, var(--bar-h));
+    z-index: 40;
+    background: var(--bg);
   }
   .content {
     grid-area: content;

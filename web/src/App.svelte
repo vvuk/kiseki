@@ -10,19 +10,26 @@
   import Login from './lib/Login.svelte';
   import { router } from './lib/router.svelte';
   import { theme } from './lib/theme.svelte';
-  import { App } from './lib/shell/app.svelte';
+  import { App, provideApp } from './lib/shell/app.svelte';
+  import { LayoutStore, provideLayouts } from './lib/panels/store.svelte';
+  import { known } from './lib/panels/registry';
   import { prefs } from './lib/shell/prefs.svelte';
   import Shell from './lib/shell/Shell.svelte';
   import { routes } from './routes';
 
-  const route = $derived(routes.find((r) => r.path === router.path) ?? routes[0]);
-  // The shell's one connection: open unless a login is known to be
-  // needed, as the pages' own (the emergency stop must not wait for
+  const route = $derived(routes.find((r) => r.path === router.path || r.aliases?.includes(router.path)) ?? routes[0]);
+  // The app's one connection: open unless a login is known to be
+  // needed (the emergency stop must not wait for
   // `/api/auth`, which may be failing while the socket works). A daemon
   // on the network needs a token: the login form replaces the page and
   // the connection is closed (`closed`: no printer state shown) until the
   // browser holds the cookie.
+  // Every tab and panel uses it (`useApp`); the layout document of this
+  // browser (`useLayouts`) holds the arranged tabs.
   const app = new App();
+  provideApp(app);
+  const layouts = new LayoutStore(known);
+  provideLayouts(layouts);
   onMount(() => void auth.check());
   onDestroy(() => app.stop());
   $effect(() => {
@@ -31,7 +38,7 @@
   });
 </script>
 
-<Shell {app} {theme} {prefs} {auth} {routes} current={route}>
+<Shell {app} {theme} {prefs} {auth} {layouts} {routes} current={route}>
   {#if auth.problem}
     <p class="auth-problem" role="status" data-testid="auth-problem">{auth.problem}</p>
   {/if}

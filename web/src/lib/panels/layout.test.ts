@@ -1,0 +1,373 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The layout document: validation, the default, unknown types and newer
+// versions kept, migration, the stored text, fit-mode rows, the registry,
+// edit mode's save, cancel and reset.
+import { describe, expect, it } from 'vitest';
+import { availHeight, rowHeight } from './fit';
+import { defaultDashboard, defaultLayout, LAYOUT_VERSION, layoutText, migrate, parseLayout, readingOrder, validGrid, type Known, type LayoutDoc } from './layout';
+import { known, panelDef, PANELS } from './registry';
+import { LAYOUT_KEY, LayoutStore, UNREADABLE_KEY, type Storage } from './store.svelte';
+
+const K: Known = (t) => (t === 'job' ? { min: { w: 3, h: 3 } } : t === 'events' ? { min: { w: 3, h: 2 } } : null);
+
+function mem(init: Record<string, string> = {}): Storage & { data: Record<string, string> } {
+  const data = { ...init };
+  return { data, getItem: (k) => data[k] ?? null, setItem: (k, v) => void (data[k] = v) };
+}
+
+const doc = (panels: unknown[], grid: unknown = { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, more: Record<string, unknown> = {}) =>
+  JSON.stringify({ v: 1, tabs: [{ id: 'dashboard', name: 'Dashboard', icon: 'layout-grid', grid, panels }], ...more });
+
+describe('layout document', () => {
+  it('ships the Dashboard: 12 columns, 88 px fixed rows, today\'s control panels', () => {
+    const d = defaultDashboard();
+    expect(d.grid).toEqual({ columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 });
+    expect(d.panels.map((p) => p.type)).toEqual(['machine', 'job', 'objects', 'jog', 'files', 'macros', 'console', 'events']);
+    // Every shipped panel is a known type at least its minimum size and
+    // inside the grid.
+    for (const p of d.panels) {
+      const def = panelDef(p.type)!;
+      expect(def).not.toBeNull();
+      expect(p.w).toBeGreaterThanOrEqual(def.sizes.min.w);
+      expect(p.h).toBeGreaterThanOrEqual(def.sizes.min.h);
+      expect(p.x + p.w).toBeLessThanOrEqual(12);
+    }
+    // No two shipped panels overlap.
+    for (const a of d.panels)
+      for (const b of d.panels)
+        if (a !== b) expect(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h).toBe(false);
+    expect(defaultLayout().v).toBe(LAYOUT_VERSION);
+  });
+
+  it('round-trips its own text', () => {
+    const p = parseLayout(layoutText(defaultLayout()), known);
+    expect(p).toEqual({ kind: 'ok', doc: defaultLayout(), problems: [] });
+  });
+
+  it('clamps the grid settings into their ranges', () => {
+    const problems: string[] = [];
+    expect(validGrid({ columns: 40, rows: { mode: 'fixed', px: 10 }, gap: -3 }, problems)).toEqual({ columns: 24, rows: { mode: 'fixed', px: 40 }, gap: 0 });
+    expect(problems).toEqual(['grid: columns 40 -> 24']);
+    expect(validGrid({ columns: 0, rows: { mode: 'fixed', px: 9000 }, gap: 12 })).toEqual({ columns: 1, rows: { mode: 'fixed', px: 800 }, gap: 12 });
+    expect(validGrid({ columns: 5, rows: { mode: 'fit', count: 5 }, gap: 8 })).toEqual({ columns: 5, rows: { mode: 'fit', count: 5 }, gap: 8 });
+    expect(validGrid({ columns: 2.6, rows: { mode: 'fit' }, gap: 8 }).columns).toBe(3);
+  });
+
+  it('fits a panel into the grid and to its minimum size', () => {
+    const p = parseLayout(doc([{ id: 'a', type: 'job', x: 11, y: -1, w: 1, h: 1 }, { id: 'b', type: 'events', x: 0, y: 2, w: 30, h: 2.4 }]), K);
+    if (p.kind !== 'ok') throw new Error(p.kind);
+    expect(p.doc.tabs[0].panels.map(({ x, y, w, h }) => ({ x, y, w, h }))).toEqual([
+      { x: 9, y: 0, w: 3, h: 3 },
+      // Fitted, it overlapped the first: moved down below it.
+      { x: 0, y: 3, w: 12, h: 2 },
+    ]);
+  });
+
+  it('keeps a panel of an unknown type with every field', () => {
+    const odd = { id: 'cam', type: 'camera', x: 2, y: 3, w: 4, h: 3, view: 'basic', options: { url: 'http://cam' }, tint: 'red' };
+    const p = parseLayout(doc([odd], undefined, { theme: { accent: 'green' } }), K);
+    if (p.kind !== 'ok') throw new Error(p.kind);
+    expect(p.doc.tabs[0].panels[0]).toEqual(odd);
+    // Fields this version does not know stay on their object.
+    expect(p.doc.theme).toEqual({ accent: 'green' });
+    expect(JSON.parse(layoutText(p.doc)).tabs[0].panels[0]).toEqual(odd);
+  });
+
+  it('keeps a newer version as text, not interpreted', () => {
+    const text = JSON.stringify({ v: LAYOUT_VERSION + 1, tabs: 'something else' });
+    expect(parseLayout(text, K)).toEqual({ kind: 'newer', v: LAYOUT_VERSION + 1, text });
+  });
+
+  it('says why a text is not a layout', () => {
+    expect(parseLayout('{"v":1,', K)).toMatchObject({ kind: 'bad', why: expect.stringMatching(/^not JSON/) });
+    expect(parseLayout('[1]', K)).toMatchObject({ kind: 'bad', why: 'not a JSON object' });
+    expect(parseLayout('{"tabs":[]}', K)).toMatchObject({ kind: 'bad', why: 'no version ("v")' });
+    expect(parseLayout('{"v":1}', K)).toMatchObject({ kind: 'bad', why: 'no "tabs" list' });
+  });
+
+  it('migrates an older version through the hook', () => {
+    // A pretend version 2 moves a top-level column count into the tabs.
+    const migrations = {
+      1: (d: Record<string, unknown>) => ({ ...d, cols: undefined, tabs: (d.tabs as Record<string, unknown>[]).map((t) => ({ ...t, grid: { columns: d.cols } })) }),
+    };
+    const old = { v: 1, cols: 6, tabs: [{ id: 'dashboard', panels: [] }] };
+    expect(migrate(old, migrations, 2)).toEqual({ v: 2, cols: undefined, tabs: [{ id: 'dashboard', panels: [], grid: { columns: 6 } }] });
+    // No migration for a version: read as it is.
+    expect(migrate(old, {}, 2)).toBe(old);
+    // At the current version nothing runs.
+    expect(migrate(old, migrations)).toBe(old);
+  });
+
+  it('gives each panel its own id and leaves out what has none', () => {
+    const p = parseLayout(doc([{ id: 'a', type: 'job' }, { id: 'a', type: 'job' }, { type: 'job' }]), K);
+    if (p.kind !== 'ok') throw new Error(p.kind);
+    expect(p.doc.tabs[0].panels.map((q) => q.id)).toEqual(['a', 'job-1']);
+    expect(p.problems).toEqual(['tab dashboard: panel 3 has no id or type, left out', 'tab dashboard: overlapping panels moved down (job-1)']);
+  });
+
+  it('orders panels for one column: top to bottom, then left to right', () => {
+    expect(readingOrder([{ x: 5, y: 0 }, { x: 0, y: 6 }, { x: 0, y: 0 }]).map((p) => `${p.x},${p.y}`)).toEqual(['0,0', '5,0', '0,6']);
+  });
+});
+
+describe('fit-mode rows', () => {
+  it('divides the height under the top bar into the rows', () => {
+    expect(rowHeight({ mode: 'fit', count: 5 }, 900)).toEqual({ px: 180, scrolls: false });
+    expect(rowHeight({ mode: 'fit', count: 6 }, 1000)).toEqual({ px: 166, scrolls: false });
+  });
+  it('falls back to 40 px rows and scrolling below that', () => {
+    expect(rowHeight({ mode: 'fit', count: 20 }, 700)).toEqual({ px: 40, scrolls: true });
+    expect(rowHeight({ mode: 'fit', count: 5 }, 200)).toEqual({ px: 40, scrolls: false });
+    expect(rowHeight({ mode: 'fit', count: 5 }, 199)).toEqual({ px: 40, scrolls: true });
+  });
+  it('uses fixed rows as they are', () => {
+    expect(rowHeight({ mode: 'fixed', px: 88 }, 10)).toEqual({ px: 88, scrolls: false });
+  });
+  it('measures from the grid top to the window bottom', () => {
+    expect(availHeight(1000, 120, 16)).toBe(864);
+    expect(availHeight(100, 120, 16)).toBe(0);
+  });
+});
+
+describe('panel registry', () => {
+  it('has the control page\'s panels, each with a size, a group and its wants', () => {
+    expect(PANELS.map((p) => p.type).sort()).toEqual(['console', 'events', 'files', 'job', 'jog', 'machine', 'macros', 'objects']);
+    for (const p of PANELS) {
+      expect(p.sizes.min.w).toBeLessThanOrEqual(p.sizes.basic.w);
+      expect(p.sizes.min.h).toBeLessThanOrEqual(p.sizes.basic.h);
+      expect(p.sizes.basic.w).toBeLessThanOrEqual(12);
+      // Stage 1: no advanced forms yet, so no switch.
+      expect(p.hasAdvanced).toBe(false);
+      expect(['printing', 'machine', 'diagnostics', 'calibration']).toContain(p.group);
+    }
+    expect(panelDef('nope')).toBeNull();
+    expect(known('job')).toEqual({ min: { w: 3, h: 3 } });
+    expect(known('nope')).toBeNull();
+  });
+});
+
+describe('layout store and edit mode', () => {
+  const stored = (s: Storage & { data: Record<string, string> }) => JSON.parse(s.data[LAYOUT_KEY]) as LayoutDoc;
+
+  it('shows the default with nothing stored and writes only on Save', () => {
+    const s = mem();
+    const l = new LayoutStore(known, s);
+    expect(l.tab('dashboard')).toEqual(defaultDashboard());
+    l.edit('dashboard');
+    expect(l.editing).toBe(true);
+    l.place([{ id: 'job', x: 0, y: 30, w: 6, h: 4 }]);
+    expect(s.data[LAYOUT_KEY]).toBeUndefined();
+    l.save();
+    expect(l.editing).toBe(false);
+    expect(stored(s).tabs[0].panels.find((p) => p.id === 'job')).toMatchObject({ x: 0, y: 30, w: 6, h: 4 });
+    // A new store (a reload) reads it back.
+    expect(new LayoutStore(known, s).tab('dashboard').panels.find((p) => p.id === 'job')).toMatchObject({ y: 30, w: 6 });
+  });
+
+  it('discards the draft on Cancel', () => {
+    const s = mem();
+    const l = new LayoutStore(known, s);
+    l.edit('dashboard');
+    l.remove('events');
+    l.setGrid({ columns: 6, rows: { mode: 'fit', count: 4 }, gap: 4 });
+    expect(l.draft?.panels.some((p) => p.id === 'events')).toBe(false);
+    l.cancel();
+    expect(l.editing).toBe(false);
+    expect(l.tab('dashboard')).toEqual(defaultDashboard());
+    expect(s.data[LAYOUT_KEY]).toBeUndefined();
+  });
+
+  it('resets the draft to the shipped layout, kept only by Save', () => {
+    const s = mem({ [LAYOUT_KEY]: doc([{ id: 'j', type: 'job', x: 0, y: 0, w: 4, h: 4 }], { columns: 6, rows: { mode: 'fixed', px: 100 }, gap: 8 }) });
+    const l = new LayoutStore(known, s);
+    expect(l.tab('dashboard').grid.columns).toBe(6);
+    l.edit('dashboard');
+    l.reset();
+    expect(l.draft).toEqual(defaultDashboard());
+    l.cancel();
+    expect(l.tab('dashboard').grid.columns).toBe(6);
+    l.edit('dashboard');
+    l.reset();
+    l.save();
+    expect(stored(s).tabs[0]).toEqual(defaultDashboard());
+  });
+
+  it('refits the panels when the columns change and adds below the others', () => {
+    const l = new LayoutStore(known, mem());
+    l.edit('dashboard');
+    l.setGrid({ columns: 6, rows: { mode: 'fixed', px: 88 }, gap: 12 });
+    // Halved: Machine 0+5 and Job 5+7 become 0+3 and 3+3 (rounded, side by side).
+    expect(l.draft!.panels.slice(0, 2).map(({ x, w }) => [x, w])).toEqual([
+      [0, 3],
+      [3, 3],
+    ]);
+    l.setGrid({ columns: 4, rows: { mode: 'fixed', px: 88 }, gap: 12 });
+    for (const p of l.draft!.panels) expect(p.x + p.w).toBeLessThanOrEqual(4);
+    const p = l.add('job', { w: 7, h: 6 })!;
+    expect(p).toMatchObject({ id: 'job-1', type: 'job', x: 0, w: 4, h: 6 });
+    expect(p.y).toBe(Math.max(...l.draft!.panels.filter((q) => q !== p).map((q) => q.y + q.h)));
+  });
+
+  it('never stores overlapping panels after a column change (any count, both ways)', () => {
+    const overlapping = (ps: { x: number; y: number; w: number; h: number }[]) =>
+      ps.some((a, i) => ps.some((b, k) => i !== k && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h));
+    for (let to = 1; to <= 24; to++) {
+      const l = new LayoutStore(known, mem());
+      l.edit('dashboard');
+      l.setGrid({ columns: to, rows: { mode: 'fixed', px: 88 }, gap: 12 });
+      expect(overlapping(l.draft!.panels), `12 -> ${to}`).toBe(false);
+      l.setGrid({ columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 });
+      expect(overlapping(l.draft!.panels), `12 -> ${to} -> 12`).toBe(false);
+    }
+    // The review's case: 12 -> 6 put Console (x 0, w 4) over Events (x 3).
+    const l = new LayoutStore(known, mem());
+    l.edit('dashboard');
+    l.setGrid({ columns: 6, rows: { mode: 'fixed', px: 88 }, gap: 12 });
+    l.save();
+    expect(overlapping(l.doc.tabs[0].panels)).toBe(false);
+  });
+
+  it('moves overlapping panels of a stored document down on reading, with a notice', () => {
+    const doc = { v: 1, tabs: [{ id: 'dashboard', grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels: [
+      { id: 'a', type: 'job', x: 0, y: 0, w: 6, h: 4 },
+      { id: 'b', type: 'job', x: 3, y: 2, w: 6, h: 4 },
+    ] }] };
+    const p = parseLayout(JSON.stringify(doc), known);
+    if (p.kind !== 'ok') throw new Error(p.kind);
+    expect(p.doc.tabs[0].panels.map(({ id, y }) => [id, y])).toEqual([['a', 0], ['b', 4]]);
+    expect(p.problems.join()).toMatch(/overlapping panels moved down \(b\)/);
+  });
+
+  it('falls back to the default on a corrupt store without losing the text', () => {
+    const bad = '{"v":1,"tabs":[{"id":"dashb';
+    const s = mem({ [LAYOUT_KEY]: bad });
+    const l = new LayoutStore(known, s);
+    expect(l.tab('dashboard')).toEqual(defaultDashboard());
+    expect(l.notice).toMatch(/cannot be read/);
+    expect(s.data[LAYOUT_KEY]).toBe(bad);
+    expect(s.data[UNREADABLE_KEY]).toBe(bad);
+    // Export gives the stored text back.
+    expect(l.exportText()).toBe(bad);
+  });
+
+  it('keeps a newer stored version until a Save replaces it', () => {
+    const newer = JSON.stringify({ v: LAYOUT_VERSION + 1, tabs: [{ id: 'dashboard', what: 'not known' }] });
+    const s = mem({ [LAYOUT_KEY]: newer });
+    const l = new LayoutStore(known, s);
+    expect(l.newer).toBe(true);
+    expect(l.notice).toMatch(/newer/);
+    expect(l.tab('dashboard')).toEqual(defaultDashboard());
+    expect(l.exportText()).toBe(newer);
+    l.edit('dashboard');
+    l.cancel();
+    expect(s.data[LAYOUT_KEY]).toBe(newer);
+    l.edit('dashboard');
+    // Not without being asked.
+    expect(l.save()).toMatchObject({ ok: false, why: 'newer' });
+    expect(s.data[LAYOUT_KEY]).toBe(newer);
+    expect(l.editing).toBe(true);
+    expect(l.save(true)).toEqual({ ok: true });
+    expect(stored(s).v).toBe(LAYOUT_VERSION);
+    expect(l.newer).toBe(false);
+  });
+
+  it('a Save the browser refuses says so and keeps edit mode and the draft', () => {
+    const s = mem();
+    const full: Storage = { getItem: s.getItem, setItem: () => { throw new DOMException('exceeded the quota', 'QuotaExceededError'); } };
+    const l = new LayoutStore(known, full);
+    l.edit('dashboard');
+    l.remove('events');
+    const r = l.save();
+    expect(r).toMatchObject({ ok: false, why: 'failed' });
+    expect(!r.ok && r.message).toMatch(/Not saved: .*storage is full or turned off.*exceeded the quota/);
+    expect(l.editing).toBe(true);
+    expect(l.draft!.panels.map((p) => p.id)).not.toContain('events');
+    // No storage at all (a browser with it off): the same.
+    const none = new LayoutStore(known, null);
+    none.edit('dashboard');
+    expect(none.save()).toMatchObject({ ok: false, why: 'failed' });
+    expect(none.editing).toBe(true);
+  });
+
+  it('asks before replacing a layout another tab saved meanwhile, and follows it outside edit mode', () => {
+    const s = mem();
+    const listeners: ((e: Event) => void)[] = [];
+    const win = { addEventListener: (_t: string, f: (e: Event) => void) => void listeners.push(f) } as unknown as Window;
+    const a = new LayoutStore(known, s, win);
+    const b = new LayoutStore(known, s, null);
+    a.edit('dashboard');
+    a.remove('events');
+    // The other tab saves first.
+    b.edit('dashboard');
+    b.remove('jog');
+    expect(b.save()).toEqual({ ok: true });
+    const theirs = s.data[LAYOUT_KEY];
+    listeners.forEach((f) => f({ key: LAYOUT_KEY } as StorageEvent));
+    expect(a.elsewhere).toBe(true);
+    expect(a.save()).toMatchObject({ ok: false, why: 'changed' });
+    expect(s.data[LAYOUT_KEY]).toBe(theirs);
+    // Also without the event (compare before writing).
+    const c = new LayoutStore(known, s, null);
+    c.edit('dashboard');
+    b.edit('dashboard');
+    b.remove('files');
+    b.save();
+    expect(c.save()).toMatchObject({ ok: false, why: 'changed' });
+    // Replacing when asked.
+    expect(a.save(true)).toEqual({ ok: true });
+    expect(stored(s).tabs[0].panels.map((p: { id: string }) => p.id)).toContain('jog');
+    // Outside edit mode another tab's Save is shown at once.
+    b.edit('dashboard');
+    b.remove('machine');
+    b.save(true);
+    listeners.forEach((f) => f({ key: LAYOUT_KEY } as StorageEvent));
+    expect(a.tab('dashboard').panels.map((p) => p.id)).not.toContain('machine');
+  });
+
+  it('a panel option change outside edit mode never overwrites a newer stored layout', () => {
+    const newer = JSON.stringify({ v: LAYOUT_VERSION + 1, tabs: [] });
+    const s = mem({ [LAYOUT_KEY]: newer });
+    const l = new LayoutStore(known, s, null);
+    const r = l.setPanel('machine', { view: 'advanced' });
+    expect(r).toMatchObject({ ok: false, why: 'newer' });
+    expect(s.data[LAYOUT_KEY]).toBe(newer);
+    expect(l.editing).toBe(false);
+    // Held on this page, and said.
+    expect(l.tab('dashboard').panels.find((p) => p.id === 'machine')?.view).toBe('advanced');
+    expect(l.notice).toMatch(/not stored/);
+    // Nothing in the way: written at once.
+    const s2 = mem();
+    const l2 = new LayoutStore(known, s2, null);
+    expect(l2.setPanel('machine', { view: 'advanced' })).toEqual({ ok: true });
+    expect(stored(s2).tabs[0].panels.find((p: { id: string }) => p.id === 'machine')?.view).toBe('advanced');
+  });
+
+  it('keeps an unknown panel through edit and save', () => {
+    const cam = { id: 'cam', type: 'camera', x: 0, y: 40, w: 4, h: 3, view: 'basic', options: { url: 'x' } };
+    const s = mem({ [LAYOUT_KEY]: doc([...defaultDashboard().panels, cam]) });
+    const l = new LayoutStore(known, s);
+    l.edit('dashboard');
+    l.place([{ id: 'job', x: 5, y: 1, w: 7, h: 6 }]);
+    l.save();
+    expect(stored(s).tabs[0].panels.find((p) => p.id === 'cam')).toEqual(cam);
+  });
+
+  it('imports a file into the draft and exports what Save would write', () => {
+    const s = mem();
+    const l = new LayoutStore(known, s);
+    l.edit('dashboard');
+    const text = doc([{ id: 'j', type: 'job', x: 0, y: 0, w: 5, h: 4, view: 'basic', options: {} }], { columns: 8, rows: { mode: 'fit', count: 5 }, gap: 6 });
+    expect(l.importText(text)).toBeNull();
+    expect(l.draft?.grid).toEqual({ columns: 8, rows: { mode: 'fit', count: 5 }, gap: 6 });
+    // The round trip: the exported text is the imported document.
+    expect(JSON.parse(l.exportText())).toEqual(JSON.parse(text));
+    expect(s.data[LAYOUT_KEY]).toBeUndefined();
+    l.save();
+    expect(stored(s)).toEqual(JSON.parse(text));
+    expect(l.importText('nonsense')).toMatch(/^Not a layout/);
+    expect(l.importText(JSON.stringify({ v: 99, tabs: [] }))).toMatch(/version 99/);
+  });
+});

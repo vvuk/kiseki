@@ -10,12 +10,14 @@
      `fan.set` on release only. The thumb shows the fan's duty (while
      `forced`, the held duty). -->
 <script lang="ts">
-  import type { ControlView } from './view.svelte';
+  import type { App } from '../shell/app.svelte';
+  import { Actions } from './actions';
   import type { FanObj } from '../api/types';
   import { fanPercent } from './controls';
   import ReleaseSlider from './ReleaseSlider.svelte';
 
-  let { view, name, fan, enabled }: { view: ControlView; name: string; fan: FanObj; enabled: boolean } = $props();
+  let { app, name, fan, enabled }: { app: App; name: string; fan: FanObj; enabled: boolean } = $props();
+  const act = $derived(new Actions(app));
 </script>
 
 {#if fan.rule}
@@ -26,7 +28,7 @@
     min={0}
     max={100}
     step={5}
-    send={(v) => view.setFan(name, v / 100)}
+    send={(v) => act.setFan(name, v / 100)}
     label={`fan ${name} duty, %`}
     valuetext={(t) => `${t} %`}
     testid={`fan-${name}-slider`}

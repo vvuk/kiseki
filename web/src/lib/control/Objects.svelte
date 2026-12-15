@@ -7,12 +7,13 @@
 <script lang="ts">
   // The running job's labelled objects: a plate in bed coordinates and a
   // plain list with the same select and confirm (exclude-object proposal,
-  // sections 7 and 16). Shown only while a job with labelled objects exists.
-  import Panel from '../monitor/Panel.svelte';
+  // sections 7 and 16). The Objects panel's content; while no job with
+  // labelled objects exists it says so.
+  import Aside from '../panels/Aside.svelte';
   import { area, bedUsable, dotRadius, pointsAttr, shapeOf, toSvg, viewBox } from './plate';
-  import type { ControlView } from './view.svelte';
+  import type { ExcludeModel } from './exclude.svelte';
 
-  let { view }: { view: ControlView } = $props();
+  let { view }: { view: ExcludeModel } = $props();
 
   // What the panel reads of the status, as primitives: a push that changes
   // none of them re-renders nothing here.
@@ -115,8 +116,7 @@
 </script>
 
 {#if shown}
-  <Panel title="Objects" span={12}>
-    {#snippet aside()}<span>{names.length} objects, {names.length - live} excluded</span>{/snippet}
+  <Aside><span>{names.length} objects, {names.length - live} excluded</span></Aside>
     {#if skipping}
       <p class="skip" role="status" data-testid="skipping">Skipping {skipping} now: it is excluded, and the print is at its moves.</p>
     {/if}
@@ -190,10 +190,16 @@
         {/if}
       </div>
     </div>
-  </Panel>
+{:else}
+  <p class="none" data-testid="objects-none">No labelled objects: a job whose file labels its objects shows them here, to exclude one.</p>
 {/if}
 
 <style>
+  .none {
+    margin: 0;
+    color: var(--text-3);
+    font-size: var(--f-sm);
+  }
   .wrap {
     outline: none;
     display: grid;

@@ -1,0 +1,54 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The panel contract (docs/proposals/web-ui-proposal.md section 5).
+import type { Component } from 'svelte';
+import type { Objects, Want } from '../api/objects';
+import type { App } from '../shell/app.svelte';
+import type { Size } from './layout';
+
+export type PanelGroup = 'printing' | 'machine' | 'diagnostics' | 'calibration';
+
+export interface PanelProps<Options = Record<string, unknown>> {
+  /** The one connection: requests, logs, the link. */
+  app: App;
+  /** The objects of the panel's own want, each only once the store holds
+   *  every field the want asks for (`Objects.narrow`): read these, never
+   *  `app.objs`, which may hold an object with another part's fields
+   *  only. Any object may be absent (before its snapshot, on another
+   *  printer). */
+  objs: Objects;
+  view: 'basic' | 'advanced';
+  options: Options;
+  setOptions(o: Options): void;
+  /** The panel's size in cells and its body's size in px. */
+  size: { w: number; h: number; px: { w: number; h: number } };
+}
+
+export interface PanelDef<Options = Record<string, unknown>> {
+  /** The type id stored in the layout (`job`). */
+  type: string;
+  title: string;
+  group: PanelGroup;
+  component: Component<PanelProps<Options>>;
+  /** Default size per view and the smallest the grid allows, in cells of
+   *  a 12-column grid. */
+  sizes: { basic: Size; advanced: Size; min: Size };
+  hasAdvanced: boolean;
+  defaults: Options;
+  /** The objects the panel reads: registered with the store while the
+   *  panel is mounted (the frame does it), dropped when it unmounts. */
+  want: Want;
+  /** Shown in the library; false hides a panel the printer cannot use. */
+  available(objs: Objects): boolean;
+  /** One line for the library. */
+  blurb: string;
+}
+
+export const GROUPS: { id: PanelGroup; label: string }[] = [
+  { id: 'printing', label: 'Printing' },
+  { id: 'machine', label: 'Machine' },
+  { id: 'diagnostics', label: 'Diagnostics' },
+  { id: 'calibration', label: 'Calibration' },
+];

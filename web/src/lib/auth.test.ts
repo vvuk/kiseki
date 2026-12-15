@@ -115,4 +115,26 @@ describe('auth', () => {
       vi.useRealTimers();
     }
   });
+
+  it('adds no request for a lost socket while its own retry is pending', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const calls: string[] = [];
+      const a = new Auth(async (url) => {
+        calls.push(url);
+        return { ok: false, status: 503, json: async () => null };
+      });
+      await a.check();
+      expect(calls.length).toBe(1);
+      // A socket that never opens closes again and again: no fetch each time.
+      a.lost();
+      a.lost();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.length).toBe(1);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(calls.length).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

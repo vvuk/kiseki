@@ -55,11 +55,14 @@ export function jobDetail(j: JobObj | null): string | null {
 /** The state pill. Only a live view (the link open and this
  *  connection's snapshot applied) shows the printer's state; otherwise
  *  the pill says why there is none: the page closed the link (`closed`,
- *  a log out), connecting, disconnected, the snapshot not here yet
+ *  a log out), connecting, cannot connect (never open since the start),
+ *  disconnected, the snapshot not here yet
  *  (`Updating`), or refused (`State unknown`, with the reason). The
  *  objects held from an earlier connection are never shown as current. */
-export function pill(link: Link, objs: Objects, live: boolean, error: string | null = null): Pill {
+export function pill(link: Link, objs: Objects, live: boolean, error: string | null = null, everOpen = true): Pill {
   if (link === 'closed') return { label: 'Not connected', detail: null, tone: 'off' };
+  // Never open since the page started connecting: nothing was lost.
+  if (link === 'reconnecting' && !everOpen) return { label: 'Cannot connect', detail: 'retrying', tone: 'fault' };
   if (link === 'reconnecting') return { label: 'Disconnected', detail: 'reconnecting', tone: 'fault' };
   if (link !== 'open') return { label: 'Connecting', detail: null, tone: 'off' };
   if (error !== null) return { label: 'State unknown', detail: error, tone: 'warn' };
