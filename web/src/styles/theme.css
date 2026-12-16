@@ -294,6 +294,25 @@
     line-height: 1.4;
     -webkit-font-smoothing: antialiased;
   }
+  /* Touch (stage 5): no double-tap zoom on a control (a second tap is a
+     second press, at once); pinch zoom of the page stays. No
+     pull-to-refresh: a slider or a jog near the top of the page never
+     reloads it, and the browser's own reload stays. */
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  label,
+  summary,
+  [role='button'],
+  [role='radio'],
+  [role='tab'] {
+    touch-action: manipulation;
+  }
+  html {
+    overscroll-behavior-y: none;
+  }
   .num {
     font-variant-numeric: tabular-nums;
   }

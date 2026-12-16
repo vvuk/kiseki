@@ -32,7 +32,7 @@
   import PlusIcon from '@lucide/svelte/icons/plus';
   import type { GridSpec } from './layout';
 
-  let { grid, onchange, idp = 'grid' }: { grid: GridSpec; onchange: (g: GridSpec) => void; idp?: string } = $props();
+  let { grid, onchange, idp = 'grid', compact = false }: { grid: GridSpec; onchange: (g: GridSpec) => void; idp?: string; /** Short words (the edit bar: one row at 1280 px, K-881). */ compact?: boolean } = $props();
 
   let why = $state<string | null>(null);
 
@@ -78,8 +78,8 @@
   <span class="grp">
     <span class="l">Rows</span>
     <span class="seg" role="radiogroup" aria-label="Rows">
-      <button type="button" role="radio" aria-checked={grid.rows.mode === 'fixed'} onclick={() => grid.rows.mode !== 'fixed' && onchange({ ...grid, rows: { mode: 'fixed', px: 88 } })} data-testid={`${idp}-rows-fixed`}>Fixed height</button>
-      <button type="button" role="radio" aria-checked={grid.rows.mode === 'fit'} onclick={() => grid.rows.mode !== 'fit' && onchange({ ...grid, rows: { mode: 'fit', count: 6 } })} data-testid={`${idp}-rows-fit`}>Fit to window</button>
+      <button type="button" role="radio" aria-checked={grid.rows.mode === 'fixed'} onclick={() => grid.rows.mode !== 'fixed' && onchange({ ...grid, rows: { mode: 'fixed', px: 88 } })} aria-label="Fixed height" title="Rows of a fixed height: the tab scrolls" data-testid={`${idp}-rows-fixed`}>{compact ? 'Fixed' : 'Fixed height'}</button>
+      <button type="button" role="radio" aria-checked={grid.rows.mode === 'fit'} onclick={() => grid.rows.mode !== 'fit' && onchange({ ...grid, rows: { mode: 'fit', count: 6 } })} aria-label="Fit to window" title="A number of rows that fill the window" data-testid={`${idp}-rows-fit`}>{compact ? 'Fit' : 'Fit to window'}</button>
     </span>
     {#if grid.rows.mode === 'fixed'}
       <span class="unit">
@@ -103,7 +103,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px 16px;
+    gap: 8px 12px;
   }
   .grp {
     display: inline-flex;

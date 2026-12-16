@@ -45,6 +45,17 @@
   } = $props();
 
   let box = $state<HTMLElement | null>(null);
+  // Below 900 px a bottom sheet: the full width, from the bottom edge up,
+  // its top never above the bar and the banners.
+  let sheet = $state(typeof window !== 'undefined' && window.innerWidth < 900);
+  $effect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const m = window.matchMedia('(max-width: 899px)');
+    const f = () => (sheet = m.matches);
+    f();
+    m.addEventListener('change', f);
+    return () => m.removeEventListener('change', f);
+  });
   let top = $state(56);
   let left = $state<number | null>(null);
   const w = $derived(typeof window === 'undefined' ? width : Math.min(width, window.innerWidth - 16));
@@ -88,15 +99,16 @@
 
 <div
   class="popout"
+  class:sheet
   role="dialog"
   aria-modal="false"
   aria-label={label}
   tabindex="-1"
   bind:this={box}
-  style:top={`${top}px`}
-  style:left={left == null ? null : `${left}px`}
-  style:width={`${w}px`}
-  style:max-height={`calc(100vh - ${top + 10}px)`}
+  style:top={sheet ? null : `${top}px`}
+  style:left={sheet || left == null ? null : `${left}px`}
+  style:width={sheet ? null : `${w}px`}
+  style:max-height={sheet ? `calc(100svh - ${top + 4}px)` : `calc(100vh - ${top + 10}px)`}
   onkeydown={(e) => {
     if (e.key === 'Escape') {
       e.stopPropagation();
@@ -178,7 +190,26 @@
     width: 16px;
     height: 16px;
   }
+  /* The bottom sheet (below 900 px). */
+  .popout.sheet {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    border-radius: 16px 16px 0 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    box-shadow: 0 -12px 40px -8px rgb(0 0 0 / 0.45);
+  }
+  .sheet .phead {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
+  .sheet .pclose {
+    width: 44px;
+    height: 44px;
+  }
   .pbody {
+    overscroll-behavior: contain;
     padding: 12px 16px 14px;
     overflow-y: auto;
     min-height: 0;

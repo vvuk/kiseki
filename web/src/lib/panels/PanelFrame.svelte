@@ -419,16 +419,6 @@
     opacity: 0.35;
     cursor: default;
   }
-  /* Fingers: the header's buttons 40 px where the pointer is coarse. */
-  @media (pointer: coarse) {
-    header :global(.icon) {
-      width: 40px;
-      height: 40px;
-    }
-    .fold {
-      min-height: 40px;
-    }
-  }
   h2 {
     margin: 0;
     font-size: var(--f-md);
@@ -518,6 +508,17 @@
   header :global(.icon[aria-expanded='true']) {
     background: var(--surface-2);
     color: var(--text);
+  }
+  /* Fingers: the header's buttons 40 px where the pointer is coarse (after the
+     base rule, which would win otherwise). */
+  @media (pointer: coarse) {
+    header :global(.icon) {
+      width: 40px;
+      height: 40px;
+    }
+    .fold {
+      min-height: 40px;
+    }
   }
   @container frame (max-width: 300px) {
     .switch {

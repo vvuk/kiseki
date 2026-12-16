@@ -174,7 +174,7 @@
 {#if tab && g}
   <div class="editbar" role="toolbar" aria-label="Edit layout" data-testid="edit-bar">
     <span class="grp">
-      <span class="l acc">Editing tab</span>
+      <span class="l acc vh">Editing tab</span>
       <button class="iconbtn" bind:this={iconBtn} onclick={() => (layouts.dialog = { kind: 'tab', anchor: iconBtn })} title="Name and icon" aria-label={`Icon of ${tab.name}: change`} data-testid="tab-icon-btn"><Icon class="size-4" aria-hidden="true" /></button>
       <input
         class="name"
@@ -190,15 +190,7 @@
         data-testid="edit-tab-name"
       />
     </span>
-    <GridFields grid={g} onchange={(ng) => (message = layouts.setGrid(ng))} />
-    <span class="grp">
-      <span class="l">Tabs</span>
-      <span class="seg" role="radiogroup" aria-label="Tabs">
-        {#each [['left', 'Left'], ['top', 'Top']] as [v, label] (v)}
-          <button role="radio" aria-checked={prefs.tabs === v} onclick={() => prefs.setTabs(v as TabsAt)} data-testid={`edit-tabs-${v}`}>{label}</button>
-        {/each}
-      </span>
-    </span>
+    {#if !narrow}<GridFields compact grid={g} onchange={(ng) => (message = layouts.setGrid(ng))} />{/if}
     <span class="acts">
     <span class="grp tight">
       <button class="iconbtn" disabled={!layouts.canUndo} onclick={() => layouts.undo()} title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="layout-undo"><Undo2Icon class="size-4" aria-hidden="true" /></button>
@@ -215,6 +207,11 @@
         <Menu.Separator />
         <Menu.Item onSelect={() => layouts.reset()} data-testid="layout-reset">{isShipped(tab.id) ? 'Restore the shipped layout' : 'Empty this tab'}</Menu.Item>
         <Menu.Item disabled={vis.length <= 1 && !tab.hidden} onSelect={() => ask.arm('delete', tab.id)} data-testid="tab-delete">{isShipped(tab.id) ? 'Hide this tab…' : 'Delete this tab…'}</Menu.Item>
+        <Menu.Separator />
+        <Menu.Label class="text-xs font-normal text-text-3">Tabs of this browser (wider than 900 px)</Menu.Label>
+        {#each [['left', 'Tabs on the left'], ['top', 'Tabs along the top']] as [v, label] (v)}
+          <Menu.CheckboxItem checked={prefs.tabs === v} onCheckedChange={() => prefs.setTabs(v as TabsAt)} data-testid={`edit-tabs-${v}`}>{label}</Menu.CheckboxItem>
+        {/each}
         {#if hidden.length}
           <Menu.Separator />
           <Menu.Label class="text-xs font-normal text-text-3">Hidden tabs</Menu.Label>
@@ -224,9 +221,9 @@
         {/if}
       </Menu.Content>
     </Menu.Root>
-    <button class="b" bind:this={filesBtn} onclick={() => onfiles?.(filesBtn)} title="Export, import, restore and share the layout" data-testid="layout-files-open"><FileJsonIcon class="size-4" aria-hidden="true" />Layout file</button>
+    <button class="b" bind:this={filesBtn} onclick={() => onfiles?.(filesBtn)} title="Layout file: export, import, restore and share the layout" aria-label="Layout file" data-testid="layout-files-open"><FileJsonIcon class="size-4" aria-hidden="true" /><span class="ftext">File</span></button>
     <button class="b" onclick={cancel} data-testid="layout-cancel">Cancel</button>
-    <button class="b primary" onclick={save} data-testid="layout-save">Save layout</button>
+    <button class="b primary" onclick={save} title="Save the layout (every tab of this edit)" data-testid="layout-save">Save</button>
     </span>
   </div>
   {#if ask.key === 'delete' && askTab}
@@ -281,7 +278,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px 18px;
+    gap: 10px 12px;
     padding: 10px var(--s3);
     margin-bottom: var(--s3);
     border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
@@ -310,7 +307,7 @@
   }
   .name {
     height: calc(var(--control-h) - 2px);
-    width: 132px;
+    width: 120px;
     padding: 0 10px;
     border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
     border-radius: var(--radius-control);
@@ -351,7 +348,7 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
-    gap: 8px;
+    gap: 6px;
     margin-left: auto;
   }
   .iconbtn {
@@ -426,5 +423,20 @@
   }
   .note.bad {
     color: var(--fault);
+  }
+  /* Read out, not shown: the tab's icon and name say it. */
+  .vh {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Under 1440 px the layout file's button is its icon (K-881). */
+  @media (max-width: 1439px) {
+    .ftext {
+      display: none;
+    }
   }
 </style>
