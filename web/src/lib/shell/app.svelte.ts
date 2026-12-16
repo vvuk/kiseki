@@ -352,9 +352,21 @@ export class App {
       const ran = e instanceof ApiFailure && (e.code === 'refused' || e.code === 'fault');
       if (!ran) {
         this.forget(text);
-        this.pushConsole({ key: `l${this.local++}`, seq: null, t_s: null, line: text, output: [], error: describe(e), mine: true, truncated: false });
+        // Never ran, so no daemon time: it takes the newest time seen (an
+        // event's or a row's), so that the log merged by time keeps it
+        // after what came before it and before what comes later.
+        this.pushConsole({ key: `l${this.local++}`, seq: null, t_s: this.newestTime(), line: text, output: [], error: describe(e), mine: true, truncated: false });
       }
     }
+  }
+
+  /** The newest daemon time of a console row or an event (null: none). */
+  private newestTime(): number | null {
+    let t: number | null = null;
+    for (const r of this.console) if (r.t_s != null && (t === null || r.t_s > t)) t = r.t_s;
+    const e = this.events.at(-1);
+    if (e && (t === null || e.t_s > t)) t = e.t_s;
+    return t;
   }
 
   private addConsole(e: ConsoleEntry): void {

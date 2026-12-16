@@ -291,7 +291,7 @@
   padding: 1px 8px;
   border-radius: 999px;
   white-space: nowrap;
-  color: var(--c, var(--text-2));
+  color: color-mix(in srgb, var(--c, var(--text-2)) var(--tone-ink), var(--text));
   background: color-mix(in srgb, var(--c, var(--text-3)) var(--tint), transparent);
   border: 1px solid color-mix(in srgb, var(--c, var(--text-3)) var(--tint-border), transparent);
 }

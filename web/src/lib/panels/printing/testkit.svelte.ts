@@ -7,6 +7,7 @@
 // does, the objects served from the fixture with `over` replacing whole
 // objects; `view`, `options` and `size` are live props.
 import { flushSync, mount, unmount } from 'svelte';
+import { askGuard } from '../../control/AskLine.svelte';
 import { serve, tick } from '../../api/objects-testkit';
 import type { ObjectValue } from '../../api/types';
 import { FakeSocket } from '../../calibration/testkit';
@@ -15,8 +16,13 @@ import { panelDef } from '../registry';
 
 const mounted: (() => void)[] = [];
 
+// What a question sends is tested without its guard time; the guard's
+// own tests turn it on (`askGuard.ms = 500`).
+askGuard.ms = 0;
+
 /** Unmount everything `panel` mounted (afterEach). */
 export function cleanup(): void {
+  askGuard.ms = 0;
   for (const f of mounted.splice(0)) f();
   document.body.innerHTML = '';
 }

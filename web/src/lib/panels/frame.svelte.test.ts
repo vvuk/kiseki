@@ -148,7 +148,7 @@ describe('panel frame', () => {
   });
 
   it('has no basic/advanced switch where a panel has only one form', async () => {
-    const f = await frame(panelDef('machine'), place('machine'));
+    const f = await frame(panelDef('fans'), place('fans'));
     expect(f.target.querySelector('[role="radiogroup"][aria-label="View"]')).toBeNull();
   });
 });
@@ -206,7 +206,7 @@ describe('Dashboard', () => {
     await serve(d.s);
     flushSync();
     expect(d.q('panel-error')).toBeNull();
-    expect(machineButtons(d.target)).toEqual(expect.arrayContaining(['Recover', 'Home all']));
+    expect(machineButtons(d.target)).toEqual(expect.arrayContaining(['Recover', 'Reconnect…']));
     d.layouts.edit('dashboard');
     flushSync();
     const gap = d.q('grid-gap') as HTMLInputElement;
@@ -224,7 +224,7 @@ describe('Dashboard', () => {
 
   it('a panel added next to a field-limited want of the same object waits for its own fields', async () => {
     // Only Live tune (it follows `toolhead` with `part_fan` only), then
-    // Machine (every field of `toolhead`) from the library.
+    // Machine (`toolhead` with `homed`) from the library.
     const doc = { v: 2, tabs: [{ id: 'dashboard', grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels: [{ id: 'tune', type: 'livetune', x: 0, y: 0, w: 4, h: 5 }] }] };
     localStorage.setItem(LAYOUT_KEY, JSON.stringify(doc));
     const d = await dashboard();
@@ -240,13 +240,13 @@ describe('Dashboard', () => {
     const machine = () => d.qa('panel').find((p) => p.dataset.type === 'machine')!;
     expect(machine().querySelector('[data-testid="panel-error"]')).toBeNull();
     expect(machine().querySelector('[data-testid="panel-stale"]')).not.toBeNull();
-    // No position from the partial `toolhead`.
-    expect(machine().querySelector('.pos')?.textContent ?? '').not.toMatch(/\d/);
+    // No homed marks from the partial `toolhead`.
+    expect(machine().querySelectorAll('.ax.on')).toHaveLength(0);
     await serve(d.s);
     flushSync();
     expect(machine().querySelector('[data-testid="panel-error"]')).toBeNull();
-    expect(machineButtons(machine())).toEqual(expect.arrayContaining(['Recover', 'Home all']));
-    expect(machine().querySelector('.pos')?.textContent).toMatch(/\d/);
+    expect(machineButtons(machine())).toEqual(expect.arrayContaining(['Recover', 'Reconnect…']));
+    expect(machine().querySelectorAll('.ax.on')).toHaveLength(2);
   });
 
   it('the grid shows the document after a column change, after Save and after Cancel', async () => {

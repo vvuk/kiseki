@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ALL, delta } from '../../api/objects-testkit';
 import { cleanup, key, panel, type } from './testkit.svelte';
+import { prefs } from '../../shell/prefs.svelte';
 import { PRESETS_KEY, parsePresets, presets, presetsWhy, shippedPresets } from './presets.svelte';
 
 beforeEach(() => {
@@ -99,10 +100,30 @@ describe('Temperatures panel', () => {
     expect(q.q('all-off')!.title).toMatch(/a job is printing/);
   });
 
-  it('turns every heater off when idle, one request', async () => {
+  it('turns every heater off when idle after asking, one request', async () => {
     const p = await panel('temperatures', { ...idle, 'calibration.eddy': { ...ALL['calibration.eddy'], session: null } });
     p.click(p.q('all-off'));
+    expect(p.actions()).toEqual([]);
+    expect(p.text('alloff-ask-text')).toMatch(/every heater off/);
+    expect(document.activeElement).toBe(p.q('alloff-ask-no'));
+    key(p.q('alloff-ask'), 'Escape');
+    expect(p.q('alloff-ask')).toBeNull();
+    p.click(p.q('all-off'));
+    p.click(p.q('alloff-ask-yes'));
     expect(p.actions()).toEqual([{ method: 'heater.off_all', params: {} }]);
+    expect(p.q('alloff-ask')).toBeNull();
+  });
+
+  it('turns every heater off at once with the confirmation switched off', async () => {
+    prefs.setConfirm('allOff', false);
+    try {
+      const p = await panel('temperatures', { ...idle, 'calibration.eddy': { ...ALL['calibration.eddy'], session: null } });
+      p.click(p.q('all-off'));
+      expect(p.actions()).toEqual([{ method: 'heater.off_all', params: {} }]);
+      expect(p.q('alloff-ask')).toBeNull();
+    } finally {
+      prefs.setConfirm('allOff', true);
+    }
   });
 
   it('applies a preset: one set_target per heater it names that this printer has', async () => {

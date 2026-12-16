@@ -200,8 +200,8 @@ describe('fit-mode rows', () => {
 });
 
 describe('panel registry', () => {
-  it('has the control page\'s panels, each with a size, a group and its wants', () => {
-    expect(PANELS.map((p) => p.type).sort()).toEqual(['console', 'events', 'files', 'job', 'livetune', 'machine', 'macros', 'objects', 'temperatures', 'toolhead']);
+  it('has the panels, each with a size, a group and its wants', () => {
+    expect(PANELS.map((p) => p.type).sort()).toEqual(['console', 'events', 'fans', 'files', 'job', 'livetune', 'machine', 'macros', 'objects', 'temperatures', 'toolhead']);
     for (const p of PANELS) {
       expect(p.sizes.min.w).toBeLessThanOrEqual(p.sizes.basic.w);
       expect(p.sizes.min.h).toBeLessThanOrEqual(p.sizes.basic.h);
@@ -211,11 +211,12 @@ describe('panel registry', () => {
       expect(p.sizes.advanced.w).toBeLessThanOrEqual(12);
       expect(['printing', 'machine', 'diagnostics', 'calibration']).toContain(p.group);
     }
-    // Stage 2 part A: the four printing panels have both views.
-    expect(PANELS.filter((p) => p.hasAdvanced).map((p) => p.type).sort()).toEqual(['job', 'livetune', 'temperatures', 'toolhead']);
+    // Stage 2: every redesigned panel has both views but Fans and outputs.
+    expect(PANELS.filter((p) => p.hasAdvanced).map((p) => p.type).sort()).toEqual(['console', 'files', 'job', 'livetune', 'machine', 'macros', 'objects', 'temperatures', 'toolhead']);
     expect(panelDef('nope')).toBeNull();
     expect(known('job')).toEqual({ min: { w: 3, h: 4 }, advanced: { w: 4, h: 8 } });
-    expect(known('machine')).toEqual({ min: { w: 3, h: 3 }, advanced: undefined });
+    expect(known('machine')).toEqual({ min: { w: 3, h: 4 }, advanced: { w: 6, h: 8 } });
+    expect(known('fans')).toEqual({ min: { w: 3, h: 3 }, advanced: undefined });
     expect(known('nope')).toBeNull();
   });
 });

@@ -6,6 +6,7 @@
 // authority: a control enabled here may still be refused, and the refusal
 // is shown.
 import type { MacroInfo, Summary } from '../api/types';
+import { macroSpec, parseNum } from './numbers';
 
 /** Which controls the page enables in a daemon state. */
 export interface Enabled {
@@ -141,6 +142,12 @@ export interface Reasons {
    *  `SET_VELOCITY_LIMIT`): idle only. During a job the console takes
    *  only heater, fan, factor, offset, object and LED lines. */
   tuneLine: string | null;
+  /** Start a print (idle only). */
+  print: string | null;
+  /** Run a macro: also during a job, where every line it yields goes
+   *  through the job's allow-list (a macro that moves is refused at its
+   *  first move). */
+  macro: string | null;
   /** Pause, resume, cancel the job. */
   pause: string | null;
   resume: string | null;
@@ -161,6 +168,8 @@ export function reasons(blocked: string | null, summary: Summary | null, jobStat
     factors: none,
     offset: notConnected,
     tuneLine: none ?? (inJob ? `Refused during a job (${summary}): the console takes only heater, fan, factor, offset and object lines while one runs` : null),
+    print: none ?? (inJob ? `A job is ${summary}: one at a time` : null),
+    macro: none,
     pause: notConnected ?? (job === 'running' ? null : job ? `The job is ${job}` : 'No job is printing'),
     resume: notConnected ?? (job === 'paused' || job === 'pausing' ? null : job ? `The job is ${job}, not paused` : 'No job'),
     cancel: notConnected ?? (job && !['cancelling', 'done', 'cancelled', 'failed'].includes(job) ? null : job ? `The job is ${job}` : 'No job'),
@@ -191,14 +200,18 @@ export const JOG_STEPS = [0.1, 1, 10, 50] as const;
 export const E_STEPS = [1, 5, 10] as const;
 
 /** A parameter value of a macro call as written in its G-code line, or an
- *  error message. Numbers and booleans are written bare; strings always
- *  quoted (`\"` and `\\` escaped). An empty value is left out. */
+ *  error message. Numbers (read by `numbers.ts`: plain decimal within
+ *  the parameter's min and max, written as typed) and booleans are
+ *  written bare; strings always quoted (`\"` and `\\` escaped). An empty
+ *  value is left out. */
 function arg(p: MacroInfo['params'][number], v: string): { text: string } | { error: string } | null {
   const t = v.trim();
   if (t === '') return null;
   switch (p.type) {
-    case 'number':
-      return Number.isFinite(Number(t)) ? { text: t } : { error: `${p.name}: \`${t}\` is not a number` };
+    case 'number': {
+      const r = parseNum(t, macroSpec(p.name, p.min, p.max));
+      return r.ok ? { text: t } : { error: r.why };
+    }
     case 'bool':
       return t === 'true' || t === 'false' ? { text: t } : { error: `${p.name}: true or false` };
     case 'string':
@@ -227,3 +240,52 @@ export function macroLine(m: MacroInfo, values: Record<string, string>): { line:
 export const FACTOR_MIN = 10;
 export const FACTOR_MAX = 300;
 export const FACTOR_STEP = 5;
+
+/** Why each action of the Machine panel (and its popover, and the fault
+ *  banner's Recover) is disabled (null: enabled). The daemon still
+ *  decides; a refusal shows in the banner. */
+export interface MachineReasons {
+  /** `machine.recover`: faulted (or idle: a no-op the daemon takes). */
+  recover: string | null;
+  /** `session.reconnect`: end the session and bring it up again. */
+  reconnect: string | null;
+  /** `config.reload`. */
+  reload: string | null;
+  /** `machine.abort`: the running console or typed command; not during
+   *  a job (cancel it, or the emergency stop). */
+  abort: string | null;
+  /** `queue.clear`: commands waiting behind the running one. */
+  clear: string | null;
+  /** `machine.skip_dwell`: a dwell (G4) being waited out. */
+  skip: string | null;
+}
+
+/** The Machine actions' reasons for `summary` and the queue
+ *  (`running`: the command running, `pending`: how many wait). */
+export function machineReasons(blocked: string | null, summary: Summary | null, running: string | null | undefined, pending: number | null | undefined): MachineReasons {
+  if (blocked) return { recover: blocked, reconnect: blocked, reload: blocked, abort: blocked, clear: blocked, skip: blocked };
+  const s = summary ?? 'no state';
+  const inJob = summary === 'printing' || summary === 'paused';
+  const machine = summary === 'idle' || inJob;
+  return {
+    recover: summary === 'faulted' || summary === 'idle' ? null : `Nothing to recover: the printer is ${s}`,
+    reconnect: ['no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') ? null : inJob ? `Not during a job (${s}): cancel it first` : `Not while ${s}`,
+    reload: ['config-error', 'no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') ? null : inJob ? `Not during a job (${s}): cancel it first` : `Not while ${s}`,
+    abort: inJob ? `Not during a job (${s}): cancel the job, or the emergency stop` : !running ? 'No command is running' : null,
+    clear: !machine ? `No machine (${s})` : !pending ? 'No command is waiting' : null,
+    skip: !machine ? `No machine (${s})` : null,
+  };
+}
+
+/** Every reason the Objects panel's Exclude is disabled, each said, the
+ *  state's first (`stateWhy`: not connected, or the state not live, as
+ *  every other control): the job's state, a request in flight, the last
+ *  object left. Empty: it can be sent. */
+export function excludeReasons(blocked: string | null, jobState: string | null, excluding: boolean, live: number): string[] {
+  const out: string[] = [];
+  if (blocked) out.push(`${blocked}.`);
+  if (jobState !== null && !['running', 'pausing', 'paused'].includes(jobState)) out.push(`The job is ${jobState}: only a running, pausing or paused job takes exclusions.`);
+  if (excluding) out.push('A request is in flight.');
+  if (live <= 1) out.push('It is the last object left: it cannot be excluded.');
+  return out;
+}

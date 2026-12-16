@@ -73,12 +73,12 @@ describe('Job panel', () => {
     expect(p.text('job-cancel')).toBe('Cancel…');
     p.click(p.q('job-cancel'));
     expect(p.sent('job.cancel')).toHaveLength(0);
-    expect(p.target.textContent).toContain('Cancel this job?');
+    expect(p.text('job-cancel-ask-text')).toBe('Cancel benchy.gcode? Heaters go off; it cannot be resumed.');
     // Keep printing: nothing sent, the buttons are back.
     p.click(p.btn('Keep printing'));
     expect(p.q('job-cancel')).not.toBeNull();
     p.click(p.q('job-cancel'));
-    p.click(p.q('job-cancel-confirm'));
+    p.click(p.q('job-cancel-ask-yes'));
     expect(p.actions()).toEqual([{ method: 'job.cancel', params: {} }]);
     cleanup();
     prefs.setConfirmCancel(false);
@@ -125,8 +125,8 @@ describe('Job panel: the cancel question (review of K-845)', () => {
     p.q<HTMLButtonElement>('job-cancel')!.focus();
     p.click(p.q('job-cancel'));
     await tick();
-    expect(document.activeElement).toBe(p.q('job-cancel-keep'));
-    p.click(p.q('job-cancel-keep'));
+    expect(document.activeElement).toBe(p.q('job-cancel-ask-no'));
+    p.click(p.q('job-cancel-ask-no'));
     await tick();
     expect(document.activeElement).toBe(p.q('job-cancel'));
     expect(p.actions()).toEqual([]);
@@ -138,7 +138,7 @@ describe('Job panel: the cancel question (review of K-845)', () => {
     await tick();
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await p.flush();
-    expect(p.q('job-cancel-confirm')).toBeNull();
+    expect(p.q('job-cancel-ask-yes')).toBeNull();
     expect(p.q('job-cancel')).not.toBeNull();
     expect(p.actions()).toEqual([]);
   });
@@ -146,14 +146,14 @@ describe('Job panel: the cancel question (review of K-845)', () => {
   it('withdraws the question when the job or its state changes', async () => {
     const p = await panel('job', printing);
     p.click(p.q('job-cancel'));
-    expect(p.q('job-cancel-confirm')).not.toBeNull();
+    expect(p.q('job-cancel-ask-yes')).not.toBeNull();
     p.s.push(delta({ job: { state: 'paused' } }));
     await p.flush();
-    expect(p.q('job-cancel-confirm')).toBeNull();
+    expect(p.q('job-cancel-ask-yes')).toBeNull();
     p.click(p.q('job-cancel'));
     p.s.push(delta({ job: { id: 'another-job' } }));
     await p.flush();
-    expect(p.q('job-cancel-confirm')).toBeNull();
+    expect(p.q('job-cancel-ask-yes')).toBeNull();
     expect(p.actions()).toEqual([]);
   });
 
@@ -162,7 +162,7 @@ describe('Job panel: the cancel question (review of K-845)', () => {
     p.click(p.q('job-cancel'));
     p.app.link = 'reconnecting';
     await p.flush();
-    expect(p.q('job-cancel-confirm')).toBeNull();
+    expect(p.q('job-cancel-ask-yes')).toBeNull();
   });
 
   it('withdraws it after 10 s, and a remounted panel does not ask', async () => {
@@ -171,15 +171,15 @@ describe('Job panel: the cancel question (review of K-845)', () => {
     p.click(p.q('job-cancel'));
     vi.advanceTimersByTime(9_000);
     flushSync();
-    expect(p.q('job-cancel-confirm')).not.toBeNull();
+    expect(p.q('job-cancel-ask-yes')).not.toBeNull();
     vi.advanceTimersByTime(1_500);
     flushSync();
-    expect(p.q('job-cancel-confirm')).toBeNull();
+    expect(p.q('job-cancel-ask-yes')).toBeNull();
     p.click(p.q('job-cancel'));
     vi.useRealTimers();
     cleanup();
     const q = await panel('job', printing);
-    expect(q.q('job-cancel-confirm')).toBeNull();
+    expect(q.q('job-cancel-ask-yes')).toBeNull();
   });
 
   it('says tomorrow for a finish past midnight', async () => {

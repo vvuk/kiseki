@@ -2,27 +2,28 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The panel types (docs/proposals/web-ui-proposal.md section 5). Stage 2
-// part A: Job, Temperatures, Live tune and Toolhead redesigned, each with
-// a basic and an advanced view (`printing/`); the others are the old
-// control page's parts as stage 1 ported them (part B redesigns them). A
-// new type: a component taking `PanelProps`, an entry here, a line in
-// `web/README.md`.
+// The panel types (docs/proposals/web-ui-proposal.md section 5), stage 2:
+// the printing and machine panels in `printing/` (Job, Temperatures, Live
+// tune, Toolhead in part A; Objects, Console, Files, Macros, Machine,
+// Fans and outputs in part B); Events is the old control page's part as
+// stage 1 ported it. A new type: a component taking `PanelProps`, an
+// entry here, a line in `web/README.md`.
 import type { Component } from 'svelte';
-import type { Want } from '../api/objects';
+import type { Objects, Want } from '../api/objects';
 import type { Known, Size } from './layout';
 import type { PanelDef, PanelProps } from './types';
 import './control/control.css';
-import MachinePanel from './control/MachinePanel.svelte';
 import './printing/printing.css';
 import JobPanel from './printing/JobPanel.svelte';
 import TemperaturesPanel from './printing/TemperaturesPanel.svelte';
 import LiveTunePanel from './printing/LiveTunePanel.svelte';
 import ToolheadPanel from './printing/ToolheadPanel.svelte';
-import ObjectsPanel from './control/ObjectsPanel.svelte';
-import FilesPanel from './control/FilesPanel.svelte';
-import MacrosPanel from './control/MacrosPanel.svelte';
-import ConsolePanel from './control/ConsolePanel.svelte';
+import ObjectsPanel from './printing/ObjectsPanel.svelte';
+import FilesPanel from './printing/FilesPanel.svelte';
+import MacrosPanel from './printing/MacrosPanel.svelte';
+import ConsolePanel from './printing/ConsolePanel.svelte';
+import MachinePanel from './printing/MachinePanel.svelte';
+import FansPanel from './printing/FansPanel.svelte';
 import EventsPanel from './control/EventsPanel.svelte';
 
 const always = () => true;
@@ -80,10 +81,10 @@ export const PANELS: PanelDef[] = [
     { daemon: null, job: ['state', 'id'], gcode_offset: null, factors: null, toolhead: ['part_fan'], 'fans.*': null, motion: ['velocity', 'accel', 'square_corner_velocity'], config: ['kinematics'], shaper: null },
     'Z offset, speed, flow, part fan; pressure advance, limits',
   ),
-  def('objects', 'Objects', 'printing', ObjectsPanel, s(3, 4), s(3, 3), { job: null }, "The job's labelled objects; exclude one"),
-  def('files', 'Files', 'printing', FilesPanel, s(5, 4), s(3, 2), { daemon: null, job: null }, 'G-code files: print, upload, download, delete'),
-  def('macros', 'Macros', 'printing', MacrosPanel, s(3, 4), s(2, 1), { daemon: null }, "The config's visible macros as buttons"),
-  def('console', 'Console', 'printing', ConsolePanel, s(5, 4), s(3, 3), { daemon: null }, 'The shared console and a line to send'),
+  def2('objects', 'Objects', 'printing', ObjectsPanel, s(3, 4), s(5, 6), s(3, 3), { job: null }, "The job's labelled objects on the plate; exclude one"),
+  def2('files', 'Files', 'printing', FilesPanel, s(5, 4), s(6, 6), s(3, 3), { daemon: null, job: ['state', 'name'], files: null }, 'G-code files: print, upload (or drop), download, delete'),
+  def2('macros', 'Macros', 'printing', MacrosPanel, s(3, 4), s(4, 6), s(2, 2), { daemon: null }, "The config's macros as buttons by group, with a form for parameters"),
+  def2('console', 'Console', 'printing', ConsolePanel, s(5, 4), s(6, 6), s(3, 3), { daemon: null }, 'The shared console with the events; a line to send'),
   def2(
     'toolhead',
     'Toolhead',
@@ -95,16 +96,22 @@ export const PANELS: PanelDef[] = [
     { daemon: null, toolhead: null, machine: ['motor_position', 'mesh_correction'], config: ['axes'], 'heaters.*': ['temp'] },
     'Position, jog, home, extrude; motors, endstops',
   ),
-  def(
+  def2(
     'machine',
     'Machine',
     'machine',
     MachinePanel,
     s(4, 4),
-    s(3, 3),
-    { daemon: null, machine: null, toolhead: null, 'fans.*': null },
-    'Devices, position, fans, motors, homing, recover, reload',
+    s(6, 8),
+    s(3, 4),
+    { daemon: null, config: ['ok', 'file', 'errors'], machine: ['state', 'reason', 'release_in_s', 'fault_released', 'age_s'], toolhead: ['homed'], 'devices.*': null, 'steppers.*': null },
+    'Devices, links, homed axes; recover, reconnect, reload; daemon and clocks',
   ),
+  {
+    ...def('fans', 'Fans and outputs', 'machine', FansPanel, s(3, 4), s(3, 3), { daemon: null, 'fans.*': null, 'leds.*': null }, 'Every fan (a slider, or its rule), LEDs shown'),
+    probe: { 'fans.*': ['rule'], 'leds.*': ['kind'] },
+    available: (o: Objects) => o.members('fans').length > 0 || o.members('leds').length > 0,
+  },
   def('events', 'Events', 'diagnostics', EventsPanel, s(5, 5), s(3, 2), {}, "The daemon's event log"),
 ];
 

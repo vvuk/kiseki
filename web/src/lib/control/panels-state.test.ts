@@ -65,19 +65,22 @@ describe('the control panels on the app connection', () => {
     expect((s.last('objects.subscribe').params as { select: unknown }).select).toEqual({
       daemon: null,
       config: ['ok', 'file', 'errors', 'kinematics', 'axes'],
-      machine: null,
+      machine: ['state', 'reason', 'release_in_s', 'fault_released', 'motor_position', 'mesh_correction', 'age_s'],
       motion: ['velocity', 'accel', 'square_corner_velocity'],
       toolhead: null,
       shaper: null,
       'heaters.bed': null,
       'sensors.chamber': null,
       'fans.part': null,
-      'devices.main': ['link_failed'],
+      'devices.main': null,
+      'steppers.stepper_x': null,
+      'leds.status': null,
       job: null,
       last_job: null,
       gcode_offset: null,
       factors: null,
       'calibration.eddy': ['session'],
+      files: null,
     });
     expect(view.app.objs.get<DaemonObj>('daemon')?.summary).toBe('printing');
     expect(view.app.objs.get<ToolheadObj>('toolhead')?.live_position).toEqual((ALL.toolhead as unknown as ToolheadObj).live_position);

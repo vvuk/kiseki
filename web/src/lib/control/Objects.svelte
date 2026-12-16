@@ -9,11 +9,15 @@
   // plain list with the same select and confirm (exclude-object proposal,
   // sections 7 and 16). The Objects panel's content; while no job with
   // labelled objects exists it says so.
+  import { tick } from 'svelte';
   import Aside from '../panels/Aside.svelte';
-  import { area, bedUsable, dotRadius, pointsAttr, shapeOf, toSvg, viewBox } from './plate';
+  import { area, autoZoom, bedUsable, dotRadius, pointsAttr, shapeOf, toSvg, viewBox } from './plate';
   import type { ExcludeModel } from './exclude.svelte';
+  import { prefs } from '../shell/prefs.svelte';
+  import { excludeReasons, stateWhy } from './controls';
+  import AskLine from './AskLine.svelte';
 
-  let { view }: { view: ExcludeModel } = $props();
+  let { view, mode = 'advanced' }: { view: ExcludeModel; mode?: 'basic' | 'advanced' } = $props();
 
   // What the panel reads of the status, as primitives: a push that changes
   // none of them re-renders nothing here.
@@ -28,7 +32,10 @@
   const list = $derived(view.objects);
   // The list is only drawn for the job the status names.
   const shown = $derived(count > 0 && !!list && list.objects.length > 0 && list.job === jobId);
-  let zoom = $state(false);
+  // Zoomed to the objects by default when they cover less than half the
+  // bed each way (a small print on a large bed); the box overrides it.
+  let zoomSet = $state<boolean | null>(null);
+  const zoom = $derived(zoomSet ?? autoZoom(list?.bed, list?.objects ?? []));
   const box = $derived(viewBox(list?.bed, list?.objects ?? [], zoom));
   const w = $derived(box.x1 - box.x0);
   const h = $derived(box.y1 - box.y0);
@@ -55,34 +62,75 @@
   const none = $derived((list?.objects ?? []).filter((o) => shapeOf(o) === 'none').length);
   const live = $derived(names.filter((n) => !excl.has(n)).length);
   const skipping = $derived(current !== null && excl.has(current) ? current : null);
-  const FINAL = ['running', 'pausing', 'paused'];
+  // The state not live (or no connection) gates it as every control.
+  const blocked = $derived(stateWhy(view.app));
   // Every reason the Exclude button is disabled, each said.
-  const reasons = $derived.by(() => {
-    const out: string[] = [];
-    if (view.link !== 'open') out.push('Not connected to the daemon.');
-    if (jobState !== null && !FINAL.includes(jobState)) out.push(`The job is ${jobState}: only a running, pausing or paused job takes exclusions.`);
-    if (view.excluding) out.push('A request is in flight.');
-    if (live <= 1) out.push('It is the last object left: it cannot be excluded.');
-    return out;
-  });
+  const reasons = $derived(excludeReasons(blocked, jobState, view.excluding, live));
   const sel = $derived(view.selected);
 
-  // Focus: into the confirm when it opens (on Cancel, the safe default),
-  // back to what opened it when it closes (the panel when that is gone or
+  // The question (the shared one, `AskLine`): armed by a pick, its target
+  // the picked object of the listed job (the model drops the pick when
+  // the job or the list changes, or the object is excluded elsewhere);
+  // withdrawn too when the state stops being live. Shown under the picked
+  // row of the list (nothing above the pointer moves), alone where the
+  // list is hidden. Focus: on its safe button when it opens, back to what opened it when it closes (the panel when that is gone or
   // is no longer selectable, and after an Exclude).
   let wrapEl: HTMLElement | undefined = $state();
-  let cancelEl: HTMLElement | undefined = $state();
   let opener: Element | null = null;
   let wasOpen = false;
   let toPanel = false;
+  $effect(() => {
+    if (blocked && view.selected !== null) view.selectObject(null);
+  });
   function pick(name: string, e: Event) {
+    if (blocked) return;
     opener = e.currentTarget as Element;
     view.selectObject(name);
+    // Picked on the plate: bring its question (under its row of the
+    // list) into view.
+    if (!opener.closest('.list')) void tick().then(() => wrapEl?.querySelector<HTMLElement>('.list li.asking')?.scrollIntoView?.({ block: 'nearest' }));
+    // Without the confirmation (the settings), a pick is the exclusion
+    // (unless it is disabled: then the confirm shows why).
+    if (!prefs.confirm('exclude') && view.selected === name && reasons.length === 0) exclude();
   }
+  /** The object under the pointer or the focus, named under the plate. */
+  let hovered = $state<string | null>(null);
+  /** Lines of a cross over a shape (an excluded one), SVG units. */
+  function cross(s: { kind: string; points: string; c: [number, number] }): [number, number, number, number][] {
+    let x0: number, y0: number, x1: number, y1: number;
+    if (s.kind === 'outline') {
+      const pts = s.points.split(' ').map((p) => p.split(',').map(Number));
+      x0 = Math.min(...pts.map((p) => p[0]));
+      x1 = Math.max(...pts.map((p) => p[0]));
+      y0 = Math.min(...pts.map((p) => p[1]));
+      y1 = Math.max(...pts.map((p) => p[1]));
+      const ix = (x1 - x0) * 0.22;
+      const iy = (y1 - y0) * 0.22;
+      x0 += ix;
+      x1 -= ix;
+      y0 += iy;
+      y1 -= iy;
+    } else {
+      const d = r * 0.7;
+      [x0, y0, x1, y1] = [s.c[0] - d, s.c[1] - d, s.c[0] + d, s.c[1] + d];
+    }
+    return [
+      [x0, y0, x1, y1],
+      [x0, y1, x1, y0],
+    ];
+  }
+  /** Grid lines every 50 mm over the bed (SVG units). */
+  const gridLines = $derived.by(() => {
+    if (!bedRect || !list) return [] as [number, number, number, number][];
+    const out: [number, number, number, number][] = [];
+    const b = list.bed;
+    for (let x = Math.ceil(b.x[0] / 50) * 50; x <= b.x[1]; x += 50) if (x > b.x[0] && x < b.x[1]) out.push([x - box.x0, bedRect.y, x - box.x0, bedRect.y + bedRect.h]);
+    for (let y = Math.ceil(b.y[0] / 50) * 50; y <= b.y[1]; y += 50) if (y > b.y[0] && y < b.y[1]) out.push([bedRect.x, box.y1 - y, bedRect.x + bedRect.w, box.y1 - y]);
+    return out;
+  });
   $effect(() => {
     if (sel !== null) {
       wasOpen = true;
-      cancelEl?.focus();
     } else if (wasOpen) {
       wasOpen = false;
       const o = opener;
@@ -110,118 +158,172 @@
     }
   }
   function exclude() {
+    if (reasons.length > 0) return;
     toPanel = true;
     void view.confirmExclude();
   }
 </script>
 
 {#if shown}
-  <Aside><span>{names.length} objects, {names.length - live} excluded</span></Aside>
-    {#if skipping}
-      <p class="skip" role="status" data-testid="skipping">Skipping {skipping} now: it is excluded, and the print is at its moves.</p>
-    {/if}
-    {#if view.objectsNotice}<p class="skip" role="status" data-testid="objects-notice">{view.objectsNotice}</p>{/if}
-    {#if view.objectsError}<p class="err" role="alert" data-testid="objects-error">{view.objectsError}</p>{/if}
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div class="wrap" role="group" aria-label="Objects of the job" tabindex="-1" bind:this={wrapEl} onkeydown={escape} data-testid="wrap">
-      <div class="plate">
-        <svg viewBox="0 0 {w} {h}" role="group" aria-label="Plate: the bed seen from above, X to the right, Y up" data-testid="plate">
-          <defs>
-            <pattern id="hatch" width="3" height="3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <line x1="0" y1="0" x2="0" y2="3" class="hatch" />
-            </pattern>
-          </defs>
-          {#if bedRect}<rect class="bed" x={bedRect.x} y={bedRect.y} width={bedRect.w} height={bedRect.h} data-testid="bed" />{/if}
-          {#each shapes as s (s.name)}
-            {@const ex = excl.has(s.name)}
-            <g
-              class="obj"
-              class:current={current === s.name}
-              class:excluded={ex}
-              class:selected={sel === s.name}
-              data-name={s.name}
-              data-testid="shape"
-              role="button"
-              tabindex={ex ? -1 : 0}
-              aria-disabled={ex}
-              aria-pressed={sel === s.name}
-              aria-label={s.name + (ex ? ', excluded' : '') + (current === s.name ? ', current' : '')}
-              onclick={(e) => pick(s.name, e)}
-              onkeydown={(e) => !ex && key(e, s.name)}
-            >
-              {#if s.kind === 'outline'}
-                <polygon points={s.points} class="fill" />
-                {#if ex}<polygon points={s.points} fill="url(#hatch)" class="hatched" />{/if}
-              {:else}
-                <circle cx={s.c[0]} cy={s.c[1]} r={r} class="fill" />
-                {#if ex}<circle cx={s.c[0]} cy={s.c[1]} r={r} fill="url(#hatch)" class="hatched" />{/if}
-              {/if}
-              <title>{s.name}</title>
-            </g>
-          {/each}
-        </svg>
-        <label class="zoom"><input type="checkbox" bind:checked={zoom} /> Zoom to the objects</label>
-        {#if none}<p class="muted">{none} object{none === 1 ? ' has' : 's have'} no outline or centre: listed only.</p>{/if}
+  <Aside><span>{live} of {names.length} printing{names.length - live ? ` · ${names.length - live} excluded` : ''}</span></Aside>
+  {#if skipping}
+    <p class="skip" role="status" data-testid="skipping">Skipping {skipping} now: it is excluded, and the print is at its moves.</p>
+  {/if}
+  {#if view.objectsNotice}<p class="skip" role="status" data-testid="objects-notice">{view.objectsNotice}</p>{/if}
+  {#if view.objectsError}<p class="err" role="alert" data-testid="objects-error">{view.objectsError}</p>{/if}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div class="wrap {mode}" role="group" aria-label="Objects of the job" tabindex="-1" bind:this={wrapEl} onkeydown={escape} data-testid="wrap">
+    <div class="plate">
+      <svg viewBox="0 0 {w} {h}" role="group" aria-label="Plate: the bed seen from above, X to the right, Y up" data-testid="plate">
+        {#if bedRect}<rect class="bed" x={bedRect.x} y={bedRect.y} width={bedRect.w} height={bedRect.h} data-testid="bed" />{/if}
+        {#each gridLines as [x1, y1, x2, y2], i (i)}<line class="gl" {x1} {y1} {x2} {y2} />{/each}
+        {#each shapes as s (s.name)}
+          {@const ex = excl.has(s.name)}
+          {@const cur = current === s.name}
+          <g
+            class="obj"
+            class:current={cur}
+            class:excluded={ex}
+            class:selected={sel === s.name}
+            data-name={s.name}
+            data-testid="shape"
+            role="button"
+            tabindex={ex ? -1 : 0}
+            aria-disabled={ex || blocked !== null}
+            aria-pressed={sel === s.name}
+            aria-label={s.name + (ex ? ', excluded' : '') + (cur ? ', printing now' : '')}
+            onclick={(e) => pick(s.name, e)}
+            onkeydown={(e) => !ex && key(e, s.name)}
+            onmouseenter={() => (hovered = s.name)}
+            onmouseleave={() => hovered === s.name && (hovered = null)}
+            onfocus={() => (hovered = s.name)}
+            onblur={() => hovered === s.name && (hovered = null)}
+          >
+            {#if s.kind === 'outline'}
+              <polygon points={s.points} class="fill" />
+            {:else}
+              <circle cx={s.c[0]} cy={s.c[1]} r={r} class="fill" />
+            {/if}
+            {#if ex}
+              {#each cross(s) as [x1, y1, x2, y2], i (i)}<line class="x" {x1} {y1} {x2} {y2} />{/each}
+            {:else if cur && s.kind === 'outline'}
+              {@const c = cross(s)[0]}
+              <circle class="curdot" cx={(c[0] + c[2]) / 2} cy={(c[1] + c[3]) / 2} r={r * 0.45} />
+            {/if}
+            <title>{s.name}{ex ? ' (excluded)' : cur ? ' (printing now)' : ''}</title>
+          </g>
+        {/each}
+      </svg>
+      <div class="legend">
+        <span class="lg cur"><i></i>printing now</span>
+        <span class="lg ex"><i></i>excluded</span>
+        <span class="grow"></span>
+        <label class="zoom"><input type="checkbox" checked={zoom} onchange={(e) => (zoomSet = (e.currentTarget as HTMLInputElement).checked)} /> Zoom</label>
       </div>
-      <div class="side">
-        <ul class="list" aria-label="Objects">
-          {#each names as n (n)}
-            {@const ex = excl.has(n)}
-            <li class:excluded={ex} class:current={current === n} class:selected={sel === n} data-testid="item">
-              <button class="pick" title={n} disabled={ex || view.link !== 'open'} aria-pressed={sel === n} onclick={(e) => pick(n, e)}>
-                {n}
-              </button>
-              {#if current === n}<span class="chip">current</span>{/if}
-              {#if ex}<span class="chip fault">excluded</span>{/if}
-            </li>
-          {/each}
-        </ul>
-        {#if sel}
-          <div class="confirm" role="group" aria-label="Confirm" data-testid="confirm">
-            <p>Exclude <b>{sel}</b>? The rest of the plate keeps printing; this cannot be undone for this job.</p>
-            <div class="row">
-              <button class="danger" data-testid="confirm-yes" title={'Exclude ' + sel} disabled={reasons.length > 0} onclick={exclude}>Exclude</button>
-              <button data-testid="confirm-no" bind:this={cancelEl} onclick={() => view.selectObject(null)}>Cancel</button>
-            </div>
-            {#each reasons as why (why)}<p class="muted" data-testid="why">{why}</p>{/each}
-          </div>
-        {:else}
-          <p class="muted">Pick an object on the plate or in the list to exclude it.</p>
-        {/if}
-      </div>
+      <p class="name" aria-live="polite" data-testid="plate-name">{hovered ? `${hovered}${excl.has(hovered) ? ' · excluded' : current === hovered ? ' · printing now' : ' · click (or Enter) to exclude it'}` : 'Click an object (or Tab to it, Enter) to stop printing it.'}</p>
+      {#if none}<p class="muted">{none} object{none === 1 ? ' has' : 's have'} no outline or centre: listed only.</p>{/if}
     </div>
+    <div class="side">
+      <ul class="list" aria-label="Objects">
+        {#each names as n (n)}
+          {@const ex = excl.has(n)}
+          <li class:excluded={ex} class:current={current === n} class:selected={sel === n} data-testid="item">
+            <i class="sw" aria-hidden="true"></i>
+            <button class="pick" title={n} disabled={ex || blocked !== null} aria-pressed={sel === n} onclick={(e) => pick(n, e)}>
+              {n}
+            </button>
+            {#if current === n}<span class="chip cur">printing</span>{/if}
+            {#if ex}<span class="chip fault">excluded</span>{:else if mode === 'advanced' && current !== n}<span class="chip">queued</span>{/if}
+          </li>
+          {#if sel === n}
+            <li class="asking">
+              {#key sel}
+                <AskLine
+                  text={`Exclude ${sel}? Its remaining moves are skipped; the rest of the plate keeps printing. It cannot be undone for this job.`}
+                  yes={`Exclude ${sel}`}
+                  no="Keep it"
+                  disabled={reasons.length > 0}
+                  onyes={exclude}
+                  onno={() => view.selectObject(null)}
+                  testid="confirm"
+                >
+                  {#each reasons as why (why)}<p class="muted" data-testid="why">{why}</p>{/each}
+                </AskLine>
+              {/key}
+            </li>
+          {/if}
+        {/each}
+      </ul>
+    </div>
+  </div>
 {:else}
-  <p class="none" data-testid="objects-none">No labelled objects: a job whose file labels its objects shows them here, to exclude one.</p>
+  <div class="none" data-testid="objects-none">
+    <svg viewBox="0 0 40 28" aria-hidden="true"><rect x="1" y="1" width="38" height="26" rx="3" /><rect x="7" y="7" width="9" height="7" rx="1.5" /><rect x="22" y="12" width="10" height="9" rx="1.5" /></svg>
+    <p>No labelled objects. A job whose file labels its objects shows them here, to stop printing one.</p>
+  </div>
 {/if}
 
 <style>
   .none {
-    margin: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    flex: 1 1 auto;
+    text-align: center;
     color: var(--text-3);
     font-size: var(--f-sm);
+    padding: 8px;
+  }
+  .none p {
+    margin: 0;
+    max-width: 30ch;
+  }
+  .none svg {
+    width: 54px;
+    fill: none;
+    stroke: var(--text-3);
+    stroke-width: 1.2;
+    opacity: 0.7;
   }
   .wrap {
     outline: none;
     display: grid;
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-    gap: var(--s4);
+    gap: var(--s3);
+    min-height: 0;
+    flex: 1 1 auto;
   }
-  @media (max-width: 800px) {
-    .wrap {
-      grid-template-columns: minmax(0, 1fr);
-    }
+  .wrap.basic {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 11rem);
+  }
+  .plate {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    min-height: 0;
   }
   svg {
     width: 100%;
     max-height: 60vh;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: 6px;
     display: block;
+    border-radius: var(--radius-control);
+    background: var(--bg);
+    border: 1px solid var(--grid);
+  }
+  :root:not([data-theme='dark']) svg {
+    background: var(--surface-2);
   }
   .bed {
-    fill: var(--surface);
+    fill: color-mix(in srgb, var(--text-3) 6%, transparent);
     stroke: var(--border);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+  }
+  .gl {
+    stroke: var(--grid);
     stroke-width: 1;
     vector-effect: non-scaling-stroke;
   }
@@ -230,139 +332,212 @@
     outline: none;
   }
   .obj .fill {
-    fill: color-mix(in srgb, var(--accent) 35%, transparent);
+    fill: color-mix(in srgb, var(--accent) 22%, transparent);
     stroke: var(--accent);
-    stroke-width: 1.5;
+    stroke-width: 1.8;
+    stroke-linejoin: round;
     vector-effect: non-scaling-stroke;
   }
+  .obj:hover .fill {
+    fill: color-mix(in srgb, var(--accent) 38%, transparent);
+  }
+  /* Printing now: the extruder's orange, a thick outline and a dot. */
   .obj.current .fill {
-    fill: color-mix(in srgb, var(--ok) 45%, transparent);
-    stroke: var(--ok);
-    stroke-width: 3;
+    fill: color-mix(in srgb, var(--heater-extruder) 30%, transparent);
+    stroke: var(--heater-extruder);
+    stroke-width: 3.5;
+  }
+  .curdot {
+    fill: var(--heater-extruder);
   }
   .obj.selected .fill,
   .obj:focus-visible .fill {
     stroke: var(--warn);
-    stroke-width: 3;
+    stroke-width: 3.5;
+    fill: color-mix(in srgb, var(--warn) 25%, transparent);
   }
+  .obj:focus-visible .fill {
+    stroke-dasharray: 6 3;
+  }
+  /* Excluded: no fill, a dashed grey outline and a cross. */
   .obj.excluded {
     cursor: not-allowed;
-    /* An excluded shape never takes the pointer: the live shape beneath it
-       does (the list is the unambiguous route). */
+    /* An excluded shape never takes the pointer: the live shape beneath
+       it does (the list is the unambiguous route). */
     pointer-events: none;
   }
   .obj.excluded .fill {
     fill: transparent;
     stroke: var(--text-3);
+    stroke-dasharray: 5 4;
+    stroke-width: 1.5;
   }
-  .hatch {
+  .x {
     stroke: var(--text-3);
-    stroke-width: 1;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
   }
-  .hatched {
-    stroke: none;
+  .legend {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: var(--f-sm);
+    color: var(--text-2);
+    flex-wrap: wrap;
+  }
+  .lg {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .lg i {
+    width: 11px;
+    height: 9px;
+    border-radius: 2px;
+  }
+  .lg.cur i {
+    border: 2px solid var(--heater-extruder);
+  }
+  .lg.ex i {
+    border: 1.5px dashed var(--text-3);
+  }
+  .grow {
+    flex: 1 1 auto;
   }
   .zoom {
-    display: block;
-    margin-top: var(--s2);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     font-size: var(--f-sm);
     color: var(--text-2);
   }
+  .name {
+    margin: 0;
+    font-size: var(--f-sm);
+    color: var(--text-2);
+    min-height: 1.3em;
+    overflow-wrap: anywhere;
+  }
+  .side {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s2);
+    min-width: 0;
+    min-height: 0;
+  }
   .list {
     list-style: none;
-    margin: 0 0 var(--s3);
+    margin: 0;
     padding: 0;
-    max-height: 18rem;
     overflow-y: auto;
+    min-height: 0;
+    flex: 1 1 auto;
   }
   .list li {
     display: flex;
     align-items: center;
-    gap: var(--s2);
-    padding: 2px 0;
+    gap: 6px;
+    padding: 3px 0;
     border-bottom: 1px solid var(--grid);
+  }
+  .list li:last-child {
+    border-bottom: 0;
+  }
+  .sw {
+    width: 9px;
+    height: 9px;
+    flex: none;
+    border-radius: 2px;
+    border: 1.5px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .list li.current .sw {
+    border: 2.5px solid var(--heater-extruder);
+    background: color-mix(in srgb, var(--heater-extruder) 30%, transparent);
+  }
+  .list li.excluded .sw {
+    border: 1.5px dashed var(--text-3);
+    background: transparent;
   }
   .list li.excluded .pick {
     text-decoration: line-through;
   }
   .list li.selected .pick {
     border-color: var(--warn);
+    color: var(--text);
   }
   .pick {
     flex: 1;
+    min-width: 0;
     text-align: left;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    font: inherit;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: 13px var(--font);
     color: var(--text);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 4px var(--s3);
-    min-height: 34px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    padding: 3px 6px;
     cursor: pointer;
+  }
+  .pick:hover:not(:disabled) {
+    border-color: var(--border);
+    background: var(--surface-2);
   }
   .pick:disabled {
     color: var(--text-3);
     cursor: not-allowed;
   }
   .chip {
-    font-size: var(--f-sm);
-    padding: 2px var(--s2);
+    flex: none;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 7px;
     border-radius: 999px;
     border: 1px solid var(--border);
-    color: var(--text-2);
-  }
-  .chip.fault {
-    color: var(--fault);
-    border-color: var(--fault);
-  }
-  .confirm {
-    border: 1px solid var(--warn);
-    border-radius: 6px;
-    padding: var(--s3);
-  }
-  .confirm p {
-    margin: 0 0 var(--s2);
-    overflow-wrap: anywhere;
-  }
-  .row {
-    display: flex;
-    gap: var(--s2);
-    flex-wrap: wrap;
-  }
-  .danger:not(:disabled) {
-    background: var(--fault);
-    border-color: var(--fault);
-    color: #fff;
-  }
-  button:not(.pick) {
-    overflow-wrap: anywhere;
-    font: inherit;
-    color: var(--text);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 6px var(--s3);
-    min-height: 34px;
-    cursor: pointer;
-  }
-  button:disabled {
-    cursor: not-allowed;
     color: var(--text-3);
   }
+  .chip.cur {
+    color: var(--heater-extruder);
+    border-color: color-mix(in srgb, var(--heater-extruder) 55%, transparent);
+    background: color-mix(in srgb, var(--heater-extruder) 12%, transparent);
+  }
+  .chip.fault {
+    color: var(--text-2);
+    border-style: dashed;
+  }
+  .list li.asking {
+    display: block;
+    border-bottom: 0;
+    padding: 4px 0;
+  }
   .skip {
-    margin: 0 0 var(--s2);
+    margin: 0;
+    font-size: var(--f-sm);
     color: var(--warn);
   }
   .err {
-    margin: 0 0 var(--s2);
+    margin: 0;
+    font-size: var(--f-sm);
     color: var(--fault);
     overflow-wrap: anywhere;
   }
   .muted {
-    margin: var(--s2) 0 0;
+    margin: 0;
     color: var(--text-3);
     font-size: var(--f-sm);
+  }
+  /* Narrow: the list goes under the plate; in the basic view a narrow
+     panel shows the plate alone (the confirm stays). */
+  @container panel (max-width: 520px) {
+    .wrap,
+    .wrap.basic {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .wrap.basic .list li:not(.asking) {
+      display: none;
+    }
   }
 </style>

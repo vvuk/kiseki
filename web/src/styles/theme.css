@@ -67,10 +67,15 @@
   --ramp-4: #d9452b;
   --shadow: 0 1px 2px rgb(16 24 40 / 6%);
   --shadow-pop: 0 8px 24px rgb(16 24 40 / 14%);
+  /* A state or level colour used as small text (a chip, a log level) is
+     mixed this much with --text, so it keeps 4.5:1 on its own tint
+     (measured: web/README.md "Contrast"). 100% in the dark scheme. */
+  --tone-ink: 72%;
   color-scheme: light;
 }
 
 :root[data-theme='dark'] {
+  --tone-ink: 100%;
   /* Palette: Graphite */
   --bg: #0d1014;
   --surface: #151a21;

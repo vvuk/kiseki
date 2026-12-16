@@ -40,8 +40,12 @@ export interface PanelDef<Options = Record<string, unknown>> {
   /** The objects the panel reads: registered with the store while the
    *  panel is mounted (the frame does it), dropped when it unmounts. */
   want: Want;
-  /** Shown in the library; false hides a panel the printer cannot use. */
+  /** Shown in the library; false hides a panel the printer cannot use.
+   *  `objs` holds the objects of `probe` (the library subscribes to
+   *  them while it is open). */
   available(objs: Objects): boolean;
+  /** What `available` reads (absent: nothing). */
+  probe?: Want;
   /** One line for the library. */
   blurb: string;
 }

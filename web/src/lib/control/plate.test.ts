@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { JobObject } from '../api/types';
 import type { Bed } from './plate';
-import { area, bedBox, dotRadius, pointsAttr, shapeOf, toSvg, viewBox } from './plate';
+import { area, autoZoom, bedBox, dotRadius, pointsAttr, shapeOf, toSvg, viewBox } from './plate';
 
 const bed = { x: [0, 200] as [number, number], y: [0, 100] as [number, number] };
 const obj = (name: string, polygon: [number, number][], center: [number, number] | null): JobObject => ({ name, polygon, center, excluded: false, current: false });
@@ -50,6 +50,16 @@ describe('plate geometry', () => {
       expect(y).toBeGreaterThan(z.y0);
       expect(y).toBeLessThan(z.y1);
     }
+  });
+
+  it('starts zoomed only when the objects cover less than half the bed each way', () => {
+    const bed = { x: [0, 200] as [number, number], y: [0, 100] as [number, number] };
+    const o = (x: number, y: number) => ({ name: 'o', polygon: [[x, y], [x + 10, y + 10]] as [number, number][], center: null, excluded: false, current: false });
+    expect(autoZoom(bed, [o(10, 10), o(80, 30)])).toBe(true);
+    expect(autoZoom(bed, [o(0, 10), o(100, 30)])).toBe(false);
+    expect(autoZoom(bed, [o(10, 0), o(20, 50)])).toBe(false);
+    expect(autoZoom(bed, [])).toBe(false);
+    expect(autoZoom({ x: [0, 0], y: [0, 0] }, [o(1, 1)])).toBe(false);
   });
 
   it('zooms over 100 objects to about the bed', () => {

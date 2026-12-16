@@ -4,7 +4,7 @@
   file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -->
 
-<!-- The duty control of one fan on the control page: a fan set by its
+<!-- The duty control of one fan (Fans and outputs): a fan set by its
      config rule (`with-motors`, `cool`) shows the rule and has no slider;
      any other fan gets a ReleaseSlider (0..100 % in steps of 5) sending
      `fan.set` on release only. The thumb shows the fan's duty (while
@@ -16,7 +16,14 @@
   import { fanPercent } from './controls';
   import ReleaseSlider from './ReleaseSlider.svelte';
 
-  let { app, name, fan, enabled }: { app: App; name: string; fan: FanObj; enabled: boolean } = $props();
+  let {
+    app,
+    name,
+    fan,
+    enabled,
+    describedby,
+    onhold,
+  }: { app: App; name: string; fan: FanObj; enabled: boolean; describedby?: string; onhold?: (v: number | undefined) => void } = $props();
   const act = $derived(new Actions(app));
 </script>
 
@@ -33,6 +40,8 @@
     valuetext={(t) => `${t} %`}
     testid={`fan-${name}-slider`}
     disabled={!enabled}
+    {describedby}
+    {onhold}
   />
 {/if}
 

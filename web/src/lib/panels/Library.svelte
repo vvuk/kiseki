@@ -10,7 +10,7 @@
   // puts it there. A column beside the grid (sticky under the top bar),
   // no backdrop: the page and the emergency stop stay usable while it is
   // open. Below 900 px it sits above the grid.
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import XIcon from '@lucide/svelte/icons/x';
   import type { App } from '../shell/app.svelte';
   import { PANELS } from './registry';
@@ -18,7 +18,14 @@
 
   let { app, onadd, onclose, inline = false }: { app: App; onadd: (type: string) => void; onclose: () => void; inline?: boolean } = $props();
 
-  const groups = $derived(GROUPS.map((g) => ({ ...g, panels: PANELS.filter((p) => p.group === g.id && p.available(app.objs)) })).filter((g) => g.panels.length));
+  // What the types' `available` reads, subscribed while the library is
+  // open (a type with a probe is listed once its objects say so).
+  const probe = Object.assign({}, ...PANELS.map((p) => p.probe ?? {}));
+  const detach = untrack(() => (Object.keys(probe).length ? app.attach({}, probe) : () => {}));
+  onDestroy(() => detach());
+  const groups = $derived(
+    GROUPS.map((g) => ({ ...g, panels: PANELS.filter((p) => p.group === g.id && p.available(p.probe ? app.objs.narrow(p.probe) : app.objs)) })).filter((g) => g.panels.length),
+  );
   onMount(() => {
     if (!inline) void import('gridstack').then(({ GridStack }) => GridStack.setupDragIn('.lib-item', { appendTo: 'body', helper: 'clone' }));
   });

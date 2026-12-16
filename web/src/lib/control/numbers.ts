@@ -38,8 +38,12 @@ const show = (v: number) => (Number.isInteger(v) ? String(v) : String(Number(v.t
 
 /** The range of `s` in words (`above 0 up to 100 mm`). */
 export function rangeText(s: NumSpec): string {
+  const unit = s.unit ? ` ${s.unit}` : '';
+  if (!Number.isFinite(s.min) && !Number.isFinite(s.max)) return 'any number';
+  if (!Number.isFinite(s.max)) return s.minExclusive ? `above ${show(s.min)}${unit}` : `at least ${show(s.min)}${unit}`;
+  if (!Number.isFinite(s.min)) return `at most ${show(s.max)}${unit}`;
   const lo = s.minExclusive ? `above ${show(s.min)}` : `${show(s.min)}`;
-  return s.minExclusive ? `${lo} up to ${show(s.max)} ${s.unit}` : `${lo} to ${show(s.max)} ${s.unit}`;
+  return s.minExclusive ? `${lo} up to ${show(s.max)}${unit}` : `${lo} to ${show(s.max)}${unit}`;
 }
 
 /** `raw` read by `s`. */
@@ -55,7 +59,7 @@ export function parseNum(raw: string, s: NumSpec): NumResult {
   const v = Number(t);
   if (!Number.isFinite(v)) return { ok: false, why: `${s.label}: "${t}" is not a plain number (${rangeText(s)})` };
   const low = s.minExclusive ? v <= s.min : v < s.min;
-  if (low || v > s.max) return { ok: false, why: `${s.label}: ${show(v)} is outside ${rangeText(s)}` };
+  if (low || v > s.max) return { ok: false, why: `${s.label}: ${show(v)} is ${Number.isFinite(s.min) && Number.isFinite(s.max) ? 'outside' : 'not'} ${rangeText(s)}` };
   // `-0` is 0.
   return { ok: true, value: v === 0 ? 0 : v };
 }
@@ -102,3 +106,11 @@ export const targetSpec = (heater: string, max: number | null | undefined, empty
   max: max != null && Number.isFinite(max) ? max : TARGET_MAX_UNKNOWN,
   empty,
 });
+
+/** A macro parameter of type number (`min`, `max`: the config's, as
+ *  text; absent or not a number: unbounded). Signed: a macro decides
+ *  what a negative value means. */
+export function macroSpec(name: string, min: string | null, max: string | null): NumSpec {
+  const n = (v: string | null, d: number) => (v != null && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : d);
+  return { label: name, unit: '', min: n(min, -Infinity), max: n(max, Infinity), signed: true, empty: null };
+}

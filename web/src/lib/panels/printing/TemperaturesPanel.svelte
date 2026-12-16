@@ -16,6 +16,9 @@
   import { allOffBlocked, reasons, stateWhy } from '../../control/controls';
   import { parseNum, targetSpec, TARGET_MAX_UNKNOWN } from '../../control/numbers';
   import LockLine from './LockLine.svelte';
+  import AskLine from '../../control/AskLine.svelte';
+  import { Ask } from '../../control/ask.svelte';
+  import { prefs } from '../../shell/prefs.svelte';
   import { Actions } from '../../control/actions';
   import { dash } from '../../monitor/format';
   import { heaterColor } from '../../shell/status';
@@ -42,6 +45,23 @@
   const sensors = $derived(objs.members<SensorObj>('sensors'));
   const names = $derived(heaters.map((h) => h.name));
   const list = $derived(store.list(names));
+
+  // All off asks first unless the settings say not to (the shared
+  // question: the button only arms it); withdrawn when it can no longer
+  // be sent. Its target is every heater, named in the question.
+  const ask = new Ask<string[]>((_, t) => allOffWhy === null && t.join('\n') === names.join('\n'));
+  function allOff() {
+    if (allOffWhy !== null) return;
+    if (prefs.confirm('allOff')) {
+      ask.arm('alloff', names);
+      return;
+    }
+    void act.allHeatersOff();
+  }
+  function confirmAllOff() {
+    if (allOffWhy !== null || !ask.take('alloff')) return;
+    void act.allHeatersOff();
+  }
 
   const t1 = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? dash : v.toFixed(1));
 
@@ -163,7 +183,23 @@
   const rows = $derived(heaters.length + sensors.length);
   const chartH = $derived(size.px.h ? Math.max(130, Math.min(320, Math.floor(size.px.h - 32 - 30 - 40 * rows - 80 - 34 * heaters.length - 44 - 40))) : 130);
   const miniRoom = $derived(size.px.h ? Math.min(260, Math.floor(size.px.h - 32 - 30 - 40 * rows - 44 - 20)) : 100);
-  const miniFits = $derived(miniRoom >= 70);
+  // No small chart in the top bar's popover (`popover` option).
+  const miniFits = $derived(miniRoom >= 70 && options.popover !== true);
+
+  // Opened from a heater chip (`options.focus`): that heater's target
+  // field takes the focus once, when its row is there (the rows may come
+  // a round trip after the popover opens).
+  let root = $state<HTMLElement | null>(null);
+  let focused = false;
+  $effect(() => {
+    const want = typeof options.focus === 'string' ? options.focus : null;
+    if (!want || focused || !root || !names.includes(want)) return;
+    const f = root.querySelector<HTMLInputElement>(`[data-testid="heater-${CSS.escape(want)}-target"]`);
+    if (f) {
+      focused = true;
+      f.focus();
+    }
+  });
   const miniH = $derived(miniRoom);
   $effect(() => {
     if ((view === 'advanced' && chartFits) || (view === 'basic' && miniFits)) untrack(() => heatHistory.backfill());
@@ -219,7 +255,7 @@
   {/if}
 </Aside>
 
-<div class="pp temps" class:adv={view === 'advanced'}>
+<div class="pp temps" class:adv={view === 'advanced'} bind:this={root}>
   <LockLine reason={why.heat} id={lockId} testid="temps-lock" />
   {#if !heaters.length && !sensors.length}
     <p class="hint">{open ? 'No heaters or sensors (yet).' : 'Not connected.'}</p>
@@ -349,7 +385,12 @@
     {/if}
   {/if}
 
-  <div class="row wrap presets push">
+  {#if ask.is('alloff')}
+    <div class="push askwrap">
+      <AskLine text={`Turn every heater off (target 0: ${(ask.target ?? []).join(', ') || 'none'})?`} yes="All heaters off" onyes={confirmAllOff} onno={() => ask.withdraw()} testid="alloff-ask" />
+    </div>
+  {/if}
+  <div class="row wrap presets" class:push={!ask.is('alloff')}>
     {#if view === 'basic' && miniFits}<span class="hint span" title="The chart's span (the advanced view changes it)">{SPANS.find(([s]) => s === span)?.[1] ?? ''}</span>{/if}
     <span class="lbl">Preheat</span>
     <!-- Keyed by place: names are checked unique, but a key must never
@@ -366,7 +407,8 @@
       title={allOffWhy ?? "Every heater's target 0 (only while the printer is idle; the emergency stop is the safety stop)"}
       disabled={allOffWhy !== null || app.isBusy('heater.off_all')}
       aria-describedby={allOffWhy ? (why.heat ? lockId : allOffId) : undefined}
-      onclick={() => act.allHeatersOff()}
+      aria-expanded={prefs.confirm('allOff') ? ask.is('alloff') : undefined}
+      onclick={allOff}
       data-testid="all-off">All off</button
     >
   </div>

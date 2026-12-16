@@ -32,6 +32,11 @@ const WORDS: Record<Summary, [string, Tone]> = {
   shutdown: ['Shut down', 'off'],
 };
 
+/** The daemon's summary in words and its tone. */
+export function summaryWords(s: Summary): [string, Tone] {
+  return WORDS[s];
+}
+
 /** Seconds as `1h 38m`, `12m`, `40s` (null: unknown). */
 export function timeLeft(s: number | null | undefined): string | null {
   if (s == null || !Number.isFinite(s) || s < 0) return null;

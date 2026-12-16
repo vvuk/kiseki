@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { SUMMARIES, type MacroInfo, type Summary } from '../api/types';
-import { allOffBlocked, enabled, fanPercent, jogWhy, liveSummary, macroLine, reasons, stateWhy, type StateSource } from './controls';
+import { allOffBlocked, enabled, excludeReasons, fanPercent, jogWhy, liveSummary, macroLine, reasons, stateWhy, type StateSource } from './controls';
 
 describe('control enable rules', () => {
   it('follow the daemon summary (front-door proposal section 5)', () => {
@@ -121,9 +121,36 @@ describe('macro call line', () => {
       line: 'PA_TOWER START=0.01 END=0.06 FAST=true T="say \\"hi\\" \\\\ there"',
     });
   });
+  it('keeps a number within the parameter\'s min and max', () => {
+    const b: MacroInfo = { ...m, params: [{ name: 'T', type: 'number', default: null, min: '0', max: '300', required: true, description: null }] };
+    expect(macroLine(b, { T: '300' })).toEqual({ line: 'PA_TOWER T=300' });
+    expect(macroLine(b, { T: '0' })).toEqual({ line: 'PA_TOWER T=0' });
+    expect(macroLine(b, { T: '300.5' })).toEqual({ error: 'T: 300.5 is outside 0 to 300' });
+    expect(macroLine(b, { T: '-1' })).toEqual({ error: 'T: -1 is outside 0 to 300' });
+    const lo: MacroInfo = { ...m, params: [{ name: 'N', type: 'number', default: null, min: '1', max: null, required: false, description: null }] };
+    expect(macroLine(lo, { N: '0' })).toEqual({ error: 'N: 0 is not at least 1' });
+    expect(macroLine(lo, { N: '' })).toEqual({ line: 'PA_TOWER' });
+  });
   it('refuses a missing required value and a wrong type', () => {
     expect(macroLine(m, {})).toEqual({ error: 'END is required' });
-    expect(macroLine(m, { END: 'abc' })).toEqual({ error: 'END: `abc` is not a number' });
+    expect(macroLine(m, { END: 'abc' })).toEqual({ error: 'END: "abc" is not a plain number (any number)' });
+    // Read by numbers.ts: no hex, exponent, comma or Infinity.
+    expect(macroLine(m, { END: '0x10' })).toHaveProperty('error');
+    expect(macroLine(m, { END: '1e3' })).toHaveProperty('error');
+    expect(macroLine(m, { END: 'Infinity' })).toHaveProperty('error');
+    expect(macroLine(m, { END: '0,5' })).toEqual({ error: 'END: use a point for decimals (0.5), not a comma' });
+    // A sign is allowed (the macro decides what it means); written as typed.
+    expect(macroLine(m, { END: '-0.5' })).toEqual({ line: 'PA_TOWER END=-0.5' });
+    expect(macroLine(m, { END: ' .5 ' })).toEqual({ line: 'PA_TOWER END=.5' });
     expect(macroLine(m, { END: '1', FAST: 'yes' })).toEqual({ error: 'FAST: true or false' });
+  });
+});
+
+// Review finding 3: Objects' Exclude is gated like every control.
+describe('excludeReasons', () => {
+  it('names the state first, then the job, a request in flight, the last object', () => {
+    expect(excludeReasons('State not live: waiting for the current values', 'running', false, 3)).toEqual(['State not live: waiting for the current values.']);
+    expect(excludeReasons(null, 'running', false, 3)).toEqual([]);
+    expect(excludeReasons('Not connected', 'cancelling', true, 1)).toHaveLength(4);
   });
 });

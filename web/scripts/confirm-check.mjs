@@ -1,0 +1,319 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The asking actions, the touch slider lock and the panel titles in a
+// real browser (jsdom has no layout, no hit testing, no touch):
+// - confirmations: at 1440 and 390 px, every asking button of the panels
+//   (Machine's Reconnect, Reload config, Abort, Clear queue; Files'
+//   Delete; Temperatures' All off; Job's Cancel; Objects' exclusion from
+//   the list and from the plate) and of the Machine popover is double
+//   clicked, then clicked again at the same point after the guard time,
+//   then held down with Enter: no request frame of its method may be
+//   sent, and the question's act button is never under the point that
+//   armed it;
+// - the slider lock, with touch (390 px, `hasTouch`): locked, a tap and a
+//   drag on the slider and a drag from the lock button send nothing; a
+//   tap on the lock unlocks; a tap on the thumb that changes nothing,
+//   then 6 s: locked again, and a drag then sends nothing;
+// - titles: no panel title is cut on the default Dashboard while a job
+//   prints at 1440 and 1280 px in both schemes, nor for any panel type
+//   alone at its minimum size (basic and advanced); screenshots.
+//   node scripts/confirm-check.mjs URL OUTDIR   (ONLY=confirm: part 1 only)
+// Against a `--sim` daemon without `--require-token`, its own socket and
+// data directory: it uploads `data/test-data/orca-exclude-object.gcode`,
+// starts and cancels jobs and queues dwells. Needs a Chromium (as
+// scripts/shots.mjs). Exit status 1 when a check fails.
+import { chromium } from 'playwright-core';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const [url = 'http://127.0.0.1:8795/', out = 'confirm-shots'] = process.argv.slice(2);
+mkdirSync(out, { recursive: true });
+const here = dirname(fileURLToPath(import.meta.url));
+const exe = process.env.CHROMIUM ?? (existsSync('/snap/bin/chromium') ? '/snap/bin/chromium' : undefined);
+const browser = await chromium.launch({ executablePath: exe, headless: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const T = (id) => `[data-testid="${id}"]`;
+let failed = 0;
+const check = (ok, what) => {
+  if (!ok) failed++;
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
+};
+
+// ---- The daemon, from here (not through the page).
+const origin = new URL(url).origin;
+const wsUrl = origin.replace(/^http/, 'ws') + '/api/ws';
+let nextId = 1;
+function call(method, params = {}, wait = true) {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(wsUrl, { headers: { Origin: origin } });
+    const id = nextId++;
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ id, method, params }));
+      if (!wait) setTimeout(() => (ws.close(), resolve(null)), 300);
+    };
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id === id) {
+        ws.close();
+        resolve(m);
+      }
+    };
+    setTimeout(() => resolve({ error: 'timeout' }), 60_000);
+  });
+}
+const summary = async () => (await call('state.get'))?.result?.summary;
+async function idle() {
+  await call('job.cancel').catch(() => {});
+  for (let i = 0; i < 40 && (await summary()) === 'printing'; i++) await sleep(500);
+  await call('queue.clear');
+  await call('machine.abort');
+  if ((await summary()) !== 'idle') await call('machine.recover');
+  for (let i = 0; i < 40 && (await summary()) !== 'idle'; i++) await sleep(500);
+}
+const PLATE = readFileSync(join(here, '../../data/test-data/orca-exclude-object.gcode'));
+async function print() {
+  await idle();
+  await fetch(`${origin}/api/files/plate.gcode`, { method: 'PUT', body: PLATE, headers: { Origin: origin } });
+  const r = await call('job.start', { file: 'plate.gcode' });
+  check(!r.error, `job.start plate.gcode${r.error ? `: ${JSON.stringify(r.error)}` : ''}`);
+  for (let i = 0; i < 40; i++) {
+    const j = (await call('job.objects'))?.result;
+    if (j?.objects?.length) break;
+    await sleep(500);
+  }
+}
+
+// ---- A page with the panels under test on one tab.
+const tab = (panels) => JSON.stringify({ v: 2, tabs: [{ id: 'dashboard', name: 'Dashboard', icon: 'layout-grid', grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels }] });
+const P = (id, type, x, y, w, h, view = 'basic') => ({ id, type, x, y, w, h, view, options: {} });
+const ASKING = tab([
+  P('m', 'machine', 0, 0, 4, 7),
+  P('f', 'files', 4, 0, 4, 5),
+  P('t', 'temperatures', 8, 0, 4, 5),
+  P('j', 'job', 0, 7, 4, 5),
+  P('o', 'objects', 4, 7, 8, 6, 'advanced'),
+  P('fa', 'fans', 8, 5, 4, 2),
+]);
+async function open(width, opts = {}) {
+  const mobile = width < 600;
+  const ctx = await browser.newContext({ viewport: { width, height: mobile ? 844 : 1000 }, isMobile: mobile, hasTouch: mobile || !!opts.touch, colorScheme: opts.scheme ?? 'dark' });
+  const page = await ctx.newPage();
+  const frames = [];
+  page.on('websocket', (ws) =>
+    ws.on('framesent', (f) => {
+      try {
+        frames.push(JSON.parse(f.payload).method);
+      } catch {
+        /* not JSON */
+      }
+    }),
+  );
+  await page.addInitScript(([layout, lock]) => {
+    if (!sessionStorage.getItem('seeded')) {
+      if (layout) localStorage.setItem('kiseki.layout', layout);
+      if (lock) localStorage.setItem('kiseki.sliderlock', lock);
+      sessionStorage.setItem('seeded', '1');
+    }
+  }, [opts.layout ?? null, opts.lock ?? null]);
+  await page.goto(url + '#/dashboard');
+  await page.waitForSelector(T('panel'));
+  await sleep(2500);
+  return { ctx, page, frames };
+}
+
+/** Double click `loc` (an arming control), then click again at the same
+ *  point after the guard, then hold Enter on it: never a frame of
+ *  `method`, never the act button under the point. */
+async function asking(s, loc, ask, method, what) {
+  const { page, frames } = s;
+  if (!(await loc.count())) return check(false, `${what}: no arming control`);
+  // In the middle of the window: clear of the bottom tab bar at 390 px.
+  await loc.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  await sleep(200);
+  if (await loc.isDisabled()) return check(false, `${what}: the arming control is disabled`);
+  const b = await loc.boundingBox();
+  const x = b.x + b.width / 2;
+  const y = b.y + b.height / 2;
+  const hit = await loc.evaluate((e, [x, y]) => e.contains(document.elementFromPoint(x, y)), [x, y]);
+  if (!hit) return check(false, `${what}: something else is over the arming control`);
+  const before = frames.filter((m) => m === method).length;
+  await page.mouse.dblclick(x, y);
+  await sleep(150);
+  const shown = await page.locator(T(ask)).count();
+  const under = await page.evaluate(([x, y, ask]) => !!document.elementFromPoint(x, y)?.closest(`[data-testid="${ask}-yes"]`), [x, y, ask]);
+  await sleep(600);
+  await page.mouse.click(x, y);
+  await sleep(300);
+  const sent = frames.filter((m) => m === method).length - before;
+  check(shown > 0 && !under && sent === 0, `${what}: double click then a click at the same point: question ${shown ? 'shown' : 'MISSING'}, act button under the point ${under}, ${method} frames ${sent}`);
+  await page.screenshot({ path: `${out}/${what.replace(/[^a-z0-9]+/gi, '-')}.png` });
+  // Withdraw (Esc on the question), then a held Enter on the arming control.
+  await page.keyboard.press('Escape');
+  await sleep(200);
+  if (await page.locator(T(ask)).count()) {
+    await page.locator(T(`${ask}-no`)).click();
+    await sleep(200);
+  }
+  if (!(await loc.count())) return;
+  await loc.focus();
+  await page.keyboard.down('Enter');
+  await sleep(700);
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.down('Enter');
+    await sleep(30);
+  }
+  await page.keyboard.up('Enter');
+  await sleep(300);
+  const held = frames.filter((m) => m === method).length - before;
+  check(held === 0, `${what}: Enter held on it: ${method} frames ${held}`);
+  await page.keyboard.press('Escape');
+  await sleep(200);
+}
+
+// ---- 1. Confirmations.
+for (const width of [1440, 390]) {
+  await idle();
+  let s = await open(width, { layout: ASKING });
+  const m = s.page.locator('[data-type="machine"]');
+  await asking(s, m.locator(T('machine-reconnect')), 'ask-reconnect', 'session.reconnect', `${width} Machine Reconnect`);
+  await asking(s, m.locator(T('machine-reload')), 'ask-reload', 'config.reload', `${width} Machine Reload`);
+  await asking(s, s.page.locator('[data-type="files"] [data-testid="file-row"][data-name="plate.gcode"] [data-testid="file-delete"]').or(s.page.locator(`[data-type="files"] ${T('file-delete')}`)).first(), 'files-delete-ask', 'files.delete', `${width} Files Delete`);
+  await asking(s, s.page.locator(`[data-type="temperatures"] ${T('all-off')}`), 'alloff-ask', 'heater.off_all', `${width} Temperatures All off`);
+  // The popover's copy.
+  await s.page.click(T('state-pill'));
+  await sleep(800);
+  await asking(s, s.page.locator(`${T('machine-pop')} ${T('machine-reconnect')}`), 'ask-reconnect', 'session.reconnect', `${width} Machine popover Reconnect`);
+  await s.page.keyboard.press('Escape');
+  await sleep(300);
+  // Abort and Clear queue: a dwell running, another waiting.
+  void call('gcode.run', { line: 'G4 P60000' }, false);
+  await sleep(500);
+  void call('gcode.run', { line: 'G4 P60000' }, false);
+  for (let i = 0; i < 40; i++) {
+    const q = (await call('state.get'))?.result?.queue;
+    if (q?.running && q?.pending > 0) break;
+    await sleep(250);
+  }
+  await sleep(1000);
+  await m.locator('details.more summary').click();
+  await sleep(300);
+  await asking(s, m.locator(T('machine-abort')), 'ask-abort', 'machine.abort', `${width} Machine Abort`);
+  await asking(s, m.locator(T('machine-clear')), 'ask-clear', 'queue.clear', `${width} Machine Clear queue`);
+  await s.ctx.close();
+  await idle();
+  // Printing: Job's Cancel, Objects' exclusion.
+  await print();
+  s = await open(width, { layout: ASKING });
+  await asking(s, s.page.locator(`[data-type="job"] ${T('job-cancel')}`), 'job-cancel-ask', 'job.cancel', `${width} Job Cancel`);
+  const o = s.page.locator('[data-type="objects"]');
+  await asking(s, o.locator('.list .pick:not(:disabled)').first(), 'confirm', 'job.exclude_object', `${width} Objects exclude from the list`);
+  await asking(s, o.locator('g.obj:not(.excluded)').first(), 'confirm', 'job.exclude_object', `${width} Objects exclude from the plate`);
+  await s.ctx.close();
+}
+await idle();
+
+// ONLY=confirm: the confirmations alone (to show them failing on an older build).
+if (process.env.ONLY === 'confirm') {
+  await browser.close();
+  console.log(failed ? `${failed} check(s) failed` : 'all checks passed');
+  process.exit(failed ? 1 : 0);
+}
+
+// ---- 2. The touch slider lock (390 px, touch).
+{
+  const s = await open(390, { layout: tab([P('fa', 'fans', 0, 0, 12, 3)]), lock: 'on' });
+  const { page, frames } = s;
+  const cdp = await s.ctx.newCDPSession(page);
+  const touch = async (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const slider = page.locator('input[type="range"][data-testid$="-slider"]').first();
+  const lock = page.locator('button[data-testid$="-slider-lock"]').first();
+  await slider.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+  const fans = () => frames.filter((m) => m === 'fan.set').length;
+  const drag = async (x0, x1, y) => {
+    await touch('touchStart', x0, y);
+    for (let i = 1; i <= 8; i++) await touch('touchMove', x0 + ((x1 - x0) * i) / 8, y);
+    await touch('touchEnd');
+    await sleep(400);
+  };
+  const b = await slider.boundingBox();
+  const y = b.y + b.height / 2;
+  const v0 = await slider.inputValue();
+  check(await slider.isDisabled(), 'slider lock: locked at first (input disabled)');
+  await page.touchscreen.tap(b.x + b.width * 0.8, y);
+  await drag(b.x + 4, b.x + b.width - 4, y);
+  const lb = await lock.boundingBox();
+  await drag(lb.x + lb.width / 2, b.x + b.width - 4, lb.y + lb.height / 2);
+  check(fans() === 0 && (await slider.inputValue()) === v0 && (await slider.isDisabled()), `slider lock: a tap, a drag and a drag from the lock button send nothing (fan.set frames ${fans()})`);
+  await page.screenshot({ path: `${out}/slider-locked-390.png` });
+  await page.touchscreen.tap(lb.x + lb.width / 2, lb.y + lb.height / 2);
+  await sleep(300);
+  check(!(await slider.isDisabled()), 'slider lock: a tap on the lock unlocks');
+  await page.screenshot({ path: `${out}/slider-unlocked-390.png` });
+  // A tap on the thumb where it is: no change, no `change` event.
+  const v = Number(await slider.inputValue());
+  const [mn, mx] = await slider.evaluate((e) => [Number(e.min), Number(e.max)]);
+  const tx = b.x + 8 + ((b.width - 16) * (v - mn)) / (mx - mn);
+  await page.touchscreen.tap(tx, y);
+  const sentAtTap = fans();
+  await sleep(6000);
+  check(await slider.isDisabled(), `slider lock: locked again 6 s after a tap on the thumb (fan.set frames from the tap ${sentAtTap})`);
+  await drag(b.x + 4, b.x + b.width - 4, y);
+  check(fans() === sentAtTap, `slider lock: relocked, a drag sends nothing (fan.set frames ${fans() - sentAtTap})`);
+  await s.ctx.close();
+}
+
+// ---- 3. Titles while printing.
+await print();
+const measure = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('[data-testid="panel"]')].map((p) => {
+      const h = p.querySelector('h2');
+      if (!h) return { type: p.dataset.type, title: null, cut: true, w: 0 };
+      // The uncut width: a hidden copy laid out alone (Chromium's
+      // scrollWidth does not show an ellipsis' cut).
+      const c = h.cloneNode(true);
+      c.removeAttribute('id');
+      c.style.cssText = 'position:absolute;visibility:hidden;width:auto;max-width:none;min-width:0;flex:none;left:0;top:0';
+      h.parentElement.appendChild(c);
+      const full = c.getBoundingClientRect().width;
+      c.remove();
+      const w = h.getBoundingClientRect().width;
+      return { type: p.dataset.type, title: h.textContent, cut: full > w + 0.01, w: Math.round(w), full: Math.round(full) };
+    }),
+  );
+for (const scheme of ['dark', 'light']) {
+  for (const width of [1440, 1280]) {
+    const s = await open(width, { scheme });
+    const m = await measure(s.page);
+    const cut = m.filter((x) => x.cut);
+    check(m.length > 0 && cut.length === 0, `titles: default Dashboard printing ${width} px ${scheme}: ${m.length} panels, cut: ${cut.map((x) => `${x.title} (${x.w} of ${x.full} px)`).join(', ') || 'none'}`);
+    await s.page.screenshot({ path: `${out}/printing-dash-${width}-${scheme}.png` });
+    await s.ctx.close();
+  }
+}
+// Every panel type at its minimum size (from the registry's source).
+const reg = readFileSync(join(here, '../src/lib/panels/registry.ts'), 'utf8');
+const mins = [];
+for (const mt of reg.matchAll(/def(2?)\(\s*'(\w+)',\s*'[^']+',\s*'\w+',\s*\w+,\s*s\((\d+), (\d+)\),\s*s\((\d+), (\d+)\)(?:,\s*s\((\d+), (\d+)\))?/g)) {
+  const [, two, type, , , a, b, c, d] = mt;
+  mins.push(two ? [type, +c, +d, true] : [type, +a, +b, false]);
+}
+check(mins.length >= 10, `titles: ${mins.length} panel types read from the registry`);
+for (const scheme of ['dark', 'light']) {
+  for (const [type, w, h, adv] of mins) {
+    for (const view of adv ? ['basic', 'advanced'] : ['basic']) {
+      const s = await open(1280, { scheme, layout: tab([P('p', type, 0, 0, w, h, view)]) });
+      const m = (await measure(s.page))[0];
+      check(m && !m.cut, `titles: ${type} at its minimum ${w}x${h} ${view} ${scheme}: "${m?.title}" ${m?.cut ? 'CUT' : 'whole'} (${m?.w} px)`);
+      if (scheme === 'light' || view === 'advanced') await s.page.locator(T('panel')).first().screenshot({ path: `${out}/min-${type}-${view}-${scheme}.png` });
+      await s.ctx.close();
+    }
+  }
+}
+await idle();
+await browser.close();
+console.log(failed ? `${failed} check(s) failed` : 'all checks passed');
+process.exit(failed ? 1 : 0);

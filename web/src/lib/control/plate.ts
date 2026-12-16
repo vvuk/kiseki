@@ -92,6 +92,14 @@ export function viewBox(bed: Bed | null | undefined, objects: JobObject[], zoom:
   return { x0: cx - W / 2, y0: cy - H / 2, x1: cx + W / 2, y1: cy + H / 2 };
 }
 
+/** Whether the plate starts zoomed to the objects: they cover less
+ *  than half the bed each way (no usable bed or no extent: no). */
+export function autoZoom(bed: Bed | null | undefined, objects: JobObject[]): boolean {
+  const e = extent(objects);
+  if (!bedUsable(bed) || !e) return false;
+  return e.x1 - e.x0 < (bed.x[1] - bed.x[0]) / 2 && e.y1 - e.y0 < (bed.y[1] - bed.y[0]) / 2;
+}
+
 /** Bounding-box area of an object's outline (0 for a dot or nothing):
  *  the plate draws larger shapes first, so a smaller one is above and
  *  takes the click where they overlap. */

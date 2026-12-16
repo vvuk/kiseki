@@ -60,6 +60,66 @@
   // What the panel may read: its want's objects, complete or absent.
   const objs = $derived(def ? app.objs.narrow(def.want) : NO_OBJECTS);
 
+  // The title has priority in the header. It never shrinks while the
+  // frame is not "squeezed" (a flex item that may shrink takes a sliver
+  // of any shortage, and a sliver is enough for an ellipsis); the panel's
+  // own line (the aside) takes the shortage and is hidden once it is cut
+  // below 40 px. If the header still overflows, the frame is squeezed:
+  // the aside and the Basic/Advanced switch leave the header (the menu
+  // has the same choice) and only then may the title shrink. They come
+  // back once the header is wide enough for all of them.
+  let headEl = $state<HTMLElement | null>(null);
+  let squeezed = $state(false);
+  let asideOff = $state(false);
+  /** The switch's width when last shown (it is measured while shown). */
+  let switchW = 0;
+  /** Lay the header out by its parts' widths (no feedback loop: what is
+   *  measured does not depend on what is hidden). */
+  function fitHead() {
+    const h = headEl;
+    if (!h) return;
+    const cs = getComputedStyle(h);
+    const gap = parseFloat(cs.columnGap) || 0;
+    const room = h.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const t = h.querySelector<HTMLElement>('h2');
+    if (!t) return;
+    // The title uncut: a hidden copy laid out alone.
+    const c = t.cloneNode(true) as HTMLElement;
+    c.removeAttribute('id');
+    c.style.cssText = 'position:absolute;visibility:hidden;width:auto;max-width:none;min-width:0;flex:none;left:0;top:0';
+    h.appendChild(c);
+    const titleW = c.getBoundingClientRect().width;
+    c.remove();
+    const sw = h.querySelector<HTMLElement>('.switch');
+    if (sw && sw.offsetWidth > 0) switchW = sw.offsetWidth;
+    let fixed = 0;
+    let parts = 1;
+    for (const el of h.children) {
+      const e = el as HTMLElement;
+      if (e === t || e.classList.contains('aside') || e.classList.contains('spacer') || e.classList.contains('switch')) continue;
+      if (!e.offsetWidth) continue;
+      fixed += e.getBoundingClientRect().width;
+      parts++;
+    }
+    const withSwitch = titleW + fixed + (sw ? switchW + gap : 0) + gap * (parts - 1);
+    squeezed = withSwitch > room + 0.5;
+    // The aside shows only with at least 40 px of room (else "3 …").
+    asideOff = squeezed || room - withSwitch - gap < 40;
+  }
+  $effect(() => {
+    const h = headEl;
+    if (!h || typeof ResizeObserver !== 'function') return;
+    const ro = new ResizeObserver(() => fitHead());
+    ro.observe(h);
+    for (const c of h.children) if (!c.classList.contains('aside') && !c.classList.contains('spacer')) ro.observe(c);
+    return () => ro.disconnect();
+  });
+  $effect(() => {
+    // The title or the aside's content changed: measure again.
+    void title;
+    void aside.snippet;
+    queueMicrotask(fitHead);
+  });
   let bw = $state(0);
   let bh = $state(0);
   const size = $derived({ w: place.w, h: place.h, px: { w: bw, h: bh } });
@@ -75,7 +135,7 @@
 <svelte:window onkeydown={key} />
 
 <section class="frame" class:editing aria-labelledby={headId} data-testid="panel" data-type={place.type} data-id={place.id}>
-  <header class="panel-head" data-testid="panel-head">
+  <header class="panel-head" class:squeezed class:asideoff={asideOff} bind:this={headEl} data-testid="panel-head" data-squeezed={squeezed ? 'true' : undefined}>
     <h2 id={headId} title={title}>{title}</h2>
     {#if aside.snippet}<div class="aside">{@render aside.snippet()}</div>{/if}
     <span class="spacer"></span>
@@ -184,11 +244,10 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    /* The panel's own line shrinks first, then the title (ellipsis); the
-       buttons never shrink, so the menu keeps its place in a narrow
-       frame. */
-    flex: 0 1 auto;
-    max-width: 55%;
+    /* Never shrinks until the frame is squeezed (the line and the switch
+       gone); then with an ellipsis. The buttons never shrink, so the
+       menu keeps its place in a narrow frame. */
+    flex: 0 0 auto;
     min-width: 0;
   }
   .aside {
@@ -198,7 +257,19 @@
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
-    flex: 0 1 auto;
+    /* Gives way long before the title does. */
+    flex: 0 1000 auto;
+  }
+  .aside :global(*) {
+    min-width: 0;
+  }
+  .squeezed .aside,
+  .squeezed .switch,
+  .asideoff .aside {
+    display: none;
+  }
+  .squeezed h2 {
+    flex-shrink: 1;
   }
   .spacer {
     flex: 1;

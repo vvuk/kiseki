@@ -20,6 +20,8 @@
   import { tick } from 'svelte';
   import { reasons, stateWhy } from '../../control/controls';
   import LockLine from './LockLine.svelte';
+  import AskLine from '../../control/AskLine.svelte';
+  import { Ask } from '../../control/ask.svelte';
   import { dash, fmt } from '../../monitor/format';
   import { prefs } from '../../shell/prefs.svelte';
   import { timeLeft } from '../../shell/status';
@@ -40,37 +42,32 @@
   const why = $derived(reasons(blocked, summary, job?.state ?? null));
   const lockId = $derived(`${uid}-lock`);
 
-  // Cancel asks first (a second click within the panel), unless the
-  // browser's setting says not to. The question is for one job in one
-  // state: it is withdrawn when the job or its state changes, when
-  // cancelling is no longer possible (the link dropped, the job ended),
-  // after CONFIRM_MS, on Esc, and when the panel is mounted again (it is
-  // the panel's own state). While it asks, the focus is on "Keep
-  // printing" (the safe choice); backing out puts it on Cancel again.
-  const CONFIRM_MS = 10_000;
+  // Cancel asks first unless the browser's setting says not to: the
+  // shared question (`control/ask.svelte.ts`), in place of the action
+  // row, its safe button where Cancel was. The question is for one job in
+  // one state (captured when armed): it is withdrawn when the job or its
+  // state changes, when cancelling is no longer possible (the link
+  // dropped, the job ended), after ASK_MS, on Esc, and when the panel is
+  // mounted again (it is the panel's own state). Backing out puts the
+  // focus on Cancel again.
   const jobKey = $derived(jobObj ? `${jobObj.id}:${jobObj.state}` : 'none');
-  let asking = $state<string | null>(null);
-  let keepBtn = $state<HTMLButtonElement | null>(null);
+  const jobName = $derived(job?.name ?? 'this job');
+  const ask = new Ask<{ key: string; name: string }>((_, t) => !why.cancel && t.key === jobKey);
   let cancelBtn = $state<HTMLButtonElement | null>(null);
-  $effect(() => {
-    if (asking !== null && (why.cancel || asking !== jobKey)) asking = null;
-  });
-  $effect(() => {
-    if (asking === null) return;
-    const t = setTimeout(() => (asking = null), CONFIRM_MS);
-    return () => clearTimeout(t);
-  });
   function cancel() {
-    if (prefs.confirmCancel && asking === null) {
-      asking = jobKey;
-      void tick().then(() => keepBtn?.focus());
+    if (why.cancel) return;
+    if (prefs.confirmCancel) {
+      ask.arm('cancel', { key: jobKey, name: jobName });
       return;
     }
-    asking = null;
+    void app.run('job.cancel', {});
+  }
+  function confirmCancel() {
+    if (why.cancel || !ask.take('cancel')) return;
     void app.run('job.cancel', {});
   }
   function keep() {
-    asking = null;
+    ask.withdraw();
     void tick().then(() => cancelBtn?.focus());
   }
 
@@ -219,22 +216,17 @@
     </div>
   {/if}
 
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="actions push"
-    onkeydown={(e) => {
-      if (asking !== null && e.key === 'Escape') {
-        e.stopPropagation();
-        keep();
-      }
-    }}
-  >
-    {#if asking !== null}
-      <p class="ask" role="alert" id={`${uid}-ask`}>Cancel this job? Heaters go off; it cannot be resumed. (Esc: keep printing)</p>
-      <div class="row">
-        <button class="btn danger grow" onclick={cancel} aria-describedby={`${uid}-ask`} data-testid="job-cancel-confirm">Cancel the job</button>
-        <button class="btn grow" bind:this={keepBtn} onclick={keep} data-testid="job-cancel-keep">Keep printing</button>
-      </div>
+  <div class="actions push">
+    {#if ask.is('cancel') && ask.target}
+      <AskLine
+        text={`Cancel ${ask.target.name}? Heaters go off; it cannot be resumed.`}
+        yes="Cancel the job"
+        no="Keep printing"
+        wide
+        onyes={confirmCancel}
+        onno={keep}
+        testid="job-cancel-ask"
+      />
     {:else}
       <div class="row">
         {#if job?.state === 'paused' || job?.state === 'pausing'}
@@ -398,11 +390,6 @@
   }
   .actions .grow {
     flex: 1 1 0;
-  }
-  .ask {
-    font-size: var(--f-sm);
-    color: var(--warn);
-    font-weight: 500;
   }
   /* Narrow: smaller figures (the state chip leaves the header); narrower
      still, two columns; very narrow: the finish time under the percent. */

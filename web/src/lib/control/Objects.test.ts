@@ -4,7 +4,7 @@
 
 // @vitest-environment jsdom
 // The Objects panel: plate, list, select and confirm, refusals, refresh.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import fixture from '../api/fixture.json';
 import { delta, jobObj, serve } from '../api/objects-testkit';
@@ -13,15 +13,23 @@ import { FakeSocket } from '../calibration/testkit';
 import Objects from './Objects.svelte';
 import { openApp } from '../shell/app-testkit';
 import { ExcludeModel } from './exclude.svelte';
+import { prefs } from '../shell/prefs.svelte';
+import { ASK_GUARD_MS, askGuard } from './AskLine.svelte';
+
+// What the question sends is tested without its guard time (the guard
+// has its own tests below and in AskLine.test.ts).
+askGuard.ms = 0;
 
 /** What the panel says with no labelled objects to show. */
-const NONE = 'No labelled objects: a job whose file labels its objects shows them here, to exclude one.';
+const NONE = 'No labelled objects. A job whose file labels its objects shows them here, to stop printing one.';
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const base = fixture.results['state.get'] as unknown as StateDoc;
 const jobBase = fixture.notifications.job.data;
 
 const mounted: { c: object; view: { stop(): void } }[] = [];
 afterEach(() => {
+  vi.useRealTimers();
+  askGuard.ms = 0;
   for (const m of mounted.splice(0)) {
     void unmount(m.c);
     m.view.stop();
@@ -82,12 +90,12 @@ describe('objects panel: when it shows', () => {
     await tick();
     flushSync();
     expect(p.s.sent.filter((r) => r.method === 'job.objects')).toEqual([]);
-    expect(p.target.textContent).toBe(NONE);
+    expect(p.target.textContent!.trim()).toBe(NONE);
     p.s.push(delta({ job: jobWith({ object_count: 0, current_object: null }) }));
     await tick();
     flushSync();
     expect(p.s.sent.filter((r) => r.method === 'job.objects')).toEqual([]);
-    expect(p.target.textContent).toBe(NONE);
+    expect(p.target.textContent!.trim()).toBe(NONE);
     expect(p.view.objectsError).toBeNull();
   });
 
@@ -98,7 +106,7 @@ describe('objects panel: when it shows', () => {
     expect(items(p).length).toBe(3);
     p.s.push(delta({ job: jobWith(null) }));
     flushSync();
-    expect(p.target.textContent).toBe(NONE);
+    expect(p.target.textContent!.trim()).toBe(NONE);
     expect(p.view.objects).toBeNull();
   });
 });
@@ -118,6 +126,13 @@ describe('objects panel: the plate', () => {
     const p = await page();
     await show(p);
     const svg = p.q('plate')!;
+    // The objects cover less than half the bed each way: zoomed at first.
+    expect(svg.getAttribute('viewBox')).not.toBe('0 0 200 100');
+    const zoomBox = p.target.querySelector<HTMLInputElement>('.zoom input')!;
+    expect(zoomBox.checked).toBe(true);
+    zoomBox.checked = false;
+    zoomBox.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
     expect(svg.getAttribute('viewBox')).toBe('0 0 200 100');
     const bed = p.q('bed')!;
     expect(bed.getAttribute('x')).toBe('0');
@@ -133,8 +148,9 @@ describe('objects panel: the plate', () => {
     await show(p, { excluded_objects: ['a'], current_object: 'b' });
     expect(shape(p, 'b').classList.contains('current')).toBe(true);
     expect(shape(p, 'a').classList.contains('excluded')).toBe(true);
-    expect(shape(p, 'a').querySelector('.hatched')).not.toBeNull();
-    expect(shape(p, 'b').querySelector('.hatched')).toBeNull();
+    // Excluded: crossed (two lines) and dashed, not only another colour.
+    expect(shape(p, 'a').querySelectorAll('line.x').length).toBe(2);
+    expect(shape(p, 'b').querySelectorAll('line.x').length).toBe(0);
     // A later state moves them without another job.objects.
     const n = p.s.sent.filter((r) => r.method === 'job.objects').length;
     p.s.push(delta({ job: jobWith({ excluded_objects: ['a', 'b'], current_object: 'b' }) }));
@@ -187,6 +203,35 @@ describe('objects panel: select and confirm', () => {
     flushSync();
     expect(p.q('confirm')!.textContent).toContain('Exclude a?');
     expect(p.s.of('job.exclude_object')).toEqual([]);
+  });
+
+  it('with the exclude question turned off, a pick by mouse or keyboard sends at once', async () => {
+    prefs.setConfirm('exclude', false);
+    try {
+      const p = await page();
+      await show(p);
+      click(shape(p, 'a'));
+      expect(p.s.of('job.exclude_object').map((r) => r.params)).toEqual([{ name: 'a', job: 'i-1' }]);
+      p.s.answer('job.exclude_object', {});
+      await tick();
+      expect(p.q('confirm')).toBeNull();
+      shape(p, 'b').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      flushSync();
+      expect(p.s.of('job.exclude_object').map((r) => (r.params as { name: string }).name)).toEqual(['a', 'b']);
+    } finally {
+      prefs.setConfirm('exclude', true);
+    }
+  });
+
+  it('names the object under the pointer or focus', async () => {
+    const p = await page();
+    await show(p);
+    shape(p, 'b').dispatchEvent(new FocusEvent('focus'));
+    flushSync();
+    expect(p.q('plate-name')!.textContent).toContain('b');
+    shape(p, 'a').dispatchEvent(new MouseEvent('mouseenter'));
+    flushSync();
+    expect(p.q('plate-name')!.textContent).toContain('a');
   });
 
   it('cancel sends nothing', async () => {
@@ -273,7 +318,7 @@ describe('objects panel: refresh', () => {
     p.s.refuse('job.objects', 'state', 'no job');
     await tick();
     flushSync();
-    expect(p.target.textContent).toBe(NONE);
+    expect(p.target.textContent!.trim()).toBe(NONE);
   });
 });
 
@@ -328,7 +373,7 @@ describe('objects panel: a pick is bound to the list it was made on', () => {
     await tick();
     flushSync();
     expect(p.view.objects).toBeNull();
-    expect(p.target.textContent).toBe(NONE);
+    expect(p.target.textContent!.trim()).toBe(NONE);
     await answerList(p, plate2('i-2', [150, 60]));
     expect(p.view.objects?.job).toBe('i-2');
     // A reply for a job the status no longer names is dropped even when it is the newest read.
@@ -510,13 +555,35 @@ describe('objects panel: when Exclude is refused up front', () => {
     const p = await page();
     await show(p, { state: 'cancelling', excluded_objects: ['a', 'b'] });
     click(pickBtn(p, 'c'));
-    p.view.link = 'reconnecting';
-    flushSync();
     const why = p.qa('why').map((e) => e.textContent);
-    expect(why.length).toBe(3);
-    expect(why.join(' ')).toMatch(/Not connected/);
+    expect(why.length).toBe(2);
     expect(why.join(' ')).toMatch(/cancelling/);
     expect(why.join(' ')).toMatch(/last object/);
+  });
+
+  // Review finding 3: gated by "state not live" (`stateWhy`) as every
+  // control, not only by the link.
+  it('the state not live: the question is withdrawn and nothing can be picked', async () => {
+    const p = await page();
+    await show(p);
+    click(pickBtn(p, 'a'));
+    expect(p.q('confirm')).not.toBeNull();
+    // Reconnected and greeted, the state not served yet: the link is open
+    // (the old gate passed) but the state is not live.
+    p.s.close();
+    await new Promise((r) => setTimeout(r, 1100));
+    p.s.onopen?.();
+    p.s.push(fixture.hello);
+    await tick();
+    flushSync();
+    expect(p.view.app.link).toBe('open');
+    expect(p.view.app.panelsLive).toBe(false);
+    expect(p.q('confirm')).toBeNull();
+    expect(pickBtn(p, 'b').disabled).toBe(true);
+    expect(shape(p, 'a').getAttribute('aria-disabled')).toBe('true');
+    click(shape(p, 'a'));
+    expect(p.q('confirm')).toBeNull();
+    expect(p.s.of('job.exclude_object')).toEqual([]);
   });
 
   it('names a request in flight', async () => {
@@ -553,7 +620,7 @@ describe('objects panel: overlap, names and view', () => {
     click(pickBtn(p, name));
     expect(pickBtn(p, name).title).toBe(name);
     expect(p.q('confirm')!.textContent).toContain(name);
-    expect(p.q('confirm-yes')!.textContent!.trim()).toBe('Exclude');
+    expect(p.q('confirm-yes')!.textContent!.trim()).toBe('Exclude ' + name);
     expect(p.q('confirm-yes')!.title).toBe('Exclude ' + name);
   });
 
@@ -620,5 +687,42 @@ describe('objects panel: what a state push touches', () => {
     }
     console.log(`cost: first render ${first.toFixed(0)} ms; pushes ${ms.map((x) => x.toFixed(0)).join(',')} ms`);
     expect(p.qa('shape').length).toBe(1024);
+  });
+});
+
+// Review finding 1 at Objects: the shared question. A pick only arms it
+// (under the picked row: the row stays under the pointer), its buttons
+// wait 500 ms, it is withdrawn after 10 s. Literal times.
+describe('objects panel: the shared question', () => {
+  it('a double click on a row or a shape sends nothing; the act waits 500 ms; withdrawn after 10 s', async () => {
+    const p = await page();
+    await show(p);
+    askGuard.ms = ASK_GUARD_MS;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const at = pickBtn(p, 'a');
+    const top = items(p).indexOf(at.closest('li')!);
+    click(at);
+    click(at);
+    expect(items(p).indexOf(pickBtn(p, 'a').closest('li')!)).toBe(top);
+    // The question comes right after the picked row.
+    expect(at.closest('li')!.nextElementSibling!.classList.contains('asking')).toBe(true);
+    expect(p.q('confirm-text')!.textContent).toMatch(/^Exclude a\?/);
+    click(p.q('confirm-yes'));
+    vi.advanceTimersByTime(490);
+    click(p.q('confirm-yes'));
+    expect(p.s.of('job.exclude_object')).toEqual([]);
+    click(shape(p, 'a'));
+    click(shape(p, 'a'));
+    vi.advanceTimersByTime(9490);
+    flushSync();
+    expect(p.q('confirm')).not.toBeNull();
+    vi.advanceTimersByTime(20);
+    flushSync();
+    expect(p.q('confirm')).toBeNull();
+    expect(p.s.of('job.exclude_object')).toEqual([]);
+    click(pickBtn(p, 'b'));
+    vi.advanceTimersByTime(510);
+    click(p.q('confirm-yes'));
+    expect(p.s.of('job.exclude_object').map((r) => r.params)).toEqual([{ name: 'b', job: 'i-1' }]);
   });
 });

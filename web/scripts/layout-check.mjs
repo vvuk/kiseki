@@ -254,8 +254,8 @@ for (const scheme of ['dark', 'light']) {
   await page.waitForTimeout(1500);
   const errs = await page.locator(T('panel-error')).count();
   const recover = await page.locator('[data-panel="machine"] button', { hasText: 'Recover' }).count();
-  const homeAll = await page.locator('[data-panel="machine"] button', { hasText: 'Home all' }).count();
-  check(errs === 0 && recover === 1 && homeAll === 1, `Machine after remove and Cancel: ${errs} panel error(s), Recover ${recover}, Home all ${homeAll}`);
+  const devices = await page.locator('[data-panel="machine"] [data-testid^="device-"]').count();
+  check(errs === 0 && recover === 1 && devices > 0, `Machine after remove and Cancel: ${errs} panel error(s), Recover ${recover}, devices ${devices}`);
   await page.locator('[data-panel="machine"]').screenshot({ path: `${out}/machine-after-remove-cancel-dark.png` });
 
   // Columns 12 -> 5, Cancel: the screen is the reference again.
