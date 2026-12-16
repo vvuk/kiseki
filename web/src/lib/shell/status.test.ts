@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { Objects } from '../api/objects';
 import { ALL } from '../api/objects-testkit';
 import { SUMMARIES, type ObjectValue, type Summary } from '../api/types';
-import { devices, heaterChips, heaterColor, jobDetail, pill, timeLeft } from './status';
+import { devices, heaterChips, heaterColor, jobDetail, noPrinter, pill, timeLeft } from './status';
 
 function objs(v: Record<string, ObjectValue>): Objects {
   return new Objects(1, 1, new Map(Object.entries(v)), Object.keys(v));
@@ -67,6 +67,17 @@ describe('pill', () => {
     expect(pill('open', o, false, 'busy: nope')).toEqual({ label: 'State unknown', detail: 'busy: nope', tone: 'warn' });
     // Live but without a daemon object: nothing to say yet.
     expect(pill('open', objs({}), true).label).toBe('Updating');
+  });
+});
+
+describe('no printer (a recording)', () => {
+  const rec = { type: 'monitor', mode: 'replay', status: 'playing', ended: false, session: 1, dropped: 0 } as const;
+  it('a recording says so: pill, banner and the stop', () => {
+    const n = noPrinter(rec);
+    expect(n.pill).toEqual({ label: 'Recording', detail: 'playing', tone: 'off' });
+    expect(n.banner).toMatch(/recording.*ks-printer replay.*no printer is connected/i);
+    expect(n.stop).toMatch(/recording.*no printer to stop/i);
+    expect(noPrinter({ ...rec, ended: true }).pill.detail).toBe('played to its end');
   });
 });
 

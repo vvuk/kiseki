@@ -6,7 +6,7 @@
 // a server without the auth path, logout.
 import { describe, expect, it, vi } from 'vitest';
 import fixture from './api/fixture.json';
-import { Auth, type Fetch } from './auth.svelte';
+import { Auth, AUTH_TIMEOUT_MS, type Fetch } from './auth.svelte';
 
 /** A daemon that takes `good` and keeps a cookie like a browser would. */
 function daemon(good: string) {
@@ -62,20 +62,30 @@ describe('auth', () => {
     expect(a.needed).toBe(true);
   });
 
-  it('needs nothing from a server without the path, keeps state when unreachable', async () => {
+  it('takes a 404 for no answer (not for "no login"), keeps state when unreachable', async () => {
     const a = new Auth(async () => ({ ok: false, status: 404, json: async () => null }));
     await a.check();
-    expect(a.status).toEqual({ required: false, ok: true, name: null });
+    // Nothing decided: no status, no login assumed needed, asked again.
+    expect(a.status).toBeNull();
     expect(a.needed).toBe(false);
+    expect(a.notFound).toBe(1);
+    expect(a.problem).toMatch(/HTTP 404/);
+    // A login form shown stays shown through a 404 (a proxy's).
+    const shown = new Auth(async () => ({ ok: false, status: 404, json: async () => null }));
+    shown.status = { required: true, ok: false, name: null };
+    await shown.check();
+    expect(shown.needed).toBe(true);
     const b = new Auth(async () => ({ ok: true, status: 200, json: async () => fixture.auth }));
     await b.check();
     expect(b.status).toEqual(fixture.auth);
+    expect(b.answers).toBe(1);
+    expect(b.notFound).toBe(0);
     // A 200 that is not an auth status is no answer either.
     const odd = new Auth(async () => ({ ok: true, status: 200, json: async () => ({ nope: 1 }) }));
     odd.status = { required: true, ok: false, name: null };
     await odd.check();
     expect(odd.needed).toBe(true);
-    expect(odd.problem).toBeNull();
+    expect(odd.problem).toMatch(/Cannot reach the daemon/);
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     const c = new Auth(async () => {
       throw new Error('offline');
@@ -136,5 +146,69 @@ describe('auth', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // Delta review finding 2: a hanging `/api/auth` piled one request per
+  // socket loss until the browser's connections to the host were used up.
+  it('keeps one /api/auth request at a time and gives a hanging one up', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      let started = 0;
+      const signals: (AbortSignal | undefined)[] = [];
+      const a = new Auth((_url, init) => {
+        started++;
+        signals.push(init?.signal);
+        return new Promise(() => {});
+      });
+      void a.check();
+      // Every socket loss while it hangs: no new request.
+      for (let i = 0; i < 10; i++) a.lost();
+      await vi.advanceTimersByTimeAsync(AUTH_TIMEOUT_MS - 1);
+      expect(started).toBe(1);
+      expect(signals[0]?.aborted).toBe(false);
+      // Given up at the limit: aborted, said, asked again later.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signals[0]?.aborted).toBe(true);
+      expect(a.problem).toMatch(/gave no answer in 10 s/);
+      for (let i = 0; i < 10; i++) a.lost();
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(started).toBe(2);
+      // Never more than one running, however long it lasts.
+      for (let k = 0; k < 5; k++) {
+        for (let i = 0; i < 10; i++) a.lost();
+        await vi.advanceTimersByTimeAsync(AUTH_TIMEOUT_MS + 8000);
+      }
+      expect(started).toBeLessThanOrEqual(8);
+      expect(signals.slice(0, -1).every((s) => s?.aborted)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a check called while one runs is asked after it, once', async () => {
+    let release: () => void = () => {};
+    let n = 0;
+    const a = new Auth(() => {
+      n++;
+      return new Promise((ok) => {
+        release = () => ok({ ok: true, status: 200, json: async () => ({ required: true, ok: n > 1, name: null }) });
+      });
+    });
+    const first = a.check();
+    const second = a.check();
+    const third = a.check();
+    expect(n).toBe(1);
+    release();
+    await first;
+    expect(a.needed).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(n).toBe(2);
+    release();
+    await second;
+    await third;
+    // The fresh answer (after the change) stands.
+    expect(a.needed).toBe(false);
+    expect(n).toBe(2);
   });
 });

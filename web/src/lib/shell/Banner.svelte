@@ -19,8 +19,20 @@
   import type { ConfigObj, DaemonObj, MachineObj } from '../api/types';
   import { machineReasons, stateWhy } from '../control/controls';
   import type { App } from './app.svelte';
+  import { untrack } from 'svelte';
+  import { feedStatusFor } from '../monitor/feed-status.svelte';
+  import { noPrinter } from './status';
 
-  let { app }: { app: App } = $props();
+  /** `sticky`: the banners that stay under the top bar (faults, the link,
+   *  failures); `flow`: the recording's info line, which scrolls away with
+   *  the page (on a phone it took an eighth of the screen). */
+  let { app, part = 'sticky' }: { app: App; part?: 'sticky' | 'flow' } = $props();
+  // A recording (the feed said so): one plain line, no link banner.
+
+  // The feed status is made here, never inside a derived (a state made inside a
+  // derived is not tracked by it).
+  const feed = feedStatusFor(untrack(() => app));
+  const none = $derived(feed.recording ? noPrinter(feed.status) : null);
 
   const machine = $derived(app.objs.get<MachineObj>('machine'));
   const faulted = $derived(app.summary === 'faulted');
@@ -32,12 +44,22 @@
   const lastError = $derived(app.live ? (app.objs.get<DaemonObj>('daemon')?.last_error ?? null) : null);
 </script>
 
+{#if part === 'flow'}
+  {#if none}
+    <p class="banner info" role="status" data-testid="banner-noprinter">
+      <WifiOffIcon class="icon" aria-hidden="true" />
+      <span>{none.banner}</span>
+    </p>
+  {/if}
+{:else}
 {#if app.problem}
   <p class="banner fault" role="alert" data-testid="banner-problem">
     <OctagonAlertIcon class="icon" aria-hidden="true" /><span>{app.problem}</span>
   </p>
 {/if}
-{#if app.link === 'reconnecting' && !app.everOpen}
+{#if none}
+  <!-- A recording: its line is in the flow part; no link banner. -->
+{:else if app.link === 'reconnecting' && !app.everOpen}
   <p class="banner warn" role="status" data-testid="banner-link">
     <WifiOffIcon class="icon" aria-hidden="true" />
     <span>
@@ -89,6 +111,25 @@
   </p>
 {/if}
 {#each app.failures as f (f)}
+  {#if f.method === 'estop'}
+    <!-- The emergency stop's failure: never a polite amber line (delta
+         review finding 4); said at once, in the fault colour. -->
+    <p class="banner fault" role="alert" data-testid="banner-failure" data-method={f.method}>
+      <OctagonAlertIcon class="icon" aria-hidden="true" />
+      <span class="grow" data-kind={f.kind}>
+        {#if f.kind === 'refused'}
+          <b>Emergency stop refused:</b> {f.message}. The printer may NOT be stopped: stop it at the machine.
+        {:else if f.kind === 'unanswered'}
+          <b>Emergency stop: no answer</b> ({f.message}). It was sent and may or may not have reached the daemon; the state shows whether it
+          did once the connection is back. If in doubt, stop it at the machine.
+        {:else}
+          <b>Emergency stop NOT sent:</b> {f.message}. The printer was NOT stopped. Press the stop again once connected, or stop it at the
+          machine.
+        {/if}
+      </span>
+      <button class="close" onclick={() => app.dismiss(f)} aria-label="Dismiss"><XIcon class="size-4" aria-hidden="true" /></button>
+    </p>
+  {:else}
   <p class="banner warn" role="status" data-testid="banner-failure" data-method={f.method}>
     <TriangleAlertIcon class="icon" aria-hidden="true" />
     <span class="grow" data-kind={f.kind}>
@@ -103,7 +144,9 @@
     </span>
     <button class="close" onclick={() => app.dismiss(f)} aria-label="Dismiss"><XIcon class="size-4" aria-hidden="true" /></button>
   </p>
+  {/if}
 {/each}
+{/if}
 
 <style>
   .banner {
@@ -142,6 +185,9 @@
   }
   .banner.warn {
     --tone: var(--state-warn);
+  }
+  .banner.info {
+    --tone: var(--state-off);
   }
   .banner :global(.icon) {
     width: 18px;

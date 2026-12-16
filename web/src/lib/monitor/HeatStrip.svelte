@@ -12,10 +12,11 @@
   import { col } from './store';
   import type { MonitorView } from './view.svelte';
 
-  let { view, dev }: { view: MonitorView; dev: number } = $props();
+  /** `row`: the height of one motor's row, px (the panel spreads its rows
+   *  over its height). */
+  let { view, dev, row = 22 }: { view: MonitorView; dev: number; row?: number } = $props();
   let canvas: HTMLCanvasElement;
   let wrap: HTMLDivElement;
-  const ROW = 22;
 
   const info = $derived.by(() => {
     void view.epoch;
@@ -32,7 +33,7 @@
     if (!canvas || !wrap) return;
     const dpr = devicePixelRatio || 1;
     const w = Math.max(100, wrap.clientWidth);
-    const h = Math.max(1, motors.length) * ROW;
+    const h = Math.max(1, motors.length) * row;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -53,7 +54,7 @@
       const mins = c ? bucketMin(st.t, c, t0, t1, n) : [];
       for (let b = 0; b < n; b++) {
         const v = mins[b];
-        const y = j * ROW + 1;
+        const y = j * row + 1;
         if (v == null) {
           ctx.fillStyle = empty;
           ctx.globalAlpha = 1;
@@ -63,7 +64,7 @@
           ctx.fillStyle = base;
           ctx.globalAlpha = 0.15 + 0.85 * Math.sqrt(v);
         }
-        ctx.fillRect(b * cw, y, cw - 0.5, ROW - 2);
+        ctx.fillRect(b * cw, y, cw - 0.5, row - 2);
       }
     });
     ctx.globalAlpha = 1;
@@ -87,7 +88,7 @@
 <div class="strip">
   <div class="names">
     {#each motors as m (m.index)}
-      <div class="name" style:height="{ROW}px">{m.name}</div>
+      <div class="name" style:height="{row}px">{m.name}</div>
     {/each}
   </div>
   <div class="canvas" bind:this={wrap} role="img" aria-label="Segment queue fill over time, {info?.name}">
@@ -98,7 +99,7 @@
       {@const o = now.motors[j]?.outstanding ?? null}
       {@const d = info?.queue_depth ?? 0}
       {@const f = o == null || !d ? null : o / d}
-      <div class="bar" class:idle={!now.run} style:height="{ROW}px" title="{m.name}: {o ?? '–'} of {d} segments queued{now.run ? '' : ' (no motion run)'}">
+      <div class="bar" class:idle={!now.run} style:height="{row}px" title="{m.name}: {o ?? '–'} of {d} segments queued{now.run ? '' : ' (no motion run)'}">
         <span class="track">
           <span
             class="fill"

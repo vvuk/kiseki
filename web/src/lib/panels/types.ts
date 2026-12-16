@@ -31,7 +31,13 @@ export interface PanelDef<Options = Record<string, unknown>> {
   type: string;
   title: string;
   group: PanelGroup;
-  component: Component<PanelProps<Options>>;
+  /** The component, or `load` it on demand (its own chunk: the monitor
+   *  and calibration panels; the frame shows "Loading" meanwhile). */
+  component?: Component<PanelProps<Options>>;
+  load?: () => Promise<{ default: Component<PanelProps<Options>> }>;
+  /** The panel reads a feed of its own, not the daemon's objects (the
+   *  monitor's): the frame shows no "values not live" for it. */
+  ownFeed?: boolean;
   /** Default size per view and the smallest the grid allows, in cells of
    *  a 12-column grid. */
   sizes: { basic: Size; advanced: Size; min: Size };
@@ -56,3 +62,15 @@ export const GROUPS: { id: PanelGroup; label: string }[] = [
   { id: 'diagnostics', label: 'Diagnostics' },
   { id: 'calibration', label: 'Calibration' },
 ];
+
+const LOADED = new WeakMap<PanelDef, Promise<Component<PanelProps>>>();
+
+/** A type's component, loaded once (`load`) or as it is (`component`). */
+export function loadPanel(def: PanelDef): Promise<Component<PanelProps>> {
+  let p = LOADED.get(def);
+  if (!p) {
+    p = def.component ? Promise.resolve(def.component) : def.load ? def.load().then((m) => m.default) : Promise.reject(new Error(`panel type ${def.type} has no component`));
+    LOADED.set(def, p);
+  }
+  return p;
+}

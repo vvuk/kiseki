@@ -55,6 +55,9 @@ export class Store {
   problem: string | null = null;
   phase: Phase = 'waiting';
   monitor: MonitorStatus | null = null;
+  /** Hears every `monitor` record (the hub keeps the last for the shell:
+   *  a recording or a live daemon). */
+  onMonitor: ((m: MonitorStatus) => void) | null = null;
   t: number[] = [];
   seq: number[] = [];
   cols = new Map<string, Num[]>();
@@ -93,6 +96,7 @@ export class Store {
         const reset = this.session !== null && r.session !== this.session;
         this.session = r.session;
         this.monitor = r;
+        this.onMonitor?.(r);
         if (reset) {
           this.clear();
           this.epoch++;

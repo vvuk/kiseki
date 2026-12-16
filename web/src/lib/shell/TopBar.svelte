@@ -19,8 +19,9 @@
   import Settings from './Settings.svelte';
   import Popout from './Popout.svelte';
   import PanelHost from '../panels/PanelHost.svelte';
-  import { type Snippet } from 'svelte';
-  import { devices, heaterChips, pill, type Tone } from './status';
+  import { type Snippet, untrack } from 'svelte';
+  import { devices, heaterChips, noPrinter, pill, stopOff, type Tone } from './status';
+  import { feedStatusFor } from '../monitor/feed-status.svelte';
   import type { App } from './app.svelte';
   import type { Theme } from '../theme.svelte';
   import type { Prefs } from './prefs.svelte';
@@ -37,23 +38,39 @@
   }: { app: App; theme: Theme; prefs: Prefs; auth: Auth; layouts?: LayoutStore | null; layoutTab?: string | null } = $props();
 
   // Logged out (the login form shows; the app's link is closed): no
-  // printer state at all, and the stop says why it cannot send.
+  // printer state at all, and the stop says why it cannot send. A
+  // recording (the monitor feed said so itself): no printer, said plainly.
+
+  // The feed status is made here, never inside a derived (a state made inside a
+  // derived is not tracked by it).
+  const feed = feedStatusFor(untrack(() => app));
+  const none = $derived(feed.recording ? noPrinter(feed.status) : null);
   const st = $derived(
-    auth.needed ? { label: 'Not logged in', detail: null, tone: 'off' as Tone } : pill(app.link, app.objs, app.live, app.storeError, app.everOpen),
+    none
+      ? none.pill
+      : auth.needed
+        ? { label: 'Not logged in', detail: null, tone: 'off' as Tone }
+        : pill(app.link, app.objs, app.live, app.storeError, app.everOpen),
   );
   // Heaters and devices only while live: never the last connection's.
   const chips = $derived(app.live ? heaterChips(app.objs) : []);
   const devs = $derived(app.live ? devices(app.objs) : null);
   const loggedIn = $derived(auth.status?.required === true && auth.status.ok);
-  // The stop is enabled whenever the link is open, live or not: it can
-  // send then (one `estop` per click).
-  const stopReady = $derived(app.link === 'open');
+  // The stop is enabled unless the page positively knows that it cannot
+  // reach a printer: the monitor feed said this server plays a recording
+  // (and no printer API answered since), or a login is known to be needed
+  // (the page closed its own link). Never because the API is missing or
+  // failing: a click while the link is down sends nothing and says so
+  // (`app.run` refuses at once and never re-sends).
+  const stopDisabled = $derived(stopOff(feed.recording, auth.needed));
   const stopTitle = $derived(
-    stopReady
-      ? 'Heaters off, every device halted; the motors stay enabled'
+    none
+      ? none.stop
       : auth.needed
         ? 'Log in to use the emergency stop'
-        : 'Not connected to the daemon: the stop cannot send',
+        : app.link === 'open'
+          ? 'Heaters off, every device halted; the motors stay enabled'
+          : 'Heaters off, every device halted; not connected to the daemon now: a click says it could not send',
   );
   const devText = $derived(devs ? (devs.up === devs.total ? `${devs.total} ${devs.total === 1 ? 'device' : 'devices'} up` : `${devs.up} of ${devs.total} devices up`) : '');
 
@@ -70,7 +87,7 @@
   let chipsEl = $state<HTMLElement | null>(null);
   let menuEl = $state<HTMLElement | null>(null);
   let popAside = $state.raw<Snippet | null>(null);
-  const canPop = $derived(!auth.needed);
+  const canPop = $derived(!auth.needed && !feed.recording);
   function toggle(p: NonNullable<typeof pop>) {
     popAside = null;
     pop = pop && pop.kind === p.kind && (p.kind !== 'heater' || (pop.kind === 'heater' && pop.name === p.name)) ? null : p;
@@ -181,7 +198,7 @@
        never covers the top bar; the stop also keeps `pointer-events:
        auto` against a <body> set to none. Checked in a browser by
        `scripts/estop-check.mjs` (web/README.md). -->
-  <button class="estop" disabled={!stopReady} onclick={() => void app.estop()} title={stopTitle} data-testid="estop">
+  <button class="estop" disabled={stopDisabled} onclick={() => void app.estop()} title={stopTitle} data-testid="estop">
     <OctagonXIcon class="size-[18px]" aria-hidden="true" />
     <span class="long">Emergency stop</span><span class="short">Stop</span>
   </button>

@@ -11,7 +11,10 @@
 // is copied to `kiseki.layout.unreadable` and the default is shown (the
 // stored text stays until a Save replaces it); a newer version is kept as
 // it is and the default shown; Export gives the stored text back in both
-// cases.
+// cases. A stored document that needed repairs (a tab or panels left
+// out, values clamped) is copied as it was to `kiseki.layout.before-repair`
+// when read, before anything can save the repaired one over it, and the
+// notice says so.
 //
 // Nothing stored is overwritten unasked either: Save compares the stored
 // text with the one this page read or wrote last, and a newer version or
@@ -19,10 +22,13 @@
 // the user says so (`save(true)`). A write the browser refuses (storage
 // full or off) is reported and edit mode stays open.
 import { getContext, setContext } from 'svelte';
-import { defaultDashboard, defaultLayout, freshId, layoutText, parseLayout, placeBelow, refit, withView, type GridSpec, type Known, type LayoutDoc, type PanelPlace, type Size, type TabLayout } from './layout';
+import { defaultLayout, emptyTab, shippedTab, freshId, layoutText, parseLayout, placeBelow, refit, withView, type GridSpec, type Known, type LayoutDoc, type PanelPlace, type Size, type TabLayout } from './layout';
 
 export const LAYOUT_KEY = 'kiseki.layout';
 export const UNREADABLE_KEY = 'kiseki.layout.unreadable';
+/** The stored text as it was before a repair on reading (delta review
+ *  finding 7: a tab dropped by a repair was lost at the next save). */
+export const BEFORE_REPAIR_KEY = 'kiseki.layout.before-repair';
 
 export type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'>;
 
@@ -31,10 +37,11 @@ export type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'>;
  *  it), `failed` (the browser refused the write); `message` says it. */
 export type SaveResult = { ok: true } | { ok: false; why: 'newer' | 'changed' | 'failed'; message: string };
 
-/** The shipped default of a tab id (only the Dashboard so far). */
-function shipped(id: string): TabLayout | null {
-  return id === 'dashboard' ? defaultDashboard() : null;
-}
+/** The shipped default of a tab id (Dashboard, Monitor, Calibrate). */
+const shipped = shippedTab;
+
+/** The largest layout file Import reads (a layout is a few kB). */
+export const IMPORT_MAX_CHARS = 512 * 1024;
 
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
@@ -57,6 +64,10 @@ export class LayoutStore {
   private storedText: string | null = null;
   /** The stored text is not the document in use (unreadable or newer). */
   private storedUnused = false;
+  /** The document in use is a repair of the stored text, which is kept
+   *  under `BEFORE_REPAIR_KEY` (true) or could not be (false); null: not
+   *  repaired. */
+  private repaired: boolean | null = null;
 
   constructor(
     private known: Known,
@@ -95,6 +106,7 @@ export class LayoutStore {
     this.newer = false;
     this.elsewhere = false;
     this.notice = null;
+    this.repaired = null;
     if (text === null) {
       this.doc = defaultLayout();
       return;
@@ -102,7 +114,22 @@ export class LayoutStore {
     const p = parseLayout(text, this.known);
     if (p.kind === 'ok') {
       this.doc = p.doc;
-      if (p.problems.length) this.notice = `The stored layout was repaired on reading: ${p.problems.join('; ')}.`;
+      if (p.problems.length) {
+        // Kept before any save can replace it.
+        let kept = true;
+        try {
+          if (!this.storage) throw new Error('no storage');
+          this.storage.setItem(BEFORE_REPAIR_KEY, text);
+        } catch {
+          kept = false;
+        }
+        this.repaired = kept;
+        this.notice = `The stored layout was repaired on reading: ${p.problems.join('; ')}. ${
+          kept
+            ? `The text as it was stored is kept as ${BEFORE_REPAIR_KEY} in this browser's storage; the next change saves the repaired layout.`
+            : 'The browser could not keep a copy of the text as it was stored: Export now keeps the repaired layout only, and the next change saves it.'
+        }`;
+      }
       return;
     }
     this.doc = defaultLayout();
@@ -123,7 +150,7 @@ export class LayoutStore {
   /** The layout of tab `id` in use (the shipped default when the
    *  document has none). */
   tab(id: string): TabLayout {
-    return this.doc.tabs.find((t) => t.id === id) ?? shipped(id) ?? defaultDashboard();
+    return this.doc.tabs.find((t) => t.id === id) ?? shipped(id) ?? emptyTab(id);
   }
 
   get editing(): boolean {
@@ -145,10 +172,14 @@ export class LayoutStore {
     if (this.elsewhere || this.read() !== this.storedText) this.load();
   }
 
-  /** The draft becomes the tab's shipped default. */
+  /** The draft becomes the tab's shipped default; a tab that is not
+   *  shipped (one from an imported file) becomes empty, keeping its id,
+   *  name, icon and grid. Never another tab: Save writes the draft under
+   *  its own id. */
   reset(): void {
-    if (!this.draft) return;
-    this.draft = copy(shipped(this.draft.id) ?? defaultDashboard());
+    const d = this.draft;
+    if (!d) return;
+    this.draft = copy(shipped(d.id) ?? { ...emptyTab(d.id), name: d.name, icon: d.icon, grid: d.grid });
   }
 
   /** Write the draft (and an imported document) to the browser. A newer
@@ -179,7 +210,10 @@ export class LayoutStore {
     this.storedUnused = false;
     this.doc = doc;
     this.newer = false;
-    this.notice = null;
+    // The first save over a repaired document: still said where the text
+    // before the repair is.
+    this.notice = this.repaired ? `The repaired layout is now stored; the text as it was before the repair is kept as ${BEFORE_REPAIR_KEY} in this browser's storage.` : null;
+    this.repaired = null;
     this.imported = null;
     this.draft = null;
     return { ok: true };
@@ -265,12 +299,15 @@ export class LayoutStore {
   /** Read an imported file into the draft (Save keeps it). Returns why
    *  it cannot be used, or null. */
   importText(text: string): string | null {
+    if (text.length > IMPORT_MAX_CHARS) return `Not a layout: the file is larger than ${IMPORT_MAX_CHARS / 1024} kB, the most a layout may be.`;
     const p = parseLayout(text, this.known);
     if (p.kind === 'bad') return `Not a layout: ${p.why}.`;
     if (p.kind === 'newer') return `The file is layout version ${p.v}; this page reads version ${defaultLayout().v}.`;
     const id = this.draft?.id ?? 'dashboard';
     this.imported = p.doc;
-    this.draft = copy(p.doc.tabs.find((t) => t.id === id) ?? shipped(id) ?? defaultDashboard());
+    // The tab being edited, as the file has it; else as it is now (never
+    // another tab's layout under this id, nor this one under another's).
+    this.draft = copy(p.doc.tabs.find((t) => t.id === id) ?? this.draft ?? shipped(id) ?? emptyTab(id));
     return p.problems.length ? `Imported with repairs: ${p.problems.join('; ')}.` : null;
   }
 }

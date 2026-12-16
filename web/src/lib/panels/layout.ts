@@ -15,8 +15,9 @@
 
 /** The version this page writes. 2: stage 2's panel types (`jog` became
  *  `toolhead`; the heaters left Machine for `temperatures`, the factors
- *  and the offset left Job for `livetune`). */
-export const LAYOUT_VERSION = 2;
+ *  and the offset left Job for `livetune`). 3: stage 3's shipped tabs
+ *  (Monitor and Calibrate are layout tabs). */
+export const LAYOUT_VERSION = 3;
 
 export const COLUMNS_MIN = 1;
 export const COLUMNS_MAX = 24;
@@ -88,7 +89,21 @@ export type Parsed =
 export type Migration = (
   doc: Record<string, unknown>,
 ) => Record<string, unknown>;
-export const MIGRATIONS: Record<number, Migration> = { 1: stage2 };
+export const MIGRATIONS: Record<number, Migration> = { 1: stage2, 2: stage3 };
+
+/** Version 2 to 3: the Monitor and Calibrate tabs became layout tabs.
+ *  Each shipped tab the document does not have (by id) is added after
+ *  its tabs with its shipped layout, in the shipped order; every tab the
+ *  document has (the user's Dashboard, any other) stays as it is. Applied
+ *  twice it changes nothing more. */
+export function stage3(doc: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(doc.tabs)) return doc;
+  const have = new Set(doc.tabs.filter(isObj).map((t) => t.id));
+  const add = [defaultMonitor(), defaultCalibrate()].filter(
+    (t) => !have.has(t.id),
+  );
+  return add.length ? { ...doc, tabs: [...doc.tabs, ...add] } : doc;
+}
 
 /** Version 1 (stage 1) to 2, per tab: a `jog` panel becomes a `toolhead`
  *  panel in its place (its id and options kept); a tab with a `machine`
@@ -239,7 +254,12 @@ export function withView(
     const { restore, ...rest } = next;
     const r = restore as Record<string, unknown>;
     const r2 = validPanel(
-      { ...rest, x: r.gx === p.x && typeof r.x === "number" ? r.x : p.x, w: r.w, h: r.h },
+      {
+        ...rest,
+        x: r.gx === p.x && typeof r.x === "number" ? r.x : p.x,
+        w: r.w,
+        h: r.h,
+      },
       cols,
       known,
     );
@@ -268,8 +288,103 @@ export function withView(
   };
 }
 
+/** The shipped Monitor tab: the old Monitor page's arrangement in
+ *  panels (12 columns, 88 px rows): the controls and the health strip
+ *  across, Queue health with the toolhead trace, Segment queues with
+ *  Motors, then Motion, Thermal, Links and clocks across, Events with
+ *  Host cost. */
+export function defaultMonitor(): TabLayout {
+  const p = (
+    type: string,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+  ): PanelPlace => ({
+    id: type.replace(/^monitor-/, ""),
+    type,
+    x,
+    y,
+    w,
+    h,
+    view: "basic",
+    options: {},
+  });
+  return {
+    id: "monitor",
+    name: "Monitor",
+    icon: "activity",
+    grid: { columns: 12, rows: { mode: "fixed", px: 88 }, gap: 12 },
+    panels: [
+      p("monitor-controls", 0, 0, 12, 2),
+      p("monitor-health", 0, 2, 12, 2),
+      p("monitor-queue", 0, 4, 8, 4),
+      p("monitor-trace", 8, 4, 4, 4),
+      p("monitor-segments", 0, 8, 6, 4),
+      p("monitor-motors", 6, 8, 6, 4),
+      p("monitor-motion", 0, 12, 12, 3),
+      p("monitor-thermal", 0, 15, 12, 3),
+      p("monitor-links", 0, 18, 12, 4),
+      p("monitor-events", 0, 22, 6, 3),
+      p("monitor-hostcost", 6, 22, 6, 3),
+    ],
+  };
+}
+
+/** The shipped Calibrate tab: the guided calibration page as one panel
+ *  filling the window (fit rows: 8 rows of the window's height). */
+export function defaultCalibrate(): TabLayout {
+  return {
+    id: "calibrate",
+    name: "Calibrate",
+    icon: "crosshair",
+    grid: { columns: 12, rows: { mode: "fit", count: 8 }, gap: 12 },
+    panels: [
+      {
+        id: "calibration",
+        type: "calibration",
+        x: 0,
+        y: 0,
+        w: 12,
+        h: 8,
+        view: "basic",
+        options: {},
+      },
+    ],
+  };
+}
+
+/** A tab with no panels (Reset of a tab that is not shipped). */
+export function emptyTab(id: string): TabLayout {
+  return { id, name: id, icon: "layout-grid", grid: defaultDashboard().grid, panels: [] };
+}
+
+/** A tab id: a short lower-case slug (it is the tab's address, `#/<id>`). */
+export const TAB_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+/** Paths that lead to a shipped tab (older pages): never another tab's id. */
+export const RESERVED_TAB_IDS = ["control", "calibration"];
+/** At most this many tabs, and panels on a tab (more are left out). */
+export const TABS_MAX = 16;
+/** The shipped tabs, always in a document (never left out for the cap). */
+export const SHIPPED_TAB_IDS: readonly string[] = ["dashboard", "monitor", "calibrate"];
+export const PANELS_MAX = 64;
+
+/** The shipped layout of tab `id` (null: not a shipped tab). */
+export function shippedTab(id: string): TabLayout | null {
+  return id === "dashboard"
+    ? defaultDashboard()
+    : id === "monitor"
+      ? defaultMonitor()
+      : id === "calibrate"
+        ? defaultCalibrate()
+        : null;
+}
+
 export function defaultLayout(): LayoutDoc {
-  return { v: LAYOUT_VERSION, tabs: [defaultDashboard()] };
+  return {
+    v: LAYOUT_VERSION,
+    tabs: [defaultDashboard(), defaultMonitor(), defaultCalibrate()],
+  };
 }
 
 /** Bring a document of an older version up to `LAYOUT_VERSION` through
@@ -317,16 +432,49 @@ export function parseLayout(
   const problems: string[] = [];
   const tabs: TabLayout[] = [];
   const tabIds = new Set<string>();
+  const names = new Set<string>();
   m.tabs.forEach((t, i) => {
     const tab = validTab(t, i, known, problems);
     if (!tab) return;
+    if (!TAB_ID.test(tab.id) || RESERVED_TAB_IDS.includes(tab.id)) {
+      problems.push(`tab ${i + 1}: id ${JSON.stringify(tab.id).slice(0, 40)} is not a tab id (lower-case letters, digits, - and _), left out`);
+      return;
+    }
     if (tabIds.has(tab.id)) {
       problems.push(`tab ${tab.id}: a second tab with this id was left out`);
       return;
     }
+    // The shipped tabs are never left out for the cap (one the document
+    // lacks is added below): it holds at most `TABS_MAX` with them.
+    if (!SHIPPED_TAB_IDS.includes(tab.id) && tabs.filter((x) => !SHIPPED_TAB_IDS.includes(x.id)).length >= TABS_MAX - SHIPPED_TAB_IDS.length) {
+      problems.push(`tab ${tab.id}: more than ${TABS_MAX} tabs (the shipped ${SHIPPED_TAB_IDS.length} and ${TABS_MAX - SHIPPED_TAB_IDS.length} others), left out`);
+      return;
+    }
+    // A tab that is not shipped never takes a shipped tab's (or an
+    // earlier tab's) name: two "Monitor" tabs could not be told apart.
+    const shippedName = SHIPPED_TAB_IDS.map((id) => shippedTab(id)!).find((x) => x.id !== tab.id && x.name.toLowerCase() === tab.name.toLowerCase());
+    if (names.has(tab.name.toLowerCase()) || shippedName) {
+      problems.push(`tab ${tab.id}: the name ${tab.name} is taken, shown as ${tab.name} (${tab.id})`);
+      tab.name = `${tab.name} (${tab.id})`;
+    }
+    names.add(tab.name.toLowerCase());
     tabIds.add(tab.id);
     tabs.push(tab);
   });
+  // A shipped tab the document lacks comes back (no control removes one;
+  // links such as "Open calibration" lead to them): the Dashboard first,
+  // the others after the document's own.
+  for (const id of SHIPPED_TAB_IDS) {
+    if (tabIds.has(id)) continue;
+    const t = shippedTab(id)!;
+    if (names.has(t.name.toLowerCase())) {
+      const other = tabs.find((x) => x.name.toLowerCase() === t.name.toLowerCase())!;
+      other.name = `${other.name} (${other.id})`;
+    }
+    problems.push(`tab ${id}: missing, the shipped one added`);
+    if (id === "dashboard") tabs.unshift(t);
+    else tabs.push(t);
+  }
   return { kind: "ok", doc: { ...m, v: LAYOUT_VERSION, tabs }, problems };
 }
 
@@ -367,7 +515,13 @@ function validTab(
   const grid = validGrid(t.grid, problems, `tab ${t.id}`);
   const panels: PanelPlace[] = [];
   const ids = new Set<string>();
+  let capped = false;
   (Array.isArray(t.panels) ? t.panels : []).forEach((p, k) => {
+    if (panels.length >= PANELS_MAX) {
+      if (!capped) problems.push(`tab ${t.id}: more than ${PANELS_MAX} panels, the rest left out`);
+      capped = true;
+      return;
+    }
     const v = validPanel(p, grid.columns, known);
     if (!v) {
       problems.push(`tab ${t.id}: panel ${k + 1} has no id or type, left out`);
@@ -386,7 +540,7 @@ function validTab(
   return {
     ...t,
     id: t.id,
-    name: typeof t.name === "string" && t.name ? t.name : t.id,
+    name: typeof t.name === "string" && t.name.trim() ? t.name.trim().slice(0, 40) : t.id,
     icon: typeof t.icon === "string" ? t.icon : "layout-grid",
     grid,
     panels: settled,

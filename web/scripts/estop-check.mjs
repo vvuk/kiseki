@@ -16,7 +16,21 @@
 // under the fault banner and follows it when it goes (Recover) and comes
 // back (the stop). The top bar's popovers (Machine, Temperatures) and the
 // settings dialog: below the bar and the banners, the stop one click; the
-// fault banner's Recover clears the fault.
+// fault banner's Recover clears the fault. Stage 3: the Monitor tab in
+// edit mode, a monitor chart held mid drag-zoom, the Calibrate tab (the
+// calibration page's own stop too); with REPLAY_URL (a `ks-printer
+// replay` server) the page says it is a recording and the stop, disabled,
+// sends nothing. Behind a proxy (started by this script in front of URL)
+// that answers 404, 502, 401, 403, then drops connections, each for 4 s:
+// a click during each outage sends nothing, then or later, and shows the
+// "NOT sent" alert; the page recovers by itself, and after each outage
+// one click on the stop sends exactly one `estop` and the machine faults
+// (a 404 never disables the stop: only a recording's own word does, and
+// never over a printer API that answered). With REPLAY_URL the proxy
+// also routes `/monitor/` to the recording while `/api/` reaches the
+// printer: the stop stays enabled and sends. The stop is enabled before
+// the link opens (a click then sends nothing and says so), so the cases
+// wait for the daemon's state in the pill.
 //
 // "Not covered" is judged by hit testing, in every case: a grid of points
 // over the stop and over every banner, each of which must hit the stop or
@@ -36,6 +50,8 @@
 // else /snap/bin/chromium). Exit status 1 when a check fails.
 import { chromium } from 'playwright-core';
 import { existsSync } from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 
 const [url = 'http://127.0.0.1:8795/'] = process.argv.slice(2);
 const TOKEN = process.env.TOKEN;
@@ -48,8 +64,10 @@ const check = (ok, what) => {
 };
 const settle = (page, ms = 600) => page.waitForTimeout(ms);
 const T = (id) => `[data-testid="${id}"]`;
+// The top bar's stop (the calibration page has its own, same test id).
+const STOP = '[data-testid="top-bar"] [data-testid="estop"]';
 
-async function open(width, hash = '#/monitor') {
+async function open(width, hash = '#/monitor', base = url, strict = true) {
   const mobile = width < 600;
   const ctx = await browser.newContext({ viewport: { width, height: mobile ? 844 : 900 }, isMobile: mobile, hasTouch: mobile });
   const page = await ctx.newPage();
@@ -60,17 +78,30 @@ async function open(width, hash = '#/monitor') {
     }),
   );
   page.on('pageerror', (e) => console.log(`  page error: ${e.message}`));
-  await page.goto(url + hash);
+  await page.goto(base + hash);
   await settle(page, 1000);
   if (TOKEN && (await page.locator('input[type="password"], input').count())) {
     await page.fill('input', TOKEN);
     await page.keyboard.press('Enter');
   }
-  await page.waitForFunction(() => !document.querySelector('[data-testid="estop"]')?.disabled, null, { timeout: 10000 });
+  // The stop is enabled before the link opens (a click then fails and
+  // says so): wait for the daemon's own state in the pill (not `strict`:
+  // the case itself reports a page that never gets there).
+  await page.waitForFunction(live, null, { timeout: 10000 }).catch((e) => {
+    if (strict) throw e;
+  });
   // The snapshot, so the pill and the chips are live.
   await settle(page, 1200);
   return { ctx, page, st };
 }
+
+/** The top bar shows the daemon's state (the link open, the snapshot
+ *  applied) and its stop is enabled. */
+const live = () => {
+  const label = document.querySelector('[data-testid="top-bar"] [data-testid="state-label"]')?.textContent ?? '';
+  const stop = document.querySelector('[data-testid="top-bar"] [data-testid="estop"]');
+  return !!stop && !stop.disabled && !/^(Connecting|Cannot connect|Disconnected|Updating|Not connected|Not logged in|State unknown)$/.test(label) && label !== '';
+};
 
 /** Hit testing over the stop (3 x 3 points) and over every banner (9 x 3
  *  points, those inside the window): each must hit the stop or that
@@ -114,7 +145,7 @@ const said = (h) => `body pointer-events ${h.body}, stop on top ${h.onStop}, ban
 async function clickStop(page, st, what) {
   const before = st.estops;
   const h = await hit(page);
-  const b = await page.locator(T('estop')).boundingBox();
+  const b = await page.locator(STOP).boundingBox();
   await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
   const n = (await frames(page, st, before + 1)) - before;
   check(n === 1 && guards(h), `${what} (${said(h)}): one click -> ${n} estop frame(s)`);
@@ -136,7 +167,7 @@ for (const width of [1440, 390]) {
     await settle(page, 400);
     const menu = (await page.locator(T('settings-content')).count()) > 0;
     const h = await hit(page);
-    const b = await page.locator(T('estop')).boundingBox();
+    const b = await page.locator(STOP).boundingBox();
     await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
     const n = await frames(page, st, 1);
     check(menu && n === 1 && guards(h), `menu open (${said(h)}): one click -> ${n} estop frame(s)`);
@@ -231,7 +262,7 @@ for (const width of [1440, 390]) {
   check(!up.banner && up.top !== null && up.top >= up.under && up.top < m.top, `fault gone: maximised panel top ${m.top} -> ${up.top} (bar and banners end at ${up.under})`);
   // It comes back (the stop): the panel moves down under it again.
   const before = st.estops;
-  const sb = await page.locator(T('estop')).boundingBox();
+  const sb = await page.locator(STOP).boundingBox();
   await page.mouse.click(sb.x + sb.width / 2, sb.y + sb.height / 2);
   await frames(page, st, before + 1);
   await page.waitForSelector(T('banner-fault'), { timeout: 5000 }).catch(() => {});
@@ -253,7 +284,7 @@ for (const width of [1440, 390]) {
     // stop and the banners stay on top and the stop takes Enter; then
     // drop it and click the stop.
     const head = await page.locator(`[data-panel="job"] ${T('panel-head')}`).boundingBox();
-    const stop = await page.locator(T('estop')).boundingBox();
+    const stop = await page.locator(STOP).boundingBox();
     const sx = stop.x + stop.width / 2;
     const sy = stop.y + stop.height / 2;
     await page.mouse.move(head.x + 60, head.y + head.height / 2);
@@ -269,7 +300,7 @@ for (const width of [1440, 390]) {
     const h = await hit(page);
     await page.evaluate(() => document.head.lastElementChild?.remove());
     const before2 = st.estops;
-    await page.focus(T('estop'));
+    await page.focus(STOP);
     await page.keyboard.press('Enter');
     const n = (await frames(page, st, before2 + 1)) - before2;
     check(overStop && guards(h) && n === 1, `while dragging (panel box over the stop's centre ${overStop}; ${said(h)}): Enter -> ${n} estop frame(s)`);
@@ -279,6 +310,51 @@ for (const width of [1440, 390]) {
     await clickStop(page, st, 'after the drag, library open');
   }
   await page.click(T('layout-cancel'));
+  await ctx.close();
+}
+
+// 4b. Stage 3's tabs: the Monitor tab in edit mode with the library open,
+// a monitor chart held mid drag-zoom (the stop takes Enter and the click
+// after), the Calibrate tab (the top bar's stop and the calibration
+// page's own stop, one frame each).
+for (const width of [1440, 390]) {
+  console.log(`-- Monitor and Calibrate tabs, ${width} px`);
+  const { ctx, page, st } = await open(width, '#/monitor');
+  await page.waitForSelector('[data-type^="monitor-"]');
+  await settle(page, 1500);
+  if (width >= 900) {
+    const plot = await page.locator('[data-type="monitor-queue"] .u-over').first().boundingBox();
+    await page.mouse.move(plot.x + plot.width * 0.3, plot.y + plot.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(plot.x + plot.width * 0.6, plot.y + plot.height / 2, { steps: 8 });
+    const h = await hit(page);
+    const before = st.estops;
+    await page.focus(STOP);
+    await page.keyboard.press('Enter');
+    const n = (await frames(page, st, before + 1)) - before;
+    check(guards(h) && n === 1, `a monitor chart held mid drag-zoom (${said(h)}): Enter -> ${n} estop frame(s)`);
+    await page.mouse.up();
+    await settle(page, 300);
+    await clickStop(page, st, 'after a drag-zoom on a monitor chart');
+  }
+  await page.click(T('edit-layout'));
+  await page.click(T('library-toggle'));
+  await settle(page, 400);
+  check((await page.locator(T('library')).count()) > 0, 'Monitor tab edit mode: library open');
+  await clickStop(page, st, 'Monitor tab, edit mode, library open');
+  await page.click(T('layout-cancel'));
+  await page.goto(url + '#/calibrate');
+  await page.waitForSelector('[data-type="calibration"]');
+  await settle(page, 1000);
+  await clickStop(page, st, 'Calibrate tab');
+  const own = page.locator('[data-testid="calibration"] [data-testid="estop"]').first();
+  if (await own.count()) {
+    await page.waitForFunction(() => !document.querySelector('[data-testid="calibration"] [data-testid="estop"]')?.disabled, null, { timeout: 5000 }).catch(() => {});
+    const before = st.estops;
+    await own.click();
+    const n = (await frames(page, st, before + 1)) - before;
+    check(n === 1, `the calibration page's own stop: one click -> ${n} estop frame(s)`);
+  } else check(false, "the calibration page's own stop is shown");
   await ctx.close();
 }
 
@@ -347,6 +423,210 @@ if (TOKEN) {
     `after log out: ${JSON.stringify(s)}`,
   );
   await ctx.close();
+}
+
+// 7. A recording (REPLAY_URL: `ks-printer replay FILE`, no API): the page
+// opens on the Monitor tab, says it is a recording, and the stop is
+// disabled, says why and sends nothing when clicked.
+if (process.env.REPLAY_URL) {
+  console.log('-- replay (1440 px)');
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  let sent = 0;
+  page.on('websocket', (ws) => ws.on('framesent', (f) => /"method":"estop"/.test(String(f.payload)) && sent++));
+  await page.goto(process.env.REPLAY_URL);
+  await page.waitForFunction(() => /Recording/.test(document.querySelector('[data-testid="state-label"]')?.textContent ?? ''), null, { timeout: 10000 }).catch(() => {});
+  await settle(page, 1000);
+  const s = await page.evaluate(() => ({
+    hash: location.hash,
+    pill: document.querySelector('[data-testid="state-pill"]').innerText.replace(/\s+/g, ' '),
+    disabled: document.querySelector('[data-testid="estop"]').disabled,
+    title: document.querySelector('[data-testid="estop"]').title,
+    banner: document.querySelector('[data-testid="banner-noprinter"]')?.textContent ?? null,
+    link: !!document.querySelector('[data-testid="banner-link"]'),
+    charts: document.querySelectorAll('[data-type^="monitor-"] .u-over').length,
+  }));
+  const b = await page.locator(STOP).boundingBox();
+  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2, { force: true });
+  await settle(page, 800);
+  check(
+    s.hash === '#/monitor' && /^Recording/.test(s.pill) && s.disabled && /recording/i.test(s.title) && /recording/i.test(s.banner ?? '') && !s.link && s.charts > 0 && sent === 0,
+    `replay: ${JSON.stringify({ ...s, banner: s.banner?.slice(0, 40) })}, stop click -> ${sent} estop frame(s)`,
+  );
+  await ctx.close();
+}
+
+// 8. A proxy in front of the daemon that answers 404 (an ingress whose
+// upstream is gone), then 502, then 401, then 403 (not auth statuses: a
+// proxy's own refusal, never "log in"), then drops every connection, each
+// for 4 s. During each outage the stop stays enabled and one click on it
+// sends nothing and shows the fault-toned "NOT sent" alert; nothing is
+// sent after the link is back either (5 s watched). The page recovers by
+// itself (no reload), and after each outage one click on the stop sends
+// exactly one `estop` and the machine faults (Recover clears it before
+// the next outage). Review finding 1 of stage 3: one 404 on /api/auth
+// disabled the stop for good; delta review findings 1 and 3.
+// With REPLAY_URL: the proxy routes `/monitor/` to the recording while
+// `/api/` reaches the printer (a misrouted proxy): the live page never
+// says "Recording", its stop stays enabled, also through a 404 outage of
+// the API, and one click sends one estop.
+{
+  const up = new URL(url);
+  const rec = process.env.REPLAY_URL ? new URL(process.env.REPLAY_URL) : null;
+  // The daemon checks the page's Origin against its own address: the
+  // proxy presents the upstream's (a deployed proxy would be named with
+  // --allow-origin instead).
+  let mode = 'up';
+  // `replay`: `/monitor/` goes to the recording, whatever `mode` is.
+  let feed = 'same';
+  const toRec = (path) => rec && feed === 'replay' && path.startsWith('/monitor/');
+  const REASON = { 404: 'Not Found', 502: 'Bad Gateway', 401: 'Unauthorized', 403: 'Forbidden' };
+  const socks = new Set();
+  const proxy = http.createServer((req, res) => {
+    const to = toRec(req.url) ? rec : up;
+    if (to === up && mode === 'drop') return req.socket.destroy();
+    if (to === up && mode !== 'up') {
+      res.writeHead(+mode, { 'content-type': 'text/plain' });
+      return res.end(`${mode} ${REASON[mode]}`);
+    }
+    const headers = req.headers.origin ? { ...req.headers, origin: to.origin } : req.headers;
+    const p = http.request({ host: to.hostname, port: to.port, path: req.url, method: req.method, headers }, (u) => {
+      res.writeHead(u.statusCode, u.headers);
+      u.pipe(res);
+    });
+    p.on('error', () => {
+      res.writeHead(502);
+      res.end();
+    });
+    req.pipe(p);
+  });
+  proxy.on('upgrade', (req, sock, head) => {
+    const to = toRec(req.url) ? rec : up;
+    if (to === up && mode === 'drop') return sock.destroy();
+    if (to === up && mode !== 'up') return sock.end(`HTTP/1.1 ${mode} ${REASON[mode]}\r\ncontent-length: 0\r\n\r\n`);
+    const u = net.connect(+to.port, to.hostname, () => {
+      let h = `${req.method} ${req.url} HTTP/1.1\r\n`;
+      for (let i = 0; i < req.rawHeaders.length; i += 2) h += `${req.rawHeaders[i]}: ${/^origin$/i.test(req.rawHeaders[i]) ? to.origin : req.rawHeaders[i + 1]}\r\n`;
+      u.write(h + '\r\n');
+      u.write(head);
+      sock.pipe(u).pipe(sock);
+    });
+    socks.add(sock);
+    socks.add(u);
+    const done = () => {
+      socks.delete(sock);
+      socks.delete(u);
+      sock.destroy();
+      u.destroy();
+    };
+    for (const s of [sock, u]) {
+      s.on('close', done);
+      s.on('error', done);
+    }
+  });
+  proxy.on('connection', (s) => {
+    socks.add(s);
+    s.on('close', () => socks.delete(s));
+  });
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${proxy.address().port}/`;
+  console.log(`-- behind a proxy (${base}, 1440 px)`);
+  /** What the top bar and the banners say now. */
+  const state = (page) =>
+    page.evaluate(() => {
+      const stop = document.querySelector('[data-testid="top-bar"] [data-testid="estop"]');
+      const f = [...document.querySelectorAll('[data-testid="banner-failure"][data-method="estop"]')].at(-1);
+      return {
+        pill: document.querySelector('[data-testid="top-bar"] [data-testid="state-label"]')?.textContent ?? '',
+        disabled: !!stop?.disabled,
+        login: !!document.querySelector('input[type="password"]'),
+        noprinter: !!document.querySelector('[data-testid="banner-noprinter"]'),
+        alert: f ? { role: f.getAttribute('role'), fault: f.classList.contains('fault'), text: f.textContent.replace(/\s+/g, ' ').trim(), seen: f.getBoundingClientRect().height > 0 } : null,
+      };
+    });
+  /** One mouse click on the top bar's stop. */
+  const click = async (page) => {
+    const b = await page.locator(STOP).boundingBox();
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  };
+  /** One click after the link is back: one estop, the machine faults,
+   *  Recover clears it. */
+  const oneStop = async (page, st, what) => {
+    const before = st.estops;
+    await click(page);
+    const n = (await frames(page, st, before + 1)) - before;
+    const faulted = await page.waitForSelector(T('banner-fault'), { timeout: 5000 }).then(() => true, () => false);
+    check(n === 1 && faulted, `${what}: one click -> ${n} estop frame(s), faulted ${faulted}`);
+    if (faulted) {
+      await page.waitForFunction(() => !document.querySelector('[data-testid="banner-recover"]')?.disabled, null, { timeout: 5000 }).catch(() => {});
+      await page.click(T('banner-recover'));
+      await page.waitForSelector(T('banner-fault'), { state: 'detached', timeout: 5000 }).catch(() => {});
+    }
+  };
+  /** An outage of `m` for 4 s with a click on the stop in it; then back. */
+  const outage = async (page, st, label, m) => {
+    mode = m;
+    for (const s of socks) s.destroy();
+    // The link is down (the pill no longer shows the daemon's state).
+    const down = await page.waitForFunction(() => {
+      const l = document.querySelector('[data-testid="top-bar"] [data-testid="state-label"]')?.textContent ?? '';
+      return /^(Connecting|Cannot connect|Disconnected|Not connected)$/.test(l);
+    }, null, { timeout: 4000, polling: 100 }).then(() => true, () => false);
+    await settle(page, 1000);
+    const before = st.estops;
+    const pre = await state(page);
+    await click(page);
+    await settle(page, 300);
+    const s = await state(page);
+    const okAlert = !!s.alert && s.alert.role === 'alert' && s.alert.fault && s.alert.seen && /NOT sent.*The printer was NOT stopped/.test(s.alert.text);
+    check(
+      down && !pre.disabled && !pre.login && !pre.noprinter && pre.pill !== 'Recording' && okAlert && st.estops === before,
+      `${label}: ${m} for 4 s, a click during it (pill "${pre.pill}", stop ${pre.disabled ? 'DISABLED' : 'enabled'}${pre.login ? ', LOGIN FORM' : ''}): ${st.estops - before} estop frame(s), alert ${JSON.stringify(s.alert && { ...s.alert, text: s.alert.text.slice(0, 60) })}`,
+    );
+    await settle(page, 2700);
+    const during = await state(page);
+    check(!during.disabled && !during.login && during.pill !== 'Recording', `${label}: ${m} at 4 s: stop ${during.disabled ? 'DISABLED' : 'enabled'}, pill "${during.pill}", login form ${during.login}`);
+    mode = 'up';
+    const t0 = Date.now();
+    const back = await page.waitForFunction(live, null, { timeout: 30000, polling: 250 }).then(
+      () => true,
+      () => false,
+    );
+    const after = Date.now() - t0;
+    // The click made during the outage is never sent later.
+    await settle(page, 5000);
+    check(back && st.estops === before, `${label}: back live ${back} in ${after} ms without a reload; ${st.estops - before} estop frame(s) in the 5 s after`);
+    if (back) await oneStop(page, st, `${label} after ${m}`);
+  };
+  for (const [hash, outages] of [
+    ['#/dashboard', ['404', '502', '401', '403', 'drop']],
+    ['#/monitor', ['404']],
+  ]) {
+    mode = 'up';
+    feed = 'same';
+    const { ctx, page, st } = await open(1440, hash, base);
+    for (const m of outages) await outage(page, st, hash, m);
+    await ctx.close();
+  }
+  // A misrouted proxy: the feed is a recording, the API the printer.
+  if (rec) {
+    mode = 'up';
+    feed = 'replay';
+    const { ctx, page, st } = await open(1440, '#/monitor', base, false);
+    let worst = null;
+    for (let i = 0; i < 12; i++) {
+      const s = await state(page);
+      if (s.disabled || s.pill === 'Recording' || s.noprinter) worst ??= { at: i * 500, ...s };
+      await settle(page, 500);
+    }
+    const fed = await page.evaluate(() => document.querySelectorAll('[data-type^="monitor-"] .u-over').length);
+    check(worst === null, `#/monitor with /monitor/ routed to the recording, the API live: over 6 s the stop stays enabled and nothing says Recording (${worst ? JSON.stringify(worst) : 'held'}; monitor charts ${fed})`);
+    await oneStop(page, st, '#/monitor, feed misrouted to the recording');
+    await outage(page, st, '#/monitor, feed misrouted', '404');
+    await ctx.close();
+  }
+  for (const s of socks) s.destroy();
+  proxy.close();
 }
 
 await browser.close();

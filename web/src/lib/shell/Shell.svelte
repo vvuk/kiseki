@@ -64,6 +64,7 @@
     </nav>
     <div class="content">
       <div class="banners" data-testid="banners"><Banner {app} /></div>
+      <Banner {app} part="flow" />
       {@render children()}
     </div>
   </div>

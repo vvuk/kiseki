@@ -126,15 +126,18 @@ describe('App: one connection', () => {
     app.stop();
   });
 
-  it('forgets a failure when the connection is stopped (a log out)', async () => {
+  it('forgets a failure when the connection is stopped (a log out), except the stop\'s', async () => {
     const s = new FakeSocket();
     const app = openApp(s);
-    const r = app.estop();
-    s.refuse('estop', 'state');
+    const r = app.run('machine.home', { axes: ['x'] });
+    s.refuse('machine.home', 'state');
     await r;
     expect(app.failure?.kind).toBe('refused');
+    const e = app.estop();
+    s.refuse('estop', 'state');
+    await e;
     app.stop();
-    expect(app.failure).toBeNull();
+    expect(app.failures.map((f) => f.method)).toEqual(['estop']);
   });
 
   it('says it cannot connect until the link was open once', () => {

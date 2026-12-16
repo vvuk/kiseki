@@ -30,8 +30,9 @@
   function draw(): void {
     if (!canvas || !wrap) return;
     const dpr = devicePixelRatio || 1;
-    // Square, as large as the card allows.
-    const w = Math.max(120, Math.min(wrap.clientWidth, 380));
+    // Square, as large as the panel's body allows (its box never depends
+    // on the canvas: the canvas is laid out over it).
+    const w = Math.max(80, Math.min(wrap.clientWidth, wrap.clientHeight || wrap.clientWidth));
     const h = w;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
@@ -155,17 +156,29 @@
 </div>
 
 <style>
+  .xy {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
   .canvas {
     width: 100%;
-    display: flex;
-    justify-content: center;
+    flex: 1 1 0;
+    min-height: 120px;
+    position: relative;
   }
   canvas {
     display: block;
+    position: absolute;
+    left: 50%;
+    top: 0;
+    transform: translateX(-50%);
     border-radius: 6px;
     background: var(--surface-2);
   }
   .foot {
+    flex: none;
     display: flex;
     justify-content: space-between;
     flex-wrap: wrap;
@@ -186,6 +199,7 @@
     background: linear-gradient(90deg, var(--ramp-0), var(--ramp-1), var(--ramp-2), var(--ramp-3), var(--ramp-4));
   }
   .note {
+    flex: none;
     margin: var(--s1) 0 0;
     font-size: var(--f-xs);
     color: var(--text-3);

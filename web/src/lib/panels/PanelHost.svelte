@@ -48,7 +48,7 @@
 </script>
 
 <div class="host" bind:clientWidth={bw} bind:clientHeight={bh} data-testid={`host-${type}`}>
-  {#if !def}
+  {#if !def || !def.component}
     <p>Unknown panel type {type}.</p>
   {:else if fault}
     <p class="broken" role="alert">This stopped: {fault.e instanceof Error ? fault.e.message : String(fault.e)}</p>

@@ -65,7 +65,7 @@ export async function panel(type: string, over: Record<string, ObjectValue | nul
   document.body.appendChild(target);
   const optionsSet: Record<string, unknown>[] = [];
   const props = $state({ view, options: { ...def.defaults }, size: { w: 6, h, px: { w: 500, h: 600 } } });
-  const c = mount(def.component, {
+  const c = mount(def.component!, {
     target,
     props: {
       app,

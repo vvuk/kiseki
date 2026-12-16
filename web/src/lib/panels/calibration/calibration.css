@@ -1,0 +1,33 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* The calibration panels' shared parts (Bed mesh, Input shaper), on top
+   of the printing panels' `.pp` look (printing.css). */
+
+/* An empty state: what is missing, in words, centred in the panel. */
+.pp.cal .cal-empty {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  text-align: center;
+  padding: var(--s4);
+  color: var(--text-2);
+  font-size: var(--f-sm);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-control);
+  min-height: 72px;
+}
+.pp.cal .cal-empty .big {
+  font-size: var(--f-md);
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* A link styled as a button. */
+.pp.cal a.btn {
+  text-decoration: none;
+}

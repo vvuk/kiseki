@@ -19,9 +19,9 @@
   import * as Menu from '$lib/ui/dropdown-menu';
   import { NO_OBJECTS } from '../api/objects';
   import { provideFault, type App } from '../shell/app.svelte';
-  import { AsideSlot, provideAside } from './aside.svelte';
+  import { AsideSlot, fitAside, provideAside } from './aside.svelte';
   import type { PanelPlace } from './layout';
-  import type { PanelDef } from './types';
+  import { loadPanel, type PanelDef } from './types';
 
   let {
     app,
@@ -86,6 +86,7 @@
     // The title uncut: a hidden copy laid out alone.
     const c = t.cloneNode(true) as HTMLElement;
     c.removeAttribute('id');
+    c.dataset.measure = '';
     c.style.cssText = 'position:absolute;visibility:hidden;width:auto;max-width:none;min-width:0;flex:none;left:0;top:0';
     h.appendChild(c);
     const titleW = c.getBoundingClientRect().width;
@@ -103,8 +104,10 @@
     }
     const withSwitch = titleW + fixed + (sw ? switchW + gap : 0) + gap * (parts - 1);
     squeezed = withSwitch > room + 0.5;
-    // The aside shows only with at least 40 px of room (else "3 …").
-    asideOff = squeezed || room - withSwitch - gap < 40;
+    // The aside shows only with at least 40 px of room (else "3 …"), and
+    // only whole items of it: those that do not fit leave from the end.
+    const free = room - withSwitch - gap;
+    asideOff = squeezed || free < 40 || !fitAside(h.querySelector<HTMLElement>(':scope > .aside'));
   }
   $effect(() => {
     const h = headEl;
@@ -112,7 +115,21 @@
     const ro = new ResizeObserver(() => fitHead());
     ro.observe(h);
     for (const c of h.children) if (!c.classList.contains('aside') && !c.classList.contains('spacer')) ro.observe(c);
-    return () => ro.disconnect();
+    // The aside's values change every second: measure again when its
+    // content changes (what fitAside hides settles in one pass).
+    // (Not for the title's measuring copy, added and removed by fitHead.)
+    const copy = (n: Node) => n instanceof HTMLElement && n.dataset.measure !== undefined;
+    const mo =
+      typeof MutationObserver === 'function'
+        ? new MutationObserver((rs) => {
+            if (rs.some((r) => ![...r.addedNodes, ...r.removedNodes].every(copy) || r.type === 'characterData')) queueMicrotask(fitHead);
+          })
+        : null;
+    mo?.observe(h, { childList: true, subtree: true, characterData: true });
+    return () => {
+      ro.disconnect();
+      mo?.disconnect();
+    };
   });
   $effect(() => {
     // The title or the aside's content changed: measure again.
@@ -139,7 +156,7 @@
     <h2 id={headId} title={title}>{title}</h2>
     {#if aside.snippet}<div class="aside">{@render aside.snippet()}</div>{/if}
     <span class="spacer"></span>
-    {#if def && !app.panelsLive}
+    {#if def && !def.ownFeed && !app.panelsLive}
       <span class="stale" role="status" title={app.staleWhy ?? ''} data-testid="panel-stale">values not live</span>
     {/if}
     {#if def?.hasAdvanced}
@@ -184,7 +201,20 @@
       </div>
     {:else if def}
       <svelte:boundary onerror={(e) => console.error(`panel ${place.type}:`, e)}>
-        <def.component {app} {objs} view={place.view} {options} setOptions={(o) => onoptions?.(o)} {size} />
+        {#if def.component}
+          <def.component {app} {objs} view={place.view} {options} setOptions={(o) => onoptions?.(o)} {size} />
+        {:else}
+          {#await loadPanel(def)}
+            <p class="muted" role="status">Loading {title}…</p>
+          {:then C}
+            <C {app} {objs} view={place.view} {options} setOptions={(o) => onoptions?.(o)} {size} />
+          {:catch e}
+            <div class="broken" role="alert" data-testid="panel-error">
+              <p><b>This panel did not load:</b> {e instanceof Error ? e.message : String(e)}</p>
+              <p class="muted">Reload the page.</p>
+            </div>
+          {/await}
+        {/if}
         {#snippet failed(error, reset)}
           <div class="broken" role="alert" data-testid="panel-error">
             <p><b>This panel stopped:</b> {error instanceof Error ? error.message : String(error)}</p>
@@ -255,13 +285,18 @@
     color: var(--text-2);
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    /* Whole items or none (fitAside): nothing is cut inside one. */
+    text-overflow: clip;
     min-width: 0;
     /* Gives way long before the title does. */
     flex: 0 1000 auto;
   }
   .aside :global(*) {
     min-width: 0;
+    flex-wrap: nowrap !important;
+  }
+  .aside :global([data-aside-cut]) {
+    display: none !important;
   }
   .squeezed .aside,
   .squeezed .switch,
@@ -330,6 +365,15 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
+    /* A body taller than its panel scrolls, and says so: a shade at the
+       edge with more beyond it (covers that scroll with the content hide
+       it at either end; phones and some desktops show no scrollbar). */
+    background:
+      linear-gradient(var(--surface) 40%, transparent) center top / 100% 28px no-repeat local,
+      linear-gradient(transparent, var(--surface) 60%) center bottom / 100% 28px no-repeat local,
+      radial-gradient(farthest-side at 50% 0, color-mix(in srgb, var(--text) 40%, transparent), transparent) center top / 100% 14px no-repeat scroll,
+      radial-gradient(farthest-side at 50% 100%, color-mix(in srgb, var(--text) 40%, transparent), transparent) center bottom / 100% 14px no-repeat scroll,
+      var(--surface);
     padding: var(--s3) var(--s4) var(--s4);
     display: flex;
     flex-direction: column;

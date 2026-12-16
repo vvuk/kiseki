@@ -83,6 +83,7 @@
 <div
   class="askbox"
   role="group"
+  data-question
   aria-labelledby={`${uid}-q`}
   data-testid={testid}
   data-ready={ready ? 'true' : undefined}

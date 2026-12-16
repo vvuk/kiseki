@@ -11,7 +11,9 @@
 // panel removed and Cancel (it comes back working); a column change: the
 // screen in edit mode is the draft, Save stores it, a reload shows the
 // same, and Cancel of a column change restores the screen exactly.
-// Screenshots of each step go to OUTDIR.
+// Then the Monitor tab: edit mode (move, resize, remove, add, Save,
+// reload), Reset restoring that tab only, and a version 2 document
+// migrated to version 3. Screenshots of each step go to OUTDIR.
 //
 // The library drag uses the real (CDP) mouse. gridstack's drag-in sends a
 // bubbling CustomEvent named `dragstart` from the library item when its
@@ -290,6 +292,141 @@ for (const scheme of ['dark', 'light']) {
   const reloaded = await drawn(page);
   await page.screenshot({ path: `${out}/columns-6-reload-dark.png`, fullPage: true });
   check(same(reloaded.cells, edit.cells) && reloaded.cols === 6, `columns 6: a reload shows the same places (${JSON.stringify(reloaded.cells)})`);
+  await page.evaluate(() => localStorage.removeItem('kiseki.layout'));
+  await ctx.close();
+}
+
+// Stage 3: edit mode on the Monitor tab, Reset restores only that tab,
+// and a stage 2 (version 2) document migrating to version 3.
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => {
+    failed++;
+    console.log(`page error: ${e.message}`);
+  });
+  page.on('dialog', (d) => void d.accept());
+  const tabOf = (id) =>
+    page.evaluate((id) => JSON.parse(localStorage.getItem('kiseki.layout') ?? 'null')?.tabs?.find((t) => t.id === id) ?? null, id);
+  // A new document each time (a goto that changes only the hash would not
+  // load the page again).
+  const open = async (hash) => {
+    await page.goto(url + hash);
+    await page.reload();
+    await page.waitForSelector('.grid-stack-static');
+    await page.waitForTimeout(1500);
+  };
+  await page.goto(url + '#/monitor');
+  await page.waitForSelector(T('panel'));
+  await page.evaluate(() => localStorage.removeItem('kiseki.layout'));
+  await open('#/monitor');
+  const reference = await drawn(page);
+  check(Object.keys(reference.cells).length === 11 && reference.cols === 12, `the shipped Monitor tab: 11 panels on 12 columns (${Object.keys(reference.cells).join(', ')})`);
+
+  // Move Events by its header, resize Host cost, remove Toolhead trace,
+  // add Bed mesh from the library (a click adds it).
+  await page.click(T('edit-layout'));
+  await page.locator('[data-panel="events"]').scrollIntoViewIfNeeded();
+  const eh = await page.locator(`[data-panel="events"] ${T('panel-head')}`).boundingBox();
+  const cw = (await page.locator(T('grid')).boundingBox()).width / 12;
+  await page.mouse.move(eh.x + 60, eh.y + eh.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(eh.x + 100, eh.y + 40, { steps: 5 });
+  await page.mouse.move(eh.x + 60 + cw * 6, eh.y + eh.height / 2 + 4 * 100, { steps: 20 });
+  await page.waitForTimeout(200);
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  await page.locator('[data-panel="hostcost"]').scrollIntoViewIfNeeded();
+  await page.hover('[data-panel="hostcost"]');
+  const hb = await page.locator('[data-panel="hostcost"] > .ui-resizable-se').boundingBox();
+  if (hb) {
+    await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(hb.x - cw * 2, hb.y + 60, { steps: 6 });
+    await page.mouse.move(hb.x - cw * 2 + 4, hb.y + 2 * 100 + 4, { steps: 10 });
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+  }
+  await page.locator(`[data-panel="trace"] ${T('panel-remove')}`).click();
+  await page.click(T('library-toggle'));
+  await page.waitForTimeout(300);
+  await page.locator('.lib-item[data-type="bedmesh"]').click();
+  await page.click(T('library-toggle'));
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: `${out}/monitor-edit-dark.png`, fullPage: true });
+  check((await stored(page)) === null, 'Monitor tab: nothing is stored before Save');
+  await page.click(T('layout-save'));
+  await page.waitForTimeout(400);
+  const mon = await tabOf('monitor');
+  const pl = (id) => mon?.panels.find((p) => p.id === id);
+  const ref = reference.cells;
+  check(
+    !!mon &&
+      !pl('trace') &&
+      mon.panels.some((p) => p.type === 'bedmesh') &&
+      !!pl('events') &&
+      (pl('events').x !== ref.events[0] || pl('events').y !== ref.events[1]) &&
+      !!pl('hostcost') &&
+      (pl('hostcost').w < ref.hostcost[2] || pl('hostcost').h > ref.hostcost[3]),
+    `Monitor tab Save: trace removed, Bed mesh added, Events moved to ${JSON.stringify(pl('events') && [pl('events').x, pl('events').y])}, Host cost ${JSON.stringify(pl('hostcost') && [pl('hostcost').w, pl('hostcost').h])} (was ${JSON.stringify([ref.hostcost[2], ref.hostcost[3]])})`,
+  );
+  await open('#/monitor');
+  const re = await drawn(page);
+  check(same(re.cells, docCells(mon.panels)) && re.off < 0.05, `Monitor tab after a reload: the stored places (off whole cells ${re.off})`);
+  await page.screenshot({ path: `${out}/monitor-after-reload-dark.png`, fullPage: true });
+
+  // Change the Dashboard too, then Reset the Monitor tab: only that tab
+  // goes back to its shipped layout.
+  await open('#/dashboard');
+  await page.click(T('edit-layout'));
+  await page.locator(`[data-panel="machine"] ${T('panel-remove')}`).click();
+  await page.click(T('layout-save'));
+  await page.waitForTimeout(400);
+  const dash = await tabOf('dashboard');
+  await open('#/monitor');
+  await page.click(T('edit-layout'));
+  await page.click(T('layout-reset'));
+  await page.waitForTimeout(600);
+  await page.click(T('layout-save'));
+  await page.waitForTimeout(400);
+  const mon2 = await tabOf('monitor');
+  const dash2 = await tabOf('dashboard');
+  check(same(docCells(mon2.panels), ref), `Reset on the Monitor tab: the shipped Monitor layout again (${mon2.panels.length} panels)`);
+  check(JSON.stringify(dash2) === JSON.stringify(dash) && !dash2.panels.some((p) => p.id === 'machine'), 'Reset on the Monitor tab leaves the Dashboard as saved (Machine still removed)');
+  await open('#/monitor');
+  check(same((await drawn(page)).cells, ref), 'Monitor tab after Reset and a reload: the shipped places');
+
+  // A layout stored by stage 2 (version 2: the Dashboard only, the user's
+  // own arrangement) gains the Monitor and Calibrate tabs; its Dashboard
+  // is untouched.
+  const v2 = {
+    v: 2,
+    tabs: [
+      {
+        id: 'dashboard',
+        name: 'My printer',
+        icon: 'layout-grid',
+        grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 },
+        panels: [
+          { id: 'job', type: 'job', x: 0, y: 0, w: 6, h: 4, view: 'basic', options: {} },
+          { id: 'machine', type: 'machine', x: 6, y: 0, w: 6, h: 4, view: 'basic', options: {} },
+        ],
+      },
+    ],
+  };
+  await page.evaluate((d) => localStorage.setItem('kiseki.layout', d), JSON.stringify(v2));
+  await open('#/dashboard');
+  const tabs = await page.locator('nav a, nav button').allTextContents();
+  const d3 = await drawn(page);
+  check(
+    tabs.some((t) => /My printer/.test(t)) && tabs.some((t) => /Monitor/.test(t)) && tabs.some((t) => /Calibrate/.test(t)),
+    `a stage 2 layout shows its tab and the Monitor and Calibrate tabs (${tabs.map((t) => t.trim()).filter(Boolean).join(', ')})`,
+  );
+  check(same(d3.cells, { job: [0, 0, 6, 4], machine: [6, 0, 6, 4] }), `the stage 2 Dashboard is drawn as stored (${JSON.stringify(d3.cells)})`);
+  await page.screenshot({ path: `${out}/migrated-v2-dark.png` });
+  await open('#/monitor');
+  check(same((await drawn(page)).cells, ref), 'the migrated document has the shipped Monitor tab');
   await page.evaluate(() => localStorage.removeItem('kiseki.layout'));
   await ctx.close();
 }

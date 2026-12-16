@@ -8,6 +8,7 @@ import type { Objects } from '../api/objects';
 import type { DaemonObj, DeviceObj, HeaterObj, JobObj, MachineObj, Summary } from '../api/types';
 import type { Link } from '../socket';
 import { dash } from '../monitor/format';
+import type { MonitorStatus } from '../telemetry/types';
 
 /** A state's colour: `ok` green, `busy` accent, `warn` amber, `fault`
  *  red, `off` grey. */
@@ -55,6 +56,33 @@ export function jobDetail(j: JobObj | null): string | null {
   const left = timeLeft(j.remaining_s);
   if (left) parts.push(`${left} left`);
   return parts.length ? parts.join(' · ') : null;
+}
+
+/** A recording (`ks-printer replay`): the monitor feed's own `monitor`
+ *  record said `mode: "replay"` and no printer API answered since
+ *  (`FeedStatus.recording`). Its pill, the banner's sentence and the
+ *  stop's title: nothing claims a printer. */
+export interface NoPrinter {
+  pill: Pill;
+  banner: string;
+  stop: string;
+}
+
+export function noPrinter(status: MonitorStatus | null): NoPrinter {
+  return {
+    pill: { label: 'Recording', detail: status?.ended ? 'played to its end' : 'playing', tone: 'off' },
+    banner:
+      'A recording, played by ks-printer replay: no printer is connected. The Monitor tab plays it; nothing on this page acts on a printer.',
+    stop: 'A recording: there is no printer to stop',
+  };
+}
+
+/** The emergency stop is disabled exactly when the page knows it cannot
+ *  reach a printer: a recording said so itself, or a login is needed
+ *  (the page closed its link). Nothing else disables it: not a missing
+ *  or failing API, not a closed or reconnecting link. */
+export function stopOff(recording: boolean, loginNeeded: boolean): boolean {
+  return recording || loginNeeded;
 }
 
 /** The state pill. Only a live view (the link open and this

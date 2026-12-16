@@ -1,0 +1,598 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+   License, v. 2.0. If a copy of the MPL was not distributed with this
+   file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/* The monitor panels' look (the old Monitor page's, scoped under .mon;
+   its window-width breakpoints are the panel body's container queries). */
+.mon {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+.mon .fillchart {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.mon .charts > * {
+  min-height: 0;
+}
+.mon .charts {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-auto-rows: minmax(150px, 1fr);
+}
+.mon .charts > div,
+.mon .stack {
+  display: flex;
+  flex-direction: column;
+}
+.mon .status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: var(--s4) var(--s5);
+  align-items: start;
+  margin-bottom: var(--s3);
+}
+.mon .who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+.mon h1 {
+  margin: 0;
+  font-size: var(--f-xl);
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.mon .chip,
+.mon .conn {
+  font-size: var(--f-sm);
+  padding: 2px var(--s2);
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.mon .chip.ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+}
+.mon .chip.warn,
+.mon .conn.warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+}
+.mon .chip.fault {
+  color: var(--fault);
+  border-color: color-mix(in srgb, var(--fault) 50%, var(--border));
+}
+.mon .conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mon .conn .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.mon .conn.ok .dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent);
+}
+.mon .conn.warn .dot {
+  background: var(--warn);
+}
+.mon .job {
+  min-width: 0;
+}
+.mon .job.idle {
+  color: var(--text-3);
+  align-self: center;
+}
+.mon .jobline {
+  display: flex;
+  gap: var(--s3);
+  align-items: baseline;
+  min-width: 0;
+}
+.mon .file {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.mon .jstate {
+  color: var(--text-2);
+  font-size: var(--f-sm);
+  white-space: nowrap;
+}
+.mon .progress {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  margin: var(--s2) 0;
+  overflow: hidden;
+}
+.mon .progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.mon .facts {
+  display: grid;
+  grid-template-columns: repeat(6, auto);
+  gap: var(--s1) var(--s4);
+  margin: 0;
+  justify-content: start;
+}
+.mon .facts div {
+  min-width: 0;
+}
+.mon dt {
+  font-size: var(--f-xs);
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.mon dd {
+  margin: 0;
+  font-size: var(--f-md);
+  white-space: nowrap;
+}
+.mon .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  padding: var(--s2) 0 var(--s3);
+  margin-bottom: var(--s3);
+  border-bottom: 1px solid var(--border);
+}
+.mon .seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.mon .seg button {
+  border: 0;
+  background: var(--surface);
+  padding: 4px var(--s3);
+  font-size: var(--f-sm);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.mon .seg button + button {
+  border-left: 1px solid var(--border);
+}
+.mon .seg button[aria-pressed="true"] {
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+.mon .btn,
+.mon .dev {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 6px;
+  padding: 4px var(--s3);
+  font-size: var(--f-sm);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.mon .btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--warn) 14%, var(--surface));
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+}
+.mon .devs {
+  display: inline-flex;
+  gap: var(--s2);
+  flex-wrap: wrap;
+}
+.mon .dev {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mon .dev[aria-pressed="false"] {
+  opacity: 0.5;
+  text-decoration: line-through;
+}
+:is(.mon, .mon-aside) .sw {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--c, var(--text-3));
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+.mon .dev .sw {
+  margin-right: 0;
+}
+.mon .hint {
+  font-size: var(--f-sm);
+  color: var(--text-3);
+  margin-left: auto;
+}
+.mon .dropped {
+  color: var(--warn);
+}
+.mon .charts {
+  display: grid;
+  gap: var(--s4);
+}
+.mon .charts.four {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.mon .charts.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@container panel (max-width: 1000px) {
+  .mon .charts.four {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container panel (max-width: 620px) {
+  .mon .charts.four,
+  .mon .charts.three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.mon .caption {
+  font-size: var(--f-sm);
+  color: var(--text-2);
+  margin-bottom: var(--s2);
+}
+.mon .stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+}
+.mon .gauges {
+  display: grid;
+  gap: 2px;
+}
+.mon .gauge {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr) 3.5rem;
+  gap: var(--s2);
+  align-items: center;
+  font-size: var(--f-xs);
+  color: var(--text-2);
+}
+.mon .gauge .track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.mon .gauge .fill {
+  display: block;
+  height: 100%;
+  background: var(--c);
+}
+.mon .gauge .fill.warn {
+  background: var(--warn);
+}
+.mon .gauge .v {
+  text-align: right;
+  color: var(--text);
+}
+.mon .strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+}
+.mon .tile {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--text-3);
+  border-radius: var(--r);
+  padding: var(--s2) var(--s3) 4px;
+  min-width: 0;
+}
+.mon .tile.ok {
+  border-left-color: var(--ok);
+}
+.mon .tile.warn {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 7%, var(--surface));
+}
+.mon .tile.fault {
+  border-left-color: var(--fault);
+  background: color-mix(in srgb, var(--fault) 9%, var(--surface));
+}
+.mon .tl {
+  font-size: var(--f-xs);
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mon .tl .sw {
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  vertical-align: 0;
+}
+.mon .tv {
+  font-size: var(--f-xl);
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.mon .tile.warn .tv {
+  color: var(--warn);
+}
+.mon .tile.fault .tv {
+  color: var(--fault);
+}
+.mon .ts {
+  font-size: var(--f-xs);
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:is(.mon, .mon-aside) .pair-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--s3);
+}
+:is(.mon, .mon-aside) .gname {
+  font-weight: 600;
+  color: var(--text);
+}
+:is(.mon, .mon-aside) .pair {
+  white-space: nowrap;
+  color: var(--text-3);
+}
+.mon .paused {
+  color: var(--warn);
+}
+:is(.mon, .mon-aside) .stats {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s4);
+}
+:is(.mon, .mon-aside) .stat {
+  white-space: nowrap;
+}
+:is(.mon, .mon-aside) b {
+  font-weight: 600;
+  color: var(--text);
+}
+:is(.mon, .mon-aside) .warnText,
+:is(.mon, .mon-aside) b.warnText {
+  color: var(--warn);
+}
+:is(.mon, .mon-aside) .faultText {
+  color: var(--fault);
+}
+.mon .sub h3 {
+  font-size: var(--f-sm);
+  font-weight: 600;
+  margin: 0 0 var(--s2);
+}
+.mon .sub small {
+  color: var(--text-3);
+  font-weight: 400;
+  margin-left: var(--s2);
+}
+:is(.mon, .mon-aside) .legend {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  font-size: var(--f-xs);
+}
+:is(.mon, .mon-aside) .k {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-left: var(--s2);
+}
+:is(.mon, .mon-aside) .k.fault {
+  background: var(--fault);
+}
+:is(.mon, .mon-aside) .k.warn {
+  background: var(--warn);
+}
+:is(.mon, .mon-aside) .k.dev {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--dev-0) 30%, transparent),
+    var(--dev-0)
+  );
+}
+.mon table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--f-sm);
+}
+.mon th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-3);
+  font-size: var(--f-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: var(--s1) var(--s2);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.mon td {
+  padding: var(--s1) var(--s2);
+  border-bottom: 1px solid var(--grid);
+  white-space: nowrap;
+}
+.mon th.num,
+.mon td.num {
+  text-align: right;
+}
+@container panel (max-width: 620px) {
+  .mon .links thead {
+    display: none;
+  }
+  .mon .links tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 var(--s3);
+    padding: var(--s2) 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .mon .links td {
+    border: 0;
+    padding: 1px 0;
+    display: flex;
+    justify-content: space-between;
+    gap: var(--s2);
+    text-align: right;
+  }
+  .mon .links td::before {
+    content: attr(data-l);
+    color: var(--text-3);
+    font-size: var(--f-xs);
+    text-align: left;
+  }
+}
+.mon .foot {
+  margin: 0;
+  font-size: var(--f-xs);
+  color: var(--text-3);
+}
+.mon .fans {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--s1);
+}
+.mon .fans li {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr) 6.5rem;
+  gap: var(--s2);
+  align-items: center;
+  font-size: var(--f-sm);
+}
+.mon .fname {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mon .fans .track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.mon .fans .fill {
+  display: block;
+  height: 100%;
+  background: var(--text-3);
+}
+.mon .fans .v {
+  text-align: right;
+}
+.mon .fans .held {
+  margin-left: 0.5em;
+  color: var(--text-3, var(--text-2));
+  font-size: 0.85em;
+}
+.mon .events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 0;
+  min-height: 4rem;
+  overflow-y: auto;
+}
+.mon .ev {
+  display: grid;
+  grid-template-columns: 4.5rem 3rem 5rem minmax(0, 1fr);
+  gap: var(--s2);
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--grid);
+  padding: var(--s1) 0;
+  font-size: var(--f-sm);
+  cursor: pointer;
+}
+.mon .ev:hover {
+  background: var(--surface-2);
+}
+.mon .ev .t {
+  color: var(--text-2);
+}
+.mon .ev .lvl {
+  color: var(--text-3);
+}
+.mon .ev.warn .lvl {
+  color: var(--warn);
+  font-weight: 600;
+}
+.mon .ev.fault .lvl,
+.mon .ev.fault .msg {
+  color: var(--fault);
+  font-weight: 600;
+}
+.mon .ev .src {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mon .ev .msg {
+  overflow-wrap: anywhere;
+}
+.mon .empty {
+  color: var(--text-3);
+  margin: 0;
+}
+@container panel (max-width: 760px) {
+  .mon .status {
+    grid-template-columns: 1fr;
+  }
+  .mon .facts {
+    grid-template-columns: repeat(3, auto);
+  }
+  .mon .hint {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+}
+@container panel (max-width: 440px) {
+  .mon .ev {
+    grid-template-columns: 3.5rem 2.6rem minmax(0, 1fr);
+  }
+  .mon .ev .src {
+    display: none;
+  }
+  .mon .fans li {
+    grid-template-columns: 6rem minmax(0, 1fr) 5.5rem;
+  }
+}
+
+/* In a panel header (the frame's aside) the pairs stay on one line: the
+   frame hides the aside when it does not fit, never grows the header. */
+.mon-aside .stats,
+.mon-aside .pair-group {
+  flex-wrap: nowrap;
+}

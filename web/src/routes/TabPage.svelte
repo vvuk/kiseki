@@ -5,17 +5,23 @@
 -->
 
 <script lang="ts">
-  // The Dashboard tab (`#/dashboard`; `#/control` leads here): a grid of
-  // panels from the layout document, edited in place (edit mode).
-  import { onMount } from 'svelte';
+  // A layout tab (`#/<tab id>`: the Dashboard, the Monitor, Calibrate):
+  // a grid of panels from the layout document, edited in place (edit
+  // mode). The panels on it know its id (`useTab`): the monitor's panels
+  // share one time view per tab by it.
+  import { onMount, untrack } from 'svelte';
   import { useApp } from '../lib/shell/app.svelte';
   import { useLayouts } from '../lib/panels/store.svelte';
   import Grid, { NARROW_PX } from '../lib/panels/Grid.svelte';
   import EditBar from '../lib/panels/EditBar.svelte';
   import Library from '../lib/panels/Library.svelte';
   import { panelDef } from '../lib/panels/registry';
+  import { provideTab } from '../lib/panels/tab-context';
 
-  const TAB = 'dashboard';
+  let { tabId }: { tabId: string } = $props();
+  // A page is made per tab (keyed by its id in App.svelte).
+  const TAB = untrack(() => tabId);
+  provideTab(TAB);
   const app = useApp();
   const layouts = useLayouts();
   const tab = $derived(layouts.draft?.id === TAB ? layouts.draft : layouts.tab(TAB));

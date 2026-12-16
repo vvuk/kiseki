@@ -7,7 +7,8 @@
 // - confirmations: at 1440 and 390 px, every asking button of the panels
 //   (Machine's Reconnect, Reload config, Abort, Clear queue; Files'
 //   Delete; Temperatures' All off; Job's Cancel; Objects' exclusion from
-//   the list and from the plate) and of the Machine popover is double
+//   the list and from the plate; Bed mesh's Measure and Level Z) and of
+//   the Machine popover is double
 //   clicked, then clicked again at the same point after the guard time,
 //   then held down with Enter: no request frame of its method may be
 //   sent, and the question's act button is never under the point that
@@ -18,7 +19,10 @@
 //   then 6 s: locked again, and a drag then sends nothing;
 // - titles: no panel title is cut on the default Dashboard while a job
 //   prints at 1440 and 1280 px in both schemes, nor for any panel type
-//   alone at its minimum size (basic and advanced); screenshots.
+//   alone at its minimum size (basic and advanced); screenshots;
+// - header lines: on the shipped Dashboard and Monitor tabs while a job
+//   prints, at 1440, 1280 and 390 px, every header aside shown is whole
+//   (items that do not fit are dropped whole, none is cut).
 //   node scripts/confirm-check.mjs URL OUTDIR   (ONLY=confirm: part 1 only)
 // Against a `--sim` daemon without `--require-token`, its own socket and
 // data directory: it uploads `data/test-data/orca-exclude-object.gcode`,
@@ -174,6 +178,10 @@ async function asking(s, loc, ask, method, what) {
 }
 
 // ---- 1. Confirmations.
+// A fresh daemon has no file and its motors released (a dwell would not
+// queue, Delete would have nothing to act on): set both up first.
+await fetch(`${origin}/api/files/plate.gcode`, { method: 'PUT', body: PLATE, headers: { Origin: origin } });
+await call('machine.enable');
 for (const width of [1440, 390]) {
   await idle();
   let s = await open(width, { layout: ASKING });
@@ -202,6 +210,16 @@ for (const width of [1440, 390]) {
   await sleep(300);
   await asking(s, m.locator(T('machine-abort')), 'ask-abort', 'machine.abort', `${width} Machine Abort`);
   await asking(s, m.locator(T('machine-clear')), 'ask-clear', 'queue.clear', `${width} Machine Clear queue`);
+  await s.ctx.close();
+  await idle();
+  // Bed mesh's Measure and Level Z (idle, every axis homed: they are
+  // enabled then; the panel sends `gcode.run`).
+  await call('machine.enable');
+  await call('machine.home', { axes: [] });
+  s = await open(width, { layout: tab([P('b', 'bedmesh', 0, 0, 6, 6)]) });
+  const bm = s.page.locator('[data-type="bedmesh"]');
+  await asking(s, bm.locator(T('mesh-measure')), 'mesh-ask-measure', 'gcode.run', `${width} Bed mesh Measure`);
+  await asking(s, bm.locator(T('mesh-tilt')), 'mesh-ask-tilt', 'gcode.run', `${width} Bed mesh Level Z`);
   await s.ctx.close();
   await idle();
   // Printing: Job's Cancel, Objects' exclusion.
@@ -294,14 +312,49 @@ for (const scheme of ['dark', 'light']) {
     await s.ctx.close();
   }
 }
+// Header lines (asides) while printing, on the shipped Dashboard and
+// Monitor tabs: whole items or none, never a cut one (stage 3 fix round,
+// finding 5: "below 100 ms for (" was cut mid-figure).
+const asides = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('[data-testid="panel-head"] > .aside')]
+      .filter((a) => getComputedStyle(a).display !== 'none')
+      .map((a) => {
+        const r = a.getBoundingClientRect();
+        const items = [...a.querySelectorAll('.pair, .stat, [data-aside-item], :scope > *')].filter((e) => getComputedStyle(e).display !== 'none' && e.getClientRects().length);
+        const partly = items.filter((e) => e.getBoundingClientRect().right > r.right + 0.5).map((e) => e.textContent.replace(/\s+/g, ' ').trim().slice(0, 30));
+        return { type: a.closest('[data-type]')?.dataset.type, cut: a.scrollWidth > a.clientWidth + 0.5 || partly.length > 0, partly };
+      }),
+  );
+for (const width of [1440, 1280, 390]) {
+  for (const hash of ['#/dashboard', '#/monitor']) {
+    const s = await open(width);
+    await s.page.evaluate((h) => (location.hash = h), hash);
+    await sleep(3000);
+    const a = await asides(s.page);
+    const cut = a.filter((x) => x.cut);
+    check(a.length > 0 && cut.length === 0, `header lines: ${hash} printing ${width} px: ${a.length} shown, cut: ${cut.map((x) => `${x.type} (${x.partly.join('; ')})`).join(', ') || 'none'}`);
+    await s.ctx.close();
+  }
+}
+
 // Every panel type at its minimum size (from the registry's source).
 const reg = readFileSync(join(here, '../src/lib/panels/registry.ts'), 'utf8');
+// Each entry of PANELS: `def(` (sizes basic, min), `def2(`/`lazy2(`
+// (basic, advanced, min), `mon(` (basic, min, then an advanced size when
+// it has one), an object spreading a `def(`, or an object with
+// `min: s(..)`; the type is its first quoted string outside `import(...)`.
 const mins = [];
-for (const mt of reg.matchAll(/def(2?)\(\s*'(\w+)',\s*'[^']+',\s*'\w+',\s*\w+,\s*s\((\d+), (\d+)\),\s*s\((\d+), (\d+)\)(?:,\s*s\((\d+), (\d+)\))?/g)) {
-  const [, two, type, , , a, b, c, d] = mt;
-  mins.push(two ? [type, +c, +d, true] : [type, +a, +b, false]);
+const list = reg.slice(reg.indexOf('export const PANELS'));
+for (const part of list.split(/\n {2}(?=def2?\(|lazy2?\(|mon\(|\{)/).slice(1)) {
+  const kind = /^(?:\{\s*\.\.\.)?(def2?|lazy2?|mon)\(/.exec(part)?.[1] ?? 'object';
+  const type = /(?:^|[^(])["']([\w-]+)["']/.exec(part.replace(/import\([^)]*\)/g, ''))?.[1];
+  const sizes = [...part.matchAll(/s\((\d+),\s*(\d+)\)/g)].map((m) => [+m[1], +m[2]]);
+  const adv = kind.endsWith('2') || (kind === 'mon' && sizes.length > 2);
+  const min = kind === 'object' ? /min:\s*s\((\d+),\s*(\d+)\)/.exec(part)?.slice(1).map(Number) : sizes[kind.endsWith('2') ? 2 : 1];
+  if (type && min) mins.push([type, min[0], min[1], adv]);
 }
-check(mins.length >= 10, `titles: ${mins.length} panel types read from the registry`);
+check(mins.length >= 20, `titles: ${mins.length} panel types read from the registry (${mins.map((m) => m[0]).join(' ')})`);
 for (const scheme of ['dark', 'light']) {
   for (const [type, w, h, adv] of mins) {
     for (const view of adv ? ['basic', 'advanced'] : ['basic']) {

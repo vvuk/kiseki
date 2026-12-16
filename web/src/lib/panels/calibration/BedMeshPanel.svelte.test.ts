@@ -1,0 +1,457 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// @vitest-environment jsdom
+// The Bed mesh panel on the app's connection over a fake socket: the map's
+// orientation (first row at the bottom, the cell at min X, min Y carrying
+// z[0][0]), the figures with sign and unit, hover and keyboard focus, the
+// empty states, and the asking actions: arming sends nothing, the
+// question's act sends exactly one `gcode.run` with exactly its line,
+// once; disabled with the reason while printing, unhomed and not live.
+import { afterEach, describe, expect, it } from "vitest";
+import { flushSync, mount, unmount } from "svelte";
+import { ALL, serve, tick } from "../../api/objects-testkit";
+import type { MeshState, ObjectValue } from "../../api/types";
+import type { Want } from "../../api/objects";
+import { askGuard } from "../../control/AskLine.svelte";
+import { FakeSocket } from "../../calibration/testkit";
+import { openApp } from "../../shell/app-testkit";
+import BedMeshPanel from "./BedMeshPanel.svelte";
+
+askGuard.ms = 0;
+
+/** The want the registry entry gives this type. */
+const WANT: Want = {
+  daemon: ["summary", "queue_running"],
+  mesh: null,
+  toolhead: ["homed"],
+  machine: ["state", "mesh_correction"],
+};
+
+const mounted: (() => void)[] = [];
+afterEach(() => {
+  for (const f of mounted.splice(0)) f();
+  document.body.innerHTML = "";
+});
+
+async function rig(
+  over: Record<string, ObjectValue | null> = {},
+  view: "basic" | "advanced" = "basic",
+  serveIt = true,
+) {
+  const s = new FakeSocket();
+  const app = openApp(s);
+  const detach = app.attach({}, WANT);
+  if (serveIt) {
+    const objs: Record<string, ObjectValue> = {};
+    const drop: string[] = [];
+    for (const [k, v] of Object.entries(over))
+      if (v === null) drop.push(k);
+      else objs[k] = v;
+    await serve(s, objs);
+    if (drop.length)
+      app.store.onDelta({
+        seq: 99,
+        generation: app.objs.generation ?? 0,
+        changed: {},
+        added: [],
+        removed: drop,
+      });
+  }
+  const target = document.createElement("div");
+  document.body.appendChild(target);
+  const c = mount(BedMeshPanel, {
+    target,
+    props: {
+      app,
+      get objs() {
+        return app.objs.narrow(WANT);
+      },
+      view,
+      options: {},
+      setOptions: () => {},
+      size: { w: 6, h: 5, px: { w: 560, h: 400 } },
+    },
+  });
+  mounted.push(() => {
+    void unmount(c);
+    detach();
+    app.stop();
+  });
+  flushSync();
+  const q = <T extends HTMLElement = HTMLElement>(id: string) =>
+    target.querySelector<T>(`[data-testid="${id}"]`);
+  return {
+    s,
+    app,
+    target,
+    q,
+    text: (id: string) => q(id)?.textContent?.trim() ?? "",
+    actions: () =>
+      s.sent
+        .filter(
+          (r) =>
+            !["objects.list", "objects.subscribe", "subscribe"].includes(
+              r.method,
+            ),
+        )
+        .map(({ method, params }) => ({ method, params })),
+    click(el: Element | null) {
+      if (!el) throw new Error("no such element");
+      (el as HTMLElement).click();
+      flushSync();
+    },
+    async flush() {
+      await tick();
+      flushSync();
+    },
+  };
+}
+
+const MESH: MeshState = {
+  min: [10, 20],
+  max: [210, 120],
+  count: [3, 2],
+  z: [
+    [-0.08, 0.0, 0.05],
+    [0.02, 0.1, -0.03],
+  ],
+  reference: [110, 70],
+  shift: 0.012,
+  fade: [1, 10],
+  stats: {
+    min: -0.08,
+    max: 0.1,
+    range: 0.18,
+    rms_from_plane: 0.041,
+    mean: 0.01,
+  },
+  active: true,
+  text: [],
+};
+const D = ALL.daemon as Record<string, unknown>;
+const daemon = (summary: string) =>
+  ({ ...D, summary, queue_running: null, queue_pending: 0 }) as never;
+const homedAll = {
+  ...(ALL.toolhead as object),
+  homed: { x: true, y: true, z: true },
+} as never;
+const idle = {
+  daemon: daemon("idle"),
+  toolhead: homedAll,
+  mesh: { mesh: MESH, age_s: 0 } as never,
+};
+
+describe("the height map", () => {
+  it("draws the first row (min Y) at the bottom; the cell at min X, min Y carries z[0][0]", async () => {
+    const p = await rig(idle);
+    const rows = [...p.target.querySelectorAll('[role="row"]')];
+    expect(rows).toHaveLength(2);
+    const top = [...rows[0].querySelectorAll<HTMLElement>('[role="gridcell"]')];
+    const bottom = [
+      ...rows[1].querySelectorAll<HTMLElement>('[role="gridcell"]'),
+    ];
+    expect(top.map((c) => Number(c.dataset.z))).toEqual([0.02, 0.1, -0.03]);
+    expect(bottom.map((c) => Number(c.dataset.z))).toEqual([-0.08, 0, 0.05]);
+    expect(bottom[0].getAttribute("aria-label")).toBe("X 10, Y 20: −0.080 mm");
+    expect(top[2].getAttribute("aria-label")).toBe("X 210, Y 120: −0.030 mm");
+    expect(top[1].getAttribute("aria-label")).toBe("X 110, Y 120: +0.100 mm");
+    // Each cell's number has the other ink as its halo.
+    for (const c of [...top, ...bottom])
+      expect(c.style.getPropertyValue("--halo")).not.toBe(c.style.color);
+    // The axis labels say which way is which.
+    expect(p.target.querySelector(".ylab")!.textContent).toMatch(
+      /^Y 120\s*Y 20$/,
+    );
+    expect(p.target.querySelector(".xlab")!.textContent).toMatch(
+      /^X 10\s*X 210 mm$/,
+    );
+    expect(p.q("mesh-grid")!.getAttribute("aria-label")).toContain(
+      "Y from 20 mm at the bottom to 120 mm at the top",
+    );
+  });
+
+  it("shows the figures with sign and unit, and the legend symmetric around 0", async () => {
+    const p = await rig(idle);
+    expect(p.text("mesh-range")).toBe("0.180mm");
+    expect(p.text("mesh-highest")).toBe("+0.100 mm");
+    expect(p.text("mesh-lowest")).toBe("−0.080 mm");
+    expect(p.text("mesh-points")).toBe("3 × 2");
+    expect(p.text("mesh-fade")).toBe("Z 1 to 10 mm");
+    expect(p.text("legend-min")).toBe("−0.100");
+    expect(p.text("legend-max")).toBe("+0.100");
+    expect(p.text("mesh-active")).toContain("In force");
+    expect(p.q("mesh-mean")).toBeNull();
+    const a = await rig(idle, "advanced");
+    expect(a.text("mesh-mean")).toBe("+0.010 mm");
+    expect(a.text("mesh-rms")).toBe("0.041 mm");
+  });
+
+  it("says a held mesh is not in force", async () => {
+    const p = await rig({
+      ...idle,
+      mesh: { mesh: { ...MESH, active: false }, age_s: 0 } as never,
+    });
+    expect(p.text("mesh-active")).toMatch(
+      /Held, not in force\s+An axis is not homed/,
+    );
+  });
+
+  it("shows the value under the pointer and under the keyboard focus", async () => {
+    const p = await rig(idle);
+    const cells = [
+      ...p.target.querySelectorAll<HTMLElement>('[role="gridcell"]'),
+    ];
+    // One tab stop: the top-left cell (max Y, min X).
+    expect(
+      cells
+        .filter((c) => c.tabIndex === 0)
+        .map((c) => [c.dataset.i, c.dataset.j]),
+    ).toEqual([["0", "1"]]);
+    cells[4].dispatchEvent(new MouseEvent("mouseenter"));
+    flushSync();
+    expect(p.text("mesh-readout")).toBe("X 110, Y 20: 0.000 mm");
+    p.q("mesh-grid")!.dispatchEvent(new MouseEvent("mouseleave"));
+    flushSync();
+    expect(p.text("mesh-readout")).toMatch(/^Seen from above/);
+    cells[0].focus();
+    flushSync();
+    expect(p.text("mesh-readout")).toBe("X 10, Y 120: +0.020 mm");
+    // Down moves toward min Y (drawn below), right toward max X.
+    cells[0].dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+    flushSync();
+    expect(document.activeElement).toBe(cells[3]);
+    expect(p.text("mesh-readout")).toBe("X 10, Y 20: −0.080 mm");
+    cells[3].dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+    flushSync();
+    expect(p.text("mesh-readout")).toBe("X 110, Y 20: 0.000 mm");
+    expect(cells.filter((c) => c.tabIndex === 0)).toEqual([cells[4]]);
+    cells[4].dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+    );
+    flushSync();
+    expect(p.text("mesh-readout")).toBe("X 110, Y 120: +0.100 mm");
+  });
+
+  it("the points table: rows by Y from the top, signed, 3 decimals", async () => {
+    const p = await rig(idle, "advanced");
+    const rows = [...p.q("mesh-table")!.querySelectorAll("tbody tr")].map((r) =>
+      [...r.children].map((c) => c.textContent!.trim()).join(" "),
+    );
+    expect(rows).toEqual([
+      "120 +0.020 +0.100 −0.030",
+      "20 −0.080 0.000 +0.050",
+    ]);
+    expect(p.text("corr-mesh")).toBe("+0.050 mm");
+    expect(p.text("corr-motor")).toBe("0.550 mm");
+  });
+});
+
+describe("the empty states", () => {
+  it("no mesh held", async () => {
+    const p = await rig({ ...idle, mesh: { mesh: null, age_s: 0 } as never });
+    expect(p.text("mesh-none")).toMatch(/^No bed mesh held/);
+    expect(p.text("mesh-none")).toContain("Measure mesh probes the bed");
+    expect(p.q("mesh-grid")).toBeNull();
+    expect(p.q<HTMLButtonElement>("mesh-measure")!.disabled).toBe(false);
+  });
+
+  it("the mesh object absent; before any snapshot nothing acts (state not live)", async () => {
+    const p = await rig({ ...idle, mesh: null });
+    expect(p.text("mesh-absent")).toMatch(/not served yet/);
+    const q = await rig({}, "advanced", false);
+    expect(q.text("mesh-absent")).toMatch(/State not live/);
+    for (const id of ["mesh-measure", "mesh-tilt", "mesh-clear"])
+      expect(q.q<HTMLButtonElement>(id)!.disabled).toBe(true);
+    expect(q.text("mesh-lock")).toMatch(/^Measure and level: State not live/);
+    expect(q.q("mesh-measure")!.getAttribute("aria-describedby")).toBe(
+      q.q("mesh-lock")!.id,
+    );
+    expect(q.q("mesh-correction")!.textContent).toContain(
+      "No correction applied now",
+    );
+  });
+});
+
+describe("Measure and Level Z ask first and send one line once", () => {
+  for (const [key, line, yes] of [
+    ["measure", "BED_MESH_CALIBRATE", "Measure"],
+    ["tilt", "Z_TILT_ADJUST", "Level Z"],
+  ] as const) {
+    it(`${line}: arming sends nothing; the act sends exactly one gcode.run; a second click nothing`, async () => {
+      const p = await rig(idle);
+      p.click(p.q(`mesh-${key}`));
+      p.click(p.q(`mesh-${key}`));
+      expect(p.actions()).toEqual([]);
+      const askText = p.text(`mesh-ask-${key}-text`);
+      expect(askText).toMatch(
+        key === "measure"
+          ? /^Measure the bed mesh\? The toolhead moves over the whole bed and probes .*3 × 2/
+          : /^Level Z\? If the config has z-tilt, the Z motors move.*then Z is homed again/,
+      );
+      const act = p.q<HTMLButtonElement>(`mesh-ask-${key}-yes`)!;
+      expect(act.textContent).toBe(yes);
+      p.click(act);
+      act.click();
+      flushSync();
+      expect(p.actions()).toEqual([{ method: "gcode.run", params: { line } }]);
+      expect(p.q(`mesh-ask-${key}`)).toBeNull();
+      // Answered, the next press arms again (and sends nothing).
+      p.s.answer("gcode.run", { output: [] });
+      await p.flush();
+      p.click(p.q(`mesh-${key}`));
+      expect(p.actions()).toHaveLength(1);
+    });
+
+    it(`${line}: Keep withdraws, nothing sent`, async () => {
+      const p = await rig(idle);
+      p.click(p.q(`mesh-${key}`));
+      p.click(p.q(`mesh-ask-${key}-no`));
+      expect(p.q(`mesh-ask-${key}`)).toBeNull();
+      expect(p.actions()).toEqual([]);
+    });
+
+    it(`${line}: disabled with the reason while printing`, async () => {
+      const p = await rig({ ...idle, daemon: daemon("printing") });
+      const b = p.q<HTMLButtonElement>(`mesh-${key}`)!;
+      expect(b.disabled).toBe(true);
+      expect(p.text("mesh-lock")).toMatch(
+        /^Measure and level: Refused during a job \(printing\)/,
+      );
+      expect(b.getAttribute("aria-describedby")).toBe(p.q("mesh-lock")!.id);
+      p.click(b);
+      expect(p.q(`mesh-ask-${key}`)).toBeNull();
+      expect(p.actions()).toEqual([]);
+    });
+
+    it(`${line}: disabled until X, Y and Z are homed, with Home all`, async () => {
+      const p = await rig({
+        ...idle,
+        toolhead: {
+          ...(ALL.toolhead as object),
+          homed: { x: true, y: true, z: false },
+        } as never,
+      });
+      const b = p.q<HTMLButtonElement>(`mesh-${key}`)!;
+      expect(b.disabled).toBe(true);
+      expect(p.text("mesh-homed")).toBe(
+        "Z not homed: measuring and levelling need X, Y and Z homed",
+      );
+      expect(b.getAttribute("aria-describedby")).toBe(p.q("mesh-homed")!.id);
+      p.click(p.q("mesh-home"));
+      expect(p.actions()).toEqual([
+        { method: "machine.home", params: { axes: [] } },
+      ]);
+    });
+  }
+
+  it("the question is withdrawn when the action stops being possible", async () => {
+    const p = await rig(idle);
+    p.click(p.q("mesh-measure"));
+    expect(p.q("mesh-ask-measure")).not.toBeNull();
+    p.s.push({
+      topic: "objects",
+      data: {
+        seq: 2000,
+        generation: p.app.objs.generation,
+        changed: { daemon: daemon("printing") },
+        added: [],
+        removed: [],
+      },
+    });
+    await p.flush();
+    expect(p.q("mesh-ask-measure")).toBeNull();
+    expect(p.actions()).toEqual([]);
+  });
+
+  it("Clear mesh (advanced) sends BED_MESH_CLEAR once; disabled without a mesh", async () => {
+    const p = await rig(idle, "advanced");
+    p.click(p.q("mesh-clear"));
+    p.click(p.q("mesh-clear"));
+    expect(p.actions()).toEqual([
+      { method: "gcode.run", params: { line: "BED_MESH_CLEAR" } },
+    ]);
+    const q = await rig(
+      { ...idle, mesh: { mesh: null, age_s: 0 } as never },
+      "advanced",
+    );
+    expect(q.q<HTMLButtonElement>("mesh-clear")!.disabled).toBe(true);
+    expect(q.q("mesh-clear")!.title).toBe("No mesh is held");
+  });
+
+  // Fix round of stage 3, finding 14: the panel's own guard (AskLine has
+  // none of its own): two presses of the act before the page updates send
+  // one line.
+  it("two presses of the act before the page updates send one line", async () => {
+    const p = await rig(idle);
+    p.click(p.q("mesh-measure"));
+    const act = p.q<HTMLButtonElement>("mesh-ask-measure-yes")!;
+    act.click();
+    act.click();
+    flushSync();
+    expect(p.actions()).toEqual([
+      { method: "gcode.run", params: { line: "BED_MESH_CALIBRATE" } },
+    ]);
+    // Keep, then the act before the page updates: the question is gone,
+    // so nothing is sent (the panel's own `ask.take` guard).
+    const q = await rig(idle);
+    q.click(q.q("mesh-tilt"));
+    const keep = q.q<HTMLButtonElement>("mesh-ask-tilt-no")!;
+    const yes = q.q<HTMLButtonElement>("mesh-ask-tilt-yes")!;
+    keep.click();
+    yes.click();
+    flushSync();
+    expect(q.actions()).toEqual([]);
+  });
+
+  // Finding 4: with the motors released the daemon refuses homing; the
+  // panel says so and offers the step it accepts.
+  it("motors released: says so and offers Motors on, not Home all", async () => {
+    const p = await rig({
+      ...idle,
+      toolhead: { ...(ALL.toolhead as object), homed: { x: false, y: false, z: false } } as never,
+      machine: { ...(ALL.machine as object), state: "configured" } as never,
+    });
+    expect(p.text("mesh-homed")).toMatch(/^X, Y, Z not homed and the motors are released: turn the motors on, then home/);
+    expect(p.q("mesh-home")).toBeNull();
+    p.click(p.q("mesh-enable"));
+    expect(p.actions()).toEqual([{ method: "machine.enable", params: {} }]);
+    // On (ready): Home all.
+    p.s.push({ topic: "objects", data: { seq: 2000, generation: p.app.objs.generation, changed: { machine: { ...(ALL.machine as object), state: "ready" } as never }, added: [], removed: [] } });
+    await p.flush();
+    expect(p.q("mesh-enable")).toBeNull();
+    expect(p.text("mesh-homed")).toBe("X, Y, Z not homed: measuring and levelling need X, Y and Z homed");
+    expect(p.q("mesh-home")).not.toBeNull();
+  });
+
+  // Finding 10: another client's mesh, tilt or homing runs.
+  it("Measure, Level Z and Clear wait while the daemon runs a long command", async () => {
+    const p = await rig({ ...idle, daemon: { ...D, summary: "idle", queue_running: "BED_MESH_CALIBRATE", queue_pending: 0 } as never }, "advanced");
+    for (const id of ["mesh-measure", "mesh-tilt", "mesh-clear"]) {
+      const b = p.q<HTMLButtonElement>(id)!;
+      expect(b.disabled, id).toBe(true);
+      expect(b.title, id).toBe("BED_MESH_CALIBRATE is running");
+      b.click();
+    }
+    flushSync();
+    expect(p.actions()).toEqual([]);
+  });
+
+  // Finding 9: Clear is refused during a job by the daemon; the page too.
+  it("Clear mesh is disabled during a job and sends nothing", async () => {
+    for (const st of ["printing", "paused"]) {
+      const p = await rig({ ...idle, daemon: daemon(st) }, "advanced");
+      const b = p.q<HTMLButtonElement>("mesh-clear")!;
+      expect(b.disabled, st).toBe(true);
+      expect(b.title).toMatch(/Refused during a job/);
+      b.click();
+      flushSync();
+      expect(p.actions()).toEqual([]);
+    }
+  });
+});

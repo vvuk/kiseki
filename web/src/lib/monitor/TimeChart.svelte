@@ -46,7 +46,10 @@
     /** Lower and upper bounds the y scale always includes. */
     yMin?: number;
     yMax?: number;
+    /** A fixed plot height, px; without it the plot fills the height its
+     *  container gives the chart (a panel's body), at least `minHeight`. */
     height?: number;
+    minHeight?: number;
     label: string;
     /** Thresholds always in view (false: the scale follows the data and an
      *  off-scale threshold shows as an edge label). */
@@ -65,7 +68,8 @@
     digits = 0,
     yMin = 0,
     yMax,
-    height = 150,
+    height,
+    minHeight = 90,
     label,
     thresholdsInScale = true,
     yCap = Infinity,
@@ -75,6 +79,7 @@
   let host: HTMLDivElement;
   let plot: uPlot | null = null;
   let width = 300;
+  let plotH = untrack(() => height ?? minHeight);
   /** Hovered data index (null: show the latest values). */
   let hover = $state<number | null>(null);
   let hoverT = $state<number | null>(null);
@@ -82,6 +87,8 @@
    *  (the selection is synced to every chart). */
   let dragging = false;
   let hasData = true;
+  /** Thresholds above the shown scale (named in the legend line). */
+  let above = $state<string[]>([]);
 
   const fmtV = (v: number | null | undefined) => (v == null || !Number.isFinite(v) ? noValue : fmtNum(v, digits));
 
@@ -110,7 +117,7 @@
   });
 
   const key = $derived(
-    JSON.stringify([series.map((s) => [s.id, s.color, s.dash]), view.epoch, theme.version, height]),
+    JSON.stringify([series.map((s) => [s.id, s.color, s.dash]), view.epoch, theme.version]),
   );
 
   function build(): void {
@@ -120,7 +127,7 @@
     const font = `11px ${cssVar('--font')}`;
     const opts: uPlot.Options = {
       width,
-      height,
+      height: plotH,
       pxAlign: 0,
       scales: {
         x: { time: false },
@@ -255,20 +262,18 @@
       ctx.textBaseline = 'bottom';
     }
     const ymax = u.scales.y.max ?? Infinity;
-    let edge = 0;
-    for (const t of thresholds) {
-      if (t.value > ymax) {
-        // Off the scale: a label at the top edge instead of a line.
-        ctx.fillStyle = t.color;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'top';
-        ctx.fillText(`${t.label} ↑`, left + w - 4 * dpr, top + 2 * dpr + edge);
-        edge += 12 * dpr;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'bottom';
-        continue;
-      }
-      const y = Math.round(u.valToPos(t.value, 'y', true)) + 0.5;
+    // Off the scale: named in the legend line (never drawn over the
+    // trace or over each other).
+    const off = thresholds.filter((t) => t.value > ymax).map((t) => t.label);
+    if (off.join('\n') !== above.join('\n')) above = off;
+    // In scale: a dashed line each; labels of lines closer than a text
+    // line are joined into one label (never drawn over each other).
+    const lines = thresholds
+      .filter((t) => t.value <= ymax)
+      .map((t) => ({ t, y: Math.round(u.valToPos(t.value, 'y', true)) + 0.5 }))
+      .sort((a, b) => a.y - b.y);
+    const groups: { y: number; labels: string[]; color: string }[] = [];
+    for (const { t, y } of lines) {
       ctx.strokeStyle = t.color;
       ctx.lineWidth = dpr;
       ctx.setLineDash([5 * dpr, 4 * dpr]);
@@ -277,8 +282,16 @@
       ctx.lineTo(left + w, y);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = t.color;
-      ctx.fillText(t.label, left + 4 * dpr, y - 2 * dpr);
+      const g = groups.at(-1);
+      if (g && y - g.y < 12 * dpr) g.labels.push(t.label);
+      else groups.push({ y, labels: [t.label], color: t.color });
+    }
+    for (const g of groups) {
+      ctx.fillStyle = g.color;
+      // Above its line, or below it when the line is at the top edge.
+      const below = g.y - top < 12 * dpr;
+      ctx.textBaseline = below ? 'top' : 'bottom';
+      ctx.fillText(g.labels.join(' · '), left + 4 * dpr, below ? g.y + 2 * dpr : g.y - 2 * dpr);
     }
     ctx.restore();
   }
@@ -328,11 +341,15 @@
   });
 
   $effect(() => {
+    // The plot follows its box both ways (the box's size never depends
+    // on the plot's: the canvas is laid out over it).
     const ro = new ResizeObserver(() => {
-      const w = Math.max(200, Math.floor(host.clientWidth));
-      if (w !== width) {
+      const w = Math.max(120, Math.floor(host.clientWidth));
+      const h = height ?? Math.max(minHeight, Math.floor(host.clientHeight));
+      if (w !== width || h !== plotH) {
         width = w;
-        plot?.setSize({ width, height });
+        plotH = h;
+        plot?.setSize({ width, height: plotH });
         update();
       }
     });
@@ -344,8 +361,8 @@
 </script>
 
 <figure class="chart" aria-label={label}>
-  <figcaption>{label}{unit ? ` (${unit})` : ''}</figcaption>
-  <div bind:this={host} class="plot"></div>
+  <figcaption title={label}>{label}{unit ? ` (${unit})` : ''}</figcaption>
+  <div bind:this={host} class="plot" class:fixed={height != null} style:--min-h={`${minHeight}px`} style:height={height != null ? `${height}px` : null}></div>
   <div class="legend" class:hovering={hover != null}>
     <span class="lt num">{hover != null ? clock(hoverT) : 'now'}</span>
     {#each legend as { s, v } (s.id)}
@@ -356,6 +373,9 @@
         </span>
       {/if}
     {/each}
+    {#each above as a (a)}
+      <span class="li above" data-testid="chart-above">{a} ↑</span>
+    {/each}
   </div>
 </figure>
 
@@ -363,21 +383,39 @@
   .chart {
     margin: 0;
     min-width: 0;
+    min-height: 0;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
   }
   figcaption {
     font-size: var(--f-sm);
     color: var(--text-2);
     margin-bottom: var(--s1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: none;
   }
   .plot {
     width: 100%;
     min-width: 0;
+    flex: 1 1 0;
+    min-height: var(--min-h, 90px);
+    position: relative;
+    overflow: hidden;
+  }
+  .plot.fixed {
+    flex: none;
   }
   .plot :global(.uplot) {
     font-family: var(--font);
+    position: absolute;
+    inset: 0;
     width: 100% !important;
   }
   .legend {
+    flex: none;
     display: flex;
     flex-wrap: wrap;
     gap: 2px var(--s3);
@@ -395,6 +433,9 @@
   }
   .li {
     white-space: nowrap;
+  }
+  .li.above {
+    color: var(--text-3);
   }
   .li b {
     color: var(--text);

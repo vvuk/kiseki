@@ -66,6 +66,7 @@ describe('the control panels on the app connection', () => {
       daemon: null,
       config: ['ok', 'file', 'errors', 'kinematics', 'axes'],
       machine: ['state', 'reason', 'release_in_s', 'fault_released', 'motor_position', 'mesh_correction', 'age_s'],
+      mesh: null,
       motion: ['velocity', 'accel', 'square_corner_velocity'],
       toolhead: null,
       shaper: null,

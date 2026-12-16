@@ -25,6 +25,7 @@
 // the devices and the fault banner; before the snapshot, after a refused
 // subscribe and after `stop` (a log out: the link is `closed`) the top bar
 // shows no printer state (`status.ts` `pill`).
+import { feedStatusFor } from '../monitor/feed-status.svelte';
 import { getContext, setContext } from 'svelte';
 import { ApiClient, ApiFailure, apiProblem, type Handlers, type Link } from '../api/client';
 import { jobStatus, NO_OBJECTS, ObjectStore, type Objects, type Want } from '../api/objects';
@@ -163,13 +164,14 @@ export class App {
 
   /** Close the connection (a log out): the link becomes `closed`, and
    *  nothing of the printer's state is shown until `start`. A failure of
-   *  the closed session is forgotten. */
+   *  the closed session is forgotten, except the emergency stop's (it
+   *  stays until dismissed or until a later stop is sent). */
   stop(): void {
     if (!this.started) return;
     this.started = false;
     this.client.stop();
     this.store.disconnect();
-    this.failures = [];
+    this.failures = this.failures.filter((f) => f.method === 'estop');
     this.onChange();
   }
 
@@ -240,7 +242,12 @@ export class App {
   private onChange(): void {
     this.link = this.client.link;
     this.attempt = this.client.attempt;
-    if (this.link === 'open') this.everOpen = true;
+    if (this.link === 'open') {
+      this.everOpen = true;
+      // The printer API answers: it outranks the feed for good (never a
+      // recording while, or after, the link is open).
+      feedStatusFor(this).apiAnswered();
+    }
     if (this.link !== 'open') {
       this.store.disconnect();
       this.snapped = false;
@@ -325,7 +332,11 @@ export class App {
   }
 
   private keep(f: Failure): void {
-    this.failures = [...this.failures.filter((x) => x.method !== f.method), f].slice(-KEPT_FAILURES);
+    const all = [...this.failures.filter((x) => x.method !== f.method), f];
+    // The emergency stop's failure is never pushed out by others.
+    const others = all.filter((x) => x.method !== 'estop');
+    const drop = others.slice(0, Math.max(0, all.length - KEPT_FAILURES));
+    this.failures = all.filter((x) => !drop.includes(x));
   }
 
   /** The emergency stop: one request per click, no confirmation, also

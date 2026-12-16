@@ -2,88 +2,90 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Display state shared by every chart on the monitor page: the time
-// window, pause, zoom, hidden devices, and the redraw tick.
-import { auth } from '../auth.svelte';
-import type { Link } from '../socket';
-import { Feed, fetchHistory, probeFeed, wsUrl, type FeedProblem } from './feed';
-import { Store } from './store';
-import type { Snapshot } from '../telemetry/types';
+// The time view shared by the monitor panels of one tab: the window,
+// pause, zoom, hidden devices, and the redraw tick, over the app's one
+// feed (`MonitorSource`). Zooming one chart zooms every chart of the tab.
+import type { Link } from "../socket";
+import { fetchHistory, type FeedProblem } from "./feed";
+import type { MonitorSource } from "./source.svelte";
+import type { Store } from "./store";
+import type { Snapshot } from "../telemetry/types";
 
 export const WINDOWS: { label: string; s: number }[] = [
-  { label: '30 s', s: 30 },
-  { label: '2 min', s: 120 },
-  { label: '10 min', s: 600 },
-  { label: 'All', s: Infinity },
+  { label: "30 s", s: 30 },
+  { label: "2 min", s: 120 },
+  { label: "10 min", s: 600 },
+  { label: "All", s: Infinity },
 ];
 
+/** What a tab keeps of its view while no monitor panel is on it. */
+export interface ViewPrefs {
+  windowS: number;
+  hidden: number[];
+}
+
 export class MonitorView {
-  store = new Store();
-  feed: Feed;
+  readonly source: MonitorSource;
   /** Moves on every redraw of the live data (at most 20 per second). */
   tick = $state(0);
   /** Moves on a stream reset or a colour change: charts are rebuilt. */
   epoch = $state(0);
-  link = $state<Link>('connecting');
   windowS = $state(120);
   paused = $state(false);
   zoom = $state<[number, number] | null>(null);
   hidden = $state<number[]>([]);
   loading = $state(false);
   note = $state<string | null>(null);
-  /** Why the feed is not open (`404`: telemetry off; `503`: busy, or the
-   *  feed failed until the daemon restarts), asked after every lost or
-   *  refused connection; cleared when the feed opens. */
-  away = $state<FeedProblem | null>(null);
-  /** The snapshot the page's numbers show: the newest, frozen while
-   *  paused (charts, header, bars and tables stop together). */
+  /** The snapshot the panels' numbers show: the newest, frozen while
+   *  paused (charts, tiles, bars and tables stop together). */
   snap = $state.raw<Snapshot | null>(null);
   /** Shown range, fixed while paused or zoomed. */
   range = $state<[number, number]>([0, 1]);
   private seen = -1;
   private epochSeen = 0;
   private raf = 0;
+  private running = false;
   private lastDraw = 0;
   /** Oldest time `/history` was asked for this stream (nothing older
    *  than what it answered exists), and the request in flight. */
   private fetchedFrom = Infinity;
   private inflight: Promise<void> | null = null;
-  /** Probes asked after a lost feed (the banner takes the latest's). */
-  private probes = 0;
 
-  constructor() {
-    this.feed = new Feed(
-      this.store,
-      () => {
-        this.link = this.feed.link;
-        if (this.link === 'open') this.away = null;
-      },
-      wsUrl(),
-      () => this.lost(),
-    );
+  constructor(source: MonitorSource, prefs?: ViewPrefs) {
+    this.source = source;
+    if (prefs) {
+      this.windowS = prefs.windowS;
+      this.hidden = [...prefs.hidden];
+    }
   }
 
-  /** The feed closed or was refused: the token may be gone (the login
-   *  form follows) or the feed off or failed (the banner says so). The
-   *  socket's backoff bounds how often this asks. */
-  private lost(): void {
-    auth.lost();
-    // Two probes from two closes may answer out of order: only the
-    // latest is shown.
-    const seq = ++this.probes;
-    void probeFeed().then((p) => {
-      if (seq === this.probes && this.feed.link !== 'open') this.away = p;
-    });
+  get store(): Store {
+    return this.source.store;
+  }
+  get feed() {
+    return this.source.feed;
+  }
+  get link(): Link {
+    return this.source.link;
+  }
+  get away(): FeedProblem | null {
+    return this.source.away;
+  }
+  get prefs(): ViewPrefs {
+    return { windowS: this.windowS, hidden: [...this.hidden] };
   }
 
+  /** Start the redraw loop (the feed is the source's). */
   start(): void {
-    this.feed.start();
+    if (this.running) return;
+    this.running = true;
     const loop = (now: number) => {
       this.raf = requestAnimationFrame(loop);
       // Redraw about every 0.8 px of scroll: 20 Hz for a 30 s window,
       // 2 Hz for 10 minutes (each pixel column then spans ~1 s), so a
       // long window costs no more than a short one.
-      const w = Number.isFinite(this.windowS) && !this.zoom ? this.windowS : 600;
+      const w =
+        Number.isFinite(this.windowS) && !this.zoom ? this.windowS : 600;
       if (now - this.lastDraw < Math.min(500, Math.max(45, w * 0.8))) return;
       if (this.store.epoch !== this.epochSeen) {
         this.epochSeen = this.store.epoch;
@@ -107,8 +109,8 @@ export class MonitorView {
   }
 
   stop(): void {
+    this.running = false;
     cancelAnimationFrame(this.raf);
-    this.feed.stop();
   }
 
   liveRange(): [number, number] {
@@ -140,8 +142,17 @@ export class MonitorView {
     }
   }
 
+  /** Show every device again. */
+  showAll(): void {
+    if (this.hidden.length === 0) return;
+    this.hidden = [];
+    this.epoch++;
+  }
+
   toggleDevice(i: number): void {
-    this.hidden = this.hidden.includes(i) ? this.hidden.filter((x) => x !== i) : [...this.hidden, i];
+    this.hidden = this.hidden.includes(i)
+      ? this.hidden.filter((x) => x !== i)
+      : [...this.hidden, i];
     this.epoch++;
   }
 
@@ -166,7 +177,7 @@ export class MonitorView {
         this.fetchedFrom = a;
         const n = this.store.prepend(h.snaps);
         for (const e of h.events) this.store.apply(e);
-        this.note = n ? null : 'The monitor holds nothing older.';
+        this.note = n ? null : "The monitor holds nothing older.";
       } catch (e) {
         this.note = `History request failed: ${(e as Error).message}`;
       } finally {

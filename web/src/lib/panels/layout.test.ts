@@ -7,9 +7,9 @@
 // edit mode's save, cancel and reset.
 import { describe, expect, it } from 'vitest';
 import { availHeight, rowHeight } from './fit';
-import { defaultDashboard, defaultLayout, LAYOUT_VERSION, layoutText, migrate, parseLayout, readingOrder, validGrid, withView, type Known, type LayoutDoc, type PanelPlace, type TabLayout } from './layout';
+import { defaultCalibrate, defaultDashboard, defaultLayout, defaultMonitor, LAYOUT_VERSION, TABS_MAX, stage3, layoutText, migrate, parseLayout, readingOrder, validGrid, withView, type Known, type LayoutDoc, type PanelPlace, type TabLayout } from './layout';
 import { known, panelDef, PANELS } from './registry';
-import { LAYOUT_KEY, LayoutStore, UNREADABLE_KEY, type Storage } from './store.svelte';
+import { BEFORE_REPAIR_KEY, IMPORT_MAX_CHARS, LAYOUT_KEY, LayoutStore, UNREADABLE_KEY, type Storage } from './store.svelte';
 
 const K: Known = (t) => (t === 'job' ? { min: { w: 3, h: 3 } } : t === 'events' ? { min: { w: 3, h: 2 } } : null);
 
@@ -109,7 +109,12 @@ describe('layout document', () => {
     const p = parseLayout(doc([{ id: 'a', type: 'job' }, { id: 'a', type: 'job' }, { type: 'job' }]), K);
     if (p.kind !== 'ok') throw new Error(p.kind);
     expect(p.doc.tabs[0].panels.map((q) => q.id)).toEqual(['a', 'job-1']);
-    expect(p.problems).toEqual(['tab dashboard: panel 3 has no id or type, left out', 'tab dashboard: overlapping panels moved down (job-1)']);
+    expect(p.problems).toEqual([
+      'tab dashboard: panel 3 has no id or type, left out',
+      'tab dashboard: overlapping panels moved down (job-1)',
+      'tab monitor: missing, the shipped one added',
+      'tab calibrate: missing, the shipped one added',
+    ]);
   });
 
   it('migrates a stage 1 layout: Jog becomes Toolhead, Temperatures and Live tune are added, nothing dropped', () => {
@@ -132,8 +137,10 @@ describe('layout document', () => {
     };
     const p = parseLayout(JSON.stringify(v1), known);
     if (p.kind !== 'ok') throw new Error(p.kind);
-    expect(p.doc.v).toBe(2);
+    expect(p.doc.v).toBe(3);
     const [dash, other] = p.doc.tabs;
+    // Version 3 adds the shipped Monitor and Calibrate after them.
+    expect(p.doc.tabs.map((t) => t.id)).toEqual(['dashboard', 'other', 'monitor', 'calibrate']);
     expect(dash.panels.map((q) => [q.id, q.type])).toEqual([
       ['machine', 'machine'],
       ['job', 'job'],
@@ -151,6 +158,81 @@ describe('layout document', () => {
     // A stored stage 1 document is read the same way by the store.
     const l = new LayoutStore(known, mem({ [LAYOUT_KEY]: JSON.stringify(v1) }));
     expect(l.tab('dashboard').panels.map((q) => q.type)).toEqual(['machine', 'job', 'toolhead', 'camera', 'temperatures', 'livetune']);
+  });
+
+  it('migrates a version 2 layout: Monitor and Calibrate added, the Dashboard untouched', () => {
+    const dash: Record<string, unknown> = {
+      id: 'dashboard',
+      name: 'Mine',
+      icon: 'layout-grid',
+      grid: { columns: 8, rows: { mode: 'fit', count: 5 }, gap: 4 },
+      panels: [{ id: 'j', type: 'job', x: 1, y: 2, w: 4, h: 5, view: 'advanced', options: { a: 1 }, later: 'kept' }, { id: 'x', type: 'from-the-future', x: 0, y: 9, w: 3, h: 3, view: 'basic', options: {}, z: [1] }],
+      own: 'field',
+    };
+    const v2 = { v: 2, tabs: [dash], top: 'kept' };
+    const before = JSON.stringify(v2);
+    const m = migrate(v2);
+    // The input is not changed; the result is version 3.
+    expect(JSON.stringify(v2)).toBe(before);
+    expect(m.v).toBe(3);
+    expect(m.top).toBe('kept');
+    const tabs = m.tabs as TabLayout[];
+    expect(tabs.map((t) => t.id)).toEqual(['dashboard', 'monitor', 'calibrate']);
+    // The user's Dashboard exactly as it was (unknown type and fields included).
+    expect(tabs[0]).toEqual(dash);
+    expect(tabs[1]).toEqual(defaultMonitor());
+    expect(tabs[2]).toEqual(defaultCalibrate());
+    // Idempotent: the step again adds nothing.
+    expect(stage3(m)).toEqual(m);
+    expect(migrate(m)).toEqual(m);
+    // Read and validated, the Dashboard keeps its panels and places.
+    const p = parseLayout(before, known);
+    if (p.kind !== 'ok') throw new Error(p.kind);
+    expect(p.doc.tabs[0].panels).toEqual(dash.panels);
+    expect(p.doc.tabs[0].grid).toEqual(dash.grid);
+    expect(p.doc.tabs[0].name).toBe('Mine');
+    // A tab the document already has under a shipped id is not replaced.
+    const own = { v: 2, tabs: [dash, { id: 'monitor', name: 'Mine too', icon: 'activity', grid: dash.grid, panels: [] }] };
+    const o = migrate(own).tabs as TabLayout[];
+    expect(o.map((t) => [t.id, t.name])).toEqual([['dashboard', 'Mine'], ['monitor', 'Mine too'], ['calibrate', 'Calibrate']]);
+    // A newer version is kept as text, not migrated.
+    const newer = JSON.stringify({ v: LAYOUT_VERSION + 1, tabs: [] });
+    expect(parseLayout(newer, known)).toEqual({ kind: 'newer', v: LAYOUT_VERSION + 1, text: newer });
+    // A document without tabs is left to validation.
+    expect(stage3({ v: 2 })).toEqual({ v: 2 });
+  });
+
+  it('ships Dashboard, Monitor and Calibrate; Reset gives each tab its own default', () => {
+    expect(defaultLayout().tabs.map((t) => [t.id, t.name, t.icon])).toEqual([
+      ['dashboard', 'Dashboard', 'layout-grid'],
+      ['monitor', 'Monitor', 'activity'],
+      ['calibrate', 'Calibrate', 'crosshair'],
+    ]);
+    // The Monitor: the old page's order, 12 columns, nothing overlapping, every panel a known type at least its minimum.
+    const mon = defaultMonitor();
+    expect(mon.grid).toEqual({ columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 });
+    expect(readingOrder(mon.panels).map((p) => p.type)).toEqual(['monitor-controls', 'monitor-health', 'monitor-queue', 'monitor-trace', 'monitor-segments', 'monitor-motors', 'monitor-motion', 'monitor-thermal', 'monitor-links', 'monitor-events', 'monitor-hostcost']);
+    const p = parseLayout(JSON.stringify(defaultLayout()), known);
+    if (p.kind !== 'ok') throw new Error(p.kind);
+    expect(p.problems).toEqual([]);
+    expect(p.doc.tabs[1]).toEqual(mon);
+    // The Calibrate tab: the calibration page alone, filling the window.
+    expect(defaultCalibrate()).toMatchObject({ grid: { columns: 12, rows: { mode: 'fit', count: 8 } }, panels: [{ type: 'calibration', x: 0, y: 0, w: 12, h: 8 }] });
+    const l = new LayoutStore(known, mem());
+    for (const id of ['monitor', 'calibrate']) {
+      l.edit(id);
+      l.draft!.panels = l.draft!.panels.slice(1);
+      l.reset();
+      expect(l.draft).toEqual(id === 'monitor' ? defaultMonitor() : defaultCalibrate());
+      l.cancel();
+    }
+    // Saving one tab leaves the others as they are.
+    l.edit('monitor');
+    l.remove('hostcost');
+    expect(l.save()).toEqual({ ok: true });
+    expect(l.tab('monitor').panels.map((q) => q.id)).not.toContain('hostcost');
+    expect(l.tab('dashboard')).toEqual(defaultDashboard());
+    expect(l.tab('calibrate')).toEqual(defaultCalibrate());
   });
 
   it('grows a panel switched to advanced and gives its size back in basic', () => {
@@ -201,7 +283,8 @@ describe('fit-mode rows', () => {
 
 describe('panel registry', () => {
   it('has the panels, each with a size, a group and its wants', () => {
-    expect(PANELS.map((p) => p.type).sort()).toEqual(['console', 'events', 'fans', 'files', 'job', 'livetune', 'machine', 'macros', 'objects', 'temperatures', 'toolhead']);
+    const monitor = ['monitor-controls', 'monitor-events', 'monitor-health', 'monitor-hostcost', 'monitor-links', 'monitor-motion', 'monitor-motors', 'monitor-queue', 'monitor-segments', 'monitor-thermal', 'monitor-trace'];
+    expect(PANELS.map((p) => p.type).sort()).toEqual(['bedmesh', 'calibration', 'console', 'events', 'fans', 'files', 'job', 'livetune', 'machine', 'macros', ...monitor, 'objects', 'shaper', 'temperatures', 'toolhead']);
     for (const p of PANELS) {
       expect(p.sizes.min.w).toBeLessThanOrEqual(p.sizes.basic.w);
       expect(p.sizes.min.h).toBeLessThanOrEqual(p.sizes.basic.h);
@@ -212,7 +295,13 @@ describe('panel registry', () => {
       expect(['printing', 'machine', 'diagnostics', 'calibration']).toContain(p.group);
     }
     // Stage 2: every redesigned panel has both views but Fans and outputs.
-    expect(PANELS.filter((p) => p.hasAdvanced).map((p) => p.type).sort()).toEqual(['console', 'files', 'job', 'livetune', 'machine', 'macros', 'objects', 'temperatures', 'toolhead']);
+    expect(PANELS.filter((p) => p.hasAdvanced).map((p) => p.type).sort()).toEqual(['bedmesh', 'console', 'files', 'job', 'livetune', 'machine', 'macros', 'monitor-controls', 'monitor-links', 'objects', 'shaper', 'temperatures', 'toolhead']);
+    // Stage 3: the monitor's and the calibration page's code is loaded on demand.
+    for (const t of [...monitor, 'calibration']) {
+      expect(panelDef(t)?.component, t).toBeUndefined();
+      expect(typeof panelDef(t)?.load, t).toBe('function');
+    }
+    expect(known('calibration')).toEqual({ min: { w: 6, h: 5 }, advanced: undefined });
     expect(panelDef('nope')).toBeNull();
     expect(known('job')).toEqual({ min: { w: 3, h: 4 }, advanced: { w: 4, h: 8 } });
     expect(known('machine')).toEqual({ min: { w: 3, h: 4 }, advanced: { w: 6, h: 8 } });
@@ -435,7 +524,8 @@ describe('layout store and edit mode', () => {
     const s = mem();
     const l = new LayoutStore(known, s);
     l.edit('dashboard');
-    const text = doc([{ id: 'j', type: 'job', x: 0, y: 0, w: 5, h: 4, view: 'basic', options: {} }], { columns: 8, rows: { mode: 'fit', count: 5 }, gap: 6 });
+    const one = JSON.parse(doc([{ id: 'j', type: 'job', x: 0, y: 0, w: 5, h: 4, view: 'basic', options: {} }], { columns: 8, rows: { mode: 'fit', count: 5 }, gap: 6 }));
+    const text = JSON.stringify({ ...one, tabs: [...one.tabs, defaultMonitor(), defaultCalibrate()] });
     expect(l.importText(text)).toBeNull();
     expect(l.draft?.grid).toEqual({ columns: 8, rows: { mode: 'fit', count: 5 }, gap: 6 });
     // The round trip: the exported text is the imported document.
@@ -504,5 +594,167 @@ describe('withView: growth and return (review of K-845)', () => {
     const b = withView(t, 'th', 'basic', known);
     expect(b.panels[1]).toMatchObject({ y: 8 });
     expect(b.panels[0].view).toBe('basic');
+  });
+});
+
+// Fix round of stage 3, finding 3: Reset on a tab from an imported file
+// made the draft the Dashboard, and Save then replaced the user's
+// Dashboard. Finding 12: a document without a shipped tab, two tabs named
+// alike. Hostile files are read with repairs, never into another tab.
+describe('imported tabs', () => {
+  const garage = { id: 'garage', name: 'Garage', icon: 'activity', grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels: [{ id: 'j', type: 'job', x: 0, y: 0, w: 4, h: 5, view: 'basic', options: {} }] };
+  const file = (tabs: unknown[]) => JSON.stringify({ v: LAYOUT_VERSION, tabs });
+  const stored = (s: Storage & { data: Record<string, string> }) => JSON.parse(s.data[LAYOUT_KEY]) as LayoutDoc;
+
+  it('Reset on a tab that is not shipped empties that tab and never touches another', () => {
+    const s = mem();
+    const l = new LayoutStore(known, s);
+    const dash = { ...defaultDashboard(), panels: defaultDashboard().panels.slice(0, 2) };
+    l.edit('dashboard');
+    expect(l.importText(file([dash, garage, defaultMonitor(), defaultCalibrate()]))).toBeNull();
+    l.save();
+    l.edit('garage');
+    l.reset();
+    expect(l.draft).toMatchObject({ id: 'garage', name: 'Garage', icon: 'activity', panels: [] });
+    l.save();
+    const t = stored(s).tabs as TabLayout[];
+    expect(t.map((x) => `${x.id}:${x.panels.length}`)).toEqual(['dashboard:2', 'garage:0', 'monitor:' + defaultMonitor().panels.length, 'calibrate:1']);
+  });
+
+  it('importing while a tab the file lacks is edited keeps that tab as it is', () => {
+    const s = mem();
+    const l = new LayoutStore(known, s);
+    l.edit('dashboard');
+    l.importText(file([defaultDashboard(), garage]));
+    l.save();
+    l.edit('garage');
+    expect(l.importText(file([{ ...defaultDashboard(), panels: [] }]))).toMatch(/repairs/);
+    expect(l.draft).toMatchObject({ id: 'garage', panels: garage.panels.map((p) => ({ id: p.id })) });
+    l.save();
+    const t = stored(s).tabs as TabLayout[];
+    expect(t.find((x) => x.id === 'dashboard')!.panels).toEqual([]);
+    expect(t.find((x) => x.id === 'garage')!.panels).toHaveLength(1);
+  });
+
+  it('reads hostile files with repairs: duplicate ids, bad ids, a shipped name, wrong types, too many, too large', () => {
+    const p = parseLayout(
+      file([
+        garage,
+        { ...garage, name: 'Garage two' },
+        { ...garage, id: '../../etc', name: 'x' },
+        { ...garage, id: 'control' },
+        { ...garage, id: 'Big Tab' },
+        { ...garage, id: 'mine', name: 'Monitor' },
+        { id: 'odd', name: 7, icon: { x: 1 }, grid: 'wide', panels: 'none' },
+        { id: 42 },
+        'a string',
+        { ...defaultDashboard(), name: 'Garage' },
+        ...Array.from({ length: 30 }, (_, i) => ({ ...garage, id: `t${i}`, name: `T${i}` })),
+      ]),
+      known,
+    );
+    if (p.kind !== 'ok') throw new Error(p.kind);
+    const ids = p.doc.tabs.map((t) => t.id);
+    expect(ids.filter((i) => i === 'garage')).toHaveLength(1);
+    expect(ids).not.toContain('../../etc');
+    expect(ids).not.toContain('control');
+    expect(ids).not.toContain('Big Tab');
+    expect(ids.length).toBeLessThanOrEqual(16 + 2);
+    for (const id of ['dashboard', 'monitor', 'calibrate']) expect(ids).toContain(id);
+    // No two tabs share a name; the shipped names stay the shipped tabs'.
+    const names = p.doc.tabs.map((t) => t.name.toLowerCase());
+    expect(new Set(names).size).toBe(names.length);
+    expect(p.doc.tabs.find((t) => t.name === 'Monitor')!.id).toBe('monitor');
+    expect(p.doc.tabs.find((t) => t.id === 'mine')!.name).toBe('Monitor (mine)');
+    // Wrong types: defaults, nothing thrown.
+    expect(p.doc.tabs.find((t) => t.id === 'odd')).toMatchObject({ name: 'odd', icon: 'layout-grid', panels: [] });
+    expect(p.problems.join('\n')).toMatch(/not a tab id/);
+    // Too many panels on a tab: the rest left out.
+    const many = parseLayout(file([{ ...garage, panels: Array.from({ length: 200 }, (_, i) => ({ id: `p${i}`, type: 'job', x: 0, y: i * 5, w: 4, h: 5 })) }]), known);
+    if (many.kind !== 'ok') throw new Error(many.kind);
+    expect(many.doc.tabs.find((t) => t.id === 'garage')!.panels).toHaveLength(64);
+    // Too large a file: refused before parsing.
+    const l = new LayoutStore(known, mem());
+    l.edit('dashboard');
+    expect(l.importText(' '.repeat(600 * 1024))).toMatch(/^Not a layout: the file is/);
+    expect(l.draft?.id).toBe('dashboard');
+  });
+
+  it('a version 2 document without tabs gains every shipped tab', () => {
+    const l = new LayoutStore(known, mem({ [LAYOUT_KEY]: JSON.stringify({ v: 2, tabs: [] }) }));
+    expect(l.doc.tabs.map((t) => t.id)).toEqual(['dashboard', 'monitor', 'calibrate']);
+  });
+
+  // Stage 3 delta review, findings 6, 7 and 11.
+  describe('limits and repairs (delta review)', () => {
+    const grid = { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 };
+    const tab = (id: string, n = 1, name = id.toUpperCase()) => ({ id, name, icon: 'activity', grid, panels: Array.from({ length: n }, (_, i) => ({ id: `j${i}`, type: 'job', x: 0, y: i * 5, w: 4, h: 5, view: 'basic', options: {} })) });
+    const file = (tabs: unknown[]) => JSON.stringify({ v: LAYOUT_VERSION, tabs });
+
+    it('never leaves a shipped tab out for the cap, and holds at most 16 tabs', () => {
+      const myDash = { ...defaultDashboard(), panels: defaultDashboard().panels.slice(0, 1) };
+      const p = parseLayout(file([...Array.from({ length: 14 }, (_, i) => tab(`t${i}`)), defaultMonitor(), defaultCalibrate(), myDash]), known);
+      if (p.kind !== 'ok') throw new Error(p.kind);
+      // The user's Dashboard (1 panel) is kept; an own tab goes instead.
+      expect(p.doc.tabs.find((t) => t.id === 'dashboard')!.panels).toHaveLength(1);
+      expect(p.doc.tabs).toHaveLength(TABS_MAX);
+      expect(p.problems.join()).not.toMatch(/dashboard/);
+      expect(p.problems.join()).toMatch(/tab t13: more than 16 tabs/);
+      // 16 own tabs, no shipped one: 13 kept, the 3 shipped added: 16.
+      const q = parseLayout(file(Array.from({ length: 16 }, (_, i) => tab(`t${i}`))), known);
+      if (q.kind !== 'ok') throw new Error(q.kind);
+      expect(q.doc.tabs).toHaveLength(TABS_MAX);
+      expect(q.doc.tabs.map((t) => t.id).filter((id) => ['dashboard', 'monitor', 'calibrate'].includes(id))).toHaveLength(3);
+    });
+
+    it('says "more than 64 panels" also after an invalid panel', () => {
+      const t = tab('dashboard', 66, 'Dashboard');
+      (t.panels as unknown[])[0] = { nope: 1 };
+      const p = parseLayout(file([t]), known);
+      if (p.kind !== 'ok') throw new Error(p.kind);
+      expect(p.doc.tabs[0].panels).toHaveLength(64);
+      expect(p.problems.join()).toMatch(/more than 64 panels/);
+    });
+
+    it('keeps the stored text before a repair, so the next automatic save loses nothing', () => {
+      const dash2 = { ...defaultDashboard(), panels: defaultDashboard().panels.slice(0, 2) };
+      const text = file([dash2, tab('Garage', 4, 'Shed'), tab('ok', 1, 'Ok'), defaultMonitor(), defaultCalibrate()]);
+      const s = mem({ [LAYOUT_KEY]: text });
+      const l = new LayoutStore(known, s);
+      expect(l.notice).toMatch(/repaired on reading: .*Garage/);
+      expect(l.notice).toMatch(new RegExp(`kept as ${BEFORE_REPAIR_KEY}`));
+      expect(s.data[BEFORE_REPAIR_KEY]).toBe(text);
+      // A view change outside edit mode writes the repaired document; the
+      // text before the repair is still there, and said.
+      const r = l.setPanel(l.doc.tabs[0].panels[0].id, { view: 'advanced' }, 'dashboard');
+      expect(r.ok).toBe(true);
+      expect(s.data[LAYOUT_KEY]).not.toContain('"Garage"');
+      expect(s.data[BEFORE_REPAIR_KEY]).toBe(text);
+      expect(l.notice).toMatch(new RegExp(`before the repair is kept as ${BEFORE_REPAIR_KEY}`));
+      // Read again: no repair, no notice, the copy untouched.
+      const l2 = new LayoutStore(known, s);
+      expect(l2.notice).toBeNull();
+      expect(s.data[BEFORE_REPAIR_KEY]).toBe(text);
+    });
+
+    it('says when the copy before a repair could not be kept', () => {
+      const text = file([tab('Garage', 1), defaultDashboard(), defaultMonitor(), defaultCalibrate()]);
+      const data: Record<string, string> = { [LAYOUT_KEY]: text };
+      const s: Storage = {
+        getItem: (k) => data[k] ?? null,
+        setItem: (k, v) => {
+          if (k === BEFORE_REPAIR_KEY) throw new Error('full');
+          data[k] = v;
+        },
+      };
+      const l = new LayoutStore(known, s);
+      expect(l.notice).toMatch(/could not keep a copy/);
+    });
+
+    it('refuses a file one character over the limit as larger than 512 kB', () => {
+      const l = new LayoutStore(known, mem());
+      l.edit('dashboard');
+      expect(l.importText('x'.repeat(IMPORT_MAX_CHARS + 1))).toBe('Not a layout: the file is larger than 512 kB, the most a layout may be.');
+    });
   });
 });

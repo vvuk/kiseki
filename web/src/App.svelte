@@ -5,7 +5,7 @@
 -->
 
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { auth } from './lib/auth.svelte';
   import Login from './lib/Login.svelte';
   import { router } from './lib/router.svelte';
@@ -15,11 +15,13 @@
   import { known } from './lib/panels/registry';
   import { prefs } from './lib/shell/prefs.svelte';
   import Shell from './lib/shell/Shell.svelte';
-  import { routes } from './routes';
+  import { missingTab, routeFor, tabRoutes } from './routes';
+  import { defaultLayout } from './lib/panels/layout';
   import { heatHistory } from './lib/panels/printing/heat-history.svelte';
-  import type { Component } from 'svelte';
+  import TabPage from './routes/TabPage.svelte';
+  import { feedStatusFor, probeFeed } from './lib/monitor/feed-status.svelte';
+  import { followServer } from './lib/shell/follow.svelte';
 
-  const route = $derived(routes.find((r) => r.path === router.path || r.aliases?.includes(router.path)) ?? routes[0]);
   // The app's one connection: open unless a login is known to be
   // needed (the emergency stop must not wait for
   // `/api/auth`, which may be failing while the socket works). A daemon
@@ -32,43 +34,50 @@
   provideApp(app);
   const layouts = new LayoutStore(known);
   provideLayouts(layouts);
+  // The tabs are the layout document's (a document without tabs shows
+  // the shipped ones).
+  const routes = $derived(tabRoutes(layouts.doc.tabs.length ? layouts.doc : defaultLayout()));
+  const route = $derived(routeFor(routes, router.path));
+  const missing = $derived(missingTab(routes, router.path));
   // The Temperatures chart's record: from the moment the page opened.
   heatHistory.start(app);
-  onMount(() => void auth.check());
+  // Asked at once, and again when another tab logs in or out or the page
+  // comes back into view while a login is needed.
+  onMount(() => {
+    void auth.check();
+    return auth.listen();
+  });
   onDestroy(() => {
     heatHistory.stop();
     app.stop();
   });
-  $effect(() => {
-    const needed = auth.needed;
-    untrack(() => app.followAuth(needed));
-  });
+  // Whether this page plays a recording: only the monitor feed's own
+  // statement says so (`FeedStatus.recording`), never a failing API; on a
+  // `404` the feed is asked once more (`probeFeed`: one socket, closed
+  // after its first record).
+  const feed = feedStatusFor(app);
+  followServer(app, auth, feed, () => probeFeed(feed));
 </script>
 
 <Shell {app} {theme} {prefs} {auth} {layouts} {routes} current={route}>
-  {#if auth.problem}
+  {#if auth.problem && !feed.recording}
     <p class="auth-problem" role="status" data-testid="auth-problem">{auth.problem}</p>
+  {/if}
+  {#if missing !== null}
+    <p class="no-tab" role="status" data-testid="no-tab">No tab “{missing}” in this layout: showing {route.label}.</p>
   {/if}
   {#if auth.needed}
     <Login />
-  {:else if route.lazy}
-    {#await (route.component as () => Promise<{ default: Component }>)()}
-      <p class="loading" role="status">Loading {route.label}…</p>
-    {:then m}
-      <m.default />
-    {:catch e}
-      <p class="auth-problem" role="alert">{route.label} did not load: {e instanceof Error ? e.message : String(e)}. Reload the page.</p>
-    {/await}
   {:else}
-    {@const Page = route.component as Component}
-    <Page />
+    {#key route.layout}<TabPage tabId={route.layout} />{/key}
   {/if}
 </Shell>
 
 <style>
-  .loading {
-    color: var(--text-3);
-    margin: 0;
+  .no-tab {
+    margin: 0 0 var(--s3);
+    color: var(--text-2);
+    font-size: var(--f-sm);
   }
   .auth-problem {
     margin: 0 0 var(--s3);

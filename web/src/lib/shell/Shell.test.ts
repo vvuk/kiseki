@@ -15,19 +15,16 @@ import { ALL, delta, jobObj, LIST, pick, serve } from '../api/objects-testkit';
 import type { JobStatus, ObjectValue } from '../api/types';
 import { FakeSocket } from '../calibration/testkit';
 import { Auth, type Fetch } from '../auth.svelte';
+import { hubFor } from '../monitor/hub.svelte';
 import { THEME_KEY, Theme } from '../theme.svelte';
-import ActivityIcon from '@lucide/svelte/icons/activity';
-import type { Route } from '../../routes';
+import { tabRoutes, type Route } from '../../routes';
+import { defaultLayout } from '../panels/layout';
 import { App, SHELL_WANT } from './app.svelte';
 import { Prefs, TABS_KEY } from './prefs.svelte';
 import Shell from './Shell.svelte';
 
-// The app's tabs without their pages (the monitor needs a canvas).
-const routes: Route[] = [
-  { path: '/monitor', label: 'Monitor', component: ActivityIcon, icon: ActivityIcon },
-  { path: '/control', label: 'Control', component: ActivityIcon, icon: ActivityIcon },
-  { path: '/calibration', label: 'Calibration', component: ActivityIcon, icon: ActivityIcon },
-];
+// The app's tabs (the shipped layout's), without their pages.
+const routes: Route[] = tabRoutes(defaultLayout());
 // jsdom has no ResizeObserver (the popovers' panels measure themselves).
 globalThis.ResizeObserver ??= class {
   observe() {}
@@ -152,20 +149,34 @@ describe('Shell', () => {
     expect(q('devices')!.getAttribute('aria-label')).toBe('0 of 1 devices up');
   });
 
-  it('enables the stop only with an open link', async () => {
+  // Fix round of stage 3: the stop is enabled unless the page knows there
+  // is no printer (a recording) or a login is needed; with the link down a
+  // click sends nothing, says so, and is never sent later.
+  it('keeps the stop enabled without an open link; a click then sends nothing and says so', async () => {
     const { s, q, sockets } = await shell({ open: false });
     const stop = q('estop') as HTMLButtonElement;
-    expect(stop.disabled).toBe(true);
+    expect(stop.disabled).toBe(false);
+    expect(stop.title).toMatch(/not connected/);
     expect(q('state-label')!.textContent).toBe('Connecting');
+    stop.click();
+    await tick();
+    flushSync();
+    expect(q('banner-failure')!.textContent).toMatch(/NOT sent: not connected.*The printer was NOT stopped/);
+    expect(q('banner-failure')!.getAttribute('role')).toBe('alert');
     s.onopen?.();
     flushSync();
     expect(stop.disabled).toBe(false);
+    // The click made before the link opened is not sent now.
+    await tick();
+    expect(sockets[0].of('estop')).toHaveLength(0);
     s.close();
     flushSync();
-    expect(stop.disabled).toBe(true);
+    expect(stop.disabled).toBe(false);
     expect(q('banner-link')).not.toBeNull();
     expect(q('state-label')!.textContent).toBe('Disconnected');
-    expect(sockets[0].of('estop')).toHaveLength(0);
+    stop.click();
+    await tick();
+    expect(sockets.flatMap((x) => x.of('estop'))).toHaveLength(0);
   });
 
   it('sends exactly one estop per click, and shows a refusal', async () => {
@@ -178,7 +189,8 @@ describe('Shell', () => {
     s.refuse('estop', 'io', 'device gone');
     await tick();
     flushSync();
-    expect(q('banner-failure')!.textContent).toMatch(/estop: io: device gone/);
+    expect(q('banner-failure')!.textContent).toMatch(/Emergency stop refused: io: device gone\. The printer may NOT be stopped/);
+    expect(q('banner-failure')!.getAttribute('role')).toBe('alert');
     // Nothing is re-sent; the next click is the next request.
     await tick();
     expect(s.of('estop')).toHaveLength(1);
@@ -197,9 +209,9 @@ describe('Shell', () => {
   it('keeps the tabs where the setting puts them', async () => {
     const { prefs, q, qa } = await shell();
     expect(q('shell')!.dataset.tabs).toBe('left');
-    expect(qa('tab').map((a) => a.textContent?.trim())).toEqual(['Monitor', 'Control', 'Calibration']);
+    expect(qa('tab').map((a) => a.textContent?.trim())).toEqual(['Dashboard', 'Monitor', 'Calibrate']);
     expect(qa('tab').map((a) => a.getAttribute('aria-current'))).toEqual([null, 'page', null]);
-    expect(qa('tab')[2].getAttribute('href')).toBe('#/calibration');
+    expect(qa('tab')[2].getAttribute('href')).toBe('#/calibrate');
     prefs.setTabs('top');
     flushSync();
     expect(q('shell')!.dataset.tabs).toBe('top');
@@ -251,6 +263,77 @@ describe('Shell', () => {
     const b = await shell({ token: true });
     expect(b.q('logout')).not.toBeNull();
   });
+  // Stage 3: `ks-printer replay` has no `/api/` (its `/api/auth` is a
+  // 404). Fix round, finding 1: a 404 alone decides nothing (a proxy
+  // whose daemon restarts answers the same); the page says it is a
+  // recording only once the monitor feed says `replay`, and drops it when
+  // the API answers.
+  it('a 404 from /api/auth: the stop stays enabled; a recording only by the feed\'s word', async () => {
+    const { app, s, sockets, q, auth, answer } = await shell({ open: false });
+    answer.status = 404;
+    answer.body = null;
+    await auth.check();
+    s.close();
+    flushSync();
+    const stop = q('estop') as HTMLButtonElement;
+    expect(app.link).toBe('reconnecting');
+    expect(stop.disabled).toBe(false);
+    expect(q('banner-noprinter')).toBeNull();
+    // A click while the link is down sends nothing and says so.
+    stop.click();
+    await tick();
+    flushSync();
+    expect(sockets.flatMap((x) => x.of('estop'))).toHaveLength(0);
+    expect(q('banner-failure')!.textContent).toMatch(/not connected/);
+    // The feed says replay: a recording; the stop is disabled.
+    const hub = hubFor(app);
+    hub.status = { type: 'monitor', mode: 'replay', status: 'playing', ended: false, session: 1, dropped: 0 };
+    flushSync();
+    expect(q('state-label')!.textContent).toBe('Recording');
+    expect(q('banner-noprinter')!.textContent).toMatch(/A recording, played by ks-printer replay/);
+    // Not in the sticky banners: it scrolls away (finding 15).
+    expect(q('banners')!.contains(q('banner-noprinter'))).toBe(false);
+    expect(q('banner-link')).toBeNull();
+    expect(stop.disabled).toBe(true);
+    expect(stop.title).toMatch(/recording: there is no printer to stop/);
+    stop.click();
+    await tick();
+    expect(sockets.flatMap((x) => x.of('estop'))).toHaveLength(0);
+    // The pill opens no Machine popover.
+    q('state-pill')!.click();
+    flushSync();
+    expect(q('machine-pop')).toBeNull();
+    // The API socket opens (a daemon after all): dropped at once.
+    await sleep(600);
+    const last = sockets.at(-1)!;
+    last.onopen?.();
+    flushSync();
+    expect(stop.disabled).toBe(false);
+    expect(q('banner-noprinter')).toBeNull();
+    expect(q('state-label')!.textContent).not.toBe('Recording');
+  });
+
+  // Delta review finding 1: a proxy routing `/monitor/` to a recording
+  // while `/api/` reaches the printer disabled the stop for good.
+  it('a replay record over an open API link: no Recording, the stop enabled, one click one estop', async () => {
+    const { s, q } = await shell();
+    const hub = hubFor((mounted.at(-1) as { app: App }).app);
+    hub.status = { type: 'monitor', mode: 'replay', status: 'playing', ended: false, session: 1, dropped: 0 };
+    flushSync();
+    const stop = q('estop') as HTMLButtonElement;
+    expect(q('state-label')!.textContent).toBe('Idle');
+    expect(q('banner-noprinter')).toBeNull();
+    expect(stop.disabled).toBe(false);
+    stop.click();
+    await tick();
+    expect(s.of('estop')).toHaveLength(1);
+    // The link drops: still no Recording, the stop still enabled.
+    s.close();
+    flushSync();
+    expect(q('state-label')!.textContent).toBe('Disconnected');
+    expect(stop.disabled).toBe(false);
+  });
+
   // Review finding 2: after a log out the top bar showed the last state as
   // current and the stop looked ready.
   it('shows no printer state and disables the stop after a log out', async () => {
@@ -388,7 +471,8 @@ describe('Shell', () => {
     flushSync();
     const b = q('banner-failure')!;
     expect(b.querySelector('[data-kind]')!.getAttribute('data-kind')).toBe('unanswered');
-    expect(b.textContent).toMatch(/No answer to estop/);
+    expect(b.textContent).toMatch(/Emergency stop: no answer/);
+    expect(b.getAttribute('role')).toBe('alert');
     expect(b.textContent).toMatch(/may or may not have reached the daemon/);
     expect(b.textContent).not.toMatch(/Refused/);
     await sleep(600);
@@ -402,7 +486,54 @@ describe('Shell', () => {
     app.stop();
     await app.estop();
     flushSync();
-    expect(q('banner-failure')!.textContent).toMatch(/Not sent: estop: not connected/);
+    const f = q('banner-failure')!;
+    expect(f.textContent).toMatch(/Emergency stop NOT sent: not connected to the daemon\. The printer was NOT stopped\./);
+    expect(f.getAttribute('role')).toBe('alert');
+    expect(f.classList.contains('fault')).toBe(true);
+  });
+
+  // Delta review finding 4: the line stays (also across a log out and
+  // other failures) until dismissed or until a later stop is sent.
+  it('keeps the "NOT sent" line of the stop until dismissed or a later stop is sent', async () => {
+    const { app, s, q, qa, sockets } = await shell({ open: false });
+    const stop = q('estop') as HTMLButtonElement;
+    stop.click();
+    await tick();
+    flushSync();
+    expect(q('banner-failure')!.dataset.method).toBe('estop');
+    // Other failures do not push it out.
+    for (let i = 0; i < 10; i++) app.refuse(`m${i}`, 'x');
+    flushSync();
+    expect(qa('banner-failure').filter((b) => b.dataset.method === 'estop')).toHaveLength(1);
+    // The link opens: still there.
+    s.onopen?.();
+    s.push(fixture.hello);
+    await serve(s, { daemon: daemon('idle') });
+    flushSync();
+    expect(qa('banner-failure').filter((b) => b.dataset.method === 'estop')).toHaveLength(1);
+    // A log out closes the session: still there.
+    app.stop();
+    flushSync();
+    expect(qa('banner-failure').filter((b) => b.dataset.method === 'estop')).toHaveLength(1);
+    // Dismissed: gone.
+    qa('banner-failure').find((b) => b.dataset.method === 'estop')!.querySelector('button')!.click();
+    flushSync();
+    expect(qa('banner-failure').filter((b) => b.dataset.method === 'estop')).toHaveLength(0);
+    // Again, then a stop that is sent replaces it.
+    app.start();
+    stop.click();
+    await tick();
+    flushSync();
+    expect(qa('banner-failure').filter((b) => b.dataset.method === 'estop')).toHaveLength(1);
+    await sleep(600);
+    const s2 = sockets.at(-1)!;
+    s2.onopen?.();
+    flushSync();
+    stop.click();
+    await tick();
+    flushSync();
+    expect(s2.of('estop')).toHaveLength(1);
+    expect(qa('banner-failure').filter((b) => b.dataset.method === 'estop')).toHaveLength(0);
   });
 
   // Review finding 7: the printer's name at phone width (the media query

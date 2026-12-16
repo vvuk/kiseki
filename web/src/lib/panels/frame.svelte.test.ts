@@ -15,7 +15,7 @@ import { FakeSocket, tick } from '../calibration/testkit';
 import { appContext, type App } from '../shell/app.svelte';
 import { openApp } from '../shell/app-testkit';
 import PanelFrame from './PanelFrame.svelte';
-import Dashboard from '../../routes/Dashboard.svelte';
+import TabPage from '../../routes/TabPage.svelte';
 import Throws from './testing/Throws.svelte';
 import PortThrows from './testing/PortThrows.svelte';
 import { defaultDashboard, type PanelPlace } from './layout';
@@ -52,7 +52,7 @@ async function frame(def: PanelDef | null, p: PanelPlace, over: Record<string, O
   const target = document.createElement('div');
   document.body.appendChild(target);
   const props = $state({ app, def, place: p, maximised: false, onmaximise: (on: boolean) => (props.maximised = on) });
-  const c = mount(PanelFrame, { target, props });
+  const c = mount(PanelFrame, { target, props, context: new Map<unknown, unknown>([...appContext(app)]) });
   mounted.push({ c, app });
   flushSync();
   const q = (id: string) => target.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -63,7 +63,8 @@ const machineButtons = (el: Element) => [...el.querySelectorAll('[data-type="mac
 
 describe('panel frame', () => {
   it('renders every panel type with no objects at all, and with each object absent', async () => {
-    for (const def of PANELS) {
+    // The types loaded on demand (monitor, calibration) have their own tests.
+    for (const def of PANELS.filter((p) => p.component)) {
       // Open, no snapshot yet: the panel's objects are all absent.
       const s = new FakeSocket();
       const app = openApp(s);
@@ -131,6 +132,31 @@ describe('panel frame', () => {
     expect(f.q('port-throws')).not.toBeNull();
   });
 
+  it('loads the Calibration page inside its frame (its sections, its section from the address)', async () => {
+    location.hash = '#/calibration?section=resonance';
+    await panelDef('calibration')!.load!();
+    const f = await frame(panelDef('calibration'), place('calibration'));
+    expect(f.q('panel')?.dataset.type).toBe('calibration');
+    // Loading, then the page: the procedure tabs, the one the address names selected.
+    for (let i = 0; i < 200 && !f.q('calibration'); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      flushSync();
+    }
+    expect(f.q('calibration')).not.toBeNull();
+    expect(f.q('panel-error')).toBeNull();
+    const tabs = [...f.target.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    expect(tabs.map((t) => t.textContent)).toEqual(['Eddy probe', 'Resonance']);
+    expect(tabs.find((t) => t.getAttribute('aria-selected') === 'true')?.textContent).toBe('Resonance');
+    // Another section named later is followed.
+    location.hash = '#/calibration?section=eddy-probe';
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    flushSync();
+    expect(tabs.find((t) => t.getAttribute('aria-selected') === 'true')?.textContent).toBe('Eddy probe');
+    // The frame's title is not cut: the page's own heading is gone.
+    expect(f.target.querySelector('h1')).toBeNull();
+    location.hash = '';
+  });
+
   it('keeps a panel of an unknown type as a placeholder', async () => {
     const f = await frame(null, place('camera', 'cam'));
     expect(f.q('panel-unknown')?.textContent).toMatch(/does not know the panel type camera/);
@@ -159,7 +185,7 @@ async function dashboard() {
   const layouts = new LayoutStore(known);
   const target = document.createElement('div');
   document.body.appendChild(target);
-  const c = mount(Dashboard, { target, context: new Map<unknown, unknown>([...appContext(app), layoutsContext(layouts)]) });
+  const c = mount(TabPage, { target, props: { tabId: 'dashboard' }, context: new Map<unknown, unknown>([...appContext(app), layoutsContext(layouts)]) });
   mounted.push({ c, app });
   await serve(s);
   // gridstack loads on demand: wait until it has taken the grid (it sets
