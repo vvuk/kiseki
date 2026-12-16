@@ -1,0 +1,150 @@
+// Board definition: Sovol SV06 ACE main board (GigaDevice GD32F425, UART to the printer's
+// built-in Linux host).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// Sources:
+//   [OWNER] The owner, 2026-12-16 (K-903): the MCU is a GigaDevice GD32F425 (a clone of the
+//         STM32F407), 8 MHz crystal, Katapult with the application at 16 KiB, host link on
+//         PA9 (TX) / PA10 (RX), the host's /dev/ttyS1, 250 000 baud.
+//   [STOCK] The owner's stock printer configuration, read for printer facts only (pins,
+//         polarities, pulls, driver lines; read 2026-12-16, not committed).
+//   [DS]  GD32F425xx datasheet Rev 1.7 (GigaDevice): Table 2-6 "GD32F425Rx LQFP64 pin
+//         definitions" pp. 40-45, Table 2-7..2-9 "Port A/B/C alternate functions summary"
+//         pp. 46-48, Table 6-1 "Part ordering code" p. 105.
+// No schematic, pinout or photo of the board has been read: connector labels, external pulls,
+// sense resistors and what an undriven pin does are UNVERIFIED, and every resource name below
+// is ours.
+//
+// Peripheral names follow the STM32F407 the GD32F425 clones (the F4 firmware, K-62, builds for
+// those names): GigaDevice numbers its USARTs and timers from 0, so the host link's "USART1"
+// here is the datasheet's USART0 ([DS] Table 2-7, p. 46).
+//
+// What the firmware does with this board today: nothing. The F4 family has no firmware target
+// yet (K-62) and the STM32 firmware has no UART host link (K-904); `cargo fw` refuses the chip.
+// The printer config runs on the simulator only.
+
+format-version 1
+
+board {
+    name "Sovol SV06 ACE main board"
+    vendor "Sovol"
+    revision "unknown"              // no marking read yet
+}
+
+// ---------------------------------------------------------------- MCU
+
+// [OWNER]: GD32F425. Every pin used below exists on the LQFP64 part (PD2 is its pin 54; [DS]
+// Table 2-6, p. 44), so the R package is assumed; the flash size is not known: the RE has
+// 512 KiB, the RG 1 MiB and the RK 3 MiB ([DS] Table 6-1, p. 105). 512 KiB, the smallest, is
+// used. UNVERIFIED: package and flash size (the chip's marking).
+mcu "GD32F425RE" {
+    hse-hz 8_000_000                // [OWNER]
+    // [OWNER]: Katapult, application at 0x0800_4000 (16 KiB). Katapult runs the host UART at
+    // 250 000 baud.
+    bootloader "katapult" offset=0x4000
+    flash-kib 512
+    // SWDIO PA13, SWCLK PA14 ([DS] Table 2-6, pp. 43-44). Whether the board brings them out
+    // is not known.
+    swd swdio="PA13" swclk="PA14"
+}
+
+// ---------------------------------------------------------------- Link to the host
+
+// [OWNER]: the host's /dev/ttyS1 on PA9 (TX) / PA10 (RX). PA9 and PA10 are USART0_TX and
+// USART0_RX in GigaDevice's numbering, AF7 ([DS] Table 2-7, p. 46): STM32F407 USART1. They are
+// also the pins of the chip's ROM bootloader's UART ([DS] section 3.4, p. 55). The baud rate is
+// not a board-file fact: 250 000 is what Katapult and the stock firmware run [OWNER]; the
+// firmware has no UART link yet (K-904).
+link "uart" {
+    uart "USART1" tx="PA9" rx="PA10"
+}
+
+// ---------------------------------------------------------------- Stepper drivers
+
+// Four soldered TMC2209s [STOCK], each on its own single-wire UART line (no `uart_address`
+// in [STOCK]: address 0 assumed). None of the four lines is a TX pin of a USART ([DS]
+// Tables 2-7, 2-8, 2-9, pp. 46-48; PB7 and PC11 are RX pins, PB5 and PB13 no USART pin at
+// all), so a firmware would run them as socket lines (docs/tmc2209.md "Socket lines").
+// ENABLE is active low on all four [STOCK]; DIR polarity is a printer fact (printer config).
+// The sense resistors are not in [STOCK]: 0.110 ohm, the value usual on TMC2209 boards, is
+// UNVERIFIED (read the resistors). The X and Y DIAG outputs go to PC14 and PC13 [STOCK], which
+// read them with the MCU pull-up; the TMC2209's DIAG is a push-pull output, so no pull is
+// needed. PC13..PC15 can only source a few mA as outputs ([DS] Table 4-26 note 3, p. 82); as
+// inputs they are normal. UNVERIFIED: every driver answering, the DIAG wiring (hardware tests).
+stepper "X" connector="X motor" {
+    step "PC2"
+    dir "PC1"
+    enable "PC3" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PB7" address=0
+        sense-ohm 0.110
+        diag "PC14"
+    }
+}
+
+stepper "Y" connector="Y motor" {
+    step "PB4"
+    dir "PB3"
+    enable "PB6" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PB5" address=0
+        sense-ohm 0.110
+        diag "PC13"
+    }
+}
+
+// The two Z lead-screw motors, each on its own driver.
+stepper "Z" connector="Z motor" {
+    step "PC10"
+    dir "PA15"
+    enable "PD2" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PC11" address=0
+        sense-ohm 0.110
+    }
+}
+
+stepper "Z1" connector="Z1 motor" {
+    step "PB14"
+    dir "PB15"
+    enable "PB10" active-low=#true
+    driver "tmc2209" {
+        comm-pin "PB13" address=0
+        sense-ohm 0.110
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// Bed heater on PC9, high = on [STOCK, not inverted]. UNVERIFIED: what an undriven PC9 does
+// (during Katapult's wait and across a reset).
+heater "BED" pin="PC9" active-low=#false connector="bed heater"
+
+// The board fan on PA2, high = on [STOCK]. Software PWM (no `pwm=`).
+pwm-output "BOARD-FAN" pin="PA2" active-low=#false
+
+// ---------------------------------------------------------------- Analog inputs
+
+// Bed thermistor on PA1 = ADC012_IN1 ([DS] Table 2-6, p. 41). UNVERIFIED: the pull-up. [STOCK]
+// names none, so the stock firmware used its default of 4.7K; no schematic says what is
+// fitted. A smaller real pull-up reads cold, the overheating direction.
+thermistor "TB" pin="PA1" pullup-ohm=4700
+
+// ---------------------------------------------------------------- Digital inputs
+
+// The filament switch on PC8 [STOCK, read without a pull and not inverted]. UNVERIFIED: the
+// external pull and which level means "filament present".
+input "FIL-DET" pin="PC8" external-pull="none" connector="filament sensor"
+
+// The X and Y drivers' DIAG lines, read as inputs with the MCU pull-up as [STOCK] does (the
+// pull does not matter against the driver's push-pull output). They are wired to the MCU with
+// no jumper: a fixed shared path from each driver's `diag` to its input.
+input "X-DIAG" pin="PC14" external-pull="none" pull="up"
+input "Y-DIAG" pin="PC13" external-pull="none" pull="up"
+shared "X-DIAG-PATH" connects="X.diag" to="X-DIAG"
+shared "Y-DIAG-PATH" connects="Y.diag" to="Y-DIAG"
+
+// ---------------------------------------------------------------- Not modelled
+
+// * The board's other connectors (display, LEDs, spare fans) are not in [STOCK] and not
+//   described.

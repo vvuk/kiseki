@@ -750,6 +750,14 @@ fn bench_options_work_in_printer_mode() {
     );
 }
 
+/// A representative printer whose devices' chips have no firmware crate yet:
+/// only the SV06 ACE (K-62, K-905), and only with that refusal. Any other
+/// failure, or another printer refused, still fails the caller.
+fn no_firmware_yet(path: &std::path::Path, err: &str) -> bool {
+    path.file_name().is_some_and(|n| n == "sovol-sv06-ace.kdl")
+        && err.contains("has no firmware crate")
+}
+
 #[test]
 fn every_device_of_every_example_printer_resolves() {
     let dir = repo().join("configs/printers");
@@ -774,8 +782,13 @@ fn every_device_of_every_example_printer_resolves() {
         )
         .unwrap();
         for d in &view.devices {
-            let p = plan_file(&path, &format!("--device {}", d.name))
-                .unwrap_or_else(|e| panic!("{} {}: {e}", path.display(), d.name));
+            let p = match plan_file(&path, &format!("--device {}", d.name)) {
+                Ok(p) => p,
+                // Printers whose chips have no firmware yet (the SV06 ACE:
+                // K-62, K-905) run on the simulator only.
+                Err(e) if no_firmware_yet(&path, &e) => continue,
+                Err(e) => panic!("{} {}: {e}", path.display(), d.name),
+            };
             n += 1;
             // The Eddy USB of `ender3-skr-mini-eddy.kdl` is the one
             // RP2040 device; every other example device is an STM32.
@@ -825,7 +838,11 @@ fn tool_build_hash_is_the_hash_the_host_expects() {
         let view = kiseki_config::PrinterConfig::load_firmware(&path, &opts).unwrap();
         let loaded = kiseki_config::PrinterConfig::load(&path, &opts).ok();
         for (i, d) in view.devices.iter().enumerate() {
-            let p = plan_file(&path, &format!("--device {}", d.name)).unwrap();
+            let p = match plan_file(&path, &format!("--device {}", d.name)) {
+                Ok(p) => p,
+                Err(e) if no_firmware_yet(&path, &e) => continue,
+                Err(e) => panic!("{} {}: {e}", path.display(), d.name),
+            };
             let board = kiseki_board::Board::load(&p.board_file).unwrap();
             let base = board
                 .resolve(&kiseki_board::DeviceChoices {

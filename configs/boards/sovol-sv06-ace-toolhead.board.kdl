@@ -1,0 +1,123 @@
+// Board definition: Sovol SV06 ACE toolhead board (STM32F103xE, USB).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// Sources:
+//   [STOCK] The owner's stock printer configuration and its MCU id file, read for printer
+//         facts only (pins, polarities, pull-ups, driver address; read 2026-12-16, not
+//         committed). The stock firmware's USB serial id names the part `stm32f103xe`; the
+//         owner confirmed it (K-903).
+//   [DS]  DS5319 Rev 20 (STM32F103x8/xB datasheet), Table 5 "Medium-density STM32F103xx pin
+//         definitions": the pin functions used below (USB, USART3, SPI1, SPI2) are
+//         the same on the high-density xE. The xE's own datasheet (DS5792) is not in the
+//         reference directory: UNVERIFIED against it.
+//   [RM]  RM0008 Rev 21 (STM32F10x reference manual).
+// No pinout, photo or schematic of the toolhead has been read: connector labels, external
+// pulls, the sense resistor and what an undriven pin does are UNVERIFIED, and every resource
+// name below is ours.
+//
+// What the firmware does with this board today: nothing. The F103 port has neither a USB
+// link nor the high-density part (K-905); `cargo fw` refuses the chip. The printer config runs
+// on the simulator only.
+
+format-version 1
+
+board {
+    name "Sovol SV06 ACE toolhead"
+    vendor "Sovol"
+    revision "unknown"              // no marking read yet
+}
+
+// ---------------------------------------------------------------- MCU
+
+// An STM32F103xE (512 KiB flash, 64 KiB RAM) by the stock USB id [STOCK]. The xE comes in
+// LQFP64 (RE) and larger packages; every pin used below is on the RE, which is assumed.
+// UNVERIFIED: the package marking, and the flash size (F_SIZE).
+mcu "STM32F103RE" {
+    // UNVERIFIED: the crystal. [STOCK] does not give it; 8 MHz is the usual F103 crystal and
+    // the one USB at 48 MHz is commonly derived from. Read the crystal's marking.
+    hse-hz 8_000_000
+    // UNVERIFIED: the bootloader. [STOCK] flashes over USB (`restart_method: command`) but
+    // names no bootloader or offset. "none" builds for 0x0800_0000 (SWD only); K-905 decides
+    // the flash path once the board is read.
+    bootloader "none"
+    flash-kib 512
+    // SWD is PA13/PA14 on every F103 ([RM] section 31.4.1, Table 219, p. 1082); whether the
+    // toolhead brings them out is not known.
+    swd swdio="PA13" swclk="PA14"
+}
+
+// ---------------------------------------------------------------- Link to the host
+
+// USB full speed on PA12 (D+) / PA11 (D-) ([DS] Table 5): the stock firmware is a USB
+// serial device [STOCK]. Both pins are free on this board (the extruder's enable is PB11).
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+// ---------------------------------------------------------------- Stepper driver
+
+// The extruder: step PA8, dir PA9, enable PB11 active low [STOCK]. DIR polarity is a printer
+// fact. A soldered TMC2209 [STOCK] at address 3 on the single-wire line PB10, which is
+// USART3_TX ([DS] Table 5), so the line can be the USART's own half-duplex TX. The
+// sense resistor is not in [STOCK]: 0.110 ohm is UNVERIFIED (read the resistor).
+// UNVERIFIED: the driver answering (hardware test).
+uart-bus "TMC-E" {
+    uart "USART3" tx="PB10"
+    mode "single-wire"
+}
+
+stepper "E" connector="extruder motor" {
+    step "PA8"
+    dir "PA9"
+    enable "PB11" active-low=#true
+    driver "tmc2209" {
+        uart-bus "TMC-E" address=3
+        sense-ohm 0.110
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// Hotend heater on PB14, high = on [STOCK, not inverted]. UNVERIFIED: what an undriven PB14
+// does.
+heater "HE" pin="PB14" active-low=#false
+
+// Fans, high = on [STOCK, not inverted], software PWM. The tachometers are not modelled (no
+// board-file node for one): the part fan's on PA3, the hotend fan's on PA2 [STOCK].
+pwm-output "PART-FAN" pin="PB0" active-low=#false
+pwm-output "HOTEND-FAN" pin="PA7" active-low=#false
+
+// ---------------------------------------------------------------- Analog inputs
+
+// Hotend thermistor on PA5 = ADC12_IN5 ([DS] Table 5), 11 500 ohm pull-up [STOCK].
+// The sensor curve is a printer-config fact. UNVERIFIED: the pull-up against the board.
+thermistor "TH" pin="PA5" pullup-ohm=11500
+
+// ---------------------------------------------------------------- Accelerometer
+
+// A LIS2DW on chip select PB8, SCLK PB9, MOSI PB12, MISO PA10 [STOCK, run by software SPI].
+// No SPI peripheral of the F103 has those pins: SPI1 is PA5/PA6/PA7 (remapped PB3/PB4/PB5),
+// SPI2 PB13/PB14/PB15 ([DS] Table 5; [RM] section 9.3, "SPI1 alternate function remapping"),
+// so the bus is bit-banged (`gpio`). The firmware reads an accelerometer on a hardware SPI
+// only (docs/board-definition.md), so no image can read this one yet, and the printer config
+// does not declare it.
+spi-bus "ACCEL-SPI" {
+    gpio sck="PB9" miso="PA10" mosi="PB12"
+}
+accelerometer "LIS2DW" kind="lis2dw12" spi-bus="ACCEL-SPI" cs="PB8"
+
+// ---------------------------------------------------------------- Load cell and probe
+
+// An HX711 load-cell front end: SCLK PB13, DOUT PB15, and a third line PB5 [STOCK]. Kiseki
+// has no HX711 reader; the pins are a header. Pin numbers are ours.
+header "HX711" {
+    label "load cell front end"
+    pin 1 "PB13" label="SCLK"
+    pin 2 "PB15" label="DOUT"
+    pin 3 "PB5"
+}
+
+// The probe trigger on PB6 [STOCK: read inverted, so low = triggered, without a pull]. The
+// stock setup reads it without a pull, so the line is driven both ways (by the load-cell
+// front end, UNVERIFIED). UNVERIFIED: the external pull and the levels (hardware test).
+input "PROBE" pin="PB6" external-pull="none"

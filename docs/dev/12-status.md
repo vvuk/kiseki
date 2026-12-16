@@ -45,7 +45,12 @@ sessions from 2026-11-30 to 2026-12-03 (config:
   as daemon print jobs.
 
 The EBB36 (CAN), Octopus H723 and Manta M8P images build and have never
-run. The Sovol Zero main board (STM32H750) image runs, the CAN bridge
+run. The Sovol SV06 ACE (K-903; GD32F425 main board on a UART, STM32F103xE
+toolhead on USB) has board files and a printer config,
+`configs/printers/sovol-sv06-ace.kdl`, that run on the simulator only
+(sensorless X/Y homing, Z on the toolhead's probe trigger, two Z motors);
+`cargo fw` refuses both chips until the F4 family (K-62), the UART host
+link (K-904) and the F103's USB link and xE part (K-905) are built. The Sovol Zero main board (STM32H750) image runs, the CAN bridge
 included (hardware tests 324, 325, 348 and 353). The STM32F103 family
 (the Sovol Zero toolhead, CAN through the bxCAN) builds since ksk-ve3r
 and runs on the toolhead (hardware tests 335 and 348); its board file has the CAN link, SPI2 and I2C2, the extruder stepper

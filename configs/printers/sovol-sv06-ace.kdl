@@ -1,0 +1,256 @@
+// Sovol SV06 ACE: cartesian bed slinger, 220 mm class, X on the gantry, Y
+// moves the bed, two Z lead screws (Z and Z1, one driver each). Main board:
+// Sovol's GD32F425 board (`sovol-sv06-ace-main`) on a UART to the printer's
+// built-in Linux host (/dev/ttyS1), its four TMC2209s on single-wire lines.
+// Toolhead: Sovol's STM32F103xE board (`sovol-sv06-ace-toolhead`) on USB:
+// the extruder (TMC2209, address 3), hotend heater and thermistor, part and
+// hotend fans, and the probe trigger of its load-cell front end.
+//
+// Printer facts (rotation distances, microsteps, currents, polarities,
+// thermistor curves, temperature limits, travel, homing) come from the
+// owner's stock setup, read 2026-12-16 (K-903). Limits, speeds and the rest
+// are Kiseki choices. UNVERIFIED marks every value not confirmed on this
+// printer with Kiseki: as of this file, that is all of them.
+//
+// SIMULATOR ONLY. Neither board has firmware yet: the F4 family (K-62),
+// the STM32 UART host link (K-904), the F103's USB link and xE part (K-905).
+// `cargo fw` refuses both devices. Run it on the simulator:
+//   ks-printer check --config configs/printers/sovol-sv06-ace.kdl --sim
+//   ks-printer serve --config configs/printers/sovol-sv06-ace.kdl --sim
+//
+// NOT A PRINTING CONFIG YET: nothing here has run on the printer; every
+// direction, the sensorless thresholds, the probe's trigger level and the
+// extruder's rotation distance need checking on the machine first.
+format-version 1
+
+// The main board on the host's UART. The link's speed is the firmware's (K-904;
+// 250 000 baud under Katapult and the stock firmware). A placeholder id:
+// each machine's file gives its own (configs/machines/).
+device "main" board="sovol-sv06-ace-main" {
+    link "uart" path="/dev/ttyS1" id="sv06-main"
+}
+// The toolhead on USB (found by its device id).
+device "toolhead" board="sovol-sv06-ace-toolhead" {
+    link "usb" id="sv06-toolhead"
+}
+
+// Cartesian. Both Z motors drive the one Z axis and move together. Limits:
+// the stock setup ran 600 mm/s and 20 000 mm/s^2; these first values are
+// lower on purpose.
+kinematics "cartesian" {
+    max-velocity 300
+    max-accel 5000
+    square-corner-velocity 5
+    x "stepper-x"
+    y "stepper-y"
+    z "stepper-z" "stepper-z1"
+    e "extruder"
+}
+
+// X/Y: belts, 40 mm per rotation, 16 microsteps (stock). Run currents are
+// stock (X 1.1 A, Y 1.5 A); the motors' ratings are not known, so
+// max-current is a bound just above them, UNVERIFIED. SpreadCycle as stock
+// (sensorless homing switches to StealthChop for the move). DIR: the stock
+// setup inverts X and not Y; on the Sovol Zero Kiseki needed
+// `invert-direction` exactly where the stock setup inverted DIR, so the
+// same is assumed here. UNVERIFIED until a jog (+X right, +Y bed to the
+// front, nozzle to the back of the bed).
+stepper "stepper-x" motor="main:X" {
+    rotation-distance 40
+    full-steps-per-rotation 200
+    microsteps 16
+    run-current 1.1
+    max-current 1.2
+    driver-mode "spreadcycle"
+    invert-direction #true
+}
+stepper "stepper-y" motor="main:Y" {
+    rotation-distance 40
+    full-steps-per-rotation 200
+    microsteps 16
+    run-current 1.5
+    max-current 1.6
+    driver-mode "spreadcycle"
+}
+// Z and Z1: lead screws, 4 mm per rotation, 16 microsteps, 0.7 A, in
+// StealthChop (stock). The stock setup inverts DIR on both. + moves the
+// nozzle away from the bed. UNVERIFIED until a jog.
+stepper "stepper-z" motor="main:Z" {
+    rotation-distance 4
+    microsteps 16
+    run-current 0.7
+    max-current 1.0                 // UNVERIFIED: the motor's rating
+    driver-mode "stealthchop"
+    invert-direction #true
+}
+stepper "stepper-z1" motor="main:Z1" {
+    rotation-distance 4
+    microsteps 16
+    run-current 0.7
+    max-current 1.0                 // UNVERIFIED: the motor's rating
+    driver-mode "stealthchop"
+    invert-direction #true
+}
+
+// Extruder on the toolhead: 4.59 mm of filament per motor rotation, 16
+// microsteps, 0.6 A (stock). The stock setup inverts DIR. UNVERIFIED until
+// a jog (+E must feed filament in) and a measured extrusion.
+stepper "extruder" motor="toolhead:E" {
+    rotation-distance 4.59          // UNVERIFIED: mark, extrude 100 mm, measure
+    full-steps-per-rotation 200
+    microsteps 16
+    run-current 0.6
+    max-current 0.8                 // UNVERIFIED: the motor's rating
+    invert-direction #true
+}
+// Nozzle 0.4, filament 1.75, pressure advance 0.03 with a smooth time of
+// 0.035 s (stock). Cold extrusion: the hotend's 150 °C (stock), below.
+extruder {
+    nozzle-diameter 0.4
+    filament-diameter 1.75
+    pressure-advance 0.03
+    pressure-advance-smooth-time 0.035
+}
+
+// X and Y home sensorless to min (stock), on their TMC2209s' DIAG outputs
+// (PC14, PC13). Thresholds 95 and 100 are the stock setup's SGTHRS at the
+// stock run currents; tune with STALLGUARD_TUNE before trusting them. 50 mm/s
+// gives the motors 1.25 rev/s. No second approach (a stall homes once).
+// Travel X 0..220, Y -5..232 with Y's home at -5 (stock).
+axis "x" {
+    position-min 0
+    position-max 220
+    endstop stall="stepper-x" threshold=95
+    homing {
+        direction "min"
+        speed 50
+        second-approach #false
+        retract 5
+    }
+}
+axis "y" {
+    position-min -5
+    position-max 232
+    endstop stall="stepper-y" threshold=100
+    homing {
+        direction "min"
+        speed 50
+        second-approach #false
+        retract 5
+    }
+}
+// Z homes to min on the nozzle probe: the toolhead's load-cell front end
+// pulls PB6 low when the nozzle touches the bed (stock: the pin inverted).
+// The stock setup reads it without a pull; here the MCU pull-down is set so
+// a disconnected line reads triggered and homing refuses instead of driving
+// the nozzle into the bed (UNVERIFIED: the line is driven both ways). The
+// probe sits at the nozzle (offset 0 0). The stock setup homes Z with the
+// nozzle at X110 Y110 at 3 mm/s. The stock z offset of -0.15 mm is a
+// calibration, not carried over: set the homing `position` on the machine.
+// Travel up to 252, down to -5 (stock).
+axis "z" {
+    position-min -5
+    position-max 252
+    endstop "toolhead:PROBE" trigger="low" pull="down"
+    probe-offset x=0 y=0
+    max-velocity 10                 // stock 15
+    max-accel 100                   // stock 200
+    homing {
+        direction "min"
+        position 0                  // the nozzle touches the bed at Z 0
+        speed 3
+        second-speed 1
+        retract 2
+        xy-position 110 110
+    }
+}
+
+// Heaters and fans: thermal runaway protection at the defaults
+// (docs/thermal.md).
+//
+// Hotend on the toolhead: heater HE (PB14), sensor TH (PA5, 11.5K pull-up),
+// an NTC given as three points (stock). The stock limit is 315 °C; this
+// first config stops at 260 °C, 40 °C past the last point (the loader warns
+// that the top is extrapolated; the 11.5K pull-up resolves 0.85 °C per ADC
+// code there). Not checked against a reference
+// thermometer.
+heater "hotend" output="toolhead:HE" sensor="toolhead:TH" {
+    sensor-type "points" {
+        point 25 110000
+        point 100 7008
+        point 220 435
+    }
+    max-temp 260
+    max-target 250
+    min-extrude-temp 150            // stock
+    control "bang-bang" { hysteresis 2; }
+}
+// Bed: heater PC9, sensor TB (PA1) an EPCOS 100K B57560G104F (stock) on the
+// board file's 4.7K pull-up (UNVERIFIED). The stock limit is 120 °C.
+heater "bed" output="main:BED" sensor="main:TB" {
+    sensor-type "epcos-b57560g104f"
+    max-temp 110
+    max-target 100
+    control "bang-bang" { hysteresis 1; }
+}
+
+fan "part" output="toolhead:PART-FAN"
+fan "hotend-fan" output="toolhead:HOTEND-FAN" {   // a dead one heat-soaks the heatbreak
+    heater "hotend"
+    on-above 45                     // stock
+}
+// The board fan runs while the motors are enabled and 3 minutes after (the
+// stock setup also runs it while a heater is on; Kiseki's motor-linked fan
+// has no heater term).
+fan "board" output="main:BOARD-FAN" {
+    with-motors { duty 1.0; off-delay 180; }
+}
+
+// The slicer's start G-code calls this: heat the bed, hotend to 150 °C (warm,
+// below oozing) while homing, then home Z again on the hot bed, heat the
+// hotend to its target last.
+gcode-macro "START_PRINT" {
+    description "Heat and home before a print"
+    param "EXTRUDER" type="number" min=0 max=250 description="hotend target, °C"
+    param "BED" type="number" min=0 max=100 description="bed target, °C"
+    gcode """
+        ECHO START_PRINT: bed {BED} °C, hotend {EXTRUDER} °C
+        M140 S{BED}
+        M104 S{min(EXTRUDER, 150)}
+        M17
+        G90
+        G28
+        M190 S{BED}
+        G28 Z
+        M109 S{EXTRUDER}
+        ECHO START_PRINT: ready
+        """
+}
+// The slicer's end G-code calls this: heaters off, Z up 10 mm (less near the
+// top of the travel), the bed brought to the front (Y max) and X parked at
+// its min. A move whose axes are not homed is left out.
+gcode-macro "END_PRINT" {
+    description "Heaters off, lift Z and present the bed"
+    gcode """
+        M104 S0
+        M140 S0
+        G90
+        IF {printer.toolhead.homed.z}
+            G1 Z{min(printer.toolhead.position.z + 10, printer.config.axes.z.max)} F600
+        END
+        IF {printer.toolhead.homed.x and printer.toolhead.homed.y}
+            G1 X{printer.config.axes.x.min + 10} Y{printer.config.axes.y.max - 10} F3000
+        END
+        """
+}
+
+// Not expressible yet, or out of scope here:
+//   * Z tilt: Kiseki's needs three or more Z motors (docs/config.md "Z
+//     tilt"); with two, the stock setup's two-point levelling has no Kiseki
+//     equivalent.
+//   * the bed mesh and input shaper values (stock has both; out of scope);
+//   * the filament switch (main:FIL-DET): no runout handling;
+//   * fan tachometers; the HX711 readout (the probe uses only its trigger
+//     line); the toolhead's LIS2DW (bit-banged SPI, no firmware reader) and
+//     the bed's LIS2DW on the host's SPI (K-906);
+//   * the stock 100 mm limit on one extrude-only move.

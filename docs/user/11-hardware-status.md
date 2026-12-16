@@ -26,6 +26,7 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 | Octopus V1.1 H723 | Builds. **Never run.** |
 | Manta M8P V2.0 (H723) | Builds. **Never run.** Katapult is installed on the test printer's board. |
 | Sovol Zero main board (STM32H750) | Runs and prints: USB, the CAN bridge to the toolhead, the X/Y TMC5160s over SPI and the Z TMC2209 on its own line, motion with `burst` or `precise-dma` step output. |
+| Sovol SV06 ACE main board (GigaDevice GD32F425, UART) and toolhead (STM32F103xE, USB) | Board files and a printer config (`configs/printers/sovol-sv06-ace.kdl`) for the simulator only. **No firmware**: the F4 family, the UART host link and the F103's USB link and xE part are not built yet (K-62, K-904, K-905). |
 | Sovol Zero toolhead (STM32F103, CAN) | Runs and prints: CAN link, heater, fans, thermistor, X endstop, the extruder and its TMC2209 on line PA12, the LDC1612 eddy probe (Z homing). No status LED is known. With both sensors and logging on, the image has no room for the extruder (leave it unused there: `firmware { unused-motors "E"; }`); the LIS2DW12 accelerometer and the eddy probe work one at a time. |
 
 ## Firmware
