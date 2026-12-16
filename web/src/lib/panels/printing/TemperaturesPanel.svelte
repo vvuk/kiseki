@@ -420,26 +420,28 @@
   {#if view === 'advanced' && editing}
     <div class="sect editor" data-testid="presets-editor">
       <span class="lbl">Presets · stored in this browser · empty leaves a heater as it is, 0 turns it off</span>
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            {#each names as n (n)}<th>{n}</th>{/each}
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each editing as p, i (i)}
+      <div class="scroll-cue" role="region" aria-label="Presets">
+        <table>
+          <thead>
             <tr>
-              <td><input class="field" value={p.name} maxlength={PRESET_NAME_MAX} aria-label={`Preset ${i + 1} name`} oninput={(e) => editing && (editing[i] = { ...editing[i], name: (e.currentTarget as HTMLInputElement).value })} /></td>
-              {#each names as n (n)}
-                <td><input class="field" type="text" inputmode="numeric" value={p.raw[n] ?? ''} placeholder="–" aria-label={`Preset ${p.name} ${n} °C`} oninput={(e) => editTarget(i, n, (e.currentTarget as HTMLInputElement).value)} /></td>
-              {/each}
-              <td><button class="btn sm ghost" title="Remove this preset" onclick={() => editing && (editing = editing.filter((_, k) => k !== i))}>Remove</button></td>
+              <th>Name</th>
+              {#each names as n (n)}<th>{n}</th>{/each}
+              <th></th>
             </tr>
-          {/each}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {#each editing as p, i (i)}
+              <tr>
+                <td><input class="field" value={p.name} maxlength={PRESET_NAME_MAX} aria-label={`Preset ${i + 1} name`} oninput={(e) => editing && (editing[i] = { ...editing[i], name: (e.currentTarget as HTMLInputElement).value })} /></td>
+                {#each names as n (n)}
+                  <td><input class="field" type="text" inputmode="numeric" value={p.raw[n] ?? ''} placeholder="–" aria-label={`Preset ${p.name} ${n} °C`} oninput={(e) => editTarget(i, n, (e.currentTarget as HTMLInputElement).value)} /></td>
+                {/each}
+                <td><button class="btn sm ghost" title="Remove this preset" onclick={() => editing && (editing = editing.filter((_, k) => k !== i))}>Remove</button></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
       {#if editNote}<p class="hint warn" role="alert" data-testid="presets-note">{editNote}</p>{/if}
       <div class="row wrap">
         <button class="btn sm" disabled={editing.length >= PRESETS_MAX} onclick={() => editing && (editing = [...editing, { name: `Preset ${editing.length + 1}`, raw: {} }])}>Add</button>

@@ -180,21 +180,23 @@
         <div class="sect" data-testid={`cands-${a}`}>
           <span class="lbl">{U(a)} candidates</span>
           {@render candidateLine(r, a)}
-          <table class="cands m">
-            <thead><tr><th scope="col">Shaper</th><th scope="col">Hz</th><th scope="col">Left</th><th scope="col">Worst</th><th scope="col">Passes</th><th scope="col">Length</th></tr></thead>
-            <tbody>
-              {#each r.candidates as c, i (i)}
-                <tr class:sel={i === r.suggested}>
-                  <th scope="row">{c.shaper.toUpperCase()}{i === r.suggested ? ' ★' : ''}</th>
-                  <td>{fmt(c.frequency, 1)}</td>
-                  <td>{pctText(c.remaining)}</td>
-                  <td>{pctText(c.worst)}</td>
-                  <td>{c.passes ? 'yes' : 'no'}</td>
-                  <td>{fmt(c.length_ms, 1, 'ms')}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+          <div class="scroll-cue" role="region" aria-label={`${U(a)} candidates`}>
+            <table class="cands m">
+              <thead><tr><th scope="col">Shaper</th><th scope="col">Hz</th><th scope="col">Left</th><th scope="col">Worst</th><th scope="col">Passes</th><th scope="col">Length</th></tr></thead>
+              <tbody>
+                {#each r.candidates as c, i (i)}
+                  <tr class:sel={i === r.suggested}>
+                    <th scope="row">{c.shaper.toUpperCase()}{i === r.suggested ? ' ★' : ''}</th>
+                    <td>{fmt(c.frequency, 1)}</td>
+                    <td>{pctText(c.remaining)}</td>
+                    <td>{pctText(c.worst)}</td>
+                    <td>{c.passes ? 'yes' : 'no'}</td>
+                    <td>{fmt(c.length_ms, 1, 'ms')}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
         </div>
       {/if}
     {/each}

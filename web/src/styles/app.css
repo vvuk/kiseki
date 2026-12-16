@@ -66,3 +66,23 @@
   --font-mono: var(--mono);
   --shadow-md: var(--shadow-pop);
 }
+
+/* A box that scrolls inside itself in both directions (a table wider or
+   taller than its place) and says so: a shade at each edge with more
+   beyond it, hidden at the ends (phones show no scrollbar). The box's
+   ground is --cue-bg (the panel's surface by default). */
+.scroll-cue {
+  --cue-bg: var(--surface);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background:
+    linear-gradient(to right, var(--cue-bg) 40%, transparent) left center / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--cue-bg) 40%, transparent) right center / 24px 100% no-repeat local,
+    linear-gradient(var(--cue-bg) 40%, transparent) center top / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--cue-bg) 60%) center bottom / 100% 24px no-repeat local,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--text) 35%, transparent), transparent) left center / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--text) 35%, transparent), transparent) right center / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 50% 0, color-mix(in srgb, var(--text) 35%, transparent), transparent) center top / 100% 12px no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, color-mix(in srgb, var(--text) 35%, transparent), transparent) center bottom / 100% 12px no-repeat scroll,
+    var(--cue-bg);
+}

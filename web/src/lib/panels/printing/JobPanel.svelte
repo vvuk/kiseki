@@ -193,19 +193,21 @@
     <div class="sect" data-testid="job-report">
       <span class="lbl">{job ? "The last job's report" : 'Report'}</span>
       {#if report?.heaters?.length}
-        <table class="holds">
-          <thead><tr><th>Heater</th><th>Target</th><th title="The lowest and highest reading against the target once it settled">Held within</th><th>Samples</th></tr></thead>
-          <tbody>
-            {#each report.heaters as h (h.name)}
-              <tr>
-                <td>{h.name}</td>
-                <td class="m">{h.target != null ? `${Math.round(h.target)}°` : dash}</td>
-                <td class="m">{h.min != null && h.max != null ? `${h.min >= 0 ? '+' : ''}${h.min.toFixed(1)} … ${h.max >= 0 ? '+' : ''}${h.max.toFixed(1)}°` : dash}</td>
-                <td class="m">{h.samples}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+        <div class="scroll-cue" role="region" aria-label="Heater holds">
+          <table class="holds">
+            <thead><tr><th>Heater</th><th>Target</th><th title="The lowest and highest reading against the target once it settled">Held within</th><th>Samples</th></tr></thead>
+            <tbody>
+              {#each report.heaters as h (h.name)}
+                <tr>
+                  <td>{h.name}</td>
+                  <td class="m">{h.target != null ? `${Math.round(h.target)}°` : dash}</td>
+                  <td class="m">{h.min != null && h.max != null ? `${h.min >= 0 ? '+' : ''}${h.min.toFixed(1)} … ${h.max >= 0 ? '+' : ''}${h.max.toFixed(1)}°` : dash}</td>
+                  <td class="m">{h.samples}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       {:else}
         <p class="hint">No heater holds{report?.status ? '' : ': no job has finished since the daemon started'}.</p>
       {/if}
@@ -327,6 +329,11 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  @media (max-width: 899px) {
+    .stats dd {
+      white-space: normal;
+    }
   }
   .reason {
     font-size: var(--f-sm);

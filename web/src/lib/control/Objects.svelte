@@ -467,6 +467,15 @@
     border-color: var(--warn);
     color: var(--text);
   }
+  /* Fingers: a row 44 px on a coarse pointer; a long name wraps there
+     rather than being cut (no hover to show its title). */
+  @media (pointer: coarse) {
+    .pick {
+      min-height: 44px;
+      white-space: normal !important;
+      overflow-wrap: anywhere;
+    }
+  }
   .pick {
     flex: 1;
     min-width: 0;

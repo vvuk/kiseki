@@ -244,35 +244,39 @@
     {#if devices.length}
       <div class="sect">
         <span class="lbl">Devices: clock and link</span>
-        <table class="tbl" data-testid="machine-device-table">
-          <thead><tr><th>Device</th><th>Image</th><th class="r">Clock ppm</th><th class="r">± µs</th><th class="r">Samples</th><th class="r">Sent</th><th class="r">Received</th></tr></thead>
-          <tbody>
-            {#each devices as { name, value: d } (name)}
-              <tr>
-                <td>{name}</td>
-                <td class="m">{d.image_id ?? dash}</td>
-                <td class="m r">{fmt(d.clock_ppm, 2)}</td>
-                <td class="m r">{fmt(d.clock_uncertainty_us, 1)}</td>
-                <td class="m r">{d.clock_samples ?? dash}</td>
-                <td class="m r">{d.link ? `${d.link.sent_messages} · ${kb(d.link.sent_bytes)}` : dash}</td>
-                <td class="m r">{d.link ? `${d.link.received_messages} · ${kb(d.link.received_bytes)}` : dash}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
+        <div class="scroll-cue" role="region" aria-label="Devices">
+          <table class="tbl" data-testid="machine-device-table">
+            <thead><tr><th>Device</th><th>Image</th><th class="r">Clock ppm</th><th class="r">± µs</th><th class="r">Samples</th><th class="r">Sent</th><th class="r">Received</th></tr></thead>
+            <tbody>
+              {#each devices as { name, value: d } (name)}
+                <tr>
+                  <td>{name}</td>
+                  <td class="m">{d.image_id ?? dash}</td>
+                  <td class="m r">{fmt(d.clock_ppm, 2)}</td>
+                  <td class="m r">{fmt(d.clock_uncertainty_us, 1)}</td>
+                  <td class="m r">{d.clock_samples ?? dash}</td>
+                  <td class="m r">{d.link ? `${d.link.sent_messages} · ${kb(d.link.sent_bytes)}` : dash}</td>
+                  <td class="m r">{d.link ? `${d.link.received_messages} · ${kb(d.link.received_bytes)}` : dash}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       </div>
     {/if}
     {#if steppers.length}
       <div class="sect">
         <span class="lbl">Steppers</span>
-        <table class="tbl" data-testid="machine-steppers">
-          <thead><tr><th>Stepper</th><th>Device</th><th class="r">Index</th><th class="r">Microsteps</th><th class="r">Position</th></tr></thead>
-          <tbody>
-            {#each steppers as { name, value: st } (name)}
-              <tr><td>{name}</td><td>{st.device ?? dash}</td><td class="m r">{st.index ?? dash}</td><td class="m r">{st.usteps ?? dash}</td><td class="m r">{fmt(st.mm, 3, 'mm')}</td></tr>
-            {/each}
-          </tbody>
-        </table>
+        <div class="scroll-cue" role="region" aria-label="Steppers">
+          <table class="tbl" data-testid="machine-steppers">
+            <thead><tr><th>Stepper</th><th>Device</th><th class="r">Index</th><th class="r">Microsteps</th><th class="r">Position</th></tr></thead>
+            <tbody>
+              {#each steppers as { name, value: st } (name)}
+                <tr><td>{name}</td><td>{st.device ?? dash}</td><td class="m r">{st.index ?? dash}</td><td class="m r">{st.usteps ?? dash}</td><td class="m r">{fmt(st.mm, 3, 'mm')}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       </div>
     {/if}
   {/if}

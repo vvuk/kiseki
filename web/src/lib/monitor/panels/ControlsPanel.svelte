@@ -124,6 +124,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  @media (max-width: 899px) {
+    .jsum {
+      white-space: normal;
+    }
+  }
   .ctl :global(.status) {
     margin-bottom: 0;
   }

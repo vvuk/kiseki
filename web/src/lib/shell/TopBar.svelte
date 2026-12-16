@@ -579,6 +579,13 @@
       padding: 0 12px;
     }
   }
+  /* The narrowest phones: Edit layout only in the settings, so the name
+     and the state keep the room. */
+  @media (max-width: 379px) {
+    .edit-btn {
+      display: none;
+    }
+  }
   .pstale {
     font-size: 11px;
     padding: 1px 7px;

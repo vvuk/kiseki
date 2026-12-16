@@ -188,6 +188,18 @@
   color: var(--text-2);
   cursor: pointer;
 }
+/* Fingers: the toolbar and the event rows 44 px on a coarse pointer. */
+@media (pointer: coarse) {
+  .mon .seg button,
+  .mon .btn,
+  .mon .dev,
+  .mon .ev {
+    min-height: 44px;
+  }
+  .mon .ev {
+    align-items: center;
+  }
+}
 .mon .btn[aria-pressed="true"] {
   background: color-mix(in srgb, var(--warn) 14%, var(--surface));
   color: var(--warn);
@@ -485,7 +497,7 @@
 }
 .mon .fans li {
   display: grid;
-  grid-template-columns: 7.5rem minmax(0, 1fr) 6.5rem;
+  grid-template-columns: 7.5rem minmax(0, 1fr) minmax(6.5rem, max-content);
   gap: var(--s2);
   align-items: center;
   font-size: var(--f-sm);
@@ -508,6 +520,7 @@
 }
 .mon .fans .v {
   text-align: right;
+  white-space: nowrap;
 }
 .mon .fans .held {
   margin-left: 0.5em;
@@ -586,7 +599,7 @@
     display: none;
   }
   .mon .fans li {
-    grid-template-columns: 6rem minmax(0, 1fr) 5.5rem;
+    grid-template-columns: 6rem minmax(0, 1fr) minmax(5.5rem, max-content);
   }
 }
 

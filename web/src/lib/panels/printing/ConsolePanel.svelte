@@ -291,7 +291,10 @@
       onblur={() => (focused = false)}
       placeholder={view === 'advanced' ? 'G-code or macro · ↑ history · Tab completes' : 'G-code or macro · ↑ for history'}
       aria-label="G-code line"
+      inputmode="text"
       autocomplete="off"
+      autocapitalize="characters"
+      enterkeyhint="send"
       spellcheck="false"
       data-testid="console-input"
     />
@@ -326,6 +329,12 @@
     color: var(--text-3);
     font: 500 var(--f-sm) var(--font);
     cursor: pointer;
+  }
+  /* Fingers: the filters 44 px on a coarse pointer, like every control. */
+  @media (pointer: coarse) {
+    .tog {
+      height: 44px;
+    }
   }
   .tog[aria-pressed='true'] {
     background: var(--accent-soft);

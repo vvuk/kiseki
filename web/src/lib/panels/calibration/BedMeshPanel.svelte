@@ -214,6 +214,7 @@
                   style:color={inkOn(bg, ends.inks)}
                   style:--halo={ends.inks.find((k) => k !== inkOn(bg, ends.inks))}
                   onmouseenter={() => (hover = { i, j })}
+                  onpointerup={() => ((hover = { i, j }), (cursor = { i, j }))}
                   onfocus={() => (cursor = { i, j })}
                   data-i={i}
                   data-j={j}
@@ -227,7 +228,7 @@
           {/each}
         </div>
         <div class="xlab m" aria-hidden="true"><span>X {posMm(mesh.min[0])}</span><span>X {posMm(mesh.max[0])} mm</span></div>
-        <figcaption id={`${uid}-cap`} class="readout" class:m={!!shown} data-testid="mesh-readout">{shown ? pointLabel(shown) : 'Seen from above, front (min Y) at the bottom. Hover or focus a point for its height.'}</figcaption>
+        <figcaption id={`${uid}-cap`} class="readout" class:m={!!shown} data-testid="mesh-readout">{shown ? pointLabel(shown) : 'Seen from above, front (min Y) at the bottom. Tap, hover or focus a point for its height.'}</figcaption>
       </figure>
 
       <div class="side">
@@ -285,7 +286,7 @@
     {#if mesh && fig}
       <div class="sect">
         <span class="lbl">Points, mm (rows by Y, top row the highest Y)</span>
-        <div class="tablewrap">
+        <div class="tablewrap scroll-cue" role="region" aria-label="Mesh points">
           <table class="pts m" data-testid="mesh-table">
             <thead>
               <tr><th scope="col">Y \ X</th>{#each fig.xs as x, i (i)}<th scope="col">{posMm(x)}</th>{/each}</tr>

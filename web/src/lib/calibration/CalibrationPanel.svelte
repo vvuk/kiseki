@@ -86,6 +86,12 @@
     color: var(--text-2);
     cursor: pointer;
   }
+  /* Fingers: the section switch 44 px on a coarse pointer. */
+  @media (pointer: coarse) {
+    .tabs button {
+      min-height: 44px;
+    }
+  }
   .tabs button[aria-selected='true'] {
     background: var(--accent-soft);
     border-color: color-mix(in srgb, var(--accent) 45%, var(--border));

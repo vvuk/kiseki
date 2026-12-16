@@ -397,6 +397,12 @@
     text-overflow: ellipsis;
     flex: none;
   }
+  /* The phone's one column: the caption wraps instead of being cut. */
+  @media (max-width: 899px) {
+    figcaption {
+      white-space: normal;
+    }
+  }
   .plot {
     width: 100%;
     min-width: 0;
