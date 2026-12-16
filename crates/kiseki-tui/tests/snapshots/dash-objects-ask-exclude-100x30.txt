@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-…  ● printing 15% · 5m left   hotend 62/60  bed 40/40                 STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Live tune ─────────────────────────────────────╮╭ Temperatures ───────────────────────── seen 2m ╮
+│ ▸ Z offset   +0.000 mm   step 0.01             ││   heater      now  target  power               │
+│   speed         100 %  ██████▊░░░░░░░░░░░░░░░  ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░░░░░   0% │
+│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  ││  ■ bed       39.6°     40°  ░░░░░░░░░░░░░   0% │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││                                                │
+│                                                ││ 100│                                           │
+│ Minus is closer to the bed. Changes apply from ││ 50 │⠉⢀⡠⠖⠒⠉⠓⠒⠚⠉⠉⠉⠉⠉⠙⠒⠊⠉⠉⠉⠉⠉⠑⠒⠊⠉⠉⠉⠉⠉⠙⠒⠚⠉⠉⠉⠉⠉⠙⠒⠚⠉ │
+│ the next planned move, also while printing; a  ││ 0  │⠚⠉⠉⠉⠉⠉⠉⠉⠉⠉                                 │
+│ job sets speed and flow to 100 % when it       ││    └────────────────────────────────────────── │
+│ starts and ends.                               ││  -3m                                       now │
+│ Pressure advance in force is not served        ││ off: Only while the printer is idle: a job is  │
+│ (K-893): set it on the console line,           ││ printing (the emergency stop is the safety…    │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  ↑↓  heater   t  set target   o  all off…      │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭ Fans and outputs ──────────────────────────────╮╭ Objects ────────────────────── 2 of 3 printing ╮
+│ ▸ part       ░░░░░░░░░░░░░░░░░░░░░░░░    0%  … ││ ····▓▓▓▓··█████··░░░░···· ▸○ left_cube.stl_id… │
+│   hotend-fan ████████████████████████  100%  … ││ ····▓▓▓▓··█████··░░░░····  ● middle.stl_id_1_… │
+│   chamber    ████████▍░░░░░░░░░░░░░░░   35%  … ││ ····▓▓▓▓··█████··░░░░····  ✕ right.stl_id_2_c… │
+│                                                ││                                                │
+│ LEDs · read-only (K-895)                       ││                                                │
+│   strip      neopixel ■■■■■■■■■■               ││ Exclude left_cube.stl_id_0_copy_0 from         │
+│                                                ││ cube.gcode? It is not printed from now on;     │
+│                                                ││ this cannot be undone.                         │
+│                                                ││  y  exclude                                    │
+│                                                ││  n  or any other key: keep printing it         │
+│  ↑↓  fan   ←→  fan −/+10%   e  type value      ││ withdrawn in 10 s                              │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+  y  exclude   any other key  keep printing it   ^\ ^\  stop                                        

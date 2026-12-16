@@ -22,9 +22,9 @@
 │ ▸ Z offset   +0.000 mm   step 0.01             ││  f  follow                                     │
 │   speed         100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯
 │╭ completions ──────────────────────────────────────────── ↑↓ Tab Esc ╮────────────── devices 1/1 ╮
-││ heater            off: The machine is faulted: Recover first (Machi…│mini-e3-v…                 │
+││ heater            off: The machine is faulted: Recover first (Machi…│e3-v3.0                    │
 ││ help                                                                │rgency stop (api)          │
-││ home              off: The machine is faulted: Recover first (Machi…│ting)                      │
+││ home              off: The machine is faulted: Recover first (Machi…│                           │
 │╰─────────────────────────────────────────────────────────────────────╯connect…                   │
 kiseki> he                                                                                          
   ↑↓  choose   Tab/Enter  insert   Esc  close   ^\ ^\  stop                                         

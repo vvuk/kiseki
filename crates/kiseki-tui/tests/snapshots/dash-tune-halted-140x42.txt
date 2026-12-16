@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● HALTED   hotend 62/0  bed 39/0  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+  HALTED  emergency stop (api) · type `recover` once the cause is fixed                                                                     
+╭ Live tune ──────────────────────────────────╮╭ Temperatures ───────────────────── seen 3m ╮╭ Objects ────────────────────────────────────╮
+│ ▸ Z offset   +0.000 mm   step 0.01          ││   heater      now  target  power           ││ no job                                      │
+│   speed         100 %  █████▉░░░░░░░░░░░░░  ││ ▸■ hotend    61.7°      0°  ░░░░░░░░░   0% ││                                             │
+│   flow          100 %  █████▉░░░░░░░░░░░░░  ││  ■ bed       39.4°      0°  ░░░░░░░░░   0% ││                                             │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││                                            ││                                             │
+│                                             ││ 100│                                       ││                                             │
+│ Minus is closer to the bed. Changes apply   ││    │                                       ││                                             │
+│ from the next planned move, also while      ││    │                                       ││                                             │
+│ printing; a job sets speed and flow to 100  ││    │                                       ││                                             │
+│ % when it starts and ends.                  ││    │                                       ││                                             │
+│ Pressure advance in force is not served     ││    │                                       ││                                             │
+│ (K-893): set it on the console line,        ││    │                                       ││                                             │
+│ `:SET_PRESSURE_ADVANCE ADVANCE=0.04` (idle  ││    │                                       ││                                             │
+│ only).                                      ││    │                                       ││                                             │
+│                                             ││    │              ⢀⣀   ⢀⣀⡀   ⣀⣀   ⢀⣀⡀   ⣀⣀ ││                                             │
+│                                             ││    │        ⠐⠒⠒⡠⠤⣄⠇⠒⠙⠲⢤⡸⠒⠉⠓⠦⣀⠇⠈⠉⠉⢇⡸⠒⠉⠓⠤⣀⠇⠂ ││                                             │
+│                                             ││    │           ⡇                           ││                                             │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││    │          ⢰⠁                           ││                                             │
+╰─────────────────────────────────────────────╯│ 50 │          ⡸                            ││                                             │
+╭ Fans and outputs ───────────────────────────╮│    │          ⡇                            ││                                             │
+│ ▸ part       ░░░░░░░░░░░░░░░░░░░░░░    0%   ││    │        ⠠⢠⠃⠤⠤⠤⠤⠤⠤⠤⠤⣠⠖⠉⠉⠉⠉⠉⠉⠓⠒⠒⠒⠒⠲⠤⠤⠤⠤⠤ ││                                             │
+│   hotend-fan ██████████████████████  100%   ││    │         ⢸      ⢀⡤⠚                    ││                                             │
+│   chamber    ███████▋░░░░░░░░░░░░░░   35%   ││    │         ⡜    ⣀⠴⠋                      ││                                             │
+│                                             ││    │         ⡇  ⣠⠞⠁                        ││                                             │
+│ LEDs · read-only (K-895)                    ││    │        ⢠⠃⡤⠊                           ││                                             │
+│   strip      neopixel ■■■■■■■■■■            ││    │        ⠈⠉                             ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││ 0  │                                       ││                                             │
+│                                             ││    └────────────────────────────────────── ││                                             │
+│                                             ││  -4m                                   now ││                                             │
+│                                             ││ set target: The machine is faulted:        ││                                             │
+│ off: The machine is faulted: Recover first  ││ Recover first (Machine panel or the…       ││ exclude: No object picked                   │
+│ (Machine panel or the banner)               ││  ↑↓  heater   t  set target                ││ read again: No job                          │
+│  ↑↓  fan   ←→  fan −/+10%   e  type value   ││  o  all off…                               ││  ↑↓  object   x  exclude…   g  read again   │
+╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop           

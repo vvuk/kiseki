@@ -42,8 +42,17 @@ pub enum PanelId {
     Tune,
     /// The log's last lines.
     Console,
-    /// Devices.
+    /// Devices (the Dashboard's summary; the Machine tab's advanced
+    /// form).
     Machine,
+    /// The daemon's G-code files.
+    Files,
+    /// The config's macros.
+    Macros,
+    /// The job's labelled objects.
+    Objects,
+    /// Fans and LEDs.
+    Fans,
 }
 
 /// Basic or zoomed (the advanced form, the whole content area).
@@ -178,6 +187,79 @@ pub enum Effect {
     OpenLine,
     /// Scroll the log (rows back; negative: forward, 0: follow).
     Scroll(i64),
+    /// Upload the local file `local` as `name` (over the daemon's TCP
+    /// port, as `ks upload`).
+    Upload {
+        /// The local path, as typed.
+        local: String,
+        /// The name on the daemon.
+        name: String,
+    },
+    /// Stop the upload under way.
+    StopUpload,
+    /// The field stays open with this refusal (nothing sent).
+    Refuse(String),
+}
+
+/// A request a panel makes: a call on the session, or an upload over
+/// the daemon's TCP port. Both go through the one gate (`App::send`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Req {
+    /// A call.
+    Call(Call),
+    /// Upload the local file `local` as `name`.
+    Upload {
+        /// The local path, as typed.
+        local: String,
+        /// The name on the daemon, as derived (sent as it is).
+        name: String,
+    },
+}
+
+impl Req {
+    /// The method's name (one request of each in flight).
+    pub fn method(&self) -> &'static str {
+        match self {
+            Req::Call(c) => c.method(),
+            Req::Upload { .. } => "upload",
+        }
+    }
+}
+
+/// What the TUI read from the daemon beside the objects (calls that are
+/// not objects), and the upload under way: the panels read it.
+#[derive(Debug, Clone, Default)]
+pub struct Extra {
+    /// `macros.list` of this session (`Err`: why it failed; `None`: not
+    /// read yet).
+    pub macros: Option<Result<Vec<kiseki_api::MacroInfo>, String>>,
+    /// `job.objects` of the running job, with the job key and object
+    /// count it was read for.
+    pub plate: Option<Plate>,
+    /// The upload under way.
+    pub upload: Option<UploadView>,
+}
+
+/// The running job's labelled objects as `job.objects` gave them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plate {
+    /// The job (its id, else its name) and its object count when read.
+    pub key: (String, u32),
+    /// The answer (`Err`: why it failed).
+    pub got: Result<kiseki_api::JobObjectsResult, String>,
+}
+
+/// An upload under way: the name on the daemon, bytes sent of total.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UploadView {
+    /// The name on the daemon.
+    pub name: String,
+    /// Bytes sent.
+    pub sent: u64,
+    /// Bytes in all.
+    pub total: u64,
+    /// Still connecting to this address: nothing sent yet.
+    pub connecting: Option<String>,
 }
 
 /// What a panel reads to draw and decide.
@@ -200,6 +282,8 @@ pub struct Cx<'a> {
     pub busy: Option<&'a str>,
     /// The state is stale: drawn dimmed.
     pub stale: bool,
+    /// Calls read beside the objects, the upload under way.
+    pub extra: &'a Extra,
 }
 
 impl Cx<'_> {
@@ -246,6 +330,42 @@ impl Cx<'_> {
             Object::Device(d) => Some(d),
             _ => None,
         })
+    }
+
+    /// The LEDs.
+    pub fn leds(&self) -> Vec<(&str, &kiseki_api::objects::LedObj)> {
+        coll(self.m, "leds.", |o| match o {
+            Object::Led(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The steppers.
+    pub fn steppers(&self) -> Vec<(&str, &kiseki_api::objects::StepperObj)> {
+        coll(self.m, "steppers.", |o| match o {
+            Object::Stepper(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    /// The Machine actions' reasons now (the queue from the daemon
+    /// object).
+    pub fn machine_why(&self) -> crate::rules::MachineReasons {
+        let d = self.m.and_then(|m| m.daemon());
+        crate::rules::machine_reasons(
+            self.blocked.as_deref(),
+            self.summary,
+            d.and_then(|d| d.queue_running.as_deref()),
+            d.map_or(0, |d| d.queue_pending),
+        )
+    }
+
+    /// The `files` object.
+    pub fn files(&self) -> Option<&kiseki_api::objects::FilesObj> {
+        match self.m?.get("files")? {
+            Object::Files(f) => Some(f),
+            _ => None,
+        }
     }
 
     /// The object `id` as a fan.
@@ -304,8 +424,78 @@ pub trait Panel {
     fn field(&mut self, _what: &FieldUse, _v: Option<f64>, _cx: &Cx) -> Effect {
         Effect::None
     }
+    /// A text field or form it opened was entered (`text`: the text, a
+    /// form's call line).
+    fn text(&mut self, _what: &FieldUse, _text: &str, _cx: &Cx) -> Effect {
+        Effect::None
+    }
+    /// A search it opened was edited (`text` now; empty: none).
+    fn live(&mut self, _what: &FieldUse, _text: &str) {}
+    /// Whether it is shown now (the Dashboard's Objects only while the
+    /// job has labelled objects). A hidden panel takes no key.
+    fn shown(&self, _cx: &Cx) -> bool {
+        true
+    }
     /// Rows it wants in the basic view (content only).
     fn rows(&self, cx: &Cx) -> u16;
+    /// The state as it is now, before keys and drawing (a list with
+    /// actions pins the row it shows picked by name: [`Pick`]).
+    fn sync(&mut self, _cx: &Cx, _view: View) {}
+}
+
+/// The row picked in a list that has actions (files, macros, objects,
+/// fans), kept by its name, never by its row (review finding 3 of TUI
+/// stage 2): when the list changes under it, the same item stays picked;
+/// when that item goes, nothing is picked (the panel says so, and its
+/// actions are off) until the user picks again with the arrows. Nothing
+/// picked yet (a new panel, a new search): the first row, pinned by name
+/// at the next [`Panel::sync`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pick(pub Option<String>);
+
+impl Pick {
+    /// The picked row in `names` (`None`: none, or the picked item went).
+    pub fn idx<S: AsRef<str>>(&self, names: &[S]) -> Option<usize> {
+        match &self.0 {
+            None => (!names.is_empty()).then_some(0),
+            Some(n) => names.iter().position(|x| x.as_ref() == n),
+        }
+    }
+
+    /// The picked item is no longer in `names`.
+    pub fn gone<S: AsRef<str>>(&self, names: &[S]) -> bool {
+        self.0.is_some() && self.idx(names).is_none()
+    }
+
+    /// The name picked (also when it went).
+    pub fn name(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// Pin the first row while nothing is picked yet.
+    pub fn pin<S: AsRef<str>>(&mut self, names: &[S]) {
+        if self.0.is_none() {
+            self.0 = names.first().map(|n| n.as_ref().to_string());
+        }
+    }
+
+    /// Pick again from the first row (a new search: the list the user
+    /// types is what is picked from).
+    pub fn reset(&mut self) {
+        self.0 = None;
+    }
+
+    /// Move by `d` rows (from a picked item that went: to the first row).
+    pub fn step<S: AsRef<str>>(&mut self, names: &[S], d: isize) {
+        if names.is_empty() {
+            return;
+        }
+        let i = match self.idx(names) {
+            Some(i) => (i as isize + d).clamp(0, names.len() as isize - 1) as usize,
+            None => 0,
+        };
+        self.0 = names.get(i).map(|n| n.as_ref().to_string());
+    }
 }
 
 /// The key a panel's table maps `k` to: its entry, if listed.
@@ -541,4 +731,60 @@ pub fn dur(secs: Option<f64>) -> String {
         60..3600 => format!("{}m {:02}s", s / 60, s % 60),
         _ => format!("{}h {:02}m", s / 3600, s / 60 % 60),
     }
+}
+
+/// The columns `s` takes on a terminal (wide characters two).
+pub fn width(s: &str) -> usize {
+    Span::raw(s).width()
+}
+
+/// `s` cut to at most `w` columns, with "…" at its end when cut (wide
+/// characters counted as two; never split).
+pub fn fit(s: &str, w: usize) -> String {
+    if width(s) <= w {
+        return s.to_string();
+    }
+    if w == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let cw = width(c.encode_utf8(&mut [0; 4]));
+        if used + cw > w - 1 {
+            break;
+        }
+        out.push(c);
+        used += cw;
+    }
+    out.push('…');
+    out
+}
+
+/// `s` padded with spaces (or cut) to exactly `w` columns.
+pub fn pad(s: &str, w: usize) -> String {
+    let t = fit(s, w);
+    let n = width(&t);
+    t + &" ".repeat(w.saturating_sub(n))
+}
+
+/// Daemon text for a cell: every control or reordering character (as
+/// [`crate::shell::unsafe_char`]) shown as U+FFFD, so it can neither
+/// break a row nor reorder it. For drawing only: what is sent is the
+/// daemon's text as it came.
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if crate::shell::unsafe_char(c) {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// [`clean`], then [`fit`].
+pub fn show(s: &str, w: usize) -> String {
+    fit(&clean(s), w)
 }

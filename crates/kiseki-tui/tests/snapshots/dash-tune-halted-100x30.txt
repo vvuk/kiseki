@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● HALTED   hotend 62/0  bed 39/0  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+  HALTED  emergency stop (api) · type `recover` once the cause is fixed                             
+╭ Live tune ─────────────────────────────────────╮╭ Temperatures ───────────────────────── seen 3m ╮
+│ ▸ Z offset   +0.000 mm   step 0.01             ││   heater      now  target  power               │
+│   speed         100 %  ██████▊░░░░░░░░░░░░░░░  ││ ▸■ hotend    61.7°      0°  ░░░░░░░░░░░░░   0% │
+│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  ││  ■ bed       39.4°      0°  ░░░░░░░░░░░░░   0% │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││                                                │
+│                                                ││ 100│         ⢀⣀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ │
+│ Minus is closer to the bed. Changes apply from ││ 50 │         ⠐⠚⠉⠒⠒⠒⠒⠒⠒⠒⠋⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ │
+│ the next planned move, also while printing; a  ││    └────────────────────────────────────────── │
+│ job sets speed and flow to 100 % when it       ││  -4m                                       now │
+│ starts and ends.                               ││ set target: The machine is faulted: Recover    │
+│ Pressure advance in force is not served        ││ first (Machine panel or the banner)…           │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  ↑↓  heater   t  set target   o  all off…      │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭ Fans and outputs ──────────────────────────────╮╭ Objects ───────────────────────────────────────╮
+│ ▸ part       ░░░░░░░░░░░░░░░░░░░░░░░░    0%  … ││ no job                                         │
+│   hotend-fan ████████████████████████  100%  … ││                                                │
+│   chamber    ████████▍░░░░░░░░░░░░░░░   35%  … ││                                                │
+│                                                ││                                                │
+│ LEDs · read-only (K-895)                       ││                                                │
+│   strip      neopixel ■■■■■■■■■■               ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│ off: The machine is faulted: Recover first     ││ exclude: No object picked                      │
+│ (Machine panel or the banner)                  ││ read again: No job                             │
+│  ↑↓  fan   ←→  fan −/+10%   e  type value      ││  ↑↓  object   x  exclude…   g  read again      │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   Tab  next panel   z  zoom   :  command   ^\ ^\  stop   

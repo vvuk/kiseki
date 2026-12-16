@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-…  ● printing 15% · 5m left   hotend 62/60  bed 40/40                 STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Files ───────────────────────────────────────────────────────────────────────── 8 files · name ↑ ╮
+│ ▸ -rf --leading-dash.gcode                                                       1.0 kB          │
+│   benchy_0.2mm_PLA_MK3S_1h32m.gcode                                              3.5 MB          │
+│   cube.gcode                                                                      291 B printing │
+│   nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…      1.2 GB          │
+│   orca-exclude-object.gcode                                                     20.5 kB          │
+│   two  spaces  inside .gcode                                                     4.1 kB          │
+│   �edoc.gcode-bidi                                                                 77 B          │
+│   名 前 の 長 い フ ァ イ ル _日 本 語 .gcode                                               52.0 kB          │
+│                                                                                                  │
+│ directory /var/lib/kiseki/gcodes                                                                 │
+│ picked    -rf --leading-dash.gcode  1024 bytes                                                   │
+│ Modified time, print time, filament and thumbnail are not served (K-894).                        │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│ off: A job is printing: one at a time                                                            │
+│  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   /  search   s  sort         │
+│  g  list again                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…   u  upload…   /  search   ^\ ^\  stop       

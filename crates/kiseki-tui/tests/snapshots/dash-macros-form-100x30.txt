@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Files ─────────────────────── 8 files · name ↑ ╮╭ Macros ────────────────────── 4 · 1 hidden (z) ╮
+│ ▸ -rf --leading-dash.gco…      1.0 kB          ││ filament                                       │
+│   benchy_0.2mm_PLA_MK3S_…      3.5 MB          ││   LOAD_FILAMENT (1)  Heat and feed 100 mm of … │
+│   cube.gcode                    291 B          ││ print                                          │
+│   nnnnnnnnnnnnnnnnnnnnnn…      1.2 GB          ││   PRINT_END          Park, heaters off, motor… │
+│   orca-exclude-object.gc…     20.5 kB          ││ ▸ PRINT_START (3)    Heat, home and purge bef… │
+│   two  spaces  inside .g…      4.1 kB          ││ other                                          │
+│   �edoc.gcode-bidi               77 B          ││   PARK               Move to the back corner   │
+│   名 前 の 長 い フ ァ イ ル _日 …      52.0 kB          ││                                                │
+│                                                ││                                                │
+│                                                ││ run PRINT_START with:                          │
+│                                                ││   BED            65                            │
+│                                                ││ ▸ HOTEND         215                           │
+│                                                ││   MATERIAL       string, default PLA           │
+│                                                ││ ↑↓ parameter · empty: its default · Enter runs │
+│                                                │╰────────────────────────────────────────────────╯
+│                                                │╭ Job ─────────────────────────────────── no job ╮
+│                                                ││ no job                                         │
+│                                                ││ speed 100%  flow 100%                          │
+│                                                ││ start a print: `:print FILE`                   │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││ pause: No job is printing                      │
+│  ↑↓  file   PgUp/Dn  page   Enter  print       ││ resume, cancel: No job                         │
+│  d  delete…   u  upload…   /  search           ││  p  pause   r  resume   c  cancel…             │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+  Enter  run   ↑↓  parameter   Esc  leave it   ^\ ^\  stop                                          

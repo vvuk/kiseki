@@ -257,10 +257,10 @@ fn a_field_enter_after_its_key_became_disabled_sends_nothing() {
         "{:?}",
         f.error
     );
-    // Live again: the refused field is stale, its Enter refused until
-    // the text is edited; then it sends.
+    // Live again: the refused field is stale, its Enter (a new press, a
+    // second later) refused until the text is edited; then it sends.
     a.screen.state_fresh = true;
-    let r = a.handle(TermEvent::Key(Key::Enter), now);
+    let r = a.handle(TermEvent::Key(Key::Enter), now + Duration::from_secs(1));
     assert!(!is_send(&r), "a refused field sent without an edit: {r:?}");
     let e = a.screen.field.as_ref().unwrap().error.clone().unwrap();
     assert!(e.contains("edit the value"), "{e}");

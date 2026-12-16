@@ -11,9 +11,10 @@
 //! field are drawn on the focused panel's last rows.
 
 use crate::ask::Question;
-use crate::field::Field;
+use crate::field::{Field, FieldKind};
 use crate::panel::{self, Cx, Effect, KeyHint, KeyId, Panel, PanelId, View};
 use crate::panels;
+use crate::shell::Tab;
 use crate::theme::{self, Theme};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -27,30 +28,131 @@ pub const THREE: (u16, u16) = (140, 32);
 /// Two columns from this size.
 pub const TWO: (u16, u16) = (100, 28);
 
-/// The Dashboard's panels, the focus and the zoom.
+/// How a tab's panels sit in columns: the columns' relative widths, and
+/// in each the panels (by index) with their relative heights. A hidden
+/// panel's share goes to the others of its column.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arrange {
+    /// The columns' relative widths.
+    pub widths: Vec<u32>,
+    /// Each column's panels: (index, relative height).
+    pub cols: Vec<Vec<(usize, u32)>>,
+}
+
+/// A tab of panels: its panels, the focus and the zoom.
 pub struct Dash {
+    /// The tab.
+    pub tab: Tab,
     /// In focus order (three-column order).
     pub panels: Vec<Box<dyn Panel>>,
     /// The focused panel.
     pub focus: usize,
     /// The focused panel fills the content area in its advanced form.
     pub zoom: bool,
+    /// Panels drawn in their advanced form in the tab's layout too (the
+    /// Tune tab's Live tune, the Machine tab's Machine).
+    pub advanced: Vec<PanelId>,
+    /// Which panels were shown at the last [`Dash::sync`] (focus skips
+    /// the hidden ones).
+    pub shown: Vec<bool>,
+    three: Arrange,
+    two: Arrange,
 }
 
 impl Default for Dash {
     fn default() -> Dash {
-        Dash {
-            panels: panels::dashboard(),
-            focus: 0,
-            zoom: false,
-        }
+        Dash::of(Tab::Dashboard)
+    }
+}
+
+fn arr(widths: &[u32], cols: &[&[(usize, u32)]]) -> Arrange {
+    Arrange {
+        widths: widths.to_vec(),
+        cols: cols.iter().map(|c| c.to_vec()).collect(),
     }
 }
 
 impl Dash {
+    /// The panels of tab `t` (none for a tab without panels).
+    pub fn of(t: Tab) -> Dash {
+        let (panels, advanced, three, two) = match t {
+            Tab::Tune => (
+                panels::tune_tab(),
+                vec![PanelId::Tune],
+                arr(&[1, 1, 1], &[&[(0, 1), (1, 1)], &[(2, 1)], &[(3, 1)]]),
+                arr(&[1, 1], &[&[(0, 1), (1, 1)], &[(2, 1), (3, 1)]]),
+            ),
+            Tab::Files => (
+                panels::files_tab(),
+                vec![],
+                arr(&[3, 2, 2], &[&[(0, 1)], &[(1, 1)], &[(2, 1)]]),
+                arr(&[1, 1], &[&[(0, 1)], &[(1, 3), (2, 2)]]),
+            ),
+            Tab::Machine => (
+                panels::machine_tab(),
+                vec![PanelId::Machine],
+                arr(&[2, 1], &[&[(0, 1)], &[(1, 1)]]),
+                arr(&[3, 2], &[&[(0, 1)], &[(1, 1)]]),
+            ),
+            Tab::Dashboard => (
+                panels::dashboard(),
+                vec![],
+                arr(
+                    &[1, 1, 1],
+                    &[
+                        &[(0, 1), (1, 1), (2, 1)],
+                        &[(3, 11), (4, 9)],
+                        &[(5, 3), (6, 2)],
+                    ],
+                ),
+                arr(
+                    &[1, 1],
+                    &[
+                        &[(0, 1), (1, 1), (2, 1)],
+                        &[(3, 45), (4, 30), (5, 30), (6, 25)],
+                    ],
+                ),
+            ),
+            _ => (Vec::new(), vec![], arr(&[], &[]), arr(&[], &[])),
+        };
+        let n = panels.len();
+        Dash {
+            tab: t,
+            panels,
+            focus: 0,
+            zoom: false,
+            advanced,
+            shown: vec![true; n],
+            three,
+            two,
+        }
+    }
+
+    /// The view of panel `i`: zoomed when it is focused and zoomed, or
+    /// drawn advanced on this tab.
+    pub fn view_of(&self, i: usize) -> View {
+        let adv = self
+            .panels
+            .get(i)
+            .is_some_and(|p| self.advanced.contains(&p.id()));
+        if (self.zoom && i == self.focus) || adv {
+            View::Zoomed
+        } else {
+            View::Basic
+        }
+    }
+
     /// The focused panel's view.
     pub fn view(&self) -> View {
-        if self.zoom { View::Zoomed } else { View::Basic }
+        self.view_of(self.focus)
+    }
+
+    /// The view of the panel `id` (basic when it is not on this tab).
+    pub fn view_of_id(&self, id: PanelId) -> View {
+        self.panels
+            .iter()
+            .position(|p| p.id() == id)
+            .map_or(View::Basic, |i| self.view_of(i))
     }
 
     /// The focused panel.
@@ -63,11 +165,21 @@ impl Dash {
         self.panels.iter_mut().find(|p| p.id() == id)
     }
 
-    /// Focus the next (`+1`) or previous (`-1`) panel.
+    /// The panel `id`.
+    pub fn panel(&self, id: PanelId) -> Option<&dyn Panel> {
+        self.panels.iter().find(|p| p.id() == id).map(|p| &**p)
+    }
+
+    /// Focus the next (`+1`) or previous (`-1`) shown panel.
     pub fn step(&mut self, d: isize) {
         let n = self.panels.len() as isize;
-        if n > 0 {
-            self.focus = (self.focus as isize + d).rem_euclid(n) as usize;
+        let mut f = self.focus as isize;
+        for _ in 0..n {
+            f = (f + d).rem_euclid(n);
+            if self.shown.get(f as usize).copied().unwrap_or(true) {
+                self.focus = f as usize;
+                return;
+            }
         }
     }
 
@@ -76,6 +188,55 @@ impl Dash {
         if let Some(i) = self.panels.iter().position(|p| p.id() == id) {
             self.focus = i;
         }
+    }
+
+    /// Note which panels are shown now; a hidden focused panel gives the
+    /// focus to the next shown one (and its zoom ends).
+    pub fn sync(&mut self, cx: &Cx) {
+        for i in 0..self.panels.len() {
+            let v = self.view_of(i);
+            if let Some(p) = self.panels.get_mut(i) {
+                p.sync(cx, v);
+            }
+        }
+        self.shown = self.panels.iter().map(|p| p.shown(cx)).collect();
+        if !self.shown.get(self.focus).copied().unwrap_or(true) {
+            self.zoom = false;
+            self.step(1);
+        }
+    }
+
+    /// The panels' rectangles in `area` of a terminal of `term` columns
+    /// and rows, by panel index (`None`: hidden); `None` when the terminal
+    /// is too small for a layout this stage builds.
+    pub fn layout(&self, area: Rect, term: (u16, u16), cx: &Cx) -> Option<Vec<Option<Rect>>> {
+        let three = term.0 >= THREE.0 && term.1 >= THREE.1;
+        let two = term.0 >= TWO.0 && term.1 >= TWO.1;
+        if self.panels.is_empty() || !(three || two) {
+            return None;
+        }
+        let a = if three { &self.three } else { &self.two };
+        let shown: Vec<bool> = self.panels.iter().map(|p| p.shown(cx)).collect();
+        let mut out = vec![None; self.panels.len()];
+        let tw: u32 = a.widths.iter().sum();
+        let cols = Layout::horizontal(a.widths.iter().map(|w| Constraint::Ratio(*w, tw.max(1))))
+            .split(area);
+        for (c, col) in cols.iter().zip(&a.cols) {
+            let vis: Vec<(usize, u32)> = col
+                .iter()
+                .copied()
+                .filter(|(i, _)| shown.get(*i).copied().unwrap_or(false))
+                .collect();
+            let th: u32 = vis.iter().map(|x| x.1).sum();
+            let rows = Layout::vertical(vis.iter().map(|(_, h)| Constraint::Ratio(*h, th.max(1))))
+                .split(*c);
+            for ((i, _), r) in vis.iter().zip(rows.iter()) {
+                if let Some(o) = out.get_mut(*i) {
+                    *o = Some(*r);
+                }
+            }
+        }
+        Some(out)
     }
 }
 
@@ -91,12 +252,16 @@ pub enum Press {
 }
 
 /// The footer is the dispatch: `k` goes to the focused panel only when
-/// its table lists it, and acts only when enabled.
+/// its table lists it, and acts only when enabled. A hidden panel takes
+/// no key.
 pub fn press(d: &mut Dash, k: KeyId, cx: &Cx) -> Press {
     let view = d.view();
     let Some(p) = d.panels.get_mut(d.focus) else {
         return Press::NotListed;
     };
+    if !p.shown(cx) {
+        return Press::NotListed;
+    }
     let keys = p.keys(cx, view);
     match panel::find(&keys, k) {
         None => Press::NotListed,
@@ -106,42 +271,6 @@ pub fn press(d: &mut Dash, k: KeyId, cx: &Cx) -> Press {
             ..
         }) => Press::Disabled(format!("{}: {why}", label.trim_end_matches('…'))),
         Some(_) => Press::Acted(Box::new(p.act(k, cx, view))),
-    }
-}
-
-/// The panels' rectangles in `area` of a terminal of `term` columns and
-/// rows, in the panels' order (`None`: the terminal is too small for a
-/// layout this stage builds).
-pub fn layout(area: Rect, term: (u16, u16), n: usize) -> Option<Vec<Rect>> {
-    let three = term.0 >= THREE.0 && term.1 >= THREE.1;
-    let two = term.0 >= TWO.0 && term.1 >= TWO.1;
-    if n != 6 || !(three || two) {
-        return None;
-    }
-    let thirds = [Constraint::Ratio(1, 3); 3];
-    if three {
-        let c = Layout::horizontal([
-            Constraint::Ratio(1, 3),
-            Constraint::Ratio(1, 3),
-            Constraint::Ratio(1, 3),
-        ])
-        .split(area);
-        let left = Layout::vertical(thirds).split(c[0]);
-        let right =
-            Layout::vertical([Constraint::Ratio(3, 5), Constraint::Ratio(2, 5)]).split(c[2]);
-        Some(vec![left[0], left[1], left[2], c[1], right[0], right[1]])
-    } else {
-        let c = Layout::horizontal([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).split(area);
-        let left = Layout::vertical(thirds).split(c[0]);
-        let right = Layout::vertical([
-            Constraint::Percentage(45),
-            Constraint::Percentage(30),
-            Constraint::Percentage(25),
-        ])
-        .split(c[1]);
-        Some(vec![
-            left[0], left[1], left[2], right[0], right[1], right[2],
-        ])
     }
 }
 
@@ -159,32 +288,40 @@ pub struct Over<'a> {
 pub fn draw(buf: &mut Buffer, area: Rect, d: &Dash, cx: &Cx, over: &Over) -> Option<Position> {
     let th = cx.th;
     let term = (buf.area.width, buf.area.height);
+    let rects = d.layout(area, term, cx);
     if d.zoom
-        && layout(area, term, d.panels.len()).is_some()
-        && let Some(p) = d.focused()
+        && rects.is_some()
+        && let Some(p) = d.focused().filter(|p| p.shown(cx))
     {
         return draw_panel(buf, area, p, cx, View::Zoomed, true, over);
     }
-    let Some(rects) = layout(area, term, d.panels.len()) else {
-        too_small(buf, area, th);
+    let Some(rects) = rects else {
+        too_small(buf, area, th, d.tab);
         return None;
     };
     let mut cur = None;
     for (i, (p, r)) in d.panels.iter().zip(rects).enumerate() {
-        let c = draw_panel(buf, r, &**p, cx, View::Basic, i == d.focus, over);
+        let Some(r) = r else { continue };
+        let c = draw_panel(buf, r, &**p, cx, d.view_of(i), i == d.focus, over);
         cur = cur.or(c);
     }
     cur
 }
 
-fn too_small(buf: &mut Buffer, area: Rect, th: &Theme) {
-    let inner = panel::frame(buf, area, th, "Dashboard", None, false);
+fn too_small(buf: &mut Buffer, area: Rect, th: &Theme, tab: Tab) {
+    let inner = panel::frame(buf, area, th, tab.names().0, None, false);
     Paragraph::new(vec![
         Line::raw(""),
         Line::styled(
             format!(
-                "The Dashboard needs a terminal of at least {} x {}.",
-                TWO.0, TWO.1
+                "The {} needs a terminal of at least {} x {}.",
+                if tab == Tab::Dashboard {
+                    "Dashboard".to_string()
+                } else {
+                    format!("{} tab", tab.names().0)
+                },
+                TWO.0,
+                TWO.1
             ),
             th.bold(th.fg(theme::TEXT)),
         ),
@@ -248,7 +385,7 @@ fn draw_panel(
     let bottom = if let Some(q) = q {
         question_lines(q, th, cx.now, w).len() as u16
     } else if let Some(f) = f {
-        field_lines(f, th, w).len() as u16
+        field_lines(f, th, w).0.len() as u16
     } else {
         panel::key_lines_max(&keys, th, focused, w, max_why).len() as u16
     };
@@ -320,20 +457,119 @@ fn question_lines(q: &Question, th: &Theme, now: Instant, w: usize) -> Vec<Line<
 }
 
 fn field_label(f: &Field) -> String {
-    format!(
-        "{} ({}): ",
-        f.spec.label,
-        crate::numbers::range_text(&f.spec)
-    )
+    match &f.kind {
+        FieldKind::Number => format!(
+            "{} ({}): ",
+            f.spec.label,
+            crate::numbers::range_text(&f.spec)
+        ),
+        FieldKind::Text { .. } => format!("{}: ", f.spec.label),
+        FieldKind::Form { .. } => String::new(),
+    }
 }
 
-/// The field's rows at `w` columns: the label and the text, then the
-/// refusal (word-wrapped) or the keys.
-fn field_lines(f: &Field, th: &Theme, w: usize) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(vec![
-        Span::styled(field_label(f), th.fg(theme::TEXT_2)),
-        Span::styled(f.text.clone(), th.bold(th.fg(theme::TEXT))),
-    ])];
+/// The last columns of `t` that fit in `w` (a long path shows its end,
+/// where the cursor is), with "…" first when cut.
+fn tail(t: &str, w: usize) -> String {
+    if panel::width(t) <= w {
+        return t.to_string();
+    }
+    let mut out: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in t.chars().rev() {
+        let cw = panel::width(c.encode_utf8(&mut [0; 4]));
+        if used + cw > w {
+            break;
+        }
+        out.push(c);
+        used += cw;
+    }
+    std::iter::once('…').chain(out.into_iter().rev()).collect()
+}
+
+/// A form row: the parameter, its kind and range or default, its value.
+fn param_row(
+    p: &kiseki_api::MacroParamInfo,
+    v: &str,
+    on: bool,
+    th: &Theme,
+    w: usize,
+) -> Line<'static> {
+    let mut about = p.ty.clone();
+    if p.required {
+        about += ", required";
+    } else if let Some(d) = &p.default {
+        about += &format!(", default {d}");
+    }
+    if p.ty == "number" {
+        let spec = crate::macros::macro_spec(p);
+        about += &format!(", {}", crate::numbers::range_text(&spec));
+    }
+    let name = panel::show(&p.name, 14);
+    let head = format!("{} {:<14} ", if on { "▸" } else { " " }, name);
+    let hw = panel::width(&head);
+    let room = w.saturating_sub(hw);
+    let val = if on {
+        tail(v, room.saturating_sub(1))
+    } else {
+        panel::fit(v, room)
+    };
+    let mut spans = vec![
+        Span::styled(
+            head,
+            if on {
+                th.bold(th.fg(theme::ACCENT_TEXT))
+            } else {
+                th.fg(theme::TEXT_2)
+            },
+        ),
+        Span::styled(val.clone(), th.bold(th.fg(theme::TEXT))),
+    ];
+    if v.is_empty() {
+        spans.push(Span::styled(panel::show(&about, room), th.dim()));
+    }
+    Line::from(spans)
+}
+
+/// The field's rows at `w` columns (the label and the text; a form: its
+/// heading and a row per parameter), then the refusal (word-wrapped), the
+/// stale note or the keys; and where the cursor goes (row, column).
+fn field_lines(f: &Field, th: &Theme, w: usize) -> (Vec<Line<'static>>, (usize, usize)) {
+    let mut lines = Vec::new();
+    let mut cur = (0, 0);
+    match &f.kind {
+        FieldKind::Form { m, .. } => {
+            lines.push(Line::styled(
+                panel::show(&format!("run {} with:", m.name), w),
+                th.bold(th.fg(theme::TEXT)),
+            ));
+            for (i, (p, v)) in f.rows().into_iter().enumerate() {
+                let on = i == f.cur();
+                lines.push(param_row(p, v, on, th, w));
+                if on {
+                    let name_w = 2 + 15;
+                    let room = w.saturating_sub(name_w + 1);
+                    cur = (lines.len() - 1, name_w + panel::width(&tail(v, room)));
+                    if let Some(d) = &p.description {
+                        lines.push(Line::styled(
+                            format!("    {}", panel::show(d, w.saturating_sub(4))),
+                            th.dim(),
+                        ));
+                    }
+                }
+            }
+        }
+        _ => {
+            let label = field_label(f);
+            let lw = panel::width(&label);
+            let shown = tail(&f.text, w.saturating_sub(lw + 1));
+            cur = (0, lw + panel::width(&shown));
+            lines.push(Line::from(vec![
+                Span::styled(label, th.fg(theme::TEXT_2)),
+                Span::styled(shown, th.bold(th.fg(theme::TEXT))),
+            ]));
+        }
+    }
     match &f.error {
         Some(e) => {
             for l in panel::wrap_words(&format!("refused, nothing sent: {e}"), w) {
@@ -346,18 +582,31 @@ fn field_lines(f: &Field, th: &Theme, w: usize) -> Vec<Line<'static>> {
                     lines.push(Line::styled(l, th.bold(th.fg(theme::WARN))));
                 }
             }
-            None => lines.push(Line::styled("Enter sets · Esc leaves it", th.dim())),
+            None => lines.push(Line::styled(
+                match &f.kind {
+                    FieldKind::Form { .. } => {
+                        "↑↓ parameter · empty: its default · Enter runs · Esc leaves it"
+                    }
+                    FieldKind::Text { live: true, .. } => {
+                        "filters as you type · Enter keeps it · Esc clears it"
+                    }
+                    FieldKind::Text { .. } => "Enter sends · Esc leaves it",
+                    FieldKind::Number => "Enter sets · Esc leaves it",
+                },
+                th.dim(),
+            )),
         },
     }
-    lines
+    (lines, cur)
 }
 
 fn draw_field(buf: &mut Buffer, r: Rect, f: &Field, th: &Theme) -> Position {
     buf.set_style(r, th.on(theme::TEXT, theme::SURFACE_2));
-    let lw = field_label(f).chars().count() as u16;
-    let lines = field_lines(f, th, r.width as usize);
-    let skip = lines.len().saturating_sub(r.height as usize);
+    let (lines, (cy, cx)) = field_lines(f, th, r.width as usize);
+    // The rows that do not fit: from the top, but never the edited one.
+    let skip = lines.len().saturating_sub(r.height as usize).min(cy);
     Paragraph::new(lines[skip..].to_vec()).render(r, buf);
-    let x = (r.x + lw + f.text.chars().count() as u16).min(r.right().saturating_sub(1));
-    Position::new(x, r.y)
+    let x = (r.x as usize + cx).min(r.right().saturating_sub(1) as usize) as u16;
+    let y = (r.y as usize + cy - skip).min(r.bottom().saturating_sub(1) as usize) as u16;
+    Position::new(x, y)
 }

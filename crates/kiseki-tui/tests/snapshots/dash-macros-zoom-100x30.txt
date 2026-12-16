@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Macros ─────────────────────────────────────────────────────────────────────────────────────── 5 ╮
+│ filament                                                                                         │
+│ ▸ LOAD_FILAMENT (1)  Heat and feed 100 mm of filament                                            │
+│ print                                                                                            │
+│   PRINT_END          Park, heaters off, motors off                                               │
+│   PRINT_START (3)    Heat, home and purge before a print                                         │
+│   _PURGE_LINE        (hidden) Used by PRINT_START                                                │
+│ other                                                                                            │
+│   PARK               Move to the back corner                                                     │
+│                                                                                                  │
+│ LOAD_FILAMENT  Heat and feed 100 mm of filament                                                  │
+│ parameters: TEMP (* required)                                                                    │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│  ↑↓  macro   Enter  run (form)   g  read again                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  macro   Enter  run (form)   g  read again   Esc  back   :  command   1-7  tabs   ^\ ^\  stop  

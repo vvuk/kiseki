@@ -2,8 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A number field (a heater target, a jog step, a factor): it owns the
-//! keyboard while open (Ctrl-\ excepted, which the input thread takes
+//! A field (a number: a heater target, a jog step, a factor; text: a
+//! local path to upload, a search; a macro's parameters as a form): it
+//! owns the keyboard while open (Ctrl-\ excepted, which the input thread takes
 //! before anything else). Enter reads the text with the one parser
 //! ([`crate::numbers`]); a text that does not parse is refused with the
 //! parser's message, the field stays open and nothing is sent. Esc
@@ -12,11 +13,13 @@
 //! refused until the text is edited (the value was typed for a state that
 //! is gone), and it says so.
 
-use crate::numbers::{NumSpec, parse_num};
+use crate::macros::macro_line;
+use crate::numbers::{Empty, NumSpec, parse_num};
 use crate::panel::{KeyId, PanelId};
+use kiseki_api::MacroInfo;
 use kiseki_cli::editor::Key;
 
-/// What the number is for (the panel that opened the field acts on it).
+/// What the field is for (the panel that opened it acts on it).
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldUse {
     /// A heater's target, by name.
@@ -27,21 +30,60 @@ pub enum FieldUse {
     Factor(bool),
     /// A fan's duty, by name (object id `fans.<name>`).
     Fan(String),
+    /// A local file to upload (a path, typed).
+    Upload,
+    /// The Files panel's search (live: never sends).
+    Search,
+    /// A macro's parameters (the form); the line it gives.
+    Macro(String),
 }
 
-/// The longest text a field takes.
+/// What kind of text the field takes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FieldKind {
+    /// A number, read by the field's [`NumSpec`] (at most [`FIELD_MAX`]
+    /// characters).
+    Number,
+    /// Text of at most `max` characters, sent as typed. `live`: every
+    /// edit is given to the panel at once (a search); it never sends.
+    Text {
+        /// The longest text taken.
+        max: usize,
+        /// A search: given to the panel at every edit.
+        live: bool,
+    },
+    /// A macro's parameters, one row each ([`PARAM_MAX`] characters);
+    /// `text` is the row being edited. Enter writes the call
+    /// ([`macro_line`]).
+    Form {
+        /// The macro.
+        m: Box<MacroInfo>,
+        /// Each parameter's text (the edited row's is in `text`).
+        vals: Vec<String>,
+        /// The row being edited.
+        cur: usize,
+    },
+}
+
+/// The longest text a number field takes.
 pub const FIELD_MAX: usize = 16;
 
-/// An open number field.
+/// The longest local path the upload field takes.
+pub const PATH_MAX: usize = 1024;
+
+/// The longest value of one macro parameter.
+pub const PARAM_MAX: usize = 255;
+
+/// An open field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     /// The panel it belongs to.
     pub panel: PanelId,
-    /// What it reads.
+    /// What it reads (a number field); its label names every field.
     pub spec: NumSpec,
-    /// What the number is for.
+    /// What the field is for.
     pub what: FieldUse,
-    /// The text typed.
+    /// The text typed (a form: the row being edited).
     pub text: String,
     /// Why the last Enter was refused.
     pub error: Option<String>,
@@ -53,6 +95,8 @@ pub struct Field {
     over: bool,
     /// Stale (why, as the field shows it): Enter is refused until an edit.
     pub stale: Option<String>,
+    /// Number, text or a macro's form.
+    pub kind: FieldKind,
 }
 
 /// What a key did to the field.
@@ -64,10 +108,26 @@ pub enum FieldStep {
     Cancel,
     /// Enter with a number that parsed (`None`: empty and optional).
     Done(Option<f64>),
+    /// Enter on a text field or a form: the text (a form: the macro's
+    /// call line).
+    Text(String),
+}
+
+/// A label-only spec (text fields use the label alone).
+fn label_spec(label: &str) -> NumSpec {
+    NumSpec {
+        label: label.into(),
+        unit: "",
+        min: f64::NEG_INFINITY,
+        max: f64::INFINITY,
+        min_exclusive: false,
+        signed: true,
+        empty: Empty::Absent,
+    }
 }
 
 impl Field {
-    /// A field for `what`, read by `spec`, prefilled with `text`.
+    /// A number field for `what`, read by `spec`, prefilled with `text`.
     pub fn new(panel: PanelId, spec: NumSpec, what: FieldUse, text: &str) -> Field {
         Field {
             panel,
@@ -78,55 +138,175 @@ impl Field {
             origin: None,
             over: false,
             stale: None,
+            kind: FieldKind::Number,
         }
     }
 
+    /// A text field labelled `label`, of at most `max` characters; `live`:
+    /// a search (every edit goes to the panel, nothing is sent).
+    pub fn text(panel: PanelId, label: &str, what: FieldUse, max: usize, live: bool) -> Field {
+        Field {
+            kind: FieldKind::Text { max, live },
+            ..Field::new(panel, label_spec(label), what, "")
+        }
+    }
+
+    /// The form of macro `m`'s parameters (empty rows: the defaults).
+    pub fn form(panel: PanelId, m: &MacroInfo) -> Field {
+        Field {
+            kind: FieldKind::Form {
+                vals: vec![String::new(); m.params.len()],
+                m: Box::new(m.clone()),
+                cur: 0,
+            },
+            ..Field::new(
+                panel,
+                label_spec(&m.name),
+                FieldUse::Macro(m.name.clone()),
+                "",
+            )
+        }
+    }
+
+    /// The longest text the field (its edited row) takes.
+    pub fn max(&self) -> usize {
+        match &self.kind {
+            FieldKind::Number => FIELD_MAX,
+            FieldKind::Text { max, .. } => *max,
+            FieldKind::Form { .. } => PARAM_MAX,
+        }
+    }
+
+    /// A search: edits go to the panel, Enter keeps it, nothing is sent.
+    pub fn live(&self) -> bool {
+        matches!(self.kind, FieldKind::Text { live: true, .. })
+    }
+
     /// The state the value was typed for is gone (`why`, a whole note):
-    /// Enter is refused until the text is edited.
+    /// Enter is refused until the text is edited. A search is never
+    /// stale (it sends nothing).
     pub fn mark_stale(&mut self, why: String) {
-        self.stale = Some(why);
+        if !self.live() {
+            self.stale = Some(why);
+        }
+    }
+
+    /// A form's rows: (parameter, its text), the edited one's from
+    /// `text`.
+    pub fn rows(&self) -> Vec<(&kiseki_api::MacroParamInfo, &str)> {
+        match &self.kind {
+            FieldKind::Form { m, vals, cur } => m
+                .params
+                .iter()
+                .zip(vals)
+                .enumerate()
+                .map(|(i, (p, v))| {
+                    (
+                        p,
+                        if i == *cur {
+                            self.text.as_str()
+                        } else {
+                            v.as_str()
+                        },
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The form's row being edited (0 otherwise).
+    pub fn cur(&self) -> usize {
+        match &self.kind {
+            FieldKind::Form { cur, .. } => *cur,
+            _ => 0,
+        }
+    }
+
+    /// Move the form to row `to` (the text of the row left is kept).
+    fn go(&mut self, to: isize) {
+        if let FieldKind::Form { vals, cur, .. } = &mut self.kind {
+            let n = vals.len() as isize;
+            if n == 0 {
+                return;
+            }
+            let next = (*cur as isize + to).rem_euclid(n) as usize;
+            if let Some(v) = vals.get_mut(*cur) {
+                *v = std::mem::take(&mut self.text);
+            }
+            *cur = next;
+            self.text = vals.get(next).cloned().unwrap_or_default();
+            self.over = false;
+        }
+    }
+
+    fn edited(&mut self) {
+        self.error = None;
+        self.over = false;
+        self.stale = None;
+    }
+
+    /// What Enter gives (or why not).
+    fn enter(&mut self) -> Result<FieldStep, String> {
+        match &mut self.kind {
+            FieldKind::Number => parse_num(&self.text, &self.spec).map(FieldStep::Done),
+            FieldKind::Text { .. } => Ok(FieldStep::Text(self.text.clone())),
+            FieldKind::Form { m, vals, cur } => {
+                if let Some(v) = vals.get_mut(*cur) {
+                    v.clone_from(&self.text);
+                }
+                macro_line(m, vals).map(FieldStep::Text)
+            }
+        }
     }
 
     /// A key.
     pub fn key(&mut self, k: Key) -> FieldStep {
+        let max = self.max();
         match k {
             Key::Esc => return FieldStep::Cancel,
             Key::Enter if self.stale.is_some() => self.error = self.stale.clone(),
             Key::Enter if self.over => {
                 self.error = Some(format!(
-                    "at most {FIELD_MAX} characters: a character typed was left out"
+                    "at most {max} characters: a character typed was left out"
                 ));
             }
-            Key::Enter => match parse_num(&self.text, &self.spec) {
-                Ok(v) => return FieldStep::Done(v),
+            Key::Enter => match self.enter() {
+                Ok(s) => return s,
                 Err(e) => self.error = Some(e),
             },
+            Key::Up => self.go(-1),
+            Key::Down | Key::Tab => self.go(1),
             Key::Backspace => {
                 self.text.pop();
-                self.error = None;
-                self.over = false;
-                self.stale = None;
+                self.edited();
             }
             Key::Ctrl('u') => {
                 self.text.clear();
-                self.error = None;
-                self.over = false;
-                self.stale = None;
+                self.edited();
             }
-            Key::Char(c) if !c.is_control() && self.text.chars().count() < FIELD_MAX => {
+            Key::Char(c) if !c.is_control() && self.text.chars().count() < max => {
                 self.text.push(c);
                 self.error = None;
                 self.stale = None;
             }
-            // Never cut silently: the 17th character is refused with a
-            // word, the text stays as it was.
+            // Never cut silently: a character past the longest is refused
+            // with a word, the text stays as it was.
             Key::Char(c) if !c.is_control() => {
-                self.error = Some(format!("at most {FIELD_MAX} characters"));
+                self.error = Some(format!("at most {max} characters"));
                 self.over = true;
             }
             _ => {}
         }
         FieldStep::Edit
+    }
+
+    /// A pasted line: its characters typed (control characters left
+    /// out), as an edit.
+    pub fn paste(&mut self, t: &str) {
+        for c in t.chars().filter(|c| !c.is_control()) {
+            self.key(Key::Char(c));
+        }
     }
 }
 

@@ -5,8 +5,10 @@
 //! `ks tui`: starts `ks-tui` (crate `kiseki-tui`), the full-screen front
 //! end, in place of `ks` (docs/proposals/tui-proposal.md section 3.5). It
 //! is looked for next to `ks`, then on `PATH`; `--socket` is passed on
-//! when `ks` was given one.
+//! when `ks` was given one, and `--http`, `--token`, `--token-file` when
+//! `ks tui` was.
 
+use crate::cli::TuiArgs;
 use crate::client::{Fail, Res};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -37,12 +39,23 @@ pub fn find(exe: Option<&Path>, path: Option<&OsStr>) -> Option<PathBuf> {
     })
 }
 
-/// The arguments `ks-tui` gets.
-pub fn args(sock: Option<&Path>) -> Vec<OsString> {
-    match sock {
-        Some(s) => vec!["--socket".into(), s.as_os_str().to_owned()],
-        None => Vec::new(),
+/// The arguments `ks-tui` gets: `--socket` when `ks` was given one, and
+/// `--http`, `--token`, `--token-file` when `ks tui` was.
+pub fn args(sock: Option<&Path>, a: &TuiArgs) -> Vec<OsString> {
+    let mut v: Vec<OsString> = Vec::new();
+    if let Some(s) = sock {
+        v.extend(["--socket".into(), s.as_os_str().to_owned()]);
     }
+    if let Some(h) = &a.http {
+        v.extend(["--http".into(), h.into()]);
+    }
+    if let Some(t) = &a.token {
+        v.extend(["--token".into(), t.into()]);
+    }
+    if let Some(f) = &a.token_file {
+        v.extend(["--token-file".into(), f.as_os_str().to_owned()]);
+    }
+    v
 }
 
 /// The `ks-tui` at `p` is this build's version: its `--version` says
@@ -78,7 +91,7 @@ pub fn check_version(p: &Path) -> Res {
 /// `ks tui`: refused (exit 64) without a terminal; else `ks-tui` replaces
 /// this process (exit 1 when it is not found, is of another version, or
 /// cannot start).
-pub fn main(sock: Option<&Path>) -> Res<u8> {
+pub fn main(sock: Option<&Path>, a: &TuiArgs) -> Res<u8> {
     use std::os::unix::process::CommandExt as _;
     if !crate::console::editor_terminal() {
         return Err(Fail::usage(
@@ -93,7 +106,7 @@ pub fn main(sock: Option<&Path>) -> Res<u8> {
     };
     check_version(&p)?;
     // Only returns on failure.
-    let e = std::process::Command::new(&p).args(args(sock)).exec();
+    let e = std::process::Command::new(&p).args(args(sock, a)).exec();
     Err(Fail::failed(format!("{}: {e}", p.display())))
 }
 
@@ -169,10 +182,52 @@ mod tests {
 
     #[test]
     fn the_socket_is_passed_on_when_given() {
-        assert!(args(None).is_empty());
+        let none = TuiArgs::default();
+        assert!(args(None, &none).is_empty());
         assert_eq!(
-            args(Some(Path::new("/run/k.sock"))),
+            args(Some(Path::new("/run/k.sock")), &none),
             vec![OsString::from("--socket"), OsString::from("/run/k.sock")]
+        );
+    }
+
+    /// Review finding 8 of TUI stage 2: `ks tui` passes the upload's
+    /// address and credential on, as `ks tui` parses them.
+    #[test]
+    fn the_upload_flags_are_passed_on() {
+        use clap::Parser as _;
+        let cli = crate::cli::Cli::try_parse_from([
+            "ks",
+            "tui",
+            "--http",
+            "10.0.0.2:8780",
+            "--token-file",
+            "/etc/k/token",
+        ])
+        .unwrap();
+        let a = match &cli.cmd {
+            crate::cli::Cmd::Tui(a) => a.clone(),
+            c => unreachable!("{c:?}"),
+        };
+        assert_eq!(
+            args(None, &a),
+            ["--http", "10.0.0.2:8780", "--token-file", "/etc/k/token"]
+                .map(OsString::from)
+                .to_vec()
+        );
+        let a = TuiArgs {
+            token: Some("t0k".into()),
+            ..TuiArgs::default()
+        };
+        assert_eq!(
+            args(Some(Path::new("/s")), &a),
+            ["--socket", "/s", "--token", "t0k"]
+                .map(OsString::from)
+                .to_vec()
+        );
+        // One credential only.
+        assert!(
+            crate::cli::Cli::try_parse_from(["ks", "tui", "--token", "a", "--token-file", "b"])
+                .is_err()
         );
     }
 }

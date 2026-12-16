@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+╭ Files ───────────────────────────────── 8 files · name ↑ ╮╭ Macros ──────────── 4 · 1 hidden (z) ╮╭ Job ───────────────────────── no job ╮
+│ ▸ -rf --leading-dash.gcode               1.0 kB          ││ filament                             ││ no job                               │
+│   benchy_0.2mm_PLA_MK3S_1h32m.gcode      3.5 MB          ││   LOAD_FILAMENT (1)  Heat and feed … ││ speed 100%  flow 100%                │
+│   cube.gcode                              291 B          ││ print                                ││ start a print: `:print FILE`         │
+│   nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn…      1.2 GB          ││   PRINT_END          Park, heaters … ││                                      │
+│   orca-exclude-object.gcode             20.5 kB          ││ ▸ PRINT_START (3)    Heat, home and… ││                                      │
+│   two  spaces  inside .gcode             4.1 kB          ││ other                                ││                                      │
+│   �edoc.gcode-bidi                         77 B          ││   PARK               Move to the ba… ││                                      │
+│   名 前 の 長 い フ ァ イ ル _日 本 語 .gcode       52.0 kB          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││ run PRINT_START with:                ││                                      │
+│                                                          ││   BED            65                  ││                                      │
+│                                                          ││ ▸ HOTEND         215                 ││ pause: No job is printing            │
+│  ↑↓  file   PgUp/Dn  page   Enter  print   d  delete…    ││   MATERIAL       string, default PLA ││ resume, cancel: No job               │
+│  u  upload…   /  search   s  sort   g  list again        ││ ↑↓ parameter · empty: its default ·  ││  p  pause   r  resume   c  cancel…   │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+  Enter  run   ↑↓  parameter   Esc  leave it   ^\ ^\  stop                                                                                  

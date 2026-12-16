@@ -24,10 +24,10 @@
 │ X ±1: X is not homed: home it first         ││    │⢀⣀⣀⡇⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⢀⡠⠴⠒⠒⠉⠉⠉⠒⠒⠒⠒⠒⠒⠒⠒ ││  f  follow                                  │
 │ Y ±1: Y is not homed: home it first…        ││    │  ⢠⠃              ⣀⡤⠔⠊⠁                │╰─────────────────────────────────────────────╯
 │  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1        ││    │  ⡎           ⣠⠴⠒⠉                     │╭ Machine ─────────────────────── devices 1/1 ╮
-│  h  home   [ ]  step   s  type step         ││    │ ⢠⠃      ⢀⡠⠴⠊⠉                         ││ ● main      btt-skr-mini-e3-v…              │
+│  h  home   [ ]  step   s  type step         ││    │ ⢠⠃      ⢀⡠⠴⠊⠉                         ││ ● main btt-skr-mini-e3-v3.0                 │
 ╰─────────────────────────────────────────────╯│    │ ⡸   ⣀⡠⠖⠋⠁                             ││ machine ready                               │
-╭ Live tune ──────────────────────────────────╮│    │⠠⠃⠔⠒⠋                                  ││ queue   idle (+0 waiting)                   │
-│ ▸ Z offset   +0.000 mm   step 0.01          ││    │                                       ││                                             │
+╭ Live tune ──────────────────────────────────╮│    │⠠⠃⠔⠒⠋                                  ││ homed   X○ Y○ Z○                            │
+│ ▸ Z offset   +0.000 mm   step 0.01          ││    │                                       ││ queue   idle (+0 waiting)                   │
 │   speed         100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
 │   flow          100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
 │   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││    │                                       ││                                             │

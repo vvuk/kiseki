@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Live tune ─────────────────────────────────────╮╭ Temperatures ───────────────────────── seen 1m ╮
+│ ▸ Z offset   +0.000 mm   step 0.01             ││   heater      now  target  power               │
+│   speed         100 %  ██████▊░░░░░░░░░░░░░░░  ││ ▸■ hotend    61.2°     60°  ░░░░░░░░░░░░░   0% │
+│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  ││  ■ bed       41.2°     40°  ░░░░░░░░░░░░░   0% │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││                                                │
+│                                                ││ 100│                                           │
+│ Minus is closer to the bed. Changes apply from ││    │             ⣀⣀⣀⣀⣀⣀      ⣀⣀⣀⣀⣀⣀      ⣀⣀⣀⣀⣀ │
+│ the next planned move, also while printing; a  ││ 50 │⠈⠉⠉⢀⡤⠒⠋⠉⠉⠉⠉⠉⠉⠁⠉⠉⠉⠉⠈⠉⠉⠉⠉⠉⠉⣀⣀⣀⣀⣀⣀⠉⠉⠉⠉⠉⠉⣀⣀⣀⣀⣀ │
+│ job sets speed and flow to 100 % when it       ││    │⢀⠤⠒⠁⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠁                 │
+│ starts and ends.                               ││ 0  │                                           │
+│ Pressure advance in force is not served        ││    └────────────────────────────────────────── │
+│ (K-893): set it on the console line,           ││  -2m                                       now │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  ↑↓  heater   t  set target   o  all off…      │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭ Fans and outputs ──────────────────────────────╮╭ Objects ───────────────────────────────────────╮
+│ ▸ part       ░░░░░░░░░░░░░░░░░░░░░░░░    0%  … ││ no job                                         │
+│   hotend-fan ████████████████████████  100%  … ││                                                │
+│   chamber    ████████▍░░░░░░░░░░░░░░░   35%  … ││                                                │
+│                                                ││                                                │
+│ LEDs · read-only (K-895)                       ││                                                │
+│   strip      neopixel ■■■■■■■■■■               ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││ exclude: No object picked                      │
+│                                                ││ read again: No job                             │
+│  ↑↓  fan   ←→  fan −/+10%   e  type value      ││  ↑↓  object   x  exclude…   g  read again      │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   Tab  next panel   z  zoom   :  command   ^\ ^\  stop   

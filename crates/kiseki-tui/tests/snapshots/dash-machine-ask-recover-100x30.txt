@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● HALTED   hotend 62/0  bed 39/0  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+  HALTED  emergency stop (api) · type `recover` once the cause is fixed                             
+╭ Machine ──────────────────────────────────── devices 1/1 ╮╭ Fans and outputs ────────────────────╮
+│ ● main btt-skr-mini-e3-v3.0                              ││ ▸ part       ░░░░░░░░░░░░░░░    0%   │
+│ machine faulted  emergency stop (api)                    ││   hotend-fan ███████████████  100%   │
+│ homed   X○ Y○ Z○  motors on/off: not served (K-896)      ││   chamber    █████▎░░░░░░░░░   35%   │
+│ queue   idle (+0 waiting)                                ││                                      │
+│ daemon  0.1.0 · instance dd71455cfbf0c025                ││ LEDs · read-only (K-895)             │
+│ latch   emergency stop latched                           ││   strip      neopixel ■■■■■■■■■■     │
+│ config                                                   ││                                      │
+│   configs/printers/ender3-skr-mini-test-fixture.kdl:231: ││                                      │
+│ 5: warning: heater `hotend`: a beta-only sensor model is ││                                      │
+│ exact only near its reference temperatures; expect       ││                                      │
+│ several °C error at 275 °C                               ││                                      │
+│     help: prefer a datasheet table type or `sensor-type  ││                                      │
+│ "points"` with three measured points                     ││                                      │
+│                                                          ││                                      │
+│ devices                                                  ││                                      │
+│   main                                                   ││                                      │
+│     clock 75.0 ppm ±7.8 µs, 128 samples; drivers         ││                                      │
+│ released or holding                                      ││                                      │
+│     link {"sent_messages":4120,"sent_bytes":28439,"rece… ││                                      │
+│ steppers                                                 ││                                      │
+│ Recover the machine? The fault latch is cleared; homing  ││ off: The machine is faulted: Recover │
+│ is lost and heaters stay off.                            ││ first (Machine panel or the banner)  │
+│  y  recover    n  or any other key: leave it             ││  ↑↓  fan   ←→  fan −/+10%            │
+│ withdrawn in 10 s                                        ││  e  type value                       │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
+  y  recover   any other key  leave it   ^\ ^\  stop                                                

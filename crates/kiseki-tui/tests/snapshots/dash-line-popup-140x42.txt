@@ -25,10 +25,10 @@
 │ (Machine panel or the banner)               ││    │         ⢸      ⢀⡤⠚                    ││  f  follow                                  │
 │  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1        ││    │         ⡜    ⣀⠴⠋                      │╰─────────────────────────────────────────────╯
 │  h  home   [ ]  step   s  type step         ││    │         ⡇  ⣠⠞⠁                        │╭ Machine ─────────────────────── devices 1/1 ╮
-╰─────────────────────────────────────────────╯│    │        ⢠⠃⡤⠊                           ││ ● main      btt-skr-mini-e3-v…              │
+╰─────────────────────────────────────────────╯│    │        ⢠⠃⡤⠊                           ││ ● main btt-skr-mini-e3-v3.0                 │
 ╭ Live tune ──────────────────────────────────╮│    │        ⠈⠉                             ││ machine faulted  emergency stop (api)       │
-│ ▸ Z offset   +0.000 mm   step 0.01          ││    │                                       ││ queue   idle (+0 waiting)                   │
-│   speed         100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│ ▸ Z offset   +0.000 mm   step 0.01          ││    │                                       ││ homed   X○ Y○ Z○                            │
+│   speed         100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││ queue   idle (+0 waiting)                   │
 │   flow          100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
 │   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││    │                                       ││                                             │
 │                                             ││ 0  │                                       ││                                             │

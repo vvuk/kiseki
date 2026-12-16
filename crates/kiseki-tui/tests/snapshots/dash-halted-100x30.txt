@@ -22,9 +22,9 @@
 │ ▸ Z offset   +0.000 mm   step 0.01             ││  f  follow                                     │
 │   speed         100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯
 │   flow          100 %  ██████▊░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
-│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││ ● main      btt-skr-mini-e3-v…                 │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││ ● main btt-skr-mini-e3-v3.0                    │
 │                                                ││ machine faulted  emergency stop (api)          │
-│                                                ││ queue   idle (+0 waiting)                      │
+│                                                ││ homed   X○ Y○ Z○                               │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  r  recover…   n  reconnect…                   │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
   p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   :  command   ^\ ^\  stop          

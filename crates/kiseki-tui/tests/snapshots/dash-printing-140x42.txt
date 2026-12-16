@@ -8,35 +8,35 @@
 │ speed 100%  flow 100%                       ││ 100│                                       ││                                             │
 │                                             ││    │                                       ││                                             │
 │                                             ││    │                                       ││                                             │
-│                                             ││    │                                       ││                                             │
-│                                             ││    │                                       ││                                             │
-│ off: The job is running, not paused         ││    │                                       ││                                             │
-│  p  pause   r  resume   c  cancel…          ││    │                                       ││                                             │
+│                                             ││    │⠤⠤⠤⠤⡤⠤⢤⣠⠒⠒⠦⠤⠤⠤⣀⠖⠒⠲⠤⠤⠤⣄⡴⠒⠒⠤⠤⠤⢄⡠⠒⠒⠦⠤⠤⢤⣠⠖ ││                                             │
+│                                             ││ 50 │  ⢠⠊                                   ││                                             │
+│ off: The job is running, not paused         ││    │⠒⢠⠊⠒⠒⠒⠒⠒⠒⠒⣀⣀⡤⠤⠔⠒⠒⠉⠉⠉⠉⠉⠉⠉⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒ ││                                             │
+│  p  pause   r  resume   c  cancel…          ││    │⣠⠎⣀⠤⠤⠖⠒⠚⠉⠉                             ││                                             │
 ╰─────────────────────────────────────────────╯│    │                                       ││                                             │
-╭ Toolhead ──────────────────────── step 1 mm ╮│    │                                       ││                                             │
-│ X    43.73  ● homed      ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢹ ││    │                                       ││                                             │
-│ Y    31.86  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││    │⣀⣀⣀⣀⢀⡀⣀⢠⠊⠓⠢⢤⣀⣀⣀⡞⠙⠲⠤⣀⡀⣀⡸⠉⠓⠦⠤⢤⣀⢠⠋⠓⠢⢤⣀⣀⢀⠎ ││                                             │
-│ Z     4.00  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││    │    ⡏⠈⠙⠚    ⠈⠉⠓⠁    ⠉⠑⠁    ⠈⠙⠊    ⠈⠉⠚  ││                                             │
-│                          ⡇ ⠄ ⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││    │   ⡸                                   ││                                             │
-│ step  0.1   1   10   50  ⡇ ⠄ ⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││ 50 │  ⢠⠃                                   ││                                             │
-│                          ⡇ ⣀⣰⣀ ⢀  ⡀ ⡀ ⡀ ⢀ ⢸ ││    │  ⢸                                    ││ kiseki> Enter or : opens the line           │
-│                          ⣇⣀⣀⣰⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ ││    │  ⡜             ⢀⡤⠤⠤⠤⠤⢤⣀⣀⣀⣀⣀⣀⣀         ││  Enter  console line   PgUp/Dn  scroll      │
-│ off: Not during a job (printing): moves,    ││    │⠉⢀⠇⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⣀⡴⠊⠁⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠈⠉⠉⠉⠉⠉⠉⠙⠒ ││  f  follow                                  │
-│ homing and the motors are refused until it… ││    │ ⢸        ⣀⠴⠊⠁                         │╰─────────────────────────────────────────────╯
-│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1        ││    │ ⢸     ⣠⠴⠋⠁                            │╭ Machine ─────────────────────── devices 1/1 ╮
-│  h  home   [ ]  step   s  type step         ││    │ ⡇  ⣀⠴⠊⠁                               ││ ● main      btt-skr-mini-e3-v…              │
-╰─────────────────────────────────────────────╯│    │⣸⣠⠴⠊⠁                                  ││ machine ready                               │
-╭ Live tune ──────────────────────────────────╮│    │                                       ││ queue   job.start (+0 waiting)              │
-│ ▸ Z offset   +0.000 mm   step 0.01          ││    │                                       ││                                             │
-│   speed         100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
-│   flow          100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
-│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││    │                                       ││                                             │
-│                                             ││ 0  │                                       ││                                             │
-│                                             ││    └────────────────────────────────────── ││                                             │
-│                                             ││  -3m                                   now ││                                             │
-│                                             ││ off: Only while the printer is idle: a job ││                                             │
-│                                             ││ is printing (the emergency stop is the…    ││ recover: Nothing to recover: the printer is │
-│                                             ││  ↑↓  heater   t  set target                ││ printing…                                   │
-│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││  o  all off…                               ││  r  recover…   n  reconnect…                │
+╭ Toolhead ──────────────────────── step 1 mm ╮│ 0  │                                       ││                                             │
+│ X    43.73  ● homed      ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢹ ││    └────────────────────────────────────── ││                                             │
+│ Y    31.86  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││  -3m                                   now ││                                             │
+│ Z     4.00  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││ off: Only while the printer is idle: a job ││                                             │
+│                          ⡇ ⠄ ⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││ is printing (the emergency stop is the…    ││                                             │
+│ step  0.1   1   10   50  ⡇ ⠄ ⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││  ↑↓  heater   t  set target                ││                                             │
+│                          ⡇ ⣀⣰⣀ ⢀  ⡀ ⡀ ⡀ ⢀ ⢸ ││  o  all off…                               ││ kiseki> Enter or : opens the line           │
+│                          ⣇⣀⣀⣰⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ │╰────────────────────────────────────────────╯│  Enter  console line   PgUp/Dn  scroll      │
+│ off: Not during a job (printing): moves,    │╭ Objects ────────────────── 2 of 3 printing ╮│  f  follow                                  │
+│ homing and the motors are refused until it… ││                       ▸○ left_cube.stl_id… │╰─────────────────────────────────────────────╯
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1        ││                        ● middle.stl_id_1_… │╭ Machine ─────────────────────── devices 1/1 ╮
+│  h  home   [ ]  step   s  type step         ││                        ✕ right.stl_id_2_c… ││ ● main btt-skr-mini-e3-v3.0                 │
+╰─────────────────────────────────────────────╯│                                            ││ machine ready                               │
+╭ Live tune ──────────────────────────────────╮│                                            ││ homed   X● Y● Z●                            │
+│ ▸ Z offset   +0.000 mm   step 0.01          ││                                            ││ queue   job.start (+0 waiting)              │
+│   speed         100 %  █████▉░░░░░░░░░░░░░  ││                                            ││                                             │
+│   flow          100 %  █████▉░░░░░░░░░░░░░  ││                                            ││                                             │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││                                            ││                                             │
+│                                             ││                                            ││                                             │
+│                                             ││                                            ││                                             │
+│                                             ││                                            ││                                             │
+│                                             ││                                            ││                                             │
+│                                             ││                                            ││ recover: Nothing to recover: the printer is │
+│                                             ││  ↑↓  object   x  exclude…                  ││ printing…                                   │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││  g  read again                             ││  r  recover…   n  reconnect…                │
 ╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
   p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                  

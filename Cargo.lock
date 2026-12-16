@@ -1087,6 +1087,7 @@ dependencies = [
  "kiseki-telemetry",
  "kiseki-term",
  "kiseki-time",
+ "libc",
  "ratatui",
  "serde",
  "serde_json",

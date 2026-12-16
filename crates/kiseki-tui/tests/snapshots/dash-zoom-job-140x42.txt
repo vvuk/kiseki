@@ -10,7 +10,7 @@
 │ bytes      291 of 1861                                                                                                                   │
 │ read line  45                                                                                                                            │
 │ paused     0s                                                                                                                            │
-│ objects    0 named, 0 excluded                                                                                                           │
+│ objects    3 named, 1 excluded, printing middle.stl_id_1_copy_0                                                                          │
 │ The running job's heater holds and output are not served (K-900); they show in the last job's report once it ends.                       │
 │                                                                                                                                          │
 │                                                                                                                                          │

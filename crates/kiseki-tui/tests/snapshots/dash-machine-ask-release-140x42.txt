@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+╭ Machine ───────────────────────────────────────────────────────────────────── devices 1/1 ╮╭ Fans and outputs ───────────────────────────╮
+│ ● main btt-skr-mini-e3-v3.0                                                               ││ ▸ part       ░░░░░░░░░░░░░░░░░░░░░░    0%   │
+│ machine ready                                                                             ││   hotend-fan ██████████████████████  100%   │
+│ homed   X○ Y○ Z○  motors on/off: not served (K-896)                                       ││   chamber    ███████▋░░░░░░░░░░░░░░   35%   │
+│ queue   idle (+0 waiting)                                                                 ││                                             │
+│ daemon  0.1.0 · instance dd71455cfbf0c025                                                 ││ LEDs · read-only (K-895)                    │
+│ config                                                                                    ││   strip      neopixel ■■■■■■■■■■            │
+│   configs/printers/ender3-skr-mini-test-fixture.kdl:231:5: warning: heater `hotend`: a    ││                                             │
+│ beta-only sensor model is exact only near its reference temperatures; expect several °C   ││                                             │
+│ error at 275 °C                                                                           ││                                             │
+│     help: prefer a datasheet table type or `sensor-type "points"` with three measured     ││                                             │
+│ points                                                                                    ││                                             │
+│                                                                                           ││                                             │
+│ devices                                                                                   ││                                             │
+│   main                                                                                    ││                                             │
+│     clock 75.0 ppm ±0.9 µs, 128 samples; drivers released or holding                      ││                                             │
+│     link {"sent_messages":2354,"sent_bytes":15129,"received_messages":1829,"received_byt… ││                                             │
+│ steppers                                                                                  ││                                             │
+│   stepper-x    main #0  0.000 mm                                                          ││                                             │
+│   stepper-y    main #1  0.000 mm                                                          ││                                             │
+│   stepper-z    main #2  0.000 mm                                                          ││                                             │
+│   extruder     main #3  0.000 mm                                                          ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│ Release the motors? Homing is lost, and an axis nothing holds (a Z without a brake) may   ││                                             │
+│ drop.                                                                                     ││                                             │
+│  y  release    n  or any other key: leave it   withdrawn in 10 s                          ││  ↑↓  fan   ←→  fan −/+10%   e  type value   │
+╰───────────────────────────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+  y  release   any other key  leave it   ^\ ^\  stop                                                                                        

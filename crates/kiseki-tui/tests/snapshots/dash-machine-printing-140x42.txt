@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● printing 15% · 5m left   hotend 62/60  bed 40/40  devices 1/1                            STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+╭ Machine ───────────────────────────────────────────────────────────────────── devices 1/1 ╮╭ Fans and outputs ───────────────────────────╮
+│ ● main btt-skr-mini-e3-v3.0                                                               ││ ▸ part       ░░░░░░░░░░░░░░░░░░░░░░    0%   │
+│ machine ready                                                                             ││   hotend-fan ██████████████████████  100%   │
+│ homed   X● Y● Z●  motors on/off: not served (K-896)                                       ││   chamber    ███████▋░░░░░░░░░░░░░░   35%   │
+│ queue   job.start (+0 waiting)                                                            ││                                             │
+│ daemon  0.1.0 · instance dd71455cfbf0c025                                                 ││ LEDs · read-only (K-895)                    │
+│ config                                                                                    ││   strip      neopixel ■■■■■■■■■■            │
+│   configs/printers/ender3-skr-mini-test-fixture.kdl:231:5: warning: heater `hotend`: a    ││                                             │
+│ beta-only sensor model is exact only near its reference temperatures; expect several °C   ││                                             │
+│ error at 275 °C                                                                           ││                                             │
+│     help: prefer a datasheet table type or `sensor-type "points"` with three measured     ││                                             │
+│ points                                                                                    ││                                             │
+│                                                                                           ││                                             │
+│ devices                                                                                   ││                                             │
+│   main                                                                                    ││                                             │
+│     clock 75.0 ppm ±0.9 µs, 128 samples; drivers released or holding                      ││                                             │
+│     link {"sent_messages":3954,"sent_bytes":27175,"received_messages":3232,"received_byt… ││                                             │
+│ steppers                                                                                  ││                                             │
+│   stepper-x    main #0  43.725 mm                                                         ││                                             │
+│   stepper-y    main #1  31.862 mm                                                         ││                                             │
+│   stepper-z    main #2  3.999 mm                                                          ││                                             │
+│   extruder     main #3  0.000 mm                                                          ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│                                                                                           ││                                             │
+│ recover: Nothing to recover: the printer is printing                                      ││                                             │
+│ reconnect, reload config: Not during a job (printing): cancel it first                    ││                                             │
+│ abort: Not during a job (printing): cancel the job, or the emergency stop                 ││                                             │
+│ clear queue: No command is waiting                                                        ││                                             │
+│ motors on, release motors: Not during a job (printing): moves, homing and the motors are  ││                                             │
+│ refused until it ends                                                                     ││                                             │
+│  r  recover…   n  reconnect…   l  reload config…   a  abort…   c  clear queue…            ││                                             │
+│  k  skip dwell   e  motors on   m  release motors…                                        ││  ↑↓  fan   ←→  fan −/+10%   e  type value   │
+╰───────────────────────────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+  r  recover…   n  reconnect…   l  reload config…   a  abort…   c  clear queue…   k  skip dwell   e  motors on   ^\ ^\  stop                

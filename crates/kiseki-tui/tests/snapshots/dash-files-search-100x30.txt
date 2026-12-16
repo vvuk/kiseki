@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Files ───────────────────── 1 of 8 · "gcode-b" ╮╭ Macros ────────────────────── 4 · 1 hidden (z) ╮
+│ ▸ �edoc.gcode-bidi               77 B          ││ filament                                       │
+│                                                ││ ▸ LOAD_FILAMENT (1)  Heat and feed 100 mm of … │
+│                                                ││ print                                          │
+│                                                ││   PRINT_END          Park, heaters off, motor… │
+│                                                ││   PRINT_START (3)    Heat, home and purge bef… │
+│                                                ││ other                                          │
+│                                                ││   PARK               Move to the back corner   │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││  ↑↓  macro   Enter  run (form)                 │
+│                                                ││  g  read again                                 │
+│                                                │╰────────────────────────────────────────────────╯
+│                                                │╭ Job ─────────────────────────────────── no job ╮
+│                                                ││ no job                                         │
+│                                                ││ speed 100%  flow 100%                          │
+│                                                ││ start a print: `:print FILE`                   │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││ pause: No job is printing                      │
+│ search: gcode-b                                ││ resume, cancel: No job                         │
+│ filters as you type · Enter keeps it · Esc cle ││  p  pause   r  resume   c  cancel…             │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+  Enter  keep   Esc  clear   ^\ ^\  stop                                                            

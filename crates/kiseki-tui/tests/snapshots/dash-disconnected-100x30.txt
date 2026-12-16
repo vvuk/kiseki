@@ -6,24 +6,24 @@
 │ ██████▍░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░░░░░   0% │
 │ elapsed 1m 00s    remaining 5m 22s             ││  ■ bed       39.6°     40°  ░░░░░░░░░░░░░   0% │
 │ Z 4.00  line 25 of 162                         ││                                                │
-│ speed 100%  flow 100%                          ││ 100│⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ │
-│ off: Not connected                             ││ 50 │⠒⠒⠉⠁⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ │
-│  p  pause   r  resume   c  cancel…             ││    └────────────────────────────────────────── │
-╰────────────────────────────────────────────────╯│  -3m                                       now │
-╭ Toolhead ─────────────────────────── step 1 mm ╮│ off: Not connected                             │
-│ X    43.73  ● homed                            ││  ↑↓  heater   t  set target   o  all off…      │
-│ Y    31.86  ● homed                            │╰────────────────────────────────────────────────╯
-│ Z     4.00  ● homed                            │╭ Console ──────────────────────────── following ╮
-│ off: Not connected                             ││  0:03:00 kiseki> print cube.gcode              │
-│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           ││  0:03:00 job cube.gcode started                │
-│  h  home   [ ]  step   s  type step            ││  0:03:00 [info] job cube.gcode: layer 1        │
-╰────────────────────────────────────────────────╯│ kiseki> Enter or : opens the line              │
-╭ Live tune ─────────────────────────────────────╮│  Enter  console line   PgUp/Dn  scroll         │
-│ ▸ Z offset   +0.000 mm   step 0.01             ││  f  follow                                     │
-│   speed         100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯
-│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
-│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││ ● main      btt-skr-mini-e3-v…                 │
-│                                                ││ machine ready                                  │
+│ speed 100%  flow 100%                          ││                                                │
+│ off: Not connected                             ││ off: Not connected                             │
+│  p  pause   r  resume   c  cancel…             ││  ↑↓  heater   t  set target   o  all off…      │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭ Toolhead ─────────────────────────── step 1 mm ╮╭ Objects ────────────────────── 2 of 3 printing ╮
+│ X    43.73  ● homed                            ││                           ▸○ left_cube.stl_id… │
+│ Y    31.86  ● homed                            ││                            ● middle.stl_id_1_… │
+│ Z     4.00  ● homed                            ││ off: Not connected                             │
+│ off: Not connected                             ││  ↑↓  object   x  exclude…   g  read again      │
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           │╰────────────────────────────────────────────────╯
+│  h  home   [ ]  step   s  type step            │╭ Console ──────────────────────────── following ╮
+╰────────────────────────────────────────────────╯│  0:03:00 [info] job cube.gcode: layer 1        │
+╭ Live tune ─────────────────────────────────────╮│ kiseki> Enter or : opens the line              │
+│ ▸ Z offset   +0.000 mm   step 0.01             ││  Enter  console line   PgUp/Dn  scroll         │
+│   speed         100 %  ██████▊░░░░░░░░░░░░░░░  ││  f  follow                                     │
+│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
+│                                                ││ ● main btt-skr-mini-e3-v3.0                    │
 │ off: Not connected                             ││ off: Not connected                             │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  r  recover…   n  reconnect…                   │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯

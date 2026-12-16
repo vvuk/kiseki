@@ -918,6 +918,145 @@ Deviations from the stage table and sections 5 and 6:
   stage 1's panels (stages 2 and 3).
 * No mouse (stage 5).
 
+### As built: stage 2
+
+Stage 2 (K-911) is two commits: `tui:` (the tabs and panels) and its
+end-to-end tests. Code: `crates/kiseki-tui/src/` `panels2.rs` (Files,
+Macros, Objects, Fans and outputs), `panels.rs` (the Machine panel's
+full form and each tab's panel list), `macros.rs` (the port of the web
+page's `macroLine` and the parameter specs), `field.rs` (text fields,
+the search, the macro form), `upload.rs` (the upload thread),
+`dashboard.rs` (one `Dash` per tab of panels: the Dashboard, Tune,
+Files, Machine), `kiseki-cli`'s `client::upload_progress`.
+
+* **Tabs.** Tune: Live tune (drawn in its advanced form, the same as
+  its zoom on the Dashboard), Fans and outputs, Temperatures, Objects.
+  Files: Files, Macros, Job. Machine: Machine (drawn in its advanced
+  form, as section 6.1 places it), Fans and outputs. Each tab keeps its
+  own focus and zoom. Objects on the Dashboard is shown only while the
+  job's file labels objects (focus skips it otherwise); on Tune it is
+  always there. Layouts as on the Dashboard: three columns at 140 x 32,
+  two at 100 x 28, below that the tab says what it needs.
+* **One gate still.** Every request of a panel, question or field goes
+  through `App::send` with the three checks of stage 1. A request is a
+  `Req`: a call, or an upload. The reads that are not objects
+  (`macros.list` once per session and after `g`, `job.objects` once per
+  job and object count, `files.list` once per session and after an
+  upload) are sent by the app itself through `App::fetch`, which keeps
+  the gate's session and busy rules (there is no key) and sends only
+  the methods of its allow-list `FETCHED`, and only while the API lists
+  them as `Read`. Their answers are kept in `Screen.extra`
+  and drawn; their success is not logged.
+* **Questions** (`ask.rs`): delete (target: the file by name and
+  size), exclude (target: the job and the object; withdrawn when either
+  goes or the object is excluded), recover, reconnect, reload config,
+  abort (names the command; target: the daemon's `queue_running` line
+  when asked, withdrawn when it ends or another runs; two runs of the
+  same line back to back with no state between are not told apart),
+  clear queue, release the motors, replace a file by an upload.
+  Every question is also withdrawn when its opening key is no longer
+  enabled in its panel's table (the panel's own rule, so each action's
+  rule withdraws its question). Print does not ask (the web page does
+  not; it is enabled only with no job); skip dwell and motors on do not
+  ask (the web page does not). Release the motors asks, which the web
+  page does not (a Z without a brake may drop).
+* **Fields**: the search (live: each edit filters, Enter keeps, Esc
+  clears; never stale, it sends nothing), the upload path (up to 1024
+  characters) and the macro form (a row per parameter, 255 characters
+  each, ↑↓ or Tab between rows; Enter builds the line with the web
+  page's `macroLine` rules and refuses what it refuses). The stale rule
+  of stage 1 holds: a parameter typed before a stop or reconnect, or a
+  form or number open when the machine halts, is not sent by a later
+  Enter until edited. The halt marks only fields that act on the
+  machine, and only at the step into halted (a field opened while
+  halted was typed for that state; the gate refuses what is off); the
+  upload path and the search are never marked by a halt (an upload is
+  taken while halted, as on the web page). A paste goes into an open
+  field as one line (control characters dropped).
+* **Held keys** (fix round, review findings 1 and 2). Two rules in one
+  place, `App::key`, before any field, form, search, line or question
+  takes a key: (1) every Enter event continues Enter's run (`held.rs`'s
+  rule, closer than `RUN` = 1 s), and one that continues a run does not
+  act, except on the console line and its popup; (2) when a mode
+  (field, form, search, line, question) opens, further events of the
+  key that opened it are dropped while they continue its run. A run
+  ends only after 1 s without an event of its key, or by a real edit: a
+  key (or paste) that inserted or deleted a character of the open
+  field, form row or line (`App::edit_text`, `edit_key`). Cursor moves,
+  list picks, Tab, Esc, a tab switch and every other key leave the runs
+  as they are (delta review finding 1, the coordinator's ruling): Enter
+  alternated with Left at any rate acts once; Enter on a file, Down,
+  Enter within a second prints once ("held key" note); Enter opens a
+  form, a typed value, Enter submits at once. A consequence of rule 2:
+  the opening key typed as a field's first character within a second
+  of opening it is dropped (`u` opens the upload field, `u` at once
+  types nothing). ←→ in Fans keep the panel's own run rule. List
+  navigation (↑↓, PgUp/PgDn) repeats freely.
+* **Picks by name** (fix round, finding 3). Files, Macros, Objects and
+  Fans keep the picked item by name (`panel::Pick`), pinned to the first
+  row by name at the first sync (`Panel::sync`, run before keys each
+  poll). When it goes, nothing is picked, the panel says "NAME is not
+  listed any more" and its actions are off (their reason names it)
+  until ↑↓ picks again. A search edit picks its first match when the
+  picked file is not among the matches. The Machine panel's devices
+  have no pick (no per-device action); Temperatures keeps its row index
+  (its `t` field carries the heater's name).
+* **Upload.** `kiseki-cli`'s `upload` gained `upload_progress` (a tick
+  with bytes sent and total) and `open_upload_source` (fix round,
+  finding 5: only a regular file, by its metadata before the open, opened
+  `O_NONBLOCK`, checked again once open, same device and inode); the
+  panel checks the path the same way on Enter and refuses in the field
+  (also over `MAX_UPLOAD`, and the running job's file). The TUI runs the
+  upload on a helper thread (`clock.spawn_daemon`) and polls its
+  progress and end each poll. The bar counts bytes handed to the socket
+  and says "connecting to ADDR" at 0 % until the first tick
+  (`upload_progress` ticks `(0, len)` once connected, before the
+  request is written, so a stop seen then sends nothing; `x` before it
+  says "stopped before anything was sent"), then "sending", then "sent,
+  awaiting the daemon" once the last byte is handed over. `x` stops it at
+  its next chunk and frees the panel at once: the upload is moved aside
+  (`App::abandoned`), its request leaves the busy rule, and its end is
+  logged under its own name; a stop seen before the last byte says the
+  daemon keeps nothing, after it that the daemon may keep the file, and
+  the list is read again (finding 4). It goes to `--http ADDR:PORT`
+  (default the daemon's default address) with `--token-file FILE` (its
+  first line, `client::token_file`), `KISEKI_TOKEN` or `--token` (shown
+  in the process list; the help and the guide say so); a 401 says to
+  start ks-tui with `--token-file` (K-889; remote use of the TUI is
+  K-691; an upload over the session socket, which needs neither, is
+  K-932). `ks tui` passes `--http`, `--token`, `--token-file` on. The
+  token is never drawn or logged (`Port`'s `Debug` hides it). The name
+  sent is the path's last component, as it is.
+* **Odd names.** Every daemon string is drawn through `panel::clean`
+  (control and bidi characters become U+FFFD) and cut to its column by
+  display width; what is sent (a file to print or delete, an object to
+  exclude, a macro name) is the daemon's string as it came. The
+  fixtures carry wide characters, a bidi control, a 255-byte name, a
+  leading dash and doubled spaces; `odd_names_keep_the_layout` checks
+  every stage 2 screen at both sizes.
+* **Objects.** The plate is drawn in cells: each object's outline box,
+  in the part of the bed around the objects (a quarter of their extent
+  as margin, at least 10 mm), rows half the columns for the cells'
+  aspect. Picked `▓`, current `█` in the accent colour, excluded `░`
+  dimmed; the list marks current `●`, excluded `✕` and crossed out.
+* **Machine.** Per-device board, link, image id, clock and drivers;
+  the steppers; the config file and its errors (one row per line);
+  version, instance, last error, the latch. Enable and release are
+  `machine.enable` and `machine.disable`.
+
+Deviations from the stage table and sections 6:
+
+* Section 6.4 says upload stays the console's word; the brief asked for
+  an upload field in the Files panel, which is built (the console's
+  `upload` word works too).
+* Live tune on the Tune tab is the same panel as on the Dashboard,
+  drawn advanced; no further rows were added (pressure advance is not
+  served, K-893).
+* LEDs are read-only (`led.set` is not served, K-895); whether the
+  motors are on is not shown (K-896); files have name and size only
+  (K-894).
+* The bed's own outline (its mesh or shape) is not drawn on the plate.
+
 ## 14. Where older text disagrees
 
 - `docs/user/06-running-kiseki.md` "The TUI": "There is no single-key
@@ -959,6 +1098,27 @@ the tab arrangement (6.1); the settings file's place, format and
 read-only use (9); graphics off inside tmux unless asked, no libchafa
 (8); the screens example for reviewers (11); a graphics stage of its
 own (6).
+
+Stage 2's fix rounds (as built, section 13 "As built: stage 2"):
+
+- Enter's run and the opening key's run end only after 1 s of quiet for
+  that key or by a real edit (an inserted or deleted character), never
+  by another key (coordinator's ruling on the delta review's finding 1;
+  the fix round had any other key end them). Alternative: any key ends
+  a run (fluent, but Enter alternated with a harmless key acts each
+  time). Exact presses need the kitty protocol's release events (K-930).
+- A search edit picks its first match when the picked file is not among
+  the matches (the match is drawn highlighted as typed; Enter closes
+  the search without printing). Alternative: nothing picked until ↑↓.
+- An upload is "connecting" at 0 % until its first byte is handed to
+  the socket; `x` before then says nothing was sent.
+- Temperatures picks by row, not by name: its `t` field carries the
+  heater's name, so a typed target goes to the heater named.
+- Long names are cut at their end, not in the middle.
+- Open (K-939): the console line's held Enter after Ctrl-R, an
+  abandoned upload landing after a new one of the same name, a file
+  growing while sent, the upload path opened on the UI thread,
+  `--token-file` with loose permissions.
 
 ### 16.2 OPEN
 

@@ -26,14 +26,17 @@ pub mod field;
 pub mod held;
 pub mod history;
 pub mod input;
+pub mod macros;
 pub mod numbers;
 pub mod panel;
 pub mod panels;
+pub mod panels2;
 pub mod rules;
 pub mod session;
 pub mod shell;
 pub mod stop;
 pub mod theme;
+pub mod upload;
 
 #[cfg(test)]
 mod tests_dash;
@@ -41,5 +44,7 @@ mod tests_dash;
 mod tests_e2e;
 #[cfg(test)]
 mod tests_gate;
+#[cfg(test)]
+mod tests_s2fix;
 #[cfg(test)]
 mod tests_screens;

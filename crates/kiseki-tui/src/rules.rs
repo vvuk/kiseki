@@ -58,6 +58,11 @@ pub struct Reasons {
     pub resume: Option<String>,
     /// Cancel it.
     pub cancel: Option<String>,
+    /// Start a print (idle only).
+    pub print: Option<String>,
+    /// Run a macro (also during a job, where the daemon's job allow-list
+    /// applies to every line it gives).
+    pub macro_run: Option<String>,
 }
 
 /// The reasons for `summary` and the job's state (`None` or `none`: no
@@ -77,7 +82,11 @@ pub fn reasons(blocked: Option<&str>, summary: Option<Summary>, job: Option<&str
             })
         }),
         heat: none.clone(),
-        factors: none,
+        factors: none.clone(),
+        print: none
+            .clone()
+            .or_else(|| in_job.then(|| format!("A job is {s}: one at a time"))),
+        macro_run: none,
         offset: nc.clone(),
         pause: nc.clone().or_else(|| match job {
             Some("running") => None,
@@ -147,27 +156,103 @@ pub struct MachineReasons {
     pub recover: Option<String>,
     /// `session.reconnect`.
     pub reconnect: Option<String>,
+    /// `config.reload`.
+    pub reload: Option<String>,
+    /// `machine.abort`: the running console or typed command; not during
+    /// a job.
+    pub abort: Option<String>,
+    /// `queue.clear`: commands waiting behind the running one.
+    pub clear: Option<String>,
+    /// `machine.skip_dwell`.
+    pub skip: Option<String>,
 }
 
-/// The Machine actions' reasons for `summary`.
-pub fn machine_reasons(blocked: Option<&str>, summary: Option<Summary>) -> MachineReasons {
+/// The Machine actions' reasons for `summary` and the queue (`running`:
+/// the command running, `pending`: how many wait), as the web page's
+/// `machineReasons`.
+pub fn machine_reasons(
+    blocked: Option<&str>,
+    summary: Option<Summary>,
+    running: Option<&str>,
+    pending: u32,
+) -> MachineReasons {
     if let Some(b) = blocked {
+        let b = Some(b.to_string());
         return MachineReasons {
-            recover: Some(b.into()),
-            reconnect: Some(b.into()),
+            recover: b.clone(),
+            reconnect: b.clone(),
+            reload: b.clone(),
+            abort: b.clone(),
+            clear: b.clone(),
+            skip: b,
         };
     }
     let s = summary.map_or_else(|| "no state".to_string(), |s| s.to_string());
     let in_job = matches!(summary, Some(Summary::Printing | Summary::Paused));
+    let machine = in_job || summary == Some(Summary::Idle);
+    let not_job = |ok: bool| {
+        if ok {
+            None
+        } else if in_job {
+            Some(format!("Not during a job ({s}): cancel it first"))
+        } else {
+            Some(format!("Not while {s}"))
+        }
+    };
     MachineReasons {
         recover: (!matches!(summary, Some(Summary::Faulted | Summary::Idle)))
             .then(|| format!("Nothing to recover: the printer is {s}")),
-        reconnect: match summary {
-            Some(Summary::NoDevice | Summary::Idle | Summary::Faulted | Summary::Shutdown) => None,
-            _ if in_job => Some(format!("Not during a job ({s}): cancel it first")),
-            _ => Some(format!("Not while {s}")),
+        reconnect: not_job(matches!(
+            summary,
+            Some(Summary::NoDevice | Summary::Idle | Summary::Faulted | Summary::Shutdown)
+        )),
+        reload: not_job(matches!(
+            summary,
+            Some(
+                Summary::ConfigError
+                    | Summary::NoDevice
+                    | Summary::Idle
+                    | Summary::Faulted
+                    | Summary::Shutdown
+            )
+        )),
+        abort: if in_job {
+            Some(format!(
+                "Not during a job ({s}): cancel the job, or the emergency stop"
+            ))
+        } else if running.is_none_or(str::is_empty) {
+            Some("No command is running".into())
+        } else {
+            None
         },
+        clear: if !machine {
+            Some(format!("No machine ({s})"))
+        } else if pending == 0 {
+            Some("No command is waiting".into())
+        } else {
+            None
+        },
+        skip: (!machine).then(|| format!("No machine ({s})")),
     }
+}
+
+/// Why excluding an object is disabled (`None`: enabled): the state's
+/// reason first, then the job's state, then the last object left (the
+/// web page's `excludeReasons`; a request in flight is the gate's).
+pub fn exclude_why(blocked: Option<&str>, job: Option<&str>, live: usize) -> Option<String> {
+    if let Some(b) = blocked {
+        return Some(b.to_string());
+    }
+    match job {
+        Some("running" | "pausing" | "paused") => {}
+        Some(j) => {
+            return Some(format!(
+                "The job is {j}: only a running, pausing or paused job takes exclusions"
+            ));
+        }
+        None => return Some("No job".into()),
+    }
+    (live <= 1).then(|| "It is the last object left: it cannot be excluded".into())
 }
 
 #[cfg(test)]
@@ -216,6 +301,28 @@ mod tests {
     }
 
     #[test]
+    fn print_macro_and_exclude() {
+        let p = reasons(None, Some(Summary::Printing), Some("running"));
+        assert_eq!(p.print.as_deref(), Some("A job is printing: one at a time"));
+        assert_eq!(p.macro_run, None);
+        assert_eq!(reasons(None, Some(Summary::Idle), None).print, None);
+        assert_eq!(exclude_why(None, Some("running"), 3), None);
+        assert_eq!(
+            exclude_why(None, Some("running"), 1).as_deref(),
+            Some("It is the last object left: it cannot be excluded")
+        );
+        assert!(
+            exclude_why(None, Some("cancelling"), 3)
+                .unwrap()
+                .contains("cancelling")
+        );
+        assert_eq!(
+            exclude_why(Some("Not connected"), Some("running"), 3).as_deref(),
+            Some("Not connected")
+        );
+    }
+
+    #[test]
     fn jog_needs_the_axis_homed() {
         let idle = reasons(None, Some(Summary::Idle), None);
         assert_eq!(
@@ -254,10 +361,30 @@ mod tests {
 
     #[test]
     fn machine_actions() {
-        let m = machine_reasons(None, Some(Summary::Faulted));
+        let m = machine_reasons(None, Some(Summary::Faulted), None, 0);
         assert_eq!(m.recover, None);
         assert_eq!(m.reconnect, None);
-        let m = machine_reasons(None, Some(Summary::Printing));
+        assert_eq!(m.reload, None);
+        assert_eq!(m.skip.as_deref(), Some("No machine (faulted)"));
+        let m = machine_reasons(None, Some(Summary::Idle), Some("gcode.run"), 2);
+        assert_eq!((m.abort, m.clear, m.skip), (None, None, None));
+        let m = machine_reasons(None, Some(Summary::Idle), None, 0);
+        assert_eq!(m.abort.as_deref(), Some("No command is running"));
+        assert_eq!(m.clear.as_deref(), Some("No command is waiting"));
+        assert_eq!(
+            machine_reasons(None, Some(Summary::ConfigError), None, 0).reload,
+            None
+        );
+        let m = machine_reasons(None, Some(Summary::Printing), Some("job"), 0);
+        assert_eq!(
+            m.abort.as_deref(),
+            Some("Not during a job (printing): cancel the job, or the emergency stop")
+        );
+        assert_eq!(
+            m.reload.as_deref(),
+            Some("Not during a job (printing): cancel it first")
+        );
+        let m = machine_reasons(None, Some(Summary::Printing), None, 0);
         assert_eq!(
             m.recover.as_deref(),
             Some("Nothing to recover: the printer is printing")

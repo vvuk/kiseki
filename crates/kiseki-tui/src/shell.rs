@@ -15,7 +15,7 @@ use crate::console_tab::{self, Model};
 use crate::dashboard::{self, Dash, Over};
 use crate::field::Field;
 use crate::history::History;
-use crate::panel::{Cx, PanelId};
+use crate::panel::{Cx, Extra, PanelId};
 use crate::rules;
 use crate::theme::{self, Theme, Token};
 use kiseki_api::objects::Model as Objects;
@@ -100,8 +100,7 @@ impl Tab {
     /// Not built yet: the stage and issue that build it.
     pub fn not_built(self) -> Option<(u8, &'static str)> {
         match self {
-            Tab::Dashboard | Tab::Console => None,
-            Tab::Tune | Tab::Files | Tab::Machine => Some((2, "K-911")),
+            Tab::Dashboard | Tab::Console | Tab::Tune | Tab::Files | Tab::Machine => None,
             Tab::Calibrate => Some((3, "K-912")),
             Tab::Monitor => Some((4, "K-913")),
         }
@@ -181,6 +180,10 @@ pub struct Screen {
     pub hist: History,
     /// The Dashboard's panels, focus and zoom.
     pub dash: Dash,
+    /// The other tabs of panels (Tune, Files, Machine).
+    pub others: Vec<Dash>,
+    /// Calls read beside the objects, the upload under way.
+    pub extra: Extra,
     /// The open question (one at a time).
     pub question: Option<Question>,
     /// The open number field.
@@ -230,6 +233,12 @@ impl Screen {
             objs: None,
             hist: History::default(),
             dash: Dash::default(),
+            others: vec![
+                Dash::of(Tab::Tune),
+                Dash::of(Tab::Files),
+                Dash::of(Tab::Machine),
+            ],
+            extra: Extra::default(),
             question: None,
             field: None,
             line_open: false,
@@ -249,6 +258,25 @@ impl Screen {
     /// What the panels read, at `now`.
     pub fn cx(&self, now: Instant) -> Cx<'_> {
         cx_of(self, now)
+    }
+
+    /// The panels of the tab shown (`None`: a tab without panels).
+    pub fn board(&self) -> Option<&Dash> {
+        self.board_of(self.tab)
+    }
+
+    /// The panels of tab `t`.
+    pub fn board_of(&self, t: Tab) -> Option<&Dash> {
+        if t == Tab::Dashboard {
+            Some(&self.dash)
+        } else {
+            self.others.iter().find(|d| d.tab == t)
+        }
+    }
+
+    /// The panels of the tab shown, to change.
+    pub fn board_mut(&mut self) -> Option<&mut Dash> {
+        board_in(&mut self.dash, &mut self.others, self.tab)
     }
 
     /// The daemon's clock (s) at the client instant `at`, as well as it is
@@ -298,7 +326,18 @@ pub fn cx_of(s: &Screen, now: Instant) -> Cx<'_> {
         now,
         &s.hist,
         &s.model,
+        &s.extra,
     )
+}
+
+/// The panels of tab `t` among the Dashboard's and the others' (the
+/// screen's fields, borrowed apart from the rest).
+pub fn board_in<'a>(dash: &'a mut Dash, others: &'a mut [Dash], t: Tab) -> Option<&'a mut Dash> {
+    if t == Tab::Dashboard {
+        Some(dash)
+    } else {
+        others.iter_mut().find(|d| d.tab == t)
+    }
 }
 
 /// A [`Cx`] from its parts.
@@ -312,6 +351,7 @@ pub fn cx_parts<'a>(
     now: Instant,
     hist: &'a History,
     log: &'a Model,
+    extra: &'a Extra,
 ) -> Cx<'a> {
     let summary = if blocked.is_some() { None } else { summary };
     Cx {
@@ -326,6 +366,7 @@ pub fn cx_parts<'a>(
         hist,
         log,
         stale,
+        extra,
     }
 }
 
@@ -442,14 +483,16 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
             drawn.log_rows = h;
             drawn.cursor = cur;
         }
-        Tab::Dashboard => {
+        t if s.board_of(t).is_some() => {
             let cx = s.cx(now);
             let over = Over {
                 question: s.question.as_ref(),
                 field: s.field.as_ref(),
                 notes: &s.notes,
             };
-            drawn.cursor = dashboard::draw(buf, content, &s.dash, &cx, &over);
+            if let Some(b) = s.board() {
+                drawn.cursor = dashboard::draw(buf, content, b, &cx, &over);
+            }
         }
         t => {
             if let Some((stage, issue)) = t.not_built() {
@@ -596,13 +639,13 @@ fn help(buf: &mut Buffer, s: &Screen, content: Rect, now: Instant) {
          goes after 10 s.",
         th.dim(),
     );
-    if s.tab == Tab::Dashboard
-        && let Some(p) = s.dash.focused()
+    if let Some(b) = s.board()
+        && let Some(p) = b.focused()
     {
         let cx = s.cx(now);
         k("", "", t2);
         k(p.title(), "", th.bold(th.fg(theme::ACCENT_TEXT)));
-        for h in p.keys(&cx, s.dash.view()) {
+        for h in p.keys(&cx, b.view()) {
             match &h.enabled {
                 Ok(()) => k(&h.shown, &h.label, t2),
                 Err(r) => k(
@@ -636,10 +679,14 @@ fn draw_compact(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn
     if h >= 2 {
         let content = Rect::new(area.x, area.y + top, area.width, h - top - footer_rows);
         match s.tab.not_built() {
-            None if s.tab == Tab::Dashboard => {
+            None if s.board().is_some() => {
                 Paragraph::new(vec![
                     Line::styled(
-                        "The Dashboard needs at least 100 x 28.",
+                        if s.tab == Tab::Dashboard {
+                            "The Dashboard needs at least 100 x 28.".to_string()
+                        } else {
+                            format!("The {} tab needs at least 100 x 28.", s.tab.names().0)
+                        },
                         th.bold(th.fg(theme::TEXT)),
                     ),
                     Line::styled("6: the Console works at any size.", th.fg(theme::TEXT_2)),
@@ -1119,9 +1166,10 @@ fn fk(k: &str, w: &str) -> FKey {
     }
 }
 
-/// The Dashboard's panels are drawn (the terminal is large enough).
+/// The tab's panels are drawn and take keys (a tab of panels, the
+/// terminal large enough).
 pub fn dash_live(s: &Screen, term: (u16, u16)) -> bool {
-    s.tab == Tab::Dashboard
+    s.board().is_some()
         && term.0 >= dashboard::TWO.0
         && term.1 >= dashboard::TWO.1
         && !s.line_open
@@ -1137,9 +1185,27 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
     if let Some(q) = &s.question {
         v.push(fk("y", &q.yes));
         v.push(fk("any other key", &q.no));
-    } else if s.field.is_some() {
-        v.push(fk("Enter", "set"));
-        v.push(fk("Esc", "leave it"));
+    } else if let Some(f) = &s.field {
+        use crate::field::{FieldKind, FieldUse};
+        match (&f.kind, &f.what) {
+            (FieldKind::Form { .. }, _) => {
+                v.push(fk("Enter", "run"));
+                v.push(fk("↑↓", "parameter"));
+                v.push(fk("Esc", "leave it"));
+            }
+            (_, FieldUse::Search) => {
+                v.push(fk("Enter", "keep"));
+                v.push(fk("Esc", "clear"));
+            }
+            (_, FieldUse::Upload) => {
+                v.push(fk("Enter", "upload"));
+                v.push(fk("Esc", "leave it"));
+            }
+            _ => {
+                v.push(fk("Enter", "set"));
+                v.push(fk("Esc", "leave it"));
+            }
+        }
     } else if s.help {
         v.push(fk("any key", "close"));
     } else if s.popup.is_some() {
@@ -1180,10 +1246,13 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
                 v.push(fk("PgUp/PgDn", "scroll"));
                 v.push(fk("q", "quit"));
             }
-            (Tab::Dashboard, _, _) if dash_live(s, term) => {
+            (_, _, _) if dash_live(s, term) => {
                 let cx = s.cx(now);
-                if let Some(p) = s.dash.focused() {
-                    for h in p.keys(&cx, s.dash.view()) {
+                let b = s.board();
+                if let Some(b) = b
+                    && let Some(p) = b.focused().filter(|p| p.shown(&cx))
+                {
+                    for h in p.keys(&cx, b.view()) {
                         v.push(FKey {
                             key: h.shown.clone(),
                             what: h.label.clone(),
@@ -1194,7 +1263,7 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
                 if busy {
                     v.push(fk("Ctrl-C", "abort the line"));
                 }
-                if s.dash.zoom {
+                if b.is_some_and(|b| b.zoom) {
                     v.push(fk("Esc", "back"));
                 } else {
                     v.push(fk("Tab", "next panel"));

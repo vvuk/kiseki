@@ -11,7 +11,8 @@
 //! the session drops and when a stop is sent. One question at a time.
 //! Timed by the caller's clock (`kiseki-time`).
 
-use crate::panel::PanelId;
+use crate::panel::{PanelId, Req};
+#[cfg(test)]
 use kiseki_api::Call;
 use kiseki_cli::editor::Key;
 use std::time::{Duration, Instant};
@@ -30,8 +31,30 @@ pub enum Target {
     Job(String),
     /// Every heater, by these names.
     Heaters(Vec<String>),
-    /// The machine (recover, reconnect): valid while the action is.
+    /// The machine (recover, reconnect, reload, abort, clear the queue,
+    /// release the motors): valid while the action is.
     Machine,
+    /// A file of the daemon's G-code directory, by name and size: valid
+    /// while one of that name and size is listed.
+    File {
+        /// Its name, exactly as listed.
+        name: String,
+        /// Its size, bytes.
+        size: u64,
+    },
+    /// The command running (the daemon's `queue_running` line) when
+    /// abort was asked: valid while that command runs (review finding 7
+    /// of TUI stage 2). Two runs of the same line one after the other
+    /// with no state between them cannot be told apart.
+    Running(String),
+    /// A labelled object of a job: valid while that job runs and the
+    /// object is listed and not excluded.
+    Object {
+        /// The job (its id, else its name).
+        job: String,
+        /// The object's name, exactly as listed.
+        name: String,
+    },
 }
 
 /// An open question.
@@ -48,7 +71,7 @@ pub struct Question {
     /// What any other key does (`keep`).
     pub no: String,
     /// The request `y` sends.
-    pub call: Call,
+    pub call: Req,
     /// How the request is named in the log.
     pub what: String,
     /// The target captured.
@@ -64,7 +87,7 @@ pub enum Answer {
     /// the guard).
     Stay,
     /// `y`: withdrawn, and this is sent.
-    Act(Call, String),
+    Act(Req, String),
     /// Withdrawn, nothing sent.
     Withdraw,
 }
@@ -107,7 +130,7 @@ mod tests {
             text: "Cancel the job cube.gcode?".into(),
             yes: "cancel the job".into(),
             no: "keep".into(),
-            call: Call::JobCancel,
+            call: Req::Call(Call::JobCancel),
             what: "cancel the job".into(),
             target: Target::Job("j1".into()),
             opened: at,
@@ -126,7 +149,7 @@ mod tests {
         assert_eq!(a.key(Key::Char('y'), ms(499)), Answer::Stay);
         assert_eq!(
             a.key(Key::Char('y'), ms(500)),
-            Answer::Act(Call::JobCancel, "cancel the job".into())
+            Answer::Act(Req::Call(Call::JobCancel), "cancel the job".into())
         );
         assert_eq!(a.key(Key::Char('c'), ms(100)), Answer::Stay);
         assert_eq!(a.key(Key::Char('c'), ms(5000)), Answer::Stay);
@@ -147,7 +170,7 @@ mod tests {
         // After its life no key acts, `y` and the arming key included.
         assert_eq!(
             a.key(Key::Char('y'), ms(9_999)),
-            Answer::Act(Call::JobCancel, "cancel the job".into())
+            Answer::Act(Req::Call(Call::JobCancel), "cancel the job".into())
         );
         assert_eq!(a.key(Key::Char('y'), ms(10_000)), Answer::Withdraw);
         assert_eq!(a.key(Key::Char('y'), ms(11_000)), Answer::Withdraw);

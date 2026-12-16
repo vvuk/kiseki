@@ -150,7 +150,15 @@ fn tabs_not_built_say_so() {
                     "{all}"
                 );
             }
-            None => assert!(all.contains("kiseki> "), "{all}"),
+            None if t == Tab::Console => assert!(all.contains("kiseki> "), "{all}"),
+            None => {
+                let b = s.board_of(t).expect("a tab of panels");
+                for p in &b.panels {
+                    if p.shown(&s.cx(now())) {
+                        assert!(all.contains(p.title()), "{t:?}: {}\n{all}", p.title());
+                    }
+                }
+            }
         }
     }
     let rows = dump::text(&dump::render(&s, 99, 30, now()));
@@ -376,6 +384,7 @@ fn dashboard_snapshots() {
             cases.push((f.word().to_string(), dump::dash(f, fx, th, t).unwrap()));
         }
         cases.extend(dump::dash_variants(fx, th, t).unwrap());
+        cases.extend(dump::stage2_variants(fx, th, t).unwrap());
         for (name, s) in &cases {
             let b = dump::render(s, w, h, t);
             let got = dump::text(&b).join("\n") + "\n";
@@ -455,5 +464,35 @@ fn a_disabled_key_is_crossed_out() {
         let x = rows[y].find(" p ").unwrap();
         let x = rows[y][..x].chars().count() as u16 + 1;
         assert!(!b[(x, y as u16)].modifier.contains(Modifier::CROSSED_OUT));
+    }
+}
+
+/// Odd daemon names (wide characters, a bidi control, 255 bytes, a
+/// leading dash, spaces) do not break the layout: on every stage 2 screen
+/// at both sizes, each row's last cell is a border or blank, and no
+/// control character reaches the buffer.
+#[test]
+fn odd_names_keep_the_layout() {
+    let t = now();
+    let fx = dump::fixture_dir();
+    for (name, s) in dump::stage2_variants(fx, Theme { colour: true }, t).unwrap() {
+        for (w, h) in [(140u16, 42u16), (100, 30)] {
+            let b = dump::render(&s, w, h, t);
+            for y in 2..h - 1 {
+                let last = b[(w - 1, y)].symbol().to_string();
+                assert!(
+                    ["│", "╮", "╯", " ", "╰", "╭"].contains(&last.as_str()),
+                    "{name} {w}x{h} row {y}: last cell {last:?}"
+                );
+                for x in 0..w {
+                    let c = b[(x, y)].symbol();
+                    assert!(
+                        !c.chars()
+                            .any(|c| c.is_control() || ('\u{202a}'..='\u{202e}').contains(&c)),
+                        "{name} {w}x{h}: control character at {x},{y}"
+                    );
+                }
+            }
+        }
     }
 }

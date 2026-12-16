@@ -21,10 +21,10 @@
 ╭ Live tune ─────────────────────────────────────╮│  f  follow                                     │
 │ ▸ Z offset   +0.000 mm   step 0.01             │╰────────────────────────────────────────────────╯
 │   speed         100 %  ██████▊░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
-│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  ││ ● main      btt-skr-mini-e3-v…                 │
+│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  ││ ● main btt-skr-mini-e3-v3.0                    │
 │   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││ machine ready                                  │
+│                                                ││ homed   X○ Y○ Z○                               │
 │                                                ││ queue   idle (+0 waiting)                      │
-│                                                ││                                                │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  r  recover…   n  reconnect…                   │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
   p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   :  command   ^\ ^\  stop          

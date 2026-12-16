@@ -9,14 +9,15 @@
 use crate::ask::{Answer, Target};
 use crate::console_tab::log_height;
 use crate::dashboard::{self, Press};
-use crate::field::FieldStep;
-use crate::held::Held;
+use crate::field::{FieldStep, FieldUse};
+use crate::held::{Held, RUN};
 use crate::input::ToMain;
-use crate::panel::{Effect, KeyId, PanelId, View};
+use crate::panel::{Effect, KeyId, PanelId, Plate, Req, UploadView};
 use crate::panels::job_key;
 use crate::rules;
-use crate::shell::{self, NOTE_FOR, Note, Popup, Screen, Session, Tab};
+use crate::shell::{self, NOTE_FOR, Note, Popup, Screen, Session, Tab, board_in};
 use crate::stop::StopNote;
+use crate::upload::{Port, Upload};
 use kiseki_api::{Call, Event, Hello, StateDoc, text};
 use kiseki_cli::console::{Front, Input, Kind};
 use kiseki_cli::editor::{self, Action, ConsoleCompleter, Key};
@@ -81,6 +82,28 @@ pub struct App<B: Backend> {
     next_tag: u64,
     /// The last event of each key that moves or adjusts.
     held: Held,
+    /// Enter's last event while its run goes on (`None`: another key came
+    /// since) ([`App::key`], rule 1).
+    enter_last: Option<Instant>,
+    /// The mode (field, question, line) last opened, its opening key and
+    /// when ([`App::key`], rule 2).
+    guard: Option<Guard>,
+    /// The machine was halted at the last check of the open field.
+    was_halted: bool,
+    /// Where uploads go.
+    pub port: Port,
+    /// The upload under way.
+    upload: Option<Upload>,
+    /// Uploads stopped with `x` whose thread has not ended yet: their end
+    /// is said under their own name, never as another upload's.
+    abandoned: Vec<Upload>,
+    /// The session (by its start) `macros.list` was asked in.
+    macros_asked: Option<Instant>,
+    /// The session (by its start) `files.list` was asked in (`None`
+    /// again after an upload: the list is read again).
+    files_asked: Option<Instant>,
+    /// The job key `job.objects` was asked for.
+    plate_asked: Option<(String, u32)>,
 }
 
 impl<B: Backend> App<B> {
@@ -103,6 +126,20 @@ impl<B: Backend> App<B> {
             pending: HashMap::new(),
             next_tag: 1,
             held: Held::default(),
+            enter_last: None,
+            guard: None,
+            was_halted: false,
+            // No address until the caller gives one (`ks-tui` its
+            // `--http`): a test never uploads to a real daemon's port.
+            port: Port {
+                addr: String::new(),
+                token: None,
+            },
+            upload: None,
+            abandoned: Vec::new(),
+            macros_asked: None,
+            files_asked: None,
+            plate_asked: None,
         }
     }
 
@@ -184,6 +221,10 @@ impl<B: Backend> App<B> {
         self.screen.state_fresh = false;
         self.screen.state_bad = false;
         self.up_since = Some(self.clock.now());
+        // Read again in this session (the config, the job may differ).
+        self.macros_asked = None;
+        self.files_asked = None;
+        self.plate_asked = None;
     }
 
     /// Tests: the session is up from now (no hello needed).
@@ -191,6 +232,10 @@ impl<B: Backend> App<B> {
     pub(crate) fn force_up(&mut self) {
         self.screen.session = Session::Up;
         self.up_since = Some(self.clock.now());
+        // The fixtures carry what the reads would give.
+        self.macros_asked = self.up_since;
+        self.files_asked = self.up_since;
+        self.plate_asked = crate::panels2::plate_key(&self.screen.cx(self.clock.now()));
     }
 
     /// Tests: every request answered and every held key let go (a fresh
@@ -199,6 +244,25 @@ impl<B: Backend> App<B> {
     pub(crate) fn settle(&mut self) {
         self.pending.clear();
         self.held.clear();
+        self.enter_last = None;
+        self.guard = None;
+    }
+
+    /// Tests: a bracketed paste of `t`.
+    #[cfg(test)]
+    pub(crate) fn paste_for_test(&mut self, t: &str) {
+        self.paste(t);
+    }
+
+    /// Tests: `u` is the upload under way, sent as request `u.tag`.
+    #[cfg(test)]
+    pub(crate) fn upload_for_test(&mut self, u: Upload) {
+        self.pending.insert(
+            u.tag,
+            (PanelId::Files, format!("upload {}", u.name), "upload"),
+        );
+        self.upload = Some(u);
+        self.sync_upload();
     }
 
     /// Tests: the requests waiting for their answer, by method.
@@ -271,14 +335,25 @@ impl<B: Backend> App<B> {
         }
     }
 
-    /// A field open while the machine is halted is stale.
+    /// A field that acts on the machine (a number, a macro's form) open
+    /// when the machine halts is stale. Only the halt itself (the step
+    /// into halted) marks it: a field opened while halted was typed for
+    /// that state (the gate's enable rule refuses what is off then). The
+    /// upload path and the search do not act on the machine (an upload
+    /// is taken while halted, as on the web page).
     fn check_field(&mut self) {
-        if self.screen.field.is_some()
-            && self
-                .screen
-                .live_doc()
-                .is_some_and(crate::console_tab::halted)
-        {
+        let halted = self
+            .screen
+            .live_doc()
+            .is_some_and(crate::console_tab::halted);
+        let into = halted && !self.was_halted;
+        self.was_halted = halted;
+        let machine = self
+            .screen
+            .field
+            .as_ref()
+            .is_some_and(|f| !matches!(f.what, FieldUse::Upload | FieldUse::Search));
+        if into && machine {
             self.stale_field("the machine halted");
         }
     }
@@ -403,7 +478,16 @@ impl<B: Backend> App<B> {
     /// A bracketed paste: one line goes into the console line (control
     /// characters left out: a pasted 0x1C is not a stop and not text);
     /// several lines are refused whole and nothing is inserted.
+    /// A paste that changed the text is a real edit ([`App::key`]).
     fn paste(&mut self, text: &str) {
+        let before = self.edit_text();
+        self.paste_inner(text);
+        if before.is_some() && before != self.edit_text() {
+            self.end_runs();
+        }
+    }
+
+    fn paste_inner(&mut self, text: &str) {
         let t = text.replace("\r\n", "\n").replace('\r', "\n");
         let t = t.strip_suffix('\n').unwrap_or(&t);
         if t.contains('\n') {
@@ -420,6 +504,13 @@ impl<B: Backend> App<B> {
         }
         if self.screen.question.take().is_some() {
             self.screen.flash = Some("question withdrawn: a paste is not an answer".into());
+            return;
+        }
+        // An open field takes a one-line paste (control characters
+        // dropped; a field that is not text takes what it accepts).
+        if let Some(f) = &mut self.screen.field {
+            f.paste(t);
+            self.field_live();
             return;
         }
         if !(self.screen.tab == Tab::Console && self.screen.line_focus || self.screen.line_open) {
@@ -475,7 +566,11 @@ impl<B: Backend> App<B> {
         }
         if dashboard_keys(&self.screen, self.term_size()) {
             match e {
-                TermEvent::BackTab => self.screen.dash.step(-1),
+                TermEvent::BackTab => {
+                    if let Some(b) = self.screen.board_mut() {
+                        b.step(-1);
+                    }
+                }
                 TermEvent::PageUp | TermEvent::PageDown => {
                     if let Some(k) = KeyId::of(&e) {
                         return self.panel_key(k, at);
@@ -499,7 +594,117 @@ impl<B: Backend> App<B> {
         None
     }
 
+    /// A key read at `at`. Two rules come first, in this one place, before
+    /// any field, form, search, line or question takes the key (review
+    /// findings 1 and 2 of TUI stage 2):
+    ///
+    /// 1. **Enter's run.** Every Enter event, wherever it goes, continues
+    ///    Enter's run ([`crate::held`]: events closer than [`RUN`]); one
+    ///    that continues a run does not act, except on the console line
+    ///    and in its completion popup (a line typed there is the user's
+    ///    own text). So a held Enter prints, runs a macro, submits a form
+    ///    or a field, or closes the search once, and never also the thing
+    ///    the first Enter opened or uncovered.
+    /// 2. **A new mode never inherits a held key.** When a field, a form,
+    ///    the search, the line or a question opens, every further event
+    ///    of the key that opened it (Enter included) is dropped while it
+    ///    continues that key's run.
+    ///
+    /// A run ends only after [`RUN`] without an event of its key, or by
+    /// a real edit ([`App::edit_text`]): a key that inserted or deleted a
+    /// character of the open field, form or line. Cursor moves, list
+    /// picks, Tab, Esc and every other key leave both runs as they are
+    /// (the delta review's finding 1: Enter alternated with a key that
+    /// changes nothing acts once). So Enter after typing a value is a new
+    /// press, and Enter, Left, Enter at any rate acts once. The panels'
+    /// own held keys (jog, adjust) are timed in [`App::panel_key`].
     fn key(&mut self, k: Key, at: Instant) -> Option<Input> {
+        let continues = |last: Instant| at.saturating_duration_since(last) < RUN;
+        // Rule 1's run.
+        let enter_held = k == Key::Enter && self.enter_last.is_some_and(continues);
+        if k == Key::Enter {
+            self.enter_last = Some(at);
+        }
+        // Rule 2: the mode the guard was set for is still the one open.
+        if self.guard.is_some_and(|g| g.mode != self.mode()) {
+            self.guard = None;
+        }
+        if let Some(g) = &mut self.guard
+            && k == g.key
+        {
+            let held = g.last.is_some_and(continues);
+            g.last = held.then_some(at);
+            if held {
+                return None;
+            }
+        }
+        // Rule 1.
+        if enter_held && self.enter_ruled() {
+            self.screen.flash = Some(
+                "held key: Enter acts once per press; let go of Enter and press it again".into(),
+            );
+            return None;
+        }
+        let before = self.mode();
+        let text = self.edit_text();
+        let r = self.key_inner(k, at);
+        if edit_key(k) && text.is_some() && text != self.edit_text() {
+            self.end_runs();
+        }
+        let after = self.mode();
+        if after == Mode::None {
+            self.guard = None;
+        } else if after != before {
+            self.guard = Some(Guard {
+                mode: after,
+                key: k,
+                last: Some(at),
+            });
+        }
+        r
+    }
+
+    /// What a real edit changes: the open field's (or form row's) text,
+    /// else the line's; with the form row and the mode, so that a move
+    /// to another row or mode is not an edit.
+    fn edit_text(&self) -> Option<(Mode, usize, String)> {
+        if let Some(f) = &self.screen.field {
+            return Some((Mode::Field, f.cur(), f.text.clone()));
+        }
+        (self.mode() == Mode::Line).then(|| (Mode::Line, 0, self.screen.ed.line()))
+    }
+
+    /// A real edit ends Enter's run and the opening key's ([`App::key`]).
+    fn end_runs(&mut self) {
+        self.enter_last = None;
+        if let Some(g) = &mut self.guard {
+            g.last = None;
+        }
+    }
+
+    /// Whether Enter is under the run rule now (rule 1 of [`App::key`]):
+    /// everywhere but the console line and its popup.
+    fn enter_ruled(&self) -> bool {
+        let on_line = self.screen.tab == Tab::Console && self.screen.line_focus;
+        self.screen.field.is_some()
+            || !(on_line || self.screen.line_open || self.screen.popup.is_some())
+    }
+
+    /// The mode that has the keyboard (rule 2 of [`App::key`]).
+    fn mode(&self) -> Mode {
+        if self.screen.question.is_some() {
+            Mode::Question
+        } else if self.screen.field.is_some() {
+            Mode::Field
+        } else if self.screen.line_open || self.screen.tab == Tab::Console && self.screen.line_focus
+        {
+            Mode::Line
+        } else {
+            Mode::None
+        }
+    }
+
+    fn key_inner(&mut self, k: Key, at: Instant) -> Option<Input> {
         // An open question owns the keyboard: only `y` acts (after the
         // guard); any other key withdraws it without acting.
         // Its life and its target are checked before the key is given to
@@ -520,9 +725,9 @@ impl<B: Backend> App<B> {
                     self.screen.question = None;
                     self.screen.flash = Some("question withdrawn: nothing sent".into());
                 }
-                Answer::Act(call, what) => {
+                Answer::Act(req, what) => {
                     self.screen.question = None;
-                    return self.send(panel, origin, call, what, at).ok();
+                    return self.send(panel, origin, req, what, at).ok().flatten();
                 }
             }
             return None;
@@ -545,51 +750,24 @@ impl<B: Backend> App<B> {
         if let Some(f) = &mut self.screen.field {
             match f.key(k) {
                 FieldStep::Edit => {}
-                FieldStep::Cancel => self.screen.field = None,
-                FieldStep::Done(v) => {
+                FieldStep::Cancel => {
                     let f = self.screen.field.take()?;
-                    let now = self.clock.now();
-                    let e = {
-                        let s = &mut self.screen;
-                        let cx = shell::cx_parts(
-                            s.blocked(),
-                            s.live_doc().map(|d| d.summary),
-                            s.stale(),
-                            s.objs.as_ref(),
-                            &s.theme,
-                            now,
-                            &s.hist,
-                            &s.model,
-                        );
-                        match s.dash.panels.iter_mut().find(|p| p.id() == f.panel) {
-                            Some(p) => p.field(&f.what, v, &cx),
-                            None => Effect::None,
+                    if f.live() {
+                        // Esc leaves the search empty.
+                        if let Some(b) = self.screen.board_mut()
+                            && let Some(p) = b.panel_mut(f.panel)
+                        {
+                            p.live(&f.what, "");
                         }
-                    };
-                    // A field always has its opening key (set in
-                    // `effect`); without one nothing is sent.
-                    let origin = f.origin;
-                    if let Effect::Send { call, what } = e {
-                        let r = match origin {
-                            Some(o) => self.send(f.panel, o, call, what, at),
-                            None => Err("the key that opened it is not known".into()),
-                        };
-                        return match r {
-                            Ok(i) => Some(i),
-                            Err(why) => {
-                                // The field stays, with why, stale: Esc
-                                // leaves it, an edit takes Enter again.
-                                let mut f = f;
-                                f.mark_stale(format!("{why}: edit the value to send it"));
-                                f.error = Some(why);
-                                self.screen.field = Some(f);
-                                None
-                            }
-                        };
+                        self.sync_boards();
                     }
-                    return self.effect(f.panel, origin.unwrap_or(KeyId::Enter), e, at);
+                    return None;
                 }
+                FieldStep::Done(v) => return self.field_done(Some(v), None, at),
+                FieldStep::Text(t) => return self.field_done(None, Some(t), at),
             }
+            // A live field (the search) gives its text as it is typed.
+            self.field_live();
             return None;
         }
         if self.screen.help {
@@ -640,29 +818,40 @@ impl<B: Backend> App<B> {
             if let Some(id) = KeyId::of(&TermEvent::Key(k))
                 && !crate::panel::global(id)
             {
-                let listed = self.screen.dash.focused().is_some_and(|p| {
-                    let cx = self.screen.cx(self.clock.now());
-                    crate::panel::find(&p.keys(&cx, self.screen.dash.view()), id).is_some()
+                let listed = self.screen.board().is_some_and(|b| {
+                    b.focused().is_some_and(|p| {
+                        let cx = self.screen.cx(self.clock.now());
+                        p.shown(&cx) && crate::panel::find(&p.keys(&cx, b.view()), id).is_some()
+                    })
                 });
                 if listed {
                     return self.panel_key(id, at);
                 }
             }
             match k {
-                Key::Tab => self.screen.dash.step(1),
+                Key::Tab => {
+                    if let Some(b) = self.screen.board_mut() {
+                        b.step(1);
+                    }
+                }
                 Key::Char('z') => {
                     let console = self
                         .screen
-                        .dash
-                        .focused()
+                        .board()
+                        .and_then(|b| b.focused())
                         .is_some_and(|p| p.id() == PanelId::Console);
-                    if console && !self.screen.dash.zoom {
+                    let zoom = self.screen.board().is_some_and(|b| b.zoom);
+                    if console && !zoom {
                         self.set_tab(Tab::Console);
-                    } else {
-                        self.screen.dash.zoom = !self.screen.dash.zoom;
+                    } else if let Some(b) = self.screen.board_mut() {
+                        b.zoom = !b.zoom;
                     }
                 }
-                Key::Esc => self.screen.dash.zoom = false,
+                Key::Esc => {
+                    if let Some(b) = self.screen.board_mut() {
+                        b.zoom = false;
+                    }
+                }
                 _ => return self.global_key(k),
             }
             return None;
@@ -775,9 +964,10 @@ impl<B: Backend> App<B> {
             }
             Key::Esc => self.screen.popup = None,
             _ => {
-                // Any other key closes the popup and goes to the line.
+                // Any other key closes the popup and goes to the line
+                // (the key's rules were applied when it came).
                 self.screen.popup = None;
-                return self.key(k, self.clock.now());
+                return self.key_inner(k, self.clock.now());
             }
         }
         None
@@ -790,8 +980,8 @@ impl<B: Backend> App<B> {
         // or not (one act per run of its events, so once while held).
         let held = self
             .screen
-            .dash
-            .focused()
+            .board()
+            .and_then(|b| b.focused())
             .filter(|p| p.held(k))
             .map(|p| (self.held.pass((p.id(), k), at), p.held_alt(k)));
         let (id, r) = {
@@ -805,9 +995,11 @@ impl<B: Backend> App<B> {
                 now,
                 &s.hist,
                 &s.model,
+                &s.extra,
             );
-            let id = s.dash.focused().map(|p| p.id());
-            (id, dashboard::press(&mut s.dash, k, &cx))
+            let b = board_in(&mut s.dash, &mut s.others, s.tab)?;
+            let id = b.focused().map(|p| p.id());
+            (id, dashboard::press(b, k, &cx))
         };
         let id = id?;
         match r {
@@ -817,7 +1009,8 @@ impl<B: Backend> App<B> {
                 None
             }
             Press::Acted(e)
-                if matches!(held, Some((false, _))) && matches!(*e, Effect::Send { .. }) =>
+                if matches!(held, Some((false, _)))
+                    && matches!(*e, Effect::Send { .. } | Effect::Field(_)) =>
             {
                 let alt = held.map_or("", |h| h.1);
                 self.screen.flash = Some(format!(
@@ -833,7 +1026,44 @@ impl<B: Backend> App<B> {
     fn effect(&mut self, panel: PanelId, origin: KeyId, e: Effect, at: Instant) -> Option<Input> {
         match e {
             Effect::None => None,
-            Effect::Send { call, what } => self.send(panel, origin, call, what, at).ok(),
+            Effect::Send { call, what } => self
+                .send(panel, origin, Req::Call(call), what, at)
+                .ok()
+                .flatten(),
+            Effect::Upload { local, name } => {
+                let what = format!("upload {}", crate::panel::clean(&name));
+                self.send(panel, origin, Req::Upload { local, name }, what, at)
+                    .ok()
+                    .flatten()
+            }
+            Effect::StopUpload => {
+                // The panel is free for a new upload at once, even when the
+                // thread is stuck (it is left to end by itself; its end is
+                // said under its own name).
+                if let Some(u) = self.upload.take() {
+                    u.stop();
+                    self.pending.remove(&u.tag);
+                    self.screen.extra.upload = None;
+                    let name = crate::panel::clean(&u.name);
+                    self.screen.flash = Some(match u.progress() {
+                        None | Some((0, 1..)) => format!(
+                            "upload of {name} stopped before anything was sent: the daemon \
+                             keeps nothing of it"
+                        ),
+                        Some((sent, total)) if sent >= total => format!(
+                            "upload of {name}: the whole file was sent already; the daemon may \
+                             keep the file"
+                        ),
+                        Some(_) => format!("stopping the upload of {name}"),
+                    });
+                    self.abandoned.push(u);
+                }
+                None
+            }
+            Effect::Refuse(why) => {
+                self.screen.flash = Some(format!("not sent: {why}"));
+                None
+            }
             Effect::Ask(q) => {
                 self.screen.question = Some(q);
                 None
@@ -880,11 +1110,11 @@ impl<B: Backend> App<B> {
         &mut self,
         panel: PanelId,
         origin: KeyId,
-        call: Call,
+        req: Req,
         what: String,
         at: Instant,
-    ) -> Result<Input, String> {
-        let method = call.method();
+    ) -> Result<Option<Input>, String> {
+        let method = req.method();
         let why = if !self.up_at(at) {
             Some("not connected".to_string())
         } else if let Some(w) = self.enable_why(panel, origin) {
@@ -895,35 +1125,163 @@ impl<B: Backend> App<B> {
             None
         };
         if let Some(why) = why {
-            self.say(Kind::Error, None, &format!("{why}: not sent: {what}"));
-            self.screen.flash = Some(format!("not sent: {why}"));
-            let until = self.clock.now() + NOTE_FOR;
-            self.screen
-                .notes
-                .insert(panel, (format!("not sent: {why}"), until));
+            self.refused(panel, &why, &what);
             return Err(why);
         }
         let tag = self.next_tag;
         self.next_tag += 1;
-        self.say(Kind::Info, None, &format!("→ {what}"));
-        self.pending.insert(tag, (panel, what, method));
-        Ok(Input::Send { call, tag })
+        match req {
+            Req::Call(call) => {
+                self.say(Kind::Info, None, &format!("→ {what}"));
+                self.pending.insert(tag, (panel, what, method));
+                Ok(Some(Input::Send { call, tag }))
+            }
+            Req::Upload { local, name } => {
+                match Upload::start(&self.clock, &self.port, &local, &name, tag) {
+                    Ok(u) => {
+                        self.say(Kind::Info, None, &format!("→ {what}"));
+                        self.pending.insert(tag, (panel, what, method));
+                        self.upload = Some(u);
+                        self.sync_upload();
+                        Ok(None)
+                    }
+                    Err(e) => {
+                        self.refused(panel, &e, &what);
+                        Err(e)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A request not sent: why, in the panel's title, the footer and the
+    /// log.
+    fn refused(&mut self, panel: PanelId, why: &str, what: &str) {
+        self.say(Kind::Error, None, &format!("{why}: not sent: {what}"));
+        self.screen.flash = Some(format!("not sent: {why}"));
+        let until = self.clock.now() + NOTE_FOR;
+        self.screen
+            .notes
+            .insert(panel, (format!("not sent: {why}"), until));
+    }
+
+    /// A read that is not an object (`macros.list`, `files.list`,
+    /// `job.objects`), sent by the app itself when its data is wanted: the
+    /// session is up and live, and none of that method is unanswered (the
+    /// gate's rules 1 and 3; there is no key). Only the methods of
+    /// [`FETCHED`], and only while the API lists them as reads; anything
+    /// else is refused (`None`, nothing sent).
+    pub(crate) fn fetch(&mut self, panel: PanelId, call: Call, what: &str) -> Option<Input> {
+        let method = call.method();
+        let read = FETCHED.contains(&method)
+            && kiseki_api::METHODS
+                .iter()
+                .any(|(m, c)| *m == method && *c == kiseki_api::Class::Read);
+        if !read
+            || !self.up_at(self.clock.now())
+            || self.screen.stale()
+            || self.pending.values().any(|p| p.2 == method)
+        {
+            return None;
+        }
+        let tag = self.next_tag;
+        self.next_tag += 1;
+        self.pending.insert(tag, (panel, what.to_string(), method));
+        Some(Input::Send { call, tag })
+    }
+
+    /// The reads due now: the macros once per session, the job's objects
+    /// once per job and object count.
+    fn fetch_due(&mut self) -> Option<Input> {
+        if self.screen.stale() || !self.up_at(self.clock.now()) {
+            return None;
+        }
+        if self.macros_asked != self.up_since {
+            self.macros_asked = self.up_since;
+            if let Some(i) = self.fetch(PanelId::Macros, Call::MacrosList, "read the macros") {
+                return Some(i);
+            }
+        }
+        if self.files_asked != self.up_since {
+            self.files_asked = self.up_since;
+            if let Some(i) = self.fetch(PanelId::Files, Call::FilesList, "list the files") {
+                return Some(i);
+            }
+        }
+        let key = crate::panels2::plate_key(&self.screen.cx(self.clock.now()));
+        if let Some(k) = key.filter(|k| k.1 > 0)
+            && self.plate_asked.as_ref() != Some(&k)
+        {
+            self.plate_asked = Some(k);
+            return self.fetch(PanelId::Objects, Call::JobObjects, "read the job's objects");
+        }
+        None
+    }
+
+    /// The upload's progress into the screen, its end into its answer.
+    fn sync_upload(&mut self) {
+        // Stopped uploads that ended: said as theirs, the list read again
+        // (a stop after the last byte may have left the file).
+        let mut ended = Vec::new();
+        self.abandoned.retain(|u| match u.poll() {
+            Some(r) => {
+                ended.push((u.name.clone(), r));
+                false
+            }
+            None => true,
+        });
+        for (name, r) in ended {
+            let name = crate::panel::clean(&name);
+            self.files_asked = None;
+            match r {
+                Ok(u) => self.say(
+                    Kind::Out,
+                    None,
+                    &format!(
+                        "upload {name}: it ended before the stop: the daemon has the file ({} bytes)",
+                        u.size
+                    ),
+                ),
+                Err(e) => self.say(Kind::Info, None, &format!("upload {name}: {e}")),
+            }
+        }
+        let Some(u) = &self.upload else {
+            self.screen.extra.upload = None;
+            return;
+        };
+        let p = u.progress();
+        let (sent, total) = p.unwrap_or_default();
+        self.screen.extra.upload = Some(UploadView {
+            name: u.name.clone(),
+            sent,
+            total,
+            connecting: p.is_none().then(|| u.addr.clone()),
+        });
+        if let Some(r) = u.poll() {
+            let tag = u.tag;
+            self.upload = None;
+            // The list read again with the new file.
+            self.files_asked = None;
+            self.screen.extra.upload = None;
+            self.answer(tag, r.map(|u| serde_json::to_value(u).unwrap_or_default()));
+        }
     }
 
     /// Why the key `origin` of `panel` is not enabled now (`None`: it is),
-    /// from the panel's own table against the state now.
+    /// from the panel's own table (on the tab shown) against the state now.
     fn enable_why(&self, panel: PanelId, origin: KeyId) -> Option<String> {
         let s = &self.screen;
-        let Some(p) = s.dash.panels.iter().find(|p| p.id() == panel) else {
-            return Some("no such panel".into());
+        let Some(b) = s.board() else {
+            return Some("its tab is not shown".into());
         };
-        let view = if s.dash.focused().is_some_and(|f| f.id() == panel) {
-            s.dash.view()
-        } else {
-            View::Basic
+        let Some(p) = b.panel(panel) else {
+            return Some("its tab is not shown".into());
         };
         let cx = s.cx(self.clock.now());
-        match crate::panel::find(&p.keys(&cx, view), origin) {
+        if !p.shown(&cx) {
+            return Some("its panel is not shown".into());
+        }
+        match crate::panel::find(&p.keys(&cx, b.view_of_id(panel)), origin) {
             None => Some("not offered now".into()),
             Some(h) => h.enabled.clone().err(),
         }
@@ -932,10 +1290,36 @@ impl<B: Backend> App<B> {
     /// The answer to a panel's request: a refusal goes to the log and to
     /// the panel's title for [`NOTE_FOR`].
     pub fn answer(&mut self, tag: u64, r: Result<serde_json::Value, String>) {
-        let Some((panel, what, _)) = self.pending.remove(&tag) else {
+        let Some((panel, what, method)) = self.pending.remove(&tag) else {
             return;
         };
+        // Reads kept beside the objects: stored, an error said.
+        if method == Call::MacrosList.method() {
+            self.screen.extra.macros = Some(
+                r.clone()
+                    .and_then(|v| {
+                        serde_json::from_value::<kiseki_api::MacrosResult>(v)
+                            .map_err(|e| e.to_string())
+                    })
+                    .map(|m| m.macros),
+            );
+        } else if method == Call::JobObjects.method() {
+            let key = self
+                .plate_asked
+                .clone()
+                .or_else(|| crate::panels2::plate_key(&self.screen.cx(self.clock.now())))
+                .unwrap_or_default();
+            self.screen.extra.plate = Some(Plate {
+                key,
+                got: r.clone().and_then(|v| {
+                    serde_json::from_value::<kiseki_api::JobObjectsResult>(v)
+                        .map_err(|e| e.to_string())
+                }),
+            });
+        }
+        let quiet = matches!(method, "macros.list" | "job.objects" | "files.list");
         match r {
+            Ok(_) if quiet => {}
             Ok(_) => self.say(Kind::Out, None, &format!("{what}: done")),
             Err(e) => {
                 self.say(Kind::Error, None, &format!("{what}: {e}"));
@@ -954,6 +1338,99 @@ impl<B: Backend> App<B> {
         if let Some(why) = self.question_gone(now) {
             self.withdraw(why);
         }
+    }
+
+    /// An open field's Enter: its value (`v`, a number field) or its text
+    /// (`t`) to its panel, and what the panel makes of it through the gate
+    /// with the field's opening key. Refused, the field stays, with why,
+    /// stale (an edit takes Enter again).
+    fn field_done(
+        &mut self,
+        v: Option<Option<f64>>,
+        t: Option<String>,
+        at: Instant,
+    ) -> Option<Input> {
+        let f = self.screen.field.take()?;
+        let now = self.clock.now();
+        let e = {
+            let s = &mut self.screen;
+            let cx = shell::cx_parts(
+                s.blocked(),
+                s.live_doc().map(|d| d.summary),
+                s.stale(),
+                s.objs.as_ref(),
+                &s.theme,
+                now,
+                &s.hist,
+                &s.model,
+                &s.extra,
+            );
+            match board_in(&mut s.dash, &mut s.others, s.tab).and_then(|b| b.panel_mut(f.panel)) {
+                Some(p) => match (v, &t) {
+                    (Some(v), _) => p.field(&f.what, v, &cx),
+                    (None, Some(t)) => p.text(&f.what, t, &cx),
+                    _ => Effect::None,
+                },
+                None => Effect::None,
+            }
+        };
+        // A field always has its opening key (set in `effect`); without
+        // one nothing is sent.
+        let origin = f.origin;
+        let keep = |app: &mut Self, f: crate::field::Field, why: String| {
+            let mut f = f;
+            f.mark_stale(format!("{why}: edit the value to send it"));
+            f.error = Some(why);
+            app.screen.field = Some(f);
+        };
+        let req = match e {
+            Effect::Send { call, what } => Some((Req::Call(call), what)),
+            Effect::Upload { local, name } => {
+                let what = format!("upload {}", crate::panel::clean(&name));
+                Some((Req::Upload { local, name }, what))
+            }
+            Effect::Refuse(why) => {
+                keep(self, f, why);
+                return None;
+            }
+            e => {
+                if f.live() {
+                    // Enter keeps the search.
+                    self.sync_boards();
+                    return None;
+                }
+                return self.effect(f.panel, origin.unwrap_or(KeyId::Enter), e, at);
+            }
+        };
+        let (req, what) = req?;
+        let r = match origin {
+            Some(o) => self.send(f.panel, o, req, what, at),
+            None => Err("the key that opened it is not known".into()),
+        };
+        match r {
+            Ok(i) => i,
+            Err(why) => {
+                keep(self, f, why);
+                None
+            }
+        }
+    }
+
+    /// The text of an open live field to its panel.
+    fn field_live(&mut self) {
+        let Some(f) = &self.screen.field else { return };
+        if !f.live() {
+            return;
+        }
+        let (panel, what, text) = (f.panel, f.what.clone(), f.text.clone());
+        if let Some(b) = self.screen.board_mut()
+            && let Some(p) = b.panel_mut(panel)
+        {
+            p.live(&what, &text);
+        }
+        // The list's pick follows the search at once (a key after this one
+        // in the same poll sees it).
+        self.sync_boards();
     }
 
     /// Why the open question is no longer valid at `at` (its 10 s are up,
@@ -978,14 +1455,26 @@ impl<B: Backend> App<B> {
                 let now: Vec<String> = cx.heaters().iter().map(|(n, _)| n.to_string()).collect();
                 now != *names || rules::all_off_blocked(cx.summary, cx.busy, false).is_some()
             }
-            Target::Machine => {
-                let r = rules::machine_reasons(cx.blocked.as_deref(), cx.summary);
-                match q.call {
-                    Call::MachineRecover => r.recover.is_some(),
-                    _ => r.reconnect.is_some(),
-                }
+            Target::Machine => false,
+            Target::Running(cmd) => {
+                cx.m.and_then(|m| m.daemon())
+                    .and_then(|d| d.queue_running.as_ref())
+                    != Some(cmd)
+            }
+            Target::File { name, size } => !cx
+                .files()
+                .and_then(|f| f.files.as_ref())
+                .is_some_and(|fs| fs.iter().any(|f| &f.name == name && f.size == *size)),
+            Target::Object { job, name } => {
+                crate::panels2::plate_key(&cx).map(|k| k.0).as_ref() != Some(job)
+                    || !crate::panels2::objects(&cx)
+                        .iter()
+                        .any(|o| o.name == name && !o.excluded)
             }
         };
+        // Every question also needs its opening key enabled still (the
+        // panel's own rule: recover, reconnect, delete, exclude...).
+        let gone = gone || self.enable_why(q.panel, KeyId::Char(q.key)).is_some();
         gone.then_some("its target changed")
     }
 
@@ -1004,6 +1493,9 @@ impl<B: Backend> App<B> {
         // target changed is withdrawn before any key reaches it.
         self.check_question();
         self.check_field();
+        // The lists' picks against the state the runner applied (a list
+        // read since the last poll), before any key.
+        self.sync_boards();
         let mut got = None;
         while got.is_none()
             && let Some(m) = self.inbox.next()
@@ -1021,9 +1513,72 @@ impl<B: Backend> App<B> {
             }
         }
         self.check_question();
+        if self.upload.is_some() || !self.abandoned.is_empty() {
+            self.sync_upload();
+        }
+        if got.is_none() {
+            got = self.fetch_due();
+        }
+        self.sync_boards();
         self.draw();
         got
     }
+
+    /// Each tab's focus kept on a shown panel.
+    fn sync_boards(&mut self) {
+        let now = self.clock.now();
+        let s = &mut self.screen;
+        let cx = shell::cx_parts(
+            s.blocked(),
+            s.live_doc().map(|d| d.summary),
+            s.stale(),
+            s.objs.as_ref(),
+            &s.theme,
+            now,
+            &s.hist,
+            &s.model,
+            &s.extra,
+        );
+        s.dash.sync(&cx);
+        for b in &mut s.others {
+            b.sync(&cx);
+        }
+    }
+}
+
+/// The methods the app sends by itself ([`App::fetch`]): reads only.
+pub const FETCHED: [&str; 3] = ["macros.list", "files.list", "job.objects"];
+
+/// What has the keyboard (rule 2 of [`App::key`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The panels and the global keys.
+    None,
+    /// A field, a macro's form or the search.
+    Field,
+    /// A question.
+    Question,
+    /// The console line (the Console tab's, or the `:` line).
+    Line,
+}
+
+/// The mode last opened, by which key, and that key's last event while
+/// it continues the run that opened the mode (`None`: that run ended).
+#[derive(Debug, Clone, Copy)]
+struct Guard {
+    mode: Mode,
+    key: Key,
+    last: Option<Instant>,
+}
+
+/// A key that inserts or deletes characters (a history recall, a
+/// completion or a cursor move is not an edit, even when the text
+/// changes).
+fn edit_key(k: Key) -> bool {
+    matches!(
+        k,
+        Key::Char(_) | Key::Backspace | Key::Delete | Key::Ctrl('h' | 'd' | 'k' | 'u' | 'w' | 'y')
+    )
 }
 
 /// Why a request of `method` is not sent while one is unanswered (the
@@ -1058,7 +1613,7 @@ pub fn word_why(word: &str, cx: &crate::panel::Cx) -> Option<String> {
         cx.summary,
         cx.job().map(|j| j.state.as_str()),
     );
-    let m = rules::machine_reasons(cx.blocked.as_deref(), cx.summary);
+    let m = cx.machine_why();
     match word {
         "heater" | "fan" | "speed" | "flow" => r.heat,
         "home" | "jog" | "enable" | "disable" | "endstops" | "probe-at" => r.moves,

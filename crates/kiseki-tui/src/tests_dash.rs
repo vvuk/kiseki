@@ -48,9 +48,14 @@ fn app(f: DashFixture, size: (u16, u16)) -> (Tui, Clock) {
     if f != DashFixture::Disconnected {
         a.force_up();
     }
+    // No upload leaves the test: an upload is refused before it starts.
+    a.port.addr = String::new();
     a.draw();
     (a, clock)
 }
+
+/// The tabs of panels.
+const BOARDS: [Tab; 4] = [Tab::Dashboard, Tab::Tune, Tab::Files, Tab::Machine];
 
 fn ev(k: KeyId) -> TermEvent {
     TermEvent::Key(match k {
@@ -99,10 +104,13 @@ fn sends(i: &Option<Input>) -> bool {
 fn enabled(a: &Tui) -> Vec<KeyId> {
     let s = &a.screen;
     let cx = s.cx(a.clock().now());
-    s.dash
-        .focused()
+    let Some(b) = s.board() else {
+        return Vec::new();
+    };
+    b.focused()
+        .filter(|p| p.shown(&cx))
         .map(|p| {
-            p.keys(&cx, s.dash.view())
+            p.keys(&cx, b.view())
                 .into_iter()
                 .filter(|h| h.enabled.is_ok())
                 .flat_map(|h| h.keys)
@@ -111,10 +119,10 @@ fn enabled(a: &Tui) -> Vec<KeyId> {
         .unwrap_or_default()
 }
 
-/// Back to the Dashboard, the panel focused and the view, nothing open.
-fn reset(a: &mut Tui, focus: usize, view: View) {
+/// Back to tab `tab`, the panel focused and the view, nothing open.
+fn reset_on(a: &mut Tui, tab: Tab, focus: usize, view: View) {
     let s = &mut a.screen;
-    s.tab = Tab::Dashboard;
+    s.tab = tab;
     s.line_focus = false;
     s.line_open = false;
     s.popup = None;
@@ -122,8 +130,10 @@ fn reset(a: &mut Tui, focus: usize, view: View) {
     s.question = None;
     s.field = None;
     s.flash = None;
-    s.dash.focus = focus;
-    s.dash.zoom = view == View::Zoomed;
+    if let Some(b) = s.board_mut() {
+        b.focus = focus;
+        b.zoom = view == View::Zoomed;
+    }
     s.ed.set_line("");
     // Every request answered, every held key let go: each press is a
     // fresh one.
@@ -132,10 +142,22 @@ fn reset(a: &mut Tui, focus: usize, view: View) {
 
 /// The fixtures of the property: every captured state, and idle with
 /// every axis homed (the jog keys enabled).
-fn fixtures() -> Vec<(DashFixture, bool)> {
-    let mut v: Vec<(DashFixture, bool)> = DashFixture::ALL.iter().map(|f| (*f, false)).collect();
-    v.push((DashFixture::Idle, true));
+fn fixtures() -> Vec<(DashFixture, u8)> {
+    let mut v: Vec<(DashFixture, u8)> = DashFixture::ALL.iter().map(|f| (*f, 0)).collect();
+    v.push((DashFixture::Idle, 1));
+    v.push((DashFixture::Idle, 2));
     v
+}
+
+/// The idle fixture with a console command running and two waiting
+/// (abort and clear the queue enabled).
+fn queue_busy(a: &mut Tui) {
+    let m = crate::tests_gate::model_with("dash-idle.json", |o| {
+        o["daemon"]["queue_running"] = serde_json::json!("gcode.run");
+        o["daemon"]["queue_pending"] = serde_json::json!(2);
+    });
+    a.screen.model.doc = Some(m.state_doc(0.0));
+    a.screen.objs = Some(m);
 }
 
 /// The brief's property: for every panel and state, every key not shown
@@ -157,72 +179,118 @@ fn a_key_not_shown_enabled_in_the_footer_sends_nothing() {
     let mut fields = 0;
     let mut sent = 0;
     let mut jogs = 0;
-    for (f, homed) in fixtures() {
+    let mut seen: std::collections::BTreeSet<String> = Default::default();
+    for (f, variant) in fixtures() {
         let (mut a, clock) = app(f, (140, 42));
-        if homed {
-            crate::tests_gate::homed_idle(&mut a);
+        match variant {
+            1 => crate::tests_gate::homed_idle(&mut a),
+            2 => queue_busy(&mut a),
+            _ => {}
         }
-        let n = a.screen.dash.panels.len();
-        for focus in 0..n {
-            let rows = match a.screen.dash.panels[focus].id() {
-                PanelId::Tune => 4,
-                PanelId::Temps => 2,
-                _ => 1,
-            };
-            for row in 0..rows {
-                for view in [View::Basic, View::Zoomed] {
-                    for e in &evs {
-                        reset(&mut a, focus, view);
-                        // To the row: Up to the first, Down to `row` (not
-                        // sends in these panels).
-                        if rows > 1 {
-                            for _ in 0..4 {
-                                assert!(!sends(&a.handle(TermEvent::Key(Key::Up), clock.now())));
+        for tab in BOARDS {
+            let n = a.screen.board_of(tab).map_or(0, |b| b.panels.len());
+            for focus in 0..n {
+                let pid = a.screen.board_of(tab).unwrap().panels[focus].id();
+                let rows = match pid {
+                    PanelId::Tune => 4,
+                    PanelId::Temps => 2,
+                    PanelId::Files => 8,
+                    PanelId::Macros => 5,
+                    PanelId::Objects | PanelId::Fans => 3,
+                    _ => 1,
+                };
+                for row in 0..rows {
+                    for view in [View::Basic, View::Zoomed] {
+                        for e in &evs {
+                            reset_on(&mut a, tab, focus, view);
+                            {
+                                let cx = a.screen.cx(clock.now());
+                                if !a.screen.board().unwrap().panels[focus].shown(&cx) {
+                                    continue;
+                                }
                             }
-                            for _ in 0..row {
-                                assert!(!sends(&a.handle(TermEvent::Key(Key::Down), clock.now())));
+                            // To the row: Up to the first, Down to `row`
+                            // (not sends in these panels).
+                            if rows > 1 {
+                                for _ in 0..10 {
+                                    assert!(!sends(
+                                        &a.handle(TermEvent::Key(Key::Up), clock.now())
+                                    ));
+                                }
+                                for _ in 0..row {
+                                    assert!(!sends(
+                                        &a.handle(TermEvent::Key(Key::Down), clock.now())
+                                    ));
+                                }
                             }
-                        }
-                        let on = enabled(&a);
-                        let busy = a.screen.model.busy.is_some();
-                        let at = clock.now();
-                        let id = a.screen.dash.focused().map(|p| p.id());
-                        let got = a.handle(*e, at);
-                        let shown = KeyId::of(e).is_some_and(|k| on.contains(&k));
-                        let ctrl_c = busy && *e == TermEvent::Key(Key::Ctrl('c'));
-                        assert!(
-                            !sends(&got) || shown,
-                            "{f:?} {id:?} row {row} {view:?}: {e:?} sent {got:?} without being shown enabled"
-                        );
-                        assert!(
-                            !matches!(got, Some(Input::Interrupt)) || ctrl_c,
-                            "{f:?} {id:?} {view:?}: {e:?} interrupted"
-                        );
-                        sent += usize::from(sends(&got));
-                        if let Some(Input::Send { call, .. }) = &got {
-                            jogs += usize::from(matches!(call, Call::MachineJog(_)));
-                            // The same key again at once, unanswered:
-                            // nothing.
-                            let again = a.handle(*e, at + Duration::from_millis(400));
+                            let on = enabled(&a);
+                            let busy = a.screen.model.busy.is_some();
+                            let at = clock.now();
+                            let id = a.screen.board().and_then(|b| b.focused()).map(|p| p.id());
+                            let got = a.handle(*e, at);
+                            let shown = KeyId::of(e).is_some_and(|k| on.contains(&k));
+                            let ctrl_c = busy && *e == TermEvent::Key(Key::Ctrl('c'));
                             assert!(
-                                !sends(&again),
-                                "{f:?} {id:?}: {e:?} twice sent {again:?} with {call:?} unanswered"
+                                !sends(&got) || shown,
+                                "{f:?} {tab:?} {id:?} row {row} {view:?}: {e:?} sent {got:?} without being shown enabled"
                             );
-                        }
-                        if let Some(q) = a.screen.question.clone() {
-                            asked += 1;
-                            assert!(shown, "{e:?} asked without being shown");
-                            question_sequences(&mut a, &q, &evs, at);
-                        }
-                        if let Some(fl) = a.screen.field.clone() {
-                            fields += 1;
-                            assert!(shown, "{e:?} opened a field without being shown");
-                            field_sequences(&mut a, &fl, at);
+                            assert!(
+                                !matches!(got, Some(Input::Interrupt)) || ctrl_c,
+                                "{f:?} {id:?} {view:?}: {e:?} interrupted"
+                            );
+                            sent += usize::from(sends(&got));
+                            if let Some(Input::Send { call, .. }) = &got {
+                                seen.insert(call.method().to_string());
+                                jogs += usize::from(matches!(call, Call::MachineJog(_)));
+                                // The same key again at once, unanswered:
+                                // nothing.
+                                let again = a.handle(*e, at + Duration::from_millis(400));
+                                assert!(
+                                    !sends(&again),
+                                    "{f:?} {id:?}: {e:?} twice sent {again:?} with {call:?} unanswered"
+                                );
+                            }
+                            if let Some(q) = a.screen.question.clone() {
+                                asked += 1;
+                                seen.insert(format!("ask {}", q.what));
+                                assert!(shown, "{e:?} asked without being shown");
+                                question_sequences(&mut a, &q, &evs, at);
+                            }
+                            if let Some(fl) = a.screen.field.clone() {
+                                fields += 1;
+                                seen.insert(format!("field {:?}", fl.what));
+                                assert!(shown, "{e:?} opened a field without being shown");
+                                field_sequences(&mut a, &fl, at);
+                            }
                         }
                     }
                 }
             }
         }
+    }
+    // Every destructive action of stage 2 was enabled somewhere and
+    // asked; every new field was opened.
+    for want in [
+        "ask delete cube.gcode",
+        "ask recover",
+        "ask release the motors",
+        "ask reconnect",
+        "ask reload the config",
+        "ask abort the running command",
+        "ask clear the queue",
+        "ask exclude left_cube.stl_id_0_copy_0",
+        "ask cancel cube.gcode",
+        "files.list",
+        "job.start",
+        "gcode.run",
+        "fan.set",
+        "machine.enable",
+        "machine.skip_dwell",
+        "field Search",
+        "field Upload",
+        "field Macro(\"PRINT_START\")",
+    ] {
+        assert!(seen.contains(want), "{want} never seen: {seen:#?}");
     }
     // The property was not vacuous.
     assert!(asked >= 10, "{asked} questions");
@@ -264,9 +332,11 @@ fn question_sequences(a: &mut Tui, q: &crate::ask::Question, evs: &[TermEvent], 
     assert!(!sends(&a.handle(y, at + Duration::from_millis(499))));
     assert!(a.screen.question.is_some());
     let r = a.handle(y, at + Duration::from_millis(500));
-    match r {
-        Some(Input::Send { call, .. }) => assert_eq!(call, q.call),
-        r => panic!("{:?}: y sent {r:?}", q.text),
+    match (r, &q.call) {
+        (Some(Input::Send { call, .. }), _) => assert_eq!(crate::panel::Req::Call(call), q.call),
+        // An upload goes to its helper thread (refused here: no port).
+        (None, crate::panel::Req::Upload { .. }) => {}
+        (r, _) => panic!("{:?}: y sent {r:?}", q.text),
     }
     assert!(a.screen.question.is_none());
 }
@@ -275,6 +345,66 @@ fn question_sequences(a: &mut Tui, q: &crate::ask::Question, evs: &[TermEvent], 
 /// number; a good number is refused while the state is stale and kept in
 /// the field; Esc leaves it.
 fn field_sequences(a: &mut Tui, fl: &crate::field::Field, at: Instant) {
+    use crate::field::{FieldKind, FieldUse};
+    match (&fl.kind, &fl.what) {
+        (FieldKind::Number, _) => number_sequences(a, fl, at),
+        (FieldKind::Text { live: true, .. }, _) => {
+            // A search: typing and Enter send nothing; Enter keeps it.
+            for c in "cube".chars() {
+                assert!(!sends(&a.handle(TermEvent::Key(Key::Char(c)), at)));
+            }
+            assert!(!sends(&a.handle(TermEvent::Key(Key::Enter), at)));
+            assert!(a.screen.field.is_none());
+        }
+        (FieldKind::Text { .. }, FieldUse::Upload) => {
+            // A path that names no file: refused, the field stays.
+            for c in "dir/".chars() {
+                assert!(!sends(&a.handle(TermEvent::Key(Key::Char(c)), at)));
+            }
+            assert!(!sends(&a.handle(TermEvent::Key(Key::Enter), at)));
+            let f = a.screen.field.as_ref().expect("the field stays");
+            assert!(f.error.is_some());
+            // A file: no call on the session (the upload goes over the TCP
+            // port; refused here, there is none), the field stays.
+            a.handle(TermEvent::Key(Key::Ctrl('u')), at);
+            for c in "/tmp/x.gcode".chars() {
+                a.handle(TermEvent::Key(Key::Char(c)), at);
+            }
+            assert!(!sends(&a.handle(TermEvent::Key(Key::Enter), at)));
+            let _ = a.handle(TermEvent::Key(Key::Esc), at);
+            assert!(a.screen.field.is_none());
+        }
+        (FieldKind::Form { m, .. }, _) => {
+            // A number out of range: refused, nothing sent.
+            for c in "1e3".chars() {
+                assert!(!sends(&a.handle(TermEvent::Key(Key::Char(c)), at)));
+            }
+            let r = a.handle(TermEvent::Key(Key::Enter), at);
+            if m.params.first().is_some_and(|p| p.ty == "number") {
+                assert!(!sends(&r), "{}: 1e3 sent {r:?}", m.name);
+                assert!(a.screen.field.as_ref().is_some_and(|f| f.error.is_some()));
+            }
+            // A good value with the state stale: refused, kept.
+            a.handle(TermEvent::Key(Key::Ctrl('u')), at);
+            a.handle(TermEvent::Key(Key::Char('1')), at);
+            a.screen.state_fresh = false;
+            let r = a.handle(TermEvent::Key(Key::Enter), at);
+            a.screen.state_fresh = true;
+            assert!(!sends(&r), "{}: sent while stale {r:?}", m.name);
+            if a.screen.field.is_some() {
+                assert!(!sends(&a.handle(TermEvent::Key(Key::Esc), at)));
+            }
+        }
+        (FieldKind::Text { .. }, _) => {
+            let _ = a.handle(TermEvent::Key(Key::Esc), at);
+        }
+    }
+    assert!(a.screen.field.is_none());
+}
+
+/// A number field: a bad number refused, a good one refused while stale.
+fn number_sequences(a: &mut Tui, fl: &crate::field::Field, at: Instant) {
+    let fl = fl.clone();
     for c in "1e3".chars() {
         assert!(!sends(&a.handle(TermEvent::Key(Key::Char(c)), at)));
     }
@@ -302,20 +432,37 @@ fn field_sequences(a: &mut Tui, fl: &crate::field::Field, at: Instant) {
 fn the_footer_is_the_panel_table() {
     for f in DashFixture::ALL {
         let (mut a, clock) = app(f, (300, 60));
-        for focus in 0..a.screen.dash.panels.len() {
-            reset(&mut a, focus, View::Basic);
-            let now = clock.now();
-            let cx = a.screen.cx(now);
-            let hints = a.screen.dash.focused().unwrap().keys(&cx, View::Basic);
-            let ks = shell::keys(&a.screen, now, (300, 60));
-            for h in &hints {
-                let k = ks
-                    .iter()
-                    .find(|k| k.key == h.shown && k.what == h.label)
-                    .unwrap_or_else(|| panic!("{f:?}: {h:?} not in the footer {ks:?}"));
-                assert_eq!(k.on, h.enabled.is_ok(), "{h:?}");
+        for tab in BOARDS {
+            let n = a.screen.board_of(tab).unwrap().panels.len();
+            for focus in 0..n {
+                for view in [View::Basic, View::Zoomed] {
+                    reset_on(&mut a, tab, focus, view);
+                    let now = clock.now();
+                    let cx = a.screen.cx(now);
+                    let b = a.screen.board().unwrap();
+                    let p = &b.panels[focus];
+                    let ks = shell::keys(&a.screen, now, (300, 60));
+                    assert_eq!(ks.last().unwrap().what, "stop");
+                    if !p.shown(&cx) {
+                        // A hidden panel lists nothing in the footer.
+                        assert!(ks.iter().all(|k| {
+                            p.keys(&cx, view)
+                                .iter()
+                                .all(|h| !(k.key == h.shown && k.what == h.label))
+                        }));
+                        continue;
+                    }
+                    for h in &p.keys(&cx, b.view()) {
+                        let k = ks
+                            .iter()
+                            .find(|k| k.key == h.shown && k.what == h.label)
+                            .unwrap_or_else(|| {
+                                panic!("{f:?} {tab:?}: {h:?} not in the footer {ks:?}")
+                            });
+                        assert_eq!(k.on, h.enabled.is_ok(), "{h:?}");
+                    }
+                }
             }
-            assert_eq!(ks.last().unwrap().what, "stop");
         }
     }
 }
@@ -327,7 +474,10 @@ fn no_panel_lists_a_global_key() {
     for f in DashFixture::ALL {
         let (a, clock) = app(f, (140, 42));
         let cx = a.screen.cx(clock.now());
-        for p in &a.screen.dash.panels {
+        let all = BOARDS
+            .iter()
+            .flat_map(|t| &a.screen.board_of(*t).unwrap().panels);
+        for p in all {
             for view in [View::Basic, View::Zoomed] {
                 for h in p.keys(&cx, view) {
                     for k in &h.keys {

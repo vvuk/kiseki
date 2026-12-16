@@ -340,11 +340,21 @@ pub struct Capture {
 
 /// Read a capture file.
 pub fn capture(dir: &Path, name: &str) -> Result<Capture, String> {
+    capture_edit(dir, name, |_| {})
+}
+
+/// Read a capture file with `edit` applied to its raw JSON.
+pub fn capture_edit(
+    dir: &Path,
+    name: &str,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> Result<Capture, String> {
     use kiseki_api::objects::{Mirror, ObjectsGetResult, ObjectsListResult};
     let p = dir.join(name);
     let e = |x: &dyn std::fmt::Display| format!("{}: {x}", p.display());
     let s = std::fs::read_to_string(&p).map_err(|x| e(&x))?;
-    let v: serde_json::Value = serde_json::from_str(&s).map_err(|x| e(&x))?;
+    let mut v: serde_json::Value = serde_json::from_str(&s).map_err(|x| e(&x))?;
+    edit(&mut v);
     let list: ObjectsListResult = serde_json::from_value(v["list"].clone()).map_err(|x| e(&x))?;
     let get: ObjectsGetResult = serde_json::from_value(v["get"].clone()).map_err(|x| e(&x))?;
     let mut m = Mirror::new(&list);
@@ -359,9 +369,157 @@ pub fn capture(dir: &Path, name: &str) -> Result<Capture, String> {
     })
 }
 
+/// The file names of the stage 2 fixtures: odd ones among them (wide
+/// characters, a bidi control, 255 bytes, a leading dash, spaces).
+pub fn odd_files() -> Vec<(String, u64)> {
+    vec![
+        ("cube.gcode".into(), 291),
+        ("orca-exclude-object.gcode".into(), 20_480),
+        ("benchy_0.2mm_PLA_MK3S_1h32m.gcode".into(), 3_456_789),
+        ("-rf --leading-dash.gcode".into(), 1024),
+        ("名前の長いファイル_日本語.gcode".into(), 52_000),
+        ("\u{202e}edoc.gcode-bidi".into(), 77),
+        ("two  spaces  inside .gcode".into(), 4096),
+        (format!("{}.gcode", "n".repeat(249)), 1_234_567_890),
+    ]
+}
+
+/// The visible and hidden macros of the stage 2 fixtures.
+pub fn fixture_macros() -> Vec<kiseki_api::MacroInfo> {
+    use kiseki_api::{MacroInfo, MacroParamInfo};
+    let p = |name: &str,
+             ty: &str,
+             default: Option<&str>,
+             min: Option<&str>,
+             max: Option<&str>,
+             req: bool| {
+        MacroParamInfo {
+            name: name.into(),
+            ty: ty.into(),
+            default: default.map(Into::into),
+            min: min.map(Into::into),
+            max: max.map(Into::into),
+            required: req,
+            description: None,
+        }
+    };
+    vec![
+        MacroInfo {
+            name: "PRINT_START".into(),
+            description: "Heat, home and purge before a print".into(),
+            visible: true,
+            group: Some("print".into()),
+            params: vec![
+                p("BED", "number", Some("60"), Some("0"), Some("110"), false),
+                p(
+                    "HOTEND",
+                    "number",
+                    Some("210"),
+                    Some("0"),
+                    Some("260"),
+                    true,
+                ),
+                p("MATERIAL", "string", Some("PLA"), None, None, false),
+            ],
+            plugin: None,
+        },
+        MacroInfo {
+            name: "PRINT_END".into(),
+            description: "Park, heaters off, motors off".into(),
+            visible: true,
+            group: Some("print".into()),
+            params: vec![],
+            plugin: None,
+        },
+        MacroInfo {
+            name: "LOAD_FILAMENT".into(),
+            description: "Heat and feed 100 mm of filament".into(),
+            visible: true,
+            group: Some("filament".into()),
+            params: vec![p(
+                "TEMP",
+                "number",
+                Some("220"),
+                Some("180"),
+                Some("260"),
+                false,
+            )],
+            plugin: None,
+        },
+        MacroInfo {
+            name: "PARK".into(),
+            description: "Move to the back corner".into(),
+            visible: true,
+            group: None,
+            params: vec![],
+            plugin: None,
+        },
+        MacroInfo {
+            name: "_PURGE_LINE".into(),
+            description: "Used by PRINT_START".into(),
+            visible: false,
+            group: Some("print".into()),
+            params: vec![],
+            plugin: None,
+        },
+    ]
+}
+
+/// The plate of the stage 2 fixtures' job: three objects, the middle one
+/// printing, the right one excluded.
+pub fn fixture_plate(job: Option<String>) -> kiseki_api::JobObjectsResult {
+    use kiseki_api::{BedRange, JobObjectsResult, ObjectState};
+    let sq = |x: f64, y: f64, w: f64| vec![[x, y], [x + w, y], [x + w, y + w], [x, y + w]];
+    let o = |name: &str, x: f64, y: f64, w: f64, ex: bool, cur: bool| ObjectState {
+        name: name.into(),
+        center: Some([x + w / 2.0, y + w / 2.0]),
+        polygon: sq(x, y, w),
+        excluded: ex,
+        current: cur,
+    };
+    JobObjectsResult {
+        job,
+        objects: vec![
+            o("left_cube.stl_id_0_copy_0", 40.0, 100.0, 30.0, false, false),
+            o("middle.stl_id_1_copy_0", 100.0, 100.0, 30.0, false, true),
+            o("right.stl_id_2_copy_0", 160.0, 100.0, 30.0, true, false),
+        ],
+        bed: BedRange {
+            x: [0.0, 235.0],
+            y: [0.0, 235.0],
+        },
+    }
+}
+
+/// The stage 2 additions to a capture's raw JSON: the file list (odd
+/// names among them), a fan set by a rule, and while a job runs, its
+/// three labelled objects.
+pub(crate) fn stage2(v: &mut serde_json::Value, f: DashFixture) {
+    use serde_json::json;
+    let o = &mut v["get"]["objects"];
+    let files: Vec<serde_json::Value> = odd_files()
+        .into_iter()
+        .map(|(n, s)| json!({"name": n, "size": s}))
+        .collect();
+    o["files"] = json!({"dir": "/var/lib/kiseki/gcodes", "files": files});
+    o["fans.chamber"] = json!({"duty": 0.35, "forced": false, "heater": null,
+        "rule": "chamber above 40 °C", "set_duty": 0.0});
+    if matches!(
+        f,
+        DashFixture::Printing | DashFixture::Paused | DashFixture::Disconnected
+    ) {
+        o["job"]["object_count"] = json!(3);
+        o["job"]["current_object"] = json!("middle.stl_id_1_copy_0");
+        o["job"]["excluded_objects"] = json!(["right.stl_id_2_copy_0"]);
+    }
+    if let Some(l) = v["list"]["objects"].as_array_mut() {
+        l.push(json!({"id": "fans.chamber", "kind": "fan"}));
+    }
+}
+
 /// The Dashboard screen of a fixture at `now`.
 pub fn dash(f: DashFixture, dir: &Path, theme: Theme, now: Instant) -> Result<Screen, String> {
-    let c = capture(dir, f.file())?;
+    let c = capture_edit(dir, f.file(), |v| stage2(v, f))?;
     let mut s = Screen::new("ender3-skr-mini-test-fixture", theme, Tab::Dashboard);
     s.daemon = Some("0.1.0".into());
     s.session = Session::Up;
@@ -425,6 +583,20 @@ pub fn dash(f: DashFixture, dir: &Path, theme: Theme, now: Instant) -> Result<Sc
         s.model.push(*k, Some(c.t_s), l, 120);
     }
     s.model.doc = Some(c.model.state_doc(c.t_s));
+    // What the reads beside the objects gave.
+    let job = match c.model.get("job") {
+        Some(kiseki_api::objects::Object::Job(j)) if j.object_count.unwrap_or(0) > 0 => {
+            j.id.clone().map(|id| (id, j.object_count.unwrap_or(0)))
+        }
+        _ => None,
+    };
+    s.extra.macros = Some(Ok(fixture_macros()));
+    if let Some(k) = job {
+        s.extra.plate = Some(crate::panel::Plate {
+            got: Ok(fixture_plate(Some(k.0.clone()))),
+            key: k,
+        });
+    }
     s.objs = Some(c.model);
     s.state_fresh = true;
     if f == DashFixture::Disconnected {
@@ -435,10 +607,41 @@ pub fn dash(f: DashFixture, dir: &Path, theme: Theme, now: Instant) -> Result<Sc
     Ok(s)
 }
 
+/// Press `k` on panel `id` of the tab shown (focused first): what the
+/// panel makes of it (`Effect::None` when it is not listed or off).
+pub fn press(
+    s: &mut Screen,
+    id: crate::panel::PanelId,
+    k: crate::panel::KeyId,
+    now: Instant,
+) -> crate::panel::Effect {
+    use crate::panel::Effect;
+    let cx = crate::shell::cx_parts(
+        s.blocked(),
+        s.live_doc().map(|d| d.summary),
+        s.stale(),
+        s.objs.as_ref(),
+        &s.theme,
+        now,
+        &s.hist,
+        &s.model,
+        &s.extra,
+    );
+    let Some(b) = crate::shell::board_in(&mut s.dash, &mut s.others, s.tab) else {
+        return Effect::None;
+    };
+    b.focus_on(id);
+    match crate::dashboard::press(b, k, &cx) {
+        crate::dashboard::Press::Acted(e) => *e,
+        _ => Effect::None,
+    }
+}
+
 /// The Dashboard's extra screens for reviewers (and their snapshot
 /// tests): a zoomed panel, the question line, a number field with a
 /// refused number, the `:` line with its completion popup, the key
 /// reference. Each is (name, screen).
+#[allow(clippy::redundant_closure)]
 pub fn dash_variants(
     dir: &Path,
     theme: Theme,
@@ -446,23 +649,7 @@ pub fn dash_variants(
 ) -> Result<Vec<(String, Screen)>, String> {
     use crate::panel::{Effect, KeyId, PanelId};
     let mut v = Vec::new();
-    let press = |s: &mut Screen, id: PanelId, k: KeyId| -> Effect {
-        s.dash.focus_on(id);
-        let cx = crate::shell::cx_parts(
-            s.blocked(),
-            s.live_doc().map(|d| d.summary),
-            s.stale(),
-            s.objs.as_ref(),
-            &s.theme,
-            now,
-            &s.hist,
-            &s.model,
-        );
-        match crate::dashboard::press(&mut s.dash, k, &cx) {
-            crate::dashboard::Press::Acted(e) => *e,
-            _ => Effect::None,
-        }
-    };
+    let press = |s: &mut Screen, id: PanelId, k: KeyId| -> Effect { press(s, id, k, now) };
     // The zoomed Temperatures panel, 30 minutes.
     let mut s = dash(DashFixture::Printing, dir, theme, now)?;
     s.dash.focus_on(PanelId::Temps);
@@ -512,5 +699,132 @@ pub fn dash_variants(
     s.dash.focus_on(PanelId::Toolhead);
     s.help = true;
     v.push(("help".to_string(), s));
+    Ok(v)
+}
+
+/// The stage 2 screens for reviewers (and their snapshot tests): the
+/// Tune, Files and Machine tabs in the idle, printing and halted states,
+/// and their open states (search, delete question, upload under way,
+/// macro form, hidden macros, exclude question, Machine actions asked,
+/// the fan field). Each is (name, screen).
+pub fn stage2_variants(
+    dir: &Path,
+    theme: Theme,
+    now: Instant,
+) -> Result<Vec<(String, Screen)>, String> {
+    use crate::panel::{Effect, KeyId, PanelId, UploadView};
+    let mut v = Vec::new();
+    let on = |f: DashFixture, t: Tab| -> Result<Screen, String> {
+        let mut s = dash(f, dir, theme, now)?;
+        s.tab = t;
+        Ok(s)
+    };
+    let open = |s: &mut Screen, e: Effect| match e {
+        Effect::Ask(q) => s.question = Some(q),
+        Effect::Field(f) => s.field = Some(f),
+        _ => {}
+    };
+    for f in [
+        DashFixture::Idle,
+        DashFixture::Printing,
+        DashFixture::Halted,
+    ] {
+        for t in [Tab::Tune, Tab::Files, Tab::Machine] {
+            v.push((
+                format!("{}-{}", t.names().0.to_lowercase(), f.word()),
+                on(f, t)?,
+            ));
+        }
+    }
+    // Files: a search typed, the list cut to it.
+    let mut s = on(DashFixture::Idle, Tab::Files)?;
+    let e = press(&mut s, PanelId::Files, KeyId::Char('/'), now);
+    open(&mut s, e);
+    if let Some(f) = &mut s.field {
+        f.paste("gcode-b");
+    }
+    if let Some(b) = s.board_mut()
+        && let Some(p) = b.panel_mut(PanelId::Files)
+    {
+        p.live(&crate::field::FieldUse::Search, "gcode-b");
+    }
+    v.push(("files-search".into(), s));
+    // Files: the delete question on the second file (sorted by name).
+    let mut s = on(DashFixture::Idle, Tab::Files)?;
+    press(&mut s, PanelId::Files, KeyId::Down, now);
+    let e = press(&mut s, PanelId::Files, KeyId::Char('d'), now);
+    open(&mut s, e);
+    v.push(("files-ask-delete".into(), s));
+    // Files: an upload under way, the upload field before it.
+    let mut s = on(DashFixture::Idle, Tab::Files)?;
+    s.extra.upload = Some(UploadView {
+        name: "benchy_0.2mm_PLA.gcode".into(),
+        sent: 1_300_000,
+        total: 3_456_789,
+        connecting: None,
+    });
+    v.push(("files-uploading".into(), s));
+    let mut s = on(DashFixture::Idle, Tab::Files)?;
+    let e = press(&mut s, PanelId::Files, KeyId::Char('u'), now);
+    open(&mut s, e);
+    if let Some(f) = &mut s.field {
+        f.paste("~/prints/calibration cube (0.2mm).gcode");
+    }
+    v.push(("files-upload-field".into(), s));
+    // Files zoomed: the directory and what is not served.
+    let mut s = on(DashFixture::Printing, Tab::Files)?;
+    if let Some(b) = s.board_mut() {
+        b.focus_on(PanelId::Files);
+        b.zoom = true;
+    }
+    v.push(("files-zoom".into(), s));
+    // Macros: the form of PRINT_START, the second row edited.
+    let mut s = on(DashFixture::Idle, Tab::Files)?;
+    press(&mut s, PanelId::Macros, KeyId::Down, now);
+    press(&mut s, PanelId::Macros, KeyId::Down, now);
+    let e = press(&mut s, PanelId::Macros, KeyId::Enter, now);
+    open(&mut s, e);
+    if let Some(f) = &mut s.field {
+        f.paste("65");
+        f.key(kiseki_cli::editor::Key::Down);
+        f.paste("215");
+    }
+    v.push(("macros-form".into(), s));
+    // Macros zoomed: the hidden one too.
+    let mut s = on(DashFixture::Idle, Tab::Files)?;
+    if let Some(b) = s.board_mut() {
+        b.focus_on(PanelId::Macros);
+        b.zoom = true;
+    }
+    v.push(("macros-zoom".into(), s));
+    // Objects: the exclude question on the first object (Tune tab), and
+    // the Objects panel zoomed with its plate.
+    let mut s = on(DashFixture::Printing, Tab::Tune)?;
+    let e = press(&mut s, PanelId::Objects, KeyId::Char('x'), now);
+    open(&mut s, e);
+    v.push(("objects-ask-exclude".into(), s));
+    let mut s = on(DashFixture::Printing, Tab::Tune)?;
+    if let Some(b) = s.board_mut() {
+        b.focus_on(PanelId::Objects);
+        b.zoom = true;
+    }
+    v.push(("objects-zoom".into(), s));
+    // Machine: recover asked (halted), release motors asked (idle).
+    let mut s = on(DashFixture::Halted, Tab::Machine)?;
+    let e = press(&mut s, PanelId::Machine, KeyId::Char('r'), now);
+    open(&mut s, e);
+    v.push(("machine-ask-recover".into(), s));
+    let mut s = on(DashFixture::Idle, Tab::Machine)?;
+    let e = press(&mut s, PanelId::Machine, KeyId::Char('m'), now);
+    open(&mut s, e);
+    v.push(("machine-ask-release".into(), s));
+    // Fans: the value field of the part fan.
+    let mut s = on(DashFixture::Idle, Tab::Machine)?;
+    let e = press(&mut s, PanelId::Fans, KeyId::Char('e'), now);
+    open(&mut s, e);
+    if let Some(f) = &mut s.field {
+        f.paste("40");
+    }
+    v.push(("fans-field".into(), s));
     Ok(v)
 }

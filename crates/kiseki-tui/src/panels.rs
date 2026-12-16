@@ -13,8 +13,10 @@ use crate::numbers::{
     self, FACTOR_MAX, FACTOR_MIN, FACTOR_STEP, JOG_STEPS, Z_STEPS, factor_spec, fan_spec,
     jog_step_spec, target_spec,
 };
-use crate::panel::{Cx, Effect, KeyHint, KeyId, Panel, PanelId, View, dur, kv, num, strong};
-use crate::rules::{self, all_off_blocked, jog_why, machine_reasons};
+use crate::panel::{
+    Cx, Effect, KeyHint, KeyId, Panel, PanelId, Req, View, dur, kv, num, show, strong,
+};
+use crate::rules::{self, all_off_blocked, jog_why};
 use crate::theme::{self, Theme, Token};
 use kiseki_api::objects::Object;
 use kiseki_api::{
@@ -251,7 +253,7 @@ impl Panel for JobPanel {
                     text: format!("Cancel {name}? Heaters go off; it cannot be resumed."),
                     yes: "cancel the job".into(),
                     no: "keep printing".into(),
-                    call: Call::JobCancel,
+                    call: Req::Call(Call::JobCancel),
                     what: format!("cancel {name}"),
                     target: Target::Job(job_key(cx).unwrap_or_default()),
                     opened: cx.now,
@@ -712,7 +714,7 @@ impl Panel for TempsPanel {
                     text: format!("Turn every heater off ({})?", names.join(", ")),
                     yes: "turn all off".into(),
                     no: "keep heating".into(),
-                    call: Call::HeaterOffAll,
+                    call: Req::Call(Call::HeaterOffAll),
                     what: "all heaters off".into(),
                     target: Target::Heaters(names),
                     opened: cx.now,
@@ -1410,10 +1412,141 @@ impl Panel for ConsolePanel {
 
 // ---------------------------------------------------------------- Machine
 
-/// The devices with their link, the machine and the queue; recover and
-/// reconnect (both ask).
+/// The devices with their link, the machine, homed axes and the queue;
+/// recover and reconnect (both ask). Zoomed (and on the Machine tab, where
+/// it is drawn advanced): every device's details, the steppers, the config
+/// and its errors, the daemon, and every Machine action (reload, abort,
+/// clear the queue ask; skip dwell, enable the motors do not; release the
+/// motors asks).
 #[derive(Debug, Default)]
 pub struct MachinePanel;
+
+/// A Machine action: key, label, what it sends and its question (`None`:
+/// it does not ask).
+struct Act {
+    key: char,
+    label: &'static str,
+    call: Call,
+    what: &'static str,
+    ask: Option<(&'static str, &'static str)>,
+}
+
+fn machine_acts(full: bool) -> Vec<Act> {
+    let mut v = vec![
+        Act {
+            key: 'r',
+            label: "recover…",
+            call: Call::MachineRecover,
+            what: "recover",
+            ask: Some((
+                "Recover the machine? The fault latch is cleared; homing is lost and heaters stay off.",
+                "recover",
+            )),
+        },
+        Act {
+            key: 'n',
+            label: "reconnect…",
+            call: Call::SessionReconnect,
+            what: "reconnect",
+            ask: Some((
+                "End the session and bring the machine up again on new links? Heaters go off, motors are released.",
+                "reconnect",
+            )),
+        },
+    ];
+    if full {
+        v.extend([
+            Act {
+                key: 'l',
+                label: "reload config…",
+                call: Call::ConfigReload,
+                what: "reload the config",
+                ask: Some((
+                    "Reload the config? If the file changed, the session ends (heaters off, motors released, homing lost) and comes up with the new config; if it has errors, nothing changes.",
+                    "reload",
+                )),
+            },
+            Act {
+                key: 'a',
+                label: "abort…",
+                call: Call::MachineAbort,
+                what: "abort the running command",
+                ask: Some((
+                    "Abort the running command? It ends at its next check and the rest of its lines are dropped; the emergency stop is the reliable stop.",
+                    "abort",
+                )),
+            },
+            Act {
+                key: 'c',
+                label: "clear queue…",
+                call: Call::QueueClear,
+                what: "clear the queue",
+                ask: Some((
+                    "Drop every waiting command? Each is answered cancelled; the running one goes on.",
+                    "clear the queue",
+                )),
+            },
+            Act {
+                key: 'k',
+                label: "skip dwell",
+                call: Call::MachineSkipDwell,
+                what: "skip the dwell",
+                ask: None,
+            },
+            Act {
+                key: 'e',
+                label: "motors on",
+                call: Call::MachineEnable,
+                what: "motors on",
+                ask: None,
+            },
+            Act {
+                key: 'm',
+                label: "release motors…",
+                call: Call::MachineDisable,
+                what: "release the motors",
+                ask: Some((
+                    "Release the motors? Homing is lost, and an axis nothing holds (a Z without a brake) may drop.",
+                    "release",
+                )),
+            },
+        ]);
+    }
+    v
+}
+
+fn act_why(cx: &Cx, k: char) -> Option<String> {
+    let m = cx.machine_why();
+    match k {
+        'r' => m.recover,
+        'n' => m.reconnect,
+        'l' => m.reload,
+        'a' => m.abort,
+        'c' => m.clear,
+        'k' => m.skip,
+        _ => why(cx).moves,
+    }
+}
+
+fn homed_line(cx: &Cx, full: bool) -> Line<'static> {
+    let th = cx.th;
+    let mut s = vec![Span::styled("homed   ", th.fg(theme::TEXT_3))];
+    match homed(cx) {
+        Some(h) => {
+            for (i, a) in ["X", "Y", "Z"].iter().enumerate() {
+                s.push(Span::styled(
+                    format!("{a}{} ", if h[i] { "●" } else { "○" }),
+                    th.fg(if h[i] { theme::OK } else { theme::WARN }),
+                ));
+            }
+        }
+        None => s.push(Span::styled("—", th.dim())),
+    }
+    if full {
+        s.push(Span::styled(" motors on/off: not served (K-896)", th.dim()));
+    }
+    Line::from(s)
+}
 
 impl Panel for MachinePanel {
     fn id(&self) -> PanelId {
@@ -1423,7 +1556,14 @@ impl Panel for MachinePanel {
         "Machine"
     }
     fn reads(&self) -> &'static [&'static str] {
-        &["devices.", "machine", "daemon", "config"]
+        &[
+            "devices.",
+            "machine",
+            "daemon",
+            "config",
+            "toolhead",
+            "steppers.",
+        ]
     }
     fn note(&self, cx: &Cx, _view: View) -> Option<String> {
         let d = cx.devices();
@@ -1431,25 +1571,42 @@ impl Panel for MachinePanel {
         Some(format!("devices {up}/{}", d.len()))
     }
     fn rows(&self, cx: &Cx) -> u16 {
-        cx.devices().len() as u16 + 2
+        cx.devices().len() as u16 + 3
     }
 
     fn draw(&self, buf: &mut Buffer, area: Rect, cx: &Cx, view: View) {
         let th = cx.th;
+        let w = area.width as usize;
         let mut v = Vec::new();
+        let nw = cx
+            .devices()
+            .iter()
+            .map(|(n, _)| crate::panel::width(&crate::panel::clean(n)))
+            .max()
+            .unwrap_or(0)
+            .clamp(4, 16);
         for (name, d) in cx.devices() {
             let ok = d.link_failed.is_none();
             let mut s = vec![
                 Span::styled("● ", th.fg(if ok { theme::OK } else { theme::FAULT })),
-                Span::styled(format!("{:<10}", cut(name, 10)), strong(th)),
-                Span::styled(format!("{:<18}", cut(&d.board, 18)), th.fg(theme::TEXT_2)),
+                Span::styled(
+                    crate::panel::pad(&crate::panel::clean(name), nw + 1),
+                    strong(th),
+                ),
+                Span::styled(
+                    crate::panel::pad(&crate::panel::clean(&d.board), 22),
+                    th.fg(theme::TEXT_2),
+                ),
             ];
             match &d.link_failed {
-                Some(e) => s.push(Span::styled(format!("link lost: {e}"), th.fg(theme::FAULT))),
+                Some(e) => s.push(Span::styled(
+                    show(&format!("link lost: {e}"), w.saturating_sub(nw + 25)),
+                    th.fg(theme::FAULT),
+                )),
                 None => s.push(Span::styled(
                     d.image_id
                         .as_ref()
-                        .map_or(String::new(), |i| format!("image {i}")),
+                        .map_or(String::new(), |i| show(&format!("image {i}"), 16)),
                     th.fg(theme::TEXT_3),
                 )),
             }
@@ -1464,38 +1621,50 @@ impl Panel for MachinePanel {
             };
             let mut s = vec![
                 Span::styled("machine ", th.fg(theme::TEXT_3)),
-                Span::styled(st, th.bold(th.fg(tok))),
+                Span::styled(show(&st, 16), th.bold(th.fg(tok))),
             ];
             if let Some(r) = &m.reason {
-                s.push(Span::styled(format!("  {r}"), th.fg(theme::TEXT_2)));
+                s.push(Span::styled(
+                    format!("  {}", crate::panel::clean(r)),
+                    th.fg(theme::TEXT_2),
+                ));
             }
             v.push(Line::from(s));
         }
+        v.push(homed_line(cx, view == View::Zoomed));
         if let Some(d) = cx.m.and_then(|m| m.daemon()) {
             v.push(Line::from(vec![
                 Span::styled("queue   ", th.fg(theme::TEXT_3)),
                 Span::raw(format!(
                     "{} (+{} waiting)",
-                    d.queue_running.as_deref().unwrap_or("idle"),
+                    show(d.queue_running.as_deref().unwrap_or("idle"), 24),
                     d.queue_pending
                 )),
             ]));
             if view == View::Zoomed {
-                v.push(Line::raw(""));
                 v.push(kv(
                     th,
                     "daemon",
-                    9,
+                    8,
                     vec![Span::raw(format!(
                         "{} · instance {}",
-                        d.version, d.instance
+                        show(&d.version, 24),
+                        show(&d.instance, 20)
                     ))],
                 ));
+                if let Some(e) = &d.last_error {
+                    v.push(kv(
+                        th,
+                        "last error",
+                        11,
+                        vec![Span::styled(crate::panel::clean(e), th.fg(theme::WARN))],
+                    ));
+                }
                 if d.estop_latched {
                     v.push(kv(
                         th,
                         "latch",
-                        9,
+                        8,
                         vec![Span::styled("emergency stop latched", th.fg(theme::FAULT))],
                     ));
                 }
@@ -1503,80 +1672,143 @@ impl Panel for MachinePanel {
         }
         if view == View::Zoomed {
             if let Some(c) = cx.m.and_then(|m| m.config()) {
-                v.push(kv(th, "config", 9, vec![Span::raw(c.file.clone())]));
-                for e in c.errors.iter().take(6) {
+                v.push(kv(
+                    th,
+                    "config",
+                    8,
+                    vec![Span::raw(crate::panel::clean(&c.file))],
+                ));
+                if c.errors.is_empty() {
+                    v.push(Line::styled("  no errors or warnings", th.dim()));
+                }
+                for e in c.errors.iter().take(8) {
+                    for l in e.lines() {
+                        v.push(Line::styled(
+                            format!("  {}", crate::panel::clean(l)),
+                            th.fg(if c.ok { theme::WARN } else { theme::FAULT }),
+                        ));
+                    }
+                }
+                if c.errors.len() > 8 {
                     v.push(Line::styled(
-                        format!("  {e}"),
-                        th.fg(if c.ok { theme::WARN } else { theme::FAULT }),
+                        format!("  +{} more (`:config` on the console)", c.errors.len() - 8),
+                        th.dim(),
                     ));
                 }
             }
+            v.push(Line::raw(""));
+            v.push(Line::styled("devices", strong(th)));
             for (name, d) in cx.devices() {
-                v.push(kv(
-                    th,
-                    name,
-                    11,
-                    vec![Span::styled(
+                v.push(Line::from(vec![Span::styled(
+                    format!("  {}", show(name, 24)),
+                    th.bold(th.fg(theme::TEXT)),
+                )]));
+                v.push(Line::styled(
+                    format!(
+                        "    clock {} ppm ±{} µs, {} samples; drivers {}",
+                        num(d.clock_ppm, 1),
+                        num(d.clock_uncertainty_us, 1),
+                        d.clock_samples.map_or("—".into(), |s| s.to_string()),
+                        match d.drivers_unreleased {
+                            Some(true) => "release not yet confirmed",
+                            Some(false) => "released or holding",
+                            None => "—",
+                        }
+                    ),
+                    th.fg(theme::TEXT_2),
+                ));
+                if let Some(l) = &d.link {
+                    v.push(Line::styled(
                         format!(
-                            "clock {} ppm ±{} µs, {} samples",
-                            num(d.clock_ppm, 1),
-                            num(d.clock_uncertainty_us, 1),
-                            d.clock_samples.map_or("—".into(), |s| s.to_string())
+                            "    link {}",
+                            show(
+                                &serde_json::to_string(l).unwrap_or_default(),
+                                w.saturating_sub(9)
+                            )
+                        ),
+                        th.fg(theme::TEXT_3),
+                    ));
+                }
+            }
+            let st = cx.steppers();
+            if !st.is_empty() {
+                v.push(Line::styled("steppers", strong(th)));
+                for (name, x) in st {
+                    v.push(Line::styled(
+                        format!(
+                            "  {:<12} {} #{}  {} mm",
+                            show(name, 12),
+                            show(
+                                x.device
+                                    .as_deref()
+                                    .map_or("—", |d| d.strip_prefix("devices.").unwrap_or(d)),
+                                12
+                            ),
+                            x.index.map_or("—".into(), |i| i.to_string()),
+                            num(x.mm, 3)
                         ),
                         th.fg(theme::TEXT_2),
-                    )],
-                ));
+                    ));
+                }
             }
-            v.push(Line::raw(""));
-            v.push(Line::styled(
-                "The queue-time chart needs the monitor feed (TCP), not the Unix socket: \
-                 it comes with the Monitor tab (stage 4, K-913). Steppers, reload, abort \
-                 and the motors come with the Machine tab (stage 2, K-911).",
-                th.dim(),
-            ));
         }
         Paragraph::new(v)
             .wrap(Wrap { trim: false })
             .render(area, buf);
     }
 
-    fn keys(&self, cx: &Cx, _view: View) -> Vec<KeyHint> {
-        let r = machine_reasons(cx.blocked.as_deref(), cx.summary);
-        vec![
-            KeyHint::one('r', "recover…", r.recover),
-            KeyHint::one('n', "reconnect…", r.reconnect),
-        ]
+    fn keys(&self, cx: &Cx, view: View) -> Vec<KeyHint> {
+        machine_acts(view == View::Zoomed)
+            .into_iter()
+            .map(|a| KeyHint::one(a.key, a.label, act_why(cx, a.key)))
+            .collect()
     }
 
-    fn act(&mut self, key: KeyId, cx: &Cx, _view: View) -> Effect {
-        let (k, text, yes, call, what) = match key {
-            KeyId::Char('r') => (
-                'r',
-                "Recover the machine? The fault latch is cleared; homing is lost and heaters stay off.",
-                "recover",
-                Call::MachineRecover,
-                "recover",
-            ),
-            KeyId::Char('n') => (
-                'n',
-                "End the session and bring the machine up again on new links? Heaters go off, motors are released.",
-                "reconnect",
-                Call::SessionReconnect,
-                "reconnect",
-            ),
-            _ => return Effect::None,
+    fn act(&mut self, key: KeyId, cx: &Cx, view: View) -> Effect {
+        let KeyId::Char(k) = key else {
+            return Effect::None;
         };
-        Effect::Ask(Question {
-            panel: PanelId::Machine,
-            key: k,
-            text: text.into(),
-            yes: yes.into(),
-            no: "leave it".into(),
-            call,
-            what: what.into(),
-            target: Target::Machine,
-            opened: cx.now,
-        })
+        let Some(a) = machine_acts(view == View::Zoomed)
+            .into_iter()
+            .find(|a| a.key == k)
+        else {
+            return Effect::None;
+        };
+        match a.ask {
+            None => Effect::Send {
+                call: a.call,
+                what: a.what.into(),
+            },
+            Some((text, yes)) => {
+                // Abort names the command and is bound to it.
+                let running =
+                    cx.m.and_then(|m| m.daemon())
+                        .and_then(|d| d.queue_running.clone());
+                let (text, target) = match (k, running) {
+                    ('a', Some(r)) => (
+                        format!(
+                            "Abort the running command ({})? It ends at its next check and the \
+                             rest of its lines are dropped; the emergency stop is the reliable \
+                             stop.",
+                            crate::panel::show(&r, 60)
+                        ),
+                        Target::Running(r),
+                    ),
+                    _ => (text.to_string(), Target::Machine),
+                };
+                Effect::Ask(Question {
+                    panel: PanelId::Machine,
+                    key: k,
+                    text,
+                    yes: yes.into(),
+                    no: "leave it".into(),
+                    call: Req::Call(a.call),
+                    what: a.what.into(),
+                    target,
+                    opened: cx.now,
+                })
+            }
+        }
     }
 }
 
@@ -1588,7 +1820,39 @@ pub fn dashboard() -> Vec<Box<dyn Panel>> {
         Box::new(ToolheadPanel::default()),
         Box::new(TunePanel::default()),
         Box::new(TempsPanel::default()),
+        Box::new(crate::panels2::ObjectsPanel::default()),
         Box::new(ConsolePanel),
         Box::new(MachinePanel),
+    ]
+}
+
+/// The Tune tab's panels: Live tune (advanced), Fans and outputs,
+/// Temperatures, Objects.
+pub fn tune_tab() -> Vec<Box<dyn Panel>> {
+    vec![
+        Box::new(TunePanel::default()),
+        Box::new(crate::panels2::FansPanel::default()),
+        Box::new(TempsPanel::default()),
+        Box::new(crate::panels2::ObjectsPanel {
+            always: true,
+            ..Default::default()
+        }),
+    ]
+}
+
+/// The Files tab's panels: Files, Macros, Job.
+pub fn files_tab() -> Vec<Box<dyn Panel>> {
+    vec![
+        Box::new(crate::panels2::FilesPanel::default()),
+        Box::new(crate::panels2::MacrosPanel::default()),
+        Box::new(JobPanel),
+    ]
+}
+
+/// The Machine tab's panels: Machine (advanced), Fans and outputs.
+pub fn machine_tab() -> Vec<Box<dyn Panel>> {
+    vec![
+        Box::new(MachinePanel),
+        Box::new(crate::panels2::FansPanel::default()),
     ]
 }

@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+╭ Files ─────────────────────────────── 1 of 8 · "gcode-b" ╮╭ Macros ──────────── 4 · 1 hidden (z) ╮╭ Job ───────────────────────── no job ╮
+│ ▸ �edoc.gcode-bidi                         77 B          ││ filament                             ││ no job                               │
+│                                                          ││ ▸ LOAD_FILAMENT (1)  Heat and feed … ││ speed 100%  flow 100%                │
+│                                                          ││ print                                ││ start a print: `:print FILE`         │
+│                                                          ││   PRINT_END          Park, heaters … ││                                      │
+│                                                          ││   PRINT_START (3)    Heat, home and… ││                                      │
+│                                                          ││ other                                ││                                      │
+│                                                          ││   PARK               Move to the ba… ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││                                      │
+│                                                          ││                                      ││ pause: No job is printing            │
+│ search: gcode-b                                          ││  ↑↓  macro   Enter  run (form)       ││ resume, cancel: No job               │
+│ filters as you type · Enter keeps it · Esc clears it     ││  g  read again                       ││  p  pause   r  resume   c  cancel…   │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+  Enter  keep   Esc  clear   ^\ ^\  stop                                                                                                    

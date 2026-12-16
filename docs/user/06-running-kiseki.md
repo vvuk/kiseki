@@ -349,15 +349,18 @@ A leading `~` in a local file name is your home directory.
 ## The TUI
 
 ```sh
-ks tui            # or: ks-tui [--socket SOCK] [--tab NAME]
+ks tui [--http ADDR:PORT] [--token-file FILE]
+# or: ks-tui [--socket SOCK] [--tab NAME] [--http ADDR:PORT] [--token-file FILE | --token TOKEN]
 ```
 
 `ks tui` starts `ks-tui`, the full-screen terminal front end, which is
 installed next to `ks` (it is looked for there, then on `PATH`; without
 it, `ks tui` says "`ks-tui` is not installed next to ks or on PATH" and
 exits 1). `ks tui` also refuses, with exit 1, a `ks-tui` of another
-version than itself: install both from one package. Both need a
-terminal on stdin and stdout; from a pipe they refuse with exit 64.
+version than itself: install both from one package. It passes
+`--socket` (given to `ks`), `--http`, `--token` and `--token-file` on.
+Both need a terminal on stdin and stdout; from a pipe they refuse with
+exit 64.
 
 Every screen has the same frame:
 
@@ -366,8 +369,9 @@ Every screen has the same frame:
   `now/target`, the devices with a working link, and the **STOP** chip
   at the right,
 * the **tabs** 1 to 7: Dashboard, Tune, Files, Calibrate, Monitor,
-  Console, Machine. The Dashboard (shown first) and the Console are
-  built so far; the others say which stage brings them,
+  Console, Machine. The Dashboard (shown first), Tune, Files, Console
+  and Machine are built so far; Calibrate and Monitor say which stage
+  brings them,
 * a **banner** under the tabs while the machine is halted (red, with the
   reason), while the TUI has no connection to the daemon (amber), and for
   10 s after a stop that was not sent (red),
@@ -376,7 +380,8 @@ Every screen has the same frame:
 ### The Dashboard
 
 The Dashboard shows six panels: **Job**, **Toolhead** and **Live tune**
-on the left, **Temperatures** in the middle, **Console** and **Machine**
+on the left, **Temperatures** in the middle (with **Objects** under it
+while the job's file labels objects), **Console** and **Machine**
 on the right (three columns at 140 columns or more; at 100 to 139 the
 Temperatures, Console and Machine panels share the right column). It
 needs a terminal of at least 100 x 28; a smaller one shows the other
@@ -398,7 +403,8 @@ keys (pressing it shows the reason in the footer and sends nothing).
 | Live tune | Z offset, speed, flow, part fan | ↑↓ choose a row, ←→ change it (Z offset by 0.01, 0.05, 0.10 or 0.25 mm, `[` `]` choose, 0.01 to start; speed and flow by 5 %; fan by 10 %), `e` type a value |
 | Temperatures | each heater's temperature, target and power (more heaters than rows: the rows scroll with ↑↓ and say how many more there are), a chart of what the TUI has seen since it started (one sample a second, 30 minutes kept; the daemon keeps no history) | ↑↓ choose a heater, `t` type its target, `o` all heaters off…; zoomed: `[` `]` chart span |
 | Console | the newest log lines | Enter opens the console line, PgUp/PgDn scroll, `f` follow |
-| Machine | devices and their links, machine state, the command queue | `r` recover…, `n` reconnect… |
+| Objects (while the job labels objects) | the job's objects drawn on the bed, the current one in the accent colour, excluded ones dimmed and crossed out, and their list | ↑↓ choose, `x` exclude…, `g` read again |
+| Machine | devices and their links, machine state, homed axes, the command queue; zoomed: everything of the Machine tab | `r` recover…, `n` reconnect…; zoomed: the Machine tab's keys |
 
 Moves (jog, home) and all heaters off are refused while a job prints,
 as on the web page, with the same reasons; targets, fans, speed, flow
@@ -434,6 +440,23 @@ end (one step: a 50 mm step takes about 2.5 s at the jog speed;
 Ctrl-\ twice stops it). The Z offset has no total limit (the web page
 has none either): each run is one step.
 
+**Enter** is taken by runs the same way wherever it sends something or
+submits what sends (print, run a macro, submit a form or a field, close
+the search onto a file): every Enter event continues Enter's run, and
+one that continues a run does nothing ("held key: Enter acts once per
+press" in the footer). So a held Enter prints once, opens a macro's form
+once and never runs it, closes the search and never prints the match.
+The console line is the exception: Enter there sends the line typed.
+**A field, a form, the search, the console line or a question never
+inherits a held key**: further events of the key that opened it are
+dropped while that key is held (a held `u` types no `u` into the upload
+field; a held `d` neither answers nor withdraws its question). A run
+ends after a second without that key, or when you type or delete a
+character in the field, form or line: so Enter right after typing a
+value is a new press, but Enter, ←, Enter within a second acts once,
+and so does Enter on a file, ↓, Enter. To act twice on purpose, wait a
+second between the presses.
+
 Typed values (a target, a jog step, a factor, a fan duty) go through a
 field at the panel's bottom: Enter sets, Esc leaves it. A value that is
 not a plain number or is out of range is refused there with the reason
@@ -453,6 +476,111 @@ several candidates a popup lists them with each command's help, or why
 it would be refused now; ↑↓ choose, Tab or Enter insert, Esc closes.
 After Enter the line closes and the footer shows the newest log line
 until the next key.
+
+### The Tune, Files and Machine tabs
+
+These tabs use the Dashboard's rules: focus, zoom, the footer, questions,
+fields and held keys work the same, and a panel that shows the same
+thing as on the Dashboard is the same panel.
+
+**Tune** (`2`): Live tune with its zoomed detail, **Fans and outputs**,
+Temperatures and Objects (shown also without a job).
+
+**Files** (`3`): **Files**, **Macros** and the Job panel.
+
+| panel | shows | keys |
+|---|---|---|
+| Files | the daemon's G-code files, name and size, sorted (by name, A to Z first), the running job's file marked `printing`; an upload under way with a bar; zoomed: the directory and the picked file's size in bytes | ↑↓ choose, PgUp/PgDn by 10, Enter print, `d` delete…, `u` upload…, `x` stop the upload, `/` search, `s` sort (name ↑, name ↓, size ↓, size ↑), `g` list again |
+| Macros | the config's macros by group, with their descriptions and the number of parameters; zoomed: hidden macros too (marked), the picked macro's parameters | ↑↓ choose, Enter run (a macro with parameters opens a form), `g` read again |
+| Fans and outputs | every fan with a bar and its duty; how it is set (by hand, held on by its heater, or by a rule); LEDs with their colours | ↑↓ choose a fan, ←→ −/+10 %, `e` type a duty (fans set by hand only) |
+
+* **The pick** is kept by name in every list with actions (files,
+  macros, objects, fans): when the list changes, the same item stays
+  picked. When the picked item goes (another client deleted or renamed
+  the file, for example), nothing is picked: the panel says "NAME is not
+  listed any more" and Enter, `d`, `x` do nothing until you pick again
+  with ↑↓. A search picks its first match when the picked file is not
+  among the matches (as you type, so you see it).
+* **Print** (Enter) starts the picked file. It is refused while a job
+  exists ("A job is printing: one at a time"), as on the web page, and
+  does not ask. A held Enter prints once.
+* **Delete** (`d`) asks "Delete NAME (SIZE) from the daemon's G-code
+  directory? It cannot be undone."; the file of the running job cannot
+  be deleted. The question is withdrawn when that file changes or goes.
+* **Search** (`/`) cuts the list to names that contain the text (case
+  ignored) as you type; Enter keeps the search, Esc clears it.
+* **Upload** (`u`) asks for the path of a local file (`~/` is the home
+  directory; a relative path is from the directory ks-tui was started
+  in) and sends it under its own name, exactly as it is, to the
+  daemon's G-code directory, as `ks upload` does. Only a regular file
+  is taken: a directory, a FIFO, a device or a file that cannot be read
+  is refused in the field with the reason, as is a file over the
+  daemon's 256 MiB limit. A file of that name already there is replaced
+  after a question; the running job's file cannot be replaced. An upload
+  works while the machine is halted (it touches no motor or heater, as
+  on the web page), and goes on across a halt or a lost session: its
+  bar stays. The upload goes over the daemon's TCP port, not over the
+  Unix socket: `--http ADDR:PORT` (default `127.0.0.1:8780`) says where.
+  A port on another address than loopback, or a daemon started with
+  `--require-token`, needs an API token or the password:
+  `--token-file FILE` (its first line) or `KISEKI_TOKEN`; `--token
+  TOKEN` works too, but shows in the process list (`ps`) for as long as
+  ks-tui runs, so prefer the file. Without one the upload is refused and
+  the field says so. The token is never drawn or logged. On an address
+  other than loopback the TCP port has no TLS: the credential (a
+  password is sent hashed, but the hash is itself a credential) and the
+  file cross the network in clear. A daemon started with `--no-listen`
+  cannot take uploads from the TUI.
+* **The upload's bar** says "connecting to ADDR" at 0 % until the
+  connection is made (`x` then: "stopped before anything was sent"),
+  then "sending", and counts the bytes handed to the
+  connection, not the bytes the daemon has (they can be well ahead on a
+  slow link); then "sent, awaiting the daemon". `x` stops it and frees
+  the panel for another upload at once: stopped before its last byte
+  was sent, the daemon keeps nothing of it; after that, the daemon may
+  keep the file ("the daemon may keep the file"), and the list is read
+  again. The list is read again when any upload ends.
+* **Macros** run with Enter: a macro without parameters runs at once; a
+  macro with parameters opens a form with a row per parameter (↑↓ or
+  Tab between rows; an empty row takes its default; a number out of the
+  macro's range, or a missing required value, is refused there and
+  nothing runs). The line sent is the macro's name and its parameters
+  as `NAME=value` (a value with spaces in double quotes). A held Enter
+  runs a macro once, and a form it opens takes no Enter of that hold
+  (press Enter again to run it).
+* **Exclude** (`x`, Objects panel) asks "Exclude NAME from FILE? It is
+  not printed from now on; this cannot be undone." naming the object;
+  the question is withdrawn when the job ends or the object is excluded
+  meanwhile. The last object that still prints cannot be excluded
+  (cancel the job instead). The daemon takes the exclusion in its
+  command queue: while the job waits for its heaters it lands when they
+  are up.
+* **Fans** set by a rule show the rule and cannot be set by hand; a fan
+  held on by its heater shows that. LEDs are shown only: setting them
+  is not served by the daemon yet.
+* The daemon serves only the files' names and sizes: no modified time,
+  print time, filament or thumbnail.
+
+**Machine** (`7`): the **Machine** panel in its full form and Fans and
+outputs. The Machine panel shows each device with its board and link
+(a lost link with the reason), the machine state and its reason, the
+homed axes, the command queue, the daemon's version and instance, the
+emergency-stop latch, the config file with its errors and warnings,
+each device's clock and drivers, and the steppers. Its keys:
+
+| key | does | asks |
+|---|---|---|
+| `r` | recover after a fault: clears the latch; homing is lost, heaters stay off | yes |
+| `n` | reconnect: ends the session and brings the machine up on new links | yes |
+| `l` | reload the config (if it changed, the session ends and comes up with the new config; if it has errors, nothing changes) | yes |
+| `a` | abort the running command (not a job: cancel that); the question names the command and is withdrawn when it ends or another one runs | yes |
+| `c` | clear the queue: every waiting command is answered cancelled | yes |
+| `k` | skip the running dwell | no |
+| `e` | motors on | no |
+| `m` | release the motors (homing is lost; an axis nothing holds may drop) | yes |
+
+Whether the motors are on now is not served by the daemon; the panel
+does not guess.
 
 ### The Console tab
 

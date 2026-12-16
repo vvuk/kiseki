@@ -7,6 +7,7 @@
 //!
 //! ```text
 //! ks-tui [--socket SOCK] [--tab dashboard|tune|files|calibrate|monitor|console|machine]
+//!        [--http ADDR:PORT] [--token TOKEN|PASSWORD | --token-file FILE]
 //! ```
 //!
 //! Exit codes as `ks`: 0 left with `q`, `quit` or Ctrl-D, 64 usage or no
@@ -42,6 +43,20 @@ struct Args {
     /// The tab shown first.
     #[arg(long, value_enum, default_value = "dashboard")]
     tab: TabArg,
+    /// The daemon's TCP address for uploads from the Files tab (the
+    /// session itself stays on the Unix socket).
+    #[arg(long, value_name = "ADDR:PORT", default_value = kiseki_api::DEFAULT_ADDR)]
+    http: String,
+    /// The API token or password for uploads, when the TCP port needs one
+    /// (default $KISEKI_TOKEN; a password is hashed before it is sent).
+    /// It shows in the process list for as long as ks-tui runs: prefer
+    /// --token-file or $KISEKI_TOKEN.
+    #[arg(long, value_name = "TOKEN|PASSWORD", conflicts_with = "token_file")]
+    token: Option<String>,
+    /// Read the API token or password for uploads from the first line of
+    /// FILE (preferred over --token).
+    #[arg(long, value_name = "FILE")]
+    token_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -112,6 +127,10 @@ fn real_main() -> Result<u8, Fail> {
             Fail::usage(format!("{}: --socket SOCK", kiseki_api::NO_DEFAULT_SOCKET))
         })?,
     };
+    let token = match &args.token_file {
+        Some(p) => Some(kiseki_cli::client::token_file(p)?),
+        None => args.token.clone(),
+    };
     let clock = kiseki_time::Clock::real();
     // The stop's own connection and thread, started before anything that
     // can block on the daemon (and nothing on them blocks: the connect
@@ -122,7 +141,11 @@ fn real_main() -> Result<u8, Fail> {
     );
     let (tx, rx) = std::sync::mpsc::channel();
     let screen = Screen::new("", Theme::from_env(), args.tab.into());
-    let app = RealApp::open(Box::new(rx), screen)?;
+    let mut app = RealApp::open(Box::new(rx), screen)?;
+    app.port = kiseki_tui::upload::Port {
+        addr: args.http.clone(),
+        token,
+    };
     kiseki_tui::input::spawn(&clock, Box::new(kiseki_tui::input::Crossterm), line, tx)
         .map_err(|e| Fail::failed(format!("input thread: {e}")))?;
     let app = Rc::new(RefCell::new(app));

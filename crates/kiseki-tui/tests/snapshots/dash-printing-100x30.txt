@@ -5,25 +5,25 @@
 │ ██████▍░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░░░░░   0% │
 │ elapsed 1m 00s    remaining 5m 22s             ││  ■ bed       39.6°     40°  ░░░░░░░░░░░░░   0% │
 │ Z 4.00  line 25 of 162                         ││                                                │
-│ speed 100%  flow 100%                          ││ 100│⠤⠤⠤⠖⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒ │
-│ off: The job is running, not paused            ││    └────────────────────────────────────────── │
-│  p  pause   r  resume   c  cancel…             ││  -3m                                       now │
-╰────────────────────────────────────────────────╯│ off: Only while the printer is idle: a job is  │
-╭ Toolhead ─────────────────────────── step 1 mm ╮│ printing (the emergency stop is the safety…    │
-│ X    43.73  ● homed                            ││  ↑↓  heater   t  set target   o  all off…      │
-│ Y    31.86  ● homed                            │╰────────────────────────────────────────────────╯
-│ Z     4.00  ● homed                            │╭ Console ──────────────────────────── following ╮
-│ off: Not during a job (printing): moves,       ││  0:03:00 kiseki> print cube.gcode              │
-│ homing and the motors are refused until it…    ││  0:03:00 job cube.gcode started                │
-│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           ││  0:03:00 [info] job cube.gcode: layer 1        │
-│  h  home   [ ]  step   s  type step            ││ kiseki> Enter or : opens the line              │
-╰────────────────────────────────────────────────╯│  Enter  console line   PgUp/Dn  scroll         │
-╭ Live tune ─────────────────────────────────────╮│  f  follow                                     │
-│ ▸ Z offset   +0.000 mm   step 0.01             │╰────────────────────────────────────────────────╯
-│   speed         100 %  ██████▊░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
-│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  ││ ● main      btt-skr-mini-e3-v…                 │
-│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││ machine ready                                  │
-│                                                ││ recover: Nothing to recover: the printer is    │
+│ speed 100%  flow 100%                          ││ off: Only while the printer is idle: a job is  │
+│ off: The job is running, not paused            ││ printing (the emergency stop is the safety…    │
+│  p  pause   r  resume   c  cancel…             ││  ↑↓  heater   t  set target   o  all off…      │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭ Toolhead ─────────────────────────── step 1 mm ╮╭ Objects ────────────────────── 2 of 3 printing ╮
+│ X    43.73  ● homed                            ││ ····▓▓▓▓··█████··░░░░···· ▸○ left_cube.stl_id… │
+│ Y    31.86  ● homed                            ││ ····▓▓▓▓··█████··░░░░····  ● middle.stl_id_1_… │
+│ Z     4.00  ● homed                            ││ ····▓▓▓▓··█████··░░░░····  ✕ right.stl_id_2_c… │
+│ off: Not during a job (printing): moves,       ││                                                │
+│ homing and the motors are refused until it…    ││  ↑↓  object   x  exclude…   g  read again      │
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           │╰────────────────────────────────────────────────╯
+│  h  home   [ ]  step   s  type step            │╭ Console ──────────────────────────── following ╮
+╰────────────────────────────────────────────────╯│  0:03:00 [info] job cube.gcode: layer 1        │
+╭ Live tune ─────────────────────────────────────╮│ kiseki> Enter or : opens the line              │
+│ ▸ Z offset   +0.000 mm   step 0.01             ││  Enter  console line   PgUp/Dn  scroll         │
+│   speed         100 %  ██████▊░░░░░░░░░░░░░░░  ││  f  follow                                     │
+│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
+│                                                ││ ● main btt-skr-mini-e3-v3.0                    │
 │                                                ││ printing…                                      │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  r  recover…   n  reconnect…                   │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯

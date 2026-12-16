@@ -265,7 +265,7 @@ z) in one form. No argument: show it.",
     /// Interactive session (line editing on a terminal).
     Console,
     /// Full-screen session: starts ks-tui (Ctrl-\ twice is the emergency stop).
-    Tui,
+    Tui(TuiArgs),
     /// The telemetry monitor over the daemon's TCP port.
     Monitor(MonitorArgs),
 }
@@ -463,6 +463,23 @@ pub struct MonitorArgs {
     /// The API token or password (a port that needs one; default: $KISEKI_TOKEN).
     #[arg(long, value_name = "TOKEN|PASSWORD")]
     pub token: Option<String>,
+}
+
+/// `ks tui`: what is passed on to `ks-tui` (besides `--socket`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, clap::Args)]
+pub struct TuiArgs {
+    /// The daemon's TCP address for uploads from the Files tab (ks-tui's
+    /// default when not given).
+    #[arg(long, value_name = "ADDR:PORT")]
+    pub http: Option<String>,
+    /// The API token or password for uploads (default: $KISEKI_TOKEN). It
+    /// shows in the process list while ks-tui runs: prefer --token-file.
+    #[arg(long, value_name = "TOKEN|PASSWORD", conflicts_with = "token_file")]
+    pub token: Option<String>,
+    /// Read the API token or password for uploads from the first line of
+    /// FILE.
+    #[arg(long, value_name = "FILE")]
+    pub token_file: Option<PathBuf>,
 }
 
 fn finite(v: &str) -> Result<f64, String> {

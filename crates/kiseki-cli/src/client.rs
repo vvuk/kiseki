@@ -785,7 +785,7 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
         )
         .map(|_| EXIT_OK),
         Cmd::Console => crate::console::main(&sock()?),
-        Cmd::Tui => crate::tui::main(cli.socket.as_deref()),
+        Cmd::Tui(a) => crate::tui::main(cli.socket.as_deref(), a),
         Cmd::Monitor(m) => crate::monitor_cmd::main(m),
         cmd => {
             let mut c = Conn::open(&sock()?)?;
@@ -1465,7 +1465,7 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
             writeln!(out, "{}", offset_text(u))?;
         }
         Cmd::Eddy { what } => eddy(c, what, out)?,
-        Cmd::Console | Cmd::Tui | Cmd::Monitor(_) => {
+        Cmd::Console | Cmd::Tui(_) | Cmd::Monitor(_) => {
             return Err(Fail::usage("already in the console"));
         }
     }
@@ -1675,6 +1675,91 @@ pub(crate) fn upload(
     out: &mut dyn Write,
     tick: &mut dyn FnMut() -> Res,
 ) -> Res<UploadResult> {
+    upload_progress(local, name, addr, token, out, &mut |_, _| tick())
+}
+
+/// The API token or password in `path`: its first line, without the
+/// line end and the blanks around it (read at most 4 KiB; an empty first
+/// line is refused). For `--token-file`: unlike `--token`, the value is
+/// not in the process list or the shell history. The file's content is
+/// never part of an error.
+pub fn token_file(path: &Path) -> Res<String> {
+    use std::io::Read as _;
+    let mut s = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(4096).read_to_string(&mut s))
+        .map_err(|e| Fail::usage(format!("--token-file {}: {e}", path.display())))?;
+    let first = s.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        return Err(Fail::usage(format!(
+            "--token-file {}: its first line is empty",
+            path.display()
+        )));
+    }
+    Ok(first.to_string())
+}
+
+/// What a file of `meta`'s type is called, when it is not a regular file.
+fn not_regular(meta: &std::fs::Metadata) -> Option<&'static str> {
+    use std::os::unix::fs::FileTypeExt as _;
+    let t = meta.file_type();
+    if t.is_file() {
+        None
+    } else if t.is_dir() {
+        Some("a directory")
+    } else if t.is_fifo() {
+        Some("a FIFO")
+    } else if t.is_char_device() || t.is_block_device() {
+        Some("a device")
+    } else if t.is_socket() {
+        Some("a socket")
+    } else {
+        Some("not a regular file")
+    }
+}
+
+/// The local file of an upload, open, and its size: only a regular file
+/// (a directory, a FIFO, a device or a socket is refused with what it
+/// is, by its metadata before it is opened). It is opened without
+/// blocking (`O_NONBLOCK`: a FIFO swapped in after the check cannot hold
+/// the open) and checked again once open (the same file, still regular),
+/// so the size sent as `Content-Length` is the file's.
+pub fn open_upload_source(local: &Path) -> Res<(std::fs::File, u64)> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    let at = |e: &dyn std::fmt::Display| Fail::failed(format!("{}: {e}", local.display()));
+    let before = std::fs::metadata(local).map_err(|e| at(&e))?;
+    if let Some(what) = not_regular(&before) {
+        return Err(at(&format!("{what}, not a regular file: nothing sent")));
+    }
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(local)
+        .map_err(|e| at(&e))?;
+    let after = f.metadata().map_err(|e| at(&e))?;
+    if let Some(what) = not_regular(&after) {
+        return Err(at(&format!("{what}, not a regular file: nothing sent")));
+    }
+    if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+        return Err(at(&"it changed while it was opened: nothing sent"));
+    }
+    Ok((f, after.len()))
+}
+
+/// [`upload`] with its progress: `tick(sent, total)` runs once with
+/// `(0, total)` when connected (before anything is written), after every
+/// chunk written and at least every [`TICK`] while the request waits; an
+/// error from it ends the upload with that error (the daemon keeps
+/// nothing of a partial upload). The name on the daemon is sent as it is
+/// (percent-encoded in the path).
+pub fn upload_progress(
+    local: &str,
+    name: Option<&str>,
+    addr: &str,
+    token: Option<&str>,
+    out: &mut dyn Write,
+    tick: &mut dyn FnMut(u64, u64) -> Res,
+) -> Res<UploadResult> {
     use std::io::Read;
     use std::net::ToSocketAddrs as _;
     let auth = kiseki_api::credential_from_env(token)
@@ -1689,8 +1774,7 @@ pub(crate) fn upload(
             .to_string(),
     };
     let local = crate::editor::expand_tilde(local);
-    let mut f = std::fs::File::open(&local).map_err(|e| format!("{}: {e}", local.display()))?;
-    let len = f.metadata()?.len();
+    let (mut f, len) = open_upload_source(&local)?;
     let no_daemon = |e: &dyn std::fmt::Display| {
         Fail::no_daemon(format!(
             "{addr}: {e} (the daemon's TCP port: --listen of ks-printer; --http here)"
@@ -1712,6 +1796,8 @@ pub(crate) fn upload(
         (None, Some(e)) => return Err(no_daemon(&e)),
         (None, None) => return Err(no_daemon(&"no address")),
     };
+    // Connected, nothing sent yet: a stop seen here sends nothing.
+    tick(0, len)?;
     write!(
         s,
         "PUT {}{} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Length: {len}\r\nConnection: close\r\n\r\n",
@@ -1733,6 +1819,7 @@ pub(crate) fn upload(
     // A refusal can come before the body is all sent: read the answer
     // whatever the copy did.
     let mut chunk = vec![0u8; 64 * 1024];
+    let mut sent_n: u64 = 0;
     let mut copy = || -> Res<std::io::Result<()>> {
         loop {
             let n = match f.read(&mut chunk) {
@@ -1745,8 +1832,12 @@ pub(crate) fn upload(
             while off < n {
                 match s.write(&chunk[off..n]) {
                     Ok(0) => return Ok(Err(std::io::ErrorKind::WriteZero.into())),
-                    Ok(k) => off += k,
-                    Err(e) if waits(&e) => tick()?,
+                    Ok(k) => {
+                        off += k;
+                        sent_n += k as u64;
+                        tick(sent_n, len)?;
+                    }
+                    Err(e) if waits(&e) => tick(sent_n, len)?,
                     Err(e) => return Ok(Err(e)),
                 }
             }
@@ -1758,7 +1849,7 @@ pub(crate) fn upload(
         match s.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => answer.extend_from_slice(&chunk[..n]),
-            Err(e) if waits(&e) => tick()?,
+            Err(e) if waits(&e) => tick(len, len)?,
             Err(_) => break,
         }
     }
@@ -2065,6 +2156,108 @@ fn parse_offset<S: AsRef<str>>(rest: &[S]) -> Result<Option<Call>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("kiseki-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap_or_default();
+        d
+    }
+
+    /// TUI stage 2 review finding 5: only a regular file is uploaded; a
+    /// FIFO (never opened: the open would block with no writer), a
+    /// directory, a device are refused with what they are, before any
+    /// connection.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn only_a_regular_file_is_an_upload_source() {
+        let d = scratch("src");
+        let file = d.join("a.gcode");
+        std::fs::write(&file, "G28\n").unwrap();
+        let (_, len) = open_upload_source(&file).unwrap();
+        assert_eq!(len, 4);
+        let fifo = d.join("fifo.gcode");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for (p, what) in [
+            (fifo.as_path(), "a FIFO, not a regular file"),
+            (d.as_path(), "a directory, not a regular file"),
+            (Path::new("/dev/zero"), "a device, not a regular file"),
+            (Path::new("/nonexistent/x"), "No such file"),
+        ] {
+            let e = open_upload_source(p).unwrap_err();
+            assert!(e.msg.contains(what), "{p:?}: {}", e.msg);
+        }
+        // `upload` refuses it before it connects (no daemon at this
+        // address: the refusal is the file's).
+        let e = upload_progress(
+            fifo.to_str().unwrap(),
+            None,
+            "127.0.0.1:9",
+            None,
+            &mut std::io::sink(),
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(e.msg.contains("a FIFO"), "{}", e.msg);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The first tick comes once connected, before anything is written:
+    /// a stop seen there sends nothing (the TUI's `x` before the first
+    /// byte). The listener never answers (bound, never accepted).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_stop_at_the_first_tick_sends_nothing() {
+        use std::io::Read as _;
+        let d = scratch("tick0");
+        let file = d.join("a.gcode");
+        std::fs::write(&file, vec![b'G'; 100_000]).unwrap();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let mut ticks = Vec::new();
+        let e = upload_progress(
+            file.to_str().unwrap(),
+            None,
+            &addr,
+            None,
+            &mut std::io::sink(),
+            &mut |sent, total| {
+                ticks.push((sent, total));
+                Err(Fail::failed("stopped"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.msg, "stopped");
+        assert_eq!(ticks, vec![(0, 100_000)]);
+        let (mut c, _) = l.accept().unwrap();
+        let mut got = Vec::new();
+        c.read_to_end(&mut got).unwrap();
+        assert!(got.is_empty(), "{} bytes", got.len());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// `--token-file`: the first line, blanks around it dropped; an empty
+    /// one refused; the error never shows the content.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_token_file_gives_its_first_line() {
+        let d = scratch("tok");
+        let f = d.join("token");
+        std::fs::write(&f, "  s3cret-pass \nsecond line\n").unwrap();
+        assert_eq!(token_file(&f).unwrap(), "s3cret-pass");
+        std::fs::write(&f, "\nsecret-on-line-2\n").unwrap();
+        let e = token_file(&f).unwrap_err();
+        assert!(e.msg.contains("first line is empty"), "{}", e.msg);
+        assert!(!e.msg.contains("secret"), "{}", e.msg);
+        assert!(token_file(&d.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     /// K-889, K-920: `upload --token` sends `Authorization: Bearer`, a
     /// password hashed, a 64-hex token unchanged.

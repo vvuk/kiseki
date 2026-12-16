@@ -24,10 +24,10 @@
 │ X ±1: X is not homed: home i│ ↑↓               Y ±1 (off: Y is not homed: home it first)                   │                             │
 │ Y ±1: Y is not homed: home i│ PgUp/Dn          Z ±1 (off: Z is not homed: home it first)                   │─────────────────────────────╯
 │  ←→  X ±1   ↑↓  Y ±1   PgUp/│ h                home                                                        │──────────────── devices 1/1 ╮
-│  h  home   [ ]  step   s  ty│ [ ]              step                                                        │-skr-mini-e3-v…              │
+│  h  home   [ ]  step   s  ty│ [ ]              step                                                        │mini-e3-v3.0                 │
 ╰─────────────────────────────│ s                type step                                                   │                             │
-╭ Live tune ──────────────────│                                                                              │0 waiting)                   │
-│ ▸ Z offset   +0.000 mm   ste│                                                                              │                             │
+╭ Live tune ──────────────────│                                                                              │○                            │
+│ ▸ Z offset   +0.000 mm   ste│                                                                              │0 waiting)                   │
 │   speed         100 %  █████│                                                                              │                             │
 │   flow          100 %  █████│                                                                              │                             │
 │   part fan        0 %  ░░░░░│                                                                              │                             │

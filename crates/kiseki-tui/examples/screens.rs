@@ -89,7 +89,7 @@ fn run(dir: &Path) -> Result<usize, String> {
         dir,
         index: String::from(
             "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>ks-tui screens</title></head>\n\
-             <body style=\"background:#222;color:#ddd;font-family:sans-serif\">\n<h1>ks-tui screens (stage 1)</h1>\n",
+             <body style=\"background:#222;color:#ddd;font-family:sans-serif\">\n<h1>ks-tui screens (stage 2)</h1>\n",
         ),
         n: 0,
         now,
@@ -130,6 +130,12 @@ fn run(dir: &Path) -> Result<usize, String> {
             24,
             colour,
         )?;
+        o.index += &format!("<h2>Tune, Files and Machine tabs (stage 2), colour: {depth}</h2>\n");
+        for (name, s) in dump::stage2_variants(fx, th, now)? {
+            for (w, h) in DASH_SIZES {
+                o.shot(&format!("s2-{name}-{w}x{h}-dark-{depth}"), &s, w, h, colour)?;
+            }
+        }
         o.index += &format!("<h2>Console tab, colour: {depth}</h2>\n");
         for f in Fixture::ALL {
             for (w, h) in SIZES {
