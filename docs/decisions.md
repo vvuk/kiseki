@@ -344,8 +344,9 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   a block replaces whole; keyed children by their first argument, list
   children replace as a set; `remove <type> [<key>]` at any depth;
   sequential order within a file (a `remove` after the file's own
-  definition is a warning, of something not there an error); type
-  annotations stay refused. The rules: `docs/config.md` "Includes".
+  definition is a warning, of something not there an error); the same
+  node more than once in one file merges in order (user, 2026-12-15,
+  K-863); type annotations stay refused. The rules: `docs/config.md` "Includes".
 - Every board is assumed to have Katapult installed (user, 2026-11-27).
 - A board's switched PWM-capable outputs are a generic resource
   (`pwm-output`, `kiseki/pwm/*`); `fan` and `led` are printer-config roles

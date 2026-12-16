@@ -161,10 +161,6 @@ fn options_are_checked_against_the_manifest() {
         errors(with_tune("opts-missing", "", "")),
         "top.kdl:3:1: plugin tune: option `label` has no default and is not given"
     );
-    assert_eq!(
-        errors(with_tune("opts-twice", "label \"a\"\nlabel \"b\"", "")),
-        "top.kdl:5:1: duplicate `label` in this file"
-    );
 }
 
 #[test]

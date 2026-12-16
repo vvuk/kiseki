@@ -158,14 +158,7 @@ fn bridge_errors() {
         );
         assert!(e.contains("is not a network interface name"), "{bad}: {e}");
     }
-    // Twice on one device; two devices on one interface.
-    let e = err(
-        "twice",
-        &manta(
-            "    link \"usb\" id=\"m\"\n    bridge \"can\" interface=\"can0\"\n    bridge \"can\" interface=\"can1\"",
-        ),
-    );
-    assert!(e.contains("duplicate `bridge`"), "{e}");
+    // Two devices on one interface.
     let e = err(
         "two",
         "format-version 1\n\

@@ -819,7 +819,7 @@ fn config_nodes_are_placed_replaced_and_removed() {
 /// K-811: a `--config-node`'s device children merge into the device by
 /// the printer config's rule, as an included file's would: `firmware`
 /// blocks merge key by key, jumpers by name, a `remove` takes one out, and
-/// the same child twice in one value is an error at that value's line.
+/// the same child twice in one value merges too.
 #[test]
 fn config_node_device_children_merge() {
     let b = "btt-skr-mini-e3-v3.0";
@@ -867,17 +867,14 @@ fn config_node_device_children_merge() {
         e.contains("--config-node #1:1:1") && e.contains("cannot remove jumper \"Q\""),
         "{e}"
     );
-    // twice in one value
-    let e = plan_nodes(
+    // twice in one value: merged like two values
+    let t = plan_nodes(
         b,
         &["firmware { log #true }; firmware { watchdog #true }"],
         &[],
     )
-    .unwrap_err();
-    assert!(
-        e.contains("--config-node #1:1:") && e.contains("duplicate `firmware` in this file"),
-        "{e}"
-    );
+    .unwrap();
+    assert_eq!(t.build_hash, q.build_hash, "{}", t.options_text);
 }
 
 /// Diagnostics carry the value's origin (proposal 2.5); `@file` reads a

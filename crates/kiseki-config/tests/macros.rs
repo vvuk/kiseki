@@ -719,11 +719,6 @@ fn names_and_calls() {
         "gcode-macro \"pa_tower\" {\n    gcode \"G28\"\n}\n",
     );
     assert!(e.3.contains("invalid macro name"), "{e:?}");
-    let e = error(
-        "dup",
-        "gcode-macro \"A\" {\n    gcode \"G28\"\n}\ngcode-macro \"A\" {\n    gcode \"G28\"\n}\n",
-    );
-    assert!(e.3.contains("duplicate"), "{e:?}");
     // Same name as another named node: one namespace.
     let e = error(
         "recursion",

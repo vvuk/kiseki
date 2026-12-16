@@ -333,8 +333,9 @@ fn file_and_board_node_rules() {
         &errors(&MINI.replace("board {", "board \"t\" {")),
         "`board` takes no arguments"
     ));
-    let two = format!("{MINI}board {{\n name \"a\"; vendor \"b\"; revision \"c\"\n}}\n");
-    assert!(has(&errors(&two), "duplicate `board` in this file"));
+    // Written twice in one file, a node merges (K-863).
+    let two = format!("{MINI}board {{\n name \"a\"\n}}\n");
+    assert_eq!(load_text(&two).unwrap().info.name, "a");
     let none = MINI.replace("board {", "/-board {");
     assert!(has(&errors(&none), "missing `board` node"));
     assert!(has(
@@ -464,16 +465,6 @@ fn bad_values() {
     assert!(has(
         &errors(&MINI.replace("pwm-output \"FAN0\"", "pwm-output \"HE0\"")),
         "name `HE0` is used twice: heater \"HE0\" at"
-    ));
-    assert!(has(
-        &errors(&format!(
-            "{MINI}pwm-output \"FAN0\" pin=\"PC7\" active-low=#false\n"
-        )),
-        "duplicate pwm-output \"FAN0\""
-    ));
-    assert!(has(
-        &errors(&MINI.replace("pin 2 gnd=#true", "pin 1 gnd=#true")),
-        "duplicate pin 1 in this file"
     ));
     assert!(has(
         &errors(&MINI.replace("pin 2 gnd=#true", "pin 2")),
@@ -1667,10 +1658,6 @@ fn board_eddy_probe_refusals() {
         "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ reference-clok \"internal\"; }}\n"
     ));
     assert!(has(&e, "reference-clok"));
-    let e = errors(&format!(
-        "{PROBE_BOARD}eddy-probe \"LDC\" bus=\"LDC-I2C\" {{ chip \"ldc1612\"; chip \"ldc1612\"; }}\n"
-    ));
-    assert!(has(&e, "duplicate `chip`"));
     // the bus settings moved to the bus (ksk-i5di)
     for c in ["i2c-khz 400", "i2c-internal-pull-ups #false"] {
         let e = errors(&format!(
@@ -1773,7 +1760,6 @@ fn i2c_bus_settings() {
         ("speed-khz 1000;", "`speed-khz` 1000"),
         ("speed-khz \"fast\";", "expected an integer"),
         ("internal-pull-ups 1;", "expected #true or #false"),
-        ("speed-khz 100; speed-khz 400;", "duplicate `speed-khz`"),
         ("pull-ups #true;", "pull-ups"),
     ] {
         let e = errors(&with(c));

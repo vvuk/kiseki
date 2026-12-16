@@ -591,8 +591,10 @@ The rule is the printer config's (user decisions 2026-12-14; `docs/config.md`
   after the same file's own definition removes it with a warning. A
   property cannot be removed on its own: remove the node and write it again
   (`remove thermistor "TH0"` then `thermistor "TH0" ...` defines it anew).
-* The same node twice in one file is an error unless a `remove` comes
-  between. Type annotations are refused.
+* The same node may be written more than once in one file: the later one
+  merges into the earlier as a later layer would, so a child without a
+  block (a header's `pin` line) replaces the earlier one whole. A property
+  written twice on one node is an error. Type annotations are refused.
 * A base may itself have a base. Cycles are an error.
 * The board hash is taken over the resolved result, not the file text. It is
   the first 8 bytes (big-endian u64) of SHA-256 over `"kiseki-board-hash-v1\n"`

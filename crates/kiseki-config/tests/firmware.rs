@@ -99,11 +99,6 @@ fn firmware_node_errors_have_hints() {
     );
     assert!(e.contains(":5:"), "line of the child: {e}");
     let e = view_err(
-        "twice",
-        "    link \"usb\" id=\"a\"\n    firmware {\n        watchdog #true\n        watchdog #false\n    }",
-    );
-    assert!(e.contains("duplicate `watchdog`"), "{e}");
-    let e = view_err(
         "word",
         "    link \"usb\" id=\"a\"\n    firmware {\n        step-output \"fast\"\n    }",
     );
@@ -143,11 +138,6 @@ fn firmware_node_errors_have_hints() {
         "    link \"usb\" id=\"a\"\n    firmware {\n        unused-motors \"M\" \"M\"\n    }",
     );
     assert!(e.contains("listed twice"), "{e}");
-    let e = view_err(
-        "twonodes",
-        "    link \"usb\" id=\"a\"\n    firmware {\n    }\n    firmware {\n    }",
-    );
-    assert!(e.contains("duplicate `firmware`"), "{e}");
     let e = view_err(
         "prop",
         "    link \"usb\" id=\"a\"\n    firmware foo=1 {\n    }",
@@ -1203,11 +1193,6 @@ fn stepper_mirror_refusals() {
         "mirror-unknown",
         r#"stepper-mirror { stepper "belt-q" step="main:EXP1.7"; }"#,
         "stepper-mirror: no stepper named `belt-q`",
-    );
-    zero_refused(
-        "mirror-twice",
-        r#"stepper-mirror { stepper "belt-y" step="main:EXP1.7"; stepper "belt-y" dir="main:PRESSURE.6"; }"#,
-        "duplicate stepper \"belt-y\" in this file",
     );
     zero_refused(
         "mirror-pin-twice",

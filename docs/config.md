@@ -215,6 +215,12 @@ remove stepper "z3"
 * Order. The includes come first, in order (each with its own includes
   before it), then the file's nodes in file order. A definition merges
   into the result so far, a `remove` removes from it.
+* The same node may be written more than once in one file. The later one
+  merges into the earlier exactly as a later layer would, by the rules
+  below: a second `z-tilt` block with `point`s replaces the first's set,
+  a second `endstop ...` line replaces the first whole (so does a board
+  header's `pin` line written again). A property written twice on one
+  node is an error, also on a node a later one replaces or removes.
 * Merge. A node with the identity of one already there merges into it:
   properties key by key, children recursively, new children appended. At
   the top level the identity is the type and, for the named types (list
@@ -255,82 +261,7 @@ remove stepper "z3"
   (nothing of the included one stays). A `remove` after the same file's
   own definition removes it with a warning (to disable a node for a
   while); after the same file changed an included node, the warning says
-  those changes are lost. The same node twice in one file is an error
-  unless a `remove` comes between. An empty block (`stepper-mirror {}`,
-  its lines commented out) merges like any node: it changes nothing.
-* Diagnostics name the file and line each value was written at, also
-  those of the checks made after the parse (a `run-current` above
-  `max-current`, a `max-target` not below `max-temp`, a homing speed
-  above the axis limit): of two values compared, the one written last.
-  A value missing because a `remove` took it out is reported at the
-  `remove`. A relative path (a macro's `gcode file=`, a plugin's `path=`)
-  is relative to the file that wrote it; the eddy probe's `calibration`
-  file is the exception: it lives next to the top config.
-* Warnings of the layering (a `remove` of the file's own node) are shown
-  by `ks-printer check` and the daemon; `cargo fw` does not print them.
-
-
-**Layering** (user decisions 2026-12-14; the same rule as a board's
-`based-on`, shared code in `crates/kiseki-kdl` module `merge`). Each file
-is read and checked alone (KDL syntax, `format-version`, `include`), then
-the files' node trees are merged, then the merged document is parsed and
-checked once. So an including file gives only the values it changes:
-
-```kdl
-include "../printers/trident-manta-ebb36.kdl"
-device "main" { link "usb" id="trident-manta"; }   // only the link
-axis "z" {
-    homing { position -0.25; }                     // only the homing position
-    remove probe-offset                            // a child taken out
-}
-remove stepper "z3"
-```
-
-* Order. The includes come first, in order (each with its own includes
-  before it), then the file's nodes in file order. A definition merges
-  into the result so far, a `remove` removes from it.
-* Merge. A node with the identity of one already there merges into it:
-  properties key by key, children recursively, new children appended. At
-  the top level the identity is the type and, for the named types (list
-  below), the name; `kinematics`, `extruder`, `probing`, `machine`,
-  `z-tilt`, `bed-mesh` and the other unnamed nodes by type alone.
-* Arguments. A node's arguments beyond its name may be left out
-  (`kinematics { max-velocity 400 }` keeps `"corexy"`); given, they
-  replace. A changed kind merges like anything else: the values of the
-  old kind stay (stale kinematics roles, a `control "model"` over
-  `control "bang-bang" { hysteresis 1 }` keeping `hysteresis`) and are
-  then ordinary errors, with a note naming the change; write `remove
-  control` (or `remove kinematics`) before the new one to start afresh.
-* A property cannot be removed on its own: remove the node and write it
-  again. Optional properties of a merged node stay when not written again
-  (`eddy-probe "probe" from=`, a heater's `output=`, a device's
-  `board=`): a probe on other wiring is `remove eddy-probe "probe"`
-  followed by the new node.
-* Leaf children. A child written without a block (`endstop ...
-  trigger= pull=`, `input-shaper "mzv" frequency=`, `link`, `driver`,
-  `xy-position`, `spare-pins`) is one value: the layer's replaces the
-  earlier one whole (a `pull=` not written again is gone). A child with a
-  block (`homing {}`, `retraction {}`, `firmware {}`, `calibrate {}`,
-  `runaway {}`) merges recursively.
-* Keyed children are identified by their first argument as well: a
-  device's `jumper`, a `stepper-mirror`'s `stepper`, a `z-tilt` `pivot`,
-  a macro's `param`, a `resonance-test`'s `accel`. A plugin's options are
-  children by name.
-* List children replace as a set: a `z-tilt`'s `point`s and a
-  `sensor-type "points"` curve's `point`s. A layer that writes one
-  writes them all.
-* `remove <type> [<name>]`, at the top level or inside a block
-  (`axis "z" { remove probe-offset }`, `device "main" { remove jumper
-  "M1-DIAG" }`, `remove stepper-mirror`). The type may be bare or quoted;
-  the name is given for a named or keyed node and left out otherwise (a
-  mismatch is an error); for a list it removes the whole set. Removing
-  something that is not there at that point is an error.
-* `remove heater "bed"` then `heater "bed" {...}` defines the node anew
-  (nothing of the included one stays). A `remove` after the same file's
-  own definition removes it with a warning (to disable a node for a
-  while); after the same file changed an included node, the warning says
-  those changes are lost. The same node twice in one file is an error
-  unless a `remove` comes between. An empty block (`stepper-mirror {}`,
+  those changes are lost. An empty block (`stepper-mirror {}`,
   its lines commented out) merges like any node: it changes nothing.
 * Diagnostics name the file and line each value was written at, also
   those of the checks made after the parse (a `run-current` above
@@ -1448,7 +1379,7 @@ plugin "shaketune" path="~/kiseki-plugins/shaketune" {
 | node | form |
 |---|---|
 | `plugin "name" path="dir"` | top-level, named (one namespace; `remove plugin "name"` as any named node); the name is the manifest's `plugin` name (lower-case letters, digits, `_`; not the first segment of an API method such as `machine` or `job`, and not `ext`); `path` the plugin's directory, relative to the file that declares the node, `~/` for the home directory, or absolute; it holds `plugin.kdl`, a regular file of at most 1 MiB; it is read once, after the layering |
-| children `<option> <value>` | one per option the manifest declares, at most once, of its type and inside its `min`/`max`; an option without a `default` must be given; an unknown option is an error that lists the plugin's options |
+| children `<option> <value>` | one per option the manifest declares (written again, the later one replaces), of its type and inside its `min`/`max`; an option without a `default` must be given; an unknown option is an error that lists the plugin's options |
 
 The manifest, `<path>/plugin.kdl` (its errors name that file):
 

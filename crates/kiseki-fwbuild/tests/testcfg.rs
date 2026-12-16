@@ -313,10 +313,13 @@ fn node_errors_name_the_test_config_line() {
         "t.kdl",
         "test-build board=\"btt-skr-mini-e3-v3.0\"\n\nfirmware { step-output \"precise-interrupt\"; }\nfirmware { watchdog #false; }\n",
     );
-    let e = plan_file(&f, "").unwrap_err();
+    // two `firmware` nodes merge (K-863)
+    let p = plan_file(&f, "").unwrap();
     assert!(
-        e.contains("t.kdl:4:1: error: duplicate `firmware` in this file"),
-        "{e}"
+        p.options_text.contains("step-output \"precise-interrupt\"")
+            && p.options_text.contains("watchdog \"off\""),
+        "{}",
+        p.options_text
     );
     let f = write(
         "nodes2",

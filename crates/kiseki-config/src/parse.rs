@@ -134,8 +134,8 @@ const HOMING_CHILDREN: &str =
 /// `neopixel` and `stepper-mirror`; every other top-level node, and every other child of those,
 /// is skipped unread, so a placeholder elsewhere does not stop a build).
 /// The layering itself runs over the whole tree in both modes, so a merge
-/// error anywhere (a duplicate child, a stale `remove`) stops a firmware
-/// build too.
+/// error anywhere (a duplicate property on a replaced node, a stale
+/// `remove`) stops a firmware build too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Full,

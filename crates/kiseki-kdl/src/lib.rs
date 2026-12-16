@@ -185,8 +185,9 @@ impl fmt::Display for Origin {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Spots {
     node: Origin,
-    /// Key, where it was written, rank of its layer (later layers higher).
-    values: Vec<(String, Origin, usize)>,
+    /// Key, where it was written, and when: the rank of its layer (later
+    /// layers higher), then its offset (later in one file higher).
+    values: Vec<(String, Origin, (usize, usize))>,
 }
 
 impl Spots {
@@ -220,7 +221,7 @@ impl Spots {
             self.values.push((
                 key,
                 ctx.origin(offset),
-                ctx.trace.rank(ctx.file_index(offset)),
+                (ctx.trace.rank(ctx.file_index(offset)), offset),
             ));
         }
     }
@@ -265,10 +266,10 @@ impl Spots {
     }
 
     /// Where the value a diagnostic is about was written: of `keys`, the
-    /// one written in the latest layer (the first given on a tie); the
-    /// node when none of them was written.
+    /// one written last (by layer, then by position in the file; the first
+    /// given for one spot); the node when none of them was written.
     pub fn at(&self, keys: &[&str]) -> &Origin {
-        let mut best: Option<&(String, Origin, usize)> = None;
+        let mut best: Option<&(String, Origin, (usize, usize))> = None;
         for k in keys {
             if let Some(v) = self.values.iter().find(|v| v.0 == *k)
                 && best.is_none_or(|b| v.2 > b.2)

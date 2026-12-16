@@ -391,17 +391,25 @@ remove "stepper" z1
         ),
         "{e:?}"
     );
-    // In one file, the same node twice without a remove between.
-    let e = errors(
+    // In one file, the same node twice merges like a second layer (K-863).
+    let c = load(
         "twice",
         &[(
             "a.kdl",
             &format!("{MIN}stepper \"stepper-x\" {{ run-current 0.6; }}\n"),
         )],
-    );
-    assert!(
-        has(&e, "duplicate stepper \"stepper-x\" in this file"),
-        "{e:?}"
+    )
+    .unwrap();
+    assert_eq!(
+        c.steppers
+            .iter()
+            .find(|s| s.name == "stepper-x")
+            .unwrap()
+            .driver
+            .as_ref()
+            .unwrap()
+            .run_current,
+        0.6
     );
 }
 
@@ -452,6 +460,15 @@ fn post_parse_errors_name_the_file_that_wrote_the_value() {
         "is not below position-max",
     );
     assert_eq!(d.location, Some((4, 5)), "{d}");
+    // Both values in one file, in two blocks of one axis: the later line.
+    let top = format!("{fixture}\naxis \"x\" {{\n    position-max -50\n}}\n");
+    let e = errors("spot-one-file", &[("top.kdl", &top)]);
+    let d = e
+        .iter()
+        .find(|d| d.message.contains("is not below position-max"))
+        .unwrap_or_else(|| panic!("{e:?}"));
+    let line = fixture.lines().count() + 3;
+    assert_eq!(d.location, Some((line, 5)), "{d}");
     let d = one(
         "spot-homing",
         "axis \"y\" {\n    homing { speed 9000; }\n}\n",
@@ -4573,11 +4590,6 @@ fn neopixel_errors_are_explained() {
             "neopixel \"a\" output=\"main:Neopixel1\" { count 3; }\nneopixel \"b\" output=\"main:Neopixel1\" { count 3; }",
             "already neopixel `a`",
         ),
-        // Two nodes of one name (the second also on the same output).
-        (
-            "neopixel \"a\" output=\"main:Neopixel1\" { count 3; }\nneopixel \"a\" output=\"main:Neopixel1\" { count 3; }",
-            "duplicate neopixel \"a\"",
-        ),
     ];
     for (i, (text, msg)) in cases.iter().enumerate() {
         let e = errors(&format!("neo_err{i}"), &[("p.kdl", &with(text))]);
@@ -4925,16 +4937,6 @@ fn exclude_object_node() {
             "exclude-object { retraction-correction }",
             "retraction-correction",
         ),
-        (
-            "eo-twice",
-            "exclude-object { retraction-correction #true; retraction-correction #false }",
-            "retraction-correction",
-        ),
-        (
-            "eo-node-twice",
-            "exclude-object { }\nexclude-object { }",
-            "exclude-object",
-        ),
         ("eo-arg", "exclude-object #false", "exclude-object"),
     ] {
         let e = errors(t, &[("p.kdl", &with(bad))]);
@@ -5037,11 +5039,6 @@ fn firmware_retraction() {
             13,
             "retraction { length 1; speed 30; zhop 1; }",
             "unknown node `zhop` in `retraction`",
-        ),
-        (
-            14,
-            "retraction { length 1; length 2; speed 30; }",
-            "duplicate `length`",
         ),
         (15, "retraction { length \"1\"; speed 30; }", "number"),
         (
@@ -5229,10 +5226,6 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#
         (
             format!("{a}\nresonance-test {{ accel \"t\" axes=\"\"; }}"),
             "is empty",
-        ),
-        (
-            format!("{a}\nresonance-test {{ accel \"t\" axes=\"x\"; accel \"t\" axes=\"x\"; }}"),
-            "duplicate accel \"t\" in this file",
         ),
         (format!("{a}\nresonance-test {{ speed 3; }}"), "unknown"),
     ];

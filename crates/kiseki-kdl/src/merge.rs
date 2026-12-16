@@ -21,8 +21,10 @@
 //! * `remove <type> [<key>]` at any depth removes a node from the result so
 //!   far (an error if there is none; a warning if this same file defined
 //!   it); a definition after a `remove` defines the node anew;
-//! * the same node twice in one file is an error unless a `remove` comes
-//!   between; type annotations are refused.
+//! * the same node again in one file merges like a later layer's (a second
+//!   block replaces a list set; a blockless child below the top level
+//!   replaces whole); a property twice on one node is an error, and type
+//!   annotations are refused.
 //!
 //! The rule tables ([`MergeRules`]) name each format's keyed and list
 //! children; every other child type appears at most once.
@@ -141,7 +143,8 @@ pub fn merge_layer(
         let i = ctx.file_index(n.span().offset());
         ctx.trace.layers.push(i);
     }
-    merge_children(ctx, rules, "", TOP, result, layer, below);
+    let mut written = Vec::new();
+    merge_children(ctx, rules, "", TOP, result, layer, below, &mut written);
 }
 
 type Ident = (String, Option<KdlValue>);
@@ -171,12 +174,15 @@ fn matches(n: &KdlNode, ty: &str, key: Option<&KdlValue>) -> bool {
     n.name().value() == ty && key.is_none_or(|k| first_arg(n).as_ref() == Some(k))
 }
 
-/// What a layer wrote at one level: its identity, and whether it created
-/// the node (else it merged into one from below).
-type Here = (Ident, bool);
+/// What a layer has written so far, for the warnings of `remove`: the
+/// parent's span offset, the identity, and whether the layer created the
+/// node (else it merged into one from below). Kept for the whole layer, as
+/// a parent may be written more than once.
+type Written = Vec<(usize, Ident, bool)>;
 
 /// `parent` is the parent's type (`""` at the top level), `parent_off`
 /// its span offset ([`TOP`] at the top level).
+#[allow(clippy::too_many_arguments)]
 fn merge_children(
     ctx: &mut Ctx<'_>,
     rules: &MergeRules,
@@ -185,10 +191,9 @@ fn merge_children(
     result: &mut Vec<KdlNode>,
     layer: Vec<KdlNode>,
     below: &str,
+    written: &mut Written,
 ) {
-    // What this layer has written here so far (duplicates, and removes of
-    // the layer's own nodes), and the list types it has started.
-    let mut here: Vec<Here> = Vec::new();
+    // The list types this block has started.
     let mut lists: Vec<String> = Vec::new();
     for node in layer {
         let ty = node.name().value().to_string();
@@ -203,16 +208,20 @@ fn merge_children(
                 parent_off,
                 below,
             };
-            remove(ctx, rules, &at, result, &node, &mut here, &mut lists);
+            remove(ctx, rules, &at, result, &node, written, &mut lists);
             continue;
         }
         let kind = rules.kind(parent, &ty);
         if kind == ChildKind::List {
             if !lists.contains(&ty) {
+                for old in result.iter().filter(|n| n.name().value() == ty) {
+                    check_discarded(ctx, old);
+                }
                 result.retain(|n| n.name().value() != ty);
+                written.push((parent_off, (ty.clone(), None), true));
                 lists.push(ty);
             }
-            result.push(fresh(ctx, rules, node, below));
+            result.push(fresh(ctx, rules, node, below, written));
             continue;
         }
         let key = if kind == ChildKind::Keyed {
@@ -220,7 +229,7 @@ fn merge_children(
                 Some(k) => Some(k),
                 // No name: the typed parse reports it.
                 None => {
-                    result.push(fresh(ctx, rules, node, below));
+                    result.push(fresh(ctx, rules, node, below, written));
                     continue;
                 }
             }
@@ -228,49 +237,70 @@ fn merge_children(
             None
         };
         let id = (ty, key);
-        if here.iter().any(|h| h.0 == id) {
-            let w = match &id.1 {
-                Some(k) => format!("{} {}", id.0, show_value(k)),
-                None => format!("`{}`", id.0),
-            };
-            ctx.err_help(
-                off,
-                format!("duplicate {w} in this file"),
-                Some(format!(
-                    "write it once; to replace it, put `remove {}` between the two",
-                    what(&id.0, id.1.as_ref())
-                )),
-            );
-            continue;
-        }
         let pos = result.iter().position(|n| matches(n, &id.0, id.1.as_ref()));
         let ident_args = usize::from(id.1.is_some());
-        here.push((id, pos.is_none()));
+        // The first write says whether this layer created the node.
+        if !written.iter().any(|w| w.0 == parent_off && w.1 == id) {
+            written.push((parent_off, id, pos.is_none()));
+        }
         match pos {
-            None => result.push(fresh(ctx, rules, node, below)),
+            None => result.push(fresh(ctx, rules, node, below, written)),
             Some(i) if parent.is_empty() || node.children().is_some() => {
-                merge_node(ctx, rules, &mut result[i], node, ident_args, below);
+                merge_node(ctx, rules, &mut result[i], node, ident_args, below, written);
             }
             // A leaf child: replaced whole.
-            Some(i) => result[i] = node,
+            Some(i) => {
+                check_discarded(ctx, &result[i]);
+                result[i] = node;
+            }
         }
     }
 }
 
+/// Report a property written twice on one node.
+fn duplicate_properties(ctx: &mut Ctx<'_>, node: &KdlNode) {
+    let mut seen: Vec<&str> = Vec::new();
+    for e in node.entries() {
+        let Some(k) = e.name().map(|n| n.value()) else {
+            continue;
+        };
+        if seen.contains(&k) {
+            ctx.err(e.span().offset(), format!("duplicate property `{k}`"));
+        }
+        seen.push(k);
+    }
+}
+
+/// The typed parse never sees a node the merge drops (replaced or
+/// removed), so its properties, and its children's, are checked here.
+fn check_discarded(ctx: &mut Ctx<'_>, node: &KdlNode) {
+    duplicate_properties(ctx, node);
+    for c in node.children().map_or(&[][..], |c| c.nodes()) {
+        check_discarded(ctx, c);
+    }
+}
+
 /// A node new at this point: its own children still go through the rules
-/// (a `remove` or a duplicate inside it).
-fn fresh(ctx: &mut Ctx<'_>, rules: &MergeRules, mut node: KdlNode, below: &str) -> KdlNode {
+/// (a `remove` or a repeated node inside it).
+fn fresh(
+    ctx: &mut Ctx<'_>,
+    rules: &MergeRules,
+    mut node: KdlNode,
+    below: &str,
+    written: &mut Written,
+) -> KdlNode {
     let ty = node.name().value().to_string();
     let off = node.span().offset();
     if let Some(c) = node.children_mut() {
         let nodes = std::mem::take(c.nodes_mut());
         let mut out = Vec::new();
-        merge_children(ctx, rules, &ty, off, &mut out, nodes, below);
+        merge_children(ctx, rules, &ty, off, &mut out, nodes, below, written);
         *c.nodes_mut() = out;
     }
     node
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merge_node(
     ctx: &mut Ctx<'_>,
     rules: &MergeRules,
@@ -278,6 +308,7 @@ fn merge_node(
     mut layer: KdlNode,
     ident_args: usize,
     below: &str,
+    written: &mut Written,
 ) {
     // Arguments: given beyond the identity, they replace the earlier ones.
     let largs: Vec<_> = layer
@@ -308,11 +339,11 @@ fn merge_node(
         base.entries_mut().extend(props);
     }
     // Properties, key by key.
+    duplicate_properties(ctx, &layer);
     let mut seen: Vec<String> = Vec::new();
     for e in layer.entries().iter().filter(|e| e.name().is_some()) {
         let k = e.name().map_or("", |n| n.value());
         if seen.iter().any(|s| s == k) {
-            ctx.err(e.span().offset(), format!("duplicate property `{k}`"));
             continue;
         }
         seen.push(k.to_string());
@@ -331,7 +362,7 @@ fn merge_node(
         let ty = base.name().value().to_string();
         let off = base.span().offset();
         let bc = base.ensure_children();
-        merge_children(ctx, rules, &ty, off, bc.nodes_mut(), nodes, below);
+        merge_children(ctx, rules, &ty, off, bc.nodes_mut(), nodes, below, written);
     }
 }
 
@@ -388,7 +419,7 @@ fn remove(
     at: &Level<'_>,
     result: &mut Vec<KdlNode>,
     node: &KdlNode,
-    here: &mut Vec<Here>,
+    written: &mut Written,
     lists: &mut Vec<String>,
 ) {
     let (parent, below) = (at.parent, at.below);
@@ -500,9 +531,12 @@ fn remove(
     if kind == ChildKind::Single {
         // One at most; the first if a bad file has more.
         if let Some(i) = result.iter().position(|n| n.name().value() == ty) {
-            result.remove(i);
+            check_discarded(ctx, &result.remove(i));
         }
     } else {
+        for old in result.iter().filter(|n| matches(n, &ty, key.as_ref())) {
+            check_discarded(ctx, old);
+        }
         result.retain(|n| !matches(n, &ty, key.as_ref()));
     }
     if result.len() == before {
@@ -533,13 +567,13 @@ fn remove(
     let id = (ty, key);
     // Whether this file wrote the node above: `Some(true)` it created it,
     // `Some(false)` it changed one from below.
-    let own = if kind == ChildKind::List {
-        let p = lists.iter().position(|t| *t == id.0);
-        p.map(|p| lists.remove(p)).map(|_| true)
-    } else {
-        let p = here.iter().position(|h| h.0 == id);
-        p.map(|p| here.remove(p).1)
-    };
+    if kind == ChildKind::List {
+        lists.retain(|t| *t != id.0);
+    }
+    let own = written
+        .iter()
+        .position(|w| w.0 == at.parent_off && w.1 == id)
+        .map(|p| written.remove(p).2);
     let w = what(&id.0, id.1.as_ref());
     match own {
         Some(true) => ctx.warn(
@@ -928,26 +962,73 @@ mod tests {
     }
 
     #[test]
-    fn the_same_node_twice_in_one_file_is_an_error() {
-        let e = errors(&["stepper \"x\"\nstepper \"x\""]);
-        assert!(
-            e[0].contains("duplicate stepper \"x\" in this file"),
-            "{e:?}"
-        );
-        let e = errors(&["axis \"x\" { max-velocity 1; max-velocity 2 }"]);
-        assert!(
-            e[0].contains("duplicate `max-velocity` in this file"),
-            "{e:?}"
-        );
-        let e = errors(&["device \"m\" { jumper \"A\"; jumper \"A\" }"]);
-        assert!(e[0].contains("duplicate jumper \"A\""), "{e:?}");
-        // Across files it is a merge, in one file with a remove between a
-        // replacement.
-        assert_eq!(ok(&["stepper \"x\"", "stepper \"x\""]), "stepper \"x\"");
+    fn the_same_node_twice_in_one_file_merges() {
         assert_eq!(
-            run(&["stepper \"x\" a=1\nremove stepper \"x\"\nstepper \"x\" b=2"]).0,
-            "stepper \"x\" b=2"
+            ok(&["stepper \"x\" a=1 b=1\nstepper \"x\" b=2 c=2"]),
+            "stepper \"x\" a=1 b=2 c=2"
         );
+        // Blockless children replace whole, blocks merge, a later block's
+        // list replaces the set.
+        assert_eq!(
+            ok(&["axis \"x\" { max-velocity 1; max-velocity 2 }"]),
+            "axis \"x\" { max-velocity 2 }"
+        );
+        assert_eq!(
+            ok(&[
+                "axis \"x\" { endstop \"a\" pull=\"up\"; homing { speed 5 } }\naxis \"x\" { endstop \"b\"; homing { retract 2 } }"
+            ]),
+            "axis \"x\" { endstop \"b\"; homing { speed 5; retract 2 } }"
+        );
+        assert_eq!(
+            ok(&["device \"m\" { jumper \"A\" n=1; jumper \"A\" o=2 }"]),
+            "device \"m\" { jumper \"A\" o=2 }"
+        );
+        assert_eq!(
+            ok(&["z-tilt { point 1 1; point 2 2; tolerance 1 }\nz-tilt { point 5 5; point 6 6 }"]),
+            "z-tilt { tolerance 1; point 5 5; point 6 6 }"
+        );
+    }
+
+    /// A `remove` sees what an earlier block of the same parent wrote.
+    #[test]
+    fn remove_in_a_repeated_parent_warns() {
+        for (files, want) in [
+            (
+                vec!["axis \"x\" { max-velocity 1 }\naxis \"x\" { remove max-velocity }"],
+                "which this file defined above",
+            ),
+            (
+                vec![
+                    "axis \"x\" { max-velocity 1 }",
+                    "axis \"x\" { max-velocity 2 }\naxis \"x\" { remove max-velocity }",
+                ],
+                "which this file changed above",
+            ),
+            (
+                vec!["z-tilt { point 1 1 }\nz-tilt { remove point }"],
+                "which this file defined above",
+            ),
+        ] {
+            let (_, ctx) = run(&files);
+            assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+            assert_eq!(ctx.warnings.len(), 1, "{files:?}");
+            assert!(ctx.warnings[0].message.contains(want), "{:?}", ctx.warnings);
+        }
+    }
+
+    #[test]
+    fn duplicate_property_on_a_repeated_node() {
+        for src in [
+            "heater \"bed\" a=1\nheater \"bed\" a=2 a=3",
+            "axis \"x\" { endstop a=1 a=2; endstop a=3 }",
+            // Nodes the merge discards, at any depth.
+            "axis \"x\" { endstop { f a=1 a=2 }; endstop }",
+            "axis \"x\" { endstop a=1 a=2 }\naxis \"x\" { remove endstop }",
+            "z-tilt { point 1 1 a=1 a=2 }\nz-tilt { point 2 2 }",
+        ] {
+            let e = errors(&[src]);
+            assert_eq!(e, ["duplicate property `a`"], "{src}");
+        }
     }
 
     #[test]

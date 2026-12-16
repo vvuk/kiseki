@@ -777,6 +777,9 @@ A config can begin with `include "common.kdl"` lines; its own nodes then
 merge into the included ones, and `remove <type> [<name>]` takes a node
 out, at the top level or inside another (`axis "z" { remove probe-offset
 }`). A variant of a printer is then a small file on top of a shared one.
+The same node
+may also be written twice in one file: the later one merges into the
+earlier in the same way.
 A property cannot be removed on its own: to drop the included
 `eddy-probe "probe" from=...`, write `remove eddy-probe "probe"` and then
 the new node. Errors name the file and line that wrote the value, also
