@@ -4,8 +4,8 @@ Status: **design; slice 1 (K-810) reviewed and landed with K-810; slice 2
 reviewed and landed with K-822; slice 3, built as 3a (config, K-840) and
 3b (host, K-841), reviewed and landed with K-840 and K-841; slice 4, built
 as 4a (option, K-857) and 4b (firmware, K-858), reviewed and landed with
-K-857 and K-858 ("As built" at the end); slice 5 (hwtests) remains, none
-created yet.** Section 15
+K-857 and K-858 ("As built" at the end); slice 5 (hwtests 408 to 415, K-870
+to K-877) is filed and pending.** Section 15
 lists what the user decided (2026-12-14, three rounds; also in
 `docs/decisions.md`, "Motor groups"). Every other design choice in this
 document is **PROPOSED**; unresolved points are marked **OPEN** (section
@@ -647,8 +647,10 @@ joined; plain images never change.
 The `motor-offset` refusal (section 3) is built with the plugin seam (P4
 of `docs/proposals/plugin-interface-proposal.md`), not in these slices.
 
-Hwtests the build will need (not created yet; after the Manta bring-up,
-hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
+The hwtests (pending, nothing run; items 1 to 8 are hwtests 408 to 415,
+K-870 to K-877, in that order) come after the Manta bring-up, hwtests
+270-272 and 285, and the H7 ring tests 394-396 on the Zero; item 7 (G0)
+instead after hwtests 390 and 391:
 
 1. Manta on precise-ring with the Z group: the three Z STEP pins on the
    analyser, identical edge counts, skew between ports B and G, each
@@ -1334,8 +1336,8 @@ Built on bookmark `mg-slice4` as two commits, 4a (the option, K-857) and
 4b (the firmware, K-858); reviewed (no blocker or major; five minor
 findings and six notes), the fix round folded into both commits (below),
 delta-reviewed (verdict land) and **landed with K-857 and K-858**.
-Nothing of it has run on hardware; slice 5 (hwtests) remains, none
-created yet.
+Nothing of it has run on hardware; slice 5 (hwtests 408 to 415,
+K-870 to K-877) is pending.
 
 * **The option** (`kiseki-board` `OptionKey::MotorGroups`,
   `motor-groups "M3+M4+M5,M1+M2"`: board motor names, groups by `,`,

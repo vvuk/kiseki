@@ -36,6 +36,7 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 | motion tick timing at 10 kHz | Measured on the SKR with a bench image, drivers off. The step limit of 12 per tick comes from these measurements. |
 | precise-interrupt step output (experimental) | Measured on the SKR with drivers off. It has never driven a motor. |
 | precise-ring step output (experimental) | Builds for the SKR, the EBB36, the Sovol Zero's main board and the Octopus H723. It has never run on hardware. |
+| motor groups (the Z motors on one step schedule; precise-ring only, experimental) | Built and simulated. **Never run on hardware** (hwtests 408 to 415). |
 | precise-dma step output (STM32H7) | Runs and prints on the Sovol Zero's main board (H750), which uses it by default; pulse widths, timing, exact counts, the dead-man gate and stops also measured on a bench (hardware tests 374 to 376, 380). The Octopus H723 image has never run. |
 | hardware watchdog | Armed and fed on the SKR during the heating runs. A hung SKR image has never been observed to reset; a hung RP2040 test image has. |
 | fault reactions: host loss, overrun guard, heater deadlines, panic handling | **Not observed on a board.** |
