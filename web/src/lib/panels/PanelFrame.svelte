@@ -17,6 +17,11 @@
   import Minimize2Icon from '@lucide/svelte/icons/minimize-2';
   import XIcon from '@lucide/svelte/icons/x';
   import CopyIcon from '@lucide/svelte/icons/copy';
+  import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
+  import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
+  import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
+  import { collapsed } from './collapse.svelte';
+  import { useTab } from './tab-context';
   import * as Menu from '$lib/ui/dropdown-menu';
   import { NO_OBJECTS } from '../api/objects';
   import { provideFault, type App } from '../shell/app.svelte';
@@ -37,6 +42,10 @@
     onduplicate,
     oncopy,
     tabs = [],
+    phone = false,
+    onmove,
+    first = false,
+    last = false,
   }: {
     app: App;
     /** Null: a type this page does not know (kept, shown as a placeholder). */
@@ -52,7 +61,23 @@
     onduplicate?: () => void;
     oncopy?: (to: string) => void;
     tabs?: { id: string; name: string }[];
+    /** The one column below 900 px: a tap on the title folds the panel,
+     *  the body takes its type's phone height (`PanelDef.phone`), and in
+     *  edit mode it moves up and down instead of being dragged. */
+    phone?: boolean;
+    /** Phone edit mode: one place earlier (-1) or later (+1); null at an
+     *  end. */
+    onmove?: ((dir: -1 | 1) => void) | null;
+    first?: boolean;
+    last?: boolean;
   } = $props();
+
+  const tabId = useTab();
+  // Folded (phone only; kept per tab and panel in this browser). A
+  // folded body stays mounted (typed text, a question, an upload live
+  // on), only hidden: a panel that fetches (Camera) sees it off screen.
+  const folded = $derived(phone && !maximised && collapsed.has(tabId, place.id));
+  const phoneH = $derived(phone && !maximised ? (def?.phone ?? null) : null);
 
   const aside = new AsideSlot();
   provideAside(aside);
@@ -110,7 +135,7 @@
       fixed += e.getBoundingClientRect().width;
       parts++;
     }
-    const withSwitch = titleW + fixed + (sw ? switchW + gap : 0) + gap * (parts - 1);
+    const withSwitch = titleW + fixed + (sw && !phone ? switchW + gap : 0) + gap * (parts - 1);
     squeezed = withSwitch > room + 0.5;
     // The aside shows only with at least 40 px of room (else "3 …"), and
     // only whole items of it: those that do not fit leave from the end.
@@ -171,9 +196,17 @@
 
 <svelte:window onkeydown={key} />
 
-<section class="frame" class:editing aria-labelledby={headId} data-testid="panel" data-type={place.type} data-id={place.id}>
+<section class="frame" class:editing class:phone={phone && !maximised} class:folded aria-labelledby={headId} data-testid="panel" data-type={place.type} data-id={place.id}>
   <header class="panel-head" class:squeezed class:asideoff={asideOff} bind:this={headEl} data-testid="panel-head" data-squeezed={squeezed ? 'true' : undefined}>
-    <h2 id={headId} title={title}>{title}</h2>
+    {#if phone && !maximised}
+      <h2 id={headId} title={title}>
+        <button class="fold" aria-expanded={!folded} onclick={() => collapsed.set(tabId, place.id, !folded)} data-testid="panel-fold">
+          <ChevronDownIcon class="size-4 chev" aria-hidden="true" /><span class="tname">{title}</span><span class="sr-only">{folded ? ' (folded: show)' : ''}</span>
+        </button>
+      </h2>
+    {:else}
+      <h2 id={headId} title={title}>{title}</h2>
+    {/if}
     {#if aside.snippet}<div class="aside">{@render aside.snippet()}</div>{/if}
     <span class="spacer"></span>
     {#if def && !def.ownFeed && !app.panelsLive}
@@ -186,6 +219,10 @@
       </div>
     {/if}
     {#if editing}
+      {#if phone && onmove !== undefined}
+        <button class="icon" onclick={() => onmove?.(-1)} disabled={!onmove || first} aria-label={`Move ${title} up`} title="Earlier in the column" data-testid="panel-up"><ArrowUpIcon class="size-4" aria-hidden="true" /></button>
+        <button class="icon" onclick={() => onmove?.(1)} disabled={!onmove || last} aria-label={`Move ${title} down`} title="Later in the column" data-testid="panel-down"><ArrowDownIcon class="size-4" aria-hidden="true" /></button>
+      {/if}
       {#if onduplicate || oncopy}
         <Menu.Root>
           <Menu.Trigger class="icon" aria-label={`${title}: copy`} data-testid="panel-edit-menu"><CopyIcon class="size-4" aria-hidden="true" /></Menu.Trigger>
@@ -228,7 +265,15 @@
     {/if}
   </header>
   {#if notRemoved}<p class="notremoved" role="alert" data-testid="panel-not-removed">{notRemoved}</p>{/if}
-  <div class="body" bind:clientWidth={bw} bind:clientHeight={bh}>
+  <div
+    class="body"
+    bind:clientWidth={bw}
+    bind:clientHeight={bh}
+    hidden={folded}
+    style:height={phoneH && 'fill' in phoneH ? `${phoneH.fill}px` : null}
+    style:max-height={phoneH && 'cap' in phoneH ? `${phoneH.cap}px` : null}
+    data-phone={phoneH ? ('fill' in phoneH ? 'fill' : 'cap') : undefined}
+  >
     {#if def && fault}
       <div class="broken" role="alert" data-testid="panel-error">
         <p><b>This panel stopped:</b> {fault.e instanceof Error ? fault.e.message : String(fault.e)}</p>
@@ -276,6 +321,9 @@
     color: var(--fault);
     background: var(--surface);
   }
+  .frame.phone {
+    height: auto;
+  }
   .frame {
     /* The header's own width decides what it keeps (the view switch goes
        to the menu in a narrow panel). */
@@ -308,6 +356,78 @@
     cursor: move;
     background: var(--accent-soft);
     touch-action: none;
+  }
+  /* The one column: nothing drags, the page scrolls from the header. */
+  .phone.editing header {
+    cursor: default;
+    touch-action: manipulation;
+  }
+  .folded header {
+    border-bottom: 0;
+  }
+  .body[hidden] {
+    display: none;
+  }
+  .fold {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+    margin: -4px 0 -4px -6px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    min-width: 0;
+    touch-action: manipulation;
+  }
+  .fold .tname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  /* The title is a button on a phone: it shrinks as a flex item (with
+     its ellipsis) only once the header is squeezed. */
+  .phone h2 {
+    display: flex;
+  }
+  /* The view switch is the menu's on a phone (Basic view / Advanced
+     view): the title keeps the room. */
+  .phone .switch {
+    display: none;
+  }
+  .fold :global(.chev) {
+    flex: none;
+    color: var(--text-3);
+    transition: transform 0.15s;
+  }
+  .fold[aria-expanded='false'] :global(.chev) {
+    transform: rotate(-90deg);
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  header :global(.icon:disabled) {
+    opacity: 0.35;
+    cursor: default;
+  }
+  /* Fingers: the header's buttons 40 px where the pointer is coarse. */
+  @media (pointer: coarse) {
+    header :global(.icon) {
+      width: 40px;
+      height: 40px;
+    }
+    .fold {
+      min-height: 40px;
+    }
   }
   h2 {
     margin: 0;

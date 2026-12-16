@@ -320,3 +320,12 @@
   height: 14px;
   flex: none;
 }
+
+/* Fingers (stage 5): every button of a panel is 44 px high where the
+   pointer is coarse, the small ones and the segmented choices too. */
+@media (pointer: coarse) {
+  .pp .btn.sm,
+  .pp .seg button {
+    height: 44px;
+  }
+}

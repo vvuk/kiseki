@@ -587,4 +587,9 @@
       flex: 1 1 auto;
     }
   }
+  @media (pointer: coarse) {
+    button {
+      min-height: 44px;
+    }
+  }
 </style>

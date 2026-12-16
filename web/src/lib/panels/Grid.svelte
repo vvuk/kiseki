@@ -54,6 +54,7 @@
     onpanel,
     onduplicate,
     oncopy,
+    onmove,
     tabs = [],
   }: {
     app: App;
@@ -68,6 +69,8 @@
     /** Edit mode: a copy of a panel on this tab, or on another tab. */
     onduplicate?: (id: string) => void;
     oncopy?: (id: string, to: string) => void;
+    /** Phone edit mode: a panel one place up or down the column. */
+    onmove?: (id: string, dir: -1 | 1) => void;
     /** The other tabs (Copy to tab). */
     tabs?: { id: string; name: string }[];
   } = $props();
@@ -325,7 +328,7 @@
     data-columns={tab.grid.columns}
     data-row-px={rowPx}
   >
-    {#each narrow ? ordered : tab.panels as p (p.id)}
+    {#each narrow ? ordered : tab.panels as p, i (p.id)}
       {@const def = panelDef(p.type)}
       <div
         class="grid-stack-item"
@@ -346,6 +349,10 @@
             onduplicate={onduplicate && (() => onduplicate(p.id))}
             oncopy={oncopy && ((to) => oncopy(p.id, to))}
             {tabs}
+            phone={narrow}
+            onmove={narrow && editing && onmove ? (d) => onmove(p.id, d) : undefined}
+            first={i === 0}
+            last={i === tab.panels.length - 1}
             onview={(v) => onpanel?.(p.id, { view: v })}
             onoptions={(o) => onpanel?.(p.id, { options: o })}
           />
@@ -372,8 +379,8 @@
     flex-direction: column;
     gap: var(--gap);
   }
-  /* One column: each panel as high as its content (a list or a log at
-     least 260 px). */
+  /* One column: each panel as high as its content, or its type's phone
+     height (`PanelDef.phone`, set by the frame). */
   .one-col > .grid-stack-item {
     position: relative;
   }
@@ -383,10 +390,6 @@
      banners (40) or the top bar (10001), which are outside it. */
   .kgrid {
     isolation: isolate;
-  }
-  .one-col :global(.fill) {
-    min-height: 260px !important;
-    max-height: 60vh !important;
   }
   /* A maximised panel fills the content area under the top bar and the
      banners (never over either). */

@@ -117,6 +117,9 @@
     <svg viewBox="0 0 24 24" aria-hidden="true" class="logo"><path d="M3 18c4 0 5-12 9-12s5 12 9 12" /></svg>
     <span class="word">Kiseki</span>
   </a>
+  <!-- The printer and its state: side by side on a wide window; below
+       900 px one block, the name over the state (the phone design). -->
+  <div class="who">
   {#if app.hello?.printer}
     <div class="printer">
       <span class="name" data-testid="printer-name" title={app.hello.printer}>{app.hello.printer}</span>
@@ -142,12 +145,9 @@
       {#if st.detail}<span class="detail" class:mono={/^\d/.test(st.detail)} data-testid="state-detail" title={st.detail}>{st.detail}</span>{/if}
     </span>
   </button>
+  </div>
 
   <div class="chips" data-testid="heater-chips" bind:this={chipsEl}>
-    {#if app.hello?.printer}
-      <!-- Below 900 px the printer's name leads the second row. -->
-      <span class="pname" data-testid="printer-name-narrow" title={app.hello.printer}>{app.hello.printer}</span>
-    {/if}
     {#each chips as c (c.name)}
       <button
         class="chip"
@@ -242,7 +242,8 @@
     min-height: var(--bar-h);
     /* Fixed insets, not the density's spacing: the stop (the last item)
        stays where it is in every density. */
-    padding: 8px 16px;
+    /* The notch and rounded corners (viewport-fit=cover): 0 on a desktop. */
+    padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left));
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     position: sticky;
@@ -268,6 +269,9 @@
     stroke: var(--accent);
     stroke-width: 2.2;
     stroke-linecap: round;
+  }
+  .who {
+    display: contents;
   }
   .printer {
     display: flex;
@@ -353,18 +357,6 @@
     flex: 1 1 0;
     min-width: 0;
     overflow: hidden;
-  }
-  .pname {
-    display: none;
-    flex: none;
-    max-width: 16ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: 600;
-    font-size: 12px;
-    padding-right: 12px;
-    border-right: 1px solid var(--border);
   }
   .chip {
     display: inline-flex;
@@ -491,11 +483,14 @@
     flex: none;
     white-space: nowrap;
   }
-  /* A finger needs room: 40 px on a coarse pointer (the controls' height
-     there), in every density. */
+  /* A finger needs room: 44 px on a coarse pointer, in every density
+     and accent (a fine pointer keeps the 38 px box). */
   @media (pointer: coarse) {
     .estop {
-      height: 40px;
+      height: 44px;
+    }
+    .chip {
+      min-height: 36px;
     }
   }
   .estop:hover:not(:disabled) {
@@ -523,17 +518,24 @@
     .bar {
       flex-wrap: wrap;
       gap: var(--s2) var(--s3);
-      padding: 8px 12px;
+      padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+    }
+    .who {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      flex: 1 1 0;
+      min-width: 0;
     }
     .printer {
-      display: none;
-    }
-    .pname {
-      display: inline;
+      padding-left: 2px;
+      border-left: 0;
+      max-width: 100%;
     }
     .pill {
-      flex: 1 1 0;
-      max-width: none;
+      max-width: 100%;
+      padding: 3px 10px 3px 8px;
     }
     /* The heaters and the devices share the second row. */
     .chips {
@@ -542,6 +544,13 @@
       min-width: calc(100% - 9rem);
       overflow-x: auto;
       scrollbar-width: none;
+      /* More chips past the edge: they fade out there. */
+      mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+      gap: 6px;
+    }
+    .chip {
+      border-color: var(--border);
+      background: var(--surface-2);
     }
     .devs {
       order: 11;

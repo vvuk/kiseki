@@ -141,10 +141,11 @@ describe('density', () => {
     expect(c).not.toHaveProperty('--bar-h');
     const top = readFileSync(resolve('src/lib/shell/TopBar.svelte'), 'utf8');
     const bar = /\n {2}\.bar \{([^}]*)\}/.exec(top)![1];
-    expect(bar).toMatch(/padding: 8px 16px;/);
-    expect(top).toMatch(/@media \(pointer: coarse\) \{\s*\.estop \{\s*height: 40px;/);
+    // 8 px and 16 px insets on a desktop (the notch's insets are 0 there).
+    expect(bar).toMatch(/padding: max\(8px, env\(safe-area-inset-top\)\) max\(16px, env\(safe-area-inset-right\)\) 8px max\(16px, env\(safe-area-inset-left\)\);/);
+    expect(top).toMatch(/@media \(pointer: coarse\) \{\s*\.estop \{\s*height: 44px;/);
     const coarse = /@media \(pointer: coarse\) \{\s*:root,\s*:root\[data-density='compact'\] \{\s*--control-h: (\d+)px;/.exec(css);
-    expect(coarse && Number(coarse[1])).toBeGreaterThanOrEqual(40);
+    expect(coarse && Number(coarse[1])).toBeGreaterThanOrEqual(44);
     // After the compact rule, so it wins over it.
     expect(css.indexOf('@media (pointer: coarse)')).toBeGreaterThan(css.indexOf(":root[data-density='compact'] {"));
   });

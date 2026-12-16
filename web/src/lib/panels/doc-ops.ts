@@ -32,7 +32,9 @@ import {
   layoutText,
   parseLayout,
   placeNew,
+  readingOrder,
   refitSaying,
+  settle,
   scaleSize,
   shippedTab,
   uniqueName,
@@ -324,6 +326,43 @@ export function copyPanelTo(doc: LayoutDoc, from: string, pid: string, to: strin
   if (!put) return fail('Not a panel.');
   const r = withTab(doc, to, (t) => ({ ...t, panels: put.panels }));
   return r.ok ? { ...r, id } : r;
+}
+
+/** Phone edit mode (one column, no drag): panel `pid` one place earlier
+ *  (`dir` -1) or later (+1) in the tab's reading order, the order the
+ *  one column shows. It swaps places with its neighbour in that order,
+ *  each keeping its size, then the tab is settled (`settle`: nothing
+ *  overlaps); refused when the grid's shapes keep the order as it was
+ *  (the wider screen's drag can do it). */
+export function movePanelInOrder(doc: LayoutDoc, tabId: string, pid: string, dir: -1 | 1): Done {
+  return withTab(doc, tabId, (t) => {
+    const order = readingOrder(t.panels);
+    const i = order.findIndex((p) => p.id === pid);
+    if (i < 0) return `No panel ${pid} on ${t.name}.`;
+    const j = i + dir;
+    if (j < 0 || j >= order.length) return dir < 0 ? 'It is the first panel already.' : 'It is the last panel already.';
+    // The earlier and the later of the two in the order.
+    const [e, l] = dir > 0 ? [order[i], order[j]] : [order[j], order[i]];
+    const cols = t.grid.columns;
+    const at = new Map<string, { x: number; y: number }>(
+      e.y === l.y
+        ? // One row: the later one takes the earlier one's left edge, the
+          // earlier one goes right after it.
+          [
+            [l.id, { x: e.x, y: e.y }],
+            [e.id, { x: Math.min(e.x + l.w, cols - e.w), y: e.y }],
+          ]
+        : [
+            [l.id, { x: Math.min(e.x, cols - l.w), y: e.y }],
+            [e.id, { x: Math.min(l.x, cols - e.w), y: l.y }],
+          ],
+    );
+    const swapped = t.panels.map((p) => (at.has(p.id) ? { ...p, ...at.get(p.id)! } : p));
+    const panels = settle(swapped);
+    const after = readingOrder(panels).findIndex((p) => p.id === pid);
+    if (dir < 0 ? after >= i : after <= i) return 'These two panels cannot change places in this grid; arrange them on a wider screen.';
+    return { ...t, panels };
+  });
 }
 
 /** A read layout file: its document, the shipped tabs that reading it

@@ -271,7 +271,7 @@
   {/if}
   {#if nameWhy}<p class="note bad" role="alert" data-testid="edit-name-why">{nameWhy} Not renamed.</p>{/if}
   {#each warnings as w (w)}<p class="note warn" data-testid="grid-warning">{w}</p>{/each}
-  {#if narrow}<p class="note">Narrower than 900 px the panels are one column: move and resize them on a wider window.</p>{/if}
+  {#if narrow}<p class="note">Narrower than 900 px the panels are one column in reading order: move them up or down with their arrows here; their place and size on the grid are arranged on a wider screen.</p>{/if}
   {#if message}<p class="note" role="status" data-testid="layout-message">{message}</p>{/if}
   {#if layouts.elsewhere}<p class="note warn" role="status" data-testid="layout-elsewhere">The stored layout was changed in another tab or window during this edit. Save asks what to keep (yours, theirs, or yours exported first); Cancel shows theirs.</p>{/if}
 {/if}

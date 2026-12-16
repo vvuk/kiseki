@@ -391,4 +391,33 @@
       padding: 0 4px;
     }
   }
+  /* Fingers (stage 5): on a coarse pointer the pad, Z and the steps
+     keep 44 px whatever the width; a narrow panel puts the step and
+     extruder column under the pad instead. */
+  @media (pointer: coarse) {
+    .pad,
+    .jog .pad {
+      grid-template-columns: repeat(3, 44px);
+      grid-template-rows: repeat(3, 44px);
+    }
+    .pad .btn,
+    .zcol .btn {
+      height: 44px;
+      width: 44px;
+    }
+    .zcol {
+      grid-template-rows: 44px 44px 44px;
+    }
+    .steps .btn {
+      height: 44px;
+    }
+    @container panel (max-width: 400px) {
+      .jog {
+        grid-template-columns: auto auto;
+      }
+      .side {
+        grid-column: 1 / -1;
+      }
+    }
+  }
 </style>

@@ -109,7 +109,10 @@
 
 <style>
   .shell {
+    /* The small viewport: a phone's URL bar coming and going changes
+       nothing on the page. */
     min-height: 100vh;
+    min-height: 100svh;
     display: grid;
     grid-template-columns: var(--rail-w) minmax(0, 1fr);
     grid-template-rows: auto 1fr;
@@ -168,7 +171,7 @@
         'content';
     }
     .content {
-      padding: var(--s3) var(--s3) calc(72px + env(safe-area-inset-bottom));
+      padding: var(--s3) max(var(--s3), env(safe-area-inset-right)) calc(76px + env(safe-area-inset-bottom)) max(var(--s3), env(safe-area-inset-left));
     }
   }
 </style>

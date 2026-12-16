@@ -563,10 +563,11 @@ describe('Shell', () => {
 
   // Review finding 7: the printer's name at phone width (the media query
   // itself is checked in a browser: scripts/estop-check.mjs screenshots).
-  it('has the printer name for narrow screens in the second row', async () => {
+  it("has one printer name for every width (over the state below 900 px)", async () => {
     const { q } = await shell();
     expect(q('printer-name')!.textContent).toBe(fixture.hello.printer);
-    expect(q('heater-chips')!.querySelector('[data-testid="printer-name-narrow"]')!.textContent).toBe(fixture.hello.printer);
+    // One name for every width (below 900 px it sits over the state).
+    expect(document.querySelectorAll('[data-testid="printer-name"]').length).toBe(1);
   });
 });
 

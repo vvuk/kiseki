@@ -248,12 +248,12 @@
   --f-lg: 15px;
   --f-xl: 18px;
 }
-/* A finger needs room: on a coarse pointer the controls are 40 px high
+/* A finger needs room: on a coarse pointer the controls are 44 px high
    in every density (after the density rule, as specific). */
 @media (pointer: coarse) {
   :root,
   :root[data-density='compact'] {
-    --control-h: 40px;
+    --control-h: 44px;
   }
 }
 

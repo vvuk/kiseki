@@ -422,6 +422,29 @@ export const PANELS: PanelDef[] = [
   },
 ];
 
+/** Heights on a phone (`PanelDef.phone`; K-859): what fills its box gets
+ *  a body high enough to read (a chart about 200 px, a stack of them
+ *  more); logs and lists are capped and scroll inside; the rest is as
+ *  high as its content. */
+export const PHONE: Record<string, NonNullable<PanelDef["phone"]>> = {
+  console: { fill: 440 },
+  files: { cap: 480 },
+  macros: { cap: 480 },
+  events: { cap: 420 },
+  objects: { fill: 320 },
+  "monitor-queue": { fill: 260 },
+  "monitor-trace": { fill: 340 },
+  "monitor-segments": { cap: 320 },
+  "monitor-motors": { fill: 240 },
+  "monitor-motion": { fill: 720 },
+  "monitor-thermal": { fill: 560 },
+  "monitor-links": { fill: 640 },
+  "monitor-events": { cap: 420 },
+  "monitor-hostcost": { fill: 240 },
+  bedmesh: { fill: 420 },
+};
+for (const p of PANELS) if (PHONE[p.type]) p.phone = PHONE[p.type];
+
 const BY_TYPE = new Map(PANELS.map((p) => [p.type, p]));
 
 export function panelDef(type: string): PanelDef | null {

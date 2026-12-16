@@ -293,4 +293,17 @@
     width: 15px;
     height: 15px;
   }
+  @media (pointer: coarse) {
+    .lockbtn {
+      width: 44px;
+      height: 44px;
+    }
+    /* The track's touch target: the slider's full 44 px row. Pinch zoom
+       stays on; a horizontal drag is the slider's, a vertical one the
+       page's scroll. */
+    input[type='range'] {
+      height: 44px;
+      touch-action: pan-y;
+    }
+  }
 </style>

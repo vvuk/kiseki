@@ -59,6 +59,12 @@ export interface PanelDef<Options = Record<string, unknown>> {
   probe?: Want;
   /** One line for the library. */
   blurb: string;
+  /** Below 900 px, where the grid is one column and a panel's height in
+   *  rows means nothing: `fill`, a body of this many px (a panel that
+   *  fills its box: charts, a plate, a stream); `cap`, as high as its
+   *  content up to this many px, then it scrolls inside (a log, a list).
+   *  Absent: as high as its content. */
+  phone?: { fill: number } | { cap: number };
 }
 
 export const GROUPS: { id: PanelGroup; label: string }[] = [

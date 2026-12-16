@@ -17,7 +17,7 @@
   import Library from '../lib/panels/Library.svelte';
   import { known, panelDef } from '../lib/panels/registry';
   import LayoutFiles from '../lib/panels/LayoutFiles.svelte';
-  import { copyPanelTo, duplicatePanel } from '../lib/panels/doc-ops';
+  import { copyPanelTo, duplicatePanel, movePanelInOrder } from '../lib/panels/doc-ops';
   import { provideTab } from '../lib/panels/tab-context';
   import { theme } from '../lib/theme.svelte';
 
@@ -34,6 +34,11 @@
   let library = $state(false);
   let narrow = $state(false);
   let files = $state<HTMLElement | null | undefined>(undefined);
+  // Why a phone move up or down was refused (shown under the edit bar).
+  let moveWhy = $state<string | null>(null);
+  $effect(() => {
+    if (!editing || !narrow) moveWhy = null;
+  });
   const empty = $derived(tab.panels.length === 0);
 
   onMount(() => {
@@ -62,6 +67,7 @@
 {#if editing}
   <EditBar {layouts} bind:library {narrow} onfiles={(a) => (files = a)} />
   {#if library && narrow}<Library {app} inline onadd={(t) => add(t)} onclose={() => (library = false)} on={tab.panels.map((p) => p.type)} />{/if}
+  {#if moveWhy}<p class="notice" role="status" data-testid="move-why">{moveWhy}</p>{/if}
 {:else if layouts.notice}
   <p class="notice" role="status" data-testid="layout-notice">{layouts.notice}</p>
 {/if}
@@ -96,6 +102,10 @@
       {editing}
       onplace={(m) => layouts.place(m, TAB)}
       onremove={(id) => layouts.remove(id, TAB)}
+      onmove={(id, d) => {
+        moveWhy = layouts.apply((doc) => movePanelInOrder(doc, TAB, id, d));
+        requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-panel="${id}"] [data-testid="${d < 0 ? 'panel-up' : 'panel-down'}"]`)?.focus());
+      }}
       onduplicate={(id) => layouts.apply((d) => duplicatePanel(d, TAB, id, known))}
       oncopy={(id, to) => layouts.apply((d) => copyPanelTo(d, TAB, id, to, known))}
       tabs={layouts.shown.tabs.filter((t) => t.id !== TAB).map((t) => ({ id: t.id, name: t.name }))}

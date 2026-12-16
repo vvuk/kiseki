@@ -20,10 +20,11 @@ import PanelFrame from './PanelFrame.svelte';
 import TabPage from '../../routes/TabPage.svelte';
 import Throws from './testing/Throws.svelte';
 import PortThrows from './testing/PortThrows.svelte';
-import { defaultDashboard, defaultLayout, layoutText, type PanelPlace } from './layout';
+import { defaultDashboard, defaultLayout, layoutText, readingOrder, type PanelPlace } from './layout';
+import { COLLAPSED_KEY } from './collapse.svelte';
 import { addTab, deleteTab, GRID_PRESETS, oneTabDoc, renameTab } from './doc-ops';
 import LayoutFiles from './LayoutFiles.svelte';
-import { known, PANELS, panelDef } from './registry';
+import { known, PANELS, PHONE, panelDef } from './registry';
 import { LAYOUT_KEY, LayoutStore, layoutsContext } from './store.svelte';
 import type { PanelDef } from './types';
 import { askGuard } from '../control/AskLine.svelte';
@@ -389,6 +390,102 @@ describe('Dashboard', () => {
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
     }
+  });
+
+  // Stage 5: the one column of a phone (mounted wide, then narrowed: the
+  // helper waits for gridstack).
+  async function phone<T>(f: (d: Awaited<ReturnType<typeof dashboard>>) => Promise<T>): Promise<T> {
+    const width = window.innerWidth;
+    const d = await dashboard();
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    try {
+      window.dispatchEvent(new Event('resize'));
+      flushSync();
+      await tick();
+      flushSync();
+      expect(d.q('grid')!.classList.contains('one-col')).toBe(true);
+      return await f(d);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+      window.dispatchEvent(new Event('resize'));
+      flushSync();
+    }
+  }
+
+  it('on a phone: one column in reading order, the phone heights, no fold above 900 px', async () => {
+    await phone(async (d) => {
+      const order = d.qa('panel').map((p) => p.dataset.id);
+      expect(order).toEqual(readingOrder(defaultDashboard().panels).map((p) => p.id));
+      const body = (type: string) => d.target.querySelector<HTMLElement>(`[data-type="${type}"] .body`)!;
+      expect(body('console').style.height).toBe(`${PHONE.console.fill}px`);
+      expect(body('files').style.maxHeight).toBe(`${(PHONE.files as { cap: number }).cap}px`);
+      expect(body('job').style.height).toBe('');
+      expect(d.qa('panel-fold')).toHaveLength(order.length);
+      // Back above 900 px: the grid's own sizes, no fold.
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+      window.dispatchEvent(new Event('resize'));
+      flushSync();
+      expect(body('console').style.height).toBe('');
+      expect(d.qa('panel-fold')).toHaveLength(0);
+    });
+  });
+
+  it('on a phone: a tap on the title folds a panel, kept in this browser, the body still mounted', async () => {
+    await phone(async (d) => {
+      const fold = () => d.target.querySelector<HTMLButtonElement>('[data-type="console"] [data-testid="panel-fold"]')!;
+      const input = d.target.querySelector<HTMLInputElement>('[data-type="console"] input')!;
+      fold().click();
+      flushSync();
+      expect(fold().getAttribute('aria-expanded')).toBe('false');
+      expect(d.target.querySelector<HTMLElement>('[data-type="console"] .body')!.hidden).toBe(true);
+      expect(input.isConnected).toBe(true);
+      expect(JSON.parse(localStorage.getItem(COLLAPSED_KEY)!)).toEqual(['dashboard/console']);
+      // Another panel stays open.
+      expect(d.target.querySelector<HTMLElement>('[data-type="job"] .body')!.hidden).toBe(false);
+      fold().click();
+      flushSync();
+      expect(fold().getAttribute('aria-expanded')).toBe('true');
+      expect(JSON.parse(localStorage.getItem(COLLAPSED_KEY)!)).toEqual([]);
+    });
+  });
+
+  it('a stored fold is ignored above 900 px and holds again on a phone', async () => {
+    await phone(async (d) => {
+      const frame = () => d.target.querySelector<HTMLElement>('[data-type="console"]')!;
+      const body = () => frame().querySelector<HTMLElement>('.body')!;
+      frame().querySelector<HTMLButtonElement>('[data-testid="panel-fold"]')!.click();
+      flushSync();
+      expect(body().hidden).toBe(true);
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+      window.dispatchEvent(new Event('resize'));
+      flushSync();
+      expect(body().hidden).toBe(false);
+      expect(frame().classList.contains('folded')).toBe(false);
+      // Still stored: back on a phone it is folded again.
+      expect(JSON.parse(localStorage.getItem(COLLAPSED_KEY)!)).toEqual(['dashboard/console']);
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+      window.dispatchEvent(new Event('resize'));
+      flushSync();
+      expect(body().hidden).toBe(true);
+      frame().querySelector<HTMLButtonElement>('[data-testid="panel-fold"]')!.click();
+      flushSync();
+    });
+  });
+
+  it('on a phone in edit mode: up and down instead of drag; the order moves in the document', async () => {
+    await phone(async (d) => {
+      d.layouts.edit('dashboard');
+      flushSync();
+      const ids = () => d.qa('panel').map((p) => p.dataset.id);
+      const before = ids();
+      expect(d.target.querySelector<HTMLButtonElement>(`[data-id="${before[0]}"] [data-testid="panel-up"]`)!.disabled).toBe(true);
+      d.target.querySelector<HTMLButtonElement>(`[data-id="${before[0]}"] [data-testid="panel-down"]`)!.click();
+      flushSync();
+      expect(ids().slice(0, 2)).toEqual([before[1], before[0]]);
+      expect(readingOrder(d.layouts.tab('dashboard').panels).map((p) => p.id).slice(0, 2)).toEqual([before[1], before[0]]);
+      d.layouts.cancel();
+      flushSync();
+    });
   });
 
   it('adds a panel from the library', async () => {

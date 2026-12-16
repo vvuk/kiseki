@@ -33,6 +33,33 @@
   let dragging = $state<string | null>(null);
   let over = $state<string | null>(null);
 
+  // Tabs past an edge of the top strip (K-880): that edge fades out, so
+  // a strip that scrolls shows that it does.
+  let edge = $state('');
+  function edges() {
+    const n = nav;
+    if (!n) return;
+    const l = n.scrollLeft > 2;
+    const r = n.scrollLeft + n.clientWidth < n.scrollWidth - 2;
+    edge = `${l ? 'l' : ''}${r ? 'r' : ''}`;
+  }
+  $effect(() => {
+    const n = nav;
+    if (!n) return;
+    edges();
+    n.addEventListener('scroll', edges, { passive: true });
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(edges);
+    ro?.observe(n);
+    return () => {
+      n.removeEventListener('scroll', edges);
+      ro?.disconnect();
+    };
+  });
+  $effect(() => {
+    void shown.length;
+    queueMicrotask(edges);
+  });
+
   // The open tab stays in view in a strip that scrolls.
   $effect(() => {
     void current;
@@ -54,7 +81,7 @@
   }
 </script>
 
-<nav class="tabs" aria-label="Tabs" data-testid="tabs" bind:this={nav} class:editing>
+<nav class="tabs" aria-label="Tabs" data-testid="tabs" bind:this={nav} class:editing data-edge={edge || undefined}>
   {#each shown as r, i (r.path)}
     <a
       href={`#${r.path}`}
@@ -233,6 +260,15 @@
     overflow-y: hidden;
     scrollbar-width: thin;
   }
+  :global(.shell[data-tabs='top']) .tabs[data-edge='r'] {
+    mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+  }
+  :global(.shell[data-tabs='top']) .tabs[data-edge='l'] {
+    mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent);
+  }
+  :global(.shell[data-tabs='top']) .tabs[data-edge='lr'] {
+    mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent);
+  }
   :global(.shell[data-tabs='top']) .tabs a,
   :global(.shell[data-tabs='top']) .newtab {
     flex-direction: row;
@@ -286,12 +322,13 @@
       flex-direction: row;
       justify-content: space-around;
       gap: 0;
-      padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+      padding: 4px max(4px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
       border-right: 0;
       border-bottom: 0;
       border-top: 1px solid var(--border);
       background: var(--surface);
       overflow: visible;
+      mask-image: none !important;
     }
     .tabs a,
     .tabs :global(.more),
