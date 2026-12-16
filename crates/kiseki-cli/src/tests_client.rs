@@ -1239,3 +1239,85 @@ fn an_upload_ticks_the_watcher_while_it_waits() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A transport whose writes of `job.pause` fail (a broken socket for that
+/// one write); everything else goes to the daemon.
+struct PauseFails(Local);
+
+impl client::Transport for PauseFails {
+    fn send(&mut self, call: &Call) -> Res<u64> {
+        if *call == Call::JobPause {
+            return Err(client::Fail::no_daemon(
+                "the connection to the daemon was lost: broken pipe",
+            ));
+        }
+        self.0.send(call)
+    }
+    fn poll(&mut self, wait: Duration) -> Res<Option<kiseki_api::ServerMessage>> {
+        self.0.poll(wait)
+    }
+    fn clock(&self) -> Clock {
+        self.0.clock()
+    }
+}
+
+/// The answers a front end got: (tag, result).
+type Got = Rc<RefCell<Vec<(u64, Result<serde_json::Value, String>)>>>;
+
+/// A front end with timed inputs that keeps the answers it gets.
+struct Answers {
+    inputs: Timed,
+    got: Got,
+}
+
+impl console::Front for Answers {
+    fn poll(&mut self) -> Option<Input> {
+        self.inputs.poll()
+    }
+    fn line(&mut self, _kind: console::Kind, _text: &str) {}
+    fn answer(&mut self, tag: u64, r: Result<serde_json::Value, String>) {
+        self.got.borrow_mut().push((tag, r));
+    }
+}
+
+/// A front end's request whose write fails is answered (with why), idle
+/// and while a line runs; the session ends with the error (review finding
+/// 7 of K-910: the tag was never answered).
+#[test]
+fn a_send_whose_write_fails_is_answered() {
+    for busy in [false, true] {
+        let r = Rig::up(23);
+        let mut script = vec![(0, line("enable"))];
+        if busy {
+            script.push((100, line("G4 S30")));
+        }
+        script.push((
+            1_000,
+            Input::Send {
+                call: Call::JobPause,
+                tag: 7,
+            },
+        ));
+        let got: Got = Rc::new(RefCell::new(Vec::new()));
+        let front = Answers {
+            inputs: Timed {
+                clock: r.clock.clone(),
+                t0: r.clock.now(),
+                v: script
+                    .into_iter()
+                    .map(|(ms, i)| (Duration::from_millis(ms), i))
+                    .collect(),
+                probe: None,
+            },
+            got: got.clone(),
+        };
+        let c = Conn::new(Box::new(PauseFails(Local::with_hello(r.local())))).unwrap();
+        let (_, res) = console::run_session(c, Box::new(front), true);
+        assert!(res.is_err(), "busy {busy}: {res:?}");
+        let got = got.borrow();
+        assert_eq!(got.len(), 1, "busy {busy}: {got:?}");
+        assert_eq!(got[0].0, 7);
+        let e = got[0].1.clone().unwrap_err();
+        assert!(e.contains("not sent") && e.contains("broken pipe"), "{e}");
+    }
+}

@@ -52,6 +52,15 @@ pub enum Input {
     /// SIGTERM or SIGHUP to a terminal front end: leave now (the running
     /// line is not waited for; nothing is sent to the printer).
     Terminate,
+    /// A front end's own request (a TUI panel's action): sent at once,
+    /// whether a line runs or not, never queued behind one; its answer
+    /// goes to [`Front::answer`] with `tag`.
+    Send {
+        /// The request.
+        call: Call,
+        /// The front end's tag for the answer.
+        tag: u64,
+    },
 }
 
 /// Where inputs come from; never blocks.
@@ -123,6 +132,9 @@ pub trait Front {
     fn wants_state(&self) -> bool {
         false
     }
+    /// The answer to an [`Input::Send`]: the result, or the daemon's
+    /// error (or why there will be none: the session ended) as text.
+    fn answer(&mut self, _tag: u64, _r: Result<serde_json::Value, String>) {}
 }
 
 /// The output, shared by the commands and the watcher.
@@ -203,6 +215,8 @@ struct State {
     after: u64,
     /// Requests sent by the watcher: id -> word.
     side: HashMap<u64, String>,
+    /// The front end's own requests ([`Input::Send`]): id -> its tag.
+    sends: HashMap<u64, u64>,
     /// Something was printed since the prompt.
     printed: bool,
     /// The objects followed (only when the front end wants the state).
@@ -291,6 +305,17 @@ impl Watcher for Watch {
                     st.terminated = true;
                     return Err(Fail::signalled(TERMINATED));
                 }
+                Input::Send { call, tag } => match t.send(&call) {
+                    Ok(id) => {
+                        st.sends.insert(id, tag);
+                    }
+                    // Not written: answered now (the session ends with
+                    // the error), so that nothing waits for an answer.
+                    Err(e) => {
+                        st.front.answer(tag, Err(format!("not sent: {e}")));
+                        return Err(e);
+                    }
+                },
             }
         }
         Ok(())
@@ -317,6 +342,11 @@ impl Watcher for Watch {
             }
             ServerMessage::Response(r) => {
                 let Some(id) = r.id else { return false };
+                if let Some(tag) = st.sends.remove(&id) {
+                    let res = r.clone().into_result().map_err(|e| e.to_string());
+                    st.front.answer(tag, res);
+                    return true;
+                }
                 let Some(w) = st.side.remove(&id) else {
                     return false;
                 };
@@ -448,6 +478,16 @@ pub fn run_front(c: Conn, front: Box<dyn Front>, interactive: bool) -> Res<u8> {
 pub fn run_session(c: Conn, front: Box<dyn Front>, interactive: bool) -> (Box<dyn Front>, Res<u8>) {
     let st = Rc::new(RefCell::new(new_state(front, interactive, c.clock())));
     let r = session(c, &st, interactive);
+    // The front end's requests still unanswered get no answer now: said,
+    // so that nothing waits for one.
+    let open: Vec<u64> = st.borrow_mut().sends.drain().map(|(_, t)| t).collect();
+    for tag in open {
+        let why = match &r {
+            Err(e) => format!("no answer: the session ended ({e})"),
+            Ok(_) => "no answer: the session ended".to_string(),
+        };
+        st.borrow_mut().front.answer(tag, Err(why));
+    }
     if let Err(e) = &r {
         let lost: Vec<String> = st.borrow_mut().queue.drain(..).collect();
         for l in lost {
@@ -491,6 +531,7 @@ fn new_state(front: Box<dyn Front>, interactive: bool, clock: Clock) -> State {
         terminated: false,
         after: 0,
         side: HashMap::new(),
+        sends: HashMap::new(),
         printed: true,
         objects: None,
         daemon_t: None,
@@ -619,6 +660,18 @@ fn session(mut c: Conn, st: &Rc<RefCell<State>>, interactive: bool) -> Res<u8> {
                     }
                     Some(Input::Eof) => st.borrow_mut().eof = true,
                     Some(Input::Terminate) => return Err(Fail::signalled(TERMINATED)),
+                    Some(Input::Send { call, tag }) => match c.send(&call) {
+                        Ok(id) => {
+                            st.borrow_mut().sends.insert(id, tag);
+                        }
+                        // Not written: answered now, as above.
+                        Err(e) => {
+                            st.borrow_mut()
+                                .front
+                                .answer(tag, Err(format!("not sent: {e}")));
+                            return Err(e);
+                        }
+                    },
                     // Idle: show events as they come.
                     None => {
                         c.pump(&mut |_| {})?;

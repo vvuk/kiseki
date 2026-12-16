@@ -27,6 +27,8 @@ pub enum TermEvent {
     Key(Key),
     /// Page up (TUI scrollback).
     PageUp,
+    /// Shift-Tab (the TUI's previous panel).
+    BackTab,
     /// Page down.
     PageDown,
     /// Shift-Up: one line back.
@@ -65,6 +67,7 @@ pub fn convert(k: KeyEvent) -> Option<TermEvent> {
         KeyCode::Tab => Key::Tab,
         KeyCode::Esc => Key::Esc,
         KeyCode::PageUp => return Some(TermEvent::PageUp),
+        KeyCode::BackTab => return Some(TermEvent::BackTab),
         KeyCode::PageDown => return Some(TermEvent::PageDown),
         _ => return None,
     };
