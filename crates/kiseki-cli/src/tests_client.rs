@@ -7,9 +7,10 @@
 //! transport).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::client::{self, Conn, EXIT_FAILED, EXIT_OK, Res, Transport};
+use crate::client::{self, Conn, EXIT_FAILED, EXIT_OK, Res};
 use crate::console::{self, Input, Inputs};
-use kiseki_api::{Call, GcodeRunParams, ServerMessage, text};
+use crate::test_support::Local;
+use kiseki_api::{Call, GcodeRunParams, text};
 use kiseki_config::{LoadOptions, PrinterConfig};
 use kiseki_machine::sim::SimOptions;
 use kiseki_printer::{Daemon, DaemonOptions, LocalClient};
@@ -20,39 +21,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
-
-struct Local {
-    c: LocalClient,
-    notes: VecDeque<ServerMessage>,
-    /// The hello, handed out first.
-    hello: Option<kiseki_api::Hello>,
-}
-
-impl Transport for Local {
-    fn send(&mut self, call: &Call) -> Res<u64> {
-        Ok(self.c.send(call.clone()))
-    }
-    fn poll(&mut self, wait: Duration) -> Res<Option<ServerMessage>> {
-        if self.notes.is_empty() {
-            self.notes.extend(
-                self.c
-                    .take_notifications()
-                    .into_iter()
-                    .map(ServerMessage::Notification),
-            );
-        }
-        if let Some(m) = self.notes.pop_front() {
-            return Ok(Some(m));
-        }
-        if let Some(h) = self.hello.take() {
-            return Ok(Some(ServerMessage::Hello(h)));
-        }
-        Ok(self.c.wait(None, wait).map(ServerMessage::Response))
-    }
-    fn clock(&self) -> Clock {
-        self.c.handle().clock().clone()
-    }
-}
 
 static DIRS: AtomicU32 = AtomicU32::new(0);
 
@@ -125,14 +93,8 @@ impl Rig {
 
     fn conn(&self) -> Conn {
         let c = self.local();
-        let hello = c.hello();
-        assert!(hello.is_some());
-        Conn::new(Box::new(Local {
-            c,
-            notes: VecDeque::new(),
-            hello,
-        }))
-        .unwrap()
+        assert!(c.hello().is_some());
+        Conn::new(Box::new(Local::with_hello(c))).unwrap()
     }
 
     /// One command: (result, output).

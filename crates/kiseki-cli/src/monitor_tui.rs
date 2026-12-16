@@ -839,8 +839,22 @@ impl View<'_> {
             .map(|p| p.1)
             .fold(50.0, f64::max)
             * 1.05;
+        // The target dots first, every measured line after them: where a
+        // heater sits at its target, its line and its dots share cells and
+        // the later dataset wins, so the measurement stays visible
+        // (ratatui 0.30 puts both in the same row there).
         let mut ds = Vec::new();
-        for i in 0..n {
+        for (i, t) in targets.iter().enumerate() {
+            let col = PALETTE[(i + 2) % PALETTE.len()];
+            ds.push(
+                Dataset::default()
+                    .marker(Marker::Dot)
+                    .graph_type(GraphType::Scatter)
+                    .style(Style::new().fg(col).add_modifier(Modifier::DIM))
+                    .data(t),
+            );
+        }
+        for (i, t) in temps.iter().enumerate() {
             let col = PALETTE[(i + 2) % PALETTE.len()];
             ds.push(
                 Dataset::default()
@@ -848,14 +862,7 @@ impl View<'_> {
                     .marker(Marker::Braille)
                     .graph_type(GraphType::Line)
                     .style(Style::new().fg(col))
-                    .data(&temps[i]),
-            );
-            ds.push(
-                Dataset::default()
-                    .marker(Marker::Dot)
-                    .graph_type(GraphType::Scatter)
-                    .style(Style::new().fg(col).add_modifier(Modifier::DIM))
-                    .data(&targets[i]),
+                    .data(t),
             );
         }
         let title = self.cur.map_or(" thermal ".into(), |s| {

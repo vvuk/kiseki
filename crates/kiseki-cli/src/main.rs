@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks` - the client of a running `ks-printer`
-//! (`client.rs`, the interactive
+//! `ks` - the client of a running `ks-printer`: a thin main over the
+//! `kiseki_cli` library (`lib.rs`; the client `client.rs`, the interactive
 //! session `console.rs`):
 //!
 //! ```text
@@ -23,18 +23,7 @@
 // on a closed pipe or a hangup.
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
-mod cli;
-mod client;
-mod console;
-mod editor;
-mod monitor_cmd;
-mod monitor_tui;
-#[cfg(test)]
-mod monitor_tui_render_test;
-mod term;
-#[cfg(test)]
-mod tests_client;
-mod tui;
+use kiseki_cli::client;
 
 /// Device-level commands that moved to `ks-device`: the name of a removed command (found in
 /// any argument position) or a link option.

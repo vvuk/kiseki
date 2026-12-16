@@ -21,13 +21,24 @@ tungstenite = { version = "0.30.0", default-features = false, features = ["hands
 ctrlc = { version = "3.4", features = ["termination"] }
 # MIT. Terminal UI and raw-mode line editing (crossterm backend, re-exported
 # as ratatui::crossterm).
-ratatui = "0.29.0"
+ratatui = "0.30.2"
+# The in-process transport of `test_support` (feature `test-support`).
+kiseki-printer = { workspace = true, optional = true }
+
+[features]
+# `kiseki_cli::test_support`: a transport over an in-process daemon, for
+# the tests of crates that build on this one (kiseki-tui).
+test-support = ["dep:kiseki-printer"]
 
 [dev-dependencies]
 kiseki-printer.workspace = true
 kiseki-config.workspace = true
 kiseki-proto.workspace = true
 kiseki-machine = { workspace = true, features = ["sim"] }
+
+[lib]
+name = "kiseki_cli"
+path = "src/lib.rs"
 
 [[bin]]
 name = "ks"
