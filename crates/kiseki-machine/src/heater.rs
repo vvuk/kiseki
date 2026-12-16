@@ -150,7 +150,7 @@ pub(crate) struct HeaterRt {
     /// Host time of the last report of this heater's device (the range
     /// wait's freshness): `None` until the first.
     pub seen: Option<std::time::Instant>,
-    applied: f64,
+    pub(crate) applied: f64,
     /// The device reports this heater armed (last report).
     pub armed: bool,
     /// Reports still to skip for the disarm rule after a re-arm (a report

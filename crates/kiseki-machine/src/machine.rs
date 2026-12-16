@@ -6334,6 +6334,17 @@ impl Machine {
         )
     }
 
+    /// Test observation (`sim` feature): what was recorded since the last
+    /// call, and record every heater report from now on while `on`.
+    /// Recording changes nothing the machine does.
+    #[cfg(feature = "sim")]
+    pub fn sim_heater_report_trace(&self, on: bool) -> Vec<crate::sim::HeaterReportTrace> {
+        let p = &mut lock(&self.inner).peripherals;
+        let was = p.report_trace.take().unwrap_or_default();
+        p.report_trace = on.then(Vec::new);
+        was
+    }
+
     /// Every heater's state.
     pub fn temperatures(&self) -> Vec<crate::HeaterStatus> {
         lock(&self.inner).peripherals.status()

@@ -210,6 +210,10 @@ pub(crate) struct Peripherals {
     /// cleared under the machine lock; an output action on either is
     /// refused while set (`docs/proposals/explicit-actions-proposal.md` section 6).
     pub calibrating: Option<(usize, Option<usize>)>,
+    /// Test observation only: every heater report as supervision
+    /// processed it, while on ([`crate::Machine::sim_heater_report_trace`]).
+    #[cfg(feature = "sim")]
+    pub report_trace: Option<Vec<crate::sim::HeaterReportTrace>>,
 }
 
 /// Names in config order, comma-separated; `none` for an empty list.
@@ -524,6 +528,8 @@ impl Peripherals {
             clock: None,
             off_gen: 0,
             calibrating: None,
+            #[cfg(feature = "sim")]
+            report_trace: None,
         })
     }
 
@@ -556,7 +562,20 @@ impl Peripherals {
                     .iter_mut()
                     .filter(|h| h.cfg.output.device == dev)
                 {
+                    #[cfg(feature = "sim")]
+                    let had_alarm = new_alarm.is_some();
                     h.on_report(&r, rate, now, control, &self.fans, &mut new_alarm, d);
+                    #[cfg(feature = "sim")]
+                    if let (Some(t), Some(at)) = (self.report_trace.as_mut(), now) {
+                        t.push(crate::sim::HeaterReportTrace {
+                            heater: h.cfg.name.clone(),
+                            at,
+                            tick: r.tick,
+                            device_time: h.time,
+                            applied: h.applied,
+                            alarm: if had_alarm { None } else { new_alarm.clone() },
+                        });
+                    }
                 }
                 // LEDs: only a send that failed is repeated.
                 for l in self.leds.iter_mut() {

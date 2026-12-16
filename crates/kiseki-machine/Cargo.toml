@@ -32,6 +32,9 @@ kiseki-telemetry.workspace = true
 kiseki-time.workspace = true
 proptest.workspace = true
 kiseki-sim = { workspace = true, features = ["serial"] }
+# Its thermal report rate and chore rotation (the report-tick jitter bound
+# in tests/integration/accel_share.rs).
+kiseki-fw-core.workspace = true
 kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
 # A pty as the bridging device's tty in the real bring-up test (tests/integration/bridge.rs).
 serialport.workspace = true

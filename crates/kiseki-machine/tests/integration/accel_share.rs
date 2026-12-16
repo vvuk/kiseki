@@ -25,11 +25,12 @@
 use crate::common;
 use common::*;
 use kiseki_host::accel::{AccelEnd, AccelStream};
-use kiseki_machine::sim::SimPrinter;
+use kiseki_machine::sim::{HeaterReportTrace, SimPrinter};
 use kiseki_machine::{Machine, State, TempWait};
 use kiseki_proto::{AccelConfig, AccelKind, AccelRange, AccelRate, AccelStatus};
 use kiseki_sim::{ChannelFault, SimAccelSpec, SimTx};
-use std::time::Duration;
+use kiseki_thermal::monitor::MonitorParams;
+use std::time::{Duration, Instant};
 
 /// The thermal report period (250 ms) plus the bound
 /// `kiseki-host/tests/accel_can_share.rs` holds a report's delay to behind
@@ -248,13 +249,52 @@ fn check(h: &Held) {
     assert_eq!(h.lost, h.device_dropped, "{h:?}");
 }
 
+/// One fault injection: the time to the machine fault and its reason,
+/// and every hotend report as the host's supervision processed it.
+struct Injected {
+    dt: Duration,
+    why: String,
+    /// Hotend reports from bring-up to the fault.
+    reports: Vec<HeaterReportTrace>,
+    /// Host instants of the stream's start (or where it would start) and
+    /// of the injection.
+    started: Instant,
+    injected: Instant,
+    /// Host instant the machine fault was seen.
+    faulted: Instant,
+    /// The device's report-tick jitter bound, s: a report's tick is late
+    /// on its schedule by less than this.
+    jitter: f64,
+}
+
+/// `b - a` in seconds, signed.
+fn since(a: Instant, b: Instant) -> f64 {
+    if b >= a {
+        (b - a).as_secs_f64()
+    } else {
+        -(a - b).as_secs_f64()
+    }
+}
+
 /// Heat to 200 °C, start a 60 s stream at 3200 Hz on 1 Mbit/s if
-/// `stream`, inject `f` 2 s later; the time to the machine fault and its
-/// reason, with the heater off afterwards.
-fn inject(stream: bool, f: impl Fn(&mut kiseki_sim::SimThermal)) -> (Duration, String) {
+/// `stream`, inject `f` 2 s later; the heater is off afterwards.
+fn inject(stream: bool, f: impl Fn(&mut kiseki_sim::SimThermal)) -> Injected {
     let r = rig(1_000_000, 1_000_000, AccelRate::Hz3200);
     let clock = r.clock();
+    // The device runs its thermal chore every `chore_spacing(Thermal)`
+    // motion ticks, and a report carries the tick of the chore that sent
+    // it (`kiseki_fw_core::thermal`): late on its schedule by less than
+    // that many motion ticks.
+    let jitter = r.m.with_devices(|d, _| {
+        let c = &d[r.dev].info.caps;
+        f64::from(kiseki_fw_core::chore_spacing(
+            kiseki_fw_core::Chore::Thermal,
+        )) * f64::from(c.motion_tick_ticks)
+            / f64::from(c.tick_rate_hz)
+    });
+    let _ = r.m.sim_heater_report_trace(true);
     r.heat(200.0);
+    let started = clock.now();
     let mut s = stream.then(|| r.start(60));
     clock.sleep(Duration::from_secs(2));
     if let Some(s) = &mut s {
@@ -262,30 +302,121 @@ fn inject(stream: bool, f: impl Fn(&mut kiseki_sim::SimThermal)) -> (Duration, S
         assert!(!s.samples().is_empty() && s.ended().is_none());
     }
     f(&mut r.sim.device(r.dev).thermal().lock().unwrap());
-    let t0 = clock.now();
+    let injected = clock.now();
     let why = loop {
         if let Some(w) = r.faulted() {
             break w;
         }
         assert!(
-            clock.elapsed(t0) < Duration::from_secs(120),
+            clock.elapsed(injected) < Duration::from_secs(120),
             "no fault within 120 s"
         );
         clock.sleep(Duration::from_millis(10));
     };
-    let dt = clock.elapsed(t0);
+    let faulted = clock.now();
+    let dt = clock.elapsed(injected);
+    let reports =
+        r.m.sim_heater_report_trace(false)
+            .into_iter()
+            .filter(|t| t.heater == "hotend" && t.at <= faulted)
+            .collect();
     clock.sleep(Duration::from_millis(2100));
     let th = r.sim.device(r.dev).thermal();
     assert!(!th.lock().unwrap().heater_on[0], "heater still driven");
-    (dt, why)
+    Injected {
+        dt,
+        why,
+        reports,
+        started,
+        injected,
+        faulted,
+        jitter,
+    }
 }
 
-/// Each fault is injected on the same rig without and with a stream: the
-/// rule that catches it is the same one (by its reason), and the stream
-/// adds at most [`STREAM_DELAY`] to its reaction. The generic bounds of
-/// `thermal.rs::fault_injection_ends_with_heaters_off` would not do: a
-/// stream that starved the reports stays inside them (review N1 of
-/// ksk-dq4h). On the slow list.
+impl Injected {
+    /// Each report's delay, s: its host instant less its device time, less
+    /// the least such difference before the stream (the link's own
+    /// latency).
+    fn delays(&self) -> Vec<f64> {
+        let lag = |t: &HeaterReportTrace| since(self.injected, t.at) - t.device_time;
+        let base = self
+            .reports
+            .iter()
+            .filter(|t| t.at < self.started)
+            .map(lag)
+            .fold(f64::INFINITY, f64::min);
+        assert!(base.is_finite(), "no report before the stream");
+        self.reports.iter().map(|t| lag(t) - base).collect()
+    }
+
+    /// Index of the first report from the injection on.
+    fn window_start(&self) -> usize {
+        self.reports
+            .iter()
+            .position(|t| t.at >= self.injected)
+            .unwrap_or(self.reports.len())
+    }
+
+    /// Index of the report that raised the alarm, if one did.
+    fn alarm_report(&self) -> Option<usize> {
+        self.reports.iter().position(|t| t.alarm.is_some())
+    }
+
+    /// "Falling while heating" on the report that raised the alarm: the
+    /// grace window (device time since hard heating began, as the host's
+    /// monitor counts it) at the report before it and at it, the device
+    /// times of those two reports, and the device time hard heating began.
+    fn fall_windows(&self, max_power: f64) -> [f64; 5] {
+        let hard = MonitorParams::hotend().heating_duty * max_power;
+        // The trace keeps a `process` call's first alarm only; another
+        // alarm first in the same call leaves none here and this fails.
+        let k = self.alarm_report().expect("no report raised the alarm");
+        let t0 = (0..=k)
+            .rev()
+            .take_while(|&i| self.reports[i].applied >= hard)
+            .last()
+            .map(|i| self.reports[i].device_time)
+            .expect("the alarm report was not heating hard");
+        let dev = |i: usize| self.reports[i].device_time;
+        [dev(k - 1) - t0, dev(k) - t0, dev(k - 1), dev(k), t0]
+    }
+}
+
+/// The fault's text without its numbers (the rule and its subject).
+fn rule_text(why: &str) -> String {
+    why.chars()
+        .filter(|c| !c.is_ascii_digit() && *c != '.' && *c != '-')
+        .collect()
+}
+
+/// Each fault is injected on the same rig without and with a stream, and
+/// the stream must change nothing the supervision relies on:
+///
+/// 1. every hotend report from the injection to the fault reaches the
+///    host's supervision at most [`STREAM_DELAY`] later with the stream
+///    than the same report (matched by its device time, so a dropped or
+///    reordered report fails) without it, starting at the first report
+///    the run without the stream processed after the injection;
+/// 2. the same rule raises the same fault, and its alarm report becomes
+///    the machine fault at most [`STREAM_DELAY`] later with the stream;
+/// 3. the reaction differs by at most [`STREAM_DELAY`], or by exactly one
+///    report period (within [`STREAM_DELAY`]) where a grace window decides:
+///    "falling while heating" fires on the first report whose window
+///    (device time since hard heating began) reaches `fall_grace`, a whole
+///    number of report periods. A report tick is late on its schedule by
+///    up to the device's jitter bound, so the report that ends the window
+///    can fall short of `fall_grace` by less than that and the rule fires
+///    one report later, with or without a stream: which run that hits is
+///    phase, not delay (K-855). That case is accepted only when the
+///    recorded windows show it: hard heating began at the same report in
+///    both runs, the later run's report before its detection fell short
+///    by less than the jitter, and the earlier run detected at that same
+///    report.
+///
+/// The generic bounds of `thermal.rs::fault_injection_ends_with_heaters_off`
+/// would not do: a stream that starved the reports stays inside them
+/// (review N1 of ksk-dq4h). On the slow list.
 #[test]
 fn supervision_of_the_streaming_toolheads_hotend_reacts_in_its_normal_time() {
     type Fault = fn(&mut kiseki_sim::SimThermal);
@@ -306,18 +437,175 @@ fn supervision_of_the_streaming_toolheads_hotend_reacts_in_its_normal_time() {
         ("heater disconnected", |t| t.disconnected[0] = true, falling),
         ("heater stuck on", |t| t.stuck_on[0] = true, &["stuck on"]),
     ];
+    let max_power = config("corexy-accel-ebb36.kdl")
+        .heaters
+        .iter()
+        .find(|h| h.name == "hotend")
+        .unwrap()
+        .max_power;
     for (name, f, expected) in cases {
-        let (base, base_why) = inject(false, f);
-        let (dt, why) = inject(true, f);
-        println!("{name}: {base:?} without a stream, {dt:?} with: {why}");
-        for w in [&base_why, &why] {
-            assert!(expected.iter().any(|e| w.contains(e)), "{name}: {w}");
+        let base = inject(false, f);
+        let with = inject(true, f);
+        println!(
+            "{name}: {:?} without a stream, {:?} with: {}",
+            base.dt, with.dt, with.why
+        );
+        compare(name, expected, &base, &with, max_power);
+    }
+}
+
+/// The three checks of the test above for one fault.
+fn compare(name: &str, expected: &[&str], base: &Injected, with: &Injected, max_power: f64) {
+    let period = 1.0 / f64::from(kiseki_fw_core::thermal::REPORT_HZ);
+    let bound = STREAM_DELAY.as_secs_f64();
+    // 2. The same rule, the same fault.
+    let rule = |w: &str| {
+        expected
+            .iter()
+            .position(|e| w.contains(e))
+            .unwrap_or_else(|| panic!("{name}: {w}"))
+    };
+    assert_eq!(
+        rule(&base.why),
+        rule(&with.why),
+        "{name}: {} / {}",
+        base.why,
+        with.why
+    );
+    assert_eq!(
+        rule_text(&base.why),
+        rule_text(&with.why),
+        "{name}: not the same fault"
+    );
+    // 1. Report by report, by device time, up to the earlier fault.
+    let (bd, wd) = (base.delays(), with.delays());
+    let end = |r: &Injected| {
+        r.reports
+            .last()
+            .map_or(f64::NEG_INFINITY, |t| t.device_time)
+    };
+    let last = end(base).min(end(with));
+    let (mut compared, mut worst) = (0, f64::NEG_INFINITY);
+    // The stream run's comparison starts at the base run's first report
+    // after the injection, found by device time: the stream may push that
+    // report (or the one before) across the injection instant.
+    let first = base.window_start();
+    let in_window = |b: &&HeaterReportTrace| b.device_time <= last + with.jitter;
+    let with_first = base
+        .reports
+        .get(first)
+        .filter(in_window)
+        .map_or(with.reports.len(), |b| {
+            with.reports
+                .iter()
+                .position(|w| (w.device_time - b.device_time).abs() < period / 2.0)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name}: the report at {:.4} s is missing with the stream",
+                        b.device_time
+                    )
+                })
+        });
+    for (i, j) in (first..base.reports.len()).zip(with_first..) {
+        let b = &base.reports[i];
+        if !in_window(&b) {
+            break;
+        }
+        // The stream run's next report must be this one: no report
+        // missing, none out of order.
+        let w = with.reports.get(j).unwrap_or_else(|| {
+            panic!(
+                "{name}: the report at {:.4} s is missing with the stream",
+                b.device_time
+            )
+        });
+        assert!(
+            (w.device_time - b.device_time).abs() < period / 2.0,
+            "{name}: report at {:.4} s without the stream, next with it at {:.4} s",
+            b.device_time,
+            w.device_time
+        );
+        if j > 0 {
+            let p = &with.reports[j - 1];
+            assert!(
+                p.device_time < w.device_time && p.at <= w.at,
+                "{name}: reordered"
+            );
         }
         assert!(
-            dt <= base + STREAM_DELAY,
-            "{name}: {dt:?} with a stream, {base:?} without: {why}"
+            wd[j] <= bd[i] + bound,
+            "{name}: the report at {:.4} s reached supervision {:.1} ms late with the stream, {:.1} ms without",
+            b.device_time,
+            wd[j] * 1e3,
+            bd[i] * 1e3
         );
+        worst = worst.max(wd[j] - bd[i]);
+        compared += 1;
     }
+    println!(
+        "{name}: {compared} reports compared, the stream's worst extra delay {:.1} ms",
+        worst * 1e3
+    );
+    // The fault came within the window compared (or with no report in it,
+    // a device fault).
+    assert!(
+        compared > 0 || since(base.injected, base.faulted) < period + bound,
+        "{name}: no report compared"
+    );
+    // The alarm report to the machine fault: the stream adds at most
+    // STREAM_DELAY there too (whichever report raised it).
+    let alarm_to_fault = |r: &Injected| r.alarm_report().map(|k| since(r.reports[k].at, r.faulted));
+    match (alarm_to_fault(base), alarm_to_fault(with)) {
+        (Some(b), Some(w)) => assert!(
+            w <= b + bound,
+            "{name}: the alarm became a machine fault {:.1} ms after its report with the stream, {:.1} ms without",
+            w * 1e3,
+            b * 1e3
+        ),
+        (b, w) => assert!(
+            b.is_none() && w.is_none(),
+            "{name}: a hotend report raised the alarm in one run only"
+        ),
+    }
+    // 3. The reaction.
+    let diff = with.dt.as_secs_f64() - base.dt.as_secs_f64();
+    if diff.abs() <= bound {
+        return;
+    }
+    assert!(
+        (diff.abs() - period).abs() <= bound && falling_rule(&base.why),
+        "{name}: {:?} with a stream, {:?} without: {}",
+        with.dt,
+        base.dt,
+        with.why
+    );
+    let (later, earlier) = if diff > 0.0 {
+        (with, base)
+    } else {
+        (base, with)
+    };
+    let grace = MonitorParams::hotend().fall_grace;
+    let [short, fired, missed_at, _, t0] = later.fall_windows(max_power);
+    let [_, e_fired, _, e_at, e_t0] = earlier.fall_windows(max_power);
+    // The same inputs: hard heating began at the same report in both runs.
+    assert!(
+        (t0 - e_t0).abs() < later.jitter + earlier.jitter,
+        "{name}: hard heating began at {t0:.4} s in the later run, at {e_t0:.4} s in the earlier one"
+    );
+    assert!(
+        fired >= grace && short < grace && grace - short < later.jitter,
+        "{name}: one report period {} with the stream, but the later run's window at the report before its fault was {short:.4} s (grace {grace} s, jitter {:.4} s)",
+        if diff > 0.0 { "later" } else { "earlier" },
+        later.jitter
+    );
+    assert!(
+        (e_at - missed_at).abs() < later.jitter.max(earlier.jitter) && e_fired >= grace,
+        "{name}: the earlier run fired at the report at {e_at:.4} s, not at the one the later run missed ({missed_at:.4} s)"
+    );
+}
+
+fn falling_rule(why: &str) -> bool {
+    why.contains("while the heater ran at full power")
 }
 
 /// Report loss: the toolhead goes silent during a stream; its heater
@@ -355,4 +643,130 @@ fn a_silent_streaming_toolhead_turns_its_hotend_off_by_its_deadline() {
     );
     let off = last_on.unwrap_or_default();
     assert!(off <= Duration::from_millis(2250) + STREAM_DELAY, "{off:?}");
+}
+
+/// `compare` on synthetic traces (K-855 review): what it must accept and
+/// what it must reject.
+mod compare_synthetic {
+    use super::*;
+
+    const WHY: &str = "heater `hotend`: temperature fell 3.1 °C while the heater ran at full power";
+    const FALLING: &[&str] = &["while the heater ran at full power"];
+
+    /// Reports at device times `dev(n)`, processed `lag(n)` s later on the
+    /// host; hard heating from report `hard_from`; the alarm at report
+    /// `alarm_at`, a machine fault `fault_lag` s after it. Stream start at
+    /// 1 s, injection at 2 s (host time = device time + lag).
+    fn run(
+        dev: impl Fn(usize) -> f64,
+        lag: impl Fn(usize) -> f64,
+        hard_from: usize,
+        alarm_at: usize,
+        fault_lag: f64,
+    ) -> Injected {
+        // Any instant: the origin of these synthetic host times.
+        let z = kiseki_time::World::new(1).now();
+        let h = |s: f64| z + Duration::from_secs_f64(s);
+        let reports: Vec<HeaterReportTrace> = (0..=alarm_at)
+            .map(|i| HeaterReportTrace {
+                heater: "hotend".into(),
+                at: h(dev(i) + lag(i)),
+                tick: 0,
+                device_time: dev(i),
+                applied: if i >= hard_from { 1.0 } else { 0.5 },
+                alarm: (i == alarm_at).then(|| WHY.to_string()),
+            })
+            .collect();
+        let faulted = reports.last().unwrap().at + Duration::from_secs_f64(fault_lag);
+        let injected = h(2.0);
+        Injected {
+            dt: faulted - injected,
+            why: WHY.into(),
+            reports,
+            started: h(1.0),
+            injected,
+            faulted,
+            jitter: 0.0004,
+        }
+    }
+
+    fn even(i: usize) -> f64 {
+        i as f64 * 0.25
+    }
+
+    /// The boundary case of K-855: hard heating at the same report, the
+    /// stream run's 20th report 0.3 ms short of the grace, so it fires
+    /// one report later.
+    #[test]
+    fn a_grace_window_missed_by_tick_jitter_passes() {
+        let base = run(
+            |i| even(i) + if i >= 30 { 0.0001 } else { 0.0 },
+            |_| 0.06,
+            10,
+            30,
+            0.01,
+        );
+        let with = run(
+            |i| even(i) + if i == 10 { 0.0003 } else { 0.0 },
+            |_| 0.06,
+            10,
+            31,
+            0.01,
+        );
+        compare("boundary", FALLING, &base, &with, 1.0);
+    }
+
+    /// Finding 1: the stream run starts hard heating a whole report later
+    /// (a duty command a period late, which check 1 cannot see) and the
+    /// base run fired one report past its first eligible one.
+    #[test]
+    #[should_panic(expected = "hard heating began at 2.7503 s in the later run, at 2.5000 s")]
+    fn hard_heating_a_report_later_with_the_stream_fails() {
+        let base = run(even, |_| 0.06, 10, 31, 0.01);
+        let dev = |i: usize| {
+            even(i)
+                + match i {
+                    0..=10 => 0.0,
+                    11 => 0.0003,
+                    _ => 0.0001,
+                }
+        };
+        let with = run(dev, |_| 0.06, 11, 32, 0.01);
+        compare("t0 shifted one period", FALLING, &base, &with, 1.0);
+    }
+
+    /// Finding 2: a report processed 5 ms before the injection without the
+    /// stream and 5 ms after it with the stream (10 ms later, inside
+    /// STREAM_DELAY).
+    #[test]
+    fn a_report_pushed_across_the_injection_passes() {
+        let dev = |i: usize| even(i) + 0.185;
+        let base = run(dev, |_| 0.06, 10, 31, 0.01);
+        let with = run(dev, |i| if i == 7 { 0.07 } else { 0.06 }, 10, 31, 0.01);
+        compare("straddle", FALLING, &base, &with, 1.0);
+    }
+
+    /// Review note 3: the stream run fires a report earlier (phase), but its
+    /// alarm takes 260 ms longer to become a machine fault.
+    #[test]
+    #[should_panic(
+        expected = "the alarm became a machine fault 270.0 ms after its report with the stream, 10.0 ms without"
+    )]
+    fn a_late_fault_after_the_alarm_fails() {
+        let base = run(
+            |i| even(i) + if i == 10 { 0.0003 } else { 0.0 },
+            |_| 0.06,
+            10,
+            31,
+            0.01,
+        );
+        let with = run(
+            |i| even(i) + if i >= 30 { 0.0001 } else { 0.0 },
+            |_| 0.06,
+            10,
+            30,
+            0.27,
+        );
+        compare("late fault", FALLING, &base, &with, 1.0);
+    }
 }

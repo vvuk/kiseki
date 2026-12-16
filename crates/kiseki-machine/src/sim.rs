@@ -26,6 +26,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// One heater report as the host's supervision processed it (test
+/// observation, [`crate::Machine::sim_heater_report_trace`]).
+#[derive(Debug, Clone)]
+pub struct HeaterReportTrace {
+    /// Heater name.
+    pub heater: String,
+    /// Host instant supervision processed the report.
+    pub at: Instant,
+    /// Device tick the report carries.
+    pub tick: u32,
+    /// Device time of the report, s: the time the runaway monitor is given.
+    pub device_time: f64,
+    /// Applied duty the report carries (0..1), as the monitor sees it.
+    pub applied: f64,
+    /// The machine alarm this report raised, if any.
+    pub alarm: Option<String>,
+}
+
 /// Simulation options.
 #[derive(Debug, Clone)]
 pub struct SimOptions {
