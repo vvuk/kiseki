@@ -511,8 +511,25 @@ How-to and flags: `docs/user/04-building-firmware.md`,
 - Saved data: for a top-level config `<stem>.kdl` (the file `--config`
   names), a `<stem>.saved-data.kdl` beside it is always loaded when it
   exists, as the last layer: after the top file and all its includes,
-  so its values win (user, 2026-12-15). Not built (K-422); the eddy
-  probe's calibration file has its own loader today.
+  so its values win (user, 2026-12-15). Every calibration writes its
+  result there, the eddy probe calibration included (it moves out of
+  its own file and loader); saved-data may use `remove` like any layer.
+  A user never has to edit it, but may (user, 2026-12-15). Not built
+  (K-422).
+- `depends-on <path> [{ <values> }]`, in any layer of any file: the
+  enclosing block (the node whose children include it) is skipped with
+  a warning (with a did-you-mean) unless the node at `<path>` exists in
+  the merged tree before that block applies (lower layers and earlier
+  in the same file). `<path>` is always the full path from the top,
+  type and key pairs (`depends-on extruder "e0" nozzle`), even inside a
+  nested block. An optional child block lists values that must match
+  in the merged tree, only those it names (`depends-on eddy-probe
+  "probe" { drive-current 15 }`); it need not list every value a result
+  depends on, and some cannot be written this way. Whatever records
+  its inputs this way should. Skipped blocks stay in the file (a way to
+  fix them comes later); a skipped calibration leaves the defaults in
+  force. The config docs explain the order rule (user, 2026-12-15).
+  Not built (K-422).
 - Web front end: Svelte 5, TypeScript and Vite in one project (user,
   2026-11-28).
 
