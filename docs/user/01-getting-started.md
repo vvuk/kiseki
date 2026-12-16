@@ -5,64 +5,83 @@ computer: it reads the printer config, interprets G-code and plans motion.
 Firmware runs on each of the printer's controller boards and executes what
 the host sends. Kiseki calls each board a *device*.
 
-You can try everything on this page without a printer. Kiseki includes a
-simulator that runs a whole printer, with the same device logic as the
-firmware, on your computer.
+You can try everything without a printer. Kiseki includes a simulator that
+runs a whole printer, with the same device logic as the firmware, on your
+computer.
 
-## What you need
+This chapter starts from a release: install it, try a simulated printer,
+then set up a real one. Building from source, `scripts/deploy.sh` and what
+a release package holds come after that.
 
-Linux and stable Rust 1.95 or newer (`rustup`) are enough for the host
-programs and the simulator. The rest depends on what you want to do:
+## Installing a release
 
-| to | you need |
-|---|---|
-| build firmware | the Rust targets `thumbv6m-none-eabi` (STM32G0, RP2040), `thumbv7em-none-eabihf` (STM32H723) and `thumbv7m-none-eabi` (STM32F103) |
-| flash an STM32 board | Katapult installed on the board, or [`probe-rs`](https://probe.rs) and an SWD probe |
-| install Katapult the first time, or recover a board | `dfu-util` |
-| flash an RP2040 board | nothing extra; the chip's ROM bootloader is used |
-| make a `.bin` to flash by hand | `arm-none-eabi-objcopy`, `llvm-objcopy` or `rust-objcopy` |
-| use CAN | Linux SocketCAN and a USB-CAN adapter |
-| build the web pages | Node 22 |
+Releases are built for 64-bit x86 and ARM Linux (glibc 2.31 or newer:
+Debian 11 or newer, the 64-bit Raspberry Pi OS included; not the 32-bit
+one) and for macOS on Apple silicon. On the computer that will run the printer (or, to try the
+simulator, on any of these):
 
 ```sh
-rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi
+curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh | bash
 ```
 
-Kiseki does not build or ship Katapult. Install it on the board yourself,
-with the settings given in [Flashing](05-flashing.md).
+This installs the latest release. For a specific tag, or a release marked
+as a pre-release (which "latest" does not pick), name it:
+`curl ... | KISEKI_VERSION=<tag> bash`.
 
-## Build the programs
+The installer:
 
-```sh
-cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-device
-```
+* unpacks the package into `~/kiseki`;
+* puts `~/kiseki/bin` on your `PATH` (open a new shell afterwards);
+* creates an empty printer config, `~/.config/kiseki/printer.kdl`, when
+  there is none;
+* if you say yes, installs the systemd user unit `kiseki.service`, which
+  runs `ks-printer serve` with that config; it is enabled, and not started
+  while the config is empty;
+* last, offers to install Rust for building firmware on this computer.
+  This is optional: a small computer can get its images from another
+  machine (step 3 below).
+
+Running it again upgrades. Your printer config, the unit, your changes to
+the shipped configs and the [data directory](#the-data-directory) are
+kept. [Installing from a release package](#installing-from-a-release-package)
+has every detail.
+
+### Program names
+
+After an install the programs are on your `PATH`, and this guide writes
+them by name: `ks-printer`. From a checkout they are
+`target/release/ks-printer` and so on, and `ks-fw` is `cargo fw`, run from
+the repository root ([Building from source](#building-from-source)).
 
 | program | what it does | chapter |
 |---|---|---|
 | `ks-printer` | Runs the printer described by a config, on real devices or, with `--sim`, on simulated ones. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md) |
 | `ks` | Talks to a running `ks-printer`: status, G-code, files, prints, calibration, an interactive console and a full-screen TUI, and `ks monitor`, the live statistics of a running printer. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md#telemetry-and-the-monitor) |
-| `cargo fw` | Builds and flashes firmware. Run it from the repository root. | [Building firmware](04-building-firmware.md), [Flashing](05-flashing.md) |
+| `ks-fw` | Builds and flashes firmware (`cargo fw` in a checkout). | [Building firmware](04-building-firmware.md), [Flashing](05-flashing.md) |
 | `ks-device` | Debug tool that talks to one board without a printer config. | [Talking to a device](10-talking-to-a-device.md) |
+| `ks-moonraker` | A Moonraker-compatible API for the Klipper web front ends. | [Fluidd and Mainsail](13-moonraker-shim.md) |
 
-In this guide a program name such as `ks-printer` stands for
-`target/release/ks-printer`. Every program starts with `ks`; the crates keep
-their `kiseki-` names (`-p kiseki-cli` builds `ks`), `cargo fw` runs
-`ks-fw`, and the systemd unit is `kiseki.service`.
+Every program starts with `ks`; the crates keep their `kiseki-` names
+(`-p kiseki-cli` builds `ks`), and the systemd unit is `kiseki.service`.
 
-## First commands, no hardware
+## A first session on the simulator
 
-Check a printer config. This loads and validates the file and opens no
-device:
+Every shipped printer config also runs with `--sim`. The installed
+package has them in `~/kiseki/configs/printers/` (in a checkout,
+`configs/printers/`). `ender3-skr-mini-test-fixture.kdl` is the example
+made for the simulator.
+
+Check the config. This loads and validates the file and opens no device:
 
 ```sh
-ks-printer check --config configs/printers/ender3-skr-mini-test-fixture.kdl
+ks-printer check --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl
 ```
 
-Run the same printer on the simulator: enable the motors, home, move and
+Run the printer on the simulator: enable the motors, home, move and
 report the position.
 
 ```sh
-ks-printer exec --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
+ks-printer exec --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
     M17 G28 "G1 X50 Y50 F6000" M114
 ```
 
@@ -73,23 +92,236 @@ machine time 36.8 s, wall time 0.4 s, 95.7x real time
 ```
 
 The simulator runs in virtual time, so 37 seconds of printer time take
-less than a second.
+less than a second (the config's warnings come first).
 
-From here:
+Now run it as the long-running daemon a real printer uses. If you
+installed the service, stop it first (`systemctl --user stop kiseki`):
+even with an empty config it holds the same socket and port once it has
+started (at your next login).
 
-* [Running Kiseki](06-running-kiseki.md) starts the same simulated printer
-  as a long-running service with a console and web pages.
-* [Printer configuration](03-printer-configuration.md) explains the config
-  file.
-* [Safety and limits](02-safety-and-limits.md) is required reading before
-  you connect a real motor or heater.
+```sh
+ks-printer serve --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl --sim
+```
 
-## Installing on the printer's computer
+In a second terminal:
 
-You can build the programs on the computer attached to the printer, exactly
-as above. On a small computer such as a Raspberry Pi that is slow, so
-`scripts/deploy.sh` builds on your own Linux machine and copies the result
-over. It supports a 64-bit ARM computer running Debian 12 (Raspberry Pi OS
+```sh
+ks status
+ks enable
+ks home x y
+ks console          # G-code and commands at a prompt; `quit` or Ctrl-D leaves
+```
+
+The web pages are at `http://127.0.0.1:8780/` in a browser on the same
+computer. Ctrl-C stops the daemon.
+
+A release ships no test G-code. To print, slice a part for a 235 mm bed
+(the example's size), then either send it to the daemon:
+
+```sh
+ks upload part.gcode
+ks print part.gcode
+```
+
+`serve --sim` runs at real speed (`paced at 1x real time`), so this takes
+as long as the print would on a printer, heat-up included, and `ks print`
+follows it to the end; `--sim-pace 20` on `serve` runs 20 times faster.
+Or run the file in one shot, in virtual time as fast as possible, with no
+daemon:
+
+```sh
+ks-printer run --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl --sim part.gcode
+```
+
+From here: [Running Kiseki](06-running-kiseki.md) explains the daemon,
+`ks` and the web pages, and [Other commands](07-other-commands.md) the
+one-shot commands.
+
+## Setting up a real printer
+
+**Read [Safety and limits](02-safety-and-limits.md) before you connect a
+real motor or heater.** [Hardware status](11-hardware-status.md) says
+which boards and features have run on real hardware.
+
+What you may need besides the release, depending on the printer:
+
+| to | you need |
+|---|---|
+| flash an STM32 board | Katapult installed on the board, or [`probe-rs`](https://probe.rs) and an SWD probe |
+| install Katapult the first time, or recover a board | `dfu-util` |
+| flash an RP2040 board | the udev rule `60-kiseki-rp2040.rules`, once per computer ([Flashing](05-flashing.md#rp2040-rom-bootloader-btt-eddy-usb)); the chip's ROM bootloader is used |
+| use CAN | Linux SocketCAN and a USB-CAN adapter, or a mainboard that bridges CAN |
+
+Kiseki does not build or ship Katapult. Install it on the board yourself,
+with the settings given in [Flashing](05-flashing.md#installing-katapult).
+
+1. **Install** on the printer's computer, as
+   [above](#installing-a-release). The daemon and `ks-fw` open the boards'
+   serial devices, so your user must be in the `dialout` group (`uucp` on
+   some distributions): `sudo usermod -aG dialout $USER`, then log in
+   again. The first user of Raspberry Pi OS already is; `id` shows your
+   groups.
+2. **Describe the printer** in `~/.config/kiseki/printer.kdl`. Include the
+   shipped config of your printer (the programs find
+   `printers/<name>.kdl` in the package) and set what is your machine's
+   own, such as each board's device id, a name you choose that is built
+   into its firmware. Then check it:
+
+   ```kdl
+   format-version 1
+   include "printers/sovol-zero.kdl"
+   device "main" { link "usb" id="my-zero"; }
+   ```
+
+   ```sh
+   ks-printer check
+   ```
+
+   The `device` line replaces only the main board's `link`; the rest of
+   the shipped device stays, and the toolhead keeps its id
+   (`zero-toolhead`). `ks-printer` and `ks-fw` read this file when given
+   no `--config`.
+   [Printer configuration](03-printer-configuration.md#the-example-configs)
+   lists the shipped configs.
+3. **Get the firmware images**, one of three ways:
+   * On the printer's computer, with the Rust the installer offered:
+     nothing to do now, `ks-fw flash` (step 5) builds what it needs. A
+     small computer is slow at it. Said no? Run the installer again with
+     `curl ... | KISEKI_FORCE=1 KISEKI_RUST=yes bash` (a rerun of the
+     same release stops before the Rust step without `KISEKI_FORCE`).
+   * **With a remote builder**, when the printer's computer cannot build
+     Rust: install the printer's release on a Linux or macOS desktop with
+     `curl ... | KISEKI_VERSION=<tag> bash`, where `<tag>` is the `id`
+     line of `~/kiseki/RELEASE` on the printer (a desktop of another
+     release is refused), and say yes to Rust there (no to the service).
+     Then, on the printer and on the desktop, in either order:
+
+     ```sh
+     ks-fw build --use-remote-builder                  # printer: waits on port 8781
+     ks-fw remote-builder --printer <printer-host>      # desktop: builds, sends the images
+     ```
+
+     The printer prints the exact desktop command, with its own address.
+     It stores the images where `ks-fw flash` finds them and exits; the
+     desktop keeps waiting for further builds until Ctrl-C. There is no
+     authentication: use it on a network you trust. New in this release:
+     the remote builder and both other ways to build elsewhere have not
+     run with a real printer yet (hardware tests 400, 401 and 416).
+   * By hand, one zip each way: `ks-fw build-request --out req.zip` on the
+     printer, `ks-fw build req.zip --out images.zip` on the desktop,
+     `ks-fw import images.zip` on the printer.
+
+   [Building firmware](04-building-firmware.md) and
+   [Building on another machine](05-flashing.md#building-on-another-machine)
+   have the detail.
+4. **A CAN toolhead** needs the CAN interface set up so that it comes back
+   after every reset:
+   [Printer configuration](03-printer-configuration.md#setting-up-the-interface-so-that-it-survives-a-reset).
+5. **Flash** every board of the config; `--dry-run` shows the plan and
+   touches nothing:
+
+   ```sh
+   ks-fw flash --dry-run
+   ks-fw flash
+   ```
+
+   **Flashing resets the board, which releases the motors. A Z axis
+   without a brake drops.** A running daemon owns the boards: stop it
+   first (`systemctl --user stop kiseki`). [Flashing](05-flashing.md) has
+   the rest.
+
+   **The first flash of a board that runs other firmware** (Klipper, the
+   maker's stock firmware) is different: plain `ks-fw flash` reaches the
+   bootloader only through a running Kiseki image. Stop and disable the
+   other firmware's services on this computer first, so that nothing
+   holds the serial ports or `can0`. Then put each board into its
+   bootloader by hand and flash it alone with `--device NAME`, naming the
+   waiting board (`--port`, `--katapult-uuid` or `--usb-path`) and adding
+   `--yes`. A mainboard that is the CAN adapter goes first, then the CAN
+   interface (step 4), then the toolhead. An STM32 board without Katapult
+   needs it installed first
+   ([Installing Katapult](05-flashing.md#installing-katapult)).
+   [First flash from other firmware](05-flashing.md#first-flash-from-other-firmware)
+   has the commands. After that first flash, `ks-fw flash` alone updates
+   every board.
+6. **Start the service** and check the printer:
+
+   ```sh
+   systemctl --user start kiseki
+   sudo loginctl enable-linger $USER
+   ks status
+   ```
+
+   `kiseki` is a user service, which without lingering stops when you log
+   out (a print in progress is cancelled) and does not start at boot;
+   `enable-linger` turns that off, once. `systemctl --user status kiseki`
+   and `journalctl --user -u kiseki -f` show the daemon's messages, for
+   example why it did not start.
+
+   The web pages are at `http://127.0.0.1:8780/` on the printer's
+   computer. The daemon listens on loopback only. From another computer,
+   either forward the port (`ssh -L 8780:127.0.0.1:8780 <printer-host>`,
+   then open `http://127.0.0.1:8780/` there), or put the daemon on the
+   network: add `--listen 0.0.0.0` to the `ExecStart` line of
+   `~/.config/systemd/user/kiseki.service` (the installer never rewrites
+   an existing unit, so this edit stays), make a token with `ks-printer
+   token add laptop`, then `systemctl --user daemon-reload` and
+   `systemctl --user restart kiseki`, and open `http://<printer
+   address>:8780/` and paste the token. A host name also needs the
+   address the browser uses: `--allow-origin http://printer.local:8780`
+   ([Access](06-running-kiseki.md#access)).
+7. **Calibrate, home and print.** Calibrate the eddy probe if the printer
+   homes Z on one
+   ([Calibrating the eddy probe](06-running-kiseki.md#calibrating-the-eddy-probe)),
+   home ([Homing](06-running-kiseki.md#homing)), then upload and print a
+   file ([Printing](06-running-kiseki.md#printing)). To upload: the Files
+   panel of the web page; `curl -H "Authorization: Bearer TOKEN" -T
+   part.gcode http://<printer>:8780/api/files/part.gcode`; or `ks upload
+   part.gcode`, which works only while the port is loopback-only (it
+   cannot send a token yet).
+
+## Building from source
+
+Linux and stable Rust 1.95 or newer (`rustup`) are enough for the host
+programs and the simulator. Building firmware and the web pages needs
+more:
+
+| to | you need |
+|---|---|
+| build firmware | the Rust targets `thumbv6m-none-eabi` (STM32G0, RP2040), `thumbv7em-none-eabihf` (STM32H723) and `thumbv7m-none-eabi` (STM32F103) |
+| make a `.bin` to flash by hand | `arm-none-eabi-objcopy`, `llvm-objcopy` or `rust-objcopy` |
+| build the web pages | Node 22 |
+
+```sh
+rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi
+```
+
+Build the programs:
+
+```sh
+cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-device
+```
+
+The [first session on the simulator](#a-first-session-on-the-simulator)
+works the same from the repository root, with `target/release/ks-printer`
+and the configs in `configs/printers/`:
+
+```sh
+target/release/ks-printer exec --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
+    M17 G28 "G1 X50 Y50 F6000" M114
+```
+
+The daemon serves the web pages once they are built
+(`(cd web && npm ci && npm run build)`). Firmware is built with
+`cargo fw` from the repository root ([Building firmware](04-building-firmware.md)).
+To run the tests, see [`docs/development.md`](../development.md).
+
+## Deploying from a checkout
+
+You can build the programs on the computer attached to the printer, as in
+[Building from source](#building-from-source). On a small computer such
+as a Raspberry Pi that is slow, so `scripts/deploy.sh` builds on your
+own Linux machine and copies the result over. It supports a 64-bit ARM computer running Debian 12 (Raspberry Pi OS
 bookworm) or newer, which needs only `ssh` and `rsync`.
 
 Once, on your machine:
@@ -135,7 +367,9 @@ real-time priority for some of its threads; to grant it, see "Real-time
 priority for the relay threads" in
 [`docs/development.md`](../development.md).
 
-### Installing from a release package
+## Installing from a release package
+
+This section is the detail behind [Installing a release](#installing-a-release).
 
 A release package is a single tarball you copy to the printer's computer
 and unpack. Unlike a deploy it holds no firmware images. It holds the
@@ -380,6 +614,9 @@ refuses on it as on the current one.
 
 ## Where things are
 
+In a checkout of the repository (a release package holds only part of
+this: see [its layout](#installing-from-a-release-package)):
+
 | path | contents |
 |---|---|
 | `configs/printers/` | printer configs for real hardware (they also run with `--sim`) and test G-code files |
@@ -388,5 +625,3 @@ refuses on it as on the current one.
 | `fw/` | the firmware source |
 | `web/` | the web pages (control, calibration, monitor) |
 | `docs/user/examples/` | a systemd unit and the RP2040 udev rule |
-
-To run the tests, see [`docs/development.md`](../development.md).

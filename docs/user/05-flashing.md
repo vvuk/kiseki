@@ -20,7 +20,7 @@ The tool chooses the method from the board's bootloader and link.
 | SKR Mini E3 V3.0 (USB) | Katapult over USB | debug probe |
 | Octopus H723 (USB) | Katapult over USB | debug probe |
 | Manta M8P V2.0 (USB) | Katapult over USB | debug probe (SWD header J24) |
-| Sovol Zero main board (USB) | Katapult over USB (never run; Sovol's Katapult enumerates as a plain USB serial device, as the user reports; hardware test 323 records its USB id) | none: the board has an SWD header, but probe-rs knows the H750's flash as ending at `0x0801_FFFF` and the image starts at `0x0802_0000`, so `--flash-method probe-rs` is refused, also for an image without Katapult that ends past it (attaching the probe to read the log is not tested yet: hardware test 403) |
+| Sovol Zero main board (USB) | Katapult over USB (run, hardware tests 324, 325 and 348; Sovol's Katapult enumerates as a plain USB serial device, hardware test 323 records its USB id) | none: the board has an SWD header, but probe-rs knows the H750's flash as ending at `0x0801_FFFF` and the image starts at `0x0802_0000`, so `--flash-method probe-rs` is refused, also for an image without Katapult that ends past it (attaching the probe to read the log is not tested yet: hardware test 403) |
 | EBB36 (CAN) | Katapult over CAN | |
 | Eddy USB (RP2040) | the RP2040 ROM bootloader | copying a UF2 file |
 
@@ -161,6 +161,59 @@ and the flag.
 `<config>-<device>.elf`. Without `--device` and several devices it is
 where every image is saved (`<board>-<device>-<hash>.elf` with its
 `.key`) and flashed from.
+
+## First flash from other firmware
+
+`ks-fw flash` reaches a board's bootloader through its running Kiseki
+image. A board that still runs other firmware (Klipper, the maker's stock
+firmware) is refused that way (`main was not found on its link: Katapult
+is reached through the running image`). Put such a board into its
+bootloader by hand and flash it alone, naming the waiting board:
+
+1. **Stop and disable the other firmware's services** on the printer's
+   computer, so that nothing holds the serial ports or `can0` (for a
+   Klipper install usually `sudo systemctl disable --now klipper
+   moonraker`; `systemctl list-units --type=service` shows what else
+   runs). Stop Kiseki's own service too.
+2. **An STM32 board without Katapult** needs it installed first
+   ([Installing Katapult](#installing-katapult)). The Sovol Zero's boards
+   come with Katapult.
+3. **Enter the bootloader by hand.** Katapult: a double press of reset
+   if it was built with that option, a button if it has one, or what the
+   old firmware offers. On USB, Katapult's own `flashtool.py -r -d
+   <node>` makes a board running Klipper enter it
+   ([Using Katapult's own tool](#using-katapults-own-tool)). A board with
+   no application waits in Katapult by itself. RP2040: hold BOOT while
+   plugging it in.
+4. **Flash each board alone**, in this order: a mainboard that is the CAN
+   adapter first (its Kiseki image brings `can0`); then set up the CAN
+   interface
+   ([Printer configuration](03-printer-configuration.md#setting-up-the-interface-so-that-it-survives-a-reset));
+   then the CAN boards.
+
+   ```sh
+   # USB, waiting in Katapult: its node from ls /dev/serial/by-id/ (or /dev/ttyACM0)
+   ks-fw flash --device main --port /dev/serial/by-id/usb-katapult_<...> --yes
+   # CAN, waiting in Katapult: its UUID from python3 flashtool.py -i can0 -q
+   ks-fw flash --device toolhead --katapult-uuid <uuid> --yes
+   # RP2040 in BOOTSEL: its USB port path, as in the RP2040 section
+   ks-fw flash --device eddy --usb-path 1-1.3 --yes
+   ```
+
+   No running image tells the tool which board this is, so the name you
+   give is trusted: check it. The flash succeeds only when the board
+   comes back under the config's id.
+
+After that, `ks-fw flash` alone updates every board. A CAN board whose
+Katapult was built with a fixed UUID (not the one Kiseki derives from the
+chip, which `ks-device --can can0 --id <id> identify` prints) is not found
+after its reset into Katapult: send it there with `ks-device --can can0
+--id <id> bootloader` and flash it with `--katapult-uuid`, or rebuild its
+Katapult without the fixed UUID.
+
+This way has run on the Sovol Zero: the main board over USB and the
+toolhead over CAN, each entered by hand from the stock firmware
+(hardware tests 324 and 348).
 
 ## Katapult over USB
 
@@ -343,15 +396,25 @@ The RP2040 has a bootloader in ROM that cannot be overwritten. No Katapult
 is involved.
 
 **Once per computer, install the udev rule.** Without it only root can
-reach the ROM bootloader's USB device (`2e8a:0003`).
+reach the ROM bootloader's USB device (`2e8a:0003`). A checkout has it as
+`docs/user/examples/60-kiseki-rp2040.rules`; a release package does not
+ship it, so create the file:
 
 ```sh
-sudo cp docs/user/examples/60-kiseki-rp2040.rules /etc/udev/rules.d/
+sudo tee /etc/udev/rules.d/60-kiseki-rp2040.rules <<'EOF'
+SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", MODE="0660", TAG+="uaccess"
+EOF
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-The rule grants access to the user at the machine's seat. If you work over
-ssh, use the commented group line in the file instead.
+This rule grants access to the user logged in at the machine's seat (a
+desktop or console session). A login over ssh has no seat: on a printer's
+computer you reach by ssh, write the line with a group your user is in
+instead of the tag, for example `dialout`:
+
+```text
+SUBSYSTEM=="usb", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="0003", MODE="0660", GROUP="dialout"
+```
 
 **A board that runs Kiseki** is the usual case:
 
@@ -393,7 +456,7 @@ A printer's computer that cannot build firmware can flash an image built
 elsewhere, with `ks-fw flash --elf FILE`. It needs only the `ks-fw`
 program, the `configs/` directory and the image. `scripts/deploy.sh`
 copies all three (see
-[Getting started](01-getting-started.md#installing-on-the-printers-computer)).
+[Getting started](01-getting-started.md#deploying-from-a-checkout)).
 To do it by hand:
 
 ```sh
@@ -475,7 +538,23 @@ another machine (next section).
 
 For a printer whose computer cannot build Rust (the Sovol Zero's), a
 desktop with Rust builds the images and the printer keeps its config.
-One file travels each way:
+There are three ways to do it:
+
+* **a remote builder** (the easiest): `ks-fw build --use-remote-builder`
+  on the printer waits on the network, `ks-fw remote-builder --printer
+  HOST` on the desktop builds and sends the images back; no daemon needed
+  ([Over the LAN with a remote builder](#over-the-lan-with-a-remote-builder));
+* **through the daemon**: with the printer's daemon running, `ks-fw build
+  --printer URL` on the desktop ([Through the daemon](#through-the-daemon));
+* **by hand**, one zip each way, as follows.
+
+All three are built and tested in software only; none has run with a
+real printer yet (hardware tests 400, 401 and 416).
+
+The desktop needs a `ks-fw` of the same release: install that release
+there too (`curl ... | KISEKI_VERSION=<tag> bash`, where `<tag>` is the
+`id` line of `~/kiseki/RELEASE` on the printer; yes to Rust), or use a
+checkout of the same commit. By hand, one file travels each way:
 
 ```sh
 # 1. on the printer: what every device's image needs, in one zip (no cargo)
@@ -777,9 +856,10 @@ the 1200-baud touch (`stty -F "$DEV" 1200`).
 The board appears as a USB serial device with the id `1209:0001`, the
 product name `Kiseki device` and the device id as its serial number. Its
 node is `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`, and
-`ks-device devices` lists it. An image with a CAN bridge (built, not
-run on hardware) presents `1d50:606f` instead. Its node ends in `-if01`, and its CAN
-interface also appears (see
+`ks-device devices` lists it. An image with a CAN bridge (run on the
+Sovol Zero's main board, hardware test 353) presents `1d50:606f`
+instead. Its node ends in `-if01`, and its CAN interface also appears
+(see
 [A mainboard as the CAN adapter](03-printer-configuration.md#a-mainboard-as-the-can-adapter)).
 Kiseki finds its boards by the manufacturer `Kiseki` and the serial
 number, never by the USB id.

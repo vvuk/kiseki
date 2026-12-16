@@ -1233,8 +1233,11 @@ Using a token:
   curl -H "Authorization: Bearer $TOKEN" -T part.gcode http://printer:8780/api/files/part.gcode
   ```
 
-* `ks` uses the Unix socket, which never needs a token; from
-  another computer use it over ssh.
+* `ks` uses the Unix socket, which never needs a token, for every
+  command but `upload` and `monitor`, which use the TCP port. `ks
+  monitor` takes `--token-file`; `ks upload` cannot send a token yet, so
+  on a port that needs one upload with the web page or `curl` as above.
+  From another computer use `ks` over ssh.
 
 `--require-token` asks for a token on a loopback port too, for a daemon
 behind a reverse proxy on the same host.
@@ -1264,7 +1267,7 @@ The log notes each login (`token laptop logged in from 192.168.1.30`) and,
 at most once a minute, refused requests; it never shows a token. A token
 file that stops being accepted while the daemon runs (a wrong mode, a
 file that no longer parses) is also written to the daemon's stderr, so
-`journalctl -u kiseki` shows it even while every browser is
+`journalctl --user -u kiseki` shows it even while every browser is
 logged out.
 
 ## Scripting

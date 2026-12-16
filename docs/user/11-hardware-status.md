@@ -48,10 +48,12 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 | method | status |
 |---|---|
 | Katapult over USB (SKR) | Run. Refusals and an interrupted flash have not been tried. |
+| Katapult over USB (Sovol Zero main board, H750) | Run: from the stock firmware's Katapult wait, from the running image, and from the CAN bridge image (hardware tests 324, 325 and 348). |
 | RP2040 ROM (Eddy USB) | Run, both for a blank board in BOOTSEL and for a running board. |
 | debug probe (`--flash-method probe-rs`) | **Never run** on hardware. |
-| Katapult over CAN | **Never run.** |
+| Katapult over CAN | Run on the Sovol Zero toolhead through the main board's CAN bridge, with the toolhead waiting in Katapult (`--katapult-uuid`; hardware test 348). Entry from the running image through the flash tool itself: hardware test 335, open. |
 | `--uf2-dir` | **Never run.** |
+| images built on another machine (remote builder, through the daemon, by zip) | **Never run** with a real printer (hardware tests 400, 401 and 416). |
 
 ## Motion and homing
 
@@ -64,7 +66,7 @@ in [`docs/hardware-test-queue.md`](../hardware-test-queue.md).
 | G-code motion | Run: moves from the console and printed files with extrusion. |
 | Z homing with the Eddy USB | Run, with an earlier stepped approach: 60 homings at 3 and 5 mm/s. The current continuous approach has not run on hardware. Overshoot and stop latency were not measured. |
 | sensorless homing, Z tilt (switch or eddy probe), bed mesh, input shaping, pressure advance | **Never run.** Eddy Z tilt: simulator only (hardware tests 290, 291). Z tilt coarse steps: simulator only (hardware tests 313, 314). |
-| CoreXY | **Never run.** |
+| CoreXY | Run on the Sovol Zero (roles and directions, hardware test 359; printing). Sensorless homing on CoreXY never run. |
 
 ## Thermal
 

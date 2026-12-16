@@ -1,13 +1,16 @@
 # Kiseki user guide
 
-This guide explains how to set up and run Kiseki: build the programs,
-describe your printer, put firmware on its boards and print.
+This guide explains how to set up and run Kiseki: install a release (or
+build from source), try a simulated printer, describe your printer, put
+firmware on its boards and print. [Getting started](01-getting-started.md)
+walks through all of it in short steps.
 
-**Kiseki is early.** A whole printer runs on the simulator. On real
-hardware it has run on one machine, an Ender 3, and has printed only
-simple test files. Read [Safety and limits](02-safety-and-limits.md)
-before you connect motors or heaters, and see
-[Hardware status](11-hardware-status.md) for exactly what has run.
+**Kiseki is early, and meant for testers.** A whole printer runs on the
+simulator. On real hardware two printers have printed: an Ender 3 printed
+simple test files, and a Sovol Zero has printed several objects. Read
+[Safety and limits](02-safety-and-limits.md) before you connect motors or
+heaters, and see [Hardware status](11-hardware-status.md) for exactly
+what has run.
 
 ## Chapters
 
@@ -15,7 +18,7 @@ before you connect motors or heaters, and see
 
 | # | chapter | what it covers |
 |---|---|---|
-| 1 | [Getting started](01-getting-started.md) | what you need, building the programs, first commands on the simulator |
+| 1 | [Getting started](01-getting-started.md) | installing a release, a first session on the simulator, a real printer step by step, building from source, the data directory |
 | 2 | [Safety and limits](02-safety-and-limits.md) | what the firmware protects against and what it does not |
 
 **Setting up a printer**
@@ -23,8 +26,8 @@ before you connect motors or heaters, and see
 | # | chapter | what it covers |
 |---|---|---|
 | 3 | [Printer configuration](03-printer-configuration.md) | the config file, with a worked example |
-| 4 | [Building firmware](04-building-firmware.md) | `cargo fw` and the firmware options |
-| 5 | [Flashing](05-flashing.md) | writing firmware to a board, installing Katapult, troubleshooting |
+| 4 | [Building firmware](04-building-firmware.md) | `ks-fw` (`cargo fw` in a checkout) and the firmware options |
+| 5 | [Flashing](05-flashing.md) | writing firmware to a board, building images on another machine, installing Katapult, troubleshooting |
 
 **Using the printer**
 

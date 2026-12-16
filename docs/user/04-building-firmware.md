@@ -6,6 +6,13 @@ option of the image from the printer config, so the image always fits the
 config it was built for. Run it from the repository root (in a release
 package the program is `ks-fw`, with the same arguments).
 
+A printer's computer that cannot build Rust gets its images from another
+machine. The easiest way is a remote builder: `ks-fw build
+--use-remote-builder` on the printer, `ks-fw remote-builder --printer
+HOST` on a desktop with Rust and the same release
+([Building on another machine](05-flashing.md#building-on-another-machine)).
+It is new and has not run with a real printer yet (hardware test 416).
+
 `cargo fw` has one subcommand per job, each with its own flags:
 
 | subcommand | what it does |
@@ -235,11 +242,11 @@ goes to `fw-target/` there instead of `fw/target/` (the table's paths
 then start with that directory); `ks-fw flash --help` describes the saved images.
 `cargo fw flash` uses the image directly; see
 [Flashing](05-flashing.md). A printer that cannot build Rust gets its
-images from another machine with `ks-fw build-request`, `ks-fw build
-<request.zip>` there and `ks-fw import`, over the LAN with `ks-fw build
+images from another machine: over the LAN with `ks-fw build
 --use-remote-builder` on the printer and `ks-fw remote-builder --printer
-HOST` on the machine with Rust (no daemon needed), or through the
-printer's daemon with `ks-fw build --printer URL` (see [Building on
+HOST` on the machine with Rust (no daemon needed), through the printer's
+daemon with `ks-fw build --printer URL`, or with `ks-fw build-request`,
+`ks-fw build <request.zip>` there and `ks-fw import` (see [Building on
 another machine](05-flashing.md#building-on-another-machine)). To flash by hand with Katapult, make a raw
 binary first:
 

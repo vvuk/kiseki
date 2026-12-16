@@ -23,10 +23,13 @@ in the "queue entry" columns are hwtest numbers. Decisions are in
 * telemetry and the monitor,
 * the firmware build and flash tool, against simulated bootloaders.
 
-**On hardware** Kiseki has run on one printer: an Ender 3 with an SKR Mini
-E3 V3.0 and a BTT Eddy USB (RP2040), both on USB, in sessions from
-2026-11-30 to 2026-12-03 (config:
-`configs/printers/ender3-skr-mini-eddy.kdl`).
+**On hardware** Kiseki has run on two printers: a Sovol Zero (H750 main
+board on USB as the CAN bridge, F103 toolhead on CAN, eddy Z homing) that
+has printed several objects
+([hardware status](../user/11-hardware-status.md)), and an Ender 3 with
+an SKR Mini E3 V3.0 and a BTT Eddy USB (RP2040), both on USB, in
+sessions from 2026-11-30 to 2026-12-03 (config:
+`configs/printers/ender3-skr-mini-eddy.kdl`). On the Ender 3:
 
 * Motion: the TMC2209s over UART, X and Y moved and homed on switches, Z
   moved, the extruder fed 100 mm of filament accurately.
@@ -41,10 +44,11 @@ E3 V3.0 and a BTT Eddy USB (RP2040), both on USB, in sessions from
 * **Simple G-code files (a square, a cube) have printed without issues**
   as daemon print jobs.
 
-The EBB36 (CAN), Octopus H723, Manta M8P and Sovol Zero main board
-(STM32H750) images build and have never run. The STM32F103 family (the Sovol
-Zero toolhead, CAN through the bxCAN) builds since ksk-ve3r and has never
-run; its board file has the CAN link, SPI2 and I2C2, the extruder stepper
+The EBB36 (CAN), Octopus H723 and Manta M8P images build and have never
+run. The Sovol Zero main board (STM32H750) image runs, the CAN bridge
+included (hardware tests 324, 325, 348 and 353). The STM32F103 family
+(the Sovol Zero toolhead, CAN through the bxCAN) builds since ksk-ve3r
+and runs on the toolhead (hardware tests 335 and 348); its board file has the CAN link, SPI2 and I2C2, the extruder stepper
 with its TMC2209, the heater, thermistor, fans, X endstop and the LIS2DW's
 chip select (from the stock setup, ksk-fxtx). The image drives the heater
 and fans and reads the thermistor and endstop, and since K-639 the extruder
