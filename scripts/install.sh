@@ -45,7 +45,7 @@ EOF
 G_TMP= G_DIED= G_RESTART= G_SYSCTL= G_SWAP= G_DIR= G_PREV= G_RUST=
 
 die() { echo "install: $*" >&2; G_DIED=1; exit 1; }
-say() { echo "install: $*"; }
+say() { echo "$*"; }
 
 # Runs on every exit, also after INT, HUP and TERM: undoes a half-done
 # swap, starts the service again if the installer stopped it and did not
@@ -256,7 +256,8 @@ $files
 EOF
     if [ -n "$changed" ]; then
         f=${changed# }
-        say "put $bin on PATH in:$changed; open a new shell (or run: . ${f%% *}) to run ks-printer, ks-fw and ks by name"
+        say "added $bin on PATH in:$changed"
+        say "  open a new shell (or run: . ${f%% *}) to run ks-printer, ks-fw and ks by name"
     fi
     return 0
 }
@@ -271,7 +272,12 @@ RUST_TARGETS="thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi"
 version_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$2" ]; }
 
 rust_note() {
-    say "this is optional: a small computer (the printer's board) does not need it; build the firmware on a Linux or macOS machine instead (ks-fw build-request here, ks-fw build there, ks-fw import here: docs/user/05-flashing.md, \"Building on another machine\")"
+    say "Firmware builds can take more than 10 minutes on small computers."
+    say ""
+    say "It's possible to say no here and then build the firmware on a Linux"
+    say "or macOS machine using Kiseki's remote-build mechanism."
+    say "See section 5 in the user manual (Flashing) for more information."
+    echo ""
 }
 
 # rust_manual TC: the commands that finish the Rust step by hand for the
@@ -338,7 +344,10 @@ rust_step() {
     fi
     if [ -n "$pinned" ]; then
         # Not a channel an update brings to $RUST_MIN: the user chooses.
-        say "ks-fw builds with the Rust toolchain $tc (rustup's active toolchain in $fw), which is Rust ${v:-of unknown version}, older than $RUST_MIN: switch to stable (rustup default stable, or remove the override that selects $tc), then finish it with:"
+        say "Kiseki builds with the Rust toolchain $tc (rustup's active toolchain in $fw)"
+        say "  which is Rust ${v:-of unknown version}, older than $RUST_MIN"
+        say "Switch to stable (rustup default stable, or remove the override that selects $tc)"
+        say "then run:"
         rust_manual stable
         declined=1
     else
@@ -350,7 +359,6 @@ rust_step() {
         [ -z "$targets" ] || what="${what}the targets${targets}, "
         [ -z "$comp" ] || what="${what}the llvm-tools component, "
         what=${what%, }
-        [ -z "$what" ] || [ -z "$tc" ] || what="$what (for $tc, the toolchain ks-fw builds with)"
     fi
     if [ -n "$what" ]; then
         local go= noted=
@@ -361,10 +369,13 @@ rust_step() {
             if [ "${KISEKI_YES:-}" = 1 ]; then
                 go=1
             elif have_tty; then
-                say "a firmware build on this computer needs: $what"
+                echo ""
+                say "Kiseki requires a Rust toolchain to be available. One or more components are missing:"
+                say "${what}"
+                echo ""
                 rust_note
                 noted=1
-                ask "install it now (into your home directory, no sudo)?" && go=1
+                ask "install now via rustup (into your home directory, no sudo)?" && go=1
             fi
             ;;
         esac
@@ -558,7 +569,7 @@ main() {
         fi
     else
         mv "$new" "$dir"
-        say "installed $tag in $dir"
+        say "Installed Kiseki $tag in $dir"
     fi
 
     # The printer config the programs find by default (ks-printer's
@@ -582,6 +593,7 @@ main() {
         say "the printer config $cfg has no printer in it yet: configure your printer in it"
     fi
 
+    echo ""
     path_step "$dir" "$tmp"
 
     # The Rust step comes last: a long download cannot leave the rest
@@ -615,6 +627,7 @@ main() {
     yes) want=1 ;;
     no) ;;
     '') if [ -z "$G_RESTART" ] && [ -z "$have_unit" ]; then
+            say "Kiseki can be installed to automatically start on boot."
             if [ -n "$empty" ]; then
                 ask "install the systemd user unit (you start it once your printer is configured)?" && want=1
             else
