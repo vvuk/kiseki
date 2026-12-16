@@ -47,6 +47,33 @@ pub fn render(nodes: &[KdlNode], r: &Render<'_>) -> String {
     out
 }
 
+/// `n` as KDL on one line without comments: strings quoted, numbers as
+/// KDL v2 writes them, a block inline (`a 1 { b 2; c }`). Messages and
+/// generated text use it.
+pub fn plain(n: &KdlNode) -> String {
+    let mut s = ident(n.name().value());
+    for e in n.entries() {
+        s.push(' ');
+        if let Some(k) = e.name() {
+            s.push_str(&ident(k.value()));
+            s.push('=');
+        }
+        match e.value() {
+            KdlValue::String(v) => s.push_str(&quoted(v)),
+            v => s.push_str(&v.to_string()),
+        }
+    }
+    if let Some(c) = n.children() {
+        let kids: Vec<String> = c.nodes().iter().map(plain).collect();
+        if kids.is_empty() {
+            s.push_str(" {}");
+        } else {
+            let _ = write!(s, " {{ {} }}", kids.join("; "));
+        }
+    }
+    s
+}
+
 /// `file:line` of byte `offset`, and the file.
 fn place(r: &Render<'_>, offset: usize) -> (String, usize) {
     match r.map.locate(offset) {

@@ -24,7 +24,12 @@
 //! * the same node again in one file merges like a later layer's (a second
 //!   block replaces a list set; a blockless child below the top level
 //!   replaces whole); a property twice on one node is an error, and type
-//!   annotations are refused.
+//!   annotations are refused;
+//! * `depends-on <path> [{ <values> }]` inside a block guards it: the
+//!   block is skipped with a warning unless the node at `<path>` (the full
+//!   path from the top, type and key pairs) exists in the result so far,
+//!   with the values named in the optional child block; the line itself
+//!   is removed ([`guard`], `docs/config.md` "depends-on").
 //!
 //! The rule tables ([`MergeRules`]) name each format's keyed and list
 //! children; every other child type appears at most once.
@@ -144,7 +149,17 @@ pub fn merge_layer(
         ctx.trace.layers.push(i);
     }
     let mut written = Vec::new();
-    merge_children(ctx, rules, "", TOP, result, layer, below, &mut written);
+    merge_children(
+        ctx,
+        rules,
+        "",
+        TOP,
+        result,
+        layer,
+        below,
+        &mut written,
+        None,
+    );
 }
 
 type Ident = (String, Option<KdlValue>);
@@ -181,7 +196,8 @@ fn matches(n: &KdlNode, ty: &str, key: Option<&KdlValue>) -> bool {
 type Written = Vec<(usize, Ident, bool)>;
 
 /// `parent` is the parent's type (`""` at the top level), `parent_off`
-/// its span offset ([`TOP`] at the top level).
+/// its span offset ([`TOP`] at the top level), `up` the levels above
+/// (for a `depends-on` path).
 #[allow(clippy::too_many_arguments)]
 fn merge_children(
     ctx: &mut Ctx<'_>,
@@ -192,10 +208,11 @@ fn merge_children(
     layer: Vec<KdlNode>,
     below: &str,
     written: &mut Written,
+    up: Option<&Up<'_>>,
 ) {
     // The list types this block has started.
     let mut lists: Vec<String> = Vec::new();
-    for node in layer {
+    for mut node in layer {
         let ty = node.name().value().to_string();
         let off = node.span().offset();
         if node.ty().is_some() {
@@ -211,6 +228,19 @@ fn merge_children(
             remove(ctx, rules, &at, result, &node, written, &mut lists);
             continue;
         }
+        if ty == DEPENDS_ON {
+            // Inside a block it was taken out by `guard`.
+            ctx.err_help(
+                off,
+                "`depends-on` at the top level of a file",
+                Some("`depends-on` guards the block it is written in: put it inside that block"),
+            );
+            continue;
+        }
+        if !guard(ctx, rules, &mut node, parent.is_empty(), result, up) {
+            check_discarded(ctx, &node);
+            continue;
+        }
         let kind = rules.kind(parent, &ty);
         if kind == ChildKind::List {
             if !lists.contains(&ty) {
@@ -221,7 +251,7 @@ fn merge_children(
                 written.push((parent_off, (ty.clone(), None), true));
                 lists.push(ty);
             }
-            result.push(fresh(ctx, rules, node, below, written));
+            push_fresh(ctx, rules, result, node, below, written, up);
             continue;
         }
         let key = if kind == ChildKind::Keyed {
@@ -229,7 +259,7 @@ fn merge_children(
                 Some(k) => Some(k),
                 // No name: the typed parse reports it.
                 None => {
-                    result.push(fresh(ctx, rules, node, below, written));
+                    push_fresh(ctx, rules, result, node, below, written, up);
                     continue;
                 }
             }
@@ -244,9 +274,9 @@ fn merge_children(
             written.push((parent_off, id, pos.is_none()));
         }
         match pos {
-            None => result.push(fresh(ctx, rules, node, below, written)),
+            None => push_fresh(ctx, rules, result, node, below, written, up),
             Some(i) if parent.is_empty() || node.children().is_some() => {
-                merge_node(ctx, rules, &mut result[i], node, ident_args, below, written);
+                merge_node(ctx, rules, result, i, node, ident_args, below, written, up);
             }
             // A leaf child: replaced whole.
             Some(i) => {
@@ -280,36 +310,78 @@ fn check_discarded(ctx: &mut Ctx<'_>, node: &KdlNode) {
     }
 }
 
-/// A node new at this point: its own children still go through the rules
-/// (a `remove` or a repeated node inside it).
-fn fresh(
+/// A node new at this point, appended to `result`: its own children still
+/// go through the rules (a `remove`, a repeated node or a `depends-on`
+/// inside it), with the node already in place for a `depends-on` path.
+fn push_fresh(
     ctx: &mut Ctx<'_>,
     rules: &MergeRules,
+    result: &mut Vec<KdlNode>,
     mut node: KdlNode,
     below: &str,
     written: &mut Written,
-) -> KdlNode {
-    let ty = node.name().value().to_string();
-    let off = node.span().offset();
-    if let Some(c) = node.children_mut() {
-        let nodes = std::mem::take(c.nodes_mut());
-        let mut out = Vec::new();
-        merge_children(ctx, rules, &ty, off, &mut out, nodes, below, written);
-        *c.nodes_mut() = out;
+    up: Option<&Up<'_>>,
+) {
+    let kids = node
+        .children_mut()
+        .as_mut()
+        .map(|c| std::mem::take(c.nodes_mut()));
+    result.push(node);
+    if let Some(kids) = kids {
+        let i = result.len() - 1;
+        descend(ctx, rules, result, i, kids, below, written, up);
     }
-    node
+}
+
+/// Merge `nodes` into the children of `result[i]`. The children are taken
+/// out while they are merged, so the levels above stay readable for a
+/// `depends-on` path ([`Up`]).
+#[allow(clippy::too_many_arguments)]
+fn descend(
+    ctx: &mut Ctx<'_>,
+    rules: &MergeRules,
+    result: &mut [KdlNode],
+    i: usize,
+    nodes: Vec<KdlNode>,
+    below: &str,
+    written: &mut Written,
+    up: Option<&Up<'_>>,
+) {
+    let ty = result[i].name().value().to_string();
+    let off = result[i].span().offset();
+    let mut kids = std::mem::take(result[i].ensure_children().nodes_mut());
+    let here = Up {
+        siblings: result,
+        hole: i,
+        up,
+    };
+    merge_children(
+        ctx,
+        rules,
+        &ty,
+        off,
+        &mut kids,
+        nodes,
+        below,
+        written,
+        Some(&here),
+    );
+    *result[i].ensure_children().nodes_mut() = kids;
 }
 
 #[allow(clippy::too_many_arguments)]
 fn merge_node(
     ctx: &mut Ctx<'_>,
     rules: &MergeRules,
-    base: &mut KdlNode,
+    result: &mut [KdlNode],
+    i: usize,
     mut layer: KdlNode,
     ident_args: usize,
     below: &str,
     written: &mut Written,
+    up: Option<&Up<'_>>,
 ) {
+    let base = &mut result[i];
     // Arguments: given beyond the identity, they replace the earlier ones.
     let largs: Vec<_> = layer
         .entries()
@@ -359,10 +431,7 @@ fn merge_node(
     // Children, recursively.
     if let Some(mut lc) = layer.children_mut().take() {
         let nodes = std::mem::take(lc.nodes_mut());
-        let ty = base.name().value().to_string();
-        let off = base.span().offset();
-        let bc = base.ensure_children();
-        merge_children(ctx, rules, &ty, off, bc.nodes_mut(), nodes, below, written);
+        descend(ctx, rules, result, i, nodes, below, written, up);
     }
 }
 
@@ -588,6 +657,286 @@ fn remove(
         ),
         None => {}
     }
+}
+
+// ------------------------------------------------------------------ depends-on
+
+/// The node type of a guard line.
+pub const DEPENDS_ON: &str = "depends-on";
+
+/// A level above the one being merged: the parent's siblings, the parent
+/// at `hole` (its children are the level below, taken out while they are
+/// merged), and the levels above that.
+struct Up<'a> {
+    siblings: &'a [KdlNode],
+    hole: usize,
+    up: Option<&'a Up<'a>>,
+}
+
+/// One step of a `depends-on` path: a type, and the key of a named or
+/// keyed type.
+type Step = (String, Option<KdlValue>);
+
+/// Take the `depends-on` lines out of `node`'s block and check them
+/// against the result so far (`cur`, the level `node` goes into, and the
+/// levels `up` above it). False when the block is to be skipped: a guard
+/// does not hold (a warning) or is malformed (an error). A top-level
+/// block left empty is dropped (the node merges as one written without a
+/// block); below, an empty block stays (without it the node would be a
+/// leaf that replaces the one below whole).
+fn guard(
+    ctx: &mut Ctx<'_>,
+    rules: &MergeRules,
+    node: &mut KdlNode,
+    top: bool,
+    cur: &[KdlNode],
+    up: Option<&Up<'_>>,
+) -> bool {
+    let Some(c) = node.children_mut().as_mut() else {
+        return true;
+    };
+    if !c.nodes().iter().any(|n| n.name().value() == DEPENDS_ON) {
+        return true;
+    }
+    let (deps, rest): (Vec<KdlNode>, Vec<KdlNode>) = std::mem::take(c.nodes_mut())
+        .into_iter()
+        .partition(|n| n.name().value() == DEPENDS_ON);
+    let empty = rest.is_empty();
+    *c.nodes_mut() = rest;
+    if empty && top {
+        *node.children_mut() = None;
+    }
+    let block = what(node.name().value(), first_arg(node).as_ref());
+    let mut levels = vec![(cur, None)];
+    let mut u = up;
+    while let Some(x) = u {
+        levels.push((x.siblings, Some(x.hole)));
+        u = x.up;
+    }
+    levels.reverse();
+    for d in &deps {
+        let Some(path) = dep_path(ctx, rules, d) else {
+            return false;
+        };
+        let off = d.span().offset();
+        let shown = path
+            .iter()
+            .map(|(t, k)| what(t, k.as_ref()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        match walk(&levels, &path) {
+            Err(dym) => {
+                ctx.warn(
+                    off,
+                    format!(
+                        "skipped this `{block}` block: it depends on `{shown}`, which is not defined at this point"
+                    ),
+                    Some(format!(
+                        "{dym}a node is defined at this point when a lower layer (an included file; for saved data, the config) or this file above defines it; one a later include defines is not there yet. The block stays in the file, unused"
+                    )),
+                );
+                return false;
+            }
+            Ok((parent, kids)) => {
+                let want = d.children().map_or(&[][..], |c| c.nodes());
+                if let Err(diff) = values_match(rules, parent, want, kids) {
+                    ctx.warn(
+                        off,
+                        format!(
+                            "skipped this `{block}` block: it depends on `{shown}` with {diff}"
+                        ),
+                        Some(
+                            "the block was made for other values (a saved result: run it again with these values, or put the values back). The block stays in the file, unused",
+                        ),
+                    );
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The path of a `depends-on` line: its arguments split into type and key
+/// pairs by the rules (a named or keyed type takes the next word as its
+/// key). `None` after an error.
+fn dep_path(ctx: &mut Ctx<'_>, rules: &MergeRules, d: &KdlNode) -> Option<Vec<Step>> {
+    let off = d.span().offset();
+    let usage = "write the full path from the top: `depends-on <type> [<name>] <child type> [<key>] ...`, e.g. `depends-on eddy-probe \"probe\"`";
+    if d.ty().is_some() {
+        ctx.err(off, "type annotations are not used in this file format");
+        return None;
+    }
+    let mut ok = true;
+    for e in d.entries() {
+        if e.ty().is_some() {
+            ctx.err(
+                e.span().offset(),
+                "type annotations are not used in this file format",
+            );
+            ok = false;
+        }
+        if let Some(k) = e.name() {
+            ctx.err_help(
+                e.span().offset(),
+                format!("`depends-on` takes no properties (found `{}=`)", k.value()),
+                Some(
+                    "values that must match go in a block: `depends-on <path> { <child> <value> }`",
+                ),
+            );
+            ok = false;
+        }
+    }
+    if !ok {
+        return None;
+    }
+    let args: Vec<&KdlValue> = d.entries().iter().map(|e| e.value()).collect();
+    if args.is_empty() {
+        ctx.err_help(off, "`depends-on` needs the path of a node", Some(usage));
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut parent = String::new();
+    let mut i = 0;
+    while let Some(v) = args.get(i) {
+        let KdlValue::String(ty) = v else {
+            ctx.err_help(
+                off,
+                format!(
+                    "`depends-on`: expected a node type at word {}, found `{}`",
+                    i + 1,
+                    show_value(v)
+                ),
+                Some(usage),
+            );
+            return None;
+        };
+        i += 1;
+        let key = if rules.kind(&parent, ty) == ChildKind::Keyed {
+            let Some(k) = args.get(i) else {
+                ctx.err_help(
+                    off,
+                    format!("`depends-on`: `{ty}` needs its name after it"),
+                    Some(usage),
+                );
+                return None;
+            };
+            i += 1;
+            Some((*k).clone())
+        } else {
+            None
+        };
+        path.push((ty.clone(), key));
+        parent = ty.clone();
+    }
+    Some(path)
+}
+
+/// The node at `path` and its children, walking down from the top level
+/// (`levels[0]`); along the levels being merged a node's children are the
+/// next level. `Err` holds a did-you-mean for the first step not found.
+fn walk<'a>(
+    levels: &[(&'a [KdlNode], Option<usize>)],
+    path: &[Step],
+) -> Result<(&'a KdlNode, &'a [KdlNode]), String> {
+    let mut vec: &'a [KdlNode] = levels.first().map_or(&[][..], |l| l.0);
+    let mut on_chain = Some(0);
+    let mut found = None;
+    for (ty, key) in path {
+        let Some(j) = vec.iter().position(|n| matches(n, ty, key.as_ref())) else {
+            let same: Vec<String> = vec
+                .iter()
+                .filter(|n| n.name().value() == ty)
+                .filter_map(first_arg)
+                .filter_map(|k| k.as_string().map(str::to_owned))
+                .collect();
+            return Err(match key.as_ref().and_then(KdlValue::as_string) {
+                Some(k) if !same.is_empty() => did_you_mean(k, same.iter().map(String::as_str)),
+                _ => did_you_mean(ty, vec.iter().map(|n| n.name().value())),
+            });
+        };
+        let n = &vec[j];
+        vec = match on_chain {
+            Some(d) if levels.get(d).is_some_and(|l| l.1 == Some(j)) => {
+                on_chain = Some(d + 1);
+                levels.get(d + 1).map_or(&[][..], |l| l.0)
+            }
+            _ => {
+                on_chain = None;
+                n.children().map_or(&[][..], |c| c.nodes())
+            }
+        };
+        found = Some(n);
+    }
+    found.map(|n| (n, vec)).ok_or_else(String::new)
+}
+
+/// Two values the same: numbers by value (`15` and `15.0`), the rest
+/// exactly.
+fn same_value(a: &KdlValue, b: &KdlValue) -> bool {
+    let num = |v: &KdlValue| match v {
+        KdlValue::Integer(i) => Some(*i as f64),
+        KdlValue::Float(f) => Some(*f),
+        _ => None,
+    };
+    match (num(a), num(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// Whether each node of `want` (the values of a `depends-on` block) is
+/// matched by a child of the node at the path (`have`, its type
+/// `parent`): its arguments, when it gives any, all equal; each property
+/// it gives equal; its own block matched the same way. `Err` says what
+/// differs.
+fn values_match(
+    rules: &MergeRules,
+    parent: &KdlNode,
+    want: &[KdlNode],
+    have: &[KdlNode],
+) -> Result<(), String> {
+    let pty = parent.name().value();
+    for w in want {
+        let ty = w.name().value();
+        let key = (rules.kind(pty, ty) == ChildKind::Keyed)
+            .then(|| first_arg(w))
+            .flatten();
+        let wanted = crate::effective::plain(w);
+        let Some(h) = have.iter().find(|n| matches(n, ty, key.as_ref())) else {
+            return Err(format!("`{wanted}`, which is not set here"));
+        };
+        let args = |n: &KdlNode| -> Vec<KdlValue> {
+            n.entries()
+                .iter()
+                .filter(|e| e.name().is_none())
+                .map(|e| e.value().clone())
+                .collect()
+        };
+        let (wa, ha) = (args(w), args(h));
+        let args_ok = wa.is_empty()
+            || (wa.len() == ha.len() && wa.iter().zip(&ha).all(|(a, b)| same_value(a, b)));
+        let props_ok = w.entries().iter().filter(|e| e.name().is_some()).all(|e| {
+            h.entries()
+                .iter()
+                .rev()
+                .find(|x| x.name().map(|n| n.value()) == e.name().map(|n| n.value()))
+                .is_some_and(|x| same_value(x.value(), e.value()))
+        });
+        let kids_ok = match w.children() {
+            None => true,
+            Some(c) => h
+                .children()
+                .is_some_and(|hc| values_match(rules, h, c.nodes(), hc.nodes()).is_ok()),
+        };
+        if !(args_ok && props_ok && kids_ok) {
+            return Err(format!(
+                "`{wanted}`, but here it is `{}`",
+                crate::effective::plain(h)
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1029,6 +1378,204 @@ mod tests {
             let e = errors(&[src]);
             assert_eq!(e, ["duplicate property `a`"], "{src}");
         }
+    }
+
+    fn warnings(files: &[&str]) -> (String, Vec<(String, String)>) {
+        let (r, ctx) = run(files);
+        assert!(ctx.errors.is_empty(), "{:?}", ctx.errors);
+        let w = ctx
+            .warnings
+            .iter()
+            .map(|w| (w.message.clone(), w.help.clone().unwrap_or_default()))
+            .collect();
+        (r, w)
+    }
+
+    /// A block whose `depends-on` holds is merged without the line; one
+    /// whose node is missing is skipped with a warning and a did-you-mean.
+    #[test]
+    fn depends_on_skips_a_block_whose_node_is_missing() {
+        let base = "heater \"bed\" { max-temp 120 }\naxis \"z\" { max-velocity 5 }";
+        assert_eq!(
+            ok(&[
+                base,
+                "heater \"bed\" { depends-on heater \"bed\"; max-temp 100 }"
+            ]),
+            "heater \"bed\" { max-temp 100 }; axis \"z\" { max-velocity 5 }"
+        );
+        let (r, w) = warnings(&[
+            base,
+            "heater \"bed\" { depends-on heater \"bd\"; max-temp 100 }",
+        ]);
+        assert_eq!(
+            r,
+            "heater \"bed\" { max-temp 120 }; axis \"z\" { max-velocity 5 }"
+        );
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(
+            w[0].0.contains("skipped this `heater \"bed\"` block: it depends on `heater \"bd\"`, which is not defined"),
+            "{w:?}"
+        );
+        assert!(w[0].1.contains("did you mean `bed`?"), "{w:?}");
+        // A type misspelt.
+        let (_, w) = warnings(&[
+            base,
+            "axis \"z\" { depends-on heatr \"bed\"; max-velocity 9 }",
+        ]);
+        assert!(w[0].1.contains("did you mean `heater`?"), "{w:?}");
+        // A child that is not there.
+        let (r, w) = warnings(&[
+            base,
+            "axis \"z\" { depends-on heater \"bed\" control; max-velocity 9 }",
+        ]);
+        assert_eq!(
+            r,
+            "heater \"bed\" { max-temp 120 }; axis \"z\" { max-velocity 5 }"
+        );
+        assert!(w[0].0.contains("`heater \"bed\" control`"), "{w:?}");
+        // The warning is at the `depends-on` line of its file.
+        let (_, ctx) = run(&[base, "\naxis \"z\" {\n  depends-on heater \"x\"\n}"]);
+        assert_eq!(ctx.warnings[0].file, Path::new("f1.kdl"));
+        assert_eq!(ctx.warnings[0].location, Some((3, 3)));
+    }
+
+    /// The values a `depends-on` block names must match, only those.
+    #[test]
+    fn depends_on_values_must_match() {
+        let base =
+            "device \"m\" { jumper \"A\" on=#true; drive 15; chip \"ldc\" address=0x2a channel=0 }";
+        let dep = |v: &str| format!("device \"m\" {{ depends-on device \"m\" {{ {v} }}; flag 1 }}");
+        for good in [
+            "drive 15",
+            "drive 15.0",
+            "chip \"ldc\"",
+            "chip address=42",
+            "jumper \"A\" on=#true",
+            "drive 15; chip channel=0",
+        ] {
+            assert!(ok(&[base, &dep(good)]).contains("flag 1"), "{good}");
+        }
+        for bad in [
+            "drive 16",
+            "chip \"other\"",
+            "chip address=43",
+            "jumper \"B\"",
+            "jumper \"A\" on=#false",
+            "speed 3",
+            "drive 15; chip channel=1",
+        ] {
+            let (r, w) = warnings(&[base, &dep(bad)]);
+            assert!(!r.contains("flag"), "{bad}: {r}");
+            assert_eq!(w.len(), 1, "{bad}: {w:?}");
+            assert!(
+                w[0].0.contains("skipped this `device \"m\"` block"),
+                "{w:?}"
+            );
+        }
+        let (_, w) = warnings(&[base, &dep("drive 16")]);
+        assert!(
+            w[0].0
+                .contains("with `drive 16`, but here it is `drive 15`"),
+            "{w:?}"
+        );
+        let (_, w) = warnings(&[base, &dep("speed 3")]);
+        assert!(w[0].0.contains("`speed 3`, which is not set here"), "{w:?}");
+        // A nested block of values.
+        let base = "axis \"x\" { homing { speed 5; retract 2 } }";
+        let d = |v: &str| {
+            format!("axis \"x\" {{ depends-on axis \"x\" {{ homing {{ {v} }} }}; flag 1 }}")
+        };
+        assert!(ok(&[base, &d("speed 5")]).contains("flag 1"));
+        assert!(warnings(&[base, &d("speed 6")]).1.len() == 1);
+    }
+
+    /// The path is always the full path from the top, also inside a
+    /// nested block; the node being merged into counts with its values so
+    /// far, earlier in the same file included.
+    #[test]
+    fn depends_on_takes_the_full_path_inside_nested_blocks() {
+        let base = "axis \"x\" { homing { speed 5 } }\nheater \"bed\"";
+        let r = ok(&[
+            base,
+            "axis \"x\" { position-max 9; homing { depends-on axis \"x\" position-max; retract 1 } }",
+        ]);
+        assert_eq!(
+            r,
+            "axis \"x\" { homing { speed 5; retract 1 }; position-max 9 }; heater \"bed\""
+        );
+        // Written relative (`homing`, not `axis "x" homing`): no such
+        // top-level node, the block is skipped.
+        let (r, w) = warnings(&[
+            base,
+            "axis \"x\" { homing { depends-on homing; retract 1 } }",
+        ]);
+        assert!(!r.contains("retract"), "{r}");
+        assert_eq!(w.len(), 1);
+        // A sibling block of this file above, in the node being merged
+        // into, and another top-level node of this file above.
+        let r = ok(&[
+            base,
+            "axis \"x\" { homing { retract 2 }; probe { depends-on axis \"x\" homing { retract 2; speed 5 }; a 1 } }",
+        ]);
+        assert!(r.contains("probe { a 1 }"), "{r}");
+        let r = ok(&[
+            "stepper \"e\" { run-current 1 }\naxis \"x\" { homing { depends-on stepper \"e\" { run-current 1 }; speed 1 } }",
+        ]);
+        assert!(r.contains("homing { speed 1 }"), "{r}");
+        // A node new in this layer: its values above the block count.
+        let r = ok(&["axis \"y\" { max 3; homing { depends-on axis \"y\" { max 3 }; speed 1 } }"]);
+        assert_eq!(r, "axis \"y\" { max 3; homing { speed 1 } }");
+        // Keyed children take their key from the path.
+        let r = ok(&[
+            "device \"m\" { jumper \"A\" x=1 }",
+            "device \"m\" { z { depends-on device \"m\" jumper \"A\" { } ; q 1 } }",
+        ]);
+        assert!(r.contains("z { q 1 }"), "{r}");
+    }
+
+    /// The order rule: a node is there only once a lower layer or this
+    /// file above has defined it; a later layer's node is not.
+    #[test]
+    fn depends_on_sees_only_what_came_before() {
+        // The block before the node in the same file.
+        let (r, w) = warnings(&["axis \"x\" { depends-on heater \"bed\"; a 1 }\nheater \"bed\""]);
+        assert_eq!(r, "heater \"bed\"");
+        assert_eq!(w.len(), 1);
+        // A later layer defines it: still skipped.
+        let (r, w) = warnings(&[
+            "axis \"x\" { depends-on heater \"bed\"; a 1 }",
+            "heater \"bed\"",
+        ]);
+        assert_eq!(r, "heater \"bed\"");
+        assert_eq!(w.len(), 1);
+        // Removed before it: skipped too.
+        let (_, w) = warnings(&[
+            "heater \"bed\"",
+            "remove heater \"bed\"\naxis \"x\" { depends-on heater \"bed\" }",
+        ]);
+        assert_eq!(w.len(), 1);
+        // A skipped block does not count as a definition of its node.
+        let (r, w) = warnings(&[
+            "heater \"a\" { depends-on heater \"none\" }\naxis \"x\" { depends-on heater \"a\" }",
+        ]);
+        assert_eq!(r, "");
+        assert_eq!(w.len(), 2);
+    }
+
+    #[test]
+    fn depends_on_problems_are_errors() {
+        let e = errors(&["depends-on heater \"bed\""]);
+        assert!(e[0].contains("top level"), "{e:?}");
+        let e = errors(&["heater \"bed\"\naxis \"x\" { depends-on heater }"]);
+        assert!(e[0].contains("`heater` needs its name"), "{e:?}");
+        let e = errors(&["axis \"x\" { depends-on }"]);
+        assert!(e[0].contains("needs the path"), "{e:?}");
+        let e = errors(&["axis \"x\" { depends-on heater x=1 }"]);
+        assert!(e[0].contains("no properties"), "{e:?}");
+        let e = errors(&["axis \"x\" { depends-on 3 }"]);
+        assert!(e[0].contains("expected a node type"), "{e:?}");
+        let e = errors(&["axis \"x\" { (t)depends-on heater \"a\" }"]);
+        assert!(e[0].contains("type annotations"), "{e:?}");
     }
 
     #[test]

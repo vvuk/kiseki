@@ -197,6 +197,37 @@ fn based_on_merge_add_remove() {
     assert!(Board::files(d.join("derived.board.kdl")).is_err());
 }
 
+/// `depends-on` in a board file: the same rule as in a printer config
+/// (K-864).
+#[test]
+fn based_on_depends_on() {
+    let text = DERIVED.replace(
+        "heater \"HE0\" pin=\"PC9\" active-low=#false",
+        "heater \"HE0\" pin=\"PC9\" active-low=#false { depends-on heater \"HE0\" }\nneopixel \"RGB2\" pin=\"PA9\" { depends-on heater \"HE9\" }",
+    );
+    assert!(text.contains("RGB2"), "DERIVED changed");
+    let d = dir_with(&[("base.board.kdl", MINI), ("derived.board.kdl", &text)]);
+    let b = Board::load(d.join("derived.board.kdl")).unwrap();
+    match &b.resource("HE0").unwrap().kind {
+        ResourceKind::Heater(h) => assert_eq!(h.pin.as_str(), "PC9"),
+        k => panic!("{k:?}"),
+    }
+    assert!(b.resource("RGB2").is_none());
+    assert_eq!(b.warnings.len(), 1, "{:?}", b.warnings);
+    assert!(
+        b.warnings[0]
+            .message
+            .contains("depends on `heater \"HE9\"`")
+            && b.warnings[0]
+                .help
+                .as_deref()
+                .unwrap_or("")
+                .contains("did you mean `HE0`?"),
+        "{:?}",
+        b.warnings
+    );
+}
+
 #[test]
 fn based_on_bad_remove() {
     let text = DERIVED.replace(
