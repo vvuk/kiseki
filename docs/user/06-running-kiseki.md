@@ -698,8 +698,7 @@ and Input shaper can be added from the panel library. Most panels have a
 basic and an advanced view. Two more tabs are shipped: Monitor
 (`#/monitor`, the telemetry charts, below) and Calibrate (`#/calibrate`;
 `#/calibration` leads there), and each tab's panels can be rearranged
-the same way; Reset to default in Edit layout puts back only the tab it
-is used on (a tab from an imported layout file becomes empty). A layout saved by an earlier version keeps its Dashboard and
+the same way. A layout saved by an earlier version keeps its Dashboard and
 gains the Monitor and Calibrate tabs. The top bar keeps the printer's state, the heaters and the
 emergency stop in view: click the state for the Machine actions, a
 heater for its target. The page reconnects by itself.
@@ -833,6 +832,53 @@ stop). A page that has reached a printer's API never calls itself a
 recording, whatever the monitor feed says (a reverse proxy may send
 `/monitor/` elsewhere): its stop stays enabled; see
 [Other commands](07-other-commands.md#telemetry-and-the-monitor).
+
+### Your own tabs, appearance and keys
+
+**Tabs.** "New tab" (at the end of the tabs) asks for a name, an icon
+and a starting grid (12 columns of 88 px rows like the Dashboard, 5
+columns of 100 px, 2 columns of 500 px, 5 × 5 rows that fit the
+window, or your own), then opens the tab in Edit layout: add panels
+from the library and Save. In Edit layout the Tab menu renames,
+changes the icon, duplicates, moves and deletes a tab (it asks first,
+naming the tab and how many panels go with it); the shipped Dashboard,
+Monitor and Calibrate tabs are hidden rather than deleted and the same
+menu shows them again. Tabs can also be dragged in the tab strip while
+editing. A tab's address (`#/tune`) stays the same after a rename.
+Edit layout keeps every change across tabs until Save; Undo and Redo
+(or `Ctrl+Z` and `Ctrl+Shift+Z`) step through them, and Cancel asks
+before dropping them. "Restore the shipped layout" in the Tab menu puts
+back one shipped tab; "Empty this tab" empties one of yours.
+
+**Layout files.** "Layout file" in Edit layout (and the Layout section
+of the settings) exports this tab or every tab, copies the text,
+imports a file or pasted text after showing which tabs it adds and
+which it replaces (with their panel counts, whether they are hidden,
+and how many tabs are shown after it), and restores the shipped tabs.
+If the layout changed between the preview and Apply, the preview is
+shown again with what the file does now. Layouts are kept in this
+browser only: export a file to move them to another browser or keep a
+copy. If another tab or window of the browser saves a layout while you
+edit, the edit bar says so; Save then asks whether to keep yours, take
+theirs (your changes are dropped) or export yours first.
+
+**Appearance.** The settings' Appearance section picks the colour
+scheme, an accent colour (blue, violet, teal, magenta or slate),
+comfortable or compact spacing and whether to reduce motion (the
+system's setting by default). The heater colours, the state colours and
+the red emergency stop never change with the accent, and the stop keeps
+its place and size in both spacings.
+
+**Keys.** Press `?` for the list: `g` then a digit goes to that tab, `e`
+opens Edit layout, `,` the settings, `/` the console line, `d` switches
+light and dark. No shortcut acts on the printer: there is no key for
+stop, pause, cancel, home or heaters. `/` only moves your typing into
+the console line (it gets a clear ring, and a line under it says Enter
+sends): what you type there and send with Enter goes to the printer
+like any console line. Esc leaves the line (a line recalled from the
+history with the Up arrow is dropped by the first Esc). Keys do nothing
+while you type in a field or a menu or question is open; the settings
+can turn them off.
 
 ## Calibrating the eddy probe
 

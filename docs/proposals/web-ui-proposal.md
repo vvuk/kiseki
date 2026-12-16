@@ -1084,3 +1084,209 @@ From the delta review (`REVIEW-DELTA.md` of stage 3: 1 major, 6 minor,
   over 512 kB is "larger than 512 kB".
 - **Monitor keys** (note 9): no key acts while a menu, dialog, popover
   or question is open anywhere in the page.
+
+## 19. As built: stage 4 (K-847)
+
+Branch `web-ui-s4`, stacked on `web-ui-s3`; not landed. Viewed in
+Chromium against `--sim` daemons and a replay; not on a real printer.
+
+**Tabs.** The document gains no version: a tab may carry `hidden:
+true` (older pages keep the field and show the tab). The pure
+operations are `src/lib/panels/doc-ops.ts`; the tab strip
+`lib/shell/TabStrip.svelte`; the New tab and Name and icon box
+`lib/panels/TabDialog.svelte`.
+
+- Add: a name, one of twelve Lucide icons, a starting grid: "12 columns
+  × 88 px rows" (the Dashboard's), "5 columns × 100 px rows", "2
+  columns × 500 px rows", "5 columns × 5 rows that fit the window", or
+  custom (columns, fixed or fit rows, gap). It opens in edit mode with
+  an empty state ("Add panels").
+- Names: 1..32 characters after trimming, no control characters,
+  unique after NFC and case folding (hidden tabs count). A document
+  read with two equal names keeps a shipped tab's name and renames the
+  other "Name (id)".
+- Ids are made from the name once (a slug, unique, never a shipped or
+  reserved id) and never change: `#/<id>` and `#/t/<id>` show the tab;
+  `#/control`, `#/monitor`, `#/calibration` still lead to the shipped
+  tabs; an unknown or hidden-and-gone address shows the first tab.
+- Rename, icon, duplicate (new tab and panel ids, "Name copy"), move
+  left or right (the Tab menu) or by drag in the strip in edit mode.
+- Delete asks through `AskLine`, naming the tab and its panel count;
+  the page then shows the neighbour on the right, else on the left. The
+  shipped tabs are hidden instead (Show in the Tab menu, or Restore
+  shipped layout); the last tab shown cannot go. At most 16 tabs,
+  hidden ones counted.
+- Many tabs: the rail and the top strip scroll (the current tab kept in
+  view); under 900 px the bottom bar shows the first four and More.
+
+**Grid and sizes.** Per tab: columns 1..24 (a stepper), fixed rows
+(px) or fit rows (count), gap; applied at once, Cancel restores the
+document exactly. A type's sizes and minimum are given in cells of the
+reference grid (12 columns, 88 px rows, gap 12) and scaled to the
+tab's grid: the width as the same share of the row, the height in
+pixels (a fit tab is taken as 720 px high). Without this a 2-column tab
+of 500 px rows gave Bed mesh the whole width and 2,000 px. A row
+height change scales the panels' rows too. A grid where a panel gets
+the whole row or needs more fit rows than the tab has says so under
+the edit bar. A new panel goes in the first free place in reading
+order. Temperatures shows its advanced chart when its body is at least
+540 px high, whatever the rows.
+
+**Edit mode.** One session over the whole document: tab switches keep
+it, Save writes every tab, Cancel asks when something changed, leaving
+the page asks the browser's question. Undo and redo (buttons, `Ctrl+Z`,
+`Ctrl+Shift+Z`, `Ctrl+Y`), at most 100 steps; a step that changes
+nothing is not one. The edit bar follows the mockup (`EditLayout`):
+icon and name, columns, rows, gap, tabs left or top, undo, redo,
+Panels, the Tab menu, Layout file, Cancel, Save. The library has a
+search and lists what the tab already holds; a panel's copy menu
+duplicates it or copies it to another tab (its size scaled from its
+tab's grid to the target's, then placed like a panel from the library:
+fitted first, then in the first free place for that size; at most 64
+panels a tab).
+
+**Layout files** (`lib/panels/LayoutFiles.svelte`, from the edit bar
+and in the settings): export this tab or all, copy the text, import a
+file or pasted text (512 kB and 64 levels of nesting at most) through
+a preview (added, replaced, unchanged and left-out tabs by name, each
+added or replaced tab's panel count and whether it is hidden, the
+number of tabs shown before and after, and what reading it repaired).
+An import merges: a tab of the file replaces the tab with its id or is
+added; a name taken by another tab gets "(id)". A file that would leave
+no tab shown is refused. It is applied after a question as one
+undoable step of the session, so nothing is stored before Save; Apply
+merges the file again into the layout as it is then (fix round). Restore this tab's or every shipped
+tab's layout (asks); the text kept before a repair can be downloaded
+or previewed as an import. The box and the settings say layouts are
+kept in this browser only.
+
+**Appearance** (`lib/theme.svelte.ts`, `styles/theme.css`, the
+settings' Appearance section with a preview): accents blue (default),
+violet, teal, magenta, slate, each tuned per scheme with its contrast
+computed in `theme.test.ts` (accent text at least 4.5:1 on the surface,
+the page, the second surface and its own soft tint; the text on an
+accent fill 4.5:1; the accent as a mark 3:1). An accent sets only the
+four accent tokens: heater, state and fault colours and the stop never
+follow it (the busy state got its own blue). Density comfortable or
+compact (control height 28 px, spacing, type; the top bar keeps its
+height and insets, so the stop's box is the same in every density; 40
+px controls and a 40 px stop on a coarse pointer whatever the
+density). Motion: follow the system's
+reduced motion, reduce, or full. All are attributes on `<html>`, kept
+in this browser, followed by its other tabs; charts and the bed mesh
+redraw on the change (`theme.version`).
+
+**Keyboard** (`lib/shell/shortcuts.ts`, `KeysHelp.svelte`): `g` then
+`1`..`9` a tab, `e` edit mode (leaving it only with nothing changed;
+else the focus goes to Save), `,` settings, `/` the console line, `d`
+the scheme, `?` the Keyboard box. No shortcut sends a request; there is
+no shortcut to stop, pause, cancel, home or heat, and the box says so.
+`/` only moves the focus into the console line; text typed there and
+sent with Enter is a console command like any other (fix round).
+Keys act only when not typing, with no modifier and no menu, dialog or
+question open (`lib/keys.ts`, the monitor's rule). Clashes with the
+monitor's keys (`1`..`4`, space, `p`, `-`, Esc): none share a key; a
+digit right after `g` is a tab and the monitor does not see it, a digit
+alone is the monitor's; Esc closes the open box. A setting turns them
+off.
+
+**Deviations from K-847.** The issue's emergency-stop chord that works
+in text fields is not built: the brief for this stage forbids any
+shortcut that sends a machine request. Maximise was already built in
+stage 1. Server-side layout storage, the phone pass and the camera are
+not in this stage.
+
+**Tests.** `doc-ops.test.ts`: every operation, name and id rules, the
+routes, the import plan, and a seeded property test (40 seeds × 60
+random operations: the document re-reads without a repair, ids unique,
+caps hold, names unique, a tab shown, untouched tabs deep-equal, only
+delete removes a tab), the session (undo and redo through every state,
+the 100-step cap, a session across tabs saved whole, import then undo).
+`theme.test.ts`: the contrast of every accent in both schemes from
+`theme.css`, accents touching nothing else, the density tokens and the
+coarse-pointer rule, the stored choices. `shortcuts.test.ts`: the keys,
+the guards, `g` against the monitor's digits, the imports; `Shell.test.ts`:
+every printable key alone, after `g` and with Shift, idle, printing and
+faulted, sends no request. The browser checks: `web/README.md`.
+
+### Fix round of stage 4
+
+From the review (`web-ui-shots/stage4/REVIEW.md`; per finding in
+`FIXES.md` beside it).
+
+- **Import Apply** (finding 1). The plan keeps the read file; Apply
+  merges it again into the draft or the document as it is then
+  (`LayoutStore.applyImport`). If that adds, replaces or leaves out
+  other tabs than the preview said, or shows a different number of tabs
+  more or fewer, nothing is applied and the new preview is shown, to be
+  asked again. An edit made after the preview, or a layout another
+  browser tab saved, is never overwritten by a stale result. The
+  import question names the plan by a number: it held the plan object
+  before, which Svelte's state made a proxy, so the question was
+  withdrawn as soon as it was armed (found by the new test).
+- **Changed in another tab** (findings 1 and 3). A `storage` event
+  during an edit session puts a line under the edit bar. Save then asks
+  through `AskLine` (no native `confirm()`: it blocked the page, the
+  stop with it): Keep mine (replaces theirs), Take theirs (asks again,
+  then drops the session and shows theirs), or Export mine first (a
+  file; the question stays). Over a newer stored version: Keep mine or
+  Export mine first. Cancel reloads the stored layout. eslint's
+  `no-alert` fails the build on any `alert`, `confirm` or `prompt`.
+- **Keys** (finding 2). Esc in the console line first drops a line
+  recalled from the history (back to what was typed) or the completion
+  candidates, then leaves the line (the focus back on the page, where
+  keys are shortcuts again and none sends). The focused line has a
+  2 px accent ring, and a line under it says "Typing to the printer:
+  Enter sends the line; Esc leaves it", or for a recalled line "From
+  the history: Enter sends this line to the printer; Esc drops it".
+  Enter on a recalled line still sends. The property, as tested in
+  jsdom (`Shell.test.ts`, real typing into whatever has the focus, a
+  real Console panel) and in Chromium (`estop-check.mjs`): no shortcut
+  sends a request; `/` only moves the focus; text typed into the
+  console after `/` and Enter is a console command like any other.
+  The help box and the settings say so.
+- **Placement** (finding 4). Every panel added (library, Duplicate,
+  Copy to tab) goes through `placeNew`: fitted to the grid first, then
+  the first free place for that size. A grid move or resize is fitted
+  and settled. No operation stores an overlap.
+- **Limits** (findings 6 and 7). `parseLayout` refuses a text over
+  512 kB or nested deeper than 64 levels before parsing it (a stored
+  one is kept, as any unreadable text). A panel starts at most on row
+  12,800 (64 panels of the tallest, 200 rows); a row or column change
+  that would push panels further packs them upwards and the edit bar
+  says so ("they were moved up to fill the gaps").
+- **Appearance** (findings 8 to 10, note 14). The edit bar's and grid
+  fields' labels use `--text-2` (AA on every accent's tint; the grid
+  fields' error sits on its own surface); `theme.test.ts` reads every
+  text colour the edit bar and the tab strip draw on the tint from the
+  components and measures it in every accent and scheme. Compact no
+  longer sets `--bar-h` and the top bar's insets are fixed, so the
+  stop's box is the same in both densities and every accent; on a
+  coarse pointer the stop is 40 px high. `public/theme-boot.js`, a
+  classic script in `<head>` (a file: no inline script), puts the
+  stored scheme, accent, density and motion on `<html>` before the
+  first paint; a test checks it agrees with `Theme.apply()`.
+- **Rail** (finding 11). A tab name takes at most two lines in the left
+  rail, then an ellipsis; the whole name is the tab's title.
+- **Edit mode while printing.** Entering edit mode, Save and Cancel
+  remount no panel (a typed line, an armed question, an upload and a
+  calibration's controls live on; a question armed before is never
+  answered by them). A panel type may say it is busy
+  (`PanelDef.busy`): the Calibration panel, while an eddy probe session
+  is open or a resonance measurement runs, is not removed; the frame
+  says why ("Not removed: …. End it first").
+- **Left as built.** Fit rows still take a fit tab as 720 px high (note
+  13: the panels of a shorter window are smaller than their designed
+  minimum in pixels and scroll inside; the rows follow the window by
+  design). Shortcuts stay on by default with the off switch (note 15:
+  the user's decision).
+
+Tests added: `session.test.ts` (the review's fuzz, 300 seeds × 80
+steps of whole sessions with panel steps, on-grid, limits and overlap
+checked after each), panel steps in the `doc-ops.test.ts` property test
+(120 seeds), a test per finding in `doc-ops.test.ts`,
+`frame.svelte.test.ts` (the save question, the import preview and its
+re-ask, edit mode while printing, the busy Calibration panel),
+`Shell.test.ts` (the key property), `ConsolePanel.test.ts` (Esc),
+`theme.test.ts` (text on the tint, the compact values, the bar, the
+boot script).

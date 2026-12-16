@@ -334,6 +334,18 @@ run on hardware.
   from `/api/auth` never disables the stop). Component tests and the browser checks against `--sim`
   daemons and a replay; not viewed on a real printer. The proposal's
   section 18.
+  Stage 4 (K-847) is built on its own branch (`web-ui-s4`, stacked on
+  `web-ui-s3`), not landed, in review: tabs the user makes (add with a
+  starting grid, rename, icon, duplicate, move, delete; shipped tabs
+  hidden, never deleted), panel sizes scaled to each tab's grid, one
+  undoable edit session across tabs, layout export, import with a
+  preview, restore; accents, density and reduced motion; keyboard
+  shortcuts, none of which sends a request. Review fix round done
+  (import merged at Apply, the save question in the page, Esc leaves
+  the console line, no stored overlap, the stop's box fixed across
+  densities). Component tests and the browser checks against `--sim`
+  daemons and a replay; not viewed on a real printer. The proposal's
+  section 19.
 
 * **Driver table**. All four slices are
   built: the `socket-modules` build option from the steppers' socket

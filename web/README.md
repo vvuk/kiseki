@@ -434,6 +434,99 @@ shipped Calibrate tab is it alone with fit rows, 8);
 `#/calibration?section=resonance` opens that section, and a later
 `hashchange` is followed.
 
+### Tabs, edit mode and layout files (stage 4)
+
+Tabs are the user's: the pure operations on the document are in
+`src/lib/panels/doc-ops.ts` (each returns `{ ok, doc }` or `{ ok:
+false, why }` and never changes its input): add (a name, an icon from
+`TAB_ICONS`, a grid from `GRID_PRESETS` or custom), rename, icon,
+grid, duplicate, delete, move, show, restore the shipped tab or all of
+them, duplicate a panel, copy a panel to another tab, and the import
+plan. Names: 1..32 characters, no control characters, unique after
+trim, NFC and case folding (`tabNameWhy`). Ids come from the name once
+(`newTabId`: a slug, unique, never a shipped or reserved id) and never
+change, so `#/<id>` and `#/t/<id>` keep working; the stage 1
+addresses (`#/control`, `#/monitor`, `#/calibration`) still lead to
+their tabs. A shipped tab (Dashboard, Monitor, Calibrate) is hidden
+(`hidden: true`), never deleted: every document keeps it, its address
+still shows it, and the Tab menu shows it again. At most 16 tabs,
+hidden ones counted; the last tab shown cannot go.
+
+A panel type's sizes are given in cells of the reference grid (12
+columns of 88 px rows, gap 12) and scaled to the tab's grid
+(`cellsFor`): the width as a share of the columns, the height in
+pixels. A row height change scales the panels' rows the same way
+(`refit`); one that would push a panel below row 12,800 (`Y_MAX`: 64
+panels of the tallest, 200 rows) packs them upwards and says so. Every
+new panel (library, Duplicate, Copy to tab, the last with its size
+scaled from its tab's grid by `scaleSize`) goes through `placeNew`:
+fitted first, then the first free place for that size in reading order
+(`placeFree`), else below the others; a grid move is fitted and
+settled. No operation stores an overlap (`session.test.ts` fuzzes whole
+sessions).
+
+Edit mode is one session over the whole document
+(`store.svelte.ts`: `draftDoc`, the undo and redo stacks, at most
+100 steps): it stays open across tab switches, `Save` writes every tab
+of it, `Cancel` with changes asks first, and leaving the page with
+changes asks the browser's question (`beforeunload`). Undo and redo:
+the buttons, `Ctrl+Z`, `Ctrl+Shift+Z` and `Ctrl+Y` (not in a field, not
+with a menu or a question open). `EditBar.svelte` follows the mockup:
+the tab's icon and name, `GridFields.svelte` (columns stepper, fixed or
+fit rows, gap; applied on change; Cancel restores the document exactly,
+warnings name a panel the grid makes smaller than its type wants), tabs
+left or top, then undo, redo, Panels, the Tab menu (name and icon,
+duplicate, move, restore or empty, hide or delete, the hidden tabs),
+Layout file, Cancel and Save. Deleting asks through `AskLine`, naming
+the tab and its panel count; the page then shows the tab's neighbour.
+`TabDialog.svelte` is the New tab and Name and icon box;
+`TabStrip.svelte` the rail, the top strip (both scroll; tabs drag to
+reorder in edit mode) and, under 900 px, the bottom bar with the first
+four tabs and More. The library (`Library.svelte`) has a search; an
+empty tab offers "Add panels"; a panel's copy menu in edit mode
+duplicates it or copies it to another tab.
+
+`LayoutFiles.svelte` (the edit bar's Layout file, and the settings'
+Layout section): export this tab or every tab as a file, copy the text,
+import a file or pasted text (at most 512 kB and 64 levels of nesting,
+checked before parsing) through a preview listing the tabs it adds and
+replaces by name, each with its panel count and whether it is hidden,
+and the tabs shown before and after (a file that leaves no tab shown is
+refused). It is applied, after a question, as one undoable step of the
+edit session (nothing is stored before Save), merged again into the
+layout as it is then: if that now does something else than the preview
+said, nothing is applied and the new preview is asked again. A layout
+another browser tab saves during the session is said under the edit
+bar; Save then asks through `AskLine` (keep mine, take theirs, export
+mine first; never the browser's `confirm`, which eslint's `no-alert`
+refuses anywhere), and Cancel shows theirs. Also:
+restore this tab's or every shipped tab, and the text kept before a
+repair (download, or preview it as an import). An import merges: a tab
+of the file replaces the tab with its id or is added; tabs not in the
+file stay. It says that layouts are kept in this browser only.
+
+### Keyboard shortcuts
+
+`src/lib/shell/shortcuts.ts`, installed by `Shell.svelte` on `window`
+in the capture phase: `g` then `1`..`9` goes to that tab, `e` enters
+edit mode (and leaves it when nothing changed), `,` opens the settings,
+`/` puts the focus in the tab's console line, `d` switches the scheme,
+`?` opens the Keyboard box (`KeysHelp.svelte`). No shortcut sends a
+request: there is no shortcut to stop, pause, cancel, home or heat; `/`
+only moves the focus, and text typed into the console line and sent
+with Enter is a console command like any other. In the line, Esc first
+drops a line recalled from the history (or the completion candidates),
+then leaves the line; the focused line has a 2 px ring and a line
+under it saying Enter sends. `Shell.test.ts` types every key into
+whatever has the focus after each shortcut; `estop-check.mjs` does the
+same in Chromium. The
+module imports only `src/lib/keys.ts` (the rule of when a key may act,
+shared with the monitor: no Ctrl, Alt or Cmd, not in a field, no menu,
+dialog or question open). The monitor's keys (`1`..`4`, space, `p`,
+`-`, Esc) keep working: a digit is a tab only right after `g` (within
+1.5 s), and is then taken before the monitor sees it. The setting
+`kiseki.shortcuts` (`off`) turns them off.
+
 ### The emergency stop and overlays
 
 The stop must take the first click (and Enter or Space) whatever is
@@ -536,6 +629,29 @@ Level Z (homed, idle), and its minimum-size title pass reads every type
 from the registry, the monitor types, Bed mesh, Input shaper and
 Calibration included.
 
+Stage 4 added: `estop-check.mjs` with the New tab box, a tab's name
+and icon box, the Keyboard box, the layout file box showing an import
+preview and a tab's delete question open, and a tab held mid drag in
+the strip (Enter on the stop, then a click: one frame each). Its fix
+round: with the focus on the page every single key, and `/` Esc text
+Enter, send no request frame (`/` focuses the console line with a 2 px
+ring, Esc leaves it); another tab of the browser saves during an edit,
+Save asks in the page (no browser dialog) and the stop takes one click
+with that question open; the stop's box is identical in both densities
+and every accent at 1440 and 390 px, 40 px high on a coarse pointer.
+`layout-check.mjs` in the fix round: a panel copied from a 2-column tab
+of 500 px rows into a hole of the Dashboard is stored as shown, without
+an overlap, and a reload repairs nothing; a 32-character tab name takes
+at most two lines in the left rail.
+`layout-check.mjs`: a tab made in the page (New tab, its empty state,
+three panels from the library, Save, a reload drawn as stored), renamed
+and moved left, deleted through its question (the page shows its
+right-hand neighbour), Undo, Save and a reload; `#/t/<id>` and the old
+`#/control`. `confirm-check.mjs`: a tab's Delete double clicked,
+clicked again after the guard and Enter held on it: the tab stays and
+no frame is sent. Edit mode's Cancel asks when something changed: the
+scripts answer it (`cancelEdit`).
+
 `estop-check.mjs` also covers the Dashboard: a panel's menu open, a
 panel maximised under the fault banner (and following it as the fault
 goes and comes back), edit mode with the library open, and a panel held
@@ -595,7 +711,24 @@ existing pages' variables (`--surface`, `--border`, `--text-2`, `--dev-N`,
 keep their meaning. The scheme follows the system unless the settings
 menu chose one (`src/lib/theme.svelte.ts`, `localStorage`
 `kiseki.theme`); canvas code reads colours with `cssVar`, `devColor` and
-`serColor` and redraws when `theme.version` moves. The base rules sit in
+`serColor` and redraws when `theme.version` moves. Stage 4 adds, each
+an attribute on `<html>` kept in `localStorage`: an accent
+(`data-accent`, `kiseki.accent`: blue, the default, violet, teal,
+magenta, slate; the four `--accent*` tokens per scheme, nothing else:
+no heater, state or fault colour and not the stop; the busy state has
+its own `--busy`), a density (`data-density="compact"`,
+`kiseki.density`: control height, spacing and type, never the top
+bar's height or insets, so the stop does not move; on a coarse pointer
+controls and the stop are 40 px) and motion (`data-motion`, `kiseki.motion`:
+follow the system's reduced motion, or reduce, or full). Their
+contrast is computed in `src/lib/theme.test.ts` from `theme.css`
+itself (WCAG 2: accent text 4.5:1 on every surface, the accent's own
+text 4.5:1, the accent as a mark 3:1), and every text colour the edit
+bar and the tab strip draw on the accent's tint, read from those
+components. `public/theme-boot.js` (a classic script in `<head>`, a
+file: no inline script) sets the same attributes from `localStorage`
+before the first paint. The settings' Appearance
+section sets them, with a preview. The base rules sit in
 Tailwind's `base` layer, so a utility class wins over them; a Svelte
 component's scoped style (unlayered) wins over a utility on the same
 element.
