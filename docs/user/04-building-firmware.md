@@ -263,8 +263,10 @@ function's stack frame after the link (`fw/check-stack-frames.sh`): its
 stack sits below the firmware's data, and a frame larger than the
 reserved range below the chip's RAM could let a stack overflow go
 unnoticed. A frame over the budget fails the build, and `flash` with
-it. The check needs the Rust toolchain's LLVM tools; without them the
-build fails and says so: `rustup component add llvm-tools`.
+it. From a release package a passing check prints nothing; a failing one
+prints on stderr what went wrong (for a frame over the budget, with the
+largest frames). The check needs the Rust toolchain's LLVM tools; without
+them the build fails and says so: `rustup component add llvm-tools`.
 
 ## Checking a board file
 

@@ -970,7 +970,10 @@ linked ELF and fails the build, and so `flash`, when it fails; `plan`
 says `checks: stack frames after the link`. It needs `llvm-objdump`,
 `llvm-nm` and `llvm-readobj`: on PATH or the Rust toolchain's
 (`rustup component add llvm-tools`); without them the build fails with
-that command in its message, it never skips the check. `clippy` links
+that command in its message, it never skips the check. From a checkout the
+check prints its largest frames; `ks-fw` from a release package passes
+`--quiet`, so a pass prints nothing and a failure prints the whole report
+on stderr (K-885). `clippy` links
 nothing and checks nothing; `flash --elf FILE` (and a saved image) builds
 nothing and does not check the file. Why and what it checks: "Sovol Zero toolhead
 (STM32F103)" below.

@@ -16,7 +16,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 printf '#!/bin/sh\ncat "%s/dis"\n' "$tmp" >"$tmp/objdump"
-printf '#!/bin/sh\ncat "%s/nm"\n' "$tmp" >"$tmp/nm-tool"
+# The warning: a tool's stderr, which --quiet must capture too.
+printf '#!/bin/sh\necho "llvm-nm: warning: fake" >&2\ncat "%s/nm"\n' "$tmp" >"$tmp/nm-tool"
 printf '#!/bin/sh\necho "  Name: .kiseki_stack (42)"\n' >"$tmp/readobj"
 printf '#!/bin/sh\necho "  Name: .data (42)"\n' >"$tmp/readobj-none"
 chmod +x "$tmp/objdump" "$tmp/nm-tool" "$tmp/readobj" "$tmp/readobj-none"
@@ -209,6 +210,41 @@ NOTAIL=1 case_ 'a disassembly without Reset and HardFault is refused' 2 'no code
  8000100:      	bx	lr
 EOF
 
+# --quiet: a pass prints nothing; a failure prints what the plain run
+# prints, all on stderr, with the same exit status.
+quiet_() {
+    rc=0
+    OBJDUMP="$tmp/objdump" NM="$tmp/nm-tool" READOBJ="$tmp/readobj" \
+        sh "$here/check-stack-frames.sh" --quiet image.elf >"$tmp/quiet-stdout" 2>"$tmp/quiet" || rc=$?
+    if [ "$rc" -eq "$2" ] && [ ! -s "$tmp/quiet-stdout" ] && cmp -s "$tmp/quiet" "$3"; then
+        echo "check-stack-frames-test: ok $1 (exit $rc)"
+    else
+        echo "check-stack-frames-test: FAIL $1: exit $rc, expected $2"
+        sed 's/^/    /' "$tmp/quiet-stdout" "$tmp/quiet"
+        failed=1
+    fi
+}
+case_ 'a passing image' 0 'largest frames' <<'EOF'
+08000100 <a::ok>:
+ 8000100:      	push	{r7, lr}
+EOF
+quiet_ 'quiet: a pass prints nothing' 0 /dev/null
+case_ 'a failing image' 1 'largest frames' <<'EOF'
+08000100 <a::big>:
+ 8000100:      	push	{r7, lr}
+ 8000102:      	subw	sp, sp, #0xc04
+EOF
+quiet_ 'quiet: a failure prints the full report' 1 "$tmp/out"
+rc=0
+OBJDUMP="$tmp/objdump" NM="$tmp/nm-tool" READOBJ="$tmp/readobj" \
+    sh "$here/check-stack-frames.sh" --quiet image.elf >&- 2>&- || rc=$?
+if [ "$rc" -eq 1 ]; then
+    echo "check-stack-frames-test: ok quiet: closed output keeps the exit status"
+else
+    echo "check-stack-frames-test: FAIL quiet: closed output: exit $rc, expected 1"
+    failed=1
+fi
+
 # No LLVM tool on PATH and no rustc: exit 3 (cargo fw build names the fix).
 mkdir "$tmp/bin"
 for t in sh dirname mktemp rm cat awk sort grep; do
@@ -220,6 +256,16 @@ if [ "$rc" -eq 3 ] && grep -q 'rustup component add llvm-tools' "$tmp/out"; then
     echo "check-stack-frames-test: ok a missing LLVM tool (exit 3)"
 else
     echo "check-stack-frames-test: FAIL a missing LLVM tool: exit $rc, expected 3"
+    sed 's/^/    /' "$tmp/out"
+    failed=1
+fi
+
+rc=0
+PATH="$tmp/bin" "$tmp/bin/sh" "$here/check-stack-frames.sh" --quiet image.elf >"$tmp/out" 2>&1 || rc=$?
+if [ "$rc" -eq 3 ] && grep -q 'rustup component add llvm-tools' "$tmp/out"; then
+    echo "check-stack-frames-test: ok quiet: a missing LLVM tool (exit 3)"
+else
+    echo "check-stack-frames-test: FAIL quiet: a missing LLVM tool: exit $rc, expected 3"
     sed 's/^/    /' "$tmp/out"
     failed=1
 fi

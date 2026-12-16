@@ -6,8 +6,10 @@
 # Stack frame guard for the images with the stack below the statics
 # (K-618: the STM32F103), no hardware needed.
 #
-# Usage: fw/check-stack-frames.sh <ELF>. `cargo fw` runs it on every
-# image it links whose chip has that layout (`kiseki-fwbuild`, `run.rs`;
+# Usage: fw/check-stack-frames.sh [--quiet] <ELF>. --quiet (`ks-fw` from
+# a release package): a pass prints nothing, a failure everything on
+# stderr, same exit status.
+# `cargo fw` runs it on every image it links whose chip has that layout (`kiseki-fwbuild`, `run.rs`;
 # so scripts/check-fw.sh, which builds through it, and every `--flash`
 # get it too), and fails the build when it fails. Exit 0 pass, 1 a frame
 # over budget or not parsed, 2 not such an image or no code seen, 3 an
@@ -80,8 +82,15 @@
 # Changing a budget: only with the arithmetic above (and the reserved
 # range of the part, if another chip gets this layout).
 set -eu
-if [ $# -ne 1 ]; then
-    echo "usage: $0 <ELF> (an image with the stack below the statics; cargo fw build runs it)" >&2
+if [ $# -eq 2 ] && [ "$1" = --quiet ]; then
+    rc=0
+    out=$(sh "$0" "$2" 2>&1) || rc=$?
+    # `|| :`: a closed stderr must not replace the exit status.
+    [ "$rc" -eq 0 ] || printf '%s\n' "$out" >&2 || :
+    exit "$rc"
+fi
+if [ $# -ne 1 ] || [ "$1" = --quiet ]; then
+    echo "usage: $0 [--quiet] <ELF> (an image with the stack below the statics; cargo fw build runs it)" >&2
     exit 2
 fi
 ELF=$1

@@ -96,15 +96,20 @@ pub const PACKAGE_TARGET_DIR: &str = "fw-target";
 pub fn target_dir(repo: &Path) -> Result<PathBuf, String> {
     let reported = cargo_target_dir(repo)?;
     let exe = std::env::current_exe().ok();
-    let packaged = crate::plan::package_root(exe.as_deref())
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .is_some_and(|p| p == repo);
     Ok(package_target(
         repo,
         reported,
-        packaged,
+        packaged(repo, exe.as_deref()),
         &kiseki_config::data_dir(),
     ))
+}
+
+/// Whether the tree at `repo` (canonical) is the release package the binary
+/// `exe` runs from.
+fn packaged(repo: &Path, exe: Option<&Path>) -> bool {
+    crate::plan::package_root(exe)
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .is_some_and(|p| p == repo)
 }
 
 /// The target directory of the tree at `repo` given the one cargo reports:
@@ -213,16 +218,25 @@ pub fn stamp(elf: &Path) -> Result<String, String> {
 /// tool (`fw/llvm-tools.sh`).
 const FRAME_CHECK_NO_TOOL: i32 = 3;
 
+/// The command of [`check_stack_frames`] for the binary `exe`.
+fn stack_check(repo: &Path, exe: Option<&Path>, elf: &Path) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.arg(repo.join("fw/check-stack-frames.sh"))
+        .args(packaged(repo, exe).then_some("--quiet"))
+        .arg(elf)
+        .current_dir(repo.join("fw"));
+    cmd
+}
+
 /// The stack frame check of an image with the stack below the statics
 /// (K-618): `fw/check-stack-frames.sh` on the linked ELF. Its output goes
-/// to the terminal; any failure, a missing tool included, fails the build
-/// (and so `flash`): it is never skipped.
+/// to the terminal (in a release package only when it fails, K-885); any
+/// failure, a missing tool included, fails the build (and so `flash`): it
+/// is never skipped.
 fn check_stack_frames(repo: &Path, elf: &Path) -> Result<(), String> {
     let script = repo.join("fw/check-stack-frames.sh");
-    let status = Command::new("sh")
-        .arg(&script)
-        .arg(elf)
-        .current_dir(repo.join("fw"))
+    let exe = std::env::current_exe().ok();
+    let status = stack_check(repo, exe.as_deref(), elf)
         .status()
         .map_err(|e| format!("cannot run {}: {e}", script.display()))?;
     match status.code() {
@@ -244,6 +258,33 @@ fn check_stack_frames(repo: &Path, elf: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// K-885: only the tree of the package the binary runs from.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn only_the_binarys_own_package_is_packaged() {
+        let dir = std::env::temp_dir().join(format!("kiseki-packaged-{}", std::process::id()));
+        for d in ["bin", "fw", "configs"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("fw/Cargo.toml"), "").unwrap();
+        let root = std::fs::canonicalize(&dir).unwrap();
+        let exe = dir.join("bin/ks-fw");
+        assert!(packaged(&root, Some(&exe)));
+        // A checkout's binary: no fw/ beside it.
+        assert!(!packaged(&root, Some(&dir.join("target/debug/ks-fw"))));
+        // Another tree than the package's.
+        assert!(!packaged(Path::new("/elsewhere"), Some(&exe)));
+        // And the check is run quiet exactly there.
+        let quiet = |exe: &Path| {
+            stack_check(&root, Some(exe), Path::new("image.elf"))
+                .get_args()
+                .any(|a| a == "--quiet")
+        };
+        assert!(quiet(&exe));
+        assert!(!quiet(&dir.join("target/debug/ks-fw")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// K-853 review finding 4: only a package's cargo default moves.
     #[test]
