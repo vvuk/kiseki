@@ -22,6 +22,7 @@
 // a layout saved meanwhile from another browser tab is replaced only once
 // the user says so (`save(true)`). A write the browser refuses (storage
 // full or off) is reported and edit mode stays open.
+import { stripCameraSecrets, stripSecretsText } from './camera/camera';
 import { getContext, setContext } from 'svelte';
 import { LAYOUT_MAX_CHARS, PANELS_MAX, cellsFor, settle, validPanel, defaultLayout, emptyTab, shippedTab, freshId, layoutText, parseLayout, placeNew, withView, type GridSpec, type Known, type LayoutDoc, type PanelPlace, type Size, type TabLayout } from './layout';
 import { oneTabDoc, planImport, restoreShippedTab, samePlan, setTabGrid, type Done, type ImportPlan } from './doc-ops';
@@ -381,13 +382,16 @@ export class LayoutStore {
    *  while it is not the one in use (unreadable or newer). With `tabId`,
    *  that tab alone. */
   exportText(tabId?: string): string {
+    // A camera's user name and password stay in this browser
+    // (`stripCameraSecrets`): an export may be shared.
+    const out = (d: LayoutDoc) => layoutText(stripCameraSecrets(d).doc);
     if (tabId) {
       const one = oneTabDoc(this.shown, tabId);
-      return layoutText(one ?? this.shown);
+      return out(one ?? this.shown);
     }
-    if (this.draftDoc) return layoutText($state.snapshot(this.draftDoc) as LayoutDoc);
-    if (this.storedUnused && this.storedText !== null) return this.storedText;
-    return layoutText(this.doc);
+    if (this.draftDoc) return out($state.snapshot(this.draftDoc) as LayoutDoc);
+    if (this.storedUnused && this.storedText !== null) return stripSecretsText(this.storedText);
+    return out(this.doc);
   }
 
   /** Read an imported text: why it cannot be used, or what merging it

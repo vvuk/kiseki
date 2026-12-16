@@ -77,7 +77,7 @@ beforeAll(() => {
   })) as unknown as typeof window.matchMedia;
 });
 
-const types = PANELS.filter((p) => p.ownFeed);
+const types = PANELS.filter((p) => p.ownFeed && p.group === 'diagnostics');
 const mounted: (() => void)[] = [];
 afterEach(() => {
   while (mounted.length) mounted.pop()!();

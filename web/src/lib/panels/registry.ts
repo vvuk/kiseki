@@ -422,6 +422,21 @@ export const PANELS: PanelDef[] = [
   },
 ];
 
+// The Camera (stage 5): its own chunk; several allowed; no objects.
+PANELS.push({
+  type: "camera",
+  title: "Camera",
+  group: "machine",
+  load: () => import("./camera/CameraPanel.svelte"),
+  sizes: { basic: s(4, 4), advanced: s(4, 4), min: s(2, 2) },
+  hasAdvanced: false,
+  defaults: {},
+  want: {},
+  available: always,
+  ownFeed: true,
+  blurb: "A camera's stream or snapshot from an address you give",
+});
+
 /** Heights on a phone (`PanelDef.phone`; K-859): what fills its box gets
  *  a body high enough to read (a chart about 200 px, a stack of them
  *  more); logs and lists are capped and scroll inside; the rest is as
@@ -442,6 +457,7 @@ export const PHONE: Record<string, NonNullable<PanelDef["phone"]>> = {
   "monitor-events": { cap: 420 },
   "monitor-hostcost": { fill: 240 },
   bedmesh: { fill: 420 },
+  camera: { fill: 260 },
 };
 for (const p of PANELS) if (PHONE[p.type]) p.phone = PHONE[p.type];
 

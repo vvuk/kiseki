@@ -502,7 +502,7 @@ for (const width of [1440, 390]) {
 // console line). (b) The save-conflict question (finding 3: no native
 // `confirm`): open, the stop one click. (c) The stop's box is the same in
 // both densities and every accent, at 1440 and 390 (finding 9); at 390
-// it is at least 40 px tall on a coarse pointer and 38 px otherwise
+// it is at least 44 px tall (stage 5) on a coarse pointer and 38 px otherwise
 // (finding 10).
 {
   console.log('-- stage 4 fix round: keys, the save question, the stop box');
@@ -601,7 +601,7 @@ for (const width of [1440, 390]) {
         height = b?.height ?? 0;
         await c.close();
       }
-    const min = touch ? 40 : 38;
+    const min = touch ? 44 : 38;
     check(boxes.size === 1 && height >= min, `the stop at ${w} px${touch ? ', coarse pointer' : ''}: one box in both densities and 5 accents (${[...boxes].join(' | ')}), ${height} px tall (at least ${min})`);
   }
 }

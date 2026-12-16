@@ -417,7 +417,7 @@ describe('Dashboard', () => {
       const order = d.qa('panel').map((p) => p.dataset.id);
       expect(order).toEqual(readingOrder(defaultDashboard().panels).map((p) => p.id));
       const body = (type: string) => d.target.querySelector<HTMLElement>(`[data-type="${type}"] .body`)!;
-      expect(body('console').style.height).toBe(`${PHONE.console.fill}px`);
+      expect(body('console').style.height).toBe(`${(PHONE.console as { fill: number }).fill}px`);
       expect(body('files').style.maxHeight).toBe(`${(PHONE.files as { cap: number }).cap}px`);
       expect(body('job').style.height).toBe('');
       expect(d.qa('panel-fold')).toHaveLength(order.length);

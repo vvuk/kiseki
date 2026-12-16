@@ -318,30 +318,6 @@
   .name[aria-invalid='true'] {
     border-color: var(--fault);
   }
-  .seg {
-    display: inline-flex;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    overflow: hidden;
-    background: var(--surface);
-  }
-  .seg button {
-    height: calc(var(--control-h) - 4px);
-    padding: 0 11px;
-    border: 0;
-    background: transparent;
-    color: var(--text-2);
-    font: 500 var(--f-sm) var(--font);
-    cursor: pointer;
-  }
-  .seg button + button {
-    border-left: 1px solid var(--border);
-  }
-  .seg button[aria-checked='true'] {
-    background: var(--accent);
-    color: var(--accent-fg);
-    font-weight: 600;
-  }
   /* The actions wrap as one group, at the right. */
   .acts {
     display: inline-flex;
