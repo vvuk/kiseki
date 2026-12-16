@@ -47,7 +47,7 @@ describe('layout document', () => {
 
   it('round-trips its own text', () => {
     const p = parseLayout(layoutText(defaultLayout()), known);
-    expect(p).toEqual({ kind: 'ok', doc: defaultLayout(), problems: [] });
+    expect(p).toEqual({ kind: 'ok', doc: defaultLayout(), problems: [], filled: [] });
   });
 
   it('clamps the grid settings into their ranges', () => {
@@ -360,20 +360,26 @@ describe('layout store and edit mode', () => {
     const l = new LayoutStore(known, mem());
     l.edit('dashboard');
     l.setGrid({ columns: 6, rows: { mode: 'fixed', px: 88 }, gap: 12 });
-    // Halved: Job 0+4 and Temperatures 4+5 become 0+2 and 2+3; Job is
-    // held at its minimum width (3), so Temperatures, overlapping it now,
-    // goes below it.
+    // Halved: Job 0+4 and Temperatures 4+5 become 0+2 and 2+3; a type's
+    // minimum is scaled to the grid too (stage 4: Job's 3 of 12 columns is
+    // 2 of 6), so they stay side by side.
     const [job, temps] = l.draft!.panels.slice(0, 2);
     expect([job, temps].map(({ x, w }) => [x, w])).toEqual([
-      [0, 3],
+      [0, 2],
       [2, 3],
     ]);
-    expect(temps.y).toBe(job.y + job.h);
+    expect(temps.y).toBe(job.y);
     l.setGrid({ columns: 4, rows: { mode: 'fixed', px: 88 }, gap: 12 });
     for (const p of l.draft!.panels) expect(p.x + p.w).toBeLessThanOrEqual(4);
+    // A size in cells of 12 columns: 7 of 12 is 3 of 4.
     const p = l.add('job', { w: 7, h: 6 })!;
-    expect(p).toMatchObject({ id: 'job-1', type: 'job', x: 0, w: 4, h: 6 });
-    expect(p.y).toBe(Math.max(...l.draft!.panels.filter((q) => q !== p).map((q) => q.y + q.h)));
+    expect(p).toMatchObject({ id: 'job-1', type: 'job', w: 3, h: 6 });
+    // In the first free place: it covers no other panel, and no place
+    // before it (reading order) was free.
+    const others = l.draft!.panels.filter((q) => q.id !== p.id);
+    const hits = (a: { x: number; y: number; w: number; h: number }) => others.some((q) => a.x < q.x + q.w && q.x < a.x + a.w && a.y < q.y + q.h && q.y < a.y + a.h);
+    expect(hits(p)).toBe(false);
+    for (let y = 0; y <= p.y; y++) for (let x = 0; x + 3 <= 4 && (y < p.y || x < p.x); x++) expect(hits({ x, y, w: 3, h: 6 }), `${x},${y}`).toBe(true);
   });
 
   it('never stores overlapping panels after a column change (any count, both ways)', () => {
@@ -618,7 +624,8 @@ describe('imported tabs', () => {
     expect(l.draft).toMatchObject({ id: 'garage', name: 'Garage', icon: 'activity', panels: [] });
     l.save();
     const t = stored(s).tabs as TabLayout[];
-    expect(t.map((x) => `${x.id}:${x.panels.length}`)).toEqual(['dashboard:2', 'garage:0', 'monitor:' + defaultMonitor().panels.length, 'calibrate:1']);
+    // Stage 4: an import merges (a new tab goes after this layout's).
+    expect(t.map((x) => `${x.id}:${x.panels.length}`)).toEqual(['dashboard:2', 'monitor:' + defaultMonitor().panels.length, 'calibrate:1', 'garage:0']);
   });
 
   it('importing while a tab the file lacks is edited keeps that tab as it is', () => {
@@ -628,7 +635,8 @@ describe('imported tabs', () => {
     l.importText(file([defaultDashboard(), garage]));
     l.save();
     l.edit('garage');
-    expect(l.importText(file([{ ...defaultDashboard(), panels: [] }]))).toMatch(/repairs/);
+    // The shipped tabs that reading the one-tab file adds are not the file's: no repair said, none replaced.
+    expect(l.importText(file([{ ...defaultDashboard(), panels: [] }]))).toBeNull();
     expect(l.draft).toMatchObject({ id: 'garage', panels: garage.panels.map((p) => ({ id: p.id })) });
     l.save();
     const t = stored(s).tabs as TabLayout[];

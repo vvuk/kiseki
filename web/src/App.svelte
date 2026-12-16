@@ -8,7 +8,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { auth } from './lib/auth.svelte';
   import Login from './lib/Login.svelte';
-  import { router } from './lib/router.svelte';
+  import { current as hashPath, router } from './lib/router.svelte';
   import { theme } from './lib/theme.svelte';
   import { App, provideApp } from './lib/shell/app.svelte';
   import { LayoutStore, provideLayouts } from './lib/panels/store.svelte';
@@ -36,9 +36,19 @@
   provideLayouts(layouts);
   // The tabs are the layout document's (a document without tabs shows
   // the shipped ones).
-  const routes = $derived(tabRoutes(layouts.doc.tabs.length ? layouts.doc : defaultLayout()));
+  const routes = $derived(tabRoutes(layouts.shown.tabs.length ? layouts.shown : defaultLayout()));
   const route = $derived(routeFor(routes, router.path));
   const missing = $derived(missingTab(routes, router.path));
+  // A tab that went in the edit session (deleted, an undo of its adding,
+  // Cancel): the first tab shown instead, without a "no tab" line.
+  let hadTab = $state<string | null>(null);
+  $effect(() => {
+    const m = missing;
+    if (m === null) hadTab = route.layout;
+    // Unless the page is already on its way elsewhere (a delete sets the
+    // neighbour's address before the hashchange reaches the router).
+    else if (hadTab === m && hashPath() === router.path) location.replace(`#/${route.layout}`);
+  });
   // The Temperatures chart's record: from the moment the page opened.
   heatHistory.start(app);
   // Asked at once, and again when another tab logs in or out or the page

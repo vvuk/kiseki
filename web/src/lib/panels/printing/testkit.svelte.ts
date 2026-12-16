@@ -64,7 +64,9 @@ export async function panel(type: string, over: Record<string, ObjectValue | nul
   const target = document.createElement('div');
   document.body.appendChild(target);
   const optionsSet: Record<string, unknown>[] = [];
-  const props = $state({ view, options: { ...def.defaults }, size: { w: 6, h, px: { w: 500, h: 600 } } });
+  // The body of h rows of 88 px (12 px gaps, a 40 px header); 600 px
+  // for the tall default.
+  const props = $state({ view, options: { ...def.defaults }, size: { w: 6, h, px: { w: 500, h: h && h < 6 ? h * 100 - 52 : 600 } } });
   const c = mount(def.component!, {
     target,
     props: {

@@ -40,7 +40,7 @@
   import { onDestroy, onMount, untrack } from 'svelte';
   import type { App } from '../shell/app.svelte';
   import { availHeight, rowHeight } from './fit';
-  import { readingOrder, type PanelPlace, type TabLayout } from './layout';
+  import { cellsFor, readingOrder, type PanelPlace, type TabLayout } from './layout';
   import PanelFrame from './PanelFrame.svelte';
   import { panelDef } from './registry';
 
@@ -52,6 +52,9 @@
     onremove,
     ondrop,
     onpanel,
+    onduplicate,
+    oncopy,
+    tabs = [],
   }: {
     app: App;
     tab: TabLayout;
@@ -62,6 +65,11 @@
     ondrop?: (type: string, at: { x: number; y: number }) => void;
     /** A panel's view or options changed (outside edit mode too). */
     onpanel?: (id: string, change: Partial<Pick<PanelPlace, 'view' | 'options'>>) => void;
+    /** Edit mode: a copy of a panel on this tab, or on another tab. */
+    onduplicate?: (id: string) => void;
+    oncopy?: (id: string, to: string) => void;
+    /** The other tabs (Copy to tab). */
+    tabs?: { id: string; name: string }[];
   } = $props();
 
   let el = $state<HTMLElement | null>(null);
@@ -112,7 +120,8 @@
   /** A panel's place for gridstack, from the layout. */
   function spec(p: PanelPlace) {
     const c = tab.grid.columns;
-    const min = panelDef(p.type)?.sizes.min ?? null;
+    const m0 = panelDef(p.type)?.sizes.min ?? null;
+    const min = m0 ? cellsFor(m0, tab.grid) : null;
     return { id: p.id, x: p.x, y: p.y, w: Math.min(p.w, c), h: p.h, minW: min ? Math.min(min.w, c) : 1, minH: min?.h ?? 1 };
   }
 
@@ -334,6 +343,9 @@
             maximised={max === p.id}
             onmaximise={(on) => setMax(p.id, on)}
             onremove={() => onremove?.(p.id)}
+            onduplicate={onduplicate && (() => onduplicate(p.id))}
+            oncopy={oncopy && ((to) => oncopy(p.id, to))}
+            {tabs}
             onview={(v) => onpanel?.(p.id, { view: v })}
             onoptions={(o) => onpanel?.(p.id, { options: o })}
           />

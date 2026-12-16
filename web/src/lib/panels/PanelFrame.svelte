@@ -16,6 +16,7 @@
   import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
   import Minimize2Icon from '@lucide/svelte/icons/minimize-2';
   import XIcon from '@lucide/svelte/icons/x';
+  import CopyIcon from '@lucide/svelte/icons/copy';
   import * as Menu from '$lib/ui/dropdown-menu';
   import { NO_OBJECTS } from '../api/objects';
   import { provideFault, type App } from '../shell/app.svelte';
@@ -33,6 +34,9 @@
     onremove,
     onview,
     onoptions,
+    onduplicate,
+    oncopy,
+    tabs = [],
   }: {
     app: App;
     /** Null: a type this page does not know (kept, shown as a placeholder). */
@@ -44,6 +48,10 @@
     onremove?: () => void;
     onview?: (v: 'basic' | 'advanced') => void;
     onoptions?: (o: Record<string, unknown>) => void;
+    /** Edit mode: a copy below the panels of this tab, or of tab `to`. */
+    onduplicate?: () => void;
+    oncopy?: (to: string) => void;
+    tabs?: { id: string; name: string }[];
   } = $props();
 
   const aside = new AsideSlot();
@@ -142,6 +150,18 @@
   const size = $derived({ w: place.w, h: place.h, px: { w: bw, h: bh } });
   const options = $derived({ ...(def?.defaults ?? {}), ...place.options });
   const title = $derived(def?.title ?? `Unknown panel: ${place.type}`);
+
+  // Removing a panel whose controls run something (a calibration):
+  // refused, with the reason, until it ends; the edit stays open.
+  let notRemoved = $state<string | null>(null);
+  const busy = $derived(editing && def?.busy ? def.busy(objs) : null);
+  $effect(() => {
+    if (busy === null) notRemoved = null;
+  });
+  function remove() {
+    if (busy) notRemoved = `Not removed: ${busy}. End it first (the panel's own controls), then remove the panel.`;
+    else onremove?.();
+  }
   const headId = $derived(`ph-${place.id}`);
 
   function key(e: KeyboardEvent) {
@@ -166,7 +186,22 @@
       </div>
     {/if}
     {#if editing}
-      <button class="icon" onclick={() => onremove?.()} title="Remove this panel from the tab" aria-label={`Remove ${title}`} data-testid="panel-remove">
+      {#if onduplicate || oncopy}
+        <Menu.Root>
+          <Menu.Trigger class="icon" aria-label={`${title}: copy`} data-testid="panel-edit-menu"><CopyIcon class="size-4" aria-hidden="true" /></Menu.Trigger>
+          <Menu.Content align="end" class="w-56">
+            {#if onduplicate}<Menu.Item onSelect={() => onduplicate?.()} data-testid="panel-duplicate">Duplicate on this tab</Menu.Item>{/if}
+            {#if oncopy && tabs.length}
+              <Menu.Separator />
+              <Menu.Label class="text-xs font-normal text-text-3">Copy to tab</Menu.Label>
+              {#each tabs as t (t.id)}
+                <Menu.Item onSelect={() => oncopy?.(t.id)} data-testid="panel-copy-to" data-to={t.id}>{t.name}</Menu.Item>
+              {/each}
+            {/if}
+          </Menu.Content>
+        </Menu.Root>
+      {/if}
+      <button class="icon" onclick={remove} title="Remove this panel from the tab" aria-label={`Remove ${title}`} data-testid="panel-remove">
         <XIcon class="size-4" aria-hidden="true" />
       </button>
     {:else}
@@ -192,6 +227,7 @@
       </Menu.Root>
     {/if}
   </header>
+  {#if notRemoved}<p class="notremoved" role="alert" data-testid="panel-not-removed">{notRemoved}</p>{/if}
   <div class="body" bind:clientWidth={bw} bind:clientHeight={bh}>
     {#if def && fault}
       <div class="broken" role="alert" data-testid="panel-error">
@@ -233,6 +269,13 @@
 </section>
 
 <style>
+  .notremoved {
+    margin: 0;
+    padding: 4px 10px;
+    font-size: var(--f-sm);
+    color: var(--fault);
+    background: var(--surface);
+  }
   .frame {
     /* The header's own width decides what it keeps (the view switch goes
        to the menu in a narrow panel). */

@@ -22,6 +22,9 @@ export default ts.config(
   {
     rules: {
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      // Questions go through `ask.svelte.ts` and `AskLine` only: the
+      // browser's modal dialogs block the page (the stop with it).
+      'no-alert': 'error',
     },
   },
 );

@@ -62,6 +62,9 @@ export interface TabLayout {
   icon: string;
   grid: GridSpec;
   panels: PanelPlace[];
+  /** A shipped tab put away (not in the tab strip; its address still
+   *  works). Absent: shown. */
+  hidden?: true;
   [more: string]: unknown;
 }
 
@@ -78,7 +81,14 @@ export type Known = (type: string) => { min: Size; advanced?: Size } | null;
 
 /** The outcome of reading a stored or imported text. */
 export type Parsed =
-  | { kind: "ok"; doc: LayoutDoc; problems: string[] }
+  | {
+      kind: "ok";
+      doc: LayoutDoc;
+      problems: string[];
+      /** Shipped tabs the text lacked, added by reading it (an import of
+       *  one tab does not replace them). */
+      filled?: string[];
+    }
   /** A newer version: kept as text, not interpreted. */
   | { kind: "newer"; v: number; text: string }
   /** Not a layout at all (bad JSON, wrong shape). */
@@ -213,10 +223,11 @@ export function withView(
   let next: PanelPlace = { ...p, view };
   const adv = known(p.type)?.advanced;
   if (view === "advanced" && adv) {
-    let h = Math.max(p.h, adv.h);
+    const advC = cellsFor(adv, tab.grid);
+    let h = Math.max(p.h, advC.h);
     if (tab.grid.rows.mode === "fit")
       h = Math.max(p.h, Math.min(h, tab.grid.rows.count));
-    let w = Math.min(cols, Math.max(p.w, Math.round((adv.w * cols) / 12)));
+    let w = Math.min(cols, Math.max(p.w, advC.w));
     let x = Math.min(p.x, cols - w);
     // The columns the widening adds, left and right of the panel.
     const extra = [
@@ -260,7 +271,7 @@ export function withView(
         w: r.w,
         h: r.h,
       },
-      cols,
+      tab.grid,
       known,
     );
     next = r2 ?? (rest as PanelPlace);
@@ -361,6 +372,35 @@ export function emptyTab(id: string): TabLayout {
 
 /** A tab id: a short lower-case slug (it is the tab's address, `#/<id>`). */
 export const TAB_ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const TAB_ID_MAX = 32;
+/** A tab's name: at most this many characters (after trimming). */
+export const TAB_NAME_MAX = 32;
+/** Control characters (C0, DEL, C1): never in a tab name. */
+// eslint-disable-next-line no-control-regex
+export const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** A name as compared: trimmed and case-folded. */
+export function foldName(name: string): string {
+  return name.trim().normalize("NFC").toLocaleLowerCase("en");
+}
+
+/** `name (id)` within `TAB_NAME_MAX` (the name shortened to make room),
+ *  numbered on until `taken` says no. */
+export function uniqueName(name: string, id: string, taken: (n: string) => boolean): string {
+  for (let k = 1; ; k++) {
+    const suffix = k === 1 ? ` (${id})` : ` (${id} ${k})`;
+    const room = TAB_NAME_MAX - [...suffix].length;
+    const n = room >= 1 ? `${[...name].slice(0, room).join("").trim()}${suffix}` : `${id.slice(0, TAB_NAME_MAX - 3)} ${k}`;
+    if (!taken(n)) return n;
+  }
+}
+
+/** A stored or imported name, repaired: control characters become
+ *  spaces, trimmed, at most `TAB_NAME_MAX` characters ("" when none). */
+export function cleanName(name: unknown): string {
+  if (typeof name !== "string") return "";
+  return [...name.replace(CONTROL_CHARS, " ").trim()].slice(0, TAB_NAME_MAX).join("").trim();
+}
 /** Paths that lead to a shipped tab (older pages): never another tab's id. */
 export const RESERVED_TAB_IDS = ["control", "calibration"];
 /** At most this many tabs, and panels on a tab (more are left out). */
@@ -368,6 +408,72 @@ export const TABS_MAX = 16;
 /** The shipped tabs, always in a document (never left out for the cap). */
 export const SHIPPED_TAB_IDS: readonly string[] = ["dashboard", "monitor", "calibrate"];
 export const PANELS_MAX = 64;
+/** The tallest a panel may be, in rows. */
+export const H_MAX = 200;
+/** Size `s` (cells of grid `from`) in cells of grid `to`: the same share
+ *  of the width (at least 1 column), at least the same height in px (a
+ *  fit-rows tab taken as `FIT_REF_PX` high). Identity when the grids are
+ *  the same. */
+export function scaleSize(s: Size, from: Pick<GridSpec, "columns" | "rows" | "gap">, to: Pick<GridSpec, "columns" | "rows" | "gap">): Size {
+  const w = Math.max(1, Math.min(to.columns, Math.round((s.w * to.columns) / from.columns)));
+  const px = s.h * rowPitch(from) - from.gap;
+  const h = Math.max(1, Math.min(H_MAX, Math.ceil((px + to.gap) / rowPitch(to) - 1e-9)));
+  return { w, h };
+}
+
+/** Panel `p` (its size in `tab`'s cells; its place ignored) put on `tab`
+ *  as a new one: fitted first (`validPanel`: at least its type's minimum,
+ *  within the columns), then in the first free place for that fitted size
+ *  (`placeFree`), or at `at` (a drop), where panels it lands on go down
+ *  (`settle`). The one way a panel is added (the library, Duplicate,
+ *  Copy to tab): the result never overlaps. Null: not a panel. */
+export function placeNew(
+  tab: TabLayout,
+  p: Record<string, unknown>,
+  known: Known,
+  at?: { x: number; y: number },
+): { panels: PanelPlace[]; placed: PanelPlace } | null {
+  const v = validPanel({ ...p, x: 0, y: 0 }, tab.grid, known);
+  if (!v) return null;
+  const place = at ?? placeFree(tab.panels, { w: v.w, h: v.h }, tab.grid.columns);
+  const q = validPanel({ ...v, x: place.x, y: place.y }, tab.grid, known)!;
+  const panels = settle([...tab.panels, q]);
+  return { panels, placed: panels[panels.length - 1] };
+}
+
+/** The lowest row a panel may start on: a full tab of the tallest panels
+ *  stacked in one column fits (`PANELS_MAX` x `H_MAX`), so every
+ *  arrangement the page makes is one a reload reads back unchanged
+ *  (`settle` packs the panels upwards when one would start lower). */
+export const Y_MAX = PANELS_MAX * H_MAX;
+/** The largest layout text read (a layout is a few kB; the biggest the
+ *  caps allow is far below this). */
+export const LAYOUT_MAX_CHARS = 512 * 1024;
+/** Arrays and objects nested deeper than this in a layout text are refused
+ *  before it is parsed (a layout needs 6 levels; a panel's options a few
+ *  more): a hostile file could otherwise overflow the stack of whatever
+ *  copies it. */
+export const DEPTH_MAX = 64;
+
+/** `text` nests arrays or objects deeper than `max` (strings skipped). A
+ *  linear scan, run before `JSON.parse`. */
+export function nestedDeeper(text: string, max: number): boolean {
+  let d = 0;
+  let str = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (str) {
+      if (esc) esc = false;
+      else if (c === 92) esc = true;
+      else if (c === 34) str = false;
+    } else if (c === 34) str = true;
+    else if (c === 91 || c === 123) {
+      if (++d > max) return true;
+    } else if (c === 93 || c === 125) d--;
+  }
+  return false;
+}
 
 /** The shipped layout of tab `id` (null: not a shipped tab). */
 export function shippedTab(id: string): TabLayout | null {
@@ -411,6 +517,10 @@ export function parseLayout(
   known: Known,
   migrations: Record<number, Migration> = MIGRATIONS,
 ): Parsed {
+  if (text.length > LAYOUT_MAX_CHARS)
+    return { kind: "bad", why: `larger than ${LAYOUT_MAX_CHARS / 1024} kB, the most a layout may be`, text };
+  if (nestedDeeper(text, DEPTH_MAX))
+    return { kind: "bad", why: `nested deeper than ${DEPTH_MAX} levels`, text };
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -432,7 +542,6 @@ export function parseLayout(
   const problems: string[] = [];
   const tabs: TabLayout[] = [];
   const tabIds = new Set<string>();
-  const names = new Set<string>();
   m.tabs.forEach((t, i) => {
     const tab = validTab(t, i, known, problems);
     if (!tab) return;
@@ -450,32 +559,43 @@ export function parseLayout(
       problems.push(`tab ${tab.id}: more than ${TABS_MAX} tabs (the shipped ${SHIPPED_TAB_IDS.length} and ${TABS_MAX - SHIPPED_TAB_IDS.length} others), left out`);
       return;
     }
-    // A tab that is not shipped never takes a shipped tab's (or an
-    // earlier tab's) name: two "Monitor" tabs could not be told apart.
-    const shippedName = SHIPPED_TAB_IDS.map((id) => shippedTab(id)!).find((x) => x.id !== tab.id && x.name.toLowerCase() === tab.name.toLowerCase());
-    if (names.has(tab.name.toLowerCase()) || shippedName) {
-      problems.push(`tab ${tab.id}: the name ${tab.name} is taken, shown as ${tab.name} (${tab.id})`);
-      tab.name = `${tab.name} (${tab.id})`;
-    }
-    names.add(tab.name.toLowerCase());
     tabIds.add(tab.id);
     tabs.push(tab);
   });
-  // A shipped tab the document lacks comes back (no control removes one;
-  // links such as "Open calibration" lead to them): the Dashboard first,
-  // the others after the document's own.
+  // A shipped tab the document lacks comes back (no control removes one:
+  // a shipped tab is hidden, never deleted; links such as "Open
+  // calibration" lead to them): the Dashboard first, the others after the
+  // document's own.
+  const filled: string[] = [];
   for (const id of SHIPPED_TAB_IDS) {
     if (tabIds.has(id)) continue;
-    const t = shippedTab(id)!;
-    if (names.has(t.name.toLowerCase())) {
-      const other = tabs.find((x) => x.name.toLowerCase() === t.name.toLowerCase())!;
-      other.name = `${other.name} (${other.id})`;
-    }
     problems.push(`tab ${id}: missing, the shipped one added`);
-    if (id === "dashboard") tabs.unshift(t);
-    else tabs.push(t);
+    filled.push(id);
+    if (id === "dashboard") tabs.unshift(shippedTab(id)!);
+    else tabs.push(shippedTab(id)!);
   }
-  return { kind: "ok", doc: { ...m, v: LAYOUT_VERSION, tabs }, problems };
+  // No two tabs share a name (compared trimmed and case-folded): two
+  // "Monitor" tabs could not be told apart. A shipped tab keeps its name
+  // (as the document has it); another tab with that name, or a later tab
+  // with an earlier one's, is shown as "Name (id)".
+  const shippedNames = new Map(tabs.filter((x) => SHIPPED_TAB_IDS.includes(x.id)).map((x) => [foldName(x.name), x.id]));
+  const names = new Set<string>();
+  for (const tab of tabs) {
+    const f = foldName(tab.name);
+    const owner = shippedNames.get(f);
+    if (names.has(f) || (owner !== undefined && owner !== tab.id)) {
+      const to = uniqueName(tab.name, tab.id, (n) => names.has(foldName(n)) || shippedNames.has(foldName(n)) || tabs.some((x) => x !== tab && foldName(x.name) === foldName(n)));
+      problems.push(`tab ${tab.id}: the name ${tab.name} is taken, shown as ${to}`);
+      tab.name = to;
+    }
+    names.add(foldName(tab.name));
+  }
+  // At least one tab shows (a hidden tab is a shipped one put away).
+  if (tabs.every((x) => x.hidden === true)) {
+    problems.push(`every tab was hidden: ${tabs[0].name} shown`);
+    delete tabs[0].hidden;
+  }
+  return { kind: "ok", doc: { ...m, v: LAYOUT_VERSION, tabs }, problems, filled };
 }
 
 /** The grid settings, each clamped into its range. */
@@ -522,7 +642,7 @@ function validTab(
       capped = true;
       return;
     }
-    const v = validPanel(p, grid.columns, known);
+    const v = validPanel(p, grid, known);
     if (!v) {
       problems.push(`tab ${t.id}: panel ${k + 1} has no id or type, left out`);
       return;
@@ -537,22 +657,49 @@ function validTab(
     problems.push(
       `tab ${t.id}: overlapping panels moved down (${moved.join(", ")})`,
     );
-  return {
+  const out: TabLayout = {
     ...t,
     id: t.id,
-    name: typeof t.name === "string" && t.name.trim() ? t.name.trim().slice(0, 40) : t.id,
+    name: cleanName(t.name) || t.id,
     icon: typeof t.icon === "string" ? t.icon : "layout-grid",
     grid,
     panels: settled,
   };
+  if (out.hidden !== undefined && out.hidden !== true) {
+    problems.push(`tab ${t.id}: hidden ${JSON.stringify(out.hidden).slice(0, 20)} is not true, shown`);
+    delete out.hidden;
+  }
+  return out;
 }
 
-/** A panel's place, fitted into `columns`: x, y, w, h whole numbers, the
- *  width at most the grid's, a known type at least its minimum size. An
- *  unknown type keeps every field (its size only fitted to the grid). */
+/** The grid sizes are given in (`PanelDef.sizes`): cells of a 12-column
+ *  grid of 88 px rows with 12 px gaps. */
+export const REF_GRID: GridSpec = { columns: 12, rows: { mode: "fixed", px: 88 }, gap: 12 };
+/** A fit-rows tab's height assumed for sizes (its rows change with the
+ *  window): about a laptop window under the top bar. */
+export const FIT_REF_PX = 720;
+
+/** `s` (cells of `REF_GRID`) in cells of `grid`: the same share of the
+ *  width (rounded up, at least 1, at most the columns) and at least the
+ *  same height in px (rows rounded up; a fit-rows tab taken as
+ *  `FIT_REF_PX` high). Identity on `REF_GRID`. */
+export function cellsFor(s: Size, grid: Pick<GridSpec, "columns" | "rows"> & { gap?: number }): Size {
+  const cols = grid.columns;
+  const w = Math.max(1, Math.min(cols, Math.ceil((s.w * cols) / REF_GRID.columns - 1e-9)));
+  const gap = grid.gap ?? REF_GRID.gap;
+  const px = grid.rows.mode === "fixed" ? grid.rows.px : Math.max(ROW_PX_MIN, FIT_REF_PX / grid.rows.count);
+  const need = s.h * 88 + (s.h - 1) * REF_GRID.gap;
+  const h = Math.max(1, Math.ceil((need + gap) / (px + gap) - 1e-9));
+  return { w, h };
+}
+
+/** A panel's place, fitted into `grid` (a column count alone means
+ *  88 px rows): x, y, w, h whole numbers, the width at most the grid's, a
+ *  known type at least its minimum size (scaled to the grid: `cellsFor`).
+ *  An unknown type keeps every field (its size only fitted to the grid). */
 export function validPanel(
   p: unknown,
-  columns: number,
+  grid: number | (Pick<GridSpec, "columns" | "rows"> & { gap?: number }),
   known: Known,
 ): PanelPlace | null {
   if (
@@ -563,17 +710,19 @@ export function validPanel(
     !p.type
   )
     return null;
+  const g = typeof grid === "number" ? { ...REF_GRID, columns: grid } : grid;
+  const columns = g.columns;
   const k = known(p.type);
-  const min = k?.min ?? { w: 1, h: 1 };
+  const min = k ? cellsFor(k.min, g) : { w: 1, h: 1 };
   const w = clampInt(
     p.w,
     Math.min(min.w, columns),
     columns,
     Math.min(columns, Math.max(min.w, 4)),
   );
-  const h = clampInt(p.h, min.h, 200, Math.max(min.h, 3));
+  const h = clampInt(p.h, min.h, H_MAX, Math.max(min.h, 3));
   const x = clampInt(p.x, 0, columns - w, 0);
-  const y = clampInt(p.y, 0, 10000, 0);
+  const y = clampInt(p.y, 0, Y_MAX, 0);
   return {
     ...p,
     id: p.id,
@@ -601,29 +750,58 @@ export function layoutText(doc: LayoutDoc): string {
   return JSON.stringify(doc, null, 2);
 }
 
-/** Refit every panel after the column count changed from `from` to the
- *  tab's: x and w scaled by the ratio (so the arrangement keeps its
- *  shape: both edges scale), then fitted (at least the type's minimum, inside the grid). */
+/** A row's height with its gap, px (a fit-rows tab taken as
+ *  `FIT_REF_PX` high). */
+export function rowPitch(g: Pick<GridSpec, "rows" | "gap">): number {
+  return (g.rows.mode === "fixed" ? g.rows.px : Math.max(ROW_PX_MIN, FIT_REF_PX / g.rows.count)) + g.gap;
+}
+
+/** Refit every panel after the grid changed (`from`: the old grid, or
+ *  only its column count): x and w scaled by the column ratio, y and h by
+ *  the ratio of the rows' heights (so the arrangement keeps its shape:
+ *  both edges scale), then fitted (at least the type's minimum, inside
+ *  the grid); a panel that now overlaps one before it goes below it. */
 export function refit(
   tab: TabLayout,
   known: Known,
-  from = tab.grid.columns,
+  from: number | Pick<GridSpec, "columns" | "rows" | "gap"> = tab.grid.columns,
 ): TabLayout {
-  const to = tab.grid.columns;
-  const k = to / from;
+  return refitSaying(tab, known, from).tab;
+}
+
+/** `refit`, and whether the panels had to be packed upwards to stay
+ *  within `Y_MAX` (`settlePacking`; the caller says so). */
+export function refitSaying(
+  tab: TabLayout,
+  known: Known,
+  from: number | Pick<GridSpec, "columns" | "rows" | "gap">,
+): { tab: TabLayout; packed: boolean } {
+  const old = typeof from === "number" ? { ...tab.grid, columns: from } : from;
+  const kx = tab.grid.columns / old.columns;
+  const ky = rowPitch(old) / rowPitch(tab.grid);
+  const sameRows = Math.abs(ky - 1) < 1e-9;
+  // A panel scaled to start below `Y_MAX`: every panel is packed upwards
+  // (`validPanel` alone would stack them all on the last row).
+  let over = false;
   const panels = tab.panels.map((p) => {
     // Both edges scaled: neighbours stay neighbours.
-    const x = Math.round(p.x * k);
-    const scaled =
-      from === to
-        ? p
-        : { ...p, x, w: Math.max(1, Math.round((p.x + p.w) * k) - x) };
-    return validPanel(scaled, to, known) ?? p;
+    let q = p;
+    if (kx !== 1) {
+      const x = Math.round(p.x * kx);
+      q = { ...q, x, w: Math.max(1, Math.round((p.x + p.w) * kx) - x) };
+    }
+    if (!sameRows) {
+      const y = Math.round(p.y * ky);
+      q = { ...q, y, h: Math.max(1, Math.round((p.y + p.h) * ky) - y) };
+      if (y > Y_MAX) over = true;
+    }
+    return validPanel(q, tab.grid, known) ?? p;
   });
   // A type's minimum width can make neighbours overlap: the later one (in
   // reading order) goes down, in the document itself, so the grid shows
   // what is stored.
-  return { ...tab, panels: settle(panels) };
+  const r = settlePacking(panels, over);
+  return { tab: { ...tab, panels: r.panels }, packed: r.packed };
 }
 
 const overlaps = (a: Place, b: Place) =>
@@ -635,6 +813,14 @@ type Place = { x: number; y: number; w: number; h: number };
  *  just below those (as gridstack would push it, but written in the
  *  document). The order of the list is kept. */
 export function settle<T extends Place>(panels: readonly T[]): T[] {
+  return settlePacking(panels).panels;
+}
+
+/** `settle`, and whether it packed the panels upwards: when one would
+ *  start below `Y_MAX` (a row change that made tall panels taller, say),
+ *  every panel goes as far up as it can, in reading order, so that what
+ *  the page stores reads back unchanged. `pack`: pack in any case. */
+export function settlePacking<T extends Place>(panels: readonly T[], pack = false): { panels: T[]; packed: boolean } {
   const placed: T[] = [];
   const at = new Map<T, T>();
   for (const p of readingOrder(panels)) {
@@ -647,7 +833,23 @@ export function settle<T extends Place>(panels: readonly T[]): T[] {
     placed.push(q);
     at.set(p, q);
   }
-  return panels.map((p) => at.get(p)!);
+  if (!pack && placed.every((q) => q.y <= Y_MAX)) return { panels: panels.map((p) => at.get(p)!), packed: false };
+  // Packed: each panel then starts at the foot of one above it, so at
+  // most the height of the others down: below `Y_MAX` (at most
+  // PANELS_MAX - 1 others of at most H_MAX rows).
+  const back = new Map<T, T>([...at.entries()].map(([src, q]) => [q, src]));
+  const packed: T[] = [];
+  for (const p of readingOrder(placed)) {
+    let q = { ...p, y: 0 };
+    for (;;) {
+      const hit = packed.filter((o) => overlaps(o, q));
+      if (!hit.length) break;
+      q = { ...q, y: Math.min(...hit.map((o) => o.y + o.h)) };
+    }
+    packed.push(q);
+    at.set(back.get(p)!, q);
+  }
+  return { panels: panels.map((p) => at.get(p)!), packed: true };
 }
 
 /** Where a new panel of size `s` goes: the first row below every panel,
@@ -659,6 +861,24 @@ export function placeBelow(
 ): { x: number; y: number; w: number; h: number } {
   const y = panels.reduce((m, p) => Math.max(m, p.y + p.h), 0);
   return { x: 0, y, w: Math.min(s.w, columns), h: s.h };
+}
+
+/** Where a new panel of size `s` goes: the first place it fits without
+ *  covering another, in reading order (top to bottom, then left to
+ *  right); below every panel when none is free. */
+export function placeFree(
+  panels: readonly PanelPlace[],
+  s: Size,
+  columns: number,
+): { x: number; y: number; w: number; h: number } {
+  const w = Math.min(s.w, columns);
+  const end = panels.reduce((m, p) => Math.max(m, p.y + p.h), 0);
+  for (let y = 0; y < end; y++)
+    for (let x = 0; x + w <= columns; x++) {
+      const q = { x, y, w, h: s.h };
+      if (!panels.some((p) => overlaps(p, q))) return q;
+    }
+  return { x: 0, y: end, w, h: s.h };
 }
 
 /** The panels in reading order (top to bottom, then left to right): the

@@ -11,7 +11,8 @@ class Router {
   }
 }
 
-function current(): string {
+/** The path the address holds now (the router follows it on `hashchange`). */
+export function current(): string {
   const h = location.hash.replace(/^#/, '');
   return h.startsWith('/') ? h.split('?')[0] : '/';
 }

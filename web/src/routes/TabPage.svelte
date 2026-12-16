@@ -15,7 +15,9 @@
   import Grid, { NARROW_PX } from '../lib/panels/Grid.svelte';
   import EditBar from '../lib/panels/EditBar.svelte';
   import Library from '../lib/panels/Library.svelte';
-  import { panelDef } from '../lib/panels/registry';
+  import { known, panelDef } from '../lib/panels/registry';
+  import LayoutFiles from '../lib/panels/LayoutFiles.svelte';
+  import { copyPanelTo, duplicatePanel } from '../lib/panels/doc-ops';
   import { provideTab } from '../lib/panels/tab-context';
 
   let { tabId }: { tabId: string } = $props();
@@ -24,10 +26,14 @@
   provideTab(TAB);
   const app = useApp();
   const layouts = useLayouts();
-  const tab = $derived(layouts.draft?.id === TAB ? layouts.draft : layouts.tab(TAB));
-  const editing = $derived(layouts.draft?.id === TAB);
+  // The edit session spans every tab; this one is the tab shown.
+  const tab = $derived(layouts.tab(TAB));
+  const editing = $derived(layouts.editing);
+  layouts.current = TAB;
   let library = $state(false);
   let narrow = $state(false);
+  let files = $state<HTMLElement | null | undefined>(undefined);
+  const empty = $derived(tab.panels.length === 0);
 
   onMount(() => {
     const m = window.matchMedia(`(max-width: ${NARROW_PX - 1}px)`);
@@ -43,16 +49,40 @@
   function add(type: string, at?: { x: number; y: number }) {
     const d = panelDef(type);
     if (!d) return;
-    const p = layouts.add(type, d.sizes.basic, at);
-    if (p) requestAnimationFrame(() => document.querySelector(`[data-panel="${p.id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+    const p = layouts.add(type, d.sizes.basic, at, TAB);
+    if (p)
+      requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-panel="${p.id}"]`);
+        if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      });
   }
 </script>
 
 {#if editing}
-  <EditBar {layouts} bind:library {narrow} />
-  {#if library && narrow}<Library {app} inline onadd={(t) => add(t)} onclose={() => (library = false)} />{/if}
+  <EditBar {layouts} bind:library {narrow} onfiles={(a) => (files = a)} />
+  {#if library && narrow}<Library {app} inline onadd={(t) => add(t)} onclose={() => (library = false)} on={tab.panels.map((p) => p.type)} />{/if}
 {:else if layouts.notice}
   <p class="notice" role="status" data-testid="layout-notice">{layouts.notice}</p>
+{/if}
+{#if files !== undefined}
+  <LayoutFiles {layouts} tabId={TAB} anchor={files} onclose={() => (files = undefined)} />
+{/if}
+
+{#if empty}
+  <div class="empty" data-testid="tab-empty">
+    <h2>{tab.name} has no panels yet</h2>
+    <p>{editing ? 'Open the panel library and click a panel to add it, or drag one onto the grid.' : 'Add panels to make this tab yours: edit mode opens with the panel library.'}</p>
+    {#if !(editing && library)}
+      <button
+        class="add"
+        onclick={() => {
+          layouts.edit(TAB);
+          library = true;
+        }}
+        data-testid="tab-empty-add">Add panels</button
+      >
+    {/if}
+  </div>
 {/if}
 
 <!-- The library sits beside the grid (the grid narrows), so it never
@@ -63,13 +93,16 @@
       {app}
       {tab}
       {editing}
-      onplace={(m) => layouts.place(m)}
-      onremove={(id) => layouts.remove(id)}
+      onplace={(m) => layouts.place(m, TAB)}
+      onremove={(id) => layouts.remove(id, TAB)}
+      onduplicate={(id) => layouts.apply((d) => duplicatePanel(d, TAB, id, known))}
+      oncopy={(id, to) => layouts.apply((d) => copyPanelTo(d, TAB, id, to, known))}
+      tabs={layouts.shown.tabs.filter((t) => t.id !== TAB).map((t) => ({ id: t.id, name: t.name }))}
       ondrop={(type, at) => add(type, at)}
       onpanel={(id, c) => layouts.setPanel(id, c, TAB)}
     />
   </div>
-  {#if editing && library && !narrow}<Library {app} onadd={(t) => add(t)} onclose={() => (library = false)} />{/if}
+  {#if editing && library && !narrow}<Library {app} onadd={(t) => add(t)} onclose={() => (library = false)} on={tab.panels.map((p) => p.type)} />{/if}
 </div>
 
 <style>
@@ -81,6 +114,35 @@
   .gridwrap {
     flex: 1 1 auto;
     min-width: 0;
+  }
+  .empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--s2);
+    margin: 0 0 var(--s3);
+    padding: var(--s5);
+    border: 1px dashed color-mix(in srgb, var(--accent) 55%, var(--border));
+    border-radius: var(--panel-radius);
+    background: color-mix(in srgb, var(--accent-soft) 60%, var(--surface));
+  }
+  .empty h2 {
+    margin: 0;
+    font-size: var(--f-lg);
+  }
+  .empty p {
+    margin: 0;
+    color: var(--text-2);
+  }
+  .add {
+    height: var(--control-h);
+    padding: 0 16px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-control);
+    background: var(--accent);
+    color: var(--accent-fg);
+    font: 600 var(--f-md) var(--font);
+    cursor: pointer;
   }
   .notice {
     margin: 0 0 var(--s3);

@@ -179,7 +179,8 @@
   // basic view's small chart (no axes) takes the height the table and the
   // presets leave (at most 260 px), and is left out under 70 px; the
   // advanced chart likewise, between 130 and 320 px.
-  const chartFits = $derived(size.h >= 6 || size.h === 0);
+  // (Or its body at least 540 px high: a tab with taller rows, stage 4.)
+  const chartFits = $derived(size.h >= 6 || size.h === 0 || size.px.h >= 540);
   const rows = $derived(heaters.length + sensors.length);
   const chartH = $derived(size.px.h ? Math.max(130, Math.min(320, Math.floor(size.px.h - 32 - 30 - 40 * rows - 80 - 34 * heaters.length - 44 - 40))) : 130);
   const miniRoom = $derived(size.px.h ? Math.min(260, Math.floor(size.px.h - 32 - 30 - 40 * rows - 44 - 20)) : 100);
@@ -359,7 +360,7 @@
           <p class="hint">The chart did not load: {e instanceof Error ? e.message : String(e)}</p>
         {/await}
       {:else}
-        <p class="hint">Make the panel at least 6 rows high for the chart.</p>
+        <p class="hint">Make the panel at least 6 rows of 88 px high (about 540 px) for the chart.</p>
       {/if}
       <div class="row wrap legend" role="group" aria-label="Series shown">
         {#each legend as l (l.kind + l.name)}

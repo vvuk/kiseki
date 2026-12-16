@@ -16,7 +16,13 @@
   import { PANELS } from './registry';
   import { GROUPS } from './types';
 
-  let { app, onadd, onclose, inline = false }: { app: App; onadd: (type: string) => void; onclose: () => void; inline?: boolean } = $props();
+  let { app, onadd, onclose, inline = false, on = [] }: { app: App; onadd: (type: string) => void; onclose: () => void; inline?: boolean; on?: string[] } = $props();
+
+  // Search: every word in the title, the blurb or the group.
+  let query = $state('');
+  const words = $derived(query.toLowerCase().split(/\s+/).filter(Boolean));
+  const match = (p: (typeof PANELS)[number], group: string) => words.every((w) => `${p.title} ${p.blurb} ${group}`.toLowerCase().includes(w));
+  const onTab = $derived([...new Set(on)].map((t) => PANELS.find((p) => p.type === t)?.title ?? t));
 
   // What the types' `available` reads, subscribed while the library is
   // open (a type with a probe is listed once its objects say so).
@@ -24,7 +30,7 @@
   const detach = untrack(() => (Object.keys(probe).length ? app.attach({}, probe) : () => {}));
   onDestroy(() => detach());
   const groups = $derived(
-    GROUPS.map((g) => ({ ...g, panels: PANELS.filter((p) => p.group === g.id && p.available(p.probe ? app.objs.narrow(p.probe) : app.objs)) })).filter((g) => g.panels.length),
+    GROUPS.map((g) => ({ ...g, panels: PANELS.filter((p) => p.group === g.id && p.available(p.probe ? app.objs.narrow(p.probe) : app.objs) && match(p, g.label)) })).filter((g) => g.panels.length),
   );
   onMount(() => {
     if (!inline) void import('gridstack').then(({ GridStack }) => GridStack.setupDragIn('.lib-item', { appendTo: 'body', helper: 'clone' }));
@@ -33,10 +39,12 @@
 
 <aside class="drawer" class:inline aria-label="Panel library" data-testid="library">
   <header>
-    <h2>Panels</h2>
+    <h2>Add a panel</h2>
     <button class="close" onclick={onclose} aria-label="Close the panel library"><XIcon class="size-4" aria-hidden="true" /></button>
   </header>
-  <p class="hint">Click to add one below the others{inline ? '' : ', or drag one onto the grid'}.</p>
+  <input class="search" type="search" placeholder="Search panels" aria-label="Search panels" bind:value={query} data-testid="library-search" />
+  <p class="hint">Click to add one in the first free place{inline ? '' : ', or drag one onto the grid'}.</p>
+  {#if !groups.length}<p class="hint" data-testid="library-none">No panel matches “{query}”.</p>{/if}
   {#each groups as g (g.id)}
     <section>
       <h3>{g.label}</h3>
@@ -49,6 +57,7 @@
       {/each}
     </section>
   {/each}
+  {#if onTab.length}<p class="hint on" data-testid="library-on">Already on this tab: {onTab.join(', ')}. A panel can be added more than once.</p>{/if}
 </aside>
 
 <style>
@@ -97,6 +106,20 @@
     margin: 0;
     font-size: var(--f-sm);
     color: var(--text-2);
+  }
+  .search {
+    flex: none;
+    min-height: var(--control-h);
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--bg);
+    color: var(--text);
+    font: var(--f-md) var(--font);
+  }
+  .on {
+    margin-top: var(--s2);
+    color: var(--text-3);
   }
   section {
     display: flex;

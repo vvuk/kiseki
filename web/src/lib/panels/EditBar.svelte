@@ -5,102 +5,275 @@
 -->
 
 <script lang="ts">
-  // Edit mode's bar over the grid: the grid settings (columns, rows fixed
-  // or fitted to the window, gap), the panel library, import and export
-  // of the layout file, Reset to default, Cancel and Save.
-  import LayoutGridIcon from '@lucide/svelte/icons/layout-grid';
+  // Edit mode's bar over the grid (mockup "Editing a layout"): the shown
+  // tab's name and icon, its grid (columns, rows fixed or fitted to the
+  // window, gap: previewed at once, Cancel restores), where the tabs are,
+  // undo and redo of the session, the panel library, the tab's menu
+  // (duplicate, move left or right, restore or empty, delete or hide,
+  // hidden tabs), the layout file, Cancel and Save. The session spans
+  // every tab: switching tabs keeps it; Save stores all of it, Cancel
+  // drops all of it (asking first when something changed).
+  import PencilIcon from '@lucide/svelte/icons/pencil';
   import PlusIcon from '@lucide/svelte/icons/plus';
-  import UploadIcon from '@lucide/svelte/icons/upload';
-  import DownloadIcon from '@lucide/svelte/icons/download';
-  import RotateCcwIcon from '@lucide/svelte/icons/rotate-ccw';
-  import { COLUMNS_MAX, COLUMNS_MIN, GAP_MAX, GAP_MIN, ROW_PX_MAX, ROW_PX_MIN, ROWS_FIT_MAX, ROWS_FIT_MIN, validGrid, type Rows } from './layout';
+  import Undo2Icon from '@lucide/svelte/icons/undo-2';
+  import Redo2Icon from '@lucide/svelte/icons/redo-2';
+  import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
+  import FileJsonIcon from '@lucide/svelte/icons/file-json';
+  import LayoutGridIcon from '@lucide/svelte/icons/layout-grid';
+  import * as Menu from '$lib/ui/dropdown-menu';
+  import AskLine from '../control/AskLine.svelte';
+  import { Ask } from '../control/ask.svelte';
+  import GridFields from './GridFields.svelte';
+  import { deleteTab, duplicateTab, gridWarnings, isShipped, moveTab, renameTab, showTab, tabNameWhy, visibleTabs } from './doc-ops';
+  import { known, panelDef } from './registry';
+  import { prefs as globalPrefs, type Prefs, type TabsAt } from '../shell/prefs.svelte';
   import type { LayoutStore } from './store.svelte';
+  import { ICONS } from '../../routes';
 
-  let { layouts, library = $bindable(false), narrow = false }: { layouts: LayoutStore; library?: boolean; narrow?: boolean } = $props();
+  let {
+    layouts,
+    library = $bindable(false),
+    narrow = false,
+    prefs = globalPrefs,
+    onfiles,
+  }: { layouts: LayoutStore; library?: boolean; narrow?: boolean; prefs?: Prefs; onfiles?: (anchor: HTMLElement | null) => void } = $props();
 
-  const g = $derived(layouts.draft?.grid);
+  const tab = $derived(layouts.draft);
+  const g = $derived(tab?.grid);
+  const Icon = $derived(ICONS[tab?.icon ?? ''] ?? LayoutGridIcon);
+  const vis = $derived(layouts.draftDoc ? visibleTabs(layouts.draftDoc) : []);
+  const pos = $derived(vis.findIndex((t) => t.id === tab?.id));
+  const hidden = $derived(layouts.draftDoc?.tabs.filter((t) => t.hidden) ?? []);
+  const warnings = $derived(tab ? gridWarnings(tab, known, (t) => panelDef(t)?.title ?? t) : []);
   let message = $state<string | null>(null);
-  let picker = $state<HTMLInputElement | null>(null);
+  let nameDraft = $state<string | null>(null);
+  let iconBtn = $state<HTMLElement | null>(null);
+  let filesBtn = $state<HTMLElement | null>(null);
 
-  function set(p: { columns?: number; rows?: Rows; gap?: number }) {
-    if (!g) return;
-    layouts.setGrid(validGrid({ ...g, ...p }));
+  // Delete (or hide) the shown tab, and Cancel with changes: asked first,
+  // through the app's one question pattern. The tab is captured when
+  // asked; the question goes when it does.
+  const ask = new Ask<string>((k, id) => (k === 'delete' ? !!layouts.draftDoc?.tabs.some((t) => t.id === id) : layouts.editing));
+  const askTab = $derived(ask.key === 'delete' ? layouts.draftDoc?.tabs.find((t) => t.id === ask.target) : undefined);
+
+  const nameWhy = $derived(nameDraft === null || !tab || !layouts.draftDoc ? null : tabNameWhy(nameDraft, layouts.draftDoc, tab.id));
+  function commitName() {
+    const t = tab;
+    if (nameDraft === null || !t) return;
+    if (nameWhy) return;
+    const n = nameDraft;
+    message = layouts.apply((d) => renameTab(d, t.id, n));
+    nameDraft = null;
   }
-  const num = (e: Event) => Number((e.currentTarget as HTMLInputElement).value);
 
-  function mode(m: string) {
-    if (!g) return;
-    set({ rows: m === 'fit' ? { mode: 'fit', count: 6 } : { mode: 'fixed', px: 88 } });
+  function step(f: Parameters<LayoutStore['apply']>[0]) {
+    message = layouts.apply(f);
   }
 
-  function exportFile() {
+  function dup() {
+    const t = tab;
+    if (!t) return;
+    let id: string | undefined;
+    message = layouts.apply((d) => {
+      const r = duplicateTab(d, t.id);
+      id = r.ok ? r.id : undefined;
+      return r;
+    });
+    if (id) location.hash = `#/${id}`;
+  }
+
+  function del() {
+    const q = ask.take('delete');
+    if (!q) return;
+    let next: string | undefined;
+    // Read before the delete: the tab shown goes with it.
+    const shown = q.target === layouts.current;
+    message = layouts.apply((d) => {
+      const r = deleteTab(d, q.target);
+      next = r.ok ? r.next : undefined;
+      return r;
+    });
+    if (next && shown) location.hash = `#/${next}`;
+  }
+
+  // Save over a layout another browser tab saved, or over a newer stored
+  // version: asked through the app's one question (never the browser's
+  // modal `confirm`, which would also block the stop), with the honest
+  // choices: keep mine (it replaces theirs), take theirs (this session's
+  // changes dropped), or export mine first. Not stored: edit mode stays
+  // open, the draft as it is.
+  function save() {
+    const r = layouts.save();
+    if (r.ok) message = null;
+    else if (r.why === 'failed') message = r.message;
+    else {
+      message = null;
+      ask.arm('replace', r.why);
+    }
+  }
+
+  function keepMine() {
+    if (!ask.take('replace')) return;
+    const r = layouts.save(true);
+    message = r.ok ? null : r.message;
+  }
+
+  function takeTheirs() {
+    if (!ask.take('theirs')) return;
+    layouts.cancel();
+  }
+
+  function exportMine() {
     const blob = new Blob([layouts.exportText()], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'kiseki-layout.json';
+    a.download = 'kiseki-layout-mine.json';
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    exported = true;
+  }
+  let exported = $state(false);
+
+  function cancel() {
+    if (layouts.dirty) ask.arm('cancel', '');
+    else layouts.cancel();
   }
 
-  async function importFile() {
-    const f = picker?.files?.[0];
-    if (picker) picker.value = '';
-    if (!f) return;
-    message = layouts.importText(await f.text()) ?? `Imported ${f.name}: Save keeps it.`;
+  // Undo and redo from the keyboard while editing (Ctrl+Z, Ctrl+Shift+Z or
+  // Ctrl+Y; Cmd on macOS); not in a text field (the field's own undo),
+  // not while a menu or question is open.
+  function key(e: KeyboardEvent) {
+    if (!layouts.editing || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const t = e.target instanceof Element ? e.target : null;
+    if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || (t as HTMLElement).isContentEditable)) return;
+    if (document.querySelector('[role="menu"], [data-question]')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      layouts.undo();
+    } else if ((k === 'z' && e.shiftKey) || k === 'y') {
+      e.preventDefault();
+      layouts.redo();
+    }
   }
 
-  function save() {
-    let r = layouts.save();
-    if (!r.ok && r.why !== 'failed' && confirm(`${r.message} Replace it with this one?`)) r = layouts.save(true);
-    // Not stored: edit mode stays open, the draft as it is.
-    message = r.ok ? null : r.why === 'failed' ? r.message : `Not saved: ${r.message} (Save again to replace it, or Cancel to see it.)`;
-  }
+  // Leaving the page with unsaved changes: the browser asks.
+  $effect(() => {
+    if (!layouts.dirty) return;
+    const f = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', f);
+    return () => window.removeEventListener('beforeunload', f);
+  });
 </script>
 
-{#if g}
+<svelte:window onkeydown={key} />
+
+{#if tab && g}
   <div class="editbar" role="toolbar" aria-label="Edit layout" data-testid="edit-bar">
-    <span class="title"><LayoutGridIcon class="size-4" aria-hidden="true" />Editing {layouts.draft?.name}</span>
-    <label title={`${COLUMNS_MIN} to ${COLUMNS_MAX}`}>
-      Columns
-      <input type="number" min={COLUMNS_MIN} max={COLUMNS_MAX} value={g.columns} onchange={(e) => set({ columns: num(e) })} data-testid="grid-columns" />
-    </label>
-    <label>
-      Rows
-      <select value={g.rows.mode} onchange={(e) => mode((e.currentTarget as HTMLSelectElement).value)} data-testid="grid-rows-mode">
-        <option value="fixed">fixed height</option>
-        <option value="fit">fit the window</option>
-      </select>
-    </label>
-    {#if g.rows.mode === 'fixed'}
-      <label title={`${ROW_PX_MIN} to ${ROW_PX_MAX} px; the tab scrolls`}>
-        <input type="number" min={ROW_PX_MIN} max={ROW_PX_MAX} step="4" value={g.rows.px} onchange={(e) => set({ rows: { mode: 'fixed', px: num(e) } })} data-testid="grid-rows-px" />
-        px
-      </label>
-    {:else}
-      <label title="The height under the top bar in this many rows (at least 40 px each, else the tab scrolls)">
-        <input type="number" min={ROWS_FIT_MIN} max={ROWS_FIT_MAX} value={g.rows.count} onchange={(e) => set({ rows: { mode: 'fit', count: num(e) } })} data-testid="grid-rows-count" />
-        rows
-      </label>
-    {/if}
-    <label title={`${GAP_MIN} to ${GAP_MAX} px`}>
-      Gap
-      <input type="number" min={GAP_MIN} max={GAP_MAX} value={g.gap} onchange={(e) => set({ gap: num(e) })} data-testid="grid-gap" />
-      px
-    </label>
-    <span class="spacer"></span>
-    <button class:on={library} aria-pressed={library} onclick={() => (library = !library)} data-testid="library-toggle"><PlusIcon class="size-4" aria-hidden="true" />Panels</button>
-    <label class="btn" title="Read a layout file (Save keeps it)">
-      <UploadIcon class="size-4" aria-hidden="true" />Import
-      <input class="sr-only" type="file" accept=".json,application/json" bind:this={picker} onchange={importFile} data-testid="layout-import" />
-    </label>
-    <button onclick={exportFile} title="Download the layout as a JSON file" data-testid="layout-export"><DownloadIcon class="size-4" aria-hidden="true" />Export</button>
-    <button onclick={() => confirm("Put this tab back to the shipped layout? (Save keeps it, Cancel doesn't.)") && layouts.reset()} data-testid="layout-reset"><RotateCcwIcon class="size-4" aria-hidden="true" />Reset to default</button>
-    <button onclick={() => layouts.cancel()} data-testid="layout-cancel">Cancel</button>
-    <button class="primary" onclick={save} data-testid="layout-save">Save</button>
+    <span class="grp">
+      <span class="l acc">Editing tab</span>
+      <button class="iconbtn" bind:this={iconBtn} onclick={() => (layouts.dialog = { kind: 'tab', anchor: iconBtn })} title="Name and icon" aria-label={`Icon of ${tab.name}: change`} data-testid="tab-icon-btn"><Icon class="size-4" aria-hidden="true" /></button>
+      <input
+        class="name"
+        aria-label="Tab name"
+        value={nameDraft ?? tab.name}
+        aria-invalid={nameWhy ? 'true' : undefined}
+        oninput={(e) => (nameDraft = (e.currentTarget as HTMLInputElement).value)}
+        onchange={commitName}
+        onkeydown={(e) => {
+          if (e.key === 'Enter') commitName();
+          if (e.key === 'Escape') nameDraft = null;
+        }}
+        data-testid="edit-tab-name"
+      />
+    </span>
+    <GridFields grid={g} onchange={(ng) => (message = layouts.setGrid(ng))} />
+    <span class="grp">
+      <span class="l">Tabs</span>
+      <span class="seg" role="radiogroup" aria-label="Tabs">
+        {#each [['left', 'Left'], ['top', 'Top']] as [v, label] (v)}
+          <button role="radio" aria-checked={prefs.tabs === v} onclick={() => prefs.setTabs(v as TabsAt)} data-testid={`edit-tabs-${v}`}>{label}</button>
+        {/each}
+      </span>
+    </span>
+    <span class="acts">
+    <span class="grp tight">
+      <button class="iconbtn" disabled={!layouts.canUndo} onclick={() => layouts.undo()} title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="layout-undo"><Undo2Icon class="size-4" aria-hidden="true" /></button>
+      <button class="iconbtn" disabled={!layouts.canRedo} onclick={() => layouts.redo()} title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="layout-redo"><Redo2Icon class="size-4" aria-hidden="true" /></button>
+    </span>
+    <button class="b" class:on={library} aria-pressed={library} onclick={() => (library = !library)} data-testid="library-toggle"><PlusIcon class="size-4" aria-hidden="true" />Panels</button>
+    <Menu.Root>
+      <Menu.Trigger class="b" data-testid="tab-menu">Tab<ChevronDownIcon class="size-4" aria-hidden="true" /></Menu.Trigger>
+      <Menu.Content align="end" class="w-64" data-testid="tab-menu-content">
+        <Menu.Item onSelect={() => (layouts.dialog = { kind: 'tab', anchor: iconBtn })} data-testid="tab-rename"><PencilIcon aria-hidden="true" />Name and icon…</Menu.Item>
+        <Menu.Item onSelect={dup} data-testid="tab-duplicate">Duplicate this tab</Menu.Item>
+        <Menu.Item disabled={pos <= 0} onSelect={() => step((d) => moveTab(d, tab.id, -1))} data-testid="tab-left">Move left (up)</Menu.Item>
+        <Menu.Item disabled={pos < 0 || pos >= vis.length - 1} onSelect={() => step((d) => moveTab(d, tab.id, 1))} data-testid="tab-right">Move right (down)</Menu.Item>
+        <Menu.Separator />
+        <Menu.Item onSelect={() => layouts.reset()} data-testid="layout-reset">{isShipped(tab.id) ? 'Restore the shipped layout' : 'Empty this tab'}</Menu.Item>
+        <Menu.Item disabled={vis.length <= 1 && !tab.hidden} onSelect={() => ask.arm('delete', tab.id)} data-testid="tab-delete">{isShipped(tab.id) ? 'Hide this tab…' : 'Delete this tab…'}</Menu.Item>
+        {#if hidden.length}
+          <Menu.Separator />
+          <Menu.Label class="text-xs font-normal text-text-3">Hidden tabs</Menu.Label>
+          {#each hidden as h (h.id)}
+            <Menu.Item onSelect={() => step((d) => showTab(d, h.id))} data-testid="tab-show">Show {h.name}</Menu.Item>
+          {/each}
+        {/if}
+      </Menu.Content>
+    </Menu.Root>
+    <button class="b" bind:this={filesBtn} onclick={() => onfiles?.(filesBtn)} title="Export, import, restore and share the layout" data-testid="layout-files-open"><FileJsonIcon class="size-4" aria-hidden="true" />Layout file</button>
+    <button class="b" onclick={cancel} data-testid="layout-cancel">Cancel</button>
+    <button class="b primary" onclick={save} data-testid="layout-save">Save layout</button>
+    </span>
   </div>
+  {#if ask.key === 'delete' && askTab}
+    <div class="askwrap">
+      <AskLine
+        text={isShipped(askTab.id)
+          ? `Hide the tab “${askTab.name}” (${askTab.panels.length} ${askTab.panels.length === 1 ? 'panel' : 'panels'})? It stays in the layout: Tab ▸ Hidden tabs shows it again.`
+          : `Delete the tab “${askTab.name}” and its ${askTab.panels.length} ${askTab.panels.length === 1 ? 'panel' : 'panels'}? Undo or Cancel brings it back until Save.`}
+        yes={isShipped(askTab.id) ? 'Hide the tab' : 'Delete the tab'}
+        onyes={del}
+        onno={() => ask.withdraw()}
+        testid="tab-delete-ask"
+      />
+    </div>
+  {:else if ask.key === 'cancel'}
+    <div class="askwrap">
+      <AskLine text="Leave edit mode and drop every change of this session (on every tab)?" yes="Drop the changes" no="Keep editing" onyes={() => ask.take('cancel') && layouts.cancel()} onno={() => ask.withdraw()} testid="layout-cancel-ask" />
+    </div>
+  {:else if ask.key === 'replace'}
+    <div class="askwrap">
+      <AskLine
+        text={ask.target === 'newer'
+          ? 'The stored layout is from a newer version of this page. Keep yours (it replaces the stored one), or export yours to a file first?'
+          : 'The stored layout was changed in another tab or window since this page read it. Keep yours (it replaces theirs), take theirs (every change of this session is dropped), or export yours to a file first?'}
+        yes="Keep mine"
+        no="Keep editing"
+        onyes={keepMine}
+        onno={() => ask.withdraw()}
+        testid="layout-replace-ask"
+      >
+        <div class="askmore">
+          <button class="b" onclick={exportMine} data-testid="layout-replace-export">Export mine first</button>
+          {#if ask.target === 'changed'}<button class="b" onclick={() => ask.arm('theirs', '')} data-testid="layout-replace-theirs">Take theirs…</button>{/if}
+          {#if exported}<span class="note" role="status" data-testid="layout-replace-exported">Exported as kiseki-layout-mine.json.</span>{/if}
+        </div>
+      </AskLine>
+    </div>
+  {:else if ask.key === 'theirs'}
+    <div class="askwrap">
+      <AskLine text="Drop every change of this session (on every tab) and show the layout saved in the other tab or window?" yes="Take theirs" no="Keep editing" onyes={takeTheirs} onno={() => ask.withdraw()} testid="layout-theirs-ask" />
+    </div>
+  {/if}
+  {#if nameWhy}<p class="note bad" role="alert" data-testid="edit-name-why">{nameWhy} Not renamed.</p>{/if}
+  {#each warnings as w (w)}<p class="note warn" data-testid="grid-warning">{w}</p>{/each}
   {#if narrow}<p class="note">Narrower than 900 px the panels are one column: move and resize them on a wider window.</p>{/if}
-  {#if message}<p class="note" role="status" data-testid="layout-message">{message}</p>
-  {:else if layouts.elsewhere}<p class="note" role="status" data-testid="layout-message">The stored layout was changed in another tab or window. Save asks before replacing it; Cancel shows it.</p>{/if}
+  {#if message}<p class="note" role="status" data-testid="layout-message">{message}</p>{/if}
+  {#if layouts.elsewhere}<p class="note warn" role="status" data-testid="layout-elsewhere">The stored layout was changed in another tab or window during this edit. Save asks what to keep (yours, theirs, or yours exported first); Cancel shows theirs.</p>{/if}
 {/if}
 
 <style>
@@ -108,76 +281,150 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--s2) var(--s3);
-    padding: 8px var(--s3);
+    gap: 10px 18px;
+    padding: 10px var(--s3);
     margin-bottom: var(--s3);
     border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
     background: var(--accent-soft);
     border-radius: var(--r);
     font-size: 13px;
   }
-  .title {
+  .grp {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-weight: 600;
-    color: var(--accent-text);
-    margin-right: var(--s2);
+    gap: 8px;
   }
-  label {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .grp.tight {
+    gap: 2px;
+  }
+  .l {
+    font-size: var(--f-xs);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    /* --text-2: AA on the tint in every accent (theme.test). */
     color: var(--text-2);
+    font-weight: 600;
   }
-  input[type='number'],
-  select {
-    font: inherit;
-    width: 6ch;
-    padding: 3px 6px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--surface);
+  .l.acc {
+    color: var(--accent-text);
+  }
+  .name {
+    height: calc(var(--control-h) - 2px);
+    width: 132px;
+    padding: 0 10px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+    border-radius: var(--radius-control);
+    background: var(--bg);
     color: var(--text);
+    font: 500 var(--f-md) var(--font);
   }
-  select {
-    width: auto;
+  .name[aria-invalid='true'] {
+    border-color: var(--fault);
   }
-  .spacer {
-    flex: 1;
+  .seg {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    overflow: hidden;
+    background: var(--surface);
   }
-  button,
-  .btn {
+  .seg button {
+    height: calc(var(--control-h) - 4px);
+    padding: 0 11px;
+    border: 0;
+    background: transparent;
+    color: var(--text-2);
+    font: 500 var(--f-sm) var(--font);
+    cursor: pointer;
+  }
+  .seg button + button {
+    border-left: 1px solid var(--border);
+  }
+  .seg button[aria-checked='true'] {
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  /* The actions wrap as one group, at the right. */
+  .acts {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .iconbtn {
+    width: calc(var(--control-h) - 2px);
+    height: calc(var(--control-h) - 2px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    color: var(--text-2);
+    cursor: pointer;
+  }
+  .iconbtn:disabled {
+    color: var(--text-3);
+    border-style: dashed;
+    cursor: not-allowed;
+  }
+  .b,
+  .editbar :global(.b) {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font: inherit;
-    padding: 5px 10px;
+    height: var(--control-h);
+    padding: 0 12px;
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: var(--radius-control);
     background: var(--surface);
     color: var(--text);
+    font: 500 var(--f-md) var(--font);
     cursor: pointer;
     white-space: nowrap;
   }
-  button:hover,
-  .btn:hover {
+  .b:hover,
+  .editbar :global(.b:hover) {
     background: var(--surface-2);
   }
-  button.on {
+  .b.on {
     background: var(--accent-soft);
     border-color: var(--accent);
     color: var(--accent-text);
   }
-  button.primary {
+  .b.primary,
+  .editbar .b.primary:hover {
+    /* The hover of `.b` must not take the fill (its text is --accent-fg). */
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--accent-fg, #fff);
+    color: var(--accent-fg);
     font-weight: 600;
   }
-  .note {
+  .askwrap {
     margin: 0 0 var(--s3);
+    max-width: 640px;
+  }
+  .askmore {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .askmore .note {
+    margin: 0;
+  }
+  .note {
+    margin: 0 0 var(--s2);
     font-size: var(--f-sm);
     color: var(--text-2);
+  }
+  .note.warn {
+    color: color-mix(in srgb, var(--warn) var(--tone-ink), var(--text));
+  }
+  .note.bad {
+    color: var(--fault);
   }
 </style>

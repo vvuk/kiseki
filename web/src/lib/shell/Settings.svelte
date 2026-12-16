@@ -17,6 +17,7 @@
   import { SCHEME_NAMES, type SchemeChoice, type Theme } from '../theme.svelte';
   import type { LayoutStore } from '../panels/store.svelte';
   import Popout from './Popout.svelte';
+  import LayoutFiles from '../panels/LayoutFiles.svelte';
   import { clearHistory, HISTORY_MAX, readHistory } from '../panels/printing/console-history';
 
   let {
@@ -28,15 +29,6 @@
     onclose,
   }: { theme: Theme; prefs: Prefs; layouts?: LayoutStore | null; layoutTab?: string | null; anchor?: HTMLElement | null; onclose: () => void } = $props();
 
-  function exportLayout() {
-    if (!layouts) return;
-    const blob = new Blob([layouts.exportText()], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'kiseki-layout.json';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  }
   function editLayout() {
     if (!layouts || !layoutTab) return;
     layouts.edit(layoutTab);
@@ -111,11 +103,10 @@
     {#if layouts}
       <section>
         <h3>Layout</h3>
+        <LayoutFiles {layouts} tabId={layoutTab} inline />
         <div class="row">
-          <button class="lb" onclick={exportLayout} data-testid="set-export">Export as a file</button>
-          <button class="lb" disabled={!layoutTab || layouts.editing} title={layoutTab ? 'Import, reset and arrange in edit mode (Save keeps the change)' : 'Open a layout tab first'} onclick={editLayout} data-testid="set-edit">Import or reset…</button>
+          <button class="lb" disabled={!layoutTab || layouts.editing} title={layoutTab ? 'Arrange this tab: move, resize, add, remove panels; add and arrange tabs' : 'Open a layout tab first'} onclick={editLayout} data-testid="set-edit">Edit layout…</button>
         </div>
-        <p class="hint">Import and Reset to default are in Edit layout; nothing is stored before its Save.</p>
       </section>
     {/if}
   </div>
