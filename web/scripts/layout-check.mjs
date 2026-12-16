@@ -16,6 +16,8 @@
 // migrated to version 3. Stage 4: a tab made in the page (New tab, its
 // panels, Save, reload, rename, move, delete, Undo; old addresses); the
 // fix round: Copy to tab stores no overlap, a long name in the rail.
+// Stage 5, the phone: reorder by the arrows kept after Save and a
+// reload, a fold kept after a reload, no tab scrolling sideways.
 // Screenshots of each step go to OUTDIR.
 //
 // The library drag uses the real (CDP) mouse. gridstack's drag-in sends a
@@ -594,6 +596,89 @@ for (const scheme of ['dark', 'light']) {
   check(!!lb && lb.height <= 2 * lh + 1 && title === 'W'.repeat(32), `a 32-character name in the left rail: ${lb ? Math.round(lb.height) : '?'} px of label (at most 2 lines of ${lh} px), the whole name in its title`);
   await page.screenshot({ path: `${out}/s4fix-rail-long-name.png`, clip: { x: 0, y: 0, width: 300, height: 900 } });
   await ctx.close();
+}
+
+// Stage 5: the phone (390 px, touch, one column). In edit mode a panel
+// moved down by its arrow, Save: the stored order changes and a reload
+// shows the panel lower; a panel folded by its title stays folded after a
+// reload (`kiseki.collapsed`) and unfolds; at 320, 360, 390, 430 and
+// 740x360 no tab scrolls sideways.
+{
+  console.log('-- phone');
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
+  const page = await ctx.newPage();
+  await page.goto(url + '#/dashboard');
+  await page.evaluate(() => {
+    localStorage.removeItem('kiseki.layout');
+    localStorage.removeItem('kiseki.collapsed');
+  });
+  await page.reload();
+  await page.waitForSelector(T('panel'));
+  await page.waitForTimeout(800);
+  const order = () => page.$$eval('.content [data-testid="panel"]', (ps) => ps.map((p) => p.dataset.id));
+  const before = await order();
+  const first = before[0];
+  // Edit mode: the bar's button, or the settings dialog's Edit layout.
+  if (await page.locator(T('edit-layout')).isVisible()) await page.locator(T('edit-layout')).tap();
+  else {
+    await page.locator(T('settings-menu')).tap();
+    await page.locator(T('open-settings')).tap();
+    await page.locator(T('set-edit')).tap();
+  }
+  await page.waitForSelector(T('edit-bar'));
+  await page.locator(`[data-id="${first}"] ${T('panel-down')}`).tap();
+  await page.waitForTimeout(300);
+  const moved = await order();
+  check(moved[1] === first && moved[0] === before[1], `phone: ${first} moved down by its arrow (${moved.slice(0, 3).join(', ')})`);
+  await page.locator(T('layout-save')).tap();
+  await page.waitForTimeout(400);
+  await page.reload();
+  await page.waitForSelector(T('panel'));
+  await page.waitForTimeout(800);
+  const after = await order();
+  check(after[1] === first && after[0] === before[1], `phone: the order kept after Save and a reload (${after.slice(0, 3).join(', ')})`);
+  await page.screenshot({ path: `${out}/s5-phone-reordered.png` });
+  // Fold by the title; kept across a reload; unfold.
+  const fold = page.locator(`[data-id="${first}"] ${T('panel-fold')}`);
+  await fold.tap();
+  await page.waitForTimeout(300);
+  const folded = async () => (await page.locator(`[data-id="${first}"] ${T('panel-fold')}`).getAttribute('aria-expanded')) === 'false';
+  check(await folded(), `phone: ${first} folded by a tap on its title`);
+  await page.reload();
+  await page.waitForSelector(T('panel'));
+  await page.waitForTimeout(800);
+  check(await folded(), `phone: ${first} still folded after a reload (${await page.evaluate(() => localStorage.getItem('kiseki.collapsed'))})`);
+  await page.screenshot({ path: `${out}/s5-phone-folded.png` });
+  await page.locator(`[data-id="${first}"] ${T('panel-fold')}`).tap();
+  await page.waitForTimeout(300);
+  check(!(await folded()), `phone: ${first} unfolded`);
+  await page.evaluate(() => {
+    localStorage.removeItem('kiseki.layout');
+    localStorage.removeItem('kiseki.collapsed');
+  });
+  await ctx.close();
+  for (const [w, h] of [
+    [320, 640],
+    [360, 740],
+    [390, 844],
+    [430, 932],
+    [740, 360],
+  ]) {
+    const c = await browser.newContext({ viewport: { width: w, height: h }, isMobile: true, hasTouch: true });
+    const pg = await c.newPage();
+    await pg.goto(url + '#/dashboard');
+    await pg.waitForSelector(T('tabs'));
+    const tabs = await pg.$$eval('[data-testid="tabs"] a[data-tab]', (as) => as.map((a) => a.getAttribute('data-tab')));
+    const wide = [];
+    for (const t of tabs) {
+      await pg.goto(`${url}#/${t}`);
+      await pg.waitForTimeout(1200);
+      const d = await pg.evaluate(() => document.scrollingElement.scrollWidth - innerWidth);
+      if (d > 0) wide.push(`${t} by ${d}px`);
+    }
+    check(wide.length === 0, `phone ${w}x${h}: no tab scrolls sideways (${tabs.length} tabs${wide.length ? `; ${wide.join(', ')}` : ''})`);
+    await c.close();
+  }
 }
 
 await browser.close();

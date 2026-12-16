@@ -23,6 +23,18 @@
 // - stage 4: a tab's Delete (a menu item arming a question) double
 //   clicked, clicked again after the guard and Enter held on it: the tab
 //   stays and no frame is sent;
+// - stage 5: on a phone (390 px, touch) the questions inside bottom
+//   sheets (Machine's Reconnect, the heater sheet's All off,
+//   the layout file box's Restore of the tab and of every tab) get a
+//   double tap, a tap after the guard and Enter held: no frame, no
+//   restore; "Leave edit mode" with unsaved changes (the edit bar's
+//   Cancel at 1440 and 390 px, and the edit-bar-failed box with the
+//   chunk blocked) the same: edit mode is not left; the camera's
+//   plain-load choice (a one-step checkbox: on the page's own origin
+//   while the daemon asks for logins, and offered after a failed
+//   anonymous load from another host) double clicked and double tapped:
+//   chosen once, not taken back by the second press, which acts on
+//   nothing else;
 // - header lines: on the shipped Dashboard and Monitor tabs while a job
 //   prints, at 1440, 1280 and 390 px, every header aside shown is whole
 //   (items that do not fit are dropped whole, none is cut).
@@ -134,8 +146,15 @@ async function open(width, opts = {}) {
 /** Double click `loc` (an arming control), then click again at the same
  *  point after the guard, then hold Enter on it: never a frame of
  *  `method`, never the act button under the point. */
-async function asking(s, loc, ask, method, what) {
+async function asking(s, loc, ask, method, what, how = {}) {
   const { page, frames } = s;
+  // `how.touch`: two taps 100 ms apart, then a tap after the guard (a
+  // touch screen's double tap), not the mouse. `how.acted`: what the act
+  // would have done when it sends no frame (a layout question): a
+  // description of it, or null.
+  const acted = how.acted ?? (async () => null);
+  const yesId = how.yes ?? `${ask}-yes`;
+  const noId = how.no ?? `${ask}-no`;
   if (!(await loc.count())) return check(false, `${what}: no arming control`);
   // In the middle of the window: clear of the bottom tab bar at 390 px.
   await loc.evaluate((e) => e.scrollIntoView({ block: 'center' }));
@@ -147,21 +166,27 @@ async function asking(s, loc, ask, method, what) {
   const hit = await loc.evaluate((e, [x, y]) => e.contains(document.elementFromPoint(x, y)), [x, y]);
   if (!hit) return check(false, `${what}: something else is over the arming control`);
   const before = frames.filter((m) => m === method).length;
-  await page.mouse.dblclick(x, y);
+  if (how.touch) {
+    await page.touchscreen.tap(x, y);
+    await sleep(100);
+    await page.touchscreen.tap(x, y);
+  } else await page.mouse.dblclick(x, y);
   await sleep(150);
   const shown = await page.locator(T(ask)).count();
-  const under = await page.evaluate(([x, y, ask]) => !!document.elementFromPoint(x, y)?.closest(`[data-testid="${ask}-yes"]`), [x, y, ask]);
+  const under = await page.evaluate(([x, y, ask]) => !!document.elementFromPoint(x, y)?.closest(`[data-testid="${ask}"]`), [x, y, yesId]);
   await sleep(600);
-  await page.mouse.click(x, y);
+  if (how.touch) await page.touchscreen.tap(x, y);
+  else await page.mouse.click(x, y);
   await sleep(300);
-  const sent = frames.filter((m) => m === method).length - before;
-  check(shown > 0 && !under && sent === 0, `${what}: double click then a click at the same point: question ${shown ? 'shown' : 'MISSING'}, act button under the point ${under}, ${method} frames ${sent}`);
+  const sent = method ? frames.filter((m) => m === method).length - before : 0;
+  const did = await acted();
+  check(shown > 0 && !under && sent === 0 && did === null, `${what}: ${how.touch ? 'double tap then a tap' : 'double click then a click'} at the same point: question ${shown ? 'shown' : 'MISSING'}, act button under the point ${under}, ${method ?? 'any'} frames ${sent}${did ? `, ACTED: ${did}` : ''}`);
   await page.screenshot({ path: `${out}/${what.replace(/[^a-z0-9]+/gi, '-')}.png` });
   // Withdraw (Esc on the question), then a held Enter on the arming control.
   await page.keyboard.press('Escape');
   await sleep(200);
   if (await page.locator(T(ask)).count()) {
-    await page.locator(T(`${ask}-no`)).click();
+    await page.locator(T(noId)).click();
     await sleep(200);
   }
   if (!(await loc.count())) return;
@@ -174,8 +199,9 @@ async function asking(s, loc, ask, method, what) {
   }
   await page.keyboard.up('Enter');
   await sleep(300);
-  const held = frames.filter((m) => m === method).length - before;
-  check(held === 0, `${what}: Enter held on it: ${method} frames ${held}`);
+  const held = method ? frames.filter((m) => m === method).length - before : 0;
+  const didH = await acted();
+  check(held === 0 && didH === null, `${what}: Enter held on it: ${method ?? 'any'} frames ${held}${didH ? `, ACTED: ${didH}` : ''}`);
   await page.keyboard.press('Escape');
   await sleep(200);
 }
@@ -299,6 +325,148 @@ for (const width of [1440, 390]) {
   const stillIn = /Tune/.test(await strip());
   check(stillIn && (await kept()) && frames.length === before, `${width} Delete tab: Enter held on it: tab kept ${stillIn}, frames ${frames.slice(before).join(', ') || 'none'}`);
   await s.ctx.close();
+}
+
+// ---- 1c. Stage 5's asking surface.
+// (a) Questions inside the bottom sheets on a phone (390 px, touch): the
+// Machine sheet's Reconnect (its only question), the heater sheet's All off, the
+// layout file box's Restore questions (no frame: the draft must not
+// change). A double tap, then a tap after the guard, then Enter held.
+{
+  await idle();
+  const s = await open(390, { layout: ASKING });
+  const { page } = s;
+  const isSheet = async (id) => page.locator(T(id)).evaluate((e) => e.classList.contains('sheet')).catch(() => false);
+  const machine = async () => {
+    if (!(await page.locator(T('machine-pop')).count())) await page.locator(T('state-pill')).tap();
+    await sleep(800);
+    check(await isSheet('machine-pop'), '390 touch: the Machine popover is a bottom sheet');
+  };
+  await machine();
+  await asking(s, page.locator(`${T('machine-pop')} ${T('machine-reconnect')}`), 'ask-reconnect', 'session.reconnect', '390 touch sheet Machine Reconnect', { touch: true });
+  if (await page.locator(T('machine-pop')).count()) await page.keyboard.press('Escape');
+  await sleep(300);
+  await page.locator(T('heater-chip')).first().tap();
+  await sleep(800);
+  check(await isSheet('heater-pop'), '390 touch: the heater popover is a bottom sheet');
+  await asking(s, page.locator(`${T('heater-pop')} ${T('all-off')}`), 'alloff-ask', 'heater.off_all', '390 touch sheet heater All off', { touch: true });
+  if (await page.locator(T('heater-pop')).count()) await page.keyboard.press('Escape');
+  await sleep(300);
+  // The layout file box (edit mode), a sheet too: Restore asks; what it
+  // would do is a change of the draft (Save is not pressed).
+  await page.locator(T('edit-layout')).tap();
+  await page.waitForSelector(T('edit-bar'));
+  const files = async () => {
+    if (!(await page.locator(T('layout-files')).count())) await page.locator(T('layout-files-open')).tap();
+    await page.waitForSelector(T('layout-files'));
+    await sleep(500);
+  };
+  const order = () => page.evaluate(() => [...document.querySelectorAll('[data-testid="panel"]')].map((p) => p.dataset.id).join(','));
+  const base = await order();
+  const changed = async () => ((await page.locator(T('import-message')).count()) ? `restored (${await order()})` : null);
+  await files();
+  check(await isSheet('layout-files'), '390 touch: the layout file box is a bottom sheet');
+  await asking(s, page.locator(`${T('layout-files')} ${T('restore-tab')}`), 'restore-tab-ask', null, '390 touch sheet Restore the tab', { touch: true, acted: changed });
+  await files();
+  await asking(s, page.locator(`${T('layout-files')} ${T('restore-all')}`), 'restore-all-ask', null, '390 touch sheet Restore every tab', { touch: true, acted: changed });
+  check((await order()) === base, `390 touch sheet Restore: the panels as before (${await order()})`);
+  await s.ctx.close();
+}
+
+// (b) Leave edit mode with unsaved changes: the edit bar's Cancel (1440,
+// mouse; 390, touch), and the edit-bar-failed box's "Leave edit mode"
+// (its chunk blocked; the session made dirty by dragging a tab in the
+// strip, which is in the main chunk). The act would leave edit mode.
+const leftEdit = (page) => async () => ((await page.locator('[data-testid="edit-bar"], [data-testid="lazy-failed"]').count()) ? null : 'left edit mode, the changes dropped');
+for (const width of [1440, 390]) {
+  const touch = width < 600;
+  const s = await open(width, { layout: ASKING });
+  const { page } = s;
+  if (touch) await page.locator(T('edit-layout')).tap();
+  else await page.click(T('edit-layout'));
+  await page.waitForSelector(T('edit-bar'));
+  await sleep(500);
+  // One change: the first panel removed (on a phone, moved down).
+  const first = page.locator(`${T('panel')} ${touch ? T('panel-down') : T('panel-remove')}`).first();
+  if (touch) await first.tap();
+  else await first.click();
+  await sleep(300);
+  check(!!(await page.locator(T('layout-undo')).isEnabled()), `${width} edit bar Cancel: a change made (Undo enabled)`);
+  await asking(s, page.locator(T('layout-cancel')), 'layout-cancel-ask', null, `${width} edit bar Cancel with a change`, { touch, acted: leftEdit(page) });
+  await s.ctx.close();
+}
+{
+  const s = await open(1440, { layout: tab([P('j', 'job', 0, 0, 4, 5)]) });
+  const { page } = s;
+  await page.route('**/assets/EditBar-*.js', (r) => r.abort());
+  await page.click(T('edit-layout'));
+  await page.waitForSelector(T('lazy-failed'));
+  const strip = async () => (await page.locator(`${T('tabs')} a`).allTextContents()).join('|');
+  const was = await strip();
+  const tabs = page.locator(`${T('tabs')} a`);
+  await tabs.nth(1).dragTo(tabs.nth(0));
+  await sleep(400);
+  const now = await strip();
+  check(now !== was, `edit bar failed: a tab dragged in the strip makes the session dirty (${was} -> ${now})`);
+  await page.screenshot({ path: `${out}/1440-editbar-failed.png` });
+  await asking(s, page.locator(T('lazy-close')), 'leave-ask', null, '1440 edit bar failed Leave edit mode with a change', { acted: leftEdit(page), yes: 'leave-discard', no: 'leave-keep' });
+  await s.ctx.close();
+}
+
+// (c) The camera's plain-load choice: one step (a checkbox, no question
+// after it). A double click (1440) or a double tap (390) on it chooses
+// once: the choice stays on (the second press does not take it back),
+// and the second press acts on nothing that replaced it. The page is told
+// that the daemon asks for logins (`/api/auth` answered here), so an
+// address on the page's own origin waits for the choice; another host
+// that sends no CORS header offers it after its anonymous load failed.
+for (const width of [1440, 390]) {
+  const touch = width < 600;
+  const other = origin.replace('127.0.0.1', 'localhost');
+  for (const [name, href, box] of [
+    ['own origin', `${origin}/favicon.svg`, 'camera-ask'],
+    ['other host, no CORS', `${other}/favicon.svg`, 'camera-failed'],
+  ]) {
+    if (href === `${other}/favicon.svg` && other === origin) continue;
+    const s = await open(width, { layout: tab([{ ...P('c', 'camera', 0, 0, 6, 5), options: { url: href, kind: 'snapshot' } }]) });
+    const { page } = s;
+    await page.route('**/api/auth', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ required: true, ok: true, name: 'check' }) }));
+    await page.reload();
+    await page.waitForSelector(T('panel'));
+    const allow = page.locator(`${T(box)} ${T('camera-allow')}`);
+    await allow.waitFor({ timeout: 15000 }).catch(() => {});
+    if (!(await allow.count())) {
+      check(false, `${width} camera ${name}: no plain-load offer`);
+      await s.ctx.close();
+      continue;
+    }
+    await page.screenshot({ path: `${out}/${width}-camera-offer-${name.replace(/[^a-z]+/g, '-')}.png` });
+    const b = await allow.boundingBox();
+    const x = b.x + b.width / 2;
+    const y = b.y + b.height / 2;
+    // Every click that lands on a control of the panel, counted in the page.
+    await page.evaluate(() => {
+      window.__acts = [];
+      document.addEventListener('click', (e) => {
+        const c = e.target.closest?.('button, input, a, select, label');
+        if (c) window.__acts.push(c.dataset.testid ?? c.tagName.toLowerCase());
+      }, true);
+    });
+    if (touch) {
+      await page.touchscreen.tap(x, y);
+      await sleep(100);
+      await page.touchscreen.tap(x, y);
+    } else await page.mouse.dblclick(x, y);
+    await sleep(1500);
+    const chosen = await page.evaluate((h) => JSON.parse(localStorage.getItem('kiseki.camera-plain') ?? '[]').includes(h), href);
+    const acts = await page.evaluate(() => window.__acts);
+    const live = await page.locator(T('camera-img')).evaluate((e) => e.complete && e.naturalWidth > 0).catch(() => false);
+    const extra = acts.filter((a) => a !== 'camera-allow' && a !== 'label');
+    check(chosen && extra.length === 0 && acts.filter((a) => a === 'camera-allow').length <= 2, `${width} camera ${name}: ${touch ? 'double tap' : 'double click'} on the plain-load choice: chosen ${chosen}, picture ${live ? 'live' : 'not live'}, clicks on ${acts.join(', ') || 'nothing'}`);
+    await page.screenshot({ path: `${out}/${width}-camera-chosen-${name.replace(/[^a-z]+/g, '-')}.png` });
+    await page.evaluate(() => localStorage.removeItem('kiseki.camera-plain'));
+    await s.ctx.close();
+  }
 }
 
 // ---- 2. The touch slider lock (390 px, touch).

@@ -24,7 +24,14 @@
 // sends a request, the save-conflict question, the stop's box the same
 // in every density and accent. With REPLAY_URL (a `ks-printer
 // replay` server) the page says it is a recording and the stop, disabled,
-// sends nothing. Behind a proxy (started by this script in front of URL)
+// sends nothing. Stage 5: on a phone (320 to 430 px and 740x360, touch)
+// the first tap sends one, also with a bottom sheet, a dialog with a
+// focused field and the keyboard's height, a scrolling page and a
+// maximised Camera panel. Fix round: a real touch fling (Input.
+// dispatchTouchEvent) at all five sizes, the stop tapped 0, 100, 250 and
+// 500 ms after the swipe: the first tap sends one, also lifting 3 to 10
+// px off an edge, and none lifting 40 px off (`fling-case.mjs`); a
+// held Enter or Space sends one. Behind a proxy (started by this script in front of URL)
 // that answers 404, 502, 401, 403, then drops connections, each for 4 s:
 // a click during each outage sends nothing, then or later, and shows the
 // "NOT sent" alert; the page recovers by itself, and after each outage
@@ -56,6 +63,7 @@ import { chromium } from 'playwright-core';
 import { existsSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import { flingCase } from './fling-case.mjs';
 
 const [url = 'http://127.0.0.1:8795/'] = process.argv.slice(2);
 const TOKEN = process.env.TOKEN;
@@ -604,6 +612,151 @@ for (const width of [1440, 390]) {
     const min = touch ? 44 : 38;
     check(boxes.size === 1 && height >= min, `the stop at ${w} px${touch ? ', coarse pointer' : ''}: one box in both densities and 5 accents (${[...boxes].join(' | ')}), ${height} px tall (at least ${min})`);
   }
+}
+
+// 5c. Stage 5: the phone. At 320, 360, 390 and 430 px portrait and
+// 740x360 landscape with touch (a coarse pointer): the first tap on the
+// stop sends exactly one `estop`; the stop is at least 44 px and nothing
+// covers it; the same with a bottom sheet open (a heater chip's), with
+// the New tab dialog open and its field focused while the window is
+// shortened as an on-screen keyboard does (`interactive-widget=
+// resizes-content`), while the page is still scrolling (a smooth scroll
+// started just before the tap), and with a Camera panel maximised.
+const PHONES = [
+  [320, 640],
+  [360, 740],
+  [390, 844],
+  [430, 932],
+  [740, 360],
+];
+const CAMTAB = JSON.stringify({
+  v: 2,
+  tabs: [
+    {
+      id: 'dashboard',
+      name: 'Dashboard',
+      icon: 'layout-grid',
+      grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 },
+      panels: [
+        { id: 'm', type: 'machine', x: 0, y: 0, w: 4, h: 6, view: 'basic', options: {} },
+        { id: 'c', type: 'camera', x: 4, y: 0, w: 4, h: 4, view: 'basic', options: { url: 'http://127.0.0.1:9/stream' } },
+        { id: 't', type: 'temperatures', x: 8, y: 0, w: 4, h: 5, view: 'basic', options: {} },
+        { id: 'k', type: 'console', x: 0, y: 6, w: 12, h: 5, view: 'basic', options: {} },
+      ],
+    },
+  ],
+});
+/** One tap at the stop's centre sends exactly one frame; the stop is
+ *  44 px or more and not covered. */
+async function tapStop(page, st, what) {
+  const before = st.estops;
+  const h = await hit(page);
+  const b = await page.locator(STOP).boundingBox();
+  await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  const n = (await frames(page, st, before + 1)) - before;
+  check(n === 1 && guards(h) && b.height >= 44, `${what} (${said(h)}, ${Math.round(b.height)} px): first tap -> ${n} estop frame(s)`);
+}
+for (const [w, hgt] of PHONES) {
+  console.log(`-- phone ${w}x${hgt}, touch`);
+  const ctx = await browser.newContext({ viewport: { width: w, height: hgt }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 });
+  await ctx.addInitScript((doc) => {
+    if (!sessionStorage.getItem('estop-check')) {
+      localStorage.setItem('kiseki.layout', doc);
+      sessionStorage.setItem('estop-check', '1');
+    }
+  }, CAMTAB);
+  const page = await ctx.newPage();
+  const st = { estops: 0 };
+  page.on('websocket', (ws) =>
+    ws.on('framesent', (f) => {
+      if (/"method":"estop"/.test(String(f.payload))) st.estops++;
+    }),
+  );
+  page.on('pageerror', (e) => console.log(`  page error: ${e.message}`));
+  await page.goto(url + '#/dashboard');
+  await settle(page, 1000);
+  if (TOKEN && (await page.locator('input[type="password"]').count())) {
+    await page.fill('input[type="password"]', TOKEN);
+    await page.keyboard.press('Enter');
+  }
+  await page.waitForFunction(live, null, { timeout: 10000 }).catch(() => {});
+  await settle(page, 1200);
+  const tag = `${w}x${hgt}`;
+  await tapStop(page, st, `${tag} plain`);
+  // A bottom sheet: a heater chip's.
+  await page.locator(T('heater-chip')).first().tap();
+  await settle(page, 600);
+  const sheet = (await page.locator(T('heater-pop')).count()) > 0;
+  check(sheet, `${tag} heater sheet open`);
+  await tapStop(page, st, `${tag} bottom sheet open`);
+  await page.keyboard.press('Escape');
+  await settle(page, 300);
+  // The New tab dialog, its field focused, the keyboard "open".
+  if (await page.locator(T('tabs-more')).isVisible()) {
+    await page.locator(T('tabs-more')).tap();
+    await settle(page, 300);
+    await page.locator(T('tabs-more-new')).tap();
+  } else await page.locator(T('tab-new')).tap();
+  await settle(page, 400);
+  const field = page.locator(`${T('tab-dialog')} input`).first();
+  const dialog = (await field.count()) > 0;
+  if (dialog) await field.focus();
+  await page.setViewportSize({ width: w, height: Math.round(hgt * 0.55) });
+  await settle(page, 500);
+  const focused = await page.evaluate(() => document.activeElement?.tagName === 'INPUT');
+  check(dialog && focused, `${tag} New tab dialog open, its field focused, keyboard height`);
+  await tapStop(page, st, `${tag} dialog with a focused field and the keyboard`);
+  if (await page.locator(T('tab-dialog-close')).count()) await page.locator(T('tab-dialog-close')).tap();
+  await page.setViewportSize({ width: w, height: hgt });
+  await settle(page, 400);
+  // While the page scrolls.
+  await page.evaluate(() => document.scrollingElement.scrollTo({ top: document.scrollingElement.scrollHeight, behavior: 'smooth' }));
+  await settle(page, 60);
+  const moving = await page.evaluate(
+    () =>
+      new Promise((r) => {
+        const a = document.scrollingElement.scrollTop;
+        requestAnimationFrame(() => requestAnimationFrame(() => r(document.scrollingElement.scrollTop !== a)));
+      }),
+  );
+  await tapStop(page, st, `${tag} while the page is scrolling (moving ${moving})`);
+  await page.evaluate(() => document.scrollingElement.scrollTo({ top: 0 }));
+  await settle(page, 300);
+  // A Camera panel maximised.
+  const cam = page.locator(`[data-panel="c"] ${T('panel-maximise')}`);
+  if (await cam.count()) {
+    await cam.tap();
+    await settle(page, 500);
+    const max = await maxBox(page);
+    check(max.top !== null && max.top >= max.under, `${tag} Camera maximised below the bar: top ${max.top}, bar and banners end at ${max.under}`);
+    await tapStop(page, st, `${tag} Camera maximised`);
+  } else check(false, `${tag} the Camera panel has a maximise button`);
+  await page.evaluate(() => localStorage.removeItem('kiseki.layout'));
+  await ctx.close();
+}
+
+// 5d. Stage 5 fix round: the stop tapped during a momentum scroll, with
+// real touch input (fling-case.mjs): every first tap sends exactly one.
+await flingCase(browser, url, check, TOKEN);
+
+// 5e. A held key does not repeat the stop: Enter and Space held down
+// (the keyboard's auto-repeat) send one `estop` each.
+{
+  console.log('-- held keys (1440 px)');
+  const { ctx, page, st } = await open(1440);
+  for (const key of ['Enter', ' ']) {
+    const before = st.estops;
+    await page.focus(STOP);
+    await page.keyboard.down(key);
+    for (let i = 0; i < 4; i++) {
+      await settle(page, 40);
+      await page.keyboard.down(key);
+    }
+    await page.keyboard.up(key);
+    const n = (await frames(page, st, before + 1)) - before;
+    check(n === 1, `${key === ' ' ? 'Space' : key} held on the stop (four repeats): ${n} estop frame(s)`);
+  }
+  await ctx.close();
 }
 
 // 6. Log out: the stop is disabled, the bar shows no printer state.
