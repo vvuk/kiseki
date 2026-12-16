@@ -427,6 +427,12 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   `--ssh` mode, no prebuilt images in release packages; Windows out of
   scope. Uploading images needs no permission of its own beyond the
   regular API check.
+- The printer listens, the builder connects (user, 2026-12-15, K-884):
+  `ks-fw build --use-remote-builder` on the printer serves the request on
+  port 8781 while it runs, `ks-fw remote-builder --printer HOST` on the
+  desktop polls it. No authentication for now: the LAN is trusted and the
+  builder's address is printed. The daemon paths and `build --printer`
+  stay.
 - CLI colour goes through `anstyle` and `anstream` (`kiseki-term`); text
   for the API, daemon state, logs and `--print` is plain (user,
   2026-12-14, K-747).

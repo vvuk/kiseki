@@ -8,6 +8,12 @@
 //! into the lines to print. The build between them is `ks-fw build
 //! <request.zip>`'s own (`main.rs`).
 //!
+//! `ks-fw remote-builder` (K-884) talks to the same paths of `ks-fw build
+//! --use-remote-builder` ([`crate::listen`]): [`poll_request`] tells a
+//! port nobody listens on (the idle state) from a failure and returns the
+//! build session the listener names, [`report_failure`] sends a failed
+//! build to it (`POST /api/firmware/failed`).
+//!
 //! The exchange is plain HTTP/1.1 over a `TcpStream`, one request per
 //! connection (`Connection: close`), as `ks-moonraker` talks to the
 //! daemon: the daemon has no TLS (`https://` is refused with the `ssh -L`
@@ -42,12 +48,29 @@ const MAX_JSON: u64 = 1024 * 1024;
 pub struct Printer {
     /// `host:port` (port [`kiseki_api::DEFAULT_PORT`] when left out).
     pub addr: String,
+    /// A `ks-fw build --use-remote-builder` listener, not a daemon: the
+    /// messages say so.
+    listener: bool,
 }
 
 impl Printer {
-    /// Parse `--printer`.
+    /// Parse `--printer` (port [`kiseki_api::DEFAULT_PORT`] when left out).
     pub fn parse(s: &str) -> Result<Printer, String> {
+        Self::parse_as(s, kiseki_api::DEFAULT_PORT, false)
+    }
+
+    /// Parse `remote-builder --printer`, `default_port` when left out.
+    pub fn parse_listener(s: &str, default_port: u16) -> Result<Printer, String> {
+        Self::parse_as(s, default_port, true)
+    }
+
+    fn parse_as(s: &str, default_port: u16, listener: bool) -> Result<Printer, String> {
         let lower = s.to_ascii_lowercase();
+        if lower.starts_with("https://") && listener {
+            return Err(format!(
+                "--printer {s}: no TLS in `ks-fw build --use-remote-builder`: give HOST[:PORT]"
+            ));
+        }
         if lower.starts_with("https://") {
             return Err(format!(
                 "--printer {s}: no TLS in the daemon: use ssh -L and http://localhost:PORT \
@@ -57,17 +80,14 @@ impl Printer {
         let rest = if lower.starts_with("http://") {
             &s[7..]
         } else if lower.contains("://") {
-            return Err(format!(
-                "--printer {s}: expected http://HOST[:PORT] (the daemon's HTTP port)"
-            ));
+            return Err(format!("--printer {s}: expected http://HOST[:PORT]"));
         } else {
             s
         };
         let rest = rest.strip_suffix('/').unwrap_or(rest);
         let bad = || {
             format!(
-                "--printer {s}: expected http://HOST[:PORT] (no path, no user; port {} when left out)",
-                kiseki_api::DEFAULT_PORT
+                "--printer {s}: expected http://HOST[:PORT] (no path, no user; port {default_port} when left out)"
             )
         };
         if rest.is_empty() || rest.contains(['/', '@', '?', '#', ' ']) {
@@ -108,7 +128,7 @@ impl Printer {
             return Err(bad());
         }
         let port = match port {
-            None => kiseki_api::DEFAULT_PORT,
+            None => default_port,
             Some(p) => Some(p)
                 .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|p| p.parse::<u16>().ok())
@@ -117,7 +137,19 @@ impl Printer {
         };
         Ok(Printer {
             addr: format!("{host}:{port}"),
+            listener,
         })
+    }
+}
+
+impl Printer {
+    /// A message of the daemon client, reworded for a listener.
+    fn name_server(&self, m: String) -> String {
+        if self.listener {
+            m.replace("daemon", "printer's ks-fw")
+        } else {
+            m
+        }
     }
 }
 
@@ -155,6 +187,33 @@ pub struct Answer {
     pub status: u16,
     /// The body.
     pub body: Vec<u8>,
+    /// The headers of the final head, names in lower case, values trimmed.
+    pub headers: Vec<(String, String)>,
+}
+
+impl Answer {
+    /// The first value of header `name` (lower case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Why an exchange failed: nothing listens at the address (every address
+/// refused the connection), or anything else.
+enum Failed {
+    Refused(String),
+    Other(String),
+}
+
+impl Failed {
+    fn message(self) -> String {
+        match self {
+            Failed::Refused(m) | Failed::Other(m) => m,
+        }
+    }
 }
 
 /// One exchange: `head` (without the request line's `Host`, `Connection`
@@ -170,30 +229,57 @@ fn exchange(
     limit: u64,
     within: Duration,
 ) -> Result<Answer, String> {
-    let addrs = resolve(&p.addr, RESOLVE_WITHIN).map_err(|e| format!("{p}: {e}"))?;
+    exchange_or_refused(p, token, line, extra, body, limit, within).map_err(Failed::message)
+}
+
+/// [`exchange`], telling a refused connection from other failures.
+fn exchange_or_refused(
+    p: &Printer,
+    token: Option<&str>,
+    line: &str,
+    extra: &str,
+    body: &[u8],
+    limit: u64,
+    within: Duration,
+) -> Result<Answer, Failed> {
+    let addrs = resolve(&p.addr, RESOLVE_WITHIN).map_err(|e| Failed::Other(format!("{p}: {e}")))?;
     let mut last = "no address".to_string();
     let mut stream = None;
+    let mut refused = false;
     for a in addrs {
         match TcpStream::connect_timeout(&a, CONNECT_TIMEOUT) {
             Ok(s) => {
                 stream = Some(s);
                 break;
             }
-            Err(e) => last = e.to_string(),
+            Err(e) => {
+                refused = e.kind() == std::io::ErrorKind::ConnectionRefused
+                    && (refused || last == "no address");
+                last = e.to_string();
+            }
         }
     }
-    let mut s = stream.ok_or_else(|| {
-        format!(
-            "{p}: {last} (is the daemon running with a TCP port, `ks-printer serve --listen \
+    let Some(mut s) = stream else {
+        let m = if p.listener {
+            format!("{p}: not reachable: {last} (is the printer on, and its name right?)")
+        } else {
+            format!(
+                "{p}: {last} (is the daemon running with a TCP port, `ks-printer serve --listen \
              0.0.0.0:8780` (an address that is not loopback needs an API token)? a daemon bound to \
              loopback only: ssh -L {port}:localhost:{port} <printer> and \
              --printer http://localhost:{port})",
-            port = p.addr.rsplit(':').next().unwrap_or("8780")
-        )
-    })?;
+                port = p.addr.rsplit(':').next().unwrap_or("8780")
+            )
+        };
+        return Err(if refused {
+            Failed::Refused(m)
+        } else {
+            Failed::Other(m)
+        });
+    };
     s.set_read_timeout(Some(IO_TIMEOUT))
         .and_then(|()| s.set_write_timeout(Some(IO_TIMEOUT)))
-        .map_err(|e| format!("{p}: {e}"))?;
+        .map_err(|e| Failed::Other(format!("{p}: {e}")))?;
     let auth = token.map_or_else(String::new, |t| format!("Authorization: Bearer {t}\r\n"));
     let head = format!(
         "{line} HTTP/1.1\r\nHost: {}\r\n{auth}{extra}Connection: close\r\n\r\n",
@@ -213,10 +299,10 @@ fn exchange(
     let answer = read_answer(&mut within, limit);
     match (answer, sent) {
         (Ok(a), _) => Ok(a),
-        (Err(e), Err(w)) => Err(format!(
+        (Err(e), Err(w)) => Err(Failed::Other(p.name_server(format!(
             "{p}: the request could not be sent ({w}); {e}: if the daemon restarted, try again"
-        )),
-        (Err(e), Ok(())) => Err(format!("{p}: {e}")),
+        )))),
+        (Err(e), Ok(())) => Err(Failed::Other(p.name_server(format!("{p}: {e}")))),
     }
 }
 
@@ -299,7 +385,7 @@ fn read_answer(s: &mut impl std::io::Read, limit: u64) -> Result<Answer, String>
     let mut interim = 0;
     // The final head: an interim `1xx` one (the daemon sends none, a proxy
     // might) is skipped.
-    let (end, status, length) = loop {
+    let (end, status, length, headers) = loop {
         let end = loop {
             if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 break i + 4;
@@ -337,8 +423,10 @@ fn read_answer(s: &mut impl std::io::Read, limit: u64) -> Result<Answer, String>
             continue;
         }
         let mut length: Option<u64> = None;
+        let mut headers = Vec::new();
         for l in lines {
             if let Some((k, v)) = l.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
                 if k.trim().eq_ignore_ascii_case("content-length") {
                     let v = v.trim();
                     let n = Some(v)
@@ -360,7 +448,7 @@ fn read_answer(s: &mut impl std::io::Read, limit: u64) -> Result<Answer, String>
                 }
             }
         }
-        break (end, status, length);
+        break (end, status, length, headers);
     };
     if length.is_some_and(|n| n > limit) {
         return Err(format!(
@@ -386,7 +474,11 @@ fn read_answer(s: &mut impl std::io::Read, limit: u64) -> Result<Answer, String>
         ));
     }
     body.truncate(usize::try_from(want).unwrap_or(usize::MAX));
-    Ok(Answer { status, body })
+    Ok(Answer {
+        status,
+        body,
+        headers,
+    })
 }
 
 fn one_line(s: &str, max: usize) -> String {
@@ -418,8 +510,18 @@ pub fn explain(p: &Printer, a: &Answer, what: &str, token: bool) -> String {
     let said = if message.is_empty() {
         String::new()
     } else {
-        format!(" (the daemon says: {message})")
+        let who = if p.listener { "it" } else { "the daemon" };
+        format!(" ({who} says: {message})")
     };
+    if p.listener {
+        return match a.status {
+            413 => format!("{p} refused the images zip as too large (413){said}"),
+            400 if what == "the upload" => {
+                format!("{p} refused the images zip whole (400){said}; nothing was stored")
+            }
+            s => format!("{p} answered {what} with {s}{said}"),
+        };
+    }
     let mut m = match (a.status, code) {
         (401, _) if token => format!(
             "{p} refused the token of --token-file (401){said}: it is not one of the daemon's \
@@ -508,13 +610,24 @@ pub struct Uploaded {
 /// `PUT /api/firmware/images` with `zip` as the body: the daemon's
 /// per-image result (`200`, or `422` when some were refused); any other
 /// answer is the refusal [`explain`] makes.
-pub fn upload_images(p: &Printer, token: Option<&str>, zip: &[u8]) -> Result<Uploaded, String> {
+///
+/// `session`: the build session of a `--use-remote-builder` listener
+/// ([`crate::listen::SESSION_HEADER`]), sent back with the upload.
+pub fn upload_images(
+    p: &Printer,
+    token: Option<&str>,
+    zip: &[u8],
+    session: Option<&str>,
+) -> Result<Uploaded, String> {
+    let session = session.map_or_else(String::new, |s| {
+        format!("{}: {s}\r\n", crate::listen::SESSION_HEADER)
+    });
     let a = exchange(
         p,
         token,
         &format!("PUT {}", kiseki_api::FIRMWARE_IMAGES_PATH),
         &format!(
-            "Content-Type: application/zip\r\nContent-Length: {}\r\n",
+            "Content-Type: application/zip\r\nContent-Length: {}\r\n{session}",
             zip.len()
         ),
         zip,
@@ -522,6 +635,88 @@ pub fn upload_images(p: &Printer, token: Option<&str>, zip: &[u8]) -> Result<Upl
         ANSWER_WITHIN,
     )?;
     result_of(p, &a, token.is_some())
+}
+
+/// A build request a `--use-remote-builder` listener (or a daemon)
+/// answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fetched {
+    /// The request zip's bytes.
+    pub zip: Vec<u8>,
+    /// The listener's build session ([`crate::listen::SESSION_HEADER`]);
+    /// `None`: a printer daemon answered (it names none).
+    pub session: Option<String>,
+}
+
+/// `GET /api/firmware/request` as `remote-builder` polls it: `Ok(None)`
+/// when nothing listens at the address (the connection was refused: the
+/// printer is not waiting for a builder), else the request or the failure.
+pub fn poll_request(p: &Printer) -> Result<Option<Fetched>, String> {
+    let limit = crate::bundle::Kind::Request.limits().file;
+    let a = match exchange_or_refused(
+        p,
+        None,
+        &format!("GET {}", kiseki_api::FIRMWARE_REQUEST_PATH),
+        "",
+        b"",
+        limit,
+        ANSWER_WITHIN,
+    ) {
+        Ok(a) => a,
+        Err(Failed::Refused(_)) => return Ok(None),
+        Err(Failed::Other(m)) => return Err(m),
+    };
+    // A session that just ended answers 503 until its process is gone:
+    // idle as well.
+    if a.status == 503 {
+        return Ok(None);
+    }
+    if a.status != 200 {
+        return Err(explain(p, &a, "the request", false));
+    }
+    let session = a
+        .header(&crate::listen::SESSION_HEADER.to_ascii_lowercase())
+        .map(str::to_string);
+    Ok(Some(Fetched {
+        zip: a.body,
+        session,
+    }))
+}
+
+/// `POST /api/firmware/failed`: tell the listener of build session
+/// `session` that its build failed, with `message` (cut to
+/// [`crate::listen::MAX_FAILURE`] bytes at a character).
+///
+/// `Ok(true)`: taken. `Ok(false)`: the session is over (nothing listens,
+/// `409` or `503`). `Err`: not answered; try again.
+pub fn report_failure(p: &Printer, session: &str, message: &str) -> Result<bool, String> {
+    let mut end = message.len().min(crate::listen::MAX_FAILURE);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    let body = &message.as_bytes()[..end];
+    let a = match exchange_or_refused(
+        p,
+        None,
+        &format!("POST {}", crate::listen::FAILED_PATH),
+        &format!(
+            "Content-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n{}: {session}\r\n",
+            body.len(),
+            crate::listen::SESSION_HEADER
+        ),
+        body,
+        MAX_JSON,
+        ANSWER_WITHIN,
+    ) {
+        Ok(a) => a,
+        Err(Failed::Refused(_)) => return Ok(false),
+        Err(Failed::Other(m)) => return Err(m),
+    };
+    match a.status {
+        200 => Ok(true),
+        409 | 503 => Ok(false),
+        _ => Err(explain(p, &a, "the failure report", false)),
+    }
 }
 
 /// The per-image result of an upload's answer.
@@ -638,6 +833,7 @@ mod tests {
         Answer {
             status,
             body: body.as_bytes().to_vec(),
+            headers: Vec::new(),
         }
     }
 
@@ -903,7 +1099,7 @@ mod tests {
             // dropped with the upload unread
         });
         let body = vec![0u8; 32 << 20];
-        let e = upload_images(&p, Some("t"), &body).unwrap_err();
+        let e = upload_images(&p, Some("t"), &body, None).unwrap_err();
         j.join().unwrap();
         assert!(e.contains("refused the token of --token-file (401)"), "{e}");
     }

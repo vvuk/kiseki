@@ -790,6 +790,26 @@ read or write 90 s, the whole answer 120 s after the request is sent, the name l
 the first line of `--token-file`, trimmed, as `ks monitor`. `--out` keeps
 a copy of the uploaded zip. No input flag (`--config`, `--device`, ...)
 is taken with it.
+**`build --use-remote-builder [--listen-port N]` and `remote-builder --printer
+HOST[:PORT]`** (K-884; `listen.rs`, `main.rs`): the printer side makes
+the request with `build-request`'s `make_request`, then a
+`kiseki_httpd::serve` listener on `0.0.0.0:8781` serves the daemon's two
+paths with its answer shapes (`kiseki_api` types), imports in-process
+with `remote::import` (origin `remote builder <ip>`), and adds `POST
+/api/firmware/failed` and the `Kiseki-Build-Session` header (16 hex
+digits, random per run; checked on an upload that sends it, required on a
+failure report). The main thread waits on the listener's events
+(`kiseki_time::Monitor`) and ends at an import (or a panic in it, caught:
+`500`) or a failure report; later requests get `503`. A body must arrive
+within 60 s plus its size at 100 kB/s. The builder sends an unanswered
+failure report again at each poll, without rebuilding. Upload bodies need a `Content-Length` (no chunked),
+read into memory up to 128 MiB with the connection's 5 s per-read
+timeout. The builder polls with `daemon::poll_request` (a refused
+connection or a `503` is idle), builds each new session with
+`build_request`, uploads with the session or sends the failure with
+`daemon::report_failure`, and sleeps the poll interval (5 s; the hidden
+`--poll-interval-ms` for tests) through `kiseki_time`. An answer without
+a session (a daemon) ends it with exit 1.
 **`flash` without cargo**: `flash` without `--device` plans every
 device without asking cargo for the target directory and looks every
 image up first; only on a miss is cargo asked. A miss (one device or

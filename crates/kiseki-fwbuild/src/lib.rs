@@ -20,7 +20,8 @@
 //! the firmware [`source`] id. [`remote`] and [`bundle`] carry a build to
 //! another machine and its images back (`build-request`, `build` of a
 //! request zip, `import`); [`daemon`] is the client of a printer daemon
-//! for `build --printer`.
+//! for `build --printer` and of [`listen`], the printer's side of `build
+//! --use-remote-builder`, for `remote-builder`.
 
 // Output goes through kiseki-term or `write!` to a stream, never `print!`:
 // the macros panic on a closed pipe or a hangup (docs/development.md,
@@ -32,6 +33,7 @@ pub mod board;
 pub mod bundle;
 pub mod daemon;
 pub mod flash;
+pub mod listen;
 pub mod plan;
 pub mod printer;
 pub mod remote;

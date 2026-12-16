@@ -526,6 +526,65 @@ allows (a name outside the format, a link or directory entry, an entry
 larger than the limits, encryption, a damaged or cut-short file); nothing
 is written from a refused zip.
 
+### Over the LAN with a remote builder
+
+The printer does not need its daemon running (it may need the firmware
+first): `ks-fw` on the printer waits for a builder, and a machine with Rust
+on the same network builds for it.
+
+```sh
+# on the printer: makes the request (no cargo), then waits
+ks-fw build --use-remote-builder --config ~/printer.kdl
+
+# on a Linux or macOS machine with Rust and a ks-fw of the same release
+ks-fw remote-builder --printer printer
+```
+
+`build --use-remote-builder` makes the request as `build-request` does
+(`--config`, `--device`, `--board-dir`, `--include-dir`, `--set` and
+`--features` as there; no `--out`), then listens on `0.0.0.0` port 8781
+(`--listen-port N`) and prints `Waiting for remote builder on ADDRESS:8781...`
+with this machine's address and name and the command to run on the
+builder. The port is open only while the command runs. It prints the
+builder's address when it fetches the request and when it uploads, stores
+the images as `ks-fw import` does (`origin remote builder ADDRESS`, which
+`flash` shows), prints `stored: <name>` or `refused: <name>: <why>` per
+image and exits: 0 when every image was stored, 1 when any was refused, the
+zip was refused whole, or the builder reported a failed build (its message
+printed). Ctrl-C stops waiting. It needs a release package (a checkout
+keeps no saved images).
+
+`remote-builder --printer HOST[:PORT]` (port 8781 when left out) asks the
+printer for a request every 5 s; while nothing listens there it says once
+that it is waiting. A request is built exactly as `ks-fw build req.zip`
+builds it (the firmware source compared first, refused before cargo; every
+device built), then the images zip is uploaded once, or, when anything
+failed, the failure is sent to the printer instead, which prints it and
+exits 1. A report the printer does not answer is sent again at each check
+(nothing is rebuilt) until it is answered or the printer stops waiting. Then
+it waits for the next request, until stopped (Ctrl-C), so one
+builder serves any number of builds. Pointed at a daemon's port it stops at
+once and names `ks-fw build --printer` (a daemon names no build session).
+
+**No authentication**: anyone who can reach the printer's port while it
+waits can fetch the request (the printer config's build inputs, not the
+config) and send images. The images are checked as `import` checks them
+and nothing is flashed by an upload. Run it on a network you trust.
+
+The listener serves the daemon's paths with the daemon's answers (below),
+so `ks-fw build --printer http://printer:8781` (no token) is a one-shot
+builder for it too. Its own additions: the request answer carries a
+`Kiseki-Build-Session` header; an upload that sends one back must match it
+(`409` otherwise); `POST /api/firmware/failed` with that header and the
+message as the body (at most 64 KiB) reports a failed build. The upload
+takes a `Content-Length` body only (no chunked encoding; the failure report
+needs one too) and must arrive within 60 s plus its size at 100 kB/s. An
+upload whose import ran (or crashed: `500`, some images may be stored), or a
+failure report, ends the session; later requests are
+answered `503` until the process is gone. A builder that started a build
+whose session has since ended sees its upload or report refused and goes
+back to waiting.
+
 ### Through the daemon
 
 A daemon run from a release package serves the same two zips over its

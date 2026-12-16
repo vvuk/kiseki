@@ -9,7 +9,9 @@
 // "CLI messages").
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
-use kiseki_fwbuild::{args, bundle, flash, plan, printer, remote, run, saved, source};
+use kiseki_fwbuild::{
+    args, bundle, daemon, flash, listen, plan, printer, remote, run, saved, source,
+};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -160,6 +162,10 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
             return build_for_printer(url, token_file.as_deref(), a.out.as_deref(), &cwd)
                 .map(|()| None);
         }
+        Some(args::Remote::Builder { printer, poll_ms }) => {
+            return remote_builder(printer, std::time::Duration::from_millis(*poll_ms), &cwd)
+                .map(|()| None);
+        }
         _ => {}
     }
     if let Some(note) = a.resolve_config(&|k| std::env::var(k).ok(), &|p| p.is_file())? {
@@ -167,6 +173,9 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     }
     if a.remote == Some(args::Remote::Request) {
         return write_request(&a, &cwd).map(|()| None);
+    }
+    if let Some(args::Remote::Listen { port }) = a.remote {
+        return listen_for_builder(&a, &cwd, port).map(|()| None);
     }
     if let Some(elf) = &a.elf {
         return flash_only(&a, &cwd, elf);
@@ -796,9 +805,19 @@ fn package_release(repo: &std::path::Path, package: Option<&PathBuf>) -> Option<
     saved::release(repo).map_err(|e| warn(&e)).ok()
 }
 
-/// `build-request`: every device of the printer config planned (no
-/// cargo), the request zip written to `--out`.
-fn write_request(a: &args::Args, cwd: &std::path::Path) -> Result<(), Stop> {
+/// A request zip made ([`make_request`]).
+struct RequestMade {
+    bytes: Vec<u8>,
+    devices: usize,
+    config: String,
+    source: String,
+    release: String,
+}
+
+/// Every device of the printer config planned (no cargo), one line each,
+/// and the request zip of them: `build-request` and `build
+/// --use-remote-builder`.
+fn make_request(a: &args::Args, cwd: &std::path::Path) -> Result<RequestMade, Stop> {
     let (repo, package) = tree()?;
     let release = package_release(&repo, package.as_ref());
     let source = source_id(&repo)?;
@@ -822,7 +841,6 @@ fn write_request(a: &args::Args, cwd: &std::path::Path) -> Result<(), Stop> {
     let rel = remote::release_name(release.as_ref());
     let req = remote::make_request(&plans, &source, &rel, &config)?;
     let bytes = req.to_zip()?;
-    let out = absolute(cwd, a.out.as_deref().unwrap_or("request.zip"));
     let mut o = kiseki_term::stdout();
     let n = plans.len();
     for (i, (name, p)) in plans.iter().enumerate() {
@@ -836,20 +854,418 @@ fn write_request(a: &args::Args, cwd: &std::path::Path) -> Result<(), Stop> {
             Err(why) => writeln!(o, "{head}: skipped: {why}"),
         };
     }
-    bundle::write_file(&out, &bytes)?;
+    Ok(RequestMade {
+        bytes,
+        devices: req.devices.len(),
+        config,
+        source,
+        release: rel,
+    })
+}
+
+/// `build-request`: every device of the printer config planned (no
+/// cargo), the request zip written to `--out`.
+fn write_request(a: &args::Args, cwd: &std::path::Path) -> Result<(), Stop> {
+    let made = make_request(a, cwd)?;
+    let out = absolute(cwd, a.out.as_deref().unwrap_or("request.zip"));
+    bundle::write_file(&out, &made.bytes)?;
     let shown = out.display();
     let _ = writeln!(
-        o,
-        "wrote {shown}: {} device{} of {config}, firmware source {} (release {rel})\n\
+        kiseki_term::stdout(),
+        "wrote {shown}: {} device{} of {}, firmware source {} (release {})\n\
          next: copy it to a machine with Rust and a ks-fw of the same release, run there\n  \
          ks-fw build {} --out images.zip\n\
          then copy images.zip back here and run\n  ks-fw import images.zip",
-        req.devices.len(),
-        if req.devices.len() == 1 { "" } else { "s" },
-        &source[..12],
+        made.devices,
+        if made.devices == 1 { "" } else { "s" },
+        made.config,
+        &made.source[..12],
+        made.release,
         out.file_name().unwrap_or_default().to_string_lossy()
     );
     Ok(())
+}
+
+/// `build --use-remote-builder [--listen-port N]` (K-884): the request made as
+/// `build-request` makes it, served on 0.0.0.0:`port` ([`listen`]) until
+/// a builder's images are imported (as `import` stores them, the
+/// builder's address as their origin) or it reports a failed build.
+fn listen_for_builder(a: &args::Args, cwd: &std::path::Path, port: u16) -> Result<(), Stop> {
+    let (repo, package) = tree()?;
+    if package.is_none() {
+        return Err(format!(
+            "--use-remote-builder stores the images for a release package's `flash`; this \
+             ks-fw runs from a checkout ({}), which keeps no saved images: build here with \
+             `cargo fw build`",
+            repo.display()
+        )
+        .into());
+    }
+    let rel = saved::release(&repo)?;
+    let made = make_request(a, cwd)?;
+    let dir = saved::dir(&data_dir(), &rel);
+    let (source, rel_id, into) = (made.source.clone(), rel.id.clone(), dir.clone());
+    let import =
+        move |bytes: &[u8], origin: &str| import_bytes(&into, &source, &rel_id, bytes, origin);
+    let l = listen::Listener::start(
+        &format!("0.0.0.0:{port}"),
+        made.bytes,
+        listen::new_session(),
+        kiseki_api::MAX_FIRMWARE_UPLOAD,
+        Box::new(import),
+    )
+    .map_err(|e| {
+        let hint = if e.kind() == std::io::ErrorKind::AddrInUse {
+            " (another `ks-fw build --use-remote-builder` or a program on that port? --listen-port N \
+             takes another)"
+        } else {
+            ""
+        };
+        format!("cannot listen on 0.0.0.0:{port}: {e}{hint}")
+    })?;
+    let port = l.addr().port();
+    let names = this_machine();
+    let mut o = kiseki_term::stdout();
+    let shown: Vec<String> = if names.is_empty() {
+        vec![format!("0.0.0.0:{port}")]
+    } else {
+        names.iter().map(|n| format!("{n}:{port}")).collect()
+    };
+    let host = names.first().map_or("THIS-HOST", String::as_str);
+    let target = if port == listen::DEFAULT_PORT {
+        host.to_string()
+    } else {
+        format!("{host}:{port}")
+    };
+    let _ = writeln!(
+        o,
+        "request: {} device{} of {}, firmware source {} (release {})",
+        made.devices,
+        if made.devices == 1 { "" } else { "s" },
+        made.config,
+        &made.source[..12],
+        made.release
+    );
+    let _ = writeln!(
+        o,
+        "Waiting for remote builder on {}...\n\
+         on a machine with Rust and a ks-fw of the same release run\n  \
+         ks-fw remote-builder --printer {target}\n\
+         (no authentication: anyone on this network can fetch the request and send images; \
+         Ctrl-C stops waiting)",
+        shown.join(", ")
+    );
+    loop {
+        let Some(event) = l.next() else {
+            return Err("the listener stopped".to_string().into());
+        };
+        match event {
+            listen::Event::Fetched(p) => {
+                let _ = writeln!(o, "remote builder {} fetched the build request", p.ip());
+            }
+            listen::Event::Uploading(p, n) => {
+                let _ = writeln!(
+                    o,
+                    "remote builder {} is uploading the images ({n} bytes)",
+                    p.ip()
+                );
+            }
+            listen::Event::Refused(_, m) => warn(&m),
+            listen::Event::Imported(p, imp) => {
+                for st in &imp.stored {
+                    let _ = writeln!(o, "stored: {st}");
+                }
+                for r in &imp.refused {
+                    let _ = writeln!(o, "refused: {}: {}", r.stem, r.reason);
+                }
+                let total = imp.stored.len() + imp.refused.len();
+                if !imp.refused.is_empty() {
+                    return Err(format!(
+                        "{} of {total} images from remote builder {} refused{}",
+                        imp.refused.len(),
+                        p.ip(),
+                        if imp.stored.is_empty() {
+                            ""
+                        } else {
+                            " (the others are stored)"
+                        }
+                    )
+                    .into());
+                }
+                let _ = writeln!(
+                    o,
+                    "stored {total} images from remote builder {} in {}/: `ks-fw flash --config {}` \
+                     uses them (no cargo)",
+                    p.ip(),
+                    dir.display(),
+                    a.input
+                );
+                return Ok(());
+            }
+            listen::Event::ZipRefused(p, why) => {
+                return Err(format!(
+                    "the images zip from remote builder {} was refused: {why}; nothing was stored",
+                    p.ip()
+                )
+                .into());
+            }
+            listen::Event::ImportPanicked(p, why) => {
+                return Err(format!(
+                    "the import of the images from remote builder {} failed: {why}; some may be \
+                     stored",
+                    p.ip()
+                )
+                .into());
+            }
+            listen::Event::Failed(p, m) => {
+                let mut text = format!("remote builder {} could not build the request:", p.ip());
+                for l in m.trim_end().lines() {
+                    text.push_str("\n  ");
+                    text.push_str(l);
+                }
+                return Err(text.into());
+            }
+        }
+    }
+}
+
+/// This machine's names for the waiting line: the address of the route
+/// to the LAN (no packet is sent: a UDP socket is only connected to a
+/// documentation address) and the host name.
+fn this_machine() -> Vec<String> {
+    let mut v = Vec::new();
+    if let Ok(u) = std::net::UdpSocket::bind("0.0.0.0:0")
+        && u.connect("192.0.2.1:9").is_ok()
+        && let Ok(a) = u.local_addr()
+        && !a.ip().is_unspecified()
+        && !a.ip().is_loopback()
+    {
+        v.push(a.ip().to_string());
+    }
+    if let Ok(h) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
+        let h = h.trim();
+        if !h.is_empty()
+            && h != "localhost"
+            && h.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            v.push(h.to_string());
+        }
+    }
+    v
+}
+
+/// The import of an images zip's bytes, as `import` stores them, for the
+/// listener: the per-image result in the daemon's answer shape, or why the
+/// zip was refused whole.
+fn import_bytes(
+    dir: &std::path::Path,
+    source: &str,
+    release: &str,
+    bytes: &[u8],
+    origin: &str,
+) -> Result<kiseki_api::FirmwareImport, String> {
+    let z = bundle::read_bytes(bytes)?;
+    if z.kind == bundle::Kind::Request {
+        return Err("it is a build request, not an images zip".into());
+    }
+    let images = bundle::Images::parse(&z)?;
+    let extra = vec![
+        format!("imported {}", remote::utc_now()),
+        format!("origin {origin}"),
+    ];
+    let mut stored = Vec::new();
+    let mut refused = Vec::new();
+    for o in remote::import(dir, source, release, &images, &extra) {
+        match o {
+            remote::Outcome::Stored(s) => stored.push(s),
+            remote::Outcome::Refused(stem, reason) => {
+                refused.push(kiseki_api::FirmwareRefused { stem, reason });
+            }
+        }
+    }
+    let tool = match refused.len() {
+        0 => kiseki_api::ToolRun {
+            exit: Some(0),
+            stderr: String::new(),
+        },
+        n => kiseki_api::ToolRun {
+            exit: Some(1),
+            stderr: format!("{n} of {} images refused\n", n + stored.len()),
+        },
+    };
+    Ok(kiseki_api::FirmwareImport {
+        stored,
+        refused,
+        tool,
+    })
+}
+
+/// `remote-builder --printer HOST[:PORT]` (K-884): poll the printer's
+/// `build --use-remote-builder` every `poll`, build each new session's
+/// request as `build <request zip>` does, upload the images or report the
+/// failure; until stopped. A refused connection is the quiet idle state.
+fn remote_builder(
+    printer: &str,
+    poll: std::time::Duration,
+    cwd: &std::path::Path,
+) -> Result<(), Stop> {
+    let p = daemon::Printer::parse_listener(printer, listen::DEFAULT_PORT)?;
+    // A tree that cannot build fails now, not at the first request.
+    let (repo, _) = tree()?;
+    source_id(&repo)?;
+    let clock = kiseki_time::Clock::real();
+    let every = poll.as_secs_f64();
+    let mut idle_said = false;
+    let mut last_error: Option<String> = None;
+    // The session served last, and its failure report while the printer
+    // has not answered it: sent again at each poll, never rebuilt.
+    let mut served: Option<(String, Option<String>)> = None;
+    loop {
+        match daemon::poll_request(&p) {
+            Ok(None) => {
+                drop_report(&p, &mut served);
+                if !idle_said {
+                    let _ = writeln!(
+                        kiseki_term::stdout(),
+                        "waiting for {p} to ask for a build (`ks-fw build --use-remote-builder` \
+                         there; checking every {every} s, Ctrl-C stops)"
+                    );
+                    idle_said = true;
+                }
+                last_error = None;
+            }
+            Err(e) => {
+                if last_error.as_deref() != Some(e.as_str()) {
+                    warn(&format!("{e} (trying again every {every} s)"));
+                    last_error = Some(e);
+                }
+                idle_said = false;
+            }
+            Ok(Some(f)) => match f.session {
+                None => {
+                    return Err(format!(
+                        "{p} answered without a build session: it is a printer daemon's port, \
+                         not `ks-fw build --use-remote-builder`; for one build of the daemon's \
+                         request run `ks-fw build --printer {p}`"
+                    )
+                    .into());
+                }
+                Some(sid) => {
+                    if served.as_ref().is_none_or(|s| s.0 != sid) {
+                        drop_report(&p, &mut served);
+                        let failure = serve_session(&p, &sid, &f.zip, cwd);
+                        served = Some((sid, failure));
+                        idle_said = false;
+                        last_error = None;
+                    }
+                    if let Some((sid, unsent)) = &mut served
+                        && let Some(m) = unsent
+                    {
+                        match daemon::report_failure(&p, sid, m) {
+                            Ok(taken) => {
+                                if taken {
+                                    let _ = writeln!(
+                                        kiseki_term::stdout(),
+                                        "reported the failure to {p}"
+                                    );
+                                } else {
+                                    warn(&ended_unreported(&p));
+                                }
+                                *unsent = None;
+                            }
+                            Err(e) => {
+                                if last_error.as_deref() != Some(e.as_str()) {
+                                    warn(&format!(
+                                        "the failure could not be reported: {e} (trying again \
+                                         every {every} s)"
+                                    ));
+                                    last_error = Some(e);
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        }
+        clock.sleep(poll);
+    }
+}
+
+fn ended_unreported(p: &daemon::Printer) -> String {
+    format!(
+        "{p} ended this session before the failure report reached it: check there how the \
+         build ended (images may have been stored)"
+    )
+}
+
+/// The printer is gone (or serves another session) with a failure report
+/// still unsent.
+fn drop_report(p: &daemon::Printer, served: &mut Option<(String, Option<String>)>) {
+    if served.as_mut().and_then(|s| s.1.take()).is_some() {
+        warn(&ended_unreported(p));
+    }
+}
+
+/// One build session of [`remote_builder`]: built, then the images
+/// uploaded; what happened is printed here. The message to report to the
+/// printer when either failed.
+fn serve_session(
+    p: &daemon::Printer,
+    session: &str,
+    zip: &[u8],
+    cwd: &std::path::Path,
+) -> Option<String> {
+    let mut o = kiseki_term::stdout();
+    let label = format!("from {p}");
+    let built = bundle::read_bytes(zip)
+        .map_err(|e| Stop::from(format!("the request {label}: {e}")))
+        .and_then(|z| {
+            if z.kind == bundle::Kind::Request {
+                build_request(&label, &z, cwd, "nothing was uploaded")
+            } else {
+                Err(format!("{p} answered with an images zip, not a build request").into())
+            }
+        });
+    let failed = |m: String| {
+        let _ = writeln!(kiseki_term::stderr(), "{}", kiseki_term::failure(&m));
+        Some(m)
+    };
+    let built = match built {
+        Ok(b) => b,
+        Err(Stop::Build(m)) => return failed(format!("the build failed: {m}")),
+        Err(Stop::Flash(f)) => return failed(format!("the build failed: {}", f.message)),
+    };
+    let n = built.images;
+    let _ = writeln!(
+        o,
+        "uploading {n} image{} ({} bytes) to {p}",
+        if n == 1 { "" } else { "s" },
+        built.zip.len()
+    );
+    match daemon::upload_images(p, None, &built.zip, Some(session)) {
+        Ok(up) => {
+            for l in &up.lines {
+                let _ = writeln!(o, "{l}");
+            }
+            if up.refused > 0 {
+                warn(&format!(
+                    "{p}: {} of {} images refused",
+                    up.refused, up.total
+                ));
+            } else if let Some(f) = up.failure {
+                warn(&f);
+            } else {
+                let _ = writeln!(
+                    o,
+                    "done: {p} stored {n} image{}; `ks-fw flash` there uses them",
+                    if n == 1 { "" } else { "s" }
+                );
+            }
+            None
+        }
+        Err(e) => failed(format!("the upload failed: {e}")),
+    }
 }
 
 /// `build <request zip> --out FILE` on a machine with Rust: the request
@@ -1020,7 +1436,7 @@ fn build_for_printer(
         if n == 1 { "" } else { "s" },
         built.zip.len()
     );
-    let up = kiseki_fwbuild::daemon::upload_images(&p, token.as_deref(), &built.zip)?;
+    let up = kiseki_fwbuild::daemon::upload_images(&p, token.as_deref(), &built.zip, None)?;
     for l in &up.lines {
         let _ = writeln!(o, "{l}");
     }

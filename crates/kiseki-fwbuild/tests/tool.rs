@@ -132,6 +132,8 @@ fn each_subcommand_takes_only_its_own_flags() {
     unknown("build b --board --dry-run", "--dry-run");
     unknown("build b --board --elf x.elf", "--elf");
     unknown("build b --board --port /dev/x", "--port");
+    let m = e("build b --board --listen-port 9000");
+    assert!(m.contains("--use-remote-builder"), "{m}");
     unknown("plan b --board --out d", "--out");
     unknown("clippy b --board --out d", "--out");
     unknown("options-file b --board o.kdl --out d", "--out");
@@ -1551,6 +1553,7 @@ fn renamed_and_hidden_commands() {
                 "flash",
                 "build-request",
                 "import",
+                "remote-builder",
                 "source-id",
                 "help"
             ],

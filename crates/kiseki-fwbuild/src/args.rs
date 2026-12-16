@@ -17,6 +17,8 @@
 //! ks-fw build <request.zip> --out <images.zip>
 //! ks-fw build --printer <http://host[:port]> [--token-file FILE] [--out <images.zip>]
 //! ks-fw import <images.zip> [--origin TEXT]
+//! ks-fw build --use-remote-builder [--config <printer.kdl>] [--device <name>] [--listen-port N]
+//! ks-fw remote-builder --printer <host[:port]>
 //! ```
 //!
 //! A request zip is the one positional `build` takes, recognised by its
@@ -106,6 +108,21 @@ pub enum Remote {
         url: String,
         /// `--token-file`: the API token, the file's first line.
         token_file: Option<String>,
+    },
+    /// `build --use-remote-builder [--listen-port N]`: the request of the printer
+    /// config the input flags name, served to a `remote-builder` on the
+    /// LAN, its images imported ([`crate::listen`]).
+    Listen {
+        /// The port to listen on (0.0.0.0).
+        port: u16,
+    },
+    /// `remote-builder --printer HOST[:PORT]`: poll the printer for a
+    /// request, build it, upload the images, again until stopped.
+    Builder {
+        /// `--printer`, as given.
+        printer: String,
+        /// Between two polls, milliseconds.
+        poll_ms: u64,
     },
     /// `import <images zip> [--origin TEXT]`.
     Import {
@@ -256,6 +273,18 @@ pub enum Command {
     /// <name>: <why>`; exit 1 when any was refused. The printer config is
     /// not read: `flash` decides whether an image is the config's.
     Import(ImportCmd),
+    /// Build for a printer waiting with `ks-fw build --use-remote-builder`:
+    /// poll it, build its request here, upload the images; again until
+    /// stopped.
+    ///
+    /// Asks HOST every 5 s for a build request (nothing listening there is
+    /// the quiet idle state). A request is built as `ks-fw build
+    /// <request.zip>` builds it: its firmware source must be this ks-fw's
+    /// (refused before cargo otherwise) and every device of it is built;
+    /// then the images are uploaded once, or the failure is sent to the
+    /// printer, which prints it. Then the next request is waited for. No
+    /// authentication: the LAN is trusted. Ctrl-C stops it.
+    RemoteBuilder(RemoteBuilderCmd),
     /// Print the firmware source id: SHA-256 of fw/, the crates it uses and
     /// the root Cargo.toml of the tree this ks-fw builds from.
     ///
@@ -279,6 +308,18 @@ pub struct BuildRequestCmd {
     /// The request zip to write.
     #[arg(long, value_name = "FILE", value_parser = non_empty(), required = true, help_heading = "Build")]
     pub out: Option<String>,
+}
+
+/// `remote-builder`.
+#[derive(clap::Args, Debug)]
+pub struct RemoteBuilderCmd {
+    /// The printer waiting with `ks-fw build --use-remote-builder`:
+    /// HOST[:PORT] (port 8781 when left out; http:// may be given).
+    #[arg(long, value_name = "HOST[:PORT]", value_parser = non_empty())]
+    pub printer: String,
+    /// Between two polls, milliseconds (tests).
+    #[arg(long = "poll-interval-ms", value_name = "MS", default_value_t = 5000, value_parser = clap::value_parser!(u64).range(10..=600_000), hide = true)]
+    pub poll_interval_ms: u64,
 }
 
 /// `import`.
@@ -425,6 +466,27 @@ pub struct BuildCmd {
     /// needs one; `ks-printer token add` on the printer makes it).
     #[arg(long = "token-file", value_name = "FILE", value_parser = non_empty(), requires = "printer", help_heading = "Another machine")]
     pub token_file: Option<String>,
+    /// Build on another machine of the LAN: make the build request of the
+    /// printer config (as build-request, no cargo), wait for `ks-fw
+    /// remote-builder --printer THIS-HOST` there, store the images it
+    /// sends (as import).
+    ///
+    /// Listens on 0.0.0.0, port 8781 (--listen-port), only while it runs, with
+    /// the paths of the daemon's firmware upload: `ks-fw build --printer
+    /// http://THIS-HOST:8781` works too. No authentication: the LAN is
+    /// trusted; each builder's address is printed. Ends when the images
+    /// are stored (exit 0; 1 when any was refused) or the builder reports
+    /// a failed build (exit 1). Release package only. Ctrl-C stops it.
+    #[arg(long = "use-remote-builder", conflicts_with_all = ["printer", "token_file"], help_heading = "Another machine")]
+    pub use_remote_builder: bool,
+    /// --use-remote-builder: the port to listen on.
+    #[arg(
+        long = "listen-port",
+        value_name = "N",
+        requires = "use_remote_builder",
+        help_heading = "Another machine"
+    )]
+    pub listen_port: Option<u16>,
 }
 
 /// `plan` and `clippy`.
@@ -645,6 +707,9 @@ A printer without Rust (docs/user/05-flashing.md, \"Building on another machine\
   ks-fw build-request --config printer.kdl --out req.zip    (on the printer)
   ks-fw build req.zip --out images.zip                       (on a machine with Rust)
   ks-fw import images.zip                                    (on the printer, then ks-fw flash)
+or over the LAN, no daemon needed:
+  ks-fw build --use-remote-builder --config printer.kdl      (on the printer: waits)
+  ks-fw remote-builder --printer printer                     (on a machine with Rust)
 or through the printer's daemon, from the machine with Rust:
   ks-fw build --printer http://printer --token-file tok      (then ks-fw flash on the printer)
 
@@ -773,13 +838,40 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             if let Some(url) = b.printer {
                 return printer_build(url, b.token_file, a.out, &b.input, &stray);
             }
-            // `build <request zip>`: one positional that is a zip file.
-            if let [zip] = stray.as_slice()
-                && crate::bundle::looks_like_zip(std::path::Path::new(zip))
-            {
-                return request_build(zip, a.out, &b.input);
+            if b.use_remote_builder {
+                if a.out.is_some() {
+                    return Err(
+                        "`build --use-remote-builder` writes no file: --out is not taken \
+                                (the images are stored as `ks-fw import` stores them)"
+                            .into(),
+                    );
+                }
+                if b.input.board.is_some() || b.input.test_config.is_some() {
+                    return Err(
+                        "`build --use-remote-builder` takes a printer config (--config \
+                                FILE, or the default one), not --board or --test-config"
+                            .into(),
+                    );
+                }
+                if let Some(x) = stray.first() {
+                    return Err(format!(
+                        "`build --use-remote-builder` takes no positional argument (`{x}` \
+                         given): name the printer config with --config FILE"
+                    ));
+                }
+                a.remote = Some(Remote::Listen {
+                    port: b.listen_port.unwrap_or(crate::listen::DEFAULT_PORT),
+                });
+                b.input
+            } else {
+                // `build <request zip>`: one positional that is a zip file.
+                if let [zip] = stray.as_slice()
+                    && crate::bundle::looks_like_zip(std::path::Path::new(zip))
+                {
+                    return request_build(zip, a.out, &b.input);
+                }
+                b.input
             }
-            b.input
         }
         Command::BuildRequest(r) => {
             command = "build-request";
@@ -794,6 +886,16 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 );
             }
             r.input
+        }
+        Command::RemoteBuilder(r) => {
+            crate::daemon::Printer::parse_listener(&r.printer, crate::listen::DEFAULT_PORT)?;
+            return Ok(Args {
+                remote: Some(Remote::Builder {
+                    printer: r.printer,
+                    poll_ms: r.poll_interval_ms,
+                }),
+                ..Args::default()
+            });
         }
         Command::Import(i) => {
             return Ok(Args {
@@ -1055,7 +1157,12 @@ impl Args {
     ) -> Result<Option<String>, String> {
         let names_no_config = matches!(
             self.remote,
-            Some(Remote::Build(_) | Remote::Import { .. } | Remote::Printer { .. })
+            Some(
+                Remote::Build(_)
+                    | Remote::Import { .. }
+                    | Remote::Printer { .. }
+                    | Remote::Builder { .. }
+            )
         );
         if self.board_mode || self.test_mode || names_no_config || !self.input.is_empty() {
             return Ok(None);

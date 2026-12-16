@@ -27,6 +27,8 @@ kiseki-time.workspace = true
 # `build --printer` (`daemon.rs`): the daemon's firmware answer types
 kiseki-api.workspace = true
 serde_json.workspace = true
+# `build --use-remote-builder` (`listen.rs`): the listener
+kiseki-httpd.workspace = true
 
 [dev-dependencies]
 clap.workspace = true

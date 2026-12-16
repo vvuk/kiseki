@@ -943,6 +943,7 @@ dependencies = [
  "kiseki-config",
  "kiseki-flash",
  "kiseki-fw-support",
+ "kiseki-httpd",
  "kiseki-kdl",
  "kiseki-machine",
  "kiseki-printer",
