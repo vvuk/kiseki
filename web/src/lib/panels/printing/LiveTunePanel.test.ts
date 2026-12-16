@@ -56,6 +56,29 @@ describe('Live tune: basic', () => {
     }
   });
 
+  it('offers Z offset steps of 0.01, 0.05, 0.10 and 0.25 mm each way', async () => {
+    const p = await panel('livetune', printing);
+    const steps = [...p.target.querySelectorAll<HTMLButtonElement>('.steps button')].map((b) => [b.dataset.testid, b.textContent?.trim()]);
+    expect(steps).toEqual([
+      ['z--0.01', '−0.01'],
+      ['z--0.05', '−0.05'],
+      ['z--0.1', '−0.10'],
+      ['z--0.25', '−0.25'],
+      ['z-0.01', '+0.01'],
+      ['z-0.05', '+0.05'],
+      ['z-0.1', '+0.10'],
+      ['z-0.25', '+0.25'],
+    ]);
+    p.click(p.q('z--0.25'));
+    expect(p.actions()).toEqual([{ method: 'gcode_offset.adjust', params: { z: -0.25 } }]);
+    // The other steps wait for its answer.
+    expect(p.q<HTMLButtonElement>('z-0.1')!.disabled).toBe(true);
+    p.s.push({ id: p.sent('gcode_offset.adjust')[0].id, result: fixture.results['gcode_offset.adjust'] });
+    await p.flush();
+    p.click(p.q('z-0.1'));
+    expect(p.sent('gcode_offset.adjust').map((r) => r.params)).toEqual([{ z: -0.25 }, { z: 0.1 }]);
+  });
+
   it('steps the Z offset, one request per click, also while printing', async () => {
     const p = await panel('livetune', printing);
     p.click(p.q('z--0.01'));

@@ -6,8 +6,9 @@
 
 <script lang="ts">
   // Live tune (docs/proposals/web-ui-proposal.md section 6): what is
-  // changed while a print runs. Basic: the Z offset with four steps
-  // (`gcode_offset.adjust`), the speed and flow factors (`factors.set`,
+  // changed while a print runs. Basic: the Z offset by 0.01, 0.05, 0.10
+  // or 0.25 mm down (first row) or up (`gcode_offset.adjust`, one step in
+  // flight at a time), the speed and flow factors (`factors.set`,
   // sent on release; the number shows the dragged value while held, then
   // the object's), the active toolhead's part fan (`fan.set`; a fan set by
   // its rule shows the rule). Advanced: the offset back to 0 and X/Y,
@@ -45,6 +46,10 @@
   const fan = $derived(fanId ? objs.get<FanObj>(fanId) : null);
   const fanName = $derived(fanId?.replace(/^fans\./, '') ?? null);
 
+  // The Z offset steps, mm (the TUI's Live tune has the same): closer to
+  // the bed on the first row, away on the second, columns by size.
+  const Z_OFFSET_STEPS = [0.01, 0.05, 0.1, 0.25] as const;
+  const Z_OFFSET_ROWS = [...Z_OFFSET_STEPS.map((m) => -m), ...Z_OFFSET_STEPS];
   const z = (v: number | null | undefined) => (v == null ? dash : `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(3)}`);
   const offsetWhy = $derived(why.offset ?? (app.isBusy('gcode_offset.adjust') ? 'Waiting for the last step' : null));
 
@@ -132,7 +137,7 @@
     <span class="zval m" data-testid="z-offset">{z(offset?.z)}<small>mm</small></span>
   </div>
   <div class="steps">
-    {#each [-0.05, -0.01, 0.01, 0.05] as mm (mm)}
+    {#each Z_OFFSET_ROWS as mm (mm)}
       <button class="btn num" disabled={offsetWhy !== null} aria-describedby={why.offset ? ids.lock : undefined} title={offsetWhy ?? `Z offset ${mm > 0 ? '+' : '−'}${Math.abs(mm)} mm (${mm < 0 ? 'closer to the bed' : 'away from the bed'})`} onclick={() => act.adjustOffset('z', mm)} data-testid={`z-${mm}`}>
         {mm > 0 ? '+' : '−'}{Math.abs(mm).toFixed(2)}
       </button>

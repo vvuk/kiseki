@@ -863,7 +863,8 @@ Things to know:
 `http://127.0.0.1:8780/` opens the Dashboard (`#/control` leads there
 too): a grid of panels you can rearrange in Edit layout (kept in this
 browser). The default has Job (pause, resume, cancel), Temperatures,
-Live tune (Z offset, speed, flow, part fan), Toolhead (position, homing,
+Live tune (Z offset by 0.01, 0.05, 0.10 or 0.25 mm down or up, one
+step at a time; speed, flow, part fan), Toolhead (position, homing,
 jog, extrude), Objects, Console (the shared console and the event log),
 Files (print, download, delete, upload), Macros and Machine (devices,
 Recover, Reconnect, Reload config). Fans and outputs, Events, Bed mesh
