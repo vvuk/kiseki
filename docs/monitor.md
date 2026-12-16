@@ -161,27 +161,113 @@ memory.
 
 ### Web UI (`web/`)
 
-A Svelte 5 + TypeScript app (`web/README.md`: build, dev server, checks),
-hash-routed (`#/monitor`; `#/control` is the daemon's own page, fed by
-`ks-printer`, not the monitor). Panels: a status strip (per device queued
-motion against the guarantee, heaters, links), header (state, connection,
-job, progress), queue health, segment queues, toolhead path, motors,
-motion, links and clocks, thermal, events, host cost (`tap.hold_us`
-against the 500 µs budget of hardware test 141). Rules the page keeps:
+A Svelte 5 + TypeScript app (`web/README.md`: build, dev server, checks).
+The monitor is a set of panel types (group Diagnostics in the panel
+library, `web/src/lib/monitor/panels/`), shipped as the **Monitor tab**
+(`#/monitor`) and placeable on any tab; the daemon's own pages
+(Dashboard, Calibrate) are other tabs of the same app
+(`docs/user/06-running-kiseki.md`). Colour has a fixed meaning: one
+colour per device on every chart, amber for a warning (guarantee line, a
+drop), red for a fault; series within one panel (motors, heaters) use a
+separate palette. Dark and light follow the system unless the settings
+menu chose one; the charts take the scheme's colours when it changes.
 
-* Colour has a fixed meaning: one colour per device on every chart, amber
-  for a warning, red for a fault.
-* Drops shown are real ones only: the monitor's `dropped` (missing at the
-  tap) and `seq` gaps in live records (never in the backlog).
-* Dragging a chart zooms every chart; a range older than the page holds is
-  fetched from `/monitor/history`, one request per zoom.
-* Charts get decimated data (min and max per 2 px column, at most 20 Hz);
-  the page keeps 30 min at full rate and thins the oldest half by min/max
-  pairs, so no dip is thinned away. Rates are computed client-side from
-  cumulative counters.
-* The page resets on a new `session` in the monitor record (or, from an
-  older monitor, when `seq` or time go backwards). A hello with an unknown
-  `format` shows a message and nothing else.
+**One feed per page.** The first monitor panel mounted opens the page's
+one `/monitor/ws` connection (`monitor/hub.svelte.ts`,
+`monitor/source.svelte.ts`); it closes, and its store is dropped, after
+the last one unmounts, so a tab without monitor panels costs nothing.
+Each tab has one time view (`view.svelte.ts`) shared by its monitor
+panels: window, pause, zoom and the devices shown act on every chart of
+that tab together (another tab keeps its own); a tab's view is kept on
+this page after its last panel goes. Every chart fills its panel and
+follows its size both ways.
+
+**Why no stream** is said inside every monitor panel (`Gate.svelte`):
+telemetry off (`404`), busy or failed (`503`, the daemon's message), not
+logged in (`401`), no answer, connecting, waiting for the host, or a
+stream format this page does not know. After a stream was seen, a lost
+feed is one line and the charts stay.
+
+* **Monitor controls**: the feed's state (`live`, `loading` the backlog,
+  `reconnecting` with backoff 0.5 s to 8 s, `host away` when the
+  monitor has lost the tap, `replay`/`replay ended`), the machine state,
+  the printer, the job (file, state, the heater it waits for, progress
+  bar; advanced: layer, Z, elapsed, remaining, line). The toolbar: window
+  30 s / 2 min / 10 min / all, pause (the tab's charts, numbers and bars
+  freeze together; data keeps arriving), zoom out, reset zoom, device
+  show/hide, real drops only: "snapshots missing (tap)" from the
+  monitor's `dropped`, "lost on the way to this page" from `seq` gaps in
+  live records. Without this panel the default window (2 min), the drag
+  zoom and the keys still work, but space and `p` do not pause (they
+  still resume).
+* **The view's state in every panel**: each other monitor panel of the
+  tab shows a view that is not live in a chip with its undo ("Paused ·
+  resume", "Zoomed … · reset", "n devices hidden · show"), so a frozen
+  or filtered chart never looks live, with or without Monitor controls.
+* **Keys**: 1-4 (window), space or `p` (pause, only on a tab with
+  Monitor controls; resume anywhere), `-` (zoom out), Esc (reset zoom)
+  act on the tab of the monitor panel that has the focus, or, when
+  nothing has the focus, on the only tab with monitor panels; never in a
+  field, a menu, a dialog or a question, never with a modifier, and
+  space or Enter never on a button.
+* **Header lines** show whole items or none: what does not fit is
+  dropped from the end (Queue health's per-device figures are also
+  below its chart). A threshold above a chart's scale is named in its
+  legend line.
+* **Zoom**: dragging across a chart zooms every chart of the tab to that
+  range; a range older than the page holds is fetched from `/history`
+  with one request per zoom (only the chart the drag started on acts,
+  never two requests at once, a range already asked for is not asked
+  again).
+* **Health strip**: one tile per device with the queued motion now and
+  its least over the last 10 s against the guarantee (red below it,
+  amber within 1.2x), speed and planned-ahead, each heater (temperature,
+  target, duty; amber more than 10 °C off target), each device's link
+  (round trip, drops; red when failed), each with a 60 s sparkline.
+  Answers "is this print healthy?" at a glance.
+* **Queue health**: least queued motion per interval per device
+  (`queued_min_interval_s`), dashed the least since start, the guarantee
+  as a threshold line; per device the labelled pairs now / least / time
+  below the guarantee. "No motion queued" over the chart while idle.
+* **Segment queues**: per motor, `outstanding / queue_depth` as a heat
+  strip over the window (least fill per 3 px column, device colour from
+  light to full; blank while no run streams) and the current fill. Few
+  segments queued is normal (merged segments are long): starvation shows
+  in Queue health, in time, not here.
+* **Toolhead trace**: the last 30 s of the XY path, square, coloured by speed,
+  travel (no extrusion between two samples) thin and dashed, fitted to
+  the path (the hello carries no bed size yet: bean ksk-tcro).
+* **Motors**: step rate per motor (1 s mean, signed).
+* **Motion**: toolhead speed; segments/s per device (1 s rate from the
+  `segments` counters), scaled to the data (an off-scale link limit is an
+  edge label) with link use as a percentage of each link's limit below it;
+  planned ahead against
+  the lookahead window; merged share; window, pending, moves.
+* **Links and clocks**: tx/rx bytes/s (1 s rates from the counters),
+  clock round trip and uncertainty per device (1 s means); a table (stacked
+  label/value pairs on a phone) with messages/s,
+  drift, RTT (window minimum), drop counters, link state; relay counts.
+* **Thermal**: temperature with dashed target per heater, duty; fans
+  (the duty they run at; while a heater link holds one on, a muted tag
+  names the heater, with the set duty in its tooltip).
+* **Telemetry events** (a type of its own, beside the daemon's Events):
+  newest first; selecting one zooms to +-15 s around it. Every
+  chart marks events on its time axis (grey info, amber warn, red fault).
+* **Host cost**: the tap's lock hold per snapshot and its maximum against
+  the 500 us budget of hardware test 141.
+
+Legends show the newest value of each series ("now") and, while hovering,
+the values at the cursor; the crosshair is synchronised across the charts
+of a tab.
+Charts are created once per stream (or device set or theme) and fed
+decimated data (min and max per 2 px column) at most 20 times a second;
+the page keeps 30 min at full rate and beyond that thins the oldest half,
+every four samples into two (minima at the first time, maxima at the
+last; positions picked), so no dip is ever thinned away. The page resets
+on a new `session` in the monitor record, and as a fallback (an older
+monitor) when `seq` or time go backwards outside the held range. Rates are computed client-side over 1 s from the
+cumulative counters. A hello with an unknown `format` shows a message and
+nothing else.
 
 ### Record and replay
 
@@ -196,7 +282,13 @@ skipped, said in the `monitor` record's `status` (`--no-skip` plays them).
 The `monitor` record says `mode` `replay` and, once the recording is over,
 `ended` `true`; the server then keeps serving until stopped (SIGINT or
 SIGTERM). It serves the web app's files too, so the Monitor page works
-offline (no token, no `/api/`: the Control page has nothing to talk to);
+offline (no token, no `/api/`). The page tells from `/api/auth`
+answering `404` that no printer API is behind it: it opens on the Monitor
+tab, does not retry the API connection, says "No printer" and, once the
+feed's `monitor` record says `replay`, "Recording" (played to its end
+when `ended`) with a banner, and the emergency stop is disabled with
+that reason; the Dashboard's panels show no state and their controls
+are disabled;
 `ks monitor --url 127.0.0.1:8780` watches it as a daemon. A file
 whose first line is not a monitor record is refused; lines over 1 MiB are
 refused. A non-loopback `--listen` warns: no authentication and no

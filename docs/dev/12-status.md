@@ -323,6 +323,17 @@ run on hardware.
   chip popovers, Recover in the fault banner. Component tests and the
   browser checks against `--sim` daemons; not viewed on a real printer.
   The proposal's section 17.
+  Stage 3 (K-846) is built on its own branch (`web-ui-s3`, stacked on
+  `web-ui-s2b`), not landed, reviewed with one fix round (a delta review
+  of the stop follows): the Monitor page as eleven
+  panel types sharing one feed per page and one time view per tab, the
+  shipped Monitor and Calibrate tabs (layout version 3, stage 2 layouts
+  migrated), Bed mesh and Input shaper panels, the calibration page as a
+  panel, and `ks-printer replay` shown as a recording with the stop
+  disabled (only on the monitor feed's own `mode: "replay"`; a `404`
+  from `/api/auth` never disables the stop). Component tests and the browser checks against `--sim`
+  daemons and a replay; not viewed on a real printer. The proposal's
+  section 18.
 
 * **Driver table**. All four slices are
   built: the `socket-modules` build option from the steppers' socket

@@ -92,7 +92,14 @@ schema checks against the Rust types, and the component tests.
 - **Emergency stop**: one click, no confirmation, as today. It takes the
   first click whatever is open: no overlay (menu, tooltip, popover,
   dialog, sheet) blocks pointer events on the page or covers the top bar
-  (section 14, "The emergency stop and overlays").
+  (section 14, "The emergency stop and overlays"). It is enabled unless
+  the page positively knows it cannot reach a printer: a login is
+  needed, or the monitor feed said this server plays a recording and no
+  printer API has answered the page since it loaded (an answering API
+  always outranks the feed). A closed, reconnecting or failing link
+  never disables it: a click then sends nothing, never later, and an
+  alert says the printer was NOT stopped (section 18, "Fix round of
+  stage 3" and "Delta round").
 - **Banner**: the daemon's refusals and faults, with the action that
   resolves them (Recover, Reconnect, Reload config). Replaces the control
   page's banner and applies to every tab.
@@ -442,11 +449,15 @@ structure.
 - **Printer name**: after the brand above 900 px; below 900 px it leads
   the second row (before the heater chips), truncated.
 - **Emergency stop**: red, "EMERGENCY STOP", "STOP" below 560 px; one
-  `estop` per click, also while one is in flight; enabled whenever the
-  link is open, live or not (it can send then), disabled otherwise (not
-  while the page refuses the daemon's API version, as before). Its
-  title says why when disabled ("Log in to use the emergency stop",
-  "Not connected"). The shell's connection opens unless a login is
+  `estop` per click, also while one is in flight. Since the stage 3 fix
+  round it is enabled unless the page positively knows it cannot reach
+  a printer: a recording said so itself (section 18), or a login is
+  needed (the page closed its link); a closed or reconnecting link or a
+  missing or failing API never disables it, and a click then sends
+  nothing and says so ("Not sent: not connected"), never re-sent later
+  (until then: enabled whenever the link was open, disabled otherwise).
+  Its title says why when disabled ("Log in to use the emergency stop",
+  "A recording: there is no printer to stop"). The shell's connection opens unless a login is
   known to be needed, without waiting for `/api/auth` (which may fail
   while the socket works), as the pages' own do.
 - **The emergency stop and overlays.** The stop takes the first click
@@ -924,3 +935,152 @@ review. `web/README.md` lists the panels and the files.
   - setting an LED (no `led.set`): LEDs are read only;
   - the daemon's uptime under a virtual clock (`started_wall` is null):
     Machine's advanced view leaves it out then.
+
+## 18. As built: stage 3 (K-846)
+
+Not landed; on its own branch (`web-ui-s3`, stacked on stage 2 part B)
+for review. `web/README.md` lists the types and files; `docs/monitor.md`
+"Web UI" describes the monitor panels.
+
+- **The Monitor page as panel types.** Eleven types in group
+  Diagnostics (Monitor controls, Health strip, Queue health, Toolhead
+  trace, Segment queues, Motors, Motion, Thermal, Links and clocks,
+  Telemetry events, Host cost), each its own chunk loaded when first
+  shown, with the old page's look (`monitor.css`, scoped; its window
+  breakpoints became container queries). The shipped Monitor tab keeps
+  the old page's order on 12 columns of 88 px rows. Old routes
+  (`routes/Monitor.svelte`, `routes/Calibration.svelte`) are gone; every
+  tab is a layout tab.
+- **One feed per page, one time view per tab.** The first monitor
+  panel opens the page's one `/monitor/ws`; it closes after the last
+  one goes. The panels of a tab share its window, pause, zoom and
+  hidden devices; a drag-zoom on one chart zooms the tab's others.
+- **The toolbar is a panel type** ("Monitor controls"), not a strip of
+  the shell: everything is a panel, it needs nothing from the shell, and
+  the same panel shows the stream's state and job (what replay mode
+  has). Without it the default window (2 min), the drag zoom and the
+  keys still work. It puts the toolbar first, so a short panel cuts the
+  status, not the controls.
+- **The keys' focus rule.** 1-4, space or `p`, `-` and Esc act on the
+  tab of the monitor panel that has the focus, or with nothing focused
+  on the only tab with monitor panels; never in a field, menu or dialog,
+  with a modifier, or space and Enter on a button (they press it).
+- **Why no stream, in each panel**: telemetry off, busy or failed,
+  not logged in, no answer, connecting, waiting for the host, an
+  unknown format. The library shows the monitor types whatever the
+  daemon serves (no "shown but explained" note in the library).
+- **Calibration with a minimum size**, not a "whole tab" flag: the
+  guided page is type `calibration` (minimum 6×5 cells, default 12×8);
+  the shipped Calibrate tab has it alone with fit rows (8), so it fills
+  the window. `#/calibration?section=resonance` opens a section.
+- **Bed mesh and Input shaper**, library only (the mockup's Tune tab is
+  not shipped). Bed mesh: a height map seen from above, front (min Y)
+  at the bottom, a diverging scale symmetric about 0 (blue below,
+  orange above, the surface colour at 0; darker away from 0 in the
+  light scheme, brighter in the dark), numbers in cells large enough
+  with a halo of the other ink; Measure and Level Z always ask and need
+  X, Y and Z homed. Input shaper: the shaper in force, the last
+  measurement with its plot and candidates, a link to Calibrate.
+- **Replay** (`ks-printer replay`, no `/api/`): see "Fix round" below
+  (as first built, one `404` from `/api/auth` stopped the API
+  connection and disabled the stop for good). No Rust change.
+- **Layout version 3**: a version 2 document gains the Monitor and
+  Calibrate tabs it lacks (by id) after its own; Reset restores only the
+  tab it is used on.
+- **What the daemon does not serve** (left out, not invented):
+  - when the mesh was measured (`MeshObj.age_s` is the age of the look);
+  - whether the printer has a probe (switch probes are not objects) or
+    an accelerometer, so Measure and Level Z and the shaper's
+    measurement are offered and the daemon refuses where it cannot;
+  - the config's mesh point count before the first mesh;
+  - the daemon's current clock, so the resonance result's time is
+    relative to the daemon's start;
+  - whether the config has z-tilt (Level Z's question says "if the
+    config has z-tilt");
+  - in replay, an answer of the API itself that says "a recording": the
+    page asks the monitor feed instead (below).
+
+### Fix round of stage 3
+
+From the review (`REVIEW.md` of stage 3, 21 findings). User-visible
+choices are marked.
+
+- **The emergency stop's condition** (finding 1): disabled exactly when
+  `stopOff(feed.recording, auth.needed)` (`shell/status.ts`), that is
+  `FeedStatus.recording || auth.needed`: the stop is enabled unless the
+  monitor feed itself said this server plays a recording (its `monitor`
+  record with `mode: "replay"`, and no printer API answered since) or a
+  login is known to be needed. `/api/auth` answering anything but an
+  auth status (`404`, `401`, `5xx`, a network error) decides nothing:
+  the last known status stands, the problem shows, and it is asked again
+  with the socket's backoff for as long as it fails; the API socket
+  never stops for it. A `404` makes the page ask the feed (`probeFeed`:
+  one socket without backlog, closed after its first record, an error
+  or 10 s), so "Recording" does not need a monitor panel. The feed
+  saying `live`, an auth status, or the API socket opening drop the
+  recording at once (made stricter by the delta round, below).
+  *User-visible*: the stop is also enabled while the link is down (a
+  click says it could not send).
+- **The time view in every monitor panel** (finding 2): a chip in each
+  monitor panel but Monitor controls for paused, zoomed and hidden
+  devices, each with its undo; space and `p` pause only a tab with
+  Monitor controls (they always resume); no key acts in a dialog, menu,
+  listbox or question.
+- **Reset of a tab that is not shipped** (finding 3): it becomes an
+  empty tab with its own id, name, icon and grid (chosen over offering
+  no Reset: Reset stays one rule, "back to how the tab started", and
+  never touches another tab; Cancel still undoes it). Reading a document
+  validates tab ids (a slug, not an old path, unique), renames a second
+  "Monitor" to "Monitor (id)", caps tabs (16, the three shipped ones
+  never left out for it) and panels (64 a tab),
+  restores missing shipped tabs, and Import refuses files over 512 kB.
+  A path naming no tab says so.
+- **Bed mesh** (findings 4, 9, 10, 11): with the motors released the
+  panel says so and offers Motors on (the daemon refuses homing then);
+  Measure, Level Z and Clear wait while the daemon runs a long command;
+  Clear is refused during a job (tested; *it still does not ask*: a
+  choice for the user). Figures and the caption wrap.
+- **Header lines** (finding 5): the frame shows whole items of an aside
+  or none (`fitAside`), the full text in its title; Queue health's
+  figures are also below its chart. Panel bodies that scroll show a
+  shade at the edge with more beyond it.
+- **Charts** (finding 8): a threshold above the scale is named in the
+  legend line; lines closer than a text line share one label.
+- **Smaller**: Input shaper's basic view shows no squashed plot (a line
+  instead; default 6×6); Segment queues spread their rows over the
+  panel; the recording's banner scrolls with the page (the fault and
+  link banners stay sticky); two Calibration panels have their own
+  heading ids.
+
+### Delta round of stage 3
+
+From the delta review (`REVIEW-DELTA.md` of stage 3: 1 major, 6 minor,
+4 notes).
+
+- **The stop and a recording** (major 1): a `replay` record from the
+  feed disabled the stop of a live printer whose API link was open (a
+  proxy routing `/monitor/` to another server). Now
+  `recording = replaySaid && !apiSeen` (`FeedStatus`): the feed's last
+  record said `replay` and no printer API has answered this page since
+  it loaded (`apiSeen`: the API socket opened, or `/api/auth` gave an
+  auth status, at any time). So a live printer's stop is never disabled
+  for a recording while its link is open or once it has been; the pill,
+  the banner and the Machine popover follow the same condition. After
+  an API answered, a `404` no longer probes the feed. *User-visible*: a
+  server swapped for a recording under an open page keeps its stop
+  enabled (a click says "NOT sent") until the page is reloaded.
+- **`/api/auth`** (minor 2, 5): one request at a time, given up after
+  10 s; while a login is needed it is asked again every 30 s, on
+  showing the page, and when another tab of this browser logs in or out.
+- **The stop's failure line** (minor 4): a fault-toned `role="alert"`
+  line, "Emergency stop NOT sent: ... The printer was NOT stopped. Press
+  the stop again once connected, or stop it at the machine."; refused
+  and unanswered stops are alerts too. It stays until dismissed or a
+  later stop is sent (also across a log out). *User-visible.*
+- **Layouts** (minor 6, 7, note 11): the shipped tabs never fall to the
+  tab cap (at most 16 tabs in all); a stored text that needs repairs is
+  copied to `kiseki.layout.before-repair` when read, and the notice says
+  so; "more than 64 panels" is said also after an invalid panel; a file
+  over 512 kB is "larger than 512 kB".
+- **Monitor keys** (note 9): no key acts while a menu, dialog, popover
+  or question is open anywhere in the page.

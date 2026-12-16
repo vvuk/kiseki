@@ -51,7 +51,7 @@ printer in the file, check it with `ks-printer check`, then `systemctl
 next login or boot and waits with the "no printer is configured yet"
 error. The unit needs
 no `--board-dir`: a program run from a release package finds the
-package's boards and configs by itself (below). The Monitor page needs
+package's boards and configs by itself (below). The Monitor tab needs
 nothing more (see [The web pages](#the-web-pages)).
 
 **Moving from an older install.** Before the programs were renamed
@@ -122,8 +122,8 @@ commands, `ks-printer serve --help` the daemon's options grouped, and
 | `--require-token` | require an API token on a loopback port too (see [Access](#access)) | only off loopback |
 | `--disable-web-auth` | never require an API token, on any address, and allow pages from any origin; `--listen` is not changed, add `--listen 0.0.0.0` to open the port (see [Access](#access)) | off |
 | `--static DIR` | the built web pages | `web/dist` |
-| `--no-telemetry` | no telemetry: no sampler, no Monitor page feed | on |
-| `--telemetry-history-mb N` | memory for the Monitor page's history, MB (4 to 1024; not with `--no-listen`, which serves no Monitor page) | 32 |
+| `--no-telemetry` | no telemetry: no sampler, no Monitor tab feed | on |
+| `--telemetry-history-mb N` | memory for the Monitor tab's history, MB (4 to 1024; not with `--no-listen`, which serves no Monitor tab) | 32 |
 | `--data DIR` | the [data directory](01-getting-started.md#the-data-directory): print files in `DIR/files/` (shared by every printer), this printer's tokens, latch and job journal in `DIR/state/<printer>/` | `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else `~/.local/share/kiseki` |
 | `--no-rt` | do not ask for real-time thread priority | asked for |
 
@@ -693,11 +693,26 @@ browser). The default has Job (pause, resume, cancel), Temperatures,
 Live tune (Z offset, speed, flow, part fan), Toolhead (position, homing,
 jog, extrude), Objects, Console (the shared console and the event log),
 Files (print, download, delete, upload), Macros and Machine (devices,
-Recover, Reconnect, Reload config). Fans and outputs and Events can be
-added from the panel library. Each panel has a basic and an advanced
-view. The top bar keeps the printer's state, the heaters and the
+Recover, Reconnect, Reload config). Fans and outputs, Events, Bed mesh
+and Input shaper can be added from the panel library. Most panels have a
+basic and an advanced view. Two more tabs are shipped: Monitor
+(`#/monitor`, the telemetry charts, below) and Calibrate (`#/calibrate`;
+`#/calibration` leads there), and each tab's panels can be rearranged
+the same way; Reset to default in Edit layout puts back only the tab it
+is used on (a tab from an imported layout file becomes empty). A layout saved by an earlier version keeps its Dashboard and
+gains the Monitor and Calibrate tabs. The top bar keeps the printer's state, the heaters and the
 emergency stop in view: click the state for the Machine actions, a
 heater for its target. The page reconnects by itself.
+
+The emergency stop stays clickable while the page is disconnected or
+reconnecting. A click then cannot reach the printer: nothing is sent,
+not even later once the connection is back, and a red line under the
+top bar says "Emergency stop NOT sent ... The printer was NOT stopped";
+it stays until you close it or a later stop is sent. Press the stop
+again once the page is connected, or stop the printer at the machine
+(its power switch, or `ks estop` on the printer's computer). The stop
+is disabled only while the page must log in (the login form says so)
+and in a recording (below), never because the connection is down.
 
 Cancelling a job, deleting or replacing a file, excluding an object,
 turning all heaters off, and reconnecting, reloading the config,
@@ -767,28 +782,56 @@ box switches between them and the whole bed. The panel has been checked
 by component tests and in a browser against the simulator, not yet
 against a real print.
 
-`#/calibration` runs the eddy probe calibration described below.
+The Calibrate tab holds the guided calibration (the eddy probe
+calibration and the resonance measurement described below);
+`#/calibration?section=resonance` opens the resonance part.
 
-The Monitor section (`#/monitor`) is fed by the daemon itself: telemetry
+**Bed mesh** (from the panel library) draws the mesh held as a height
+map seen from above, front (lowest Y) at the bottom: blue below 0,
+orange above, the neutral surface at 0, on a scale symmetric about 0.
+Hover or focus a point for its height. **Measure mesh** (the console's
+`BED_MESH_CALIBRATE`) and **Level Z** (`Z_TILT_ADJUST`) ask first and
+need X, Y and Z homed (a Home all button is offered); the advanced view
+adds the points as a table, Clear mesh and the correction at the
+toolhead now. **Input shaper** shows the shaper in force per axis and
+the last resonance measurement since the daemon started, with a link to
+the Calibrate tab.
+
+The Monitor tab (`#/monitor`) is a tab of panels like the Dashboard:
+Monitor controls (the time window, pause, zoom out, the devices shown),
+a health strip, queue health, the toolhead trace, segment queues,
+motors, motion, thermal, links and clocks, telemetry events and host
+cost. Every chart on a tab shares one time view: drag across a chart to
+zoom them all; the keys 1 to 4 (window), space (pause), `-` (zoom out)
+and Esc (back to live) act on the tab whose monitor panel has the focus,
+or, with nothing focused, when only one tab has monitor panels. Each
+panel says inside it why it has no data (telemetry off, not logged in,
+busy, waiting for the host). It is fed by the daemon itself: telemetry
 is on by default, and the daemon serves the page's two requests
 (`/monitor/ws`, `/monitor/history`) on its own port with the same login as
 the other pages. It keeps a history of the stream in memory, 32 MB by
 default (`--telemetry-history-mb N`, 4 to 1024): the last 5 minutes at full
 rate and, on a Trident, about an hour of per-second minima and maxima
 before that. The history is gone when the daemon restarts. At most 8
-Monitor pages are served at once; a ninth gets "too many monitor
+browser pages with monitor panels are served at once (each page opens
+one feed, whatever its number of monitor panels); a ninth gets "too many monitor
 connections". `--no-telemetry` turns telemetry off; the page then says
 "Telemetry is off on this daemon". With `--no-listen` there is no port to
 serve the page from, so the daemon keeps no monitor history either.
 
 A fault in the monitor's own code does not stop a print: the daemon logs
 "monitor failed: ...; telemetry off until the daemon restarts; printing is
-not affected", the Monitor page shows the message, and the page stays off
+not affected", the Monitor tab shows the message, and the page stays off
 until the daemon is restarted. A fault anywhere else in the daemon still
 halts the printer.
 
 `ks monitor` is the terminal version of the same feed, and
-`ks-printer replay FILE` serves a recording to the page; see
+`ks-printer replay FILE` serves a recording to the page: it opens on the
+Monitor tab, the top bar says "Recording" with a banner that no printer
+is connected, and the emergency stop is disabled (there is nothing to
+stop). A page that has reached a printer's API never calls itself a
+recording, whatever the monitor feed says (a reverse proxy may send
+`/monitor/` elsewhere): its stop stays enabled; see
 [Other commands](07-other-commands.md#telemetry-and-the-monitor).
 
 ## Calibrating the eddy probe
@@ -826,7 +869,7 @@ from an older version is no longer read: calibrate again.
 `eddy abort` ends a session. While a session is open, X/Y moves, homing
 and prints are refused.
 
-In the browser, `#/calibration` guides you through the same steps with
+In the browser, the Calibrate tab (`#/calibrate`) guides you through the same steps with
 buttons for the Z moves.
 
 ## Measuring resonances
@@ -916,8 +959,8 @@ home again after the first run at a new value.
 
 ### On the web page
 
-The same steps are on the daemon's web page: open **Calibration** and the
-**Resonance** tab (`#/calibration`). Enter **From**, **To** and
+The same steps are on the daemon's web page: open the **Calibrate** tab
+and its **Resonance** section (`#/calibration?section=resonance`). Enter **From**, **To** and
 **Acceleration** to narrow the range or lower the acceleration. An empty
 field uses the config's value. Write numbers with digits and a decimal
 point; a comma or anything else is refused with a message and **Check** is
@@ -1202,7 +1245,7 @@ not lift this rule.
 `--listen` with an address that is not loopback (`0.0.0.0:8780`, a LAN
 address) puts the printer on the network. There, **every request under
 `/api/` and `/monitor/` needs an API token**: the WebSocket, uploads, the
-Monitor page's feed, the login paths excepted. Without one the daemon answers `401` and nothing else: no
+Monitor tab's feed, the login paths excepted. Without one the daemon answers `401` and nothing else: no
 connection, no upload, no state, **no emergency stop**. The web pages'
 own files (which hold no printer data) are served without a token, so a
 browser can show the login form.
@@ -1248,7 +1291,9 @@ Using a token:
   on one host do not log each other out) and sends it with every request;
   the page itself never holds it. "Log out" in the bar forgets it in that
   browser only. While the form is shown the page cannot stop the printer;
-  the form says so and names the power switch and `ks estop`.
+  the form says so and names the power switch and `ks estop`. A login in
+  another tab of the same browser is noticed at once (and within 30 s
+  in any case).
 * **Other clients** send `Authorization: Bearer TOKEN` with every request,
   the WebSocket handshake included:
 

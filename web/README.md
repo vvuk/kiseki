@@ -16,7 +16,14 @@ section 3) frames every tab:
   works (`devices.*`), the settings menu (`SettingsMenu.svelte`: colour
   scheme, tabs left or top), log out when a token is in use, and the
   **emergency stop** (`estop`: one click, no confirmation, one request
-  per click, enabled whenever the link is open; "Stop" at phone width).
+  per click; "Stop" at phone width). It is enabled unless the page
+  positively knows it cannot reach a printer: `stopOff(feed.recording,
+  auth.needed)` in `status.ts`, a recording that said so itself or a
+  login needed. A closed or reconnecting link, a missing or failing API
+  never disable it: a click then sends nothing and says so (a
+  fault-toned `role="alert"` line: "Emergency stop NOT sent: not
+  connected to the daemon. The printer was NOT stopped. ..."), and is
+  never sent later.
   The words come from `status.ts` (pure functions, `status.test.ts`).
 - **Only live state is shown.** The pill, the heater chips, the devices
   and the fault banner show the printer only while the link is open and
@@ -25,21 +32,55 @@ section 3) frames every tab:
   the snapshot: after every reconnect), "State unknown" and the reason
   (the subscribe refused), "Not logged in" (the login form shows: the
   shell's link is `closed` and the stop disabled) or "Not connected".
-- the banners (`Banner.svelte`, sticky under the top bar): an API
+  `/api/auth` answering anything but an auth status (a `404` from a
+  proxy whose daemon restarts, a `5xx`, a network error) decides
+  nothing: the last known status stands, the problem is shown, and it
+  is asked again with the socket's backoff for as long as it fails; the
+  API socket keeps running (`shell/follow.svelte.ts`). One `/api/auth`
+  request at a time, given up after 10 s (`AUTH_TIMEOUT_MS`: a hung one
+  must not hold the browser's few connections to the host); while a
+  login is needed it is asked again every 30 s, when the page comes back
+  into view, and at once when another tab of this browser logs in or out
+  (the `localStorage` key `kiseki.auth-changed`).
+- the banners (`Banner.svelte`, sticky under the top bar, but for a
+  recording's line, which scrolls with the page): an API
   version mismatch, a lost connection, a fault with its reason and the
   motors' release, the config's errors, the daemon's last error, and a
   failed request of any tab or panel, one line per method, each kept
   until dismissed or until that method is sent again: "Refused" (the
   daemon's error answer), "No answer" (sent, then the connection was
   lost: it may or may not have reached the daemon; never re-sent) or
-  "Not sent" (no connection).
+  "Not sent" (no connection). The emergency stop's line is a fault-toned
+  alert (`role="alert"`) that says the printer was not stopped; it is
+  kept across a log out and never pushed out by other failures.
 - the tabs (`Shell.svelte`, the entries of `src/routes.ts` with a Lucide
   icon each): on the left or along the top (a per-browser setting,
-  `localStorage` `kiseki.tabs`), a bottom bar below 900 px. Hash routing:
+  `localStorage` `kiseki.tabs`), a bottom bar below 900 px. Every tab
+  is a tab of the layout document (`src/routes.ts` builds the routes
+  from it, `routes/TabPage.svelte` renders one): hash routing
   `#/dashboard` (the first tab and the default; `#/control` leads
-  there), `#/monitor`, `#/calibration`. The Monitor and Calibration
-  pages are loaded on demand (their own chunks).
-  On a layout tab the top bar has "Edit layout".
+  there), `#/monitor`, `#/calibrate` (`#/calibration` leads there). The
+  top bar has "Edit layout".
+- **A recording** (`ks-printer replay`, no `/api/`): known only from the
+  recording's own word, the monitor feed's `monitor` record with `mode:
+  "replay"` (`FeedStatus.recording` in `monitor/feed-status.svelte.ts`,
+  written by the hub and by `probeFeed`; its own module so the shell
+  does not pull the monitor's code into the main chunk). A `404` from
+  `/api/auth` only makes the page ask the feed (`probeFeed`: one socket
+  to `/monitor/ws` without backlog, closed after its first record, an
+  error or 10 s), so a page without monitor panels learns it too. Then
+  a page opened without a tab in its address goes to `#/monitor`, the
+  pill says "Recording" with a banner (`banner-noprinter`), the stop is
+  disabled with that reason and the pill opens no popover. The rule is
+  `recording = replaySaid && !apiSeen`: the feed's last record said
+  `replay`, and no printer API has answered this page since it loaded
+  (`apiSeen`: the API socket has opened, or `/api/auth` gave an auth
+  status, at any time). An answering API always outranks the feed (a
+  proxy may route `/monitor/` elsewhere than `/api/`): while the link is
+  open, or after it has been, nothing says Recording and the stop stays
+  enabled; a `live` record drops it too. Until the feed has said so the
+  stop stays enabled (a click says it could not send). After an API has
+  answered, a `404` no longer asks the feed.
 - **one connection for the whole app** (`app.svelte.ts`, `App`, given to
   the components by context: `useApp()`), opened unless a login is known
   to be needed (it does not wait for `/api/auth`): an `ApiClient`, one
@@ -52,18 +93,22 @@ section 3) frames every tab:
   task make one `objects.subscribe`. A port callback that throws is
   caught: the other parts still hear the event, and the error goes to
   the panel the part was attached from (its frame shows it). The monitor's feed is a stream of
-  its own (`/monitor/ws`).
+  its own (`/monitor/ws`), one per page (below).
 
 ### Panels and layouts
 
-The Dashboard (`src/routes/Dashboard.svelte`) is a grid of panels
+Each tab (`src/routes/TabPage.svelte`; the tab's id is given to its
+panels by context, `panels/tab-context.ts`) is a grid of panels
 described by the layout document (`src/lib/panels/layout.ts`; stored in
 this browser, `localStorage` `kiseki.layout`, by `store.svelte.ts`):
 per tab the columns (1..24), the rows (`fixed` px, the tab scrolls, or
 `fit` N: the window's height under the grid divided into N rows, at
 least 40 px), the gap, and each panel's type, place and size in cells.
 Unknown panel types and a newer version are kept, never dropped; an
-unreadable text is kept too (`kiseki.layout.unreadable`).
+unreadable text is kept too (`kiseki.layout.unreadable`), and so is a
+text that needed repairs on reading (`kiseki.layout.before-repair`,
+written when it is read, before anything can save the repaired one;
+the notice says so).
 
 - `Grid.svelte` puts the panels on gridstack.js (loaded on demand):
   static outside edit mode; in edit mode a panel drags by its header and
@@ -75,12 +120,16 @@ unreadable text is kept too (`kiseki.layout.unreadable`).
   overlap in the document, so the screen, the stored document and a
   reload agree.
 - `PanelFrame.svelte`: header (title, the panel's own line through
-  `Aside.svelte`, "values not live", the basic/advanced switch where a
+  `Aside.svelte`, shown with whole items only: `fitAside` drops the
+  items that do not fit (`.pair`, `.stat`, `[data-aside-item]`; an
+  aside without them is one item) from the end, the full text in its
+  title; never a cut word; "values not live", the basic/advanced switch where a
   type has both, maximise, menu), remove in edit mode, an error boundary.
   It registers the type's wants while mounted and hands the panel
   `objs`: only the objects of that want, each only once the store holds
   every field it asks for (`Objects.narrow`). The body is a container
-  (`@container panel (...)` in a panel's style).
+  (`@container panel (...)` in a panel's style) and scrolls when its
+  content is taller, with a shade at the edge that has more beyond it.
 - Edit mode (`EditBar.svelte`, `Library.svelte`): grid settings, the
   panel library (click or drag onto the grid), Import and Export of the
   document as a JSON file, Reset to default, Cancel, Save. Nothing is
@@ -96,7 +145,11 @@ with `app.run`, enable by `control/controls.ts`); an
 entry in `PANELS` (`registry.ts`) with its title, group, sizes (basic,
 advanced, min, in cells of a 12-column grid), `hasAdvanced`, defaults,
 `want` (the objects it reads: the frame registers them) and a line for
-the library; a component test. State that outlives one render (a list
+the library; a component test. A type given as `load` (a dynamic
+import) instead of `component` is its own chunk, loaded when first
+shown (the frame says "Loading" meanwhile, under its error boundary);
+`ownFeed` hides "values not live" for a type that does not read the
+objects (the monitor's). State that outlives one render (a list
 read on every hello, a pick) goes in a small model attached to `App`
 (`control/files.svelte.ts` is the pattern). A type with both views
 gets its advanced size in `known` too: switching a panel to advanced
@@ -307,6 +360,79 @@ settings stay until closed). The fault banner has a Recover button.
 A stored stage 1 layout is migrated (version 2): `jog` becomes
 `toolhead`, and a tab with Machine or Job gets Temperatures or Live tune
 below its panels (the heaters, the factors and the offset moved there).
+A version 2 layout (stage 2) is migrated to version 3 (`stage3` in
+`layout.ts`): the shipped Monitor and Calibrate tabs it lacks (by id)
+are added after its tabs; its own tabs are untouched. Reset to default
+puts back the shipped layout of the tab it is used on only
+(`shippedTab`); a tab that is not shipped (from an imported file)
+becomes empty, keeping its id, name, icon and grid, and never another
+tab. Reading a document (stored or imported) keeps a tab only with a
+tab id (`TAB_ID`: lower-case letters, digits, `-` and `_`, at most 32;
+not `control` or `calibration`, the old paths), drops a second tab with
+the same id, renames a tab that takes a shipped tab's (or an earlier
+tab's) name to "Name (id)", keeps at most 16 tabs (the three shipped
+ones are never left out for the cap: at most 13 others) and 64 panels a
+tab, and adds a shipped tab the document lacks (the Dashboard first,
+the others last). Import refuses a file over 512 kB. A path that names no
+tab shows the first tab with a line saying so (`missingTab` in
+`routes.ts`).
+
+**The monitor panels** (`src/lib/monitor/panels/`, stage 3; section 18
+of the proposal): eleven types in group Diagnostics, each loaded on
+demand: Monitor controls (the feed, the job, the time toolbar), Health
+strip, Queue health, Toolhead trace, Segment queues, Motors, Motion,
+Thermal, Links and clocks, Telemetry events, Host cost. Shared look in
+`monitor.css` (scoped under `.mon`, header lines under `.mon-aside`;
+imported by `bits.svelte.ts`, which every one of them uses; the old
+page's window breakpoints are container queries on the panel body).
+`MonitorHub` (`monitor/hub.svelte.ts`, one per `App`: `hubFor(app)`)
+opens the page's one feed (`MonitorSource`: socket, store, why it is
+away) with the first monitor panel and closes it after the last; each
+tab has one `MonitorView` shared by its panels (window, pause, zoom,
+hidden devices; kept on the page after the tab's last panel goes). The
+keys (1-4, space or `p`, `-`, Esc) go to the view of the focused
+monitor panel's tab, or with nothing focused to the only tab that has
+monitor panels; never in a field, never while a menu, dialog, popover
+or question (AskLine, `data-question`) is open anywhere in the page
+(also when the focus has left it for the body), with a modifier, or
+space and Enter on a button.
+Space and `p` pause only a tab with a Monitor controls panel (they
+always resume). Every other monitor panel shows a view that is not
+live in a chip with its undo (`ViewChip.svelte`: "Paused · resume",
+"Zoomed … · reset", "n devices hidden · show"), so removing the
+controls panel leaves no trap. `Gate.svelte` says in each panel why
+there is no stream. A chart's threshold above its scale is named in
+its legend line; lines closer than a text line share one label. `TimeChart` and `XYTrace` fill their panel (a
+ResizeObserver on both axes) and redraw on a scheme change. The shipped
+Monitor tab (`defaultMonitor`, 12 columns, 88 px rows) keeps the old
+page's order.
+
+**Bed mesh and Input shaper** (`src/lib/panels/calibration/`, library
+only): `BedMeshPanel.svelte` draws `mesh` as a height map seen from
+above, front (min Y) at the bottom, on a diverging OKLab scale symmetric
+about 0 (`mesh-scale.ts`: `--cool` below, `--surface-2` at 0, `--hot`
+above; the ink of each cell's number chosen for contrast, with a halo of
+the other ink), with a hover and keyboard readout; Measure
+(`BED_MESH_CALIBRATE`) and Level Z (`Z_TILT_ADJUST`) ask first (`Ask`)
+and need X, Y and Z homed (Home all offered; with the motors released,
+machine `configured`, the daemon refuses homing, so "Motors on" is
+offered first); they and Clear wait while the daemon runs a long
+command (`queue_running`: another client's mesh, tilt or homing);
+Level Z's question says "if the config has z-tilt" (whether it has is
+not served); advanced: the points table, Clear mesh (`BED_MESH_CLEAR`,
+does not ask; refused during a job like the daemon), the correction now.
+Figures wrap rather than end in "…".
+`ShaperPanel.svelte`: the shaper in force per axis (`shaper`) and
+`resonance.last` (read on mount, a new hello or generation, and after a
+resonance command ends) with its plot and candidates (in basic only
+when the panel has room for the plot with its axis, else a line saying
+so; default 6×6); "Open
+calibration" goes to `#/calibration?section=resonance`. The guided
+calibration page is the `calibration` type
+(`lib/calibration/CalibrationPanel.svelte`, minimum 6×5 cells; the
+shipped Calibrate tab is it alone with fit rows, 8);
+`#/calibration?section=resonance` opens that section, and a later
+`hashchange` is followed.
 
 ### The emergency stop and overlays
 
@@ -377,6 +503,39 @@ every panel type alone at its minimum size; screenshots.
 `layout-check.mjs` does not log in: run it against a daemon without
 `--require-token`.)
 
+Stage 3 added: `estop-check.mjs` on the Monitor tab in edit mode with
+the library open, with a monitor chart held mid drag-zoom (Enter on the
+stop, then a click), and on the Calibrate tab (the top bar's stop and
+the calibration page's own); with `REPLAY_URL=http://HOST:PORT/` (a
+`ks-printer replay FILE --listen HOST:PORT --static dist`) it checks the
+recording: the Monitor tab opens, the pill says Recording, the banner
+says so, the stop is disabled and a click sends nothing. The fix round
+added a proxy case (always run): the script puts its own proxy in front
+of URL (presenting the upstream's Origin) that answers `404`, `502`,
+`401`, `403`, then drops every connection, each for 4 s, on the
+Dashboard (and a `404` on the Monitor tab). During each outage the stop
+must stay enabled with no login form, and one click on it sends nothing
+and shows the "NOT sent" alert (`role="alert"`, fault tone); nothing is
+sent in the 5 s after the link is back; the page must be live again
+without a reload, and one click on the stop sends one `estop` and the
+machine faults (Recover between). With `REPLAY_URL` the proxy also
+routes `/monitor/` to the recording while `/api/` reaches the daemon:
+over 6 s on the Monitor tab nothing says Recording and the stop stays
+enabled, one click sends one `estop`, and a `404` outage of the API
+does not disable it either. The delta review's mutations (a recording
+never dropped, a proxy's `401`/`403` taken for "log in", a click queued
+while closed) and the old rule each fail it. `confirm-check.mjs` also checks the header
+lines of the shipped Dashboard and Monitor tabs while printing at 1440,
+1280 and 390 px: nothing cut.
+`layout-check.mjs` on the Monitor tab: a panel moved, one resized, one
+removed and Bed mesh added from the library, Save, reload; the
+Dashboard changed, then Reset on the Monitor tab restores that tab only;
+a version 2 document migrated (its Dashboard as stored, the Monitor and
+Calibrate tabs added). `confirm-check.mjs` asks Bed mesh's Measure and
+Level Z (homed, idle), and its minimum-size title pass reads every type
+from the registry, the monitor types, Bed mesh, Input shaper and
+Calibration included.
+
 `estop-check.mjs` also covers the Dashboard: a panel's menu open, a
 panel maximised under the fault banner (and following it as the fault
 goes and comes back), edit mode with the library open, and a panel held
@@ -404,14 +563,13 @@ chromium-headless-shell`; on a machine without its system libraries,
 `libnss3`, `libnspr4` and `libasound2` extracted with `apt-get download`
 and `dpkg -x` and put on `LD_LIBRARY_PATH` work).
 
-Three tabs inside it (`src/routes.ts`): the live monitor (`#/monitor`, fed by
-`ks-printer`'s telemetry; `docs/monitor.md`, "Web UI"), the Dashboard
-(`#/dashboard`, the panels above; `docs/user/06-running-kiseki.md`) and the
-calibration page (`#/calibration`, fed by `ks-printer`: one section per
-procedure in `src/lib/calibration/procedures.ts`: the eddy probe
-and the resonance
-measurement). Each page
-talks to the server that served it. The monitor's feed (`/monitor/ws`,
+Three shipped tabs (`src/lib/panels/layout.ts`): the Dashboard
+(`#/dashboard`, the panels above; `docs/user/06-running-kiseki.md`), the
+Monitor (`#/monitor`, fed by `ks-printer`'s telemetry; `docs/monitor.md`,
+"Web UI") and Calibrate (`#/calibrate`, the calibration page as a panel:
+one section per procedure in `src/lib/calibration/procedures.ts`, the
+eddy probe and the resonance measurement). The page talks to the
+server that served it. The monitor's feed (`/monitor/ws`,
 `/monitor/history`) is served by `ks-printer` itself, so every page
 works on the daemon's port (`ks-printer replay FILE` answers the same
 paths over a recording). After a lost feed the page asks `/monitor/history`
@@ -577,12 +735,31 @@ backlog, telemetry off, a gap while not live, a backlog that never
 ends); `layout.test.ts` the stage 1 migration and the advanced view's
 growth and exact return.
 
+`src/lib/monitor/hub.test.ts` covers the one feed per page (opened by
+the first panel, closed after the last, a view per tab kept after its
+panels go, the keys' focus rule, the last `monitor` record kept);
+`monitor/panels/panels.test.ts` mounts each monitor panel on a fake hub
+(the "why no stream" lines per answer, the toolbar acting on the tab's
+view). `panels/calibration/*.test.ts`: the mesh scale (direction,
+symmetry about 0, lightness monotonic away from 0 in both schemes, the
+legible ink), the grid's orientation and readout, the figures, Measure
+and Level Z asking and sending one exact line, disabled while printing
+or unhomed, Clear; Input shaper's shaper in force with units, the last
+result, its candidates and states.
+
 `src/lib/shell/Shell.test.ts` mounts the shell on a fake socket: the
 state pill per summary, the heater chips from the objects and a heater
-added later, the stop (disabled until the link opens and after it
-closes, exactly one `estop` per click, the refusal in the banner), the
-tabs setting and the scheme from the settings menu (opened with the
-keyboard), log out only with a token. Under vitest the Tailwind plugin
+added later, the stop (enabled before the link opens and after it
+closes, a click then sending nothing, never later, and showing the
+"NOT sent" alert, kept until dismissed or a later stop is sent; exactly
+one `estop` per click; the refusal in the banner), the tabs setting and
+the scheme from the settings menu (opened with the keyboard), log out
+only with a token, a `404` from `/api/auth` (the stop enabled; Recording
+only by the feed's word, dropped when the API socket opens), a replay
+record over an open API link (no Recording, one click one `estop`).
+`shell/follow.svelte.test.ts` the rule itself; `auth.test.ts` and
+`auth-tabs.test.ts` one `/api/auth` at a time, its time limit, and the
+re-ask from another tab, on showing and by the poll. Under vitest the Tailwind plugin
 is off (the tests need no styles).
 
 `npm run shots -- URL OUTDIR` takes screenshots at desktop, laptop and
