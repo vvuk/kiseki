@@ -1,0 +1,16 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Octopus V1.1 H723 with precise-ring step output and three motor groups
+// (K-809 slice 4; EXPERIMENTAL, not run on hardware): an AWD CoreXY with
+// four Z motors, A+A' (MOTOR0+MOTOR1), B+B' (MOTOR2+MOTOR3) and the Z
+// group MOTOR4..MOTOR7, STEP pins on four ports: every limit table entry
+// a different shape (1 split, 12 all joined).
+test-build board="btt-octopus-v1.1-h723" {
+    clippy
+}
+firmware {
+    step-output "precise-ring"
+    motor-groups "MOTOR0+MOTOR1" "MOTOR2+MOTOR3" "MOTOR4+MOTOR5+MOTOR6+MOTOR7"
+}

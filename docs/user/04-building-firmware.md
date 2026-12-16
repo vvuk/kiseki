@@ -161,8 +161,11 @@ Two things in the rest of the config also shape the image: every motor
 that no stepper uses is left unused (held disabled, reported unavailable;
 `ks-device` refuses to move it, so use a board-mode image to try a
 motor out), and the driver modules of socketed steppers (`driver
-"tmc2209"`, `driver "tmc5160"`) are built in. Changing either means a new
-build.
+"tmc2209"`, `driver "tmc5160"`) are built in. On a device with
+`step-output "precise-ring"`, every kinematics role of two or more
+steppers (a motor group) is built in too (`motor-groups` in `cargo fw
+plan`; experimental, never run on hardware). Changing any of these means
+a new build.
 
 A board built without logging shows a fault only on its status LED and
 over the protocol. To debug such a board with a probe, build with

@@ -437,13 +437,13 @@ steps/s per motor from the firmware build's own limits:
   kinematics role `z` (printer.kdl:85): motor group of 3 on device
   `main` is not used by step-output "burst" (3 independent schedules,
   17 steps per 50 us tick = 340 000 steps/s per motor); on
-  "precise-ring" it would be one schedule: 14 per 100 us tick = 140 000
+  "precise-ring" it would be one schedule: 13 per 100 us tick = 130 000
   steps/s joined, 30 000 split`` (the precise-ring part only where the
   board builds precise-ring);
 * a role with `group=#false` on a precise-ring device: ``note:
   kinematics role `z` (printer.kdl:85): group=#false: 3 independent
   schedules on device `main`, limit 3 per tick (30 000 steps/s); as a
-  group: 14 (140 000)``.
+  group: 13 (130 000)``.
 
 Layering: `kinematics` merges by type, and a role line is a leaf child
 replaced whole by a later layer. A layer that opts a role out restates the

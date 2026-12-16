@@ -1,0 +1,18 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Manta M8P V2.0 (STM32H723) with precise-ring step output and a motor
+// group (K-809 slice 4; EXPERIMENTAL, not run on hardware): bigfoot's
+// shape, belts on M1 and M2, the Z group M3+M4+M5 (STEP ports B, E, G;
+// two DIR ports for the group), M6..M8 unused, TMC2209 modules in M1..M5.
+// The group merger with live tracks: 3 steps per tick split, 13 joined.
+test-build board="btt-manta-m8p-v2.0" {
+    clippy
+}
+firmware {
+    step-output "precise-ring"
+    unused-motors "M6" "M7" "M8"
+    socket-modules "M1=tmc2209" "M2=tmc2209" "M3=tmc2209" "M4=tmc2209" "M5=tmc2209"
+    motor-groups "M3+M4+M5"
+}

@@ -84,8 +84,12 @@
 use crate::board;
 use embassy_stm32::interrupt;
 use embassy_stm32::pac;
+#[cfg(motor_groups)]
+use kiseki_fw_support::motor_group::{GROUPINGS, GroupMerger, RingChip};
+#[cfg(not(motor_groups))]
+use kiseki_fw_support::step_event_ring::Merger;
 use kiseki_fw_support::step_event_ring::{
-    EventRing, Merger, RING_EVENTS, RingLimits, RingPlayer, RingTiming,
+    EventRing, RING_EVENTS, RingLimits, RingPlayer, RingTiming,
 };
 use kiseki_fw_support::step_interval::{
     Chord, EventIrqStop, FillStats, LEAD_TICKS, MotorBits, STATS_BUSY, STATS_FULL, STATS_LEAN,
@@ -98,6 +102,7 @@ const M: usize = board::MOTOR_COUNT;
 const W: usize = board::STEP_PORTS.len();
 
 /// Motors that can step (inert slots never do).
+#[cfg(not(motor_groups))]
 const MOVING_MOTORS: u32 = {
     let mut n = 0;
     let mut i = 0;
@@ -112,15 +117,142 @@ const MOVING_MOTORS: u32 = {
 
 /// What this build carries (`step_event_ring::g0_ring`: the player's
 /// share and the whole tick with every available motor at the limit).
-#[cfg(not(chip_family = "h7"))]
+#[cfg(all(not(chip_family = "h7"), not(motor_groups)))]
 pub const LIMITS: RingLimits =
     kiseki_fw_support::step_event_ring::g0_ring(MOVING_MOTORS, board::MOTOR_COUNT as u32);
 /// What this build carries (`step_event_ring::h7_ring`, ESTIMATES: the
 /// player's share and the whole tick with every available motor at the
 /// limit, an event a word per STEP port).
-#[cfg(chip_family = "h7")]
+#[cfg(all(chip_family = "h7", not(motor_groups)))]
 pub const LIMITS: RingLimits =
     kiseki_fw_support::step_event_ring::h7_ring(MOVING_MOTORS, board::MOTOR_COUNT as u32, W as u32);
+
+/// A motor group image (`motor-groups`,
+/// `docs/proposals/motor-groups-proposal.md` section 7): the cost model
+/// of the group merger, whose live tracks are the schedules of the
+/// grouping in force (`motor_group::grouping_limit`).
+#[cfg(motor_groups)]
+const CHIP: RingChip = if cfg!(chip_family = "h7") {
+    RingChip::H7 {
+        step_ports: W as u32,
+    }
+} else {
+    RingChip::G0 { tracks: M as u32 }
+};
+
+/// Per motor group, the DIR ports of its members (a joined group's
+/// reversal writes one DIR event per port: `motor_group::group_extra`).
+#[cfg(motor_groups)]
+const GROUP_DIRS: [u8; kiseki_fw_support::motor_group::MAX_MOTOR_GROUPS] =
+    kiseki_fw_support::motor_group::group_dir_ports(
+        &kiseki_fw_support::motor_group::motor_dir_ports(&BITS),
+        &board::MOTOR_GROUPS,
+    );
+
+/// The driven motors 0..8 (mask): the group merger's live tracks when
+/// every group is split.
+#[cfg(motor_groups)]
+const DRIVEN: u8 = {
+    // Motors 0..8 only: the masks are 8 bits (a group member is one of
+    // them, `tables::motor_groups`).
+    let n = if board::MOTOR_COUNT < 8 {
+        board::MOTOR_COUNT
+    } else {
+        8
+    };
+    let mut d = 0u8;
+    let mut i = 0;
+    while i < n {
+        if board::MOTOR_AVAILABLE[i] {
+            d |= 1 << i;
+        }
+        i += 1;
+    }
+    d
+};
+
+/// A motor group image: the boot grouping's limits (every group split,
+/// `Capabilities::max_steps_per_tick`); the event budget is the same for
+/// every grouping (asserted below), so the merger is built with it.
+#[cfg(motor_groups)]
+pub const LIMITS: RingLimits = kiseki_fw_support::motor_group::grouping_limit(
+    CHIP,
+    DRIVEN,
+    &board::MOTOR_GROUPS,
+    &GROUP_DIRS,
+    0,
+);
+
+/// A motor group image: the step limit of every grouping, entry `j` with
+/// the groups of mask `j` joined (`motor_group::grouping_limits`; a mask
+/// naming an empty group gives the smaller mask's value). The device's
+/// `Late` check uses the entry in force; join and split replies return it.
+#[cfg(motor_groups)]
+pub const GROUP_LIMITS: [u8; GROUPINGS] = kiseki_fw_support::motor_group::grouping_limits(
+    CHIP,
+    DRIVEN,
+    &board::MOTOR_GROUPS,
+    &GROUP_DIRS,
+);
+
+// Every grouping this image can have, at build time: the same rules as
+// the boot grouping's limits (below) for each entry of the table, so no
+// join or split can put the device in a grouping whose limit does not
+// fit the tick, the catch-up, the player's share, the overrun guard or
+// the least period of the graceful burst; and the event budget the
+// merger is built with is the one of every grouping.
+#[cfg(motor_groups)]
+const _: () = {
+    assert!(kiseki_fw_support::motor_group::groups_valid(
+        board::MOTOR_COUNT,
+        DRIVEN,
+        &board::MOTOR_GROUPS
+    ));
+    assert!(GROUPINGS == 16);
+    let mut j = 0;
+    while j < GROUPINGS {
+        let l = kiseki_fw_support::motor_group::grouping_limit(
+            CHIP,
+            DRIVEN,
+            &board::MOTOR_GROUPS,
+            &GROUP_DIRS,
+            j as u8,
+        );
+        assert!(l.steps_per_tick >= 1 && l.steps_per_tick <= 127);
+        assert!(GROUP_LIMITS[j] as u32 == l.steps_per_tick);
+        assert!(l.steps_per_tick <= l.event_budget);
+        assert!(l.event_budget == LIMITS.event_budget);
+        assert!(l.handler <= l.share);
+        assert!(l.tick_cost <= l.budget);
+        assert!(l.catch_up_cost <= l.catch_up_budget);
+        assert!(
+            l.tick_cost <= kiseki_fw_support::tick_guard::budget(crate::motion::MOTION_TICK_TICKS)
+        );
+        assert!(l.budget <= crate::motion::MOTION_TICK_TICKS);
+        assert!(l.steps_per_tick * TIMING.min_period <= crate::motion::MOTION_TICK_TICKS);
+        // A join never lowers the limit.
+        let mut g = 0;
+        while g < 4 {
+            if j & (1 << g) == 0 && board::MOTOR_GROUPS[g] != 0 {
+                assert!(GROUP_LIMITS[j | (1 << g)] >= GROUP_LIMITS[j]);
+            }
+            g += 1;
+        }
+        j += 1;
+    }
+    // The capability is the boot grouping's limit (build.rs refuses
+    // `steps-per-tick-limit` in a motor group image: no bench exception).
+    assert!(board::MAX_STEPS_PER_TICK == GROUP_LIMITS[0] as u32);
+};
+
+/// The merger type of this image: `Merger` (every motor slot a track),
+/// or in a motor group image the group merger (live tracks, the schedule
+/// table).
+#[cfg(not(motor_groups))]
+type RingMerger = Merger<M, W>;
+/// See the plain image's.
+#[cfg(motor_groups)]
+type RingMerger = GroupMerger<M, W>;
 
 /// Pulse, DIR and spacing rules and the player's arming at the device
 /// tick.
@@ -140,6 +272,7 @@ const RING_PERIOD: u32 = kiseki_fw_support::step_event_ring::H7_RING_PERIOD;
 
 /// The merger as built (const: its construction is checked at compile
 /// time below).
+#[cfg(not(motor_groups))]
 const MERGER: Option<Merger<M, W>> = Merger::with_ports(
     BITS,
     board::RING_STEP_WORDS,
@@ -147,6 +280,23 @@ const MERGER: Option<Merger<M, W>> = Merger::with_ports(
     TIMING,
     LIMITS.event_budget,
 );
+/// The group merger as built, every group split (the boot grouping;
+/// const: its construction, which refuses groups that do not fit the
+/// driven motors, is checked at compile time below), with the limit
+/// table (the limit in force is the merger's, `GroupMerger::limit`).
+#[cfg(motor_groups)]
+const MERGER: Option<GroupMerger<M, W>> = match GroupMerger::with_ports(
+    BITS,
+    board::RING_STEP_WORDS,
+    DRIVEN,
+    board::MOTOR_GROUPS,
+    crate::motion::MOTION_TICK_TICKS,
+    TIMING,
+    LIMITS.event_budget,
+) {
+    Some(m) => Some(m.with_limits(GROUP_LIMITS)),
+    None => None,
+};
 
 const _: () = {
     // The capability is the derived limit; a bench image's
@@ -407,6 +557,16 @@ pub fn start() {
         defmt::error!("step event interrupt: start refused (started before or stopped)");
         return;
     }
+    // A motor group image: its groups and the split and all-joined limits
+    // in the boot log (review note 9; here, not in `main.rs`, whose panic
+    // locations every image carries).
+    #[cfg(motor_groups)]
+    defmt::info!(
+        "motor groups {=[?]} (motor masks), limit {} split, {} all joined steps/tick",
+        board::MOTOR_GROUPS,
+        GROUP_LIMITS.first().copied().unwrap_or(0),
+        GROUP_LIMITS.last().copied().unwrap_or(0)
+    );
     // H7: the player's real value (module doc, "H7 player state"), TIM2
     // still masked.
     #[cfg(chip_family = "h7")]
@@ -498,7 +658,7 @@ pub const LEAD: u32 = LEAD_TICKS * crate::motion::MOTION_TICK_TICKS;
 /// The motion interrupt's side of the ring output (owned by `BoardHal`):
 /// the merger, the lost-step latch, the bench's fill cost.
 pub struct TimedOut {
-    merger: Option<Merger<M, W>>,
+    merger: Option<RingMerger>,
     /// `MergeStats::lost` already reported as a fault.
     lost_seen: u32,
     /// A sample with steps was staged this tick.
@@ -572,7 +732,7 @@ impl TimedOut {
     #[inline(never)]
     fn drop_unplayable(&mut self) -> u32 {
         let m = &mut self.merger;
-        discard(|| m.as_mut().map_or(0, Merger::clear)).max(1)
+        discard(|| m.as_mut().map_or(0, RingMerger::clear)).max(1)
     }
 
     /// Lock-out or `Shutdown` fault: drop every step not yet on the pins
@@ -580,7 +740,7 @@ impl TimedOut {
     /// unknown afterwards: its next entry writes DIR first.
     pub fn discard(&mut self) {
         let m = &mut self.merger;
-        let _ = discard(|| m.as_mut().map_or(0, Merger::clear));
+        let _ = discard(|| m.as_mut().map_or(0, RingMerger::clear));
     }
 
     /// The merger's statistics in the timing page's step-fill words (no
@@ -608,6 +768,43 @@ impl TimedOut {
             queue_max,
             ..FillStats::default()
         }
+    }
+
+    /// A motor group image: the step limit of the grouping in force (the
+    /// merger's entry of its joined mask, `GroupMerger::limit`; 0 without
+    /// a merger, which the build asserts it has: every sample `Late`).
+    #[cfg(motor_groups)]
+    #[inline(always)]
+    pub fn limit(&self) -> u32 {
+        self.merger.as_ref().map_or(0, |m| u32::from(m.limit()))
+    }
+
+    /// A motor group image: the limit with the groups of `joined` joined
+    /// (the merger's table).
+    #[cfg(motor_groups)]
+    pub fn grouping_limit(&self, joined: u8) -> Option<u8> {
+        self.merger.as_ref().map(|m| m.grouping_limit(joined))
+    }
+
+    /// A motor group image: join (`Some(invert)`) or split group `group`
+    /// (fw-core's `StepOutput::motor_group_switch`, from the motion core's
+    /// intake: this context, with every motor idle). The schedule table
+    /// and the tracks belong to the merger, which only this context
+    /// touches; the player (TIM2) reads only the ring, whose events carry
+    /// ready-made port words and play unchanged across the switch. A
+    /// refusal (the merger's, e.g. members sharing a DIR pin inverted)
+    /// changes nothing. The limit in force is the merger's: it follows
+    /// the new grouping (`motor_group::switch_grouping`).
+    #[cfg(motor_groups)]
+    pub fn switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        let Some(m) = self.merger.as_mut() else {
+            return Err(kiseki_proto::MotorGroupError::NoSuchGroup);
+        };
+        kiseki_fw_support::motor_group::switch_grouping(m, group, join).map(|_| ())
     }
 
     /// Bench: the fill cost since the last take (minimum, median,

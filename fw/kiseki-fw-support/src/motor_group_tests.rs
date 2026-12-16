@@ -1138,38 +1138,123 @@ fn group_handover_keeps_the_least_period_with_short_dir_times() {
 
 // ------------------------------------------------------------ limits
 
+/// The Octopus V1.1's eight sockets (STEP ports C, E, F, G; MOTOR7's DIR
+/// on PA14).
+const OCTOPUS: [(&str, &str); 8] = [
+    ("PF13", "PF12"),
+    ("PG0", "PG1"),
+    ("PF11", "PG3"),
+    ("PG4", "PC1"),
+    ("PF9", "PF10"),
+    ("PC13", "PF0"),
+    ("PE2", "PE3"),
+    ("PE6", "PA14"),
+];
+
+/// Per group the DIR ports of a map's members.
+fn dirs_of<const M: usize, const P: usize>(map: &Map<M, P>, groups: &[u8; 4]) -> [u8; 4] {
+    group_dir_ports(&motor_dir_ports(&map.bits), groups)
+}
+
 /// The limit table of the proposal's section 7, every grouping pinned
-/// (main's `H7_RING_COST` after the K-803 refit; `G0_RING_COST`).
+/// (main's `H7_RING_COST` after the K-803 refit; `G0_RING_COST`), with
+/// the group merger's own costs (`group_extra`, K-857/K-858 review
+/// finding 4): a joined group's DIR events beyond one, the G0's reset of
+/// every track.
 #[test]
 fn group_limits_per_grouping() {
     let h7 = |ports| RingChip::H7 { step_ports: ports };
-    // bigfoot: five motors on three STEP ports, Z of three. The plain
-    // image counts eight slots: 3.
-    let bf = grouping_limits(h7(3), 0b1_1111, &[BIGFOOT_Z, 0, 0, 0]);
-    assert_eq!((bf[0], bf[1]), (3, 14));
+    // bigfoot: five motors on three STEP ports, Z of three on two DIR
+    // ports (B, G). The plain image counts eight slots: 3.
+    let bfg = [BIGFOOT_Z, 0, 0, 0];
+    let bf_dirs = dirs_of(&map_of::<5, 3>(BIGFOOT), &bfg);
+    assert_eq!(bf_dirs, [2, 0, 0, 0]);
+    let bf = grouping_limits(h7(3), 0b1_1111, &bfg, &bf_dirs);
+    // Joined: 13 (14 without the extra DIR event: one port write over the
+    // player's 396 of 400 and the tick's 698 of 700 at 14).
+    assert_eq!((bf[0], bf[1]), (3, 13));
+    assert_eq!(grouping_limits(h7(3), 0b1_1111, &bfg, &[1, 0, 0, 0])[1], 14);
+    let l = grouping_limit(h7(3), 0b1_1111, &bfg, &bf_dirs, 1);
+    assert_eq!((l.handler, l.tick_cost, l.catch_up_cost), (398, 689, 980));
     assert_eq!(h7_ring(5, 8, 3).steps_per_tick, 3, "plain image");
     // A mask naming an empty group: as without it.
     assert!((0..GROUPINGS).all(|j| bf[j] == bf[j & 1]));
     // AWD CoreXY + 4 Z: groups A (bit 0), B (bit 1), Z (bit 2).
     let awd = [0b0000_0011, 0b0000_1100, 0b1111_0000, 0];
-    let manta = grouping_limits(h7(5), 0xFF, &awd);
-    let octo = grouping_limits(h7(4), 0xFF, &awd);
+    let manta_dirs = dirs_of(&map_of::<8, 5>(MANTA), &awd);
+    let octo_dirs = dirs_of(&map_of::<8, 4>(OCTOPUS), &awd);
+    assert_eq!(manta_dirs, [1, 1, 3, 0]);
+    assert_eq!(octo_dirs, [2, 2, 3, 0]);
+    let manta = grouping_limits(h7(5), 0xFF, &awd, &manta_dirs);
+    let octo = grouping_limits(h7(4), 0xFF, &awd, &octo_dirs);
     std::println!("bigfoot {bf:?}\nmanta {manta:?}\noctopus {octo:?}");
     // all split, A, B, A + B, Z, A + Z, B + Z, all joined.
     assert_eq!(manta[..8], [1, 1, 1, 2, 3, 7, 7, 11]);
-    assert_eq!(octo[..8], [1, 1, 1, 2, 4, 7, 7, 12]);
+    assert_eq!(octo[..8], [1, 1, 1, 2, 3, 7, 7, 12]);
     assert_eq!(manta[8..], manta[..8]);
-    // A G0 with four motors, one pair.
-    let g0 = grouping_limits(RingChip::G0, 0b1111, &[0b0011, 0, 0, 0]);
+    // A G0 with four motors, one pair (the SKR's X+Y: one DIR port).
+    let g0c = RingChip::G0 { tracks: 4 };
+    let g0 = grouping_limits(g0c, 0b1111, &[0b0011, 0, 0, 0], &[1, 0, 0, 0]);
     assert_eq!((g0[0], g0[1]), (5, 8));
     assert_eq!(g0[0], g0_ring(4, 4).steps_per_tick as u8, "boot = plain");
+    // The pair on two DIR ports (a whole event more per window).
+    let g0d = grouping_limits(g0c, 0b1111, &[0b0011, 0, 0, 0], &[2, 0, 0, 0]);
+    assert_eq!((g0d[0], g0d[1]), (5, 8));
+    // A motor not driven: one track more reset each tick.
+    let g0u = grouping_limits(g0c, 0b0111, &[0b0011, 0, 0, 0], &[1, 0, 0, 0]);
+    assert_eq!((g0u[0], g0u[1]), (8, 12));
     // The table and `h7_ring` / `g0_ring` agree; the Zero (no group) is
     // its plain limit.
     assert_eq!(
-        grouping_limits(h7(3), 0b111, &[0; 4]),
+        grouping_limits(h7(3), 0b111, &[0; 4], &[0; 4]),
         [h7_ring(3, 3, 3).steps_per_tick as u8; GROUPINGS]
     );
     assert_eq!(h7_ring(3, 3, 3).steps_per_tick, 14);
+}
+
+/// `group_extra`'s terms (finding 4): nothing without an extra DIR event
+/// on the H7; per extra DIR event the H7's port write and push, the G0's
+/// whole event and push; the G0's `tracks - s` track passes per tick.
+#[test]
+fn group_extra_terms() {
+    let h7 = RingChip::H7 { step_ports: 3 };
+    assert_eq!(group_extra(h7, 3, 0), RingExtra::NONE);
+    assert_eq!(
+        group_extra(h7, 3, 2),
+        RingExtra {
+            player: 4,
+            merge: 2,
+            tick: 0
+        }
+    );
+    let g0 = RingChip::G0 { tracks: 8 };
+    assert_eq!(
+        group_extra(g0, 3, 1),
+        RingExtra {
+            player: 25,
+            merge: 6,
+            tick: 10
+        }
+    );
+    assert_eq!(
+        group_extra(RingChip::G0 { tracks: 4 }, 4, 0),
+        RingExtra::NONE
+    );
+    // Extra DIR events: joined groups only, one less than the ports.
+    let g = [0b11, 0b1100, 0b11_0000, 0];
+    let d = [2, 1, 3, 0];
+    assert_eq!(extra_dir_events(&g, &d, 0), 0);
+    assert_eq!(extra_dir_events(&g, &d, 0b001), 1);
+    assert_eq!(extra_dir_events(&g, &d, 0b010), 0);
+    assert_eq!(extra_dir_events(&g, &d, 0b111), 3);
+    assert_eq!(extra_dir_events(&g, &d, 0b1111), 3, "empty group");
+    // With no extra the derivation is the plain one.
+    for s in 1..=8 {
+        for p in 1..=MAX_STEP_PORTS as u32 {
+            assert_eq!(h7_ring_with(s, s, p, RingExtra::NONE), h7_ring(s, s, p));
+        }
+        assert_eq!(g0_ring_with(s, s, RingExtra::NONE), g0_ring(s, s));
+    }
 }
 
 // ------------------------------------------------------------ review (K-810)
@@ -1551,14 +1636,29 @@ fn group_hostile_inputs_never_panic() {
             inv,
         );
         let _ = live_slots(driven, &groups, joined);
+        let dirs = [
+            rng(&mut s) as u8,
+            rng(&mut s) as u8,
+            rng(&mut s) as u8,
+            rng(&mut s) as u8,
+        ];
         let _ = grouping_limits(
             RingChip::H7 {
                 step_ports: (rng(&mut s) % 7) as u32,
             },
             driven,
             &groups,
+            &dirs,
         );
-        let _ = grouping_limits(RingChip::G0, driven, &groups);
+        let _ = grouping_limits(
+            RingChip::G0 {
+                tracks: rng(&mut s) as u32,
+            },
+            driven,
+            &groups,
+            &dirs,
+        );
+        let _ = group_dir_ports(&[rng(&mut s) as u8; 8], &groups);
         let _ = groups_valid((rng(&mut s) % 12) as usize, driven, &groups);
         let mut vg = [0u8; 4];
         let mut seen = 0u8;
@@ -1756,4 +1856,400 @@ fn group_partial_dir_list_then_the_move_continues() {
             assert_eq!(pins[4].steps[k], (pins[2].steps[k].0, -pins[2].steps[k].1));
         }
     }
+}
+
+// ------------------------------------------------------------ firmware glue (slice 4)
+
+/// The limit in force lives in the merger (review finding 1): it is the
+/// table's entry of the joined mask, so it follows every join and split
+/// (`switch_grouping` returns it, the firmware's `Late` check reads it), a
+/// refused switch leaves merger and limit as they were, `grouping_limit`
+/// is the table's entry, and a merger built without the table has limit
+/// 0 (every sample `Late`: the safe direction). A switch that left the
+/// `Late` check at the split limit after a join, or one that kept a
+/// stale copy after a refusal, fails here.
+#[test]
+fn group_limit_in_force_follows_the_grouping() {
+    use kiseki_proto::MotorGroupError as E;
+    let map = map_of::<8, 5>(MANTA);
+    let awd = [0b0000_0011, 0b0000_1100, 0b1111_0000, 0];
+    let chip = RingChip::H7 { step_ports: 5 };
+    let dirs = group_dir_ports(&motor_dir_ports(&map.bits), &awd);
+    let limits = grouping_limits(chip, 0xFF, &awd, &dirs);
+    let budget = grouping_limit(chip, 0xFF, &awd, &dirs, 0).event_budget;
+    let bare = GroupMerger::with_ports(map.bits, map.step, 0xFF, awd, H7T, H7, budget).unwrap();
+    assert_eq!((bare.limit(), bare.grouping_limit(7)), (0, 0));
+    let mut g = bare.with_limits(limits);
+    assert_eq!(g.limits(), &limits);
+    for j in 0..=255u8 {
+        assert_eq!(g.grouping_limit(j), limits[usize::from(j) % GROUPINGS]);
+    }
+    assert_eq!(g.limit(), limits[0]);
+    // Join Z, then A, then split Z: the entry of each mask in turn.
+    assert_eq!(switch_grouping(&mut g, 2, Some(0)), Ok(limits[0b100]));
+    assert_eq!(g.limit(), limits[0b100]);
+    assert_eq!(switch_grouping(&mut g, 0, Some(0)), Ok(limits[0b101]));
+    assert_eq!(g.limit(), limits[0b101]);
+    assert_ne!(limits[0b101], limits[0], "a join raises the limit");
+    // Refusals: nothing changes, the limit included.
+    let (table, joined) = (*g.table(), g.joined());
+    assert_eq!(
+        switch_grouping(&mut g, 2, Some(0b10_0000)),
+        Err(E::Mismatch)
+    );
+    assert_eq!(switch_grouping(&mut g, 1, Some(0b1)), Err(E::BadInvert));
+    assert_eq!(switch_grouping(&mut g, 3, None), Err(E::NoSuchGroup));
+    let (st, c, _) = chord(0, (2 * ONE) as i32);
+    g.stage(2, st, c, 100);
+    assert_eq!(switch_grouping(&mut g, 1, Some(0)), Err(E::Busy));
+    assert_eq!(
+        (*g.table(), g.joined(), g.limit()),
+        (table, joined, limits[0b101])
+    );
+    g.clear();
+    assert_eq!(switch_grouping(&mut g, 2, None), Ok(limits[0b001]));
+    assert_eq!(switch_grouping(&mut g, 0, None), Ok(limits[0]));
+    assert_eq!(g.limit(), limits[0]);
+}
+
+/// A board's precise-ring map as the firmware gets it: the words
+/// `tables::precise_ring_words` gives `build.rs` (rendered as
+/// `board::RING_BITS` and `board::RING_STEP_WORDS`), turned into the
+/// merger's `MotorBits` as `precise_ring.rs` does, with the motors of
+/// `unused` parked; and the group table of the `motor-groups` value.
+#[cfg(feature = "build")]
+fn board_map<const M: usize, const P: usize>(
+    file: &str,
+    unused: &[&str],
+    groups: &str,
+) -> (Map<M, P>, u8, [u8; MAX_MOTOR_GROUPS]) {
+    let p = std::format!("{}/../../configs/boards/{file}", env!("CARGO_MANIFEST_DIR"));
+    let board = kiseki_board::Board::load(&p).unwrap();
+    let d = board
+        .resolve(&kiseki_board::DeviceChoices::default())
+        .unwrap();
+    let mut r = crate::tables::resources(&d, &[], None).unwrap();
+    crate::tables::park_motors(&mut r, unused).unwrap();
+    let w = crate::tables::precise_ring_words(&r, &[]).unwrap();
+    assert_eq!(w.step_ports.len(), P);
+    assert_eq!(r.motors.len(), M);
+    let mut map = Map {
+        bits: [MotorBits::default(); M],
+        step: [[0u32; P]; M],
+        pins: [(0, 0); M],
+    };
+    let mut driven = 0u8;
+    for m in 0..M {
+        let (_, di, fwd, rev) = w.rows[m];
+        map.bits[m] = MotorBits {
+            step: w.words[m][0],
+            dir_port: di as u8,
+            dir_fwd: fwd,
+            dir_rev: rev,
+        };
+        for (k, x) in w.words[m].iter().enumerate() {
+            map.step[m][k] = *x;
+            if *x != 0 {
+                map.pins[m] = (k, *x);
+            }
+        }
+        if !r.motors[m].unused {
+            driven |= 1 << m;
+        }
+    }
+    let g = crate::tables::motor_groups(&r.motors, groups).unwrap();
+    (map, driven, g)
+}
+
+/// The firmware's glue on bigfoot's Manta (motor groups slice 4): the
+/// words the image is built with are slice 1's bigfoot map for M1..M5
+/// (so slice 1's played-pin tests hold for the image's words), the group
+/// table is the Z group, the limit table 3 split and 13 joined (the Z
+/// group's DIR on ports B and G: one extra DIR event per reversal); then a
+/// sequence through `switch_grouping` (the firmware's and the simulator's
+/// switch) played on the pins: a split correction with the Z motors in
+/// opposite directions at the split limit, a join refused while a member
+/// has steps staged (nothing changed), the join with M5 inverted, joined
+/// moves at the joined limit with the belts, a repeated join (same mask
+/// accepted, another `Mismatch`), a split and a rejoin without inversion.
+/// Every pin rule per motor, counts and directions exact per member, the
+/// joined members on the leader's instants; every sample within the limit
+/// in force (the image's `Late` check).
+#[cfg(feature = "build")]
+#[test]
+fn firmware_glue_on_bigfoots_manta() {
+    use kiseki_proto::MotorGroupError as E;
+    let (map, driven, groups) = board_map::<8, 3>(
+        "btt-manta-m8p-v2.0.board.kdl",
+        &["M6", "M7", "M8"],
+        "M3+M4+M5",
+    );
+    assert_eq!(driven, 0b1_1111);
+    assert_eq!(groups, [BIGFOOT_Z, 0, 0, 0]);
+    let hand: Map<5, 3> = map_of(BIGFOOT);
+    // (`MotorBits::step` is the port-0 word, which a merger with a word
+    // per STEP port does not read.)
+    for m in 0..5 {
+        let (a, b) = (map.bits[m], hand.bits[m]);
+        assert_eq!(
+            (a.dir_port, a.dir_fwd, a.dir_rev),
+            (b.dir_port, b.dir_fwd, b.dir_rev)
+        );
+        assert_eq!(map.step[m], hand.step[m], "M{}", m + 1);
+    }
+    for m in 5..8 {
+        assert_eq!(map.step[m], [0; 3]);
+    }
+    let chip = RingChip::H7 { step_ports: 3 };
+    let dirs = group_dir_ports(&motor_dir_ports(&map.bits), &groups);
+    let limits = grouping_limits(chip, driven, &groups, &dirs);
+    assert_eq!((limits[0], limits[1]), (3, 13));
+    let budget = grouping_limit(chip, driven, &groups, &dirs, 0).event_budget;
+    let base = 3_000u32;
+    let mut rig: Rig<8, 3> = Rig::new(map, driven, groups, H7T, H7, budget, base, 0);
+    rig.merger = rig.merger.with_limits(limits);
+    assert_eq!(rig.merger.limit(), 3);
+    let mut limit = limits[0];
+    let mut now = base;
+    let mut pos = [0i64; 8];
+    // One tick: each (slot, velocity) sampled, the limit in force checked.
+    fn tick(
+        rig: &mut Rig<8, 3>,
+        now: &mut u32,
+        pos: &mut [i64; 8],
+        moves: &[(usize, i64)],
+        limit: u8,
+    ) {
+        for &(slot, v) in moves {
+            let before = pos[slot].div_euclid(ONE);
+            pos[slot] = rig.sample(slot, pos[slot], v as i32, *now + LEAD);
+            let steps = (pos[slot].div_euclid(ONE) - before).unsigned_abs();
+            assert!(steps <= u64::from(limit), "slot {slot}: {steps} > {limit}");
+        }
+        rig.end_tick(*now);
+        *now += H7T;
+    }
+    // Split: a Z tilt correction, M3 and M4 up, M5 down, at the split limit.
+    for _ in 0..30 {
+        tick(
+            &mut rig,
+            &mut now,
+            &mut pos,
+            &[(2, 5 * ONE / 2), (3, 2 * ONE), (4, -(3 * ONE))],
+            limit,
+        );
+    }
+    // A join with a member's steps staged: Busy, nothing changed.
+    pos[3] = rig.sample(3, pos[3], (ONE + 1) as i32, now + LEAD);
+    let staged = rig.merger.table().clone();
+    assert_eq!(
+        switch_grouping(&mut rig.merger, 0, Some(1 << 4)),
+        Err(E::Busy)
+    );
+    assert_eq!(rig.merger.table(), &staged);
+    assert_eq!(rig.merger.joined(), 0);
+    now = rig.drain(now);
+    // The join (M5 inverted relative to M3): the joined limit.
+    limit = switch_grouping(&mut rig.merger, 0, Some(1 << 4)).unwrap();
+    assert_eq!(limit, 13);
+    assert_eq!(switch_grouping(&mut rig.merger, 0, Some(1 << 4)), Ok(13));
+    assert_eq!(
+        switch_grouping(&mut rig.merger, 0, Some(0)),
+        Err(E::Mismatch)
+    );
+    assert_eq!(
+        switch_grouping(&mut rig.merger, 0, Some(1 << 2)),
+        Err(E::BadInvert)
+    );
+    assert_eq!(
+        switch_grouping(&mut rig.merger, 1, None),
+        Err(E::NoSuchGroup)
+    );
+    let at_join = [rig.want[2].len(), rig.want[3].len(), rig.want[4].len()];
+    for k in 0..60u32 {
+        let v = if k < 30 {
+            6 * ONE + 77
+        } else {
+            -(13 * ONE / 2)
+        };
+        tick(
+            &mut rig,
+            &mut now,
+            &mut pos,
+            &[(2, v), (0, 5 * ONE + 3), (1, -(4 * ONE + 9))],
+            limit,
+        );
+    }
+    now = rig.drain(now);
+    let joined_steps = rig.want[2].len() - at_join[0];
+    // Split, then each Z motor alone again, then a rejoin without inversion.
+    limit = switch_grouping(&mut rig.merger, 0, None).unwrap();
+    assert_eq!(limit, 3);
+    for _ in 0..20 {
+        tick(
+            &mut rig,
+            &mut now,
+            &mut pos,
+            &[(2, -(2 * ONE)), (3, 3 * ONE), (4, ONE / 2)],
+            limit,
+        );
+    }
+    now = rig.drain(now);
+    limit = switch_grouping(&mut rig.merger, 0, Some(0)).unwrap();
+    assert_eq!(limit, 13);
+    for _ in 0..20 {
+        tick(&mut rig, &mut now, &mut pos, &[(2, 4 * ONE)], limit);
+    }
+    rig.drain(now);
+    let pins = check(&rig);
+    // Joined: M4 and M5 on M3's instants, M5 opposite (inverted).
+    assert!(joined_steps > 300, "{joined_steps}");
+    for k in 0..joined_steps {
+        let (t, d) = pins[2].steps[at_join[0] + k];
+        assert_eq!(
+            pins[3].steps[at_join[1] + k],
+            (t, d),
+            "M4 with M3, step {k}"
+        );
+        assert_eq!(
+            pins[4].steps[at_join[2] + k],
+            (t, -d),
+            "M5 inverted, step {k}"
+        );
+    }
+    assert_eq!(rig.merger.stats.lost, 0);
+}
+
+/// The firmware's glue on the SKR Mini E3 V3.0 (one STEP port, the G0
+/// player): X+Y a group of two, limits 5 split and 8 joined (proposal
+/// section 7), a join and joined moves at the joined limit, a split and
+/// independent moves; every pin rule, counts exact per motor.
+#[cfg(feature = "build")]
+#[test]
+fn firmware_glue_on_the_skr_with_a_pair() {
+    let (map, driven, groups) = board_map::<4, 1>("btt-skr-mini-e3-v3.0.board.kdl", &[], "X+Y");
+    assert_eq!((driven, groups), (0b1111, [0b11, 0, 0, 0]));
+    let chip = RingChip::G0 { tracks: 4 };
+    let dirs = group_dir_ports(&motor_dir_ports(&map.bits), &groups);
+    assert_eq!(dirs, [1, 0, 0, 0], "X and Y DIR on port B");
+    let limits = grouping_limits(chip, driven, &groups, &dirs);
+    assert_eq!((limits[0], limits[1]), (5, 8));
+    let budget = grouping_limit(chip, driven, &groups, &dirs, 0).event_budget;
+    let base = 9_000u32;
+    let mut rig: Rig<4, 1> = Rig::new(map, driven, groups, G0T, G0, budget, base, 0);
+    rig.merger = rig.merger.with_limits(limits);
+    let mut now = base;
+    let mut pos = [0i64; 4];
+    let lead = LEAD_TICKS * G0T;
+    let limit = switch_grouping(&mut rig.merger, 0, Some(0)).unwrap();
+    assert_eq!(limit, 8);
+    for k in 0..40u32 {
+        let v = if k < 20 { 15 * ONE / 2 } else { -(7 * ONE) };
+        for (slot, v) in [(0usize, v), (2, 3 * ONE + 5), (3, -(2 * ONE))] {
+            let before = pos[slot].div_euclid(ONE);
+            pos[slot] = rig.sample(slot, pos[slot], v as i32, now + lead);
+            assert!((pos[slot].div_euclid(ONE) - before).unsigned_abs() <= u64::from(limit));
+        }
+        rig.end_tick(now);
+        now += G0T;
+    }
+    now = rig.drain(now);
+    assert_eq!(switch_grouping(&mut rig.merger, 0, None), Ok(5));
+    for _ in 0..20 {
+        for (slot, v) in [(0usize, 4 * ONE), (1, -(4 * ONE))] {
+            pos[slot] = rig.sample(slot, pos[slot], v as i32, now + lead);
+        }
+        rig.end_tick(now);
+        now += G0T;
+    }
+    rig.drain(now);
+    let pins = check(&rig);
+    assert!(pins[0].steps.len() > 200);
+}
+
+/// The firmware's glue on the Octopus V1.1 H723 test image
+/// (`full/octopus-precise-ring-groups`, review note 7): the words
+/// `tables` gives `build.rs` from the board file are the map read by hand
+/// from the same file (STEP ports C, E, F, G; MOTOR7's DIR on PA14), the
+/// group table is A, B and the Z group, the DIR ports per group 2, 2, 3,
+/// the limit table 1 split, 12 all joined; then every group joined (Z
+/// with MOTOR6 inverted), joined moves at the joined limit with
+/// reversals, Z split and its members alone; every pin rule per motor,
+/// counts and directions exact.
+#[cfg(feature = "build")]
+#[test]
+fn firmware_glue_on_the_octopus_with_three_groups() {
+    let (map, driven, groups) = board_map::<8, 4>(
+        "btt-octopus-v1.1-h723.board.kdl",
+        &[],
+        "MOTOR0+MOTOR1,MOTOR2+MOTOR3,MOTOR4+MOTOR5+MOTOR6+MOTOR7",
+    );
+    assert_eq!(driven, 0xFF);
+    assert_eq!(groups, [0b11, 0b1100, 0b1111_0000, 0]);
+    let hand: Map<8, 4> = map_of(OCTOPUS);
+    for m in 0..8 {
+        let (a, b) = (map.bits[m], hand.bits[m]);
+        assert_eq!(
+            (a.dir_port, a.dir_fwd, a.dir_rev),
+            (b.dir_port, b.dir_fwd, b.dir_rev),
+            "MOTOR{m} DIR"
+        );
+        assert_eq!(map.step[m], hand.step[m], "MOTOR{m} STEP");
+    }
+    let chip = RingChip::H7 { step_ports: 4 };
+    let dirs = group_dir_ports(&motor_dir_ports(&map.bits), &groups);
+    assert_eq!(dirs, [2, 2, 3, 0]);
+    let limits = grouping_limits(chip, driven, &groups, &dirs);
+    assert_eq!(limits[..8], [1, 1, 1, 2, 3, 7, 7, 12]);
+    let budget = grouping_limit(chip, driven, &groups, &dirs, 0).event_budget;
+    let base = 5_000u32;
+    let mut rig: Rig<8, 4> = Rig::new(map, driven, groups, H7T, H7, budget, base, 0);
+    rig.merger = rig.merger.with_limits(limits);
+    let mut now = base;
+    let mut pos = [0i64; 8];
+    fn tick(rig: &mut Rig<8, 4>, now: &mut u32, pos: &mut [i64; 8], moves: &[(usize, i64)]) {
+        let limit = rig.merger.limit();
+        for &(slot, v) in moves {
+            let before = pos[slot].div_euclid(ONE);
+            pos[slot] = rig.sample(slot, pos[slot], v as i32, *now + LEAD);
+            let steps = (pos[slot].div_euclid(ONE) - before).unsigned_abs();
+            assert!(steps <= u64::from(limit), "slot {slot}: {steps} > {limit}");
+        }
+        rig.end_tick(*now);
+        *now += H7T;
+    }
+    assert_eq!(switch_grouping(&mut rig.merger, 0, Some(0)), Ok(1));
+    assert_eq!(switch_grouping(&mut rig.merger, 1, Some(0)), Ok(2));
+    assert_eq!(switch_grouping(&mut rig.merger, 2, Some(1 << 6)), Ok(12));
+    for k in 0..60u32 {
+        let s = if (k / 15) % 2 == 0 { 1 } else { -1 };
+        tick(
+            &mut rig,
+            &mut now,
+            &mut pos,
+            &[
+                (0, s * (11 * ONE + 13)),
+                (2, -s * (23 * ONE / 2)),
+                (4, s * (12 * ONE - 7)),
+            ],
+        );
+    }
+    now = rig.drain(now);
+    assert_eq!(switch_grouping(&mut rig.merger, 2, None), Ok(2));
+    for _ in 0..20 {
+        tick(
+            &mut rig,
+            &mut now,
+            &mut pos,
+            &[(4, ONE / 2), (5, -ONE), (6, ONE), (7, -(ONE / 3))],
+        );
+    }
+    rig.drain(now);
+    let pins = check(&rig);
+    // Joined: MOTOR6 opposite to MOTOR4, the others with their leader.
+    let n = pins[4].steps.len();
+    assert!(n > 500, "{n}");
+    assert_eq!(pins[1].steps, pins[0].steps);
+    assert_eq!(pins[3].steps, pins[2].steps);
+    assert_eq!(rig.merger.stats.lost, 0);
 }

@@ -1365,6 +1365,32 @@ pub struct RingLimits {
 /// advertised limit as built (module doc).
 pub const COARSE_SLACK: u32 = 4;
 
+/// Costs a merger adds to [`RingCost`]'s terms that do not scale with the
+/// steps per tick (device ticks): only the motor group merger has any
+/// (`crate::motor_group::grouping_limit`); every plain image derives
+/// with [`RingExtra::NONE`], i.e. exactly [`RingLimits::derive`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RingExtra {
+    /// The player's ticks per window (in its share, in the tick, once in
+    /// a catch-up tick: one window is played while it runs).
+    pub player: u32,
+    /// The merger's ticks per window (once in the tick, twice in a
+    /// catch-up tick: two windows are merged).
+    pub merge: u32,
+    /// The merger's ticks once per motion tick (`tick_end`, a catch-up
+    /// tick included).
+    pub tick: u32,
+}
+
+impl RingExtra {
+    /// Nothing added: the plain merger's model.
+    pub const NONE: Self = Self {
+        player: 0,
+        merge: 0,
+        tick: 0,
+    };
+}
+
 impl RingLimits {
     /// The limit for `motors` moving motors of a merger with `tracks`
     /// slots, a motion tick of `period` device ticks of which the player
@@ -1379,6 +1405,31 @@ impl RingLimits {
         share_eighths: u32,
         budget_eighths: u32,
         min_period: u32,
+    ) -> Self {
+        Self::derive_with(
+            cost,
+            motors,
+            tracks,
+            period,
+            share_eighths,
+            budget_eighths,
+            min_period,
+            RingExtra::NONE,
+        )
+    }
+
+    /// [`RingLimits::derive`] with `extra` added to the player, the tick
+    /// and the catch-up tick at every step count.
+    #[allow(clippy::too_many_arguments)]
+    pub const fn derive_with(
+        cost: RingCost,
+        motors: u32,
+        tracks: u32,
+        period: u32,
+        share_eighths: u32,
+        budget_eighths: u32,
+        min_period: u32,
+        extra: RingExtra,
     ) -> Self {
         let share = (period / 8).saturating_mul(share_eighths);
         let budget = (period / 8).saturating_mul(budget_eighths);
@@ -1395,7 +1446,7 @@ impl RingLimits {
         let mut l = 0u32;
         loop {
             let n = l.saturating_add(1);
-            let (h, tick, cu) = Self::cost_at(cost, motors, tracks, n, event_budget);
+            let (h, tick, cu) = Self::cost_at(cost, motors, tracks, n, event_budget, extra);
             if n > cap
                 || n > event_budget
                 || h > share
@@ -1408,7 +1459,7 @@ impl RingLimits {
             l = n;
         }
         let (handler, tick_cost, catch_up_cost) =
-            Self::cost_at(cost, motors, tracks, l, event_budget);
+            Self::cost_at(cost, motors, tracks, l, event_budget, extra);
         Self {
             steps_per_tick: l,
             motors,
@@ -1429,6 +1480,7 @@ impl RingLimits {
         tracks: u32,
         n: u32,
         event_budget: u32,
+        extra: RingExtra,
     ) -> (u32, u32, u32) {
         let steps = motors.saturating_mul(n);
         let per_step = cost
@@ -1436,12 +1488,16 @@ impl RingLimits {
             .saturating_add(tracks.saturating_mul(cost.step_track));
         let cap = event_budget.saturating_add(COARSE_SLACK);
         let events = if steps < cap { steps } else { cap };
-        let h = events.saturating_mul(cost.event);
+        let h = events
+            .saturating_mul(cost.event)
+            .saturating_add(extra.player);
         let tick = cost
             .other
             .saturating_add(motors.saturating_mul(cost.fill))
             .saturating_add(steps.saturating_mul(per_step))
             .saturating_add(events.saturating_mul(cost.push))
+            .saturating_add(extra.merge)
+            .saturating_add(extra.tick)
             .saturating_add(h);
         // Two windows staged, merged and pushed; one window played while
         // the tick runs.
@@ -1454,6 +1510,8 @@ impl RingLimits {
             .saturating_add(motors.saturating_mul(cost.fill).saturating_mul(2))
             .saturating_add(steps2.saturating_mul(per_step))
             .saturating_add(events2.saturating_mul(cost.push))
+            .saturating_add(extra.merge.saturating_mul(2))
+            .saturating_add(extra.tick)
             .saturating_add(h);
         (h, tick, cu)
     }
@@ -1505,7 +1563,12 @@ pub const G0_RING_MIN_TRACKS: u32 = 4;
 /// [`G0_RING_COST`]: four motors 5 steps per tick (25 000 steps/s per
 /// motor), one motor 26.
 pub const fn g0_ring(motors: u32, tracks: u32) -> RingLimits {
-    RingLimits::derive(
+    g0_ring_with(motors, tracks, RingExtra::NONE)
+}
+
+/// [`g0_ring`] with `extra` added ([`RingLimits::derive_with`]).
+pub const fn g0_ring_with(motors: u32, tracks: u32, extra: RingExtra) -> RingLimits {
+    RingLimits::derive_with(
         G0_RING_COST,
         motors,
         if tracks < G0_RING_MIN_TRACKS {
@@ -1517,6 +1580,7 @@ pub const fn g0_ring(motors: u32, tracks: u32) -> RingLimits {
         4,
         7,
         16,
+        extra,
     )
 }
 
@@ -1628,7 +1692,17 @@ pub const H7_RING_MIN_TRACKS: u32 = 3;
 /// Zero (three motors, three ports) 14 steps per tick (140 000 steps/s
 /// per motor), event budget 14 (hwtest 394 refit).
 pub const fn h7_ring(motors: u32, tracks: u32, step_ports: u32) -> RingLimits {
-    RingLimits::derive(
+    h7_ring_with(motors, tracks, step_ports, RingExtra::NONE)
+}
+
+/// [`h7_ring`] with `extra` added ([`RingLimits::derive_with`]).
+pub const fn h7_ring_with(
+    motors: u32,
+    tracks: u32,
+    step_ports: u32,
+    extra: RingExtra,
+) -> RingLimits {
+    RingLimits::derive_with(
         H7_RING_COST.at(motors, step_ports),
         motors,
         if tracks < H7_RING_MIN_TRACKS {
@@ -1640,6 +1714,7 @@ pub const fn h7_ring(motors: u32, tracks: u32, step_ports: u32) -> RingLimits {
         4,
         7,
         16,
+        extra,
     )
 }
 

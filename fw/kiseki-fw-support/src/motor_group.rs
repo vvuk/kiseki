@@ -49,13 +49,18 @@
 //!   unchanged across a rewrite.
 //! * **Limits per grouping** ([`grouping_limits`]): the limit for every
 //!   joined-group mask, `h7_ring(s, s, ports)` or `g0_ring(s, s)` with `s`
-//!   the schedules of that grouping.
+//!   the schedules of that grouping, plus the group merger's own costs
+//!   ([`group_extra`], ESTIMATES: a joined group's extra DIR events, the
+//!   G0's reset of every track). The merger holds the table; the limit in
+//!   force is its entry of the joined mask ([`GroupMerger::limit`]).
 //!
-//! Nothing instantiates it in firmware yet (slice 4).
+//! The firmware's precise-ring output instantiates it in an image built
+//! with `motor-groups` (`fw/kiseki-fw-stm32/src/precise_ring.rs`, slice
+//! 4); the simulator's group ring (`kiseki-sim`) likewise.
 
 use crate::step_event_ring::{
-    EventRing, MAX_STEP_PORTS, MergeStats, RingEvent, RingLimits, RingTiming, STAGE, STEP_EVENT,
-    g0_ring, h7_ring,
+    EventRing, G0_RING_COST, H7_RING_COST, MAX_STEP_PORTS, MergeStats, RingEvent, RingExtra,
+    RingLimits, RingTiming, STAGE, STEP_EVENT, g0_ring, g0_ring_with, h7_ring, h7_ring_with,
 };
 use crate::step_interval::{Chord, Entry, Filler, MAX_MOTORS, MotorBits, PlayTiming, later};
 
@@ -268,7 +273,12 @@ pub const fn groups_valid(m: usize, driven: u8, groups: &[u8; MAX_MOTOR_GROUPS])
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RingChip {
     /// The G0B1 ([`g0_ring`]).
-    G0,
+    G0 {
+        /// The merger's track array (`M`, the board's motor count):
+        /// the G0's `tick_end` resets every one of them each tick
+        /// ([`group_extra`]).
+        tracks: u32,
+    },
     /// The STM32H7 with this many STEP ports ([`h7_ring`]).
     H7 {
         /// STEP ports of the image.
@@ -276,19 +286,136 @@ pub enum RingChip {
     },
 }
 
+/// Per group, the DIR ports its members' DIR pins are on (distinct
+/// values of `dir_port` among the members; `dir_port` per motor 0..8,
+/// any port numbering): the DIR events a joined group's reversal
+/// pushes (one per port, [`DirItem`]). 0 for an empty group.
+#[allow(clippy::indexing_slicing)]
+pub const fn group_dir_ports(dir_port: &[u8; 8], groups: &[u8; MAX_MOTOR_GROUPS]) -> [u8; 4] {
+    let mut out = [0u8; MAX_MOTOR_GROUPS];
+    let mut g = 0;
+    while g < MAX_MOTOR_GROUPS {
+        let mut m = 0;
+        while m < 8 {
+            if groups[g] & (1 << m) != 0 {
+                // Counted at its first member on that port.
+                let mut seen = false;
+                let mut k = 0;
+                while k < m {
+                    if groups[g] & (1 << k) != 0 && dir_port[k] == dir_port[m] {
+                        seen = true;
+                    }
+                    k = k.wrapping_add(1);
+                }
+                if !seen {
+                    out[g] = out[g].wrapping_add(1);
+                }
+            }
+            m = m.wrapping_add(1);
+        }
+        g = g.wrapping_add(1);
+    }
+    out
+}
+
+/// The DIR port of each of the first eight motors of `bits` (0 past
+/// `M`): [`group_dir_ports`]' input from the merger's own words.
+#[allow(clippy::indexing_slicing)]
+pub const fn motor_dir_ports<const M: usize>(bits: &[MotorBits; M]) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let mut m = 0;
+    while m < M && m < 8 {
+        out[m] = bits[m].dir_port;
+        m = m.wrapping_add(1);
+    }
+    out
+}
+
+/// DIR events per window beyond one per schedule, in the worst case of
+/// grouping `joined`: every joined group reverses (or writes its DIR
+/// list after the join) once per window, each schedule's direction
+/// being fixed within one staged entry and a tick staging one entry
+/// per schedule (two in a catch-up tick, [`RingExtra`]'s `merge`
+/// counts both windows), and pushes one DIR event per DIR port of the
+/// group where a plain schedule pushes one.
+#[allow(clippy::indexing_slicing)]
+pub const fn extra_dir_events(
+    groups: &[u8; MAX_MOTOR_GROUPS],
+    dir_ports: &[u8; MAX_MOTOR_GROUPS],
+    joined: u8,
+) -> u32 {
+    let mut n = 0u32;
+    let mut g = 0;
+    while g < MAX_MOTOR_GROUPS {
+        if joined & (1 << g) != 0 && groups[g] != 0 {
+            n = n.saturating_add(dir_ports[g].saturating_sub(1) as u32);
+        }
+        g = g.wrapping_add(1);
+    }
+    n
+}
+
+/// What the group merger costs beyond the plain merger's model at `s`
+/// schedules with `extra_dirs` extra DIR events per window
+/// ([`extra_dir_events`]). **ESTIMATES** from the fitted constants, to be
+/// refitted with the H723 tick measurement at the joined shape with
+/// group reversals (`docs/proposals/motor-groups-proposal.md` slice 5):
+///
+/// * **Extra DIR events.** A plain schedule's reversal (one DIR event,
+///   with its hold and setup waits) is inside the fitted constants, as
+///   it is for every plain image. A joined group's reversal pushes one
+///   DIR event per DIR port of the group, all at one due (the hold and
+///   setup waits are the first one's, unchanged), so each extra one is
+///   a ring entry the player pops and writes in the same run, with no
+///   entry and no wait of its own. The player: on the H7 the cost of a
+///   port in an event (`event_per_port`, 2, an event's set and reset
+///   writes of one port), not `H7_RING_DIR_WRITE` (6, the capped-run
+///   bound's estimate of a DIR write in a run): the extra events share
+///   the first one's due time and its pass of the player, so no counter
+///   wait or entry falls on them (user decision 2026-12-15: 2 until the
+///   H723 measurement; above 4 device ticks the Trident shape's joined
+///   limit falls from 13 to 5, slice 5 hwtest item 2). On the G0, with no
+///   per-port term in its model, a whole event (`event`, conservative).
+///   The merger: one push each (`push`).
+/// * **The G0's reset loop.** The G0's `tick_end` resets every one of the
+///   merger's `tracks` (a loop of fixed trip count: the live slice's
+///   needed a division, `__aeabi_uidiv` on the M0+), not only the `s`
+///   live ones: `tracks - s` passes over a track more per tick, each
+///   costed as a track pass of a merged step (`step_track`). The H7 resets
+///   the live tracks only (hardware divide), as the model counts.
+pub const fn group_extra(chip: RingChip, s: u32, extra_dirs: u32) -> RingExtra {
+    match chip {
+        RingChip::G0 { tracks } => RingExtra {
+            player: extra_dirs.saturating_mul(G0_RING_COST.event),
+            merge: extra_dirs.saturating_mul(G0_RING_COST.push),
+            tick: tracks
+                .saturating_sub(s)
+                .saturating_mul(G0_RING_COST.step_track),
+        },
+        RingChip::H7 { .. } => RingExtra {
+            player: extra_dirs.saturating_mul(H7_RING_COST.event_per_port),
+            merge: extra_dirs.saturating_mul(H7_RING_COST.push),
+            tick: 0,
+        },
+    }
+}
+
 /// The limit of one grouping: [`h7_ring`] / [`g0_ring`] with every
 /// schedule a moving motor and a live track (`s`, `s`; the functions'
-/// floors of three and four tracks stay).
+/// floors of three and four tracks stay), plus [`group_extra`] for the
+/// group merger's own costs. `dir_ports` per group: [`group_dir_ports`].
 pub const fn grouping_limit(
     chip: RingChip,
     driven: u8,
     groups: &[u8; MAX_MOTOR_GROUPS],
+    dir_ports: &[u8; MAX_MOTOR_GROUPS],
     joined: u8,
 ) -> RingLimits {
     let s = schedules(driven, groups, joined);
+    let extra = group_extra(chip, s, extra_dir_events(groups, dir_ports, joined));
     match chip {
-        RingChip::G0 => g0_ring(s, s),
-        RingChip::H7 { step_ports } => h7_ring(s, s, step_ports),
+        RingChip::G0 { .. } => g0_ring_with(s, s, extra),
+        RingChip::H7 { step_ports } => h7_ring_with(s, s, step_ports, extra),
     }
 }
 
@@ -301,15 +428,43 @@ pub const fn grouping_limits(
     chip: RingChip,
     driven: u8,
     groups: &[u8; MAX_MOTOR_GROUPS],
+    dir_ports: &[u8; MAX_MOTOR_GROUPS],
 ) -> [u8; GROUPINGS] {
     let mut out = [0u8; GROUPINGS];
     let mut j = 0;
     while j < GROUPINGS {
         // `derive` caps the limit at 127.
-        out[j] = grouping_limit(chip, driven, groups, j as u8).steps_per_tick as u8;
+        out[j] = grouping_limit(chip, driven, groups, dir_ports, j as u8).steps_per_tick as u8;
         j = j.wrapping_add(1);
     }
     out
+}
+
+/// A group image's step output switching: join (`Some(invert)`) or split
+/// group `group` in `merger` (fw-core's `StepOutput::motor_group_switch`,
+/// called by the motion core with every motor idle), the merger's
+/// refusal as the wire's error (nothing changed); `Ok` with the limit of
+/// the new grouping ([`GroupMerger::limit`]), the one its `Late` check
+/// then applies. The firmware's precise-ring output and the simulator's
+/// group ring both switch through this.
+pub fn switch_grouping<const M: usize, const W: usize>(
+    merger: &mut GroupMerger<M, W>,
+    group: u8,
+    join: Option<u8>,
+) -> Result<u8, kiseki_proto::MotorGroupError> {
+    use kiseki_proto::MotorGroupError as E;
+    let g = usize::from(group);
+    match join {
+        Some(invert) => merger.join(g, invert),
+        None => merger.split(g),
+    }
+    .map_err(|e| match e {
+        RewriteError::NoSuchGroup => E::NoSuchGroup,
+        RewriteError::Busy => E::Busy,
+        RewriteError::Mismatch => E::Mismatch,
+        RewriteError::BadInvert => E::BadInvert,
+    })?;
+    Ok(merger.limit())
 }
 
 // For every schedule count a precise-ring board can have (1 to 8, the
@@ -538,6 +693,11 @@ pub struct GroupMerger<const M: usize, const W: usize = 1> {
     has_due: bool,
     last_step: u32,
     has_step: bool,
+    /// The step limit of every grouping ([`grouping_limits`], set by
+    /// [`GroupMerger::with_limits`]; all 0 until then): the limit in
+    /// force is the entry of `joined` ([`GroupMerger::limit`]), so it
+    /// follows every join and split with no copy to keep in step.
+    limits: [u8; GROUPINGS],
     /// Statistics (`steps` counts schedule steps: one per joined group).
     pub stats: MergeStats,
 }
@@ -621,6 +781,7 @@ impl<const M: usize, const W: usize> GroupMerger<M, W> {
             has_due: false,
             last_step: 0,
             has_step: false,
+            limits: [0; GROUPINGS],
             stats: MergeStats {
                 entries: 0,
                 steps: 0,
@@ -654,6 +815,37 @@ impl<const M: usize, const W: usize> GroupMerger<M, W> {
     /// Device ticks per motion tick.
     pub const fn period(&self) -> u32 {
         self.period
+    }
+
+    /// With the step limit of every grouping (the image's
+    /// [`grouping_limits`]). Without it every limit is 0: a `Late` check
+    /// against [`GroupMerger::limit`] then refuses every sample (the safe
+    /// direction).
+    #[must_use]
+    pub const fn with_limits(mut self, limits: [u8; GROUPINGS]) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The step limit of the grouping in force (entry `joined` of the
+    /// table): the device's `Late` check.
+    #[inline(always)]
+    pub fn limit(&self) -> u8 {
+        self.grouping_limit(self.joined)
+    }
+
+    /// The step limit with the groups of `joined` joined (the `get`
+    /// reply's `limit` and `limit_joined`).
+    pub fn grouping_limit(&self, joined: u8) -> u8 {
+        self.limits
+            .get(usize::from(joined) % GROUPINGS)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The limit table ([`GroupMerger::with_limits`]).
+    pub const fn limits(&self) -> &[u8; GROUPINGS] {
+        &self.limits
     }
 
     /// The joined groups (bit per group).
@@ -776,9 +968,25 @@ impl<const M: usize, const W: usize> GroupMerger<M, W> {
             };
             pushed = pushed.wrapping_add(n);
         }
-        for tr in self.live_tracks_mut() {
-            tr.n = 0;
-            tr.next = 0;
+        // ARMv6-M (the G0's Cortex-M0+, no divide instruction): every
+        // track, not only the live ones: the tracks past `live` are idle
+        // (`rebuild` leaves them so and `stage` never reaches them), and a
+        // loop of the array's fixed length needs no division for its trip
+        // count (the live slice's did, `__aeabi_uidiv`,
+        // `fw/check-tick-code.sh`); the limits count it
+        // ([`group_extra`]). Elsewhere (the H7, the host) the live tracks
+        // only, as the cost model counts. `target_has_atomic = "32"` is
+        // the stable cfg that tells ARMv6-M from ARMv7-M.
+        if cfg!(all(target_arch = "arm", not(target_has_atomic = "32"))) {
+            for tr in &mut self.tracks {
+                tr.n = 0;
+                tr.next = 0;
+            }
+        } else {
+            for tr in self.live_tracks_mut() {
+                tr.n = 0;
+                tr.next = 0;
+            }
         }
         self.staged = 0;
         self.stats.events_max = self.stats.events_max.max(pushed);

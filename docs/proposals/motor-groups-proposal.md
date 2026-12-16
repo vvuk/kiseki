@@ -2,8 +2,10 @@
 
 Status: **design; slice 1 (K-810) reviewed and landed with K-810; slice 2
 reviewed and landed with K-822; slice 3, built as 3a (config, K-840) and
-3b (host, K-841), reviewed and landed with K-840 and K-841 ("As built" at
-the end); slices 4 (firmware) and 5 (hwtests) remain.** Section 15
+3b (host, K-841), reviewed and landed with K-840 and K-841; slice 4, built
+as 4a (option, K-857) and 4b (firmware, K-858), reviewed and landed with
+K-857 and K-858 ("As built" at the end); slice 5 (hwtests) remains, none
+created yet.** Section 15
 lists what the user decided (2026-12-14, three rounds; also in
 `docs/decisions.md`, "Motor groups"). Every other design choice in this
 document is **PROPOSED**; unresolved points are marked **OPEN** (section
@@ -192,8 +194,8 @@ different ticks compare):
 
 | case | note |
 |---|---|
-| a group on a device whose output does not carry groups | `note: kinematics role "z" (printer.kdl:85): motor group of 3 on device "main" is not used by step-output "burst" (3 independent schedules, 17 steps per 50 us tick = 340 000 steps/s per motor); on "precise-ring" it would be one schedule: 14 per 100 us tick = 140 000 steps/s joined, 30 000 split` |
-| an opted-out role on a precise-ring device | `note: kinematics role "z" (printer.kdl:85): group=#false: 3 independent schedules on device "main", limit 3 per tick (30 000 steps/s); as a group: 14 (140 000)` |
+| a group on a device whose output does not carry groups | `note: kinematics role "z" (printer.kdl:85): motor group of 3 on device "main" is not used by step-output "burst" (3 independent schedules, 17 steps per 50 us tick = 340 000 steps/s per motor); on "precise-ring" it would be one schedule: 13 per 100 us tick = 130 000 steps/s joined, 30 000 split` |
+| an opted-out role on a precise-ring device | `note: kinematics role "z" (printer.kdl:85): group=#false: 3 independent schedules on device "main", limit 3 per tick (30 000 steps/s); as a group: 13 (130 000)` |
 | an opted-out role on another output | nothing |
 
 **Layering.** The opt-out is part of the role's line inside `kinematics`.
@@ -494,32 +496,37 @@ cycles). Per joined member it removes:
 | its own STEP events below the event budget (it joins the leader's) | `event` 16 + 2 per STEP port (22 at three ports) | fitted (busy per STEP write 19.5 to 22.0); the per-port split is an estimate |
 | its track in every pass | as `step_track` | estimate |
 
-DIR events are outside the cost model, as today: a group's reversal pushes
-one per DIR port of the group (bigfoot's Z: 2). Rare for Z; AWD belts
-reverse often, and the model ignores it there too.
+A schedule's own reversal (one DIR event) is inside the fitted constants,
+as in plain images. A joined group's reversal pushes one DIR event per DIR
+port of the group (bigfoot's Z: 2): as built (slice 4 fix round, user
+decision 2026-12-15) the group limits count the extra ones, and the G0's
+reset of every track, as ESTIMATES (`motor_group::group_extra`, "As built:
+slice 4"); plain images' limits are unchanged.
 
 At bigfoot's limit the whole-tick budget (700 device ticks) binds; with
 five schedules at 4 steps the tick would cost 714 (other 50, fill 130,
 merge 120, push 18, player 396), so 3; with three schedules the fill,
 evaluation and merge terms shrink and the event budget (14) becomes the
-bound. `push` and `other` remain estimates; the fit was taken on the
-H750 and is applied to the H723 (Manta, Octopus) unmeasured. Live tracks
-matter in a group image: counted as eight slots, bigfoot joined would get
-6, not 14.
+bound; with the extra DIR event of a Z reversal (one port write in the
+player, one push) the joined tick at 14 would cost 701, so 13. `push`
+and `other` remain estimates; the fit was taken on the H750 and is
+applied to the H723 (Manta, Octopus) unmeasured. Live tracks matter in a
+group image: counted as eight slots, bigfoot joined would get 6, not 13.
 
 **Limits** (replica of `RingLimits::derive` with `main`'s cost blocks;
 steps per tick):
 
 | machine (device, output) | motors, STEP ports | plain image (today) | group image, boot (all split) | other groupings | all joined | need |
 |---|---|---|---|---|---|---|
-| **bigfoot** (Manta M8P V2.0, H723), precise-ring 10 kHz | A, B, Z x3 = 5 on 8 slots; B, E, G = 3 | 3 | 3 (30 000 steps/s) | - | **14** (140 000 steps/s) | belts 6.8 (300 mm/s diagonal, 160/mm); Z 4.8 (15 mm/s, 3 200/mm) |
+| **bigfoot** (Manta M8P V2.0, H723), precise-ring 10 kHz | A, B, Z x3 = 5 on 8 slots; B, E, G = 3; Z's DIR on 2 ports | 3 | 3 (30 000 steps/s) | - | **13** (130 000 steps/s; 14 before the group costs) | belts 6.8 (300 mm/s diagonal, 160/mm); Z 4.8 (15 mm/s, 3 200/mm) |
 | bigfoot, burst 20 kHz (its output today; group unused; `H7_SLOT_COST`, estimate) | 5, 3 | 17 per 50 us (340 000 steps/s) | - | - | - | 3.4 per 50 us |
-| AWD CoreXY + 4 Z, Manta, precise-ring | 8, 5 | 1 | 1 | Z only 3; A or B + Z 7; A + B 2 | **11** | unknown machine |
-| AWD CoreXY + 4 Z, Octopus H723, precise-ring | 8, 4 | 1 | 1 | Z only 4; A or B + Z 7; A + B 2 | **12** | unknown machine |
+| AWD CoreXY + 4 Z, Manta, precise-ring | 8, 5; DIR ports per group 1, 1, 3 | 1 | 1 | Z only 3; A or B + Z 7; A + B 2 | **11** | unknown machine |
+| AWD CoreXY + 4 Z, Octopus H723, precise-ring | 8, 4; DIR ports per group 2, 2, 3 | 1 | 1 | Z only 3 (4 before the group costs); A or B + Z 7; A + B 2 | **12** | unknown machine |
 | **Sovol Zero** main, precise-ring | 3, 3, no group | 14 | - (plain image) | - | - | 11.3 at 250 mm/s |
-| a G0 with four motors, two grouped (`G0_RING_COST`, estimates) | 4, 1 | 5 | 5 | - | 8 | - |
+| a G0 with four motors, two grouped (`G0_RING_COST`, estimates; the SKR's X+Y, one DIR port) | 4, 1 | 5 | 5 | - | 8 | - |
 
-* bigfoot on precise-ring joined: 14 per tick, twice the belts' need.
+* bigfoot on precise-ring joined: 13 per tick, about twice the belts'
+  need.
   Without a group precise-ring cannot carry bigfoot at all (3 against
   6.8): groups are the condition for precise-ring on the Manta.
 * Split: 3 per tick is below Z's 4.8 at its `max-velocity` of 15 mm/s;
@@ -593,14 +600,14 @@ PROPOSED; the builder may adjust them, not drop them).
 | 3 | `step_rate_check_uses_joined_limit`, `ztilt_correction_capped_at_split_limit` | finding 8 |
 | 3 | end to end: the Trident and `corexy-4z-ebb36` configs with their main device on precise-ring (H7) and a G0 sim config with a group: G28 and a print joined, every member on the same microstep at every sample, bit-exact; `Z_TILT_ADJUST` with a tilted bed; a fault mid-correction; the same configs on burst exactly as today; the Sovol Zero and Ender unchanged | |
 | 3 | `kiseki-config`: both errors and the index error (texts pinned), the opt-out and `group=` on a role of one, the scope (any output) | |
-| 4 | option derived only on precise-ring devices, build hash unchanged for every shipped config, `check` notes; every plain image in `fw/test-configs/` byte-identical to slice 2's (sections compared; decision 10) | |
+| 4 | option derived only on precise-ring devices, build hash unchanged for every shipped config, `check` notes; every plain image in `fw/test-configs/` byte-identical to slice 2's (sections compared; decision 10), repeatable with `scripts/compare-images.sh` | |
 
 ## 10. Costs
 
 | cost | estimate |
 |---|---|
 | device flash, group images | 2.5 to 4 KiB over a plain precise-ring image (`GroupMerger` replaces `Merger`, about 1 KiB more for DIR lists and rewrites; join/split, derived positions, limit table); its `tick_end` in the tick-in-RAM list like `Merger`'s; UNMEASURED |
-| device flash, plain images | slice 2's wire on every image: +176 to +448 bytes measured (as built: slice 2); 0 from slice 4 on (byte-identical to slice 2's, checked) |
+| device flash, plain images | slice 2's wire on every image: +176 to +448 bytes measured (as built: slice 2); 0 from slice 4 on (byte-identical to slice 2's, checked with `scripts/compare-images.sh`) |
 | source | about 300 lines of merge loop duplicated in `fw/kiseki-fw-support` until unified (section 7) |
 | device RAM | `GroupMerger<8, 5>` 2 676 bytes against `Merger`'s 1 540 (about 1.1 KiB more; schedule table alone 960: each schedule reserves `M` DIR items of 12 bytes), measured with `size_of` on the host (slice 1 as built); per member in fw-core: leader, invert bit, `K` (i64): under 100 bytes |
 | wire | one request per group at bring-up, at `enable`, at `recover` and two per Z tilt correction; Z segment traffic divided by the group size (bigfoot / 3); `Capabilities` unchanged; `get` reply 8 bytes of body |
@@ -633,7 +640,7 @@ joined; plain images never change.
 | 1 (K-810) | `GroupMerger` beside the untouched `Merger`: schedule table type (STEP words per port, DIR list), pure join and split rewrites with the track handover of section 7, live tracks, DIR per list item; the per-grouping limit table function over `h7_ring` / `g0_ring` (unchanged); the slice 1 tests of section 9 | `fw/kiseki-fw-support` | M (700-900 lines with tests) |
 | 2 | wire (`set`, `get`, `MotorGroupState`, errors, `SCHEMA_HASH`, `max_messages_fit`); fw-core join, split, refusals, idempotence, phase alignment, derived positions, member busy rule, current limit, `StepOutput` rewrite hook; `kiseki-sim` `Backend::GroupRing` and the group branch of `firmware_step_limit` | `kiseki-proto`, `kiseki-fw-core`, `kiseki-sim` | L (800-1 200) |
 | 3 | config: groups inferred from roles, `group=` rules, the errors (not the option); host: streamer and mirror per group, limit accessor and its readers, joined limit in `check_step_rates`, split at bring-up, join at `enable` and `recover`, Z tilt split and join with the failure table; end to end on the simulator | `kiseki-config`, `kiseki-host`, `kiseki-machine`, `kiseki-gcode` tests | L (900-1 300) |
-| 4 | the `motor-groups` build option in `kiseki-board` and its emission in `firmware_options::derive`, `check` notes, `kiseki-fwbuild`; firmware: `board::MOTOR_GROUPS`, `GroupMerger` and the limit table in precise-ring (G0 and H7), the tick-in-RAM entry; test configs (Manta precise-ring with the Z group; SKR precise-ring with a pair in `full/`), `check-fw-config.sh` lines, the byte-identical check; safety-critical review and delta review | `kiseki-board`, `kiseki-config`, `kiseki-fwbuild`, `fw/kiseki-fw-stm32`, `fw/test-configs` | M (400-600) |
+| 4 | the `motor-groups` build option in `kiseki-board` and its emission in `firmware_options::derive`, `check` notes, `kiseki-fwbuild`; firmware: `board::MOTOR_GROUPS`, `GroupMerger` and the limit table in precise-ring (G0 and H7), the tick-in-RAM entry; test configs (Manta precise-ring with the Z group; SKR precise-ring with a pair; as built both in the normal set, the Octopus with three groups in `full/`), `check-fw-config.sh` lines, the byte-identical check (`scripts/compare-images.sh`); safety-critical review and delta review | `kiseki-board`, `kiseki-config`, `kiseki-fwbuild`, `fw/kiseki-fw-stm32`, `fw/test-configs` | M (400-600) |
 | 5 | hwtests | hardware | 2 sessions |
 | later | unify `Merger` and `GroupMerger` after hwtest 6 and a user decision; groups on burst, precise-dma, precise-interrupt: one issue each when wanted | - | - |
 
@@ -646,12 +653,21 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
 1. Manta on precise-ring with the Z group: the three Z STEP pins on the
    analyser, identical edge counts, skew between ports B and G, each
    member's DIR, a DIR write on every port after join.
-2. The Manta's tick at the joined shape (three schedules, three ports):
-   measure, and refit `H7_RING_COST` on the H723, **before** any print at
-   the joined limit (the fit is H750-only).
+2. The Manta's tick at the joined shape (three schedules, three ports)
+   **with a Z reversal in every tick at the joined limit**: measure,
+   refit `H7_RING_COST` on the H723 and the two group estimates of
+   `motor_group::group_extra` (a joined group's extra DIR events; the
+   G0's reset of every track, refitted on the G0 by item 7), **before**
+   any print at the joined limit (the fit is H750-only; the limit as
+   built is 13, the model's tick 689 of 700 device ticks, the player 398
+   of 400). **Pass criterion** (decision 13): the player's busy time per
+   extra DIR event at most 4 device ticks; above 4 the joined limit falls
+   to 5, below the 6.8 the belts need, and the user decides (the
+   coarsening budget per grouping is the design change that would lift
+   it).
 3. bigfoot `Z_TILT_ADJUST` split and join on precise-ring: levelling
    result and repeat; no step at join.
-4. bigfoot print at the joined limit on precise-ring (14 per tick or the
+4. bigfoot print at the joined limit on precise-ring (13 per tick or the
    refit value of hwtest 2; belts need 6.8).
 5. Host loss and restart with a group split mid Z tilt; a daemon restart
    while joined with an unchanged config, and with `invert-direction`
@@ -661,6 +677,13 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
    inert slots, against `Merger`: the measurement unification needs.
 7. Optional: a G0 bench config with a pair on precise-ring (no owner's G0
    printer has a multi-motor role).
+8. An emergency stop and a lock-out while joined (`discard`: the merger
+   forgets the staged entries and sets the joined track's DIR unknown,
+   the ring is flushed; the device stays joined), then `ClearFault` and
+   recover: no step at the re-enable, every member's DIR written on every
+   DIR port of the group before the first joined step, a joined move
+   after; and a split after the fault (refused `Faulted` until cleared,
+   then accepted).
 
 ## 13. Where older text disagrees
 
@@ -684,10 +707,11 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
 
 ## 14. OPEN
 
-* The handover of the schedule table rewrite from the link context to the
-  motion context on the device: only the table and the tracks' `pin`,
-  `last`, `allowed` change (section 7); built in slice 2 (fw-core hook)
-  and slice 4 (firmware), following `docs/proposals/firmware-contexts-proposal.md`.
+* ~~The handover of the schedule table rewrite from the link context to
+  the motion context on the device.~~ Resolved in slice 4 ("As built:
+  slice 4"): there is no handover of the table between contexts; the
+  rewrite runs in the motion interrupt, which owns the table, the tracks
+  and the limit in force.
 * The DIR event per port for a group: one event with per-port DIR words
   (a ring format change) if hwtest 1 shows the gap between ports matters.
 * Whether QGL (four Z, not built) needs anything beyond split and join.
@@ -742,6 +766,15 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
     are not byte-identical to the images before slice 2 (the schema hash
     and the `get` answer change every image), and slice 4 compares plain
     images byte for byte against slice 2's.
+    **DECIDED (user, 2026-12-15), after slice 4's fix round: "identical
+    up to defmt ids"** replaces "byte-identical". The check for images
+    without groups: code, data and allocated sections identical to the
+    base; the only accepted differences are defmt string ids permuted
+    among strings of the same text, and the image id.
+    `scripts/compare-images.sh --allow-defmt-ids` is the check (defmt
+    hashes call-site source offsets, so any size change of an earlier
+    source file can permute same-text ids; `docs/development.md`
+    "Comparing images").
 11. **`motor-offset` plugin stages** (review finding 10). **DECIDED:
     refused at configure** when the stage targets a member of a grouped
     role, with an error naming the role and pointing to the opt-out.
@@ -750,6 +783,16 @@ hwtests 270-272 and 285, and the H7 ring tests 394-396 on the Zero):
     group masks, the current limit and the all-joined limit all go in the
     `kiseki/motor-group/get` reply; the last spare byte of `DeviceInfo`
     stays free.
+13. **Group costs in the limits** (user, 2026-12-15, slice 4 review
+    finding 4). **DECIDED:** the group limits count a joined group's
+    extra DIR events and the G0's reset of every track as estimates
+    (`motor_group::group_extra`); plain images keep their model and
+    limits. **The H7's extra DIR event stays at the 2-tick estimate**
+    (the Trident shape's joined limit 13) until the H723 measurement:
+    slice 5's hwtest item 2 passes when an extra DIR event costs at most
+    4 device ticks, measured with a Z reversal in every tick, before any
+    print at the joined limit; above 4 the joined limit falls to 5
+    (below the 6.8 the belts need) and the user decides.
 
 ## As built: slice 1 (K-810)
 
@@ -1284,3 +1327,207 @@ firmware image carries groups (slice 4). `docs/host-architecture.md`
 * **Not done:** the `motor-offset` refusal (P4); slice 4 (build option,
   firmware); hwtests (slice 5). The G0 cases run the simulator's G0 ring
   model on `kiseki-sim-mainboard`, not a G0 board file with a pair.
+
+## As built: slice 4 (K-857, K-858)
+
+Built on bookmark `mg-slice4` as two commits, 4a (the option, K-857) and
+4b (the firmware, K-858); reviewed (no blocker or major; five minor
+findings and six notes), the fix round folded into both commits (below),
+delta-reviewed (verdict land) and **landed with K-857 and K-858**.
+Nothing of it has run on hardware; slice 5 (hwtests) remains, none
+created yet.
+
+* **The option** (`kiseki-board` `OptionKey::MotorGroups`,
+  `motor-groups "M3+M4+M5,M1+M2"`: board motor names, groups by `,`,
+  members by `+`, board order; spaces dropped in the canonical spelling;
+  in the build hash). `firmware_options::derive` emits it only for a
+  device with `step-output "precise-ring"` and a group; any other output
+  leaves the image's options and hash as they were (pinned for every
+  shipped config: `kiseki-config` `motor_groups_option_only_on_precise_ring_devices`).
+  The firmware view (`cargo fw`) now reads `kinematics` (it was skipped)
+  and resolves the groups as the full load does, except the
+  microsteps-per-mm rule (a config refused for it builds no image the
+  host accepts); both views derive the same options for every shipped
+  config. Board mode takes `firmware { motor-groups "M3+M4+M5" ... }`
+  (refused outside board mode and without precise-ring). Refused with a
+  diagnostic: more than four groups on a device (derive; unreachable from
+  a printer config, whose groups have two or more of at most eight
+  motors), and in `cargo fw` and `build.rs` alike (`tables::motor_groups`)
+  a group of one motor, an unknown motor, a motor above 7, an unused
+  member, a motor in two groups, any order but the board's. No board pin
+  layout can refuse a group the precise-ring output itself takes: members
+  sharing a DIR pin with different inversion are refused at the join
+  (slice 1) and by the config's pin check.
+* **Configs.** `configs/printers/trident-manta-ebb36-precise-ring.kdl`
+  (new): the Trident with its Manta on precise-ring, the only repo config
+  whose image carries a group (`motor-groups "M3+M4+M5"`). bigfoot and
+  the Trident stay on burst; their hashes are unchanged.
+* **`check` notes** (`kiseki_machine::sim::motor_group_notes`, printed by
+  `ks-printer check` as `note:` lines; rates from
+  `kiseki_sim::firmware_rate` and `firmware_grouping_limits`): the two
+  texts of section 3, verbatim for the Trident (pinned by
+  `motor_group_notes_per_output`). The precise-ring part of the first
+  note is left out where the board does not build precise-ring (a G0
+  with STEP pins on several ports, a chip without the output). "Joined"
+  in it is every group of the device joined, what `Ready` runs at.
+* **Firmware** (`fw/kiseki-fw-stm32`, `cfg(motor_groups)`, emitted by
+  `build.rs` with `board::MOTOR_GROUPS`): `precise_ring.rs` builds
+  `GroupMerger` with the table, every group split; `GROUP_LIMITS` (16
+  entries) at build time; `MAX_STEPS_PER_TICK` and `LIMITS` are the boot
+  grouping's; a compile-time assert block checks every entry against the
+  rules the plain image's limit is checked against, plus the same event
+  budget for every grouping and "a join never lowers the limit"; the
+  slice 2 note's `debug_assert` on the board's table is this
+  compile-time `groups_valid` and the merger's const construction. The
+  four `StepOutput` hooks on `BoardHal` (and `MOTOR_GROUPS` and
+  `motor_groups` on `BoardLink`, both asserted at compile time to equal
+  `cfg(motor_groups)`); the `Late` check of `step_timed` compares with
+  the limit in force. The limit table lives in the merger
+  (`GroupMerger::with_limits`) and the limit in force is its entry of
+  the joined mask (`GroupMerger::limit`): no second copy to keep in step
+  with the grouping (review finding 1). `motor_group::switch_grouping`
+  (new, fw-support) maps the merger's refusals onto `MotorGroupError`
+  and returns the new limit; the simulator's group ring switches
+  through it too. `steps-per-tick-limit` (a bench option) is refused
+  with `motor-groups` by `build.rs` and `cargo fw plan` (review finding
+  3: a group image's `Late` check follows its table, so a hand-set
+  limit would be advertised and not checked); the boot limit's
+  consistency assert has no bench exception.
+* **The handover (section 14's OPEN point, closed).** The motion core
+  applies `set` in its intake in the motion interrupt with every motor
+  idle (slice 2), and calls the board's `motor_group_switch` there; the
+  schedule table, the tracks and the limit in force live in the
+  precise-ring output's state inside `BoardHal`, which the motion
+  interrupt owns (`IrqCell`). Every reader of that state runs in the same
+  interrupt, in program order, so there is no handover between contexts
+  and no tearing: the link context only forwards the request and reads
+  the constant table and the follower word; the player (TIM2) reads only
+  ring events, whose words were fixed when merged, so events queued
+  before a switch play unchanged; with the motion interrupt not started,
+  thread mode runs the intake through the same cell. No new `unsafe`, no
+  lock, no atomic.
+* **Merger change for the M0+:** `GroupMerger::tick_end` reset the live
+  tracks with a loop over the live slice, whose 4x-unrolled trip count
+  the compiler computed with `__aeabi_uidiv`; on ARMv6-M (the G0) it now
+  resets every track of the fixed-size array (the tracks past `live` are
+  always idle), no division. Elsewhere (the H7, with a hardware divide,
+  and the host) it keeps the live slice, as the cost model counts
+  (`cfg(target_has_atomic = "32")` tells ARMv7-M from ARMv6-M on a
+  stable compiler). Behaviour unchanged on both (the tests and the
+  differential test pass).
+* **Bounds and sizes** (2026-12-15): `fw/check-tick-code.sh` has a group
+  list (picked by the image's `GroupMerger::tick_end` symbol) and checks
+  `skr-precise-ring-groups`: `GroupMerger::tick_end` 1 108 instructions
+  (bound 1 460, `Merger`'s; the plain SKR image's `Merger::tick_end` 1
+  343), `step_timed_out` 241 (bound 270; plain 209); its `~` patterns
+  take `*`-separated parts. No H7 check is added (the script has no H7
+  list at all; the H7's code runs from flash through the I-cache). Stack
+  of a switch in the motion interrupt, measured from the frames: Manta
+  about 2.5 KiB (`GroupMerger<8, 3>::rebuild` 1 800 bytes) against a
+  DTCM stack of 92 552 bytes; SKR about 1.6 KiB (`rebuild` 768) against
+  about 103 KiB. Flash, RAM and limits of the group images:
+  `fw/README.md` "Motor groups".
+* **Group costs in the limits** (review finding 4, user decision
+  2026-12-15: put the two unmodelled costs in the model, group images
+  only). `grouping_limit` adds `motor_group::group_extra` through
+  `RingLimits::derive_with` (`h7_ring_with`, `g0_ring_with`; `derive`,
+  `h7_ring` and `g0_ring` are these with nothing added, so plain images'
+  limits and binaries are unchanged). Both terms are ESTIMATES from the
+  existing constants, refitted by slice 5's hwtest item 2:
+  * *A joined group's extra DIR events.* A schedule's own reversal (one
+    DIR event, its hold and setup waits) is inside the fitted constants
+    as for plain images; a joined group's reversal pushes one DIR event
+    per DIR port of the group at one due, so the extra ones are ring
+    entries the player pops and writes in the same run, without an entry
+    or a wait of their own. Player: the H7's per-port cost of an event
+    (`event_per_port`, 2); the G0's model has no per-port term, so a
+    whole event (25, conservative). Merger: one `push` each. Worst case
+    per window: every joined group reverses once (a schedule's direction
+    is fixed within one staged entry, one entry per tick); a catch-up
+    tick merges two windows (the merger term twice) and plays one.
+    DIR ports per group come from the image's words
+    (`group_dir_ports`; `build.rs`, the firmware, `kiseki-sim` from the
+    board's pins).
+  * *The G0's reset of every track:* `tracks - s` track passes per tick
+    (`step_track`, 2 ticks each, the merger's `M` from `RingChip::G0 {
+    tracks }`). None on the H7.
+
+  Limits before and after: bigfoot (Manta) 3 split, 14 -> **13** joined
+  (tick 689 of 700, player 398 of 400, catch-up 980 of 1 200; at 14 the
+  tick would be 701); AWD + 4 Z on the Manta unchanged (1, Z only 3, A or
+  B + Z 7, A + B 2, all 11); on the Octopus Z only 4 -> **3**, the rest
+  unchanged (all 12); SKR X+Y unchanged (5, 8: X and Y DIR on one port,
+  and four tracks of four). The belts need 6.8.
+* **Sensitivity of the DIR estimate:** at the joined limit the H7's
+  player share is full of STEP events (the coarsening keeps them at the
+  event budget plus slack, 18 x 22 = 396 of 400), so an extra DIR event
+  costing more than 4 device ticks drops bigfoot's joined limit to 5
+  (where 3 schedules stay below 18 events), under the belts' 6.8. With
+  `H7_RING_DIR_WRITE` (6, the capped-run estimate) instead of
+  `event_per_port` it would. Decision 13 (user, 2026-12-15): 2 stays
+  until hwtest item 2, whose pass criterion is at most 4; above it the
+  user decides (the coarsening budget per grouping is the design change
+  that would lift the cliff).
+* **Plain images byte-identical** to `main` before this slice: every
+  image of `fw/test-configs/` without the option built at both, in the
+  same workspace directory (the path enters the crates' metadata hashes,
+  so builds from two directories differ in layout), and compared by its
+  loadable binary (`objcopy -O binary`) and its allocated sections.
+  Repeatable: `scripts/compare-images.sh main` (review finding 2;
+  `docs/development.md` "Comparing images"). Run it for any later
+  motor-group slice and for the unification of `Merger` and
+  `GroupMerger`; result in `fw/README.md` "Motor groups". After the fix
+  round (2026-12-15, against `main` 6cac08f0): 42 of 53 plain images
+  identical, 11 (the SKR and Octopus images) differ only in defmt ids
+  permuted among log calls of the same text (the SKR: the two ids of the
+  "no timing for" error swapped; the Octopus: five ids in two same-text
+  families, the two "hardware PWM on TIM ... mHz" infos swapped and the
+  three "no timing for" errors rotated), and the image id:
+  the fix round changed the size of `kiseki-fw-support` sources, which
+  moves defmt's span-hash disambiguators (`docs/development.md`, "defmt
+  ids"). The decoded logs are the same; byte for byte they are not, and
+  the user decided (decision 10, 2026-12-15) that the check is
+  "identical up to defmt ids" (`--allow-defmt-ids`). The first run also
+  caught a real change: a
+  boot log line added to `main.rs` moved the panic locations of every
+  image; it now lives in `precise_ring.rs`.
+* **Tests.** fw-support: `tables::motor_groups_option` (the table and
+  every refusal), `firmware_glue_on_bigfoots_manta` (the Manta's words as
+  `tables::precise_ring_words` gives them to `build.rs` equal slice 1's
+  hand map; limits 3 and 14; a split correction, a join refused `Busy`
+  with a member staged and nothing changed, the join with M5 inverted,
+  joined moves with the belts at the joined limit, repeated join,
+  `Mismatch`, `BadInvert`, `NoSuchGroup`, split, independent moves,
+  rejoin; every pin rule, counts and DIR exact per member, M4 and M5 on
+  M3's instants, every sample within the limit in force),
+  `firmware_glue_on_the_skr_with_a_pair` (limits 5 and 8, G0 player),
+  `firmware_glue_on_the_octopus_with_three_groups` (the Octopus image's
+  words from its board file equal a hand map of the same file; DIR
+  ports per group 2, 2, 3; all three groups joined at 12 with
+  reversals, Z split; review note 7), `group_limit_in_force_follows_the_grouping`
+  (the limit in force follows join and split, a refusal changes
+  nothing, no table gives 0; kills the review's mutant that left the
+  `Late` limit at the split value), `group_extra_terms`.
+  kiseki-board `shaping_text_canonicalises_spelling` (the option);
+  kiseki-config `motor_groups_option_only_on_precise_ring_devices`,
+  `motor_groups_option_per_output_and_order`, `motor_groups_in_board_mode`;
+  kiseki-fwbuild `motor_groups_reach_the_options` and the pinned test
+  configs; kiseki-machine `motor_group_notes_per_output`. Test configs:
+  `manta-precise-ring-groups`, `skr-precise-ring-groups` (normal set),
+  `full/octopus-precise-ring-groups`.
+* **Review notes** (fix round): an empty `motor-groups` value is refused
+  by `tables::motor_groups` (note 11); the boot log of a group image
+  names the group table and the split and all-joined limits (note 9);
+  the SKR group image's `SysTick` (3 051 of its 3 200 bound, the plain
+  image's 3 022) is recorded at the bound in `fw/check-tick-code.sh`
+  (note 6); the H7 model's limit that rises with a fourth STEP port at
+  four and five schedules (`h7_ring(4, 4, 3)` 6, `h7_ring(4, 4, 4)` 7;
+  note 10, before this slice) is an issue on the H7 model, K-862.
+* **Not done:** hwtests (slice 5); nothing measured on hardware. The
+  firmware's remaining glue is not exercised on a device or in an
+  emulator: `TimedOut::limit`, `TimedOut::switch` and
+  `TimedOut::grouping_limit` (one-line delegations to the merger), the
+  three `BoardHal` hooks that call them and the `Late` comparison in
+  `step_timed`; `kiseki-fw-stm32` builds only for the device targets
+  (Embassy HAL and PAC), so no host test reaches it. Its logic is the
+  merger's, host-tested.

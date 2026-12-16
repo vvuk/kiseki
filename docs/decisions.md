@@ -133,7 +133,17 @@ representative and machine configs, `PROTOCOL_VERSION`).
   motor-group `get` (no groups) and refuse `set`; they are not
   byte-identical to the images before motor groups (new endpoints and
   schema hash), and slice 4 compares them byte for byte against slice 2's
-  (user, 2026-12-15).
+  (user, 2026-12-15). That comparison is "identical up to defmt ids":
+  code, data and allocated sections identical to the base, the only
+  accepted differences defmt string ids permuted among strings of the
+  same text and the image id; `scripts/compare-images.sh
+  --allow-defmt-ids` is the check (user, 2026-12-15). The group limits
+  count a joined group's extra DIR events and the G0's track reset as
+  estimates; the H7's extra DIR event stays at 2 device ticks (the
+  Trident shape's joined limit 13) until the H723 measurement, whose
+  pass criterion is at most 4 ticks per extra DIR event with a Z
+  reversal in every tick, before any print at the joined limit; above 4
+  the joined limit falls to 5 and the user decides (user, 2026-12-15).
 
 ## Firmware and step output
 

@@ -2007,7 +2007,7 @@ mod tests {
         );
         assert!(
             burst[0].ends_with(
-                "motor group of 3 on device `main` is not used by step-output \"burst\" (3 independent schedules, 17 steps per 50 us tick = 340 000 steps/s per motor); on \"precise-ring\" it would be one schedule: 14 per 100 us tick = 140 000 steps/s joined, 30 000 split"
+                "motor group of 3 on device `main` is not used by step-output \"burst\" (3 independent schedules, 17 steps per 50 us tick = 340 000 steps/s per motor); on \"precise-ring\" it would be one schedule: 13 per 100 us tick = 130 000 steps/s joined, 30 000 split"
             ),
             "{}",
             burst[0]
@@ -2020,7 +2020,7 @@ mod tests {
         assert_eq!(opted.len(), 1, "{opted:?}");
         assert!(
             opted[0].ends_with(
-                "group=#false: 3 independent schedules on device `main`, limit 3 per tick (30 000 steps/s); as a group: 14 (140 000)"
+                "group=#false: 3 independent schedules on device `main`, limit 3 per tick (30 000 steps/s); as a group: 13 (130 000)"
             ),
             "{}",
             opted[0]

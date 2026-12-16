@@ -668,8 +668,9 @@ pub struct BoardHal {
     pub clock: TickTimer,
     motors: [MotorPins; board::MOTOR_COUNT],
     pins: [OutPin; board::PIN_COUNT],
-    /// First step burst above `MAX_STEPS_PER_TICK` since the last check:
-    /// (motor, steps). Turned into a fault by the motion interrupt.
+    /// First step burst above the limit (`MAX_STEPS_PER_TICK`; in a motor
+    /// group image the limit of the grouping in force) since the last
+    /// check: (motor, steps). Turned into a fault by the motion interrupt.
     overrun: Option<(u8, i32)>,
     /// Steps handed by fw-core this poll and not yet emitted, per motor
     /// (sign = direction); emitted by `flush_steps`.
@@ -1712,6 +1713,37 @@ impl Pins for BoardHal {
 }
 
 impl StepOutput for BoardHal {
+    /// A motor group image (`motor-groups`, `cfg(motor_groups)`):
+    /// fw-core's group code is compiled in; without it compiled out.
+    #[cfg(motor_groups)]
+    const MOTOR_GROUPS: bool = true;
+
+    /// The image's group table (`board::MOTOR_GROUPS`, checked at build
+    /// time: disjoint, driven, leader the lowest bit).
+    #[cfg(motor_groups)]
+    fn motor_groups(&self) -> [u8; kiseki_proto::MAX_MOTOR_GROUPS] {
+        board::MOTOR_GROUPS
+    }
+
+    /// Join or split in the precise-ring output's group merger (the
+    /// motion core's intake, this context, every motor idle;
+    /// `precise_ring::TimedOut::switch`).
+    #[cfg(motor_groups)]
+    fn motor_group_switch(
+        &mut self,
+        group: u8,
+        join: Option<u8>,
+    ) -> Result<(), kiseki_proto::MotorGroupError> {
+        self.timed.switch(group, join)
+    }
+
+    /// The limit with the groups of `joined` joined (the merger's table,
+    /// the build-time `precise_ring::GROUP_LIMITS`).
+    #[cfg(motor_groups)]
+    fn grouping_limit(&self, joined: u8) -> Option<u8> {
+        self.timed.grouping_limit(joined)
+    }
+
     /// `bench-stream`: the ENABLE pin keeps the inactive level it was
     /// given at boot (`safe_outputs_early`, `MotorPins::new`); nothing here
     /// writes it, whatever the host asked. The only other writers drive
@@ -1808,7 +1840,14 @@ impl StepOutput for BoardHal {
         if steps == 0 || !motor_available(motor) {
             return;
         }
+        #[cfg(not(motor_groups))]
         if steps.unsigned_abs() > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
+            self.overrun = Some((motor, steps));
+        }
+        // A motor group image: the limit of the grouping in force (a
+        // joined group's leader carries every member's steps).
+        #[cfg(motor_groups)]
+        if steps.unsigned_abs() > self.timed.limit() && self.overrun.is_none() {
             self.overrun = Some((motor, steps));
         }
         self.timed.push(motor, steps, at, eval);
@@ -2180,6 +2219,17 @@ impl StepOutput for BoardLink {
     /// Never called by the link core (M emits steps).
     fn step(&mut self, _motor: u8, _steps: i32) {}
 
+    /// A motor group image: the link core's follower paths are compiled
+    /// in (it forwards both motor-group requests to the motion core).
+    #[cfg(motor_groups)]
+    const MOTOR_GROUPS: bool = true;
+
+    /// The image's group table (constant; the link core reads it only).
+    #[cfg(motor_groups)]
+    fn motor_groups(&self) -> [u8; kiseki_proto::MAX_MOTOR_GROUPS] {
+        board::MOTOR_GROUPS
+    }
+
     fn motor_available(&self, motor: u8) -> bool {
         motor_available(motor)
     }
@@ -2188,6 +2238,14 @@ impl StepOutput for BoardLink {
         driver(motor)
     }
 }
+
+// fw-core compiles its group paths in by each half's `MOTOR_GROUPS`: both
+// halves carry them exactly in a motor group image (dropping either would
+// compile one core's group code out).
+const _: () = assert!(
+    <BoardHal as StepOutput>::MOTOR_GROUPS == cfg!(motor_groups)
+        && <BoardLink as StepOutput>::MOTOR_GROUPS == cfg!(motor_groups)
+);
 
 impl DeviceIdentity for BoardLink {
     fn unique_id(&self) -> &[u8] {

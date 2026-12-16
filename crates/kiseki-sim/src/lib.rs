@@ -244,10 +244,24 @@ pub fn firmware_grouping_limits(
         cs.dedup();
         (0..cs.len()).collect()
     };
-    let (chip, _) = timed::group_ring_model(h7, driven, &ports);
-    Some(kiseki_fw_support::motor_group::grouping_limits(
-        chip, driven, &groups,
-    ))
+    let tracks = device.board.steppers().count() as u32;
+    let (chip, _) = timed::group_ring_model(h7, driven, &ports, tracks);
+    // Each motor's DIR port (its letter), as the image's words have it.
+    let mut dir_port = [0u8; 8];
+    for (p, (_, s)) in dir_port.iter_mut().zip(device.board.steppers()) {
+        *p = s.dir.pin.as_str().as_bytes().get(1).copied().unwrap_or(0);
+    }
+    Some(timed::group_ring_limits(chip, driven, &dir_port, &groups))
+}
+
+/// Each motor's DIR port of a simulated device (its letter; the synthetic
+/// pin map's port B for every motor), for the group limit table.
+fn sim_dir_ports(res: &SimResources) -> [u8; 8] {
+    let mut out = [b'B'; 8];
+    for (o, p) in out.iter_mut().zip(&res.step_pins) {
+        *o = p.dir.0 as u8;
+    }
+    out
 }
 
 /// Per motor its STEP port index for the precise-ring simulation: the
@@ -2535,6 +2549,8 @@ impl<const M: usize> CoreN<M> {
                         cfg.motion_tick_ticks,
                         sim_driven_mask(&cfg.resources),
                         &ring_step_ports(&cfg.resources),
+                        cfg.resources.motors.len() as u32,
+                        &sim_dir_ports(&cfg.resources),
                         cfg.motor_groups,
                         hooks.clock.now(),
                     )

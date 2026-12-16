@@ -206,6 +206,52 @@ test config in the normal set, further variations in the full set.
 in `DIR/<name>/`; without it each build overwrites the last of its target
 and profile in `fw/target`.
 
+### Comparing images
+
+`scripts/compare-images.sh BASE [REV] [NAME...]` checks that a change
+leaves firmware images byte for byte as they were: it builds test configs
+at revision `BASE` and at `REV` (default `@`, the working copy) and
+compares each image's loadable binary (`llvm-objcopy -O binary`) and the
+name, address and size of its allocated sections. Both revisions are
+built in one temporary jj workspace beside the repo (`kiseki-cmpimg-<pid>`),
+at the same path: the path enters the crates' metadata hashes, so builds
+from two directories differ in layout even from one source. Default
+configs: every file of the normal and the full set at `BASE` whose
+planned options (`cargo fw plan`) have no `motor-groups` (the plain
+images; the skipped ones are named). It prints a table and exits 1 on any
+difference, a build failing at one revision only or a config missing at
+`REV` (0: all identical). `--out DIR` keeps the ELFs, binaries and build
+logs; `--keep` keeps the workspace (its `fw/target`) for a rerun.
+
+**defmt ids.** defmt numbers its log strings by sorting their symbols,
+and a symbol's disambiguator is a hash of the call site's span: byte
+offsets in the compiler's source map, which move when any source file
+loaded before the call site changes size, a dependency's included (a
+change to `fw/kiseki-fw-support` can do it). Two log calls with the same
+text can then swap ids: the binaries differ in those ids and in the
+image id (a hash of the image), and the decoded log is the same.
+`scripts/compare-images-defmt.py` checks it: each same-text family has
+the same ids at both revisions; every differing byte is in the
+`IMAGE_ID` static at its own offset or in a site holding a family id (a
+literal word, or a Thumb-2 `movw` immediate with the rest of the
+instruction unchanged) whose new value is an id of the same family; and
+the changes form one permutation (no id mapped two ways, every moved id
+also a target). Not proven: that such a site is an id load and not
+another constant equal to a family id at both revisions. The table shows
+such an image as `defmt ids only`. For images without motor groups the
+check is `--allow-defmt-ids`, which counts them as identical: code, data
+and allocated sections identical, only same-text defmt ids permuted and
+the image id changed (user decision 2026-12-15, motor groups proposal
+decision 10).
+
+It is not part of the gate: about 10 minutes for the 53 plain images
+(2026-12-15; each revision about 4 to 5 minutes, the temporary
+workspace's `fw/target` cold). Run it, with the
+table in the handoff, for a change that must not move plain images:
+any later motor-group slice and the unification of `Merger` and
+`GroupMerger` (`docs/proposals/motor-groups-proposal.md`, decision 10),
+or a refactor of `fw/kiseki-fw-support` shared by every image.
+
 ### Slow tests
 
 Left out of `cargo test-quick` (the `default-filter` in

@@ -49,7 +49,8 @@ WIDE='__aeabi_uidiv|__aeabi_uidivmod|__aeabi_idiv|__aeabi_idivmod|__multi3|__aea
 
 # name|max lines of code (instructions and literal-pool words)|allowed wide calls (most calls per helper, "" for none).
 # A name starting with "~" matches anywhere in the demangled symbol
-# (generic methods print as `<Type<..>>::name::<..>`).
+# (generic methods print as `<Type<..>>::name::<..>`); `*` separates
+# parts that must appear in that order (`~GroupMerger<*>::tick_end`).
 # segment_done 176 (2026-11-30, review C: the ring length read once for the
 # credit kick and the stream end).
 CHECKS='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
@@ -113,6 +114,27 @@ SysTick|3200|__aeabi_uidiv=1
 TIM2|220|
 ~::step_timed_out::<|240|
 ~step_event_ring::Merger<|1460|
+kiseki_fw_support::step_interval::recip_change|300|'
+# A precise-ring image with motor groups (`motor-groups`, K-809 slice 4:
+# it has `motor_group::GroupMerger`): as CHECKS_RING with the group
+# merger's merge (`GroupMerger::tick_end`, out of line, in SRAM with
+# tick-in-ram) in place of `Merger`'s, under the same bound (slice 1
+# measured 1 073 to 1 352 on thumbv6m over the shapes tried).
+# step_timed_out has `GroupMerger::stage` inlined and the limit of the
+# grouping in force (the merger's table entry of the joined mask) in the
+# `Late` check: 250 (2026-12-15, skr-precise-ring-groups after the review
+# fix round; 241 with a field load; the plain image's 209), bound 270.
+# SysTick 3 029 there (3 051 before the fix round; the plain ring image's
+# 3 022), within its shared bound of 3 200 with about 5 % room, under the
+# script's usual 10 %: the next addition to the group image's SysTick
+# meets it (review note 6).
+CHECKS_GROUP_RING='kiseki_fw_stm32::motion::run_chore|3200|__aeabi_lmul=9 __aeabi_uldivmod=10
+kiseki_fw_core::motion::start_segment|200|
+kiseki_fw_core::motion::segment_done|180|
+SysTick|3200|__aeabi_uidiv=1
+TIM2|220|
+~::step_timed_out::<|270|
+~motor_group::GroupMerger<*>::tick_end|1460|
 kiseki_fw_support::step_interval::recip_change|300|'
 # Since ksk-dhie step 3 the fast path (formerly `Device::fast_path_busy`)
 # is inlined into SysTick (in SRAM with tick-in-ram) and the chore of the
@@ -203,14 +225,27 @@ elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::step_events::QUE
   echo "check-tick-code: timed step output image"
   CHECKS=$CHECKS_TIMED
 elif "$NM" -C --defined-only "$ELF" | grep -q 'kiseki_fw_stm32::precise_ring::RING$'; then
-  echo "check-tick-code: precise-ring step output image"
-  CHECKS=$CHECKS_RING
+  if "$NM" -C --defined-only "$ELF" | grep -q 'motor_group::GroupMerger<.*>::tick_end'; then
+    echo "check-tick-code: precise-ring step output image with motor groups"
+    CHECKS=$CHECKS_GROUP_RING
+  else
+    echo "check-tick-code: precise-ring step output image"
+    CHECKS=$CHECKS_RING
+  fi
 fi
 fail=0
 echo "$CHECKS" | while IFS='|' read -r name max allow; do
   range=$(awk -v f="$name" '{
       s=$0; sub(/^[0-9a-f]+ [0-9a-f]+ [tT] /,"",s);
-      if (substr(f,1,1) == "~") p = index(s, substr(f,2)) > 0;
+      if (substr(f,1,1) == "~") {
+        # parts separated by "*", each found after the one before
+        n = split(substr(f,2), parts, "*"); rest = s; p = 1;
+        for (k = 1; k <= n; k++) {
+          at = index(rest, parts[k]);
+          if (at == 0) { p = 0; break }
+          rest = substr(rest, at + length(parts[k]));
+        }
+      }
       else p = (s == f || index(s, f "::<") == 1 || index(s, f "<") == 1);
       if (p) { print $1, $2; exit } }' "$syms")
   if [ -z "$range" ]; then

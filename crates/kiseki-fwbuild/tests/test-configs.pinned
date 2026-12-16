@@ -129,6 +129,16 @@
     neopixel "off"
     log "on"
 
+[manta-precise-ring-groups] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d5859688822
+    board "btt-manta-m8p-v2.0"
+    link "usb"
+    step-output "precise-ring"
+    unused-motors "M6,M7,M8"
+    motor-groups "M3+M4+M5"
+    socket-modules "M1=tmc2209,M2=tmc2209,M3=tmc2209,M4=tmc2209,M5=tmc2209"
+    neopixel "off"
+    log "on"
+
 [manta-sockets] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d5846ad1017
     board "btt-manta-m8p-v2.0"
     link "usb"
@@ -169,6 +179,14 @@
     board "btt-octopus-v1.1-h723"
     link "usb"
     step-output "precise-ring"
+    neopixel "off"
+    log "on"
+
+[octopus-precise-ring-groups] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d58bac24b32
+    board "btt-octopus-v1.1-h723"
+    link "usb"
+    step-output "precise-ring"
+    motor-groups "MOTOR0+MOTOR1,MOTOR2+MOTOR3,MOTOR4+MOTOR5+MOTOR6+MOTOR7"
     neopixel "off"
     log "on"
 
@@ -241,6 +259,14 @@
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     step-output "precise-ring"
+    neopixel "board"
+    log "on"
+
+[skr-precise-ring-groups] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09448d1b4df7
+    board "btt-skr-mini-e3-v3.0"
+    link "usb"
+    step-output "precise-ring"
+    motor-groups "X+Y"
     neopixel "board"
     log "on"
 

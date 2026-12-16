@@ -3149,6 +3149,66 @@ pub fn precise_interrupt_bits(r: &Resources) -> Result<String, String> {
 /// a ring event holds, a mirror of an unknown or unused motor, a STEP
 /// mirror off the STEP ports or a DIR mirror off the motor's DIR port.
 pub fn precise_ring_bits(r: &Resources, mirrors: &[(usize, bool, &str)]) -> Result<String, String> {
+    let RingWords {
+        dir_ports,
+        step_ports: ports,
+        words,
+        rows,
+    } = precise_ring_words(r, mirrors)?;
+    let words: Vec<String> = words
+        .iter()
+        .map(|v| {
+            let w: Vec<String> = v.iter().map(|x| format!("{x:#010x}")).collect();
+            format!("[{}]", w.join(", "))
+        })
+        .collect();
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(si, di, f, b)| {
+            if *f == 0 {
+                "(0, 0, 0, 0)".to_string()
+            } else {
+                format!("({si}, {di}, {f:#010x}, {b:#010x})")
+            }
+        })
+        .collect();
+    Ok(format!(
+        "/// precise-ring: GPIO ports carrying a DIR pin (A = 0).\npub const DIR_PORTS: [u8; {}] = {:?};\n\
+         /// precise-ring per motor: its STEP set word on each STEP port (`STEP_PORTS` order, analyser STEP mirrors included); unused motor: 0.\n\
+         pub const RING_STEP_WORDS: [[u32; {}]; {}] = [{}];\n\
+         /// precise-ring per motor: (STEP port index, DIR port index, DIR word forward, DIR word backward; analyser DIR mirrors included); unused motor: 0.\n\
+         pub const RING_BITS: [(u8, u8, u32, u32); {}] = [{}];\n",
+        dir_ports.len(),
+        dir_ports,
+        ports.len(),
+        words.len(),
+        words.join(", "),
+        rows.len(),
+        rows.join(", ")
+    ))
+}
+
+/// The precise-ring words of an image ([`precise_ring_bits`]' values, as
+/// data): the board's DIR and STEP ports, per motor its STEP set word on
+/// each STEP port and its row (STEP port index, DIR port index, DIR word
+/// forward, DIR word backward).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RingWords {
+    /// GPIO ports carrying a DIR pin of a driven motor (A = 0), ascending.
+    pub dir_ports: Vec<u8>,
+    /// GPIO ports carrying a STEP pin of a driven motor, ascending.
+    pub step_ports: Vec<u8>,
+    /// Per motor, its STEP set word per STEP port (0 for an unused one).
+    pub words: Vec<Vec<u32>>,
+    /// Per motor (STEP port index, DIR port index, forward, backward).
+    pub rows: Vec<(usize, usize, u32, u32)>,
+}
+
+/// [`precise_ring_bits`]' words as data (the same checks).
+pub fn precise_ring_words(
+    r: &Resources,
+    mirrors: &[(usize, bool, &str)],
+) -> Result<RingWords, String> {
     let ports = step_ports(r);
     if ports.is_empty() {
         return Err("no driven motor: there is no step to play".to_string());
@@ -3249,37 +3309,12 @@ pub fn precise_ring_bits(r: &Resources, mirrors: &[(usize, bool, &str)]) -> Resu
             *w |= bit;
         }
     }
-    let words: Vec<String> = words
-        .iter()
-        .map(|v| {
-            let w: Vec<String> = v.iter().map(|x| format!("{x:#010x}")).collect();
-            format!("[{}]", w.join(", "))
-        })
-        .collect();
-    let rows: Vec<String> = rows
-        .iter()
-        .map(|(si, di, f, b)| {
-            if *f == 0 {
-                "(0, 0, 0, 0)".to_string()
-            } else {
-                format!("({si}, {di}, {f:#010x}, {b:#010x})")
-            }
-        })
-        .collect();
-    Ok(format!(
-        "/// precise-ring: GPIO ports carrying a DIR pin (A = 0).\npub const DIR_PORTS: [u8; {}] = {:?};\n\
-         /// precise-ring per motor: its STEP set word on each STEP port (`STEP_PORTS` order, analyser STEP mirrors included); unused motor: 0.\n\
-         pub const RING_STEP_WORDS: [[u32; {}]; {}] = [{}];\n\
-         /// precise-ring per motor: (STEP port index, DIR port index, DIR word forward, DIR word backward; analyser DIR mirrors included); unused motor: 0.\n\
-         pub const RING_BITS: [(u8, u8, u32, u32); {}] = [{}];\n",
-        dir_ports.len(),
+    Ok(RingWords {
         dir_ports,
-        ports.len(),
-        words.len(),
-        words.join(", "),
-        rows.len(),
-        rows.join(", ")
-    ))
+        step_ports: ports,
+        words,
+        rows,
+    })
 }
 
 /// The timers a `step-output "precise-dma"` image takes (STM32H7): added to the family's

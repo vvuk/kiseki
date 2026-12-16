@@ -1,0 +1,19 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Mini E3 V3.0 with precise-ring step output and a motor group (K-809
+// slice 4; EXPERIMENTAL, not run on hardware): X and Y as one group of two
+// (a bench pair: no owner's G0 printer has a multi-motor role), Z and E
+// independent. The group merger with live tracks and its tick-in-RAM merge:
+// 5 steps per tick split (four schedules), 8 joined (three). The LED chain
+// driver is built in, as in the image without a group.
+test-build board="btt-skr-mini-e3-v3.0" {
+    clippy
+    tick-code
+}
+firmware {
+    step-output "precise-ring"
+    motor-groups "X+Y"
+}
+neopixel "led" output="main:Neopixel1" { count 1; }

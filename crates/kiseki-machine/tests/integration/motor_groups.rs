@@ -69,6 +69,11 @@ fn ready_has_every_group_joined() {
     let g = z_group(&m);
     assert!(g.joined);
     assert_eq!(g.members, ["z-front-left", "z-rear", "z-front-right"]);
+    // The simulated device's table is the image's (`group_ring_limits`
+    // from the board's pins, as `firmware_grouping_limits` and the
+    // firmware compute it): 3 split, 13 joined (the Z group's DIR pins on
+    // ports B and G, `motor_group::group_extra`).
+    assert_eq!(limits(&m), (3, 13));
     m.home(&[]).unwrap();
     mirror_holds(&m, &sim, "homed");
     for z in [20.0, 5.5, 31.25] {

@@ -2323,6 +2323,142 @@ Sizes (2026-12-14, flash = vector table + `.text` + `.rodata` +
 | Octopus H723 `full/octopus-precise-ring` | 140 512 | | 7 096 | 38 408 |
 | Octopus H723 `full/octopus` (burst) | 134 996 | | 7 096 | 30 568 |
 
+### Motor groups (`motor-groups`; K-809 slice 4, EXPERIMENTAL, not run on hardware)
+
+A precise-ring image may carry **motor groups**
+(`docs/proposals/motor-groups-proposal.md`, `docs/config.md` "Motor
+groups"): motors that always get identical steps (bigfoot's three Z)
+share one schedule when the host joins them. `cargo fw` derives the
+option from the config, `motor-groups "M3+M4+M5"` (board motor names,
+groups by `,`, members by `+`, board order), only for a device with
+`step-output "precise-ring"` (user decision 7); a test config or board
+mode writes `firmware { motor-groups "M3+M4+M5" }`. An image without the
+option is a **plain image** and has none of what follows (decision 10).
+
+```sh
+cargo fw build --test-config fw/test-configs/manta-precise-ring-groups.kdl        # Manta, bigfoot's shape: Z group M3+M4+M5 (normal set)
+cargo fw build --test-config fw/test-configs/skr-precise-ring-groups.kdl          # SKR, X+Y a pair (normal set; tick-code)
+cargo fw build --test-config fw/test-configs/full/octopus-precise-ring-groups.kdl # Octopus H723, three groups (A+A', B+B', four Z)
+cargo fw build --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main   # the Trident on precise-ring
+```
+
+* **build.rs** reads the option (`tables::motor_groups`, which `cargo fw`
+  runs too, with the config's line): at most four groups, each of two or
+  more driven motors 0 to 7, each motor in one group, board order;
+  refused off precise-ring, and with `steps-per-tick-limit` (a group
+  image's `Late` check follows its table, so a bench limit by hand would
+  be advertised and not checked; `cargo fw plan` refuses it too). It
+  writes `board::MOTOR_GROUPS` (a motor mask per group) and
+  `cfg(motor_groups)`, and `MAX_STEPS_PER_TICK` is the boot grouping's
+  limit (every group split).
+* **precise_ring.rs** under `cfg(motor_groups)`: the merger is
+  `motor_group::GroupMerger` (live tracks: one per schedule) built with
+  the group table, every group split, and the limit table; `GROUP_LIMITS`, the limit of each
+  of the 16 groupings (`motor_group::grouping_limits`, entry `j` with the
+  groups of mask `j` joined), computed at build time. Compile-time
+  asserts for **every** entry: at least 1, within the event budget, the
+  tick, the catch-up and the overrun guard's budget, the player within its
+  share, the least period of the graceful burst within the tick, the same
+  event budget as the boot grouping's (the one the merger is built with),
+  and a join never lowers the limit; `MAX_STEPS_PER_TICK` = entry 0; the
+  group table valid for the driven motors and the merger constructible.
+* **The `StepOutput` hooks** (slice 2's): `MOTOR_GROUPS` true on both
+  halves (fw-core's group code compiled in; asserted at compile time to
+  equal `cfg(motor_groups)` on both), `motor_groups()` the table,
+  `motor_group_switch` the merger's join or split through
+  `motor_group::switch_grouping` (the simulator's too), `grouping_limit`
+  the merger's table entry. The `Late` check (`step_timed`) compares a
+  sample with the limit of the grouping in force (`TimedOut::limit`: the
+  merger's `GroupMerger::limit`, its table's entry of the joined mask, so
+  it follows every switch with no copy to keep in step). The boot log
+  (with `log`) names the groups and the split and all-joined limits.
+* **Where the switch runs (the handover).** `kiseki/motor-group/set`
+  reaches the link core (thread mode), which forwards it through the
+  command ring like every motion request; the motion core applies it in
+  its intake, inside the motion interrupt (SysTick), with every motor
+  idle (its `Busy` refusal: nothing active, staged or queued), and only
+  then calls `motor_group_switch` on `BoardHal`, the motion interrupt's
+  own board half. The schedule table, the live tracks and the limit in
+  force are fields of `precise_ring::TimedOut` inside `BoardHal`, which
+  the motion interrupt owns (`motion::MOTION`, an `IrqCell`): the
+  rewrite and every reader of that state (`stage`, `tick_end`, the
+  `Late` check) run in this one context, in program order. So nothing is
+  handed between contexts: no lock, no atomic and no `unsafe` beyond the
+  existing ones. The step event interrupt (TIM2, which preempts SysTick)
+  reads only the ring, whose events carry ready-made port words of the
+  grouping they were merged under: events already queued play unchanged
+  across a switch (proposal section 7), and the merger refuses a rewrite
+  while an affected track has anything staged or loaded (`Busy`), a
+  second guard under the motion core's. Thread mode reads only the
+  constant table and the follower word the motion core publishes
+  (fw-core, slice 2). With the motion interrupt not started (boot
+  check), thread mode runs the intake through the same cell
+  (`intake_only`), so the rewrite still runs with the state held
+  exclusively; a lock-out's discard runs under PRIMASK.
+* **Stack** of a switch, in the motion interrupt: the merger's
+  `rebuild` holds a new schedule table and track set (measured frames,
+  2026-12-15: Manta `GroupMerger<8, 3>::rebuild` 1 800 bytes,
+  `motor_group_switch` 160, `run_chore` 200, `SysTick` 288: about 2.5
+  KiB with the exception frame, against the image's DTCM stack of
+  92 552 bytes; SKR `GroupMerger<4>::rebuild` 768, `motor_group_switch` 208,
+  `run_chore` 280, `SysTick` 360: about 1.6 KiB against about 103 KiB of
+  stack below the statics).
+* **tick-in-ram** (G0): `GroupMerger::tick_end` in place of
+  `Merger::tick_end` (`RAMTEXT_GROUP_RING`); `fw/check-tick-code.sh` has
+  a group list (`CHECKS_GROUP_RING`, picked by the image's `GroupMerger`
+  symbol) and checks `skr-precise-ring-groups`: `GroupMerger::tick_end`
+  1 104 instructions (bound 1 460, `Merger`'s; the plain image's
+  `Merger::tick_end` 1 343), `step_timed_out` 250 (bound 270; the plain
+  image's 209), `SysTick` 3 029 (bound 3 200, about 5 % room; the plain
+  image's 3 022), no wide-arithmetic call. The H7 images are not checked
+  (no H7 list in the script, as for the plain H7 images). The G0's
+  `tick_end` resets every track of the merger (a loop without a
+  division); the H7's resets the live ones only.
+* **Limits** (steps per tick, from the cost models' ESTIMATES; the H7 fit
+  is the H750's, applied to the H723 unmeasured): Manta with bigfoot's
+  shape 3 split, 13 joined; SKR with X+Y 5 split, 8 joined; Octopus with
+  A+A', B+B' and four Z 1 split, 12 all joined (Z only 3). The group
+  limits add the group merger's own costs to the plain model
+  (`motor_group::group_extra`, ESTIMATES): a joined group's DIR events
+  beyond one at each reversal (one per DIR port of the group: bigfoot's
+  Z 2), and on the G0 the reset of every track. bigfoot joined uses 689
+  of the tick's 700 device ticks and 398 of the player's 400 at 13 per
+  tick; hwtest (proposal section 12, item 2) must measure the H723's
+  tick at the joined shape, with Z reversals, and refit both estimates
+  before a print at it.
+
+Sizes (2026-12-15; flash = vector table + `.kiseki_ramtext` + `.text` +
+`.rodata` + `.data`, the budget's measure; RAM = `.kiseki_ramtext` +
+`.data` + `.bss` + `.uninit` (H7: the AXI SRAM); DTCM statics =
+`.kiseki_dtcm_bss`; bytes):
+
+| image | flash | of the window (budget 85 %) | RAM | DTCM statics (stack) |
+|---|---|---|---|---|
+| Manta `manta-precise-ring-groups` | 158 984 | 40.4 % of 393 216 | 14 916 | 38 504 (92 552) |
+| SKR `skr-precise-ring-groups` | 145 020 | 28.1 % of 516 096 | 41 480 | - |
+| SKR `skr-precise-ring` (plain, for comparison) | 138 624 | 26.9 % | 41 556 | - |
+| Octopus H723 `full/octopus-precise-ring-groups` | 150 968 | 38.4 % of 393 216 | 7 104 | 39 592 (91 464) |
+| Octopus H723 `full/octopus-precise-ring` (plain) | 141 528 | 36.0 % | 7 104 | 38 512 (92 544) |
+
+A group image is 6.4 KiB (SKR) to 9.2 KiB (Octopus) of flash over its
+plain image: the group merger and its rewrites, and fw-core's group code
+(join and split in the motion core, the follower paths in both cores),
+which plain images compile out. RAM: the SKR's group merger and the
+smaller tick-in-RAM code about even; the Octopus's DTCM statics +1 080.
+
+**Plain images are unchanged** in code and data: every image of
+`fw/test-configs/` without the option was built at this change and at
+`main` before it and compared by its loadable binary (`objcopy -O
+binary`) and its allocated sections: 42 of 53 identical, the other 11
+differ only in defmt ids permuted among log calls of the same text (two
+ids in the SKR images, up to five in two families in the Octopus ones)
+and in the image id: "identical up to defmt ids", the check the user
+decided (the motor groups proposal, "As built: slice 4";
+`docs/development.md` "Comparing images", "defmt ids"). Repeat it with
+`scripts/compare-images.sh main` (`docs/development.md` "Comparing
+images") for any change to `step_event_ring`, `motor_group`, `tables` or
+fw-core's group code.
+
 ## Precise-dma step output (`step-output "precise-dma"`, STM32H7) -- run on the Sovol Zero only
 
 Built for the H723 and the H750 (`src/precise_dma.rs`, K-650; how it works,

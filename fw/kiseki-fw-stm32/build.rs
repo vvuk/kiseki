@@ -961,15 +961,29 @@ fn main() {
         .collect();
     kiseki_fw_support::tables::park_motors(&mut res, &unused)
         .unwrap_or_else(|e| fail(format!("`unused-motors`: board {}: {e}", board.id)));
-    // Motor groups (`motor-groups`): checked, then refused until the
-    // firmware carries them (motor groups slice 4b).
-    if let Some(spec) = opt(OptionKey::MotorGroups) {
+    // Motor groups (`motor-groups`, `docs/proposals/motor-groups-proposal.md`
+    // section 7): precise-ring only (user decision 7). The group table is
+    // `board::MOTOR_GROUPS` and `cfg(motor_groups)` selects the group
+    // merger and the limit per grouping (`precise_ring.rs`); without the
+    // option nothing of it is in the image (decision 10).
+    println!("cargo::rustc-check-cfg=cfg(motor_groups)");
+    let motor_groups = opt(OptionKey::MotorGroups).map(|spec| {
+        if !precise_ring {
+            fail(format!(
+                "`motor-groups \"{spec}\"`: board {}: motor groups are built for step-output \"precise-ring\" only",
+                board.id
+            ));
+        }
         kiseki_fw_support::tables::motor_groups(&res.motors, &spec)
-            .unwrap_or_else(|e| fail(format!("`motor-groups`: board {}: {e}", board.id)));
-        fail(format!(
-            "`motor-groups \"{spec}\"`: board {}: motor groups are not built into the firmware yet",
-            board.id
-        ));
+            .unwrap_or_else(|e| fail(format!("`motor-groups`: board {}: {e}", board.id)))
+    });
+    if let Some(g) = motor_groups {
+        println!("cargo::rustc-cfg=motor_groups");
+        let _ = writeln!(
+            rs,
+            "/// Motor groups of this image (`motor-groups`): one motor mask per group, the leader the lowest bit; 0 unused.\npub const MOTOR_GROUPS: [u8; 4] = [{:#04x}, {:#04x}, {:#04x}, {:#04x}];",
+            g[0], g[1], g[2], g[3]
+        );
     }
     // The SPI bus only with `spi-bus "<board bus or pins>"` (`cargo
     // fw` derives it from the printer config's `spi-bus` declaration
@@ -1070,6 +1084,7 @@ fn main() {
         ramtext_sections(
             match (precise_interrupt, precise_ring) {
                 (true, _) => StepPath::Timed,
+                (_, true) if motor_groups.is_some() => StepPath::GroupRing,
                 (_, true) => StepPath::Ring,
                 _ => StepPath::Burst,
             },
@@ -1138,11 +1153,24 @@ fn main() {
         // The H7's estimated cost model (10 kHz tick, a word per STEP
         // port; kiseki_fw_support::step_event_ring::h7_ring). The limit 0
         // refusal is kept for safety: no H7 board reaches it.
-        let l = kiseki_fw_support::step_event_ring::h7_ring(
-            driven,
-            res.motors.len() as u32,
-            step_ports.len() as u32,
-        );
+        let l = match motor_groups {
+            // A group image: the boot grouping (every group split), live
+            // tracks only (`motor_group::grouping_limit`).
+            Some(g) => kiseki_fw_support::motor_group::grouping_limit(
+                kiseki_fw_support::motor_group::RingChip::H7 {
+                    step_ports: step_ports.len() as u32,
+                },
+                driven_mask(&res),
+                &g,
+                &group_dirs(&res, &g),
+                0,
+            ),
+            None => kiseki_fw_support::step_event_ring::h7_ring(
+                driven,
+                res.motors.len() as u32,
+                step_ports.len() as u32,
+            ),
+        };
         if l.steps_per_tick == 0 {
             fail(format!(
                 "board {}: precise-ring: a motion tick with {driven} motors on {} STEP ports at one step per tick does not fit the period (kiseki_fw_support::step_event_ring::h7_ring)",
@@ -1158,7 +1186,18 @@ fn main() {
         // The merger's and the player's cost model with every driven motor
         // at the limit, the merger's tracks every motor slot
         // (kiseki_fw_support::step_event_ring::g0_ring).
-        let l = kiseki_fw_support::step_event_ring::g0_ring(driven, res.motors.len() as u32);
+        let l = match motor_groups {
+            Some(g) => kiseki_fw_support::motor_group::grouping_limit(
+                kiseki_fw_support::motor_group::RingChip::G0 {
+                    tracks: res.motors.len() as u32,
+                },
+                driven_mask(&res),
+                &g,
+                &group_dirs(&res, &g),
+                0,
+            ),
+            None => kiseki_fw_support::step_event_ring::g0_ring(driven, res.motors.len() as u32),
+        };
         if l.steps_per_tick == 0 {
             fail(format!(
                 "board {}: precise-ring: a motion tick with {driven} motors at one step per tick does not fit the period (kiseki_fw_support::step_event_ring::g0_ring)",
@@ -1204,6 +1243,14 @@ fn main() {
         Some(v) => {
             if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
                 fail("`steps-per-tick-limit` is for bench images only (--features bench-stream)");
+            }
+            // A motor group image's limit follows the grouping in force
+            // (its build-time table, `precise_ring::GROUP_LIMITS`); a
+            // hand-set limit would be advertised and not checked.
+            if motor_groups.is_some() {
+                fail(
+                    "`steps-per-tick-limit` with `motor-groups`: a motor group image's limit follows the grouping in force (its build-time table); build the bench image without groups",
+                );
             }
             let n: u32 = v
                 .parse()
@@ -1943,12 +1990,52 @@ const RAMTEXT_RING: &[(&str, &str)] = &[
     ),
 ];
 
+/// The driven motors 0..8 of the motor table (mask; the group merger's
+/// `driven`).
+fn driven_mask(res: &kiseki_fw_support::tables::Resources) -> u8 {
+    res.motors
+        .iter()
+        .take(8)
+        .enumerate()
+        .filter(|(_, m)| !m.unused)
+        .fold(0u8, |a, (i, _)| a | (1 << i))
+}
+
+/// Per motor group, its members' DIR ports (`motor_group::group_dir_ports`,
+/// as `precise_ring.rs` computes it from the image's words).
+fn group_dirs(res: &kiseki_fw_support::tables::Resources, groups: &[u8; 4]) -> [u8; 4] {
+    let mut ports = [0u8; 8];
+    for (p, m) in ports.iter_mut().zip(&res.motors) {
+        *p = kiseki_fw_support::tables::port_pin(&m.dir.pin).map_or(0xFF, |(port, _)| port);
+    }
+    kiseki_fw_support::motor_group::group_dir_ports(&ports, groups)
+}
+
+/// A motor group image's precise-ring path (`cfg(motor_groups)`): as
+/// [`RAMTEXT_RING`] with the group merger's merge in place of `Merger`'s.
+const RAMTEXT_GROUP_RING: &[(&str, &str)] = &[
+    ("TIM2", ".text.TIM2"),
+    (
+        "motion::step_timed_out",
+        ".text*._R*14kiseki_fw_core6motion14step_timed_out*",
+    ),
+    (
+        "motor_group::GroupMerger::tick_end",
+        ".text*._R*17kiseki_fw_support11motor_group*11GroupMerger*8tick_end*",
+    ),
+    (
+        "step_interval::recip_change",
+        ".text*._R*17kiseki_fw_support13step_interval12recip_change*",
+    ),
+];
+
 /// Which step path `tick-in-ram` places.
 #[derive(Clone, Copy)]
 enum StepPath {
     Burst,
     Timed,
     Ring,
+    GroupRing,
 }
 
 /// The `.kiseki_ramtext` output section: [`RAMTEXT_FUNCTIONS`] in order,
@@ -1963,6 +2050,7 @@ fn ramtext_sections(path: StepPath, motors: bool) -> String {
         (false, _) => &[],
         (true, StepPath::Timed) => RAMTEXT_TIMED,
         (true, StepPath::Ring) => RAMTEXT_RING,
+        (true, StepPath::GroupRing) => RAMTEXT_GROUP_RING,
         (true, StepPath::Burst) => RAMTEXT_BURST,
     };
     let list = RAMTEXT_FUNCTIONS.iter().chain(step_path);

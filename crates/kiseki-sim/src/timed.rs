@@ -22,7 +22,7 @@
 //! simulated endstops read that count).
 
 use kiseki_fw_support::motor_group::{
-    GROUPINGS, GroupMerger, MAX_MOTOR_GROUPS, RewriteError, RingChip, grouping_limits,
+    GROUPINGS, GroupMerger, MAX_MOTOR_GROUPS, RingChip, grouping_limits,
 };
 use kiseki_fw_support::step_event_ring::{
     EventRing, MAX_STEP_PORTS, MergeStats, Merger, RING_EVENTS, RingPlayer, RingTiming, g0_ring,
@@ -204,12 +204,11 @@ enum Backend {
     },
     /// Precise-ring with motor groups (`docs/proposals/motor-groups-proposal.md`
     /// section 7): the group image's merger, one schedule per joined
-    /// group, the limit table of its groupings.
+    /// group; the merger holds the limit table of its groupings.
     GroupRing {
         merger: Box<GroupMerger<MOTORS, PORTS>>,
         ring: Box<EventRing<RING_EVENTS, PORTS>>,
         player: RingPlayer<PORTS>,
-        limits: [u8; GROUPINGS],
         /// Motor steps handed over (a joined leader's sample counts once
         /// per member) and played: their difference is what a lock-out
         /// drops, every member counted.
@@ -323,14 +322,18 @@ impl TimedSim {
     /// Precise-ring with motor groups: as [`TimedSim::new_ring`] with the
     /// `groups` (motor masks, every group split) of the `driven` motors
     /// (mask), the merger [`GroupMerger`] and the limit table of every
-    /// grouping ([`grouping_limits`]; entry 0, the boot grouping, is the
-    /// device's advertised limit). `None` where `new_ring` is, or for
-    /// groups the merger refuses.
+    /// grouping ([`group_ring_limits`]: the firmware's table for the
+    /// image's `tracks` motors and DIR ports `dir_port` per motor; entry
+    /// 0, the boot grouping, is the device's advertised limit). `None`
+    /// where `new_ring` is, or for groups the merger refuses.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_group_ring(
         spec: SimTimedSpec,
         motion_tick_ticks: u32,
         driven: u8,
         step_port: &[usize],
+        tracks: u32,
+        dir_port: &[u8; 8],
         groups: [u8; MAX_MOTOR_GROUPS],
         now: Tick,
     ) -> Option<Self> {
@@ -350,15 +353,15 @@ impl TimedSim {
         } else {
             RingTiming::for_tick(8_000_000)
         };
-        let (chip, budget) = group_ring_model(spec.h7, driven, step_port);
+        let (chip, budget) = group_ring_model(spec.h7, driven, step_port, tracks);
         let merger =
-            GroupMerger::with_ports(b, words, driven, groups, motion_tick_ticks, timing, budget)?;
+            GroupMerger::with_ports(b, words, driven, groups, motion_tick_ticks, timing, budget)?
+                .with_limits(group_ring_limits(chip, driven, dir_port, &groups));
         let mut t = Self::with(
             Backend::GroupRing {
                 merger: Box::new(merger),
                 ring: Box::default(),
                 player: RingPlayer::new(timing),
-                limits: grouping_limits(chip, driven, &groups),
                 handed: 0,
                 played: 0,
             },
@@ -382,9 +385,7 @@ impl TimedSim {
     /// The limit with the groups of `joined` joined (group merger only).
     pub(crate) fn grouping_limit(&self, joined: u8) -> Option<u8> {
         match &self.backend {
-            Backend::GroupRing { limits, .. } => {
-                limits.get(usize::from(joined) % GROUPINGS).copied()
-            }
+            Backend::GroupRing { merger, .. } => Some(merger.grouping_limit(joined)),
             _ => None,
         }
     }
@@ -397,25 +398,10 @@ impl TimedSim {
         group: u8,
         join: Option<u8>,
     ) -> Result<u8, kiseki_proto::MotorGroupError> {
-        use kiseki_proto::MotorGroupError as E;
-        let Backend::GroupRing { merger, limits, .. } = &mut self.backend else {
-            return Err(E::NoSuchGroup);
+        let Backend::GroupRing { merger, .. } = &mut self.backend else {
+            return Err(kiseki_proto::MotorGroupError::NoSuchGroup);
         };
-        let g = usize::from(group);
-        match join {
-            Some(invert) => merger.join(g, invert),
-            None => merger.split(g),
-        }
-        .map_err(|e| match e {
-            RewriteError::NoSuchGroup => E::NoSuchGroup,
-            RewriteError::Busy => E::Busy,
-            RewriteError::Mismatch => E::Mismatch,
-            RewriteError::BadInvert => E::BadInvert,
-        })?;
-        Ok(limits
-            .get(usize::from(merger.joined()) % GROUPINGS)
-            .copied()
-            .unwrap_or(1))
+        kiseki_fw_support::motor_group::switch_grouping(merger, group, join)
     }
 
     pub(crate) fn push(
@@ -596,7 +582,12 @@ impl TimedSim {
 /// (mask) on `step_port` (per motor its STEP port; empty: one port): the
 /// chip for the limit table and the merger's event budget (the player's
 /// cost and the STEP ports only, the same for every grouping: section 7).
-pub(crate) fn group_ring_model(h7: bool, driven: u8, step_port: &[usize]) -> (RingChip, u32) {
+pub(crate) fn group_ring_model(
+    h7: bool,
+    driven: u8,
+    step_port: &[usize],
+    tracks: u32,
+) -> (RingChip, u32) {
     let n = driven.count_ones().max(1);
     if h7 {
         let ports = step_port.iter().max().map_or(1, |p| *p as u32 + 1);
@@ -605,8 +596,23 @@ pub(crate) fn group_ring_model(h7: bool, driven: u8, step_port: &[usize]) -> (Ri
             h7_ring(n, n, ports).event_budget,
         )
     } else {
-        (RingChip::G0, g0_ring(n, n).event_budget)
+        (RingChip::G0 { tracks }, g0_ring(n, n).event_budget)
     }
+}
+
+/// The limit table of a group image (`precise_ring::GROUP_LIMITS`): the
+/// one computation of the simulated device and of
+/// `firmware_grouping_limits` (`check` notes, host planning), from the
+/// chip ([`group_ring_model`]), the driven motors, each motor's DIR port
+/// (any numbering) and the groups.
+pub(crate) fn group_ring_limits(
+    chip: RingChip,
+    driven: u8,
+    dir_port: &[u8; 8],
+    groups: &[u8; MAX_MOTOR_GROUPS],
+) -> [u8; GROUPINGS] {
+    let dirs = kiseki_fw_support::motor_group::group_dir_ports(dir_port, groups);
+    grouping_limits(chip, driven, groups, &dirs)
 }
 
 fn later(a: u32, b: u32) -> u32 {

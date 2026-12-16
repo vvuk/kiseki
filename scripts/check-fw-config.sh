@@ -173,6 +173,15 @@ expect_out 'motor-groups "M1+M2,M3+M4+M5"' \
     --config-node 'firmware { step-output "precise-ring"; motor-groups "M3+M4+M5" "M1+M2"; }'
 expect_refusal 'built for `step-output "precise-ring"` only' \
     cargo fw plan --board btt-manta-m8p-v2.0 --config-node 'firmware { motor-groups "M3+M4"; }'
+# The group images of the test configs: the Manta with bigfoot's Z group
+# and the SKR with a pair (normal set), the Octopus with three groups
+# (full/).
+expect_out 'motor-groups "M3+M4+M5"' \
+    cargo fw plan --test-config fw/test-configs/manta-precise-ring-groups.kdl
+expect_out 'motor-groups "X+Y"' \
+    cargo fw plan --test-config fw/test-configs/skr-precise-ring-groups.kdl
+expect_out 'motor-groups "MOTOR0+MOTOR1,MOTOR2+MOTOR3,MOTOR4+MOTOR5+MOTOR6+MOTOR7"' \
+    cargo fw plan --test-config fw/test-configs/full/octopus-precise-ring-groups.kdl
 expect_refusal 'motor `M4` is left unused' \
     cargo fw plan --board btt-manta-m8p-v2.0 \
     --config-node 'firmware { step-output "precise-ring"; unused-motors "M4"; motor-groups "M3+M4"; }'
