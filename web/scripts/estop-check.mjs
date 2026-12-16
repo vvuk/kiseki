@@ -14,7 +14,9 @@
 // open, and while a panel is being dragged with its box over the stop
 // and the banners (Enter on the stop sends one); a maximised panel sits
 // under the fault banner and follows it when it goes (Recover) and comes
-// back (the stop).
+// back (the stop). The top bar's popovers (Machine, Temperatures) and the
+// settings dialog: below the bar and the banners, the stop one click; the
+// fault banner's Recover clears the fault.
 //
 // "Not covered" is judged by hit testing, in every case: a grid of points
 // over the stop and over every banner, each of which must hit the stop or
@@ -280,7 +282,53 @@ for (const width of [1440, 390]) {
   await ctx.close();
 }
 
-// 5. Log out: the stop is disabled, the bar shows no printer state.
+// 5. The top bar's popovers (the state pill: Machine; a heater chip:
+// Temperatures) and the settings dialog: not modal, below the bar and
+// the banners (the fault banner is up from the earlier stops), the stop
+// one click. The fault banner's Recover clears the latch first for the
+// heater popover, then a stop brings it back.
+/** The open popover's top against the lowest edge of the bar and banners. */
+const popBox = (page, id) =>
+  page.evaluate((id) => {
+    const p = document.querySelector(`[data-testid="${id}"]`)?.getBoundingClientRect();
+    const bar = document.querySelector('[data-testid="top-bar"]').getBoundingClientRect();
+    const bs = document.querySelector('[data-testid="banners"]').getBoundingClientRect();
+    return { top: p ? Math.round(p.top) : null, under: Math.round(Math.max(bar.bottom, bs.height > 0 ? bs.bottom : 0)) };
+  }, id);
+for (const width of [1440, 390]) {
+  console.log(`-- popovers, ${width} px`);
+  const { ctx, page, st } = await open(width, '#/dashboard');
+  await page.waitForSelector(T('panel'));
+  for (const [what, opener, id] of [
+    ['machine popover open', T('state-pill'), 'machine-pop'],
+    ['heater popover open', T('heater-chip'), 'heater-pop'],
+  ]) {
+    await page.locator(opener).first().click();
+    await settle(page, 600);
+    const b = await popBox(page, id);
+    check(b.top !== null && b.top >= b.under, `${what}: top ${b.top}, bar and banners end at ${b.under}`);
+    await clickStop(page, st, what);
+  }
+  // The settings dialog, from the settings menu.
+  await page.click(T('settings-menu'));
+  await settle(page, 400);
+  await page.click(T('open-settings'));
+  await settle(page, 600);
+  const sb = await popBox(page, 'settings');
+  check(sb.top !== null && sb.top >= sb.under, `settings open: top ${sb.top}, bar and banners end at ${sb.under}`);
+  await clickStop(page, st, 'settings open');
+  check((await page.locator(T('settings')).count()) === 1, 'the settings stay open after the stop (sticky)');
+  // The fault banner's Recover: one click, the banner goes.
+  await page.waitForSelector(T('banner-recover'), { timeout: 5000 }).catch(() => {});
+  await page.waitForFunction(() => !document.querySelector('[data-testid="banner-recover"]')?.disabled, null, { timeout: 5000 }).catch(() => {});
+  await page.click(T('banner-recover'));
+  await page.waitForFunction(() => !document.querySelector('[data-testid="banner-fault"]'), null, { timeout: 5000 }).catch(() => {});
+  check((await page.locator(T('banner-fault')).count()) === 0, 'the fault banner\'s Recover cleared the fault');
+  await clickStop(page, st, 'settings open, no banner');
+  await ctx.close();
+}
+
+// 6. Log out: the stop is disabled, the bar shows no printer state.
 if (TOKEN) {
   console.log('-- log out (1280 px)');
   const { ctx, page } = await open(1280);

@@ -6,12 +6,20 @@
 
 <script lang="ts">
   // The top bar on every tab: brand, printer, the daemon's state, every
-  // heater, the devices, settings, log out and the emergency stop.
+  // heater, the devices, settings, log out and the emergency stop. The
+  // state pill opens the Machine panel's basic view in a popover, a heater
+  // chip the Temperatures panel's (the same components as on a tab), the
+  // menu's "All settings…" the settings; all three are non-modal boxes
+  // under the bar and the banners (`Popout`).
   import OctagonXIcon from '@lucide/svelte/icons/octagon-x';
   import LogOutIcon from '@lucide/svelte/icons/log-out';
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import * as Tooltip from '$lib/ui/tooltip';
   import SettingsMenu from './SettingsMenu.svelte';
+  import Settings from './Settings.svelte';
+  import Popout from './Popout.svelte';
+  import PanelHost from '../panels/PanelHost.svelte';
+  import { type Snippet } from 'svelte';
   import { devices, heaterChips, pill, type Tone } from './status';
   import type { App } from './app.svelte';
   import type { Theme } from '../theme.svelte';
@@ -56,6 +64,23 @@
     fault: 'var(--state-fault)',
     off: 'var(--state-off)',
   };
+  // The popovers: one open at a time.
+  let pop = $state<{ kind: 'machine' } | { kind: 'heater'; name: string } | { kind: 'settings' } | null>(null);
+  let pillEl = $state<HTMLElement | null>(null);
+  let chipsEl = $state<HTMLElement | null>(null);
+  let menuEl = $state<HTMLElement | null>(null);
+  let popAside = $state.raw<Snippet | null>(null);
+  const canPop = $derived(!auth.needed);
+  function toggle(p: NonNullable<typeof pop>) {
+    popAside = null;
+    pop = pop && pop.kind === p.kind && (p.kind !== 'heater' || (pop.kind === 'heater' && pop.name === p.name)) ? null : p;
+  }
+  const chipAnchor = (name: string) => chipsEl?.querySelector<HTMLElement>(`[data-heater="${CSS.escape(name)}"]`) ?? chipsEl;
+  $effect(() => {
+    // Logged out: nothing of the printer stays open.
+    if (auth.needed && pop && pop.kind !== 'settings') pop = null;
+  });
+
   // Printing is tinted; idle is calm (the dot alone says "ok").
   const tinted = $derived(st.tone !== 'ok' || st.label === 'Printing');
 </script>
@@ -71,23 +96,45 @@
     </div>
   {/if}
 
-  <div class="pill" class:tinted style:--tone={TONE[st.tone]} role="status" aria-live="polite" data-testid="state-pill" data-tone={st.tone}>
+  <button
+    class="pill"
+    class:tinted
+    style:--tone={TONE[st.tone]}
+    bind:this={pillEl}
+    disabled={!canPop}
+    aria-haspopup="dialog"
+    aria-expanded={pop?.kind === 'machine'}
+    title={canPop ? 'The machine: devices, homed axes, recover, reconnect' : ''}
+    onclick={() => toggle({ kind: 'machine' })}
+    data-testid="state-pill"
+    data-tone={st.tone}
+  >
     <span class="dot" aria-hidden="true"></span>
-    <span class="label" data-testid="state-label">{st.label}</span>
-    {#if st.detail}<span class="detail" class:mono={/^\d/.test(st.detail)} data-testid="state-detail" title={st.detail}>{st.detail}</span>{/if}
-  </div>
+    <span class="pst" role="status" aria-live="polite">
+      <span class="label" data-testid="state-label">{st.label}</span>
+      {#if st.detail}<span class="detail" class:mono={/^\d/.test(st.detail)} data-testid="state-detail" title={st.detail}>{st.detail}</span>{/if}
+    </span>
+  </button>
 
-  <div class="chips" data-testid="heater-chips">
+  <div class="chips" data-testid="heater-chips" bind:this={chipsEl}>
     {#if app.hello?.printer}
       <!-- Below 900 px the printer's name leads the second row. -->
       <span class="pname" data-testid="printer-name-narrow" title={app.hello.printer}>{app.hello.printer}</span>
     {/if}
     {#each chips as c (c.name)}
-      <span class="chip" data-testid="heater-chip" data-heater={c.name} title={`${c.name}: ${c.now} °C, ${c.target ? `target ${c.target}C` : 'off'}`}>
+      <button
+        class="chip"
+        data-testid="heater-chip"
+        data-heater={c.name}
+        aria-haspopup="dialog"
+        aria-expanded={pop?.kind === 'heater' && pop.name === c.name}
+        title={`${c.name}: ${c.now} °C, ${c.target ? `target ${c.target}C` : 'off'}; click to set a target`}
+        onclick={() => toggle({ kind: 'heater', name: c.name })}
+      >
         <span class="swatch" style:background={c.color} aria-hidden="true"></span>
         <span class="hname">{c.name}</span>
         <span class="mono val"><span data-testid="heater-now">{c.now}</span>{#if c.target}<span class="target sep" data-testid="heater-target">/ {c.target}</span>{:else}<span class="target">°</span>{/if}</span>
-      </span>
+      </button>
     {/each}
   </div>
 
@@ -113,7 +160,7 @@
         <PencilIcon class="size-4" aria-hidden="true" /><span class="etext">Edit layout</span>
       </button>
     {/if}
-    <SettingsMenu {theme} {prefs} />
+    <SettingsMenu {theme} {prefs} bind:trigger={menuEl} onsettings={() => toggle({ kind: 'settings' })} />
     {#if loggedIn}
       <button
         class="icon-btn"
@@ -139,6 +186,26 @@
     <span class="long">Emergency stop</span><span class="short">Stop</span>
   </button>
 </header>
+
+<!-- The popover's header line: the panel's own, and "values not live"
+     as the panel frame shows it (the popover has no frame). -->
+{#snippet popHead()}
+  {#if popAside}{@render popAside()}{/if}
+  {#if !app.panelsLive}<span class="pstale" role="status" title={app.staleWhy ?? ''} data-testid="pop-stale">values not live</span>{/if}
+{/snippet}
+{#if pop?.kind === 'machine'}
+  <Popout anchor={pillEl} label="Machine" title="Machine" onclose={() => (pop = null)} testid="machine-pop" width={440}>
+    {#snippet aside()}{@render popHead()}{/snippet}
+    <PanelHost {app} type="machine" options={{ popover: true }} onaside={(s) => (popAside = s)} />
+  </Popout>
+{:else if pop?.kind === 'heater'}
+  <Popout anchor={chipAnchor(pop.name)} label="Temperatures" title="Temperatures" onclose={() => (pop = null)} testid="heater-pop" width={480}>
+    {#snippet aside()}{@render popHead()}{/snippet}
+    <PanelHost {app} type="temperatures" options={{ popover: true, focus: pop.name }} onaside={(s) => (popAside = s)} />
+  </Popout>
+{:else if pop?.kind === 'settings'}
+  <Settings {theme} {prefs} {layouts} {layoutTab} anchor={menuEl} onclose={() => (pop = null)} />
+{/if}
 
 <style>
   .bar {
@@ -201,6 +268,23 @@
     min-width: 0;
     max-width: 34ch;
     flex: 0 1 auto;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .pill:disabled {
+    cursor: default;
+  }
+  .pill:hover:not(:disabled),
+  .pill[aria-expanded='true'] {
+    border-color: color-mix(in srgb, var(--tone, var(--accent)) 70%, var(--border));
+  }
+  .pst {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s2);
+    min-width: 0;
   }
   .pill.tinted {
     background: color-mix(in srgb, var(--tone) var(--tint), var(--surface));
@@ -259,6 +343,18 @@
     gap: 6px;
     white-space: nowrap;
     flex: none;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 3px 6px;
+    cursor: pointer;
+  }
+  .chip:hover,
+  .chip[aria-expanded='true'] {
+    border-color: var(--border);
+    background: var(--surface-2);
   }
   .swatch {
     width: 8px;
@@ -437,5 +533,14 @@
     .estop {
       padding: 0 12px;
     }
+  }
+  .pstale {
+    font-size: 11px;
+    padding: 1px 7px;
+    margin-left: 6px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--warn) 50%, var(--border));
+    color: color-mix(in srgb, var(--warn) var(--tone-ink), var(--text));
+    white-space: nowrap;
   }
 </style>

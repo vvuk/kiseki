@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import fixture from '../api/fixture.json';
 import { ApiClient } from '../api/client';
-import { ALL, delta, jobObj, LIST, serve } from '../api/objects-testkit';
+import { ALL, delta, jobObj, LIST, pick, serve } from '../api/objects-testkit';
 import type { JobStatus, ObjectValue } from '../api/types';
 import { FakeSocket } from '../calibration/testkit';
 import { Auth, type Fetch } from '../auth.svelte';
@@ -28,6 +28,13 @@ const routes: Route[] = [
   { path: '/control', label: 'Control', component: ActivityIcon, icon: ActivityIcon },
   { path: '/calibration', label: 'Calibration', component: ActivityIcon, icon: ActivityIcon },
 ];
+// jsdom has no ResizeObserver (the popovers' panels measure themselves).
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
+
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mounted: { c: object; app: App }[] = [];
@@ -404,5 +411,188 @@ describe('Shell', () => {
     const { q } = await shell();
     expect(q('printer-name')!.textContent).toBe(fixture.hello.printer);
     expect(q('heater-chips')!.querySelector('[data-testid="printer-name-narrow"]')!.textContent).toBe(fixture.hello.printer);
+  });
+});
+
+// Stage 2 part B: the top bar's popovers (the state pill opens Machine,
+// a heater chip opens that heater's Temperatures row with its target
+// focused), the settings, and the fault banner's Recover. A popover is
+// not modal: the emergency stop stays one click.
+describe('top bar popovers and settings', () => {
+  const acts = (s: FakeSocket) => s.sent.filter((r) => !/^(objects|state|subscribe|unsubscribe|macros|files|job\.objects|hello|auth)/.test(r.method));
+
+  it('the state pill opens and closes the machine popover; the stop still works', async () => {
+    const { q, s } = await shell({ objects: faulted() });
+    const pill = q('state-pill')!;
+    expect(pill.getAttribute('aria-expanded')).toBe('false');
+    pill.click();
+    await tick();
+    flushSync();
+    expect(pill.getAttribute('aria-expanded')).toBe('true');
+    const pop = q('machine-pop')!;
+    expect(pop.getAttribute('role')).toBe('dialog');
+    expect(pop.getAttribute('aria-modal')).toBe('false');
+    expect(pop.querySelector('[data-testid="machine-recover"]')).not.toBeNull();
+    expect(pop.querySelector('[data-testid="machine-more"]')).toBeNull();
+    // One click on the stop while it is open: one estop.
+    q('estop')!.click();
+    expect(s.sent.filter((r) => r.method === 'estop')).toHaveLength(1);
+    // Escape closes and gives the focus back to the pill.
+    pop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await tick();
+    flushSync();
+    expect(q('machine-pop')).toBeNull();
+    expect(document.activeElement).toBe(pill);
+  });
+
+  // Review finding 6: the popover has no frame; it says "values not
+  // live" itself.
+  it('a popover shows "values not live" while the state is not live', async () => {
+    const { q, s } = await shell({ objects: faulted() });
+    q('state-pill')!.click();
+    await tick();
+    flushSync();
+    expect(q('machine-pop')).not.toBeNull();
+    // Its wider subscription not answered yet: not live, said.
+    expect(q('pop-stale')!.textContent).toBe('values not live');
+    const sub = s.sent.filter((r) => r.method === 'objects.subscribe').at(-1)!;
+    s.push({ id: sub.id, result: { seq: 20, generation: LIST.generation, objects: pick(ALL as Record<string, ObjectValue>, (sub.params as { select: Record<string, string[] | null> }).select) } });
+    for (let i = 0; i < 4; i++) await tick();
+    flushSync();
+    expect(q('pop-stale')).toBeNull();
+    s.close();
+    await tick();
+    flushSync();
+    expect(q('machine-pop')).not.toBeNull();
+    expect(q('pop-stale')!.textContent).toBe('values not live');
+  });
+
+  // Review finding 12: the second chip, so that focusing the first field
+  // does not pass for focusing the chip's own.
+  it("the second heater's chip focuses that heater's target field", async () => {
+    // A daemon with two heaters: the list and the values have both.
+    const hotend = { ...ALL['heaters.bed'], temp: 210.04, target: 0 } as unknown as ObjectValue;
+    const all = ALL as Record<string, ObjectValue>;
+    LIST.objects.push({ id: 'heaters.hotend', kind: 'heater' } as never);
+    all['heaters.hotend'] = hotend;
+    try {
+      const { q, qa, s } = await shell();
+      qa('heater-chip').find((c) => c.dataset.heater === 'hotend')!.click();
+      await tick();
+      const sub = s.sent.filter((r) => r.method === 'objects.subscribe').at(-1)!;
+      s.push({ id: sub.id, result: { seq: 30, generation: LIST.generation, objects: pick(all, (sub.params as { select: Record<string, string[] | null> }).select) } });
+      for (let i = 0; i < 4; i++) await tick();
+      flushSync();
+      const pop = q('heater-pop')!;
+      expect(pop.querySelector('[data-testid="heater-bed-target"]')).not.toBeNull();
+      expect(document.activeElement).toBe(pop.querySelector('[data-testid="heater-hotend-target"]'));
+    } finally {
+      LIST.objects.pop();
+      delete all['heaters.hotend'];
+    }
+  });
+
+  it('a heater chip opens the temperatures rows with its target field focused', async () => {
+    const { q, qa, s } = await shell();
+    const chip = qa('heater-chip').find((c) => c.dataset.heater === 'bed')!;
+    chip.click();
+    await tick();
+    // The popover's panel widens the subscription: answer it.
+    const sub = s.sent.filter((r) => r.method === 'objects.subscribe').at(-1)!;
+    s.push({ id: sub.id, result: { seq: 20, generation: LIST.generation, objects: pick(ALL as Record<string, ObjectValue>, (sub.params as { select: Record<string, string[] | null> }).select) } });
+    for (let i = 0; i < 4; i++) await tick();
+    flushSync();
+    const pop = q('heater-pop')!;
+    expect(pop).not.toBeNull();
+    const field = pop.querySelector<HTMLInputElement>('[data-testid="heater-bed-target"]')!;
+    expect(document.activeElement).toBe(field);
+    // The popover is the basic rows only: no chart.
+    expect(pop.querySelector('canvas, [data-testid="temp-chart"]')).toBeNull();
+    // A click outside closes it, sending nothing.
+    q('page')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    flushSync();
+    expect(q('heater-pop')).toBeNull();
+    expect(acts(s).filter((r) => r.method !== 'estop')).toEqual([]);
+  });
+
+  it('the fault banner recovers with one request', async () => {
+    const { q, s } = await shell({ objects: faulted() });
+    expect(q('banner-fault')!.textContent).toMatch(/Recover/);
+    q('banner-recover')!.click();
+    q('banner-recover')!.click();
+    expect(s.sent.filter((r) => r.method === 'machine.recover')).toHaveLength(1);
+  });
+
+  it('the settings store each question, the slider lock and the tabs', async () => {
+    const { q, prefs, target } = await shell();
+    const t = q('settings-menu')!;
+    t.focus();
+    t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await tick();
+    flushSync();
+    document.body.querySelector<HTMLElement>('[data-testid="open-settings"]')!.click();
+    await tick();
+    flushSync();
+    const set = q('settings')!;
+    expect(set).not.toBeNull();
+    for (const k of ['cancel', 'delete', 'exclude', 'allOff', 'machine'] as const) {
+      const box = target.querySelector<HTMLInputElement>(`[data-testid="confirm-${k}"]`)!;
+      expect(box.checked).toBe(true);
+      box.checked = false;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+      flushSync();
+      expect(prefs.confirm(k)).toBe(false);
+    }
+    expect(localStorage.getItem('kiseki.confirm.alloff')).toBe('off');
+    expect(new Prefs().confirm('delete')).toBe(false);
+    expect(new Prefs().confirm('cancel')).toBe(false);
+    q('lock-on')!.click();
+    flushSync();
+    expect(prefs.sliderLock).toBe('on');
+    expect(q('lock-now')!.textContent).toBe('Sliders are locked here.');
+    expect(new Prefs().sliderLock).toBe('on');
+    q('set-tabs-top')!.click();
+    flushSync();
+    expect(q('shell')!.dataset.tabs).toBe('top');
+    // Sticky: a click elsewhere leaves it open; its close button closes it.
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    flushSync();
+    expect(q('settings')).not.toBeNull();
+    q('settings-close')!.click();
+    flushSync();
+    expect(q('settings')).toBeNull();
+  });
+
+  // Review notes 14 and 15: the typed lines can be cleared; another
+  // tab's change of a setting is followed.
+  it('the settings clear the console history and follow another tab', async () => {
+    localStorage.setItem('kiseki.console.history', JSON.stringify(['G28', 'M104 S200']));
+    const { q, prefs } = await shell();
+    const t = q('settings-menu')!;
+    t.focus();
+    t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await tick();
+    flushSync();
+    document.body.querySelector<HTMLElement>('[data-testid="open-settings"]')!.click();
+    await tick();
+    flushSync();
+    expect(q('history-count')!.textContent).toBe('2 kept in this browser.');
+    q('set-clear-history')!.click();
+    flushSync();
+    expect(localStorage.getItem('kiseki.console.history')).toBeNull();
+    expect(q('history-count')!.textContent).toBe('None kept.');
+    expect(prefs.confirm('delete')).toBe(true);
+    localStorage.setItem('kiseki.confirm.delete', 'off');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'kiseki.confirm.delete' }));
+    expect(prefs.confirm('delete')).toBe(false);
+  });
+
+  it('settings read damaged storage as the safe defaults', () => {
+    localStorage.setItem('kiseki.confirm.cancel', 'nonsense');
+    localStorage.setItem('kiseki.sliderlock', '{"x":1}');
+    const p = new Prefs();
+    expect(p.confirm('cancel')).toBe(true);
+    expect(p.confirm('exclude')).toBe(true);
+    expect(p.sliderLock).toBe('auto');
   });
 });

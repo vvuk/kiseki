@@ -5,24 +5,27 @@
 -->
 
 <script lang="ts">
-  // The top bar's menu: the colour scheme and where the tabs are. Each
-  // choice is kept in this browser only.
+  // The top bar's quick menu: the colour scheme and where the tabs are
+  // (also in the settings), and "All settings…". Each choice is kept in
+  // this browser only.
   import SunMoonIcon from '@lucide/svelte/icons/sun-moon';
+  import SettingsIcon from '@lucide/svelte/icons/settings';
   import SunIcon from '@lucide/svelte/icons/sun';
   import MoonIcon from '@lucide/svelte/icons/moon';
   import * as Menu from '$lib/ui/dropdown-menu';
   import { SCHEME_NAMES, type SchemeChoice, type Theme } from '../theme.svelte';
   import type { Prefs, TabsAt } from './prefs.svelte';
 
-  let { theme, prefs }: { theme: Theme; prefs: Prefs } = $props();
+  let { theme, prefs, onsettings, trigger = $bindable(null) }: { theme: Theme; prefs: Prefs; onsettings?: () => void; trigger?: HTMLElement | null } = $props();
 
   const SchemeIcon = $derived(theme.choice === 'system' ? SunMoonIcon : theme.scheme === 'dark' ? MoonIcon : SunIcon);
 </script>
 
 <Menu.Root>
   <Menu.Trigger
+    bind:ref={trigger}
     class="inline-flex h-(--control-h) items-center gap-1.5 rounded-md border border-border bg-transparent px-2.5 text-[13px] font-medium text-text-2 hover:bg-surface-2 hover:text-text aria-expanded:bg-surface-2"
-    aria-label="Settings: colour scheme and tabs"
+    aria-label="Settings: colour scheme, tabs, all settings"
     data-testid="settings-menu"
   >
     <SchemeIcon class="size-4" aria-hidden="true" />
@@ -44,5 +47,9 @@
       <Menu.RadioItem value="left" data-testid="tabs-left">On the left</Menu.RadioItem>
       <Menu.RadioItem value="top" data-testid="tabs-top">Along the top</Menu.RadioItem>
     </Menu.RadioGroup>
+    {#if onsettings}
+      <Menu.Separator />
+      <Menu.Item onSelect={() => onsettings?.()} data-testid="open-settings"><SettingsIcon aria-hidden="true" />All settings…</Menu.Item>
+    {/if}
   </Menu.Content>
 </Menu.Root>

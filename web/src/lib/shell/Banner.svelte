@@ -17,6 +17,7 @@
   import XIcon from '@lucide/svelte/icons/x';
   import { clock } from '../monitor/format';
   import type { ConfigObj, DaemonObj, MachineObj } from '../api/types';
+  import { machineReasons, stateWhy } from '../control/controls';
   import type { App } from './app.svelte';
 
   let { app }: { app: App } = $props();
@@ -25,6 +26,9 @@
   const faulted = $derived(app.summary === 'faulted');
   // The config's errors and the daemon's last error: only while live.
   const config = $derived(app.live ? app.objs.get<ConfigObj>('config') : null);
+  // Recover: the Machine panel's request and rule.
+  const daemon = $derived(app.objs.get<DaemonObj>('daemon'));
+  const recoverWhy = $derived(machineReasons(stateWhy(app), app.summary, daemon?.queue_running, daemon?.queue_pending).recover);
   const lastError = $derived(app.live ? (app.objs.get<DaemonObj>('daemon')?.last_error ?? null) : null);
 </script>
 
@@ -57,8 +61,17 @@
       <b>Faulted:</b> {machine?.reason ?? 'no reason given'}. Heaters are off and every device is halted.
       {#if machine?.release_in_s != null}The motors are released in {clock(machine.release_in_s)}.{/if}
       {#if machine?.fault_released}The motors are released.{/if}
-      Nothing recovers by itself: fix the cause, then Recover (the Machine panel).
+      Nothing recovers by itself: fix the cause, then Recover.
     </span>
+    <button
+      class="act"
+      disabled={recoverWhy !== null || app.isBusy('machine.recover')}
+      title={recoverWhy ?? 'Clear the fault (its cause fixed); homing is needed again'}
+      onclick={() => {
+        if (recoverWhy === null && !app.isBusy('machine.recover')) void app.run('machine.recover', {});
+      }}
+      data-testid="banner-recover">Recover</button
+    >
   </p>
 {/if}
 {#if config && !config.ok}
@@ -107,6 +120,25 @@
   }
   .banner.fault {
     --tone: var(--state-fault);
+  }
+  .act {
+    flex: none;
+    align-self: center;
+    height: 30px;
+    padding: 0 14px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--state-fault);
+    background: var(--state-fault);
+    color: #fff;
+    font: 600 13px var(--font);
+    cursor: pointer;
+  }
+  .act:disabled {
+    background: transparent;
+    color: var(--text-3);
+    border-style: dashed;
+    border-color: var(--border);
+    cursor: not-allowed;
   }
   .banner.warn {
     --tone: var(--state-warn);
