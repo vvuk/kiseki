@@ -114,8 +114,12 @@ listened. Warns when the last reset was the hardware watchdog.")]
     /// Reboot into the bootloader and print the flashing command
     #[command(long_about = "\
 Reboot the device into its bootloader (Katapult over USB or CAN, or the RP2040 ROM's USB drive) \
-and print the flashing command. Refused while a motor moves, and for a bootloader without \
-software entry (SD card: flash from the card at power on).")]
+and print the flashing command. Works on an image of another schema too (the bootloader \
+request is frozen across schemas; a notice names both hashes and that its state is not read: \
+the reset releases the drivers, so support the axes). On CAN it prints the Katapult \
+UUID when the image answers the chip-id message; an older image's UUID comes from the Katapult \
+query. Refused while a motor moves, and for a bootloader without software entry (SD card: \
+flash from the card at power on).")]
     Bootloader,
     /// Estimate the clock offset and rate
     Clock,

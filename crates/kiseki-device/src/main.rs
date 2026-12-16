@@ -44,10 +44,175 @@ use std::time::Duration;
 
 type Res = Result<(), Box<dyn std::error::Error>>;
 
+/// `bootloader` on an image of any schema (K-924): the stable identify,
+/// on CAN the frozen chip id, then the frozen bootloader request. The
+/// lines to print, notices first, and what the chip id told.
+fn bootloader<L: BlockingLink>(
+    c: &mut Client<L>,
+) -> Result<(Vec<String>, Chip), Box<dyn std::error::Error>>
+where
+    L::Error: std::fmt::Debug,
+{
+    let mut out = Vec::new();
+    let id = c.identify_stable()?;
+    if id.schema_hash != SCHEMA_HASH {
+        out.push(
+            kiseki_term::notice(format!(
+                "`{}` runs an image on another schema ({:#018x}, this host {SCHEMA_HASH:#018x}): sending the bootloader request, which every schema shares; \
+                 its state is not read, and the reset releases its drivers (an unbraked Z drops): support the axes",
+                id.device_id, id.schema_hash
+            ))
+            .to_string(),
+        );
+    }
+    // The link the image was built for, from its build hash's must-match
+    // word (no Describe on another schema).
+    let link = kiseki_board::build_word::Word::decode(id.build_hash).map(|w| w.link);
+    // Read before the request: the board leaves the link with it.
+    let chip = if link == Some(kiseki_board::build_word::LinkCode::Can) {
+        match c.chip_id_stable() {
+            Ok(ch) if ch.uid_hash != 0 => Chip::Uuid(identity::katapult_can_uuid(ch.uid_hash)),
+            Ok(_) => Chip::NoUid,
+            Err(kiseki_host::HostError::Wire(_)) => Chip::NoMessage,
+            Err(e) => Chip::Unread(e.to_string()),
+        }
+    } else {
+        Chip::NoUid
+    };
+    let r = c.request::<BootloaderEnterEp>(&BootloaderEnter {
+        magic: BOOTLOADER_MAGIC,
+    });
+    let kind = match r {
+        Ok(Ok(ack)) => {
+            out.push(format!(
+                "device accepted: resetting into {:?} in {} ms; it leaves the link now",
+                ack.kind, ack.reboot_after_ms
+            ));
+            Some(ack.kind)
+        }
+        Ok(Err(BootloaderError::NotSupported)) => {
+            return Err(
+                "refused: this image's bootloader cannot be entered from the application \
+                 (e.g. sd-card: flash from the SD card at power on; see fw/README.md)"
+                    .into(),
+            );
+        }
+        Ok(Err(BootloaderError::MotorsMoving)) => {
+            return Err("refused: a motor stream is running or queued; `halt` first".into());
+        }
+        Ok(Err(BootloaderError::BadMagic)) => {
+            return Err("refused: bad magic (host and firmware disagree on the protocol)".into());
+        }
+        Err(e @ kiseki_host::HostError::Wire(_)) => {
+            return Err(format!(
+                "the image does not know the bootloader request ({e}): it is older than the request (2026-12-03)"
+            )
+            .into());
+        }
+        Err(e) => {
+            // The board resets right after its reply, so the reply can be
+            // lost; not an error by itself.
+            out.push(
+                kiseki_term::notice(format!(
+                    "no reply to the bootloader request ({e}); it may be resetting"
+                ))
+                .to_string(),
+            );
+            None
+        }
+    };
+    out.extend(next_hints(kind, link, &chip));
+    Ok((out, chip))
+}
+
+/// What the chip id told before a bootloader request on CAN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Chip {
+    /// The chip's Katapult CAN UUID (from `kiseki/chip-id`).
+    Uuid([u8; 6]),
+    /// Not on CAN, or the chip has no unique id.
+    NoUid,
+    /// The image is older than `kiseki/chip-id`.
+    NoMessage,
+    /// The chip id could not be read.
+    Unread(String),
+}
+
+/// The "next:" lines after a bootloader request: `kind` the bootloader the
+/// board said it resets into (`None`: no reply), `link` the link its image
+/// was built for.
+fn next_hints(
+    kind: Option<BootloaderKind>,
+    link: Option<kiseki_board::build_word::LinkCode>,
+    chip: &Chip,
+) -> Vec<String> {
+    use kiseki_board::build_word::LinkCode;
+    let on_can = link == Some(LinkCode::Can);
+    match kind {
+        Some(BootloaderKind::Katapult) | None if on_can => {
+            // Katapult speaks its own CAN protocol and addresses nodes by
+            // its own UUID (docs/katapult-interface.md); its CAN bit rate is
+            // fixed when Katapult is built and must equal the bus rate.
+            let uuid = match chip {
+                Chip::Uuid(u) => u.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                _ => "<UUID>".into(),
+            };
+            let mut v = vec![format!(
+                "next: wait ~1 s, then\n  cargo fw flash --config <printer config> --device <name> --katapult-uuid {uuid} --yes"
+            )];
+            match chip {
+                Chip::Uuid(_) => v.push(format!("  (Katapult CAN UUID {uuid}, from the chip id)")),
+                Chip::NoMessage => v.push(
+                    "  the image has no chip-id message, so its UUID is not known here: the Katapult query lists the \
+                     nodes waiting on the interface (`python3 flashtool.py -i <IFNAME> -q`, Katapult's tool); \
+                     the board is the one that was not there before"
+                        .into(),
+                ),
+                Chip::NoUid => v.push(
+                    "  the chip reports no unique id: the Katapult query lists the waiting nodes \
+                     (`python3 flashtool.py -i <IFNAME> -q`)"
+                        .into(),
+                ),
+                Chip::Unread(e) => v.push(format!(
+                    "  the chip id could not be read ({e}): the Katapult query lists the waiting nodes \
+                     (`python3 flashtool.py -i <IFNAME> -q`)"
+                )),
+            }
+            v
+        }
+        Some(BootloaderKind::RomUsb) => vec![
+            // RP2040 ROM: BOOTSEL mode, a USB drive taking UF2.
+            "next: wait ~2 s for the RPI-RP2 USB drive (BOOTSEL mode, USB 2e8a:0003), then\n  \
+             cargo fw flash --config <printer config> --device <name>   # writes the UF2 over PICOBOOT\n  \
+             (or: cargo fw build --test-config fw/test-configs/eddy-usb.kdl, then copy the .uf2 it names to /media/$USER/RPI-RP2/)"
+                .into(),
+        ],
+        Some(BootloaderKind::Katapult) => vec![
+            "next: wait ~2 s, find Katapult (USB 1d50:6177) in /dev/serial/by-id/, then\n  \
+             cargo fw flash --config <printer config> --device <name> --port /dev/serial/by-id/usb-katapult_<...>-if00 --yes"
+                .into(),
+        ],
+        // The reply was lost: the board may be resetting all the same.
+        None if link == Some(LinkCode::Usb) => vec![
+            "next: if it reset into Katapult: wait ~2 s, find Katapult (USB 1d50:6177) in /dev/serial/by-id/, then\n  \
+             cargo fw flash --config <printer config> --device <name> --port /dev/serial/by-id/usb-katapult_<...>-if00 --yes"
+                .into(),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 fn run<L: BlockingLink>(c: &mut Client<L>, cmd: &Cmd, schema_dir: &str) -> Res
 where
     L::Error: std::fmt::Debug,
 {
+    if matches!(cmd, Cmd::Bootloader) {
+        // On any schema: the stable identify and the frozen request (K-924).
+        for l in bootloader(c)?.0 {
+            kiseki_term::outln!("{l}");
+        }
+        return Ok(());
+    }
     let info = c.identify()?;
     let caps = info.caps;
     match cmd {
@@ -109,55 +274,8 @@ where
                 }
             }
         }
-        Cmd::Bootloader => match c.request::<BootloaderEnterEp>(&BootloaderEnter {
-            magic: BOOTLOADER_MAGIC,
-        })? {
-            Ok(ack) => {
-                kiseki_term::outln!(
-                    "device accepted: resetting into {:?} in {} ms; it leaves the link now",
-                    ack.kind,
-                    ack.reboot_after_ms
-                );
-                if ack.kind == BootloaderKind::Katapult && info.link == LinkKind::Can {
-                    // Katapult speaks its own CAN protocol and addresses nodes
-                    // by its own UUID (docs/katapult-interface.md); its CAN
-                    // bit rate is fixed when Katapult is built and must equal
-                    // the bus rate (1 Mbit/s by default).
-                    kiseki_term::outln!(
-                        "next: wait ~1 s, then (Katapult's flashtool, same interface)\n  \
-                         python3 flashtool.py -i <IFNAME> -q          # lists Katapult nodes and their UUIDs\n  \
-                         python3 flashtool.py -i <IFNAME> -u <UUID> -f fw/kiseki.bin"
-                    );
-                } else if ack.kind == BootloaderKind::RomUsb {
-                    // RP2040 ROM: BOOTSEL mode, a USB drive taking UF2.
-                    kiseki_term::outln!(
-                        "next: wait ~2 s for the RPI-RP2 USB drive (BOOTSEL mode, USB 2e8a:0003), then\n  \
-                         cargo fw flash --config <printer config> --device <name>   # writes the UF2 over PICOBOOT\n  \
-                         (or: cargo fw build --test-config fw/test-configs/eddy-usb.kdl, then copy the .uf2 it names to /media/$USER/RPI-RP2/)"
-                    );
-                } else if ack.kind == BootloaderKind::Katapult {
-                    kiseki_term::outln!(
-                        "next: wait ~2 s, find Katapult (USB 1d50:6177) in /dev/serial/by-id/, then\n  \
-                         python3 flashtool.py -d /dev/serial/by-id/usb-katapult_<...>-if00 -f fw/kiseki.bin"
-                    );
-                }
-            }
-            Err(BootloaderError::NotSupported) => {
-                return Err(
-                    "refused: this image's bootloader cannot be entered from the application \
-                     (e.g. sd-card: flash from the SD card at power on; see fw/README.md)"
-                        .into(),
-                );
-            }
-            Err(BootloaderError::MotorsMoving) => {
-                return Err("refused: a motor stream is running or queued; `halt` first".into());
-            }
-            Err(BootloaderError::BadMagic) => {
-                return Err(
-                    "refused: bad magic (host and firmware disagree on the protocol)".into(),
-                );
-            }
-        },
+        // Answered above, before the schema check.
+        Cmd::Bootloader => {}
         Cmd::Clock => {
             let mut m = ClockModel::new(caps.tick_rate_hz, &c.clock().clone());
             for _ in 0..50 {
@@ -1361,6 +1479,120 @@ mod led_cmd_tests {
         assert!(
             e.contains("locked out until it is reset") && e.contains("dead-man gate closed"),
             "{e}"
+        );
+    }
+
+    /// K-924: `bootloader` on a device whose image has another schema (and,
+    /// first, none of the chip-id message): no schema refusal, a notice
+    /// with both hashes, the frozen request accepted, the device leaves.
+    #[test]
+    fn bootloader_on_another_schema_is_sent() {
+        use kiseki_board::build_word::LinkCode;
+        let uuid = identity::katapult_can_uuid(identity::uid_hash(&[1, 2, 3, 4]));
+        let hex: String = uuid.iter().map(|b| format!("{b:02x}")).collect();
+        for chip_id in [true, false] {
+            let clock = kiseki_time::World::new(7);
+            let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
+            let mut cfg = SimConfig::default();
+            cfg.resources.schema_hash = SCHEMA_HASH ^ 1;
+            cfg.resources.chip_id = chip_id;
+            // An EBB36 CAN image's build word: the chip id is read first.
+            cfg.resources.board_hash = 0x0078_0885_0bad_0001;
+            cfg.unique_id = vec![1, 2, 3, 4];
+            let sim = spawn_virtual(CanLink::with_clock(d, 0x101, 0x100, clock.clone()), cfg);
+            let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
+            assert!(c.identify().is_err(), "the schema check refuses the rest");
+            let (lines, chip) = bootloader(&mut c).unwrap();
+            let all = lines.join("\n");
+            assert!(
+                all.contains("another schema")
+                    && all.contains(&format!("{:#018x}", SCHEMA_HASH ^ 1))
+                    && all.contains(&format!("{SCHEMA_HASH:#018x}"))
+                    && all.contains("support the axes")
+                    && all.contains("resetting into Simulated"),
+                "{all}"
+            );
+            // The build word decoded as CAN, so the chip id was asked for;
+            // the hints a Katapult image would print follow from it.
+            let can = Some(LinkCode::Can);
+            let hints = next_hints(Some(BootloaderKind::Katapult), can, &chip).join("\n");
+            if chip_id {
+                assert_eq!(chip, Chip::Uuid(uuid));
+                assert!(
+                    hints.contains(&format!("--katapult-uuid {hex} --yes")),
+                    "{hints}"
+                );
+            } else {
+                assert_eq!(chip, Chip::NoMessage);
+                assert!(
+                    hints.contains("--katapult-uuid <UUID>")
+                        && hints.contains("no chip-id message"),
+                    "{hints}"
+                );
+            }
+            clock.sleep(Duration::from_millis(50));
+            assert!(sim.is_finished(), "chip id {chip_id}: the device left");
+        }
+        // Through the parser too.
+        let clock = kiseki_time::World::new(7);
+        let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
+        let mut cfg = SimConfig::default();
+        cfg.resources.schema_hash = SCHEMA_HASH ^ 1;
+        let sim = spawn_virtual(CanLink::with_clock(d, 0x101, 0x100, clock.clone()), cfg);
+        let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
+        run(&mut c, &cmd(&["bootloader"]), "").unwrap();
+        clock.sleep(Duration::from_millis(50));
+        assert!(sim.is_finished());
+    }
+
+    /// An image older than the bootloader request (2026-12-03): the
+    /// unknown-key reply is an error naming the date; the device stays.
+    #[test]
+    fn bootloader_on_an_image_older_than_the_request() {
+        let clock = kiseki_time::World::new(7);
+        let (h, d) = kiseki_link::vlink::can_pair(&clock, 5);
+        let mut cfg = SimConfig::default();
+        cfg.resources.schema_hash = SCHEMA_HASH ^ 1;
+        cfg.resources.chip_id = false;
+        cfg.resources.bootloader_request = false;
+        cfg.resources.board_hash = 0x0078_0885_0bad_0001;
+        let sim = spawn_virtual(CanLink::with_clock(d, 0x101, 0x100, clock.clone()), cfg);
+        let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
+        let e = bootloader(&mut c).unwrap_err().to_string();
+        assert!(
+            e.contains("does not know the bootloader request") && e.contains("2026-12-03"),
+            "{e}"
+        );
+        clock.sleep(Duration::from_millis(50));
+        assert!(!sim.is_finished());
+    }
+
+    /// The hints after a bootloader request on CAN: the UUID from the chip
+    /// id, else the Katapult query; a lost reply is no error.
+    #[test]
+    fn bootloader_hints_on_can() {
+        use kiseki_board::build_word::LinkCode;
+        let can = Some(LinkCode::Can);
+        let u = [0x75, 0x72, 0xa3, 0x17, 0x3e, 0xe8];
+        let h = next_hints(Some(BootloaderKind::Katapult), can, &Chip::Uuid(u)).join("\n");
+        assert!(h.contains("--katapult-uuid 7572a3173ee8"), "{h}");
+        let h = next_hints(Some(BootloaderKind::Katapult), can, &Chip::NoMessage).join("\n");
+        assert!(
+            h.contains("--katapult-uuid <UUID>")
+                && h.contains("no chip-id message")
+                && h.contains("-q"),
+            "{h}"
+        );
+        let h = next_hints(None, can, &Chip::NoMessage).join("\n");
+        assert!(h.contains("--katapult-uuid"), "{h}");
+        let h = next_hints(None, Some(LinkCode::Usb), &Chip::NoUid).join("\n");
+        assert!(
+            h.contains("if it reset into Katapult") && h.contains("--port"),
+            "{h}"
+        );
+        assert!(next_hints(None, None, &Chip::NoUid).is_empty());
+        assert!(
+            next_hints(Some(BootloaderKind::RomUsb), None, &Chip::NoUid)[0].contains("RPI-RP2")
         );
     }
 

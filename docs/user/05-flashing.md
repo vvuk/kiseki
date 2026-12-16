@@ -895,9 +895,15 @@ python3 flashtool.py -i can0 -q                      # list waiting boards
 python3 flashtool.py -i can0 -u <UUID> -f kiseki.bin
 ```
 
-`bootloader` is refused while a motor is moving. Other ways into Katapult
-are a double press of reset (if Katapult was built with that option) and
-the 1200-baud touch (`stty -F "$DEV" 1200`).
+`bootloader` is refused while a motor is moving. It works on an image of
+another schema too, with a notice naming both schema hashes (its state
+is not read there: the reset releases the drivers, so support the axes).
+On CAN it prints the board's Katapult UUID when the image answers the
+chip-id message; for an older image, `flashtool.py -i can0 -q` lists the
+waiting nodes, and the board is the one that was not there before. Other ways
+into Katapult are a double press of reset (if Katapult was built with that
+option and the board has a reset button) and, over USB, the 1200-baud
+touch (`stty -F "$DEV" 1200`).
 
 ## What a healthy boot looks like
 
