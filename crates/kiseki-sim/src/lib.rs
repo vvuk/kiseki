@@ -138,6 +138,46 @@ pub fn firmware_step_limit(
         .and_then(|n| u8::try_from(n).ok())
 }
 
+/// The step limit and the motion tick rate (Hz) of the STM32 firmware for
+/// `device` with step output `output` and the motors of `unavailable` not
+/// driven: the limit as [`firmware_step_limit`] (precise-interrupt:
+/// `step_interval::g0_timed`, which that function leaves to the
+/// simulator), the tick as the firmware's `motion::MOTION_HZ` (G0 burst
+/// 10 kHz, H7 burst and precise-dma 20 kHz, G0 timed 5 kHz, H7
+/// precise-ring 10 kHz). `None` for a chip or output the firmware does
+/// not build. `ks-printer check`'s motor group notes.
+pub fn firmware_rate(
+    device: &kiseki_board::Device<'_>,
+    unavailable: u8,
+    output: SimStepOutput,
+) -> Option<(u8, u32)> {
+    let h7 = firmware_is_h7(device)?;
+    let period = match output {
+        SimStepOutput::Burst if h7 => kiseki_fw_support::step::H7_BURST_PERIOD,
+        SimStepOutput::Burst => kiseki_fw_support::step::G0_BURST_PERIOD,
+        SimStepOutput::PreciseDma(_) if h7 => kiseki_fw_support::step::H7_BURST_PERIOD,
+        SimStepOutput::PreciseRing(_) if h7 => kiseki_fw_support::step_event_ring::H7_RING_PERIOD,
+        SimStepOutput::PreciseRing(_) | SimStepOutput::PreciseInterrupt(_) if !h7 => {
+            kiseki_fw_support::step_interval::G0_TIMED_PERIOD
+        }
+        _ => return None,
+    };
+    let limit = match output {
+        SimStepOutput::PreciseInterrupt(_) => {
+            let driven = device
+                .board
+                .steppers()
+                .enumerate()
+                .filter(|(i, _)| *i >= 8 || unavailable & (1 << i) == 0)
+                .count() as u32;
+            u8::try_from(kiseki_fw_support::step_interval::g0_timed(driven.max(1)).steps_per_tick)
+                .ok()?
+        }
+        o => firmware_step_limit(device, unavailable, o)?,
+    };
+    Some((limit, 8_000_000 / period))
+}
+
 /// The step output a firmware image for `device` has when a simulated
 /// printer asks for `output`: precise-dma only on an STM32H7, precise-ring
 /// on an STM32G0 or STM32H7 (with that family's model,

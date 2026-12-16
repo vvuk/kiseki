@@ -1716,3 +1716,32 @@ fn the_default_config_lookup() {
     );
     assert_eq!(a.input, "b");
 }
+
+/// `motor-groups` (motor groups slice 4): derived for the precise-ring
+/// Trident's Manta, absent on burst; board mode takes `firmware {
+/// motor-groups }` with precise-ring; the build script's resolver
+/// refuses a group with an unused member before cargo runs.
+#[test]
+fn motor_groups_reach_the_options() {
+    let p = plan_of("configs/printers/trident-manta-ebb36-precise-ring.kdl --device main").unwrap();
+    assert_eq!(p.options.get(OptionKey::MotorGroups), Some("M3+M4+M5"));
+    let p = plan_of("configs/printers/trident-manta-ebb36.kdl --device main").unwrap();
+    assert_eq!(p.options.get(OptionKey::MotorGroups), None);
+    let b = plan_nodes(
+        "btt-manta-m8p-v2.0",
+        &[r#"firmware { step-output "precise-ring"; motor-groups "M3+M4+M5" "M1+M2"; }"#],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        b.options.get(OptionKey::MotorGroups),
+        Some("M1+M2,M3+M4+M5")
+    );
+    let e = plan_nodes(
+        "btt-manta-m8p-v2.0",
+        &[r#"firmware { step-output "precise-ring"; unused-motors "M4"; motor-groups "M3+M4"; }"#],
+        &[],
+    )
+    .unwrap_err();
+    assert!(e.contains("motor `M4` is left unused"), "{e}");
+}

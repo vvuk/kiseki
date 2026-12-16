@@ -73,6 +73,7 @@ option_keys! {
     StatusPin, "status-pin", false;
     SparePins, "spare-pins", false;
     UnusedMotors, "unused-motors", false;
+    MotorGroups, "motor-groups", false;
     SocketModules, "socket-modules", false;
     CommPinIdle, "comm-pin-idle", false;
     HardwarePwm, "hardware-pwm", false;
@@ -1021,6 +1022,22 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
     match key {
         OptionKey::Watchdog => dflt(v.trim(), "on"),
         OptionKey::SparePins | OptionKey::UnusedMotors => list(v),
+        // Groups separated by `,`, members by `+`; whitespace dropped, the
+        // order kept (the resolver refuses any but board order).
+        OptionKey::MotorGroups => {
+            let groups: Vec<String> = v
+                .split(',')
+                .map(|g| {
+                    g.split('+')
+                        .map(str::trim)
+                        .filter(|m| !m.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("+")
+                })
+                .filter(|g| !g.is_empty())
+                .collect();
+            (!groups.is_empty()).then(|| groups.join(","))
+        }
         // Parsed and rendered (`@0` dropped, spaces gone) when it parses;
         // the order is kept (the resolver refuses any but board order).
         OptionKey::SocketModules => match parse_socket_modules(v) {

@@ -961,6 +961,16 @@ fn main() {
         .collect();
     kiseki_fw_support::tables::park_motors(&mut res, &unused)
         .unwrap_or_else(|e| fail(format!("`unused-motors`: board {}: {e}", board.id)));
+    // Motor groups (`motor-groups`): checked, then refused until the
+    // firmware carries them (motor groups slice 4b).
+    if let Some(spec) = opt(OptionKey::MotorGroups) {
+        kiseki_fw_support::tables::motor_groups(&res.motors, &spec)
+            .unwrap_or_else(|e| fail(format!("`motor-groups`: board {}: {e}", board.id)));
+        fail(format!(
+            "`motor-groups \"{spec}\"`: board {}: motor groups are not built into the firmware yet",
+            board.id
+        ));
+    }
     // The SPI bus only with `spi-bus "<board bus or pins>"` (`cargo
     // fw` derives it from the printer config's `spi-bus` declaration
     // on this device): without it the image never clocks, configures or

@@ -106,43 +106,64 @@ fn same_rate(a: &StepperConfig, b: &StepperConfig) -> bool {
 }
 
 /// The groups of the config, with an error for every grouped role that
-/// breaks a rule. A role whose steppers did not all resolve (unknown,
-/// named twice, or mapped to another role too: errors already reported) is
-/// skipped.
+/// breaks a rule, and the roles with `group=#false` that would form a
+/// valid group (no error for them: [`crate::PrinterConfig::opted_out_groups`]).
+/// A role whose steppers did not all resolve (unknown, named twice, or
+/// mapped to another role too: errors already reported) is skipped.
 pub(crate) fn resolve(
     e: &mut Errs,
     roles: &[RawRole],
     steppers: &[StepperConfig],
     dev_names: &[String],
-) -> Vec<MotorGroupConfig> {
+) -> (Vec<MotorGroupConfig>, Vec<MotorGroupConfig>) {
     let mut out = Vec::new();
+    let mut opted_out = Vec::new();
     for r in roles {
-        if r.steppers.len() < 2 || !r.group {
+        if r.steppers.len() < 2 {
             continue;
         }
-        let mut members: Vec<usize> = Vec::new();
-        for (n, _) in &r.steppers {
-            // A stepper mapped to two roles is that error only.
-            let roles_of = roles
-                .iter()
-                .filter(|q| q.steppers.iter().any(|(m, _)| m == n))
-                .count();
-            match steppers.iter().position(|s| &s.name == n) {
-                Some(i) if roles_of == 1 && !members.contains(&i) => members.push(i),
-                _ => {}
-            }
+        if r.group {
+            out.extend(check(Some(&mut *e), r, roles, steppers, dev_names));
+        } else {
+            opted_out.extend(check(None, r, roles, steppers, dev_names));
         }
-        if members.len() != r.steppers.len() {
-            continue;
+    }
+    (out, opted_out)
+}
+
+/// Role `r` as a motor group, if its steppers form a valid one; each
+/// broken rule reported to `e` when given.
+fn check(
+    mut e: Option<&mut Errs>,
+    r: &RawRole,
+    roles: &[RawRole],
+    steppers: &[StepperConfig],
+    dev_names: &[String],
+) -> Option<MotorGroupConfig> {
+    let mut members: Vec<usize> = Vec::new();
+    for (n, _) in &r.steppers {
+        // A stepper mapped to two roles is that error only.
+        let roles_of = roles
+            .iter()
+            .filter(|q| q.steppers.iter().any(|(m, _)| m == n))
+            .count();
+        match steppers.iter().position(|s| &s.name == n) {
+            Some(i) if roles_of == 1 && !members.contains(&i) => members.push(i),
+            _ => {}
         }
-        let optout = "or add `group=#false` to the role to run them as independent motors";
-        let mut ok = true;
-        // One device.
-        let mut devs: Vec<usize> = members.iter().map(|&i| steppers[i].motor.device).collect();
-        devs.dedup();
-        devs.sort_unstable();
-        devs.dedup();
-        if devs.len() > 1 {
+    }
+    if members.len() != r.steppers.len() {
+        return None;
+    }
+    let optout = "or add `group=#false` to the role to run them as independent motors";
+    let mut ok = true;
+    // One device.
+    let mut devs: Vec<usize> = members.iter().map(|&i| steppers[i].motor.device).collect();
+    devs.sort_unstable();
+    devs.dedup();
+    if devs.len() > 1 {
+        ok = false;
+        if let Some(e) = e.as_deref_mut() {
             let on: Vec<String> = devs
                 .iter()
                 .map(|&d| {
@@ -165,11 +186,13 @@ pub(crate) fn resolve(
                     "a motor group must be on one device: put them on one device, {optout}"
                 )),
             );
-            ok = false;
         }
-        // Equal microsteps per mm.
-        let first = &steppers[members[0]];
-        if members.iter().any(|&i| !same_rate(first, &steppers[i])) {
+    }
+    // Equal microsteps per mm.
+    let first = &steppers[members[0]];
+    if members.iter().any(|&i| !same_rate(first, &steppers[i])) {
+        ok = false;
+        if let Some(e) = e.as_deref_mut() {
             // Rates that print alike but differ (the f64 values of their
             // rotation distances are not exact ratios) say so.
             let short = |s: &StepperConfig| crate::parse::show(s.steps_per_mm());
@@ -209,12 +232,14 @@ pub(crate) fn resolve(
                     "the members of a motor group share one step stream: make their microsteps per mm (full-steps-per-rotation x microsteps / rotation-distance) equal, {optout}"
                 )),
             );
-            ok = false;
         }
-        // Motors 0 to 7.
-        for &i in &members {
-            let s = &steppers[i];
-            if s.motor.index > MAX_MEMBER_INDEX {
+    }
+    // Motors 0 to 7.
+    for &i in &members {
+        let s = &steppers[i];
+        if s.motor.index > MAX_MEMBER_INDEX {
+            ok = false;
+            if let Some(e) = e.as_deref_mut() {
                 e.at(
                     &r.origin,
                     format!(
@@ -223,20 +248,19 @@ pub(crate) fn resolve(
                     ),
                     Some(format!("put it on another motor, {optout}")),
                 );
-                ok = false;
             }
         }
-        if ok {
-            members.sort_by_key(|&i| steppers[i].motor.index);
-            out.push(MotorGroupConfig {
-                role: first.role,
-                device: devs[0],
-                members,
-                origin: r.origin.clone(),
-            });
-        }
     }
-    out
+    if !ok {
+        return None;
+    }
+    members.sort_by_key(|&i| steppers[i].motor.index);
+    Some(MotorGroupConfig {
+        role: first.role,
+        device: devs[0],
+        members,
+        origin: r.origin.clone(),
+    })
 }
 
 /// `a`, `a and b`, `a, b and c`.
@@ -293,7 +317,7 @@ mod tests {
     fn run(steppers: &[StepperConfig]) -> (usize, Vec<String>) {
         let mut e = Errs(Vec::new(), Vec::new());
         let names: Vec<&str> = steppers.iter().map(|s| s.name.as_str()).collect();
-        let g = resolve(&mut e, &[role(&names)], steppers, &["main".into()]);
+        let (g, _) = resolve(&mut e, &[role(&names)], steppers, &["main".into()]);
         (
             g.len(),
             e.0.iter()

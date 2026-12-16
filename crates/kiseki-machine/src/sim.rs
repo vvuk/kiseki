@@ -360,6 +360,176 @@ impl EndstopWiring {
     }
 }
 
+/// `ks-printer check`'s notes on motor groups
+/// (`docs/proposals/motor-groups-proposal.md` section 3; hints, never
+/// errors): a group on a device whose step output does not carry groups
+/// (only precise-ring does) is not used, with the output's rate and, where
+/// the board builds precise-ring, the rates the group would have there;
+/// a role with `group=#false` on a precise-ring device, with its limit as
+/// independent motors and as a group. Rates in steps/s per motor, so
+/// outputs with different motion ticks compare; the limits are the
+/// firmware build's (`kiseki_sim::firmware_rate`,
+/// `kiseki_sim::firmware_grouping_limits`). A device on a simulated board
+/// or link, or a chip the firmware does not build, gets the first note
+/// without rates.
+pub fn motor_group_notes(cfg: &PrinterConfig) -> Vec<String> {
+    use kiseki_sim::SimStepOutput as O;
+    let view = cfg.firmware_view();
+    let at = |o: &kiseki_config::Origin| format!("{}:{}", o.file.display(), o.line);
+    let rate = |l: u8, hz: u32| group_digits(u64::from(l) * u64::from(hz));
+    let tick = |hz: u32| format!("{} us", 1_000_000 / hz.max(1));
+    let mut notes = Vec::new();
+    for (i, d) in cfg.devices.iter().enumerate() {
+        let groups: Vec<&kiseki_config::MotorGroupConfig> =
+            cfg.motor_groups.iter().filter(|g| g.device == i).collect();
+        let opted: Vec<&kiseki_config::MotorGroupConfig> = cfg
+            .opted_out_groups
+            .iter()
+            .filter(|g| g.device == i)
+            .collect();
+        if groups.is_empty() && opted.is_empty() {
+            continue;
+        }
+        let name = d
+            .firmware
+            .step_output
+            .as_ref()
+            .map_or("burst", |s| s.value.as_str());
+        let output = match name {
+            "precise-interrupt" => O::PreciseInterrupt(kiseki_sim::SimTimedSpec::G0),
+            "precise-ring" => O::PreciseRing(kiseki_sim::SimTimedSpec::G0),
+            "precise-dma" => O::PreciseDma(Default::default()),
+            _ => O::Burst,
+        };
+        let ring = O::PreciseRing(kiseki_sim::SimTimedSpec::G0);
+        let resolved = d.board.resolve(&d.choices).ok();
+        let unavailable = image_drivers(&view, i, d, &SimOptions::default())
+            .map(|(_, unused)| {
+                unused
+                    .iter()
+                    .filter_map(|n| d.board.motor_index(n))
+                    .filter(|&m| m < 8)
+                    .fold(0u8, |a, m| a | (1 << m))
+            })
+            .unwrap_or(0);
+        let mask = |g: &kiseki_config::MotorGroupConfig| g.mask(&cfg.steppers);
+        let mut table = [0u8; kiseki_proto::MAX_MOTOR_GROUPS];
+        for (k, g) in groups.iter().enumerate() {
+            if let Some(t) = table.get_mut(k) {
+                *t = mask(g);
+            }
+        }
+        // Every limit-table entry with the groups of `table` (and `extra`).
+        let limits = |extra: Option<u8>| {
+            let mut t = table;
+            if let Some(m) = extra
+                && let Some(slot) = t.iter_mut().find(|s| **s == 0)
+            {
+                *slot = m;
+            }
+            let all = t
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| **m != 0)
+                .fold(0usize, |a, (k, _)| a | (1 << k));
+            let dev = resolved.as_ref()?;
+            // The G0 player writes one STEP port: precise-ring is not
+            // built for a G0 board whose driven STEP pins are on several.
+            if dev.mcu.chip.to_ascii_uppercase().starts_with("STM32G0") {
+                let mut ports: Vec<char> = dev
+                    .board
+                    .steppers()
+                    .enumerate()
+                    .filter(|(m, _)| *m >= 8 || unavailable & (1 << m) == 0)
+                    .filter_map(|(_, (_, s))| s.step.pin.as_str().chars().nth(1))
+                    .collect();
+                ports.sort_unstable();
+                ports.dedup();
+                if ports.len() > 1 {
+                    return None;
+                }
+            }
+            let l = kiseki_sim::firmware_grouping_limits(dev, unavailable, ring, t)?;
+            let (_, hz) = kiseki_sim::firmware_rate(dev, unavailable, ring)?;
+            Some((l[0], l[all], hz))
+        };
+        if name != "precise-ring" {
+            for g in &groups {
+                let n = g.members().len();
+                let mut s = format!(
+                    "kinematics role `{}` ({}): motor group of {n} on device `{}` is not used by step-output \"{name}\"",
+                    g.role.name(),
+                    at(&g.origin),
+                    d.name
+                );
+                let now = resolved
+                    .as_ref()
+                    .and_then(|dev| kiseki_sim::firmware_rate(dev, unavailable, output));
+                if let Some((l, hz)) = now {
+                    s.push_str(&format!(
+                        " ({n} independent schedules, {l} steps per {} tick = {} steps/s per motor)",
+                        tick(hz),
+                        rate(l, hz)
+                    ));
+                }
+                // On precise-ring: every group of the device joined (what
+                // `Ready` runs at), and every group split (the boot
+                // grouping).
+                if let Some((split, joined, hz)) = limits(None) {
+                    s.push_str(&format!(
+                        "; on \"precise-ring\" it would be one schedule: {joined} per {} tick = {} steps/s joined, {} split",
+                        tick(hz),
+                        rate(joined, hz),
+                        rate(split, hz)
+                    ));
+                }
+                notes.push(s);
+            }
+        } else {
+            for g in &opted {
+                // Without any group the image is a plain one: today's
+                // merger and limit (every motor slot a track).
+                let now = if groups.is_empty() {
+                    resolved
+                        .as_ref()
+                        .and_then(|dev| kiseki_sim::firmware_rate(dev, unavailable, ring))
+                } else {
+                    limits(None).map(|(_, joined, hz)| (joined, hz))
+                };
+                let Some((now, hz)) = now else {
+                    continue;
+                };
+                let Some((_, grouped, _)) = limits(Some(mask(g))) else {
+                    continue;
+                };
+                notes.push(format!(
+                    "kinematics role `{}` ({}): group=#false: {} independent schedules on device `{}`, limit {now} per tick ({} steps/s); as a group: {grouped} ({})",
+                    g.role.name(),
+                    at(&g.origin),
+                    g.members().len(),
+                    d.name,
+                    rate(now, hz),
+                    rate(grouped, hz)
+                ));
+            }
+        }
+    }
+    notes
+}
+
+/// `n` with a space between groups of three digits (`340 000`).
+fn group_digits(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (k, c) in s.chars().enumerate() {
+        if k > 0 && (s.len() - k).is_multiple_of(3) {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Device `index`'s image as `cargo fw` builds it from the config:
 /// its socket modules (the `socket-modules` option) and its unused motors
 /// (the `unused-motors` option: the `firmware` node's list and, outside
@@ -1800,6 +1970,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(n >= 7, "{n} devices");
         assert_eq!(spi_modules, 2, "the Octopus's TMC5160 modules were checked");
+    }
+
+    /// `ks-printer check`'s motor group notes (motor groups slice 4): a
+    /// group on burst is unused, with both outputs' rates; none on
+    /// precise-ring, where the group is used; an opted-out role on
+    /// precise-ring gets its limit with and without the group.
+    #[test]
+    fn motor_group_notes_per_output() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let o = kiseki_config::LoadOptions {
+            board_dirs: vec![root.join("configs/boards")],
+            include_dirs: Vec::new(),
+        };
+        let text =
+            std::fs::read_to_string(root.join("configs/printers/trident-manta-ebb36.kdl")).unwrap();
+        let role = "z \"z-front-left\" \"z-rear\" \"z-front-right\"";
+        assert!(text.contains(role));
+        let ring = text.replace(
+            "device \"main\" board=\"btt-manta-m8p-v2.0\" {",
+            "device \"main\" board=\"btt-manta-m8p-v2.0\" {\n    firmware { step-output \"precise-ring\"; }",
+        );
+        let dir = std::env::temp_dir().join(format!("kiseki-mg-notes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let notes = |name: &str, t: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, t).unwrap();
+            motor_group_notes(&PrinterConfig::load(&p, &o).unwrap())
+        };
+        let burst = notes("burst.kdl", &text);
+        assert_eq!(burst.len(), 1, "{burst:?}");
+        assert!(
+            burst[0].starts_with("kinematics role `z` (") && burst[0].contains("burst.kdl:85): "),
+            "{}",
+            burst[0]
+        );
+        assert!(
+            burst[0].ends_with(
+                "motor group of 3 on device `main` is not used by step-output \"burst\" (3 independent schedules, 17 steps per 50 us tick = 340 000 steps/s per motor); on \"precise-ring\" it would be one schedule: 14 per 100 us tick = 140 000 steps/s joined, 30 000 split"
+            ),
+            "{}",
+            burst[0]
+        );
+        assert_eq!(notes("ring.kdl", &ring), Vec::<String>::new());
+        let opted = notes(
+            "opted.kdl",
+            &ring.replace(role, &format!("{role} group=#false")),
+        );
+        assert_eq!(opted.len(), 1, "{opted:?}");
+        assert!(
+            opted[0].ends_with(
+                "group=#false: 3 independent schedules on device `main`, limit 3 per tick (30 000 steps/s); as a group: 14 (140 000)"
+            ),
+            "{}",
+            opted[0]
+        );
+        // On burst an opted-out role gets nothing.
+        let opted_burst = notes(
+            "opted-burst.kdl",
+            &text.replace(role, &format!("{role} group=#false")),
+        );
+        assert_eq!(opted_burst, Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(1000), "1 000");
+        assert_eq!(group_digits(1_234_567), "1 234 567");
     }
 
     /// K-792: the simulated fan named `part` cools exactly the plants of

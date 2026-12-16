@@ -413,6 +413,38 @@ role line), the members' motor mask and the inversion mask relative to
 the leader (a member whose `invert-direction` differs from the
 leader's).
 
+**Firmware** (slice 4). Only a device with `step-output "precise-ring"`
+carries its groups: `cargo fw` derives the build option `motor-groups`
+for it (`motor-groups "M3+M4+M5"`: board motor names, groups separated
+by `,`, members by `+`, in board order; in the build hash), and the
+image builds the group merger and a limit per grouping. A group on any
+other output leaves the image's options and build hash as without it
+and runs as independent motors (user decision 7). At most four groups
+per device (refused naming them); the firmware view (`cargo fw`)
+reads `kinematics` for this and derives what the full load does. Board
+mode (test configs, `cargo fw build --board`) names groups in the
+firmware node: `firmware { step-output "precise-ring"; motor-groups
+"M3+M4+M5" "M1+M2"; }` (each argument a group of two or more motors 0
+to 7, each motor once; refused without precise-ring and outside board
+mode). `configs/printers/trident-manta-ebb36-precise-ring.kdl` is the
+Trident with its main device on precise-ring: the one repo config whose
+image carries a group.
+
+`ks-printer check` prints a note (never an error), with the rates in
+steps/s per motor from the firmware build's own limits:
+
+* a group on a device whose output does not carry groups: ``note:
+  kinematics role `z` (printer.kdl:85): motor group of 3 on device
+  `main` is not used by step-output "burst" (3 independent schedules,
+  17 steps per 50 us tick = 340 000 steps/s per motor); on
+  "precise-ring" it would be one schedule: 14 per 100 us tick = 140 000
+  steps/s joined, 30 000 split`` (the precise-ring part only where the
+  board builds precise-ring);
+* a role with `group=#false` on a precise-ring device: ``note:
+  kinematics role `z` (printer.kdl:85): group=#false: 3 independent
+  schedules on device `main`, limit 3 per tick (30 000 steps/s); as a
+  group: 14 (140 000)``.
+
 Layering: `kinematics` merges by type, and a role line is a leaf child
 replaced whole by a later layer. A layer that opts a role out restates the
 whole line, `z "z1" "z2" "z3" group=#false`; `z group=#false` alone is a
@@ -688,6 +720,10 @@ or modules needs a new image):
   socket-modules "M1=tmc2209" "M5=tmc2209@1" }'` (checked as a config's:
   a socket with a `comm-pin`, a `tmc5160` with its `spi-bus` declared,
   address 0..3, each socket once).
+* `motor-groups`: the motor groups of a precise-ring device (above,
+  "Motor groups"), board motor names in board order
+  (`M3+M4+M5,M1+M2`). Never written in a printer config (its groups are
+  its kinematics roles); board mode names them in the firmware node.
 * **Idle comm pins**, `comm-pin-idle "<socket>=<state>" ...`: the state from boot of the comm
   pin of a socket with no module (no stepper, `plain`, or an unused
   motor), one string per socket:

@@ -191,6 +191,16 @@ pub fn resolve_stm32(
             .unwrap_or(&d.origin);
         fail(o, format!("`unused-motors`: board {}: {e}", d.board.id))
     })?;
+    // Motor groups (precise-ring only, derived): the build script's group
+    // table, refused here with the role's file and line.
+    if let Some((_, v, from)) = derived
+        .options
+        .iter()
+        .find(|(k, _, _)| *k == OptionKey::MotorGroups)
+    {
+        tables::motor_groups(&res.motors, v)
+            .map_err(|e| format!("device `{}`: {from}: board {}: {e}", d.name, d.board.id))?;
+    }
     // precise-dma: at most five ports with STEP or DIR pins of the driven
     // motors, and no hardware PWM or LED chain on its timers (the build
     // script's checks).

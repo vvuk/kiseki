@@ -472,6 +472,18 @@ pub fn assemble(
     sources: Vec<String>,
 ) -> Result<Plan, String> {
     let target = target_of(board)?;
+    // A motor group image's limit follows the grouping in force (its
+    // build-time table): a hand-set bench limit is refused, as by the
+    // firmware build script.
+    if options.get(OptionKey::MotorGroups).is_some()
+        && options.get(OptionKey::StepsPerTickLimit).is_some()
+    {
+        return Err(
+            "`steps-per-tick-limit` with `motor-groups`: a motor group image's limit follows \
+             the grouping in force (its build-time table); build the bench image without groups"
+                .to_string(),
+        );
+    }
     let choices = kiseki_board::build_options::device_choices(&options)?;
     let device = board
         .resolve(&choices)

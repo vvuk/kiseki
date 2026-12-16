@@ -163,8 +163,9 @@ every stepper must be assigned exactly once.
 
 A role with several steppers is a **motor group**: its motors always get
 the same steps, so a device whose step output supports it (only
-`precise-ring`, once its images carry groups) sends them one step
-stream. A group's steppers must be on one device and have the same
+`precise-ring`) sends them one step stream: `cargo fw` builds the group
+into that device's image. `ks-printer check` says when a group is not
+used by its device's step output, with the rates either way. A group's steppers must be on one device and have the same
 microsteps per mm (full steps x microsteps / rotation distance); they may
 differ in `invert-direction`, driver and current. Otherwise the config is
 refused, whatever the step output. To run the motors as independent

@@ -34,6 +34,7 @@ bfw --config configs/printers/ender3-skr-mini-eddy.kdl --device eddy
 bfw --config configs/printers/trident-manta-ebb36.kdl --device tool
 bfw --config configs/printers/sovol-zero.kdl --device main
 bfw --config configs/printers/sovol-zero.kdl --device toolhead
+bfw --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main
 # Without --device, plan covers every device of the config (K-761).
 expect_out 'device tool (2 of 2): board btt-ebb36-v1.2' \
     cargo fw plan --config configs/printers/trident-manta-ebb36.kdl
@@ -156,6 +157,30 @@ expect_refusal 'or of another STEP port of the device (precise-ring)' \
     cargo fw plan --board sovol-zero-main \
     --config-node 'firmware { step-output "precise-ring"; }' \
     --config-node 'stepper-mirror { stepper "X" step="main:EXP1.2"; }'
+
+# Motor groups (K-809 slice 4): `motor-groups` only for a precise-ring
+# device with a group (the precise-ring Trident's Z role), never on
+# burst (bigfoot, the Trident); board mode's firmware node in board
+# order, refused without precise-ring and with an unused member.
+expect_out 'motor-groups "M3+M4+M5"' \
+    cargo fw plan --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main
+expect_no_out 'motor-groups' \
+    cargo fw plan --config configs/machines/bigfoot.kdl --device main
+expect_no_out 'motor-groups' \
+    cargo fw plan --config configs/printers/trident-manta-ebb36.kdl --device main
+expect_out 'motor-groups "M1+M2,M3+M4+M5"' \
+    cargo fw plan --board btt-manta-m8p-v2.0 \
+    --config-node 'firmware { step-output "precise-ring"; motor-groups "M3+M4+M5" "M1+M2"; }'
+expect_refusal 'built for `step-output "precise-ring"` only' \
+    cargo fw plan --board btt-manta-m8p-v2.0 --config-node 'firmware { motor-groups "M3+M4"; }'
+expect_refusal 'motor `M4` is left unused' \
+    cargo fw plan --board btt-manta-m8p-v2.0 \
+    --config-node 'firmware { step-output "precise-ring"; unused-motors "M4"; motor-groups "M3+M4"; }'
+# A bench limit by hand in a group image: refused (its limit follows the
+# grouping in force; build.rs refuses it too).
+expect_refusal '`steps-per-tick-limit` with `motor-groups`' \
+    cargo fw plan --board btt-manta-m8p-v2.0 --features bench-stream --set steps-per-tick-limit=4 \
+    --config-node 'firmware { step-output "precise-ring"; motor-groups "M3+M4+M5"; }'
 
 # The accelerometer option: only with the node, not from its declared bus
 # (no real config declares one yet).

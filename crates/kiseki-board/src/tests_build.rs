@@ -625,6 +625,20 @@ fn shaping_text_canonicalises_spelling() {
         text_of(&[(SparePins, "PA1 , PA2"), (UnusedMotors, "MOTOR7,  MOTOR6")]),
         "spare-pins \"PA1,PA2\"\nunused-motors \"MOTOR7,MOTOR6\"\n"
     );
+    // Motor groups: spaces dropped, empty groups and members dropped, the
+    // order kept; nothing left is the same as unset.
+    assert_eq!(
+        text_of(&[(MotorGroups, " M3 + M4+M5 , ,M1+ M2 ")]),
+        "motor-groups \"M3+M4+M5,M1+M2\"\n"
+    );
+    assert_eq!(text_of(&[(MotorGroups, " , + ")]), "");
+    // The option enters the hash: an image with a group is another image.
+    let base = 0x1234_5678_9abc_def0;
+    let mut plain = BuildOptions::empty();
+    plain.set(StepOutput, "precise-ring");
+    let mut grouped = plain.clone();
+    grouped.set(MotorGroups, "M3+M4+M5");
+    assert_ne!(plain.build_hash(base), grouped.build_hash(base));
     // Order of a pin list is meaningful and kept.
     assert_ne!(
         text_of(&[(SparePins, "PA1,PA2")]),

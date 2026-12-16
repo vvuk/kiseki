@@ -554,6 +554,11 @@ pub struct FirmwareConfig {
     /// (a printer config names them on each stepper's `driver` line; user
     /// decision 2026-12-08).
     pub socket_modules: Option<Setting<Vec<String>>>,
+    /// `motor-groups "<motor>+<motor>..." ...`: the motor groups of the
+    /// image, one argument per group, board mode of `cargo fw` only (a
+    /// printer config's groups are its kinematics roles,
+    /// `docs/config.md` "Motor groups").
+    pub motor_groups: Option<Setting<Vec<String>>>,
     /// `comm-pin-idle "<socket>=<state>" ...`: the state of the comm pin of
     /// a socket no module uses (`pull-up` default, `pull-down`, `float`,
     /// `untouched`, `low`, `high`).
@@ -579,6 +584,7 @@ impl FirmwareConfig {
             && self.spare_pins.is_none()
             && self.unused_motors.is_none()
             && self.socket_modules.is_none()
+            && self.motor_groups.is_none()
             && self.comm_pin_idle.is_none()
             && self.hardware_pwm.is_none()
             && self.log.is_none()
@@ -1128,6 +1134,11 @@ pub struct PrinterConfig {
     /// Motor groups: the kinematics roles of two or more steppers without
     /// `group=#false` (`docs/config.md`, "Motor groups"), in role order.
     pub motor_groups: Vec<MotorGroupConfig>,
+    /// The roles with `group=#false` whose steppers would form a valid
+    /// motor group (one device, equal microsteps per mm, motors 0 to 7):
+    /// `ks-printer check`'s note on what the group would give. Never used
+    /// as groups.
+    pub opted_out_groups: Vec<MotorGroupConfig>,
     /// Kinematics.
     pub kinematics: KinematicsConfig,
     /// Axes in X, Y, Z order.
@@ -2045,6 +2056,25 @@ pub struct FirmwareView {
     /// Analyser mirror pins (`stepper-mirror`): build option `step-mirror`
     /// of their device.
     pub stepper_mirror: Option<stepper_mirror::StepperMirrorConfig>,
+    /// The motor groups (`docs/config.md` "Motor groups"): a printer
+    /// config's kinematics roles of two or more steppers without
+    /// `group=#false`, or board mode's `firmware { motor-groups }`; build
+    /// option `motor-groups` of a precise-ring device.
+    pub motor_groups: Vec<FirmwareMotorGroup>,
+}
+
+/// A motor group as the firmware build sees it: the members' board motor
+/// indices on one device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirmwareMotorGroup {
+    /// Index of the device it is on.
+    pub device: usize,
+    /// The members' motor indices (board order, the leader first).
+    pub motors: Vec<u8>,
+    /// What declares it: ``kinematics role `z` `` or the board-mode key.
+    pub what: String,
+    /// Where it is declared (the role's line, or the firmware node's key).
+    pub origin: Origin,
 }
 
 /// `board_mode`: the config was made by `cargo fw build --board ID`; a link
@@ -2084,9 +2114,11 @@ fn build_firmware(
     let mut raw_spi = Vec::new();
     let mut raw_steppers = Vec::new();
     let mut raw_mirror = None;
+    let mut raw_roles: Vec<RawRole> = Vec::new();
     for it in items {
         match it.top {
             Top::Device(d) => raw_devices.push((*d, it.origin)),
+            Top::Kinematics(k) => raw_roles = k.roles,
             Top::Stepper(s) => raw_steppers.push(s),
             Top::StepperMirror(m) => raw_mirror = Some(m),
             Top::SpiBus(b) => raw_spi.push(b),
@@ -2280,6 +2312,11 @@ fn build_firmware(
         }
     }
     socket_modules.sort_by_key(|m| (m.device, m.motor));
+    let motor_groups = if board_mode {
+        board_mode_groups(&mut e, &devices)
+    } else {
+        firmware_groups(&raw_roles, &motors_used)
+    };
     for (di, d) in devices.iter().enumerate() {
         let with: Vec<u8> = socket_modules
             .iter()
@@ -2301,10 +2338,141 @@ fn build_firmware(
             motors_used: motors_used.into_iter().map(|u| (u.0, u.1)).collect(),
             board_mode,
             stepper_mirror,
+            motor_groups,
         })
     } else {
         Err(Error(e.0))
     }
+}
+
+/// The motor groups of a printer config as the firmware view resolves
+/// them: every kinematics role of two or more steppers without
+/// `group=#false` whose steppers each resolve to a motor, are named by
+/// that role only, sit on one device and are motors 0 to 7. The full
+/// load's rules (`motor_group::resolve`) refuse every other grouped role
+/// with an error, and also unequal microsteps per mm, which this view
+/// does not read (a config refused for it builds no image the host
+/// accepts).
+fn firmware_groups(
+    roles: &[RawRole],
+    motors_used: &[(usize, u8, String, Origin)],
+) -> Vec<FirmwareMotorGroup> {
+    let mut out = Vec::new();
+    for r in roles.iter().filter(|r| r.group && r.steppers.len() >= 2) {
+        let mut motors: Vec<(usize, u8)> = Vec::new();
+        for (n, _) in &r.steppers {
+            let roles_of = roles
+                .iter()
+                .filter(|q| q.steppers.iter().any(|(m, _)| m == n))
+                .count();
+            if let Some(u) = motors_used.iter().find(|u| &u.2 == n)
+                && roles_of == 1
+                && !motors.contains(&(u.0, u.1))
+            {
+                motors.push((u.0, u.1));
+            }
+        }
+        let Some(&(device, _)) = motors.first() else {
+            continue;
+        };
+        if motors.len() != r.steppers.len()
+            || motors
+                .iter()
+                .any(|m| m.0 != device || m.1 > motor_group::MAX_MEMBER_INDEX)
+        {
+            continue;
+        }
+        let mut motors: Vec<u8> = motors.into_iter().map(|m| m.1).collect();
+        motors.sort_unstable();
+        out.push(FirmwareMotorGroup {
+            device,
+            motors,
+            what: format!("kinematics role `{}`", r.role),
+            origin: r.origin.clone(),
+        });
+    }
+    out
+}
+
+/// Board mode's `firmware { motor-groups "M3+M4+M5" ... }`: each argument
+/// a group of two or more board motors, `+` between them, each motor 0 to
+/// 7 of the board and in one group at most.
+fn board_mode_groups(e: &mut Errs, devices: &[DeviceConfig]) -> Vec<FirmwareMotorGroup> {
+    let mut out = Vec::new();
+    for (di, d) in devices.iter().enumerate() {
+        let Some(mg) = &d.firmware.motor_groups else {
+            continue;
+        };
+        let mut seen: Vec<u8> = Vec::new();
+        for g in &mg.value {
+            let names: Vec<&str> = g
+                .split('+')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .collect();
+            let mut motors = Vec::new();
+            let mut ok = true;
+            for n in &names {
+                match d.board.motor_index(n) {
+                    None => {
+                        let all: Vec<String> =
+                            d.board.steppers().map(|(r, _)| r.name.clone()).collect();
+                        e.at(
+                            &mg.origin,
+                            format!("`motor-groups`: board {} has no motor `{n}`", d.board.id),
+                            Some(format!(
+                                "{}motors: {}",
+                                kiseki_kdl::did_you_mean(n, all.iter().map(String::as_str)),
+                                all.join(", ")
+                            )),
+                        );
+                        ok = false;
+                    }
+                    Some(i) if i > motor_group::MAX_MEMBER_INDEX => {
+                        e.at(
+                            &mg.origin,
+                            format!(
+                                "`motor-groups`: motor `{n}` is motor {i} of board {}; motor groups hold motors 0 to {}",
+                                d.board.id,
+                                motor_group::MAX_MEMBER_INDEX
+                            ),
+                            None,
+                        );
+                        ok = false;
+                    }
+                    Some(i) if seen.contains(&i) || motors.contains(&i) => {
+                        e.at(
+                            &mg.origin,
+                            format!("`motor-groups`: motor `{n}` is in two groups or named twice"),
+                            None,
+                        );
+                        ok = false;
+                    }
+                    Some(i) => motors.push(i),
+                }
+            }
+            if ok && motors.len() < 2 {
+                e.at(
+                    &mg.origin,
+                    format!("`motor-groups`: group `{g}` has fewer than two motors"),
+                    Some("write a group as its motors joined by `+`: \"M3+M4+M5\"".into()),
+                );
+                ok = false;
+            }
+            if !ok {
+                continue;
+            }
+            seen.extend(&motors);
+            motors.sort_unstable();
+            out.push(FirmwareMotorGroup {
+                device: di,
+                motors,
+                what: "`motor-groups` of the firmware node".into(),
+                origin: mg.origin.clone(),
+            });
+        }
+    }
+    out
 }
 
 /// Board mode's `firmware { socket-modules "M1=tmc2209" ... }` of device
@@ -3068,6 +3236,17 @@ fn build_devices(
             bridge,
             origin,
         });
+        if let Some(mg) = d.firmware.motor_groups.as_ref().filter(|_| !board_mode) {
+            e.at(
+                &mg.origin,
+                "`motor-groups` is taken in board mode only (`cargo fw build --board <board-id>`)",
+                Some(
+                    "in a printer config every kinematics role of two or more steppers is a motor \
+                     group (`docs/config.md`, \"Motor groups\"); delete this line"
+                        .into(),
+                ),
+            );
+        }
         if let Some(sm) = d.firmware.socket_modules.as_ref().filter(|_| !board_mode) {
             e.at(
                 &sm.origin,
@@ -3691,7 +3870,8 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             .map(|s| (s.motor.device, s.motor.index, s.name.as_str()))
             .collect::<Vec<_>>(),
     );
-    let motor_groups = motor_group::resolve(&mut e, &raw_roles, &steppers, &dev_names);
+    let (motor_groups, opted_out_groups) =
+        motor_group::resolve(&mut e, &raw_roles, &steppers, &dev_names);
     // `comm-pin-idle`: the idle state of module-less sockets' comm pins;
     // the pin is the entry's, so another user of it is an error.
     for (di, d) in devices.iter().enumerate() {
@@ -4501,6 +4681,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         devices,
         steppers,
         motor_groups,
+        opted_out_groups,
         kinematics,
         axes: vec![x, y, z],
         heaters,

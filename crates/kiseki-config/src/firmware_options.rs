@@ -406,6 +406,68 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             at(&s.origin)
         ));
     }
+    // Motor groups (`docs/proposals/motor-groups-proposal.md` section 3,
+    // user decision 7): only on a device whose step output carries them
+    // (precise-ring); on every other output a group runs ungrouped and the
+    // image's options stay as without it. Board order: groups by leader,
+    // members by motor index.
+    let precise_ring = fw
+        .step_output
+        .as_ref()
+        .is_some_and(|s| s.value == "precise-ring");
+    let mut groups: Vec<&crate::FirmwareMotorGroup> = view
+        .motor_groups
+        .iter()
+        .filter(|g| g.device == index && !g.motors.is_empty())
+        .collect();
+    groups.sort_by_key(|g| g.motors.iter().min().copied());
+    if view.board_mode
+        && !precise_ring
+        && let Some(g) = groups.first()
+    {
+        return Err(format!(
+            "device `{}`: {} ({}): motor groups are built for `step-output \"precise-ring\"` only; \
+             add it to the firmware node, or delete the groups",
+            d.name,
+            g.what,
+            at(&g.origin)
+        ));
+    }
+    if precise_ring && !groups.is_empty() {
+        if groups.len() > kiseki_proto::MAX_MOTOR_GROUPS {
+            return Err(format!(
+                "device `{}`: {} motor groups on one device ({}); an image carries at most {} \
+                 (its limit table has an entry per grouping): add `group=#false` to the roles \
+                 that need no group",
+                d.name,
+                groups.len(),
+                groups
+                    .iter()
+                    .map(|g| format!("{} at {}", g.what, at(&g.origin)))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                kiseki_proto::MAX_MOTOR_GROUPS
+            ));
+        }
+        let names: Vec<String> = d.board.steppers().map(|(r, _)| r.name.clone()).collect();
+        let value = groups
+            .iter()
+            .map(|g| {
+                g.motors
+                    .iter()
+                    .map(|&m| names.get(usize::from(m)).cloned().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let from = groups
+            .iter()
+            .map(|g| format!("{} ({})", g.what, at(&g.origin)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.set(OptionKey::MotorGroups, value, from);
+    }
     // Socket modules (the driver table): the steppers' register-bus modules, or board mode's
     // `firmware { socket-modules }`, in board motor order.
     let modules: Vec<&crate::FirmwareModule> = view
@@ -672,6 +734,25 @@ impl crate::PrinterConfig {
                 .collect(),
             board_mode: false,
             stepper_mirror: self.stepper_mirror.clone(),
+            motor_groups: self
+                .motor_groups
+                .iter()
+                .map(|g| crate::FirmwareMotorGroup {
+                    device: g.device,
+                    motors: {
+                        let mut m: Vec<u8> = g
+                            .members()
+                            .iter()
+                            .filter_map(|&i| self.steppers.get(i))
+                            .map(|s| s.motor.index)
+                            .collect();
+                        m.sort_unstable();
+                        m
+                    },
+                    what: format!("kinematics role `{}`", g.role.name()),
+                    origin: g.origin.clone(),
+                })
+                .collect(),
         }
     }
 

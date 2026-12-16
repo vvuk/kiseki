@@ -1688,6 +1688,15 @@ fn check(o: &Opts) -> i32 {
     match load_config(&o.config, &o.board_dirs, &o.include_dirs, o.sim) {
         Ok(cfg) => {
             show_diagnostics(&cfg.warnings, kiseki_term::Level::Warning);
+            // Hints on motor groups (not used by a device's step output,
+            // or opted out on one that would use them).
+            let notes = kiseki_machine::sim::motor_group_notes(&cfg);
+            if !notes.is_empty() {
+                errln!();
+                for n in notes {
+                    errln!("note: {n}");
+                }
+            }
             out!("{}", cfg.summary());
             check_buildable(&cfg, o.sim)
         }

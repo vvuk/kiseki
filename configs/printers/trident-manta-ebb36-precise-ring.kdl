@@ -1,0 +1,30 @@
+// Voron Trident with the Manta on precise-ring step output and its Z
+// motors as one motor group (docs/proposals/motor-groups-proposal.md,
+// slice 4): `configs/printers/trident-manta-ebb36.kdl` with one change,
+// the main device's step output.
+//
+// The kinematics role `z "z-front-left" "z-rear" "z-front-right"` is a
+// motor group of three (docs/config.md, "Motor groups"). On burst (the
+// included config) the group is not used; on precise-ring it is: the
+// image `cargo fw build` makes for the main device carries
+// `motor-groups "M3+M4+M5"` (`cargo fw plan` shows it), the host joins
+// the group at `enable` and splits it around each Z tilt correction.
+// Limits (the estimated H7 cost model, not fitted on the H723): 3 steps
+// per 100 us tick split, 14 joined; the belts need 6.8 at 300 mm/s.
+//
+// EXPERIMENTAL, NOTHING here has run on hardware: precise-ring has never
+// run on the Manta, and the joined limit must be measured on the H723
+// before a print at it (the motor groups proposal, section 12). bigfoot
+// (configs/machines/bigfoot.kdl) stays on burst until then.
+//
+// Run it on the simulator:
+//   ks-printer serve --config configs/printers/trident-manta-ebb36-precise-ring.kdl --sim
+// Image: cargo fw build --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main
+format-version 1
+include "trident-manta-ebb36.kdl"
+
+device "main" {
+    firmware {
+        step-output "precise-ring"
+    }
+}

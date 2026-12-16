@@ -503,8 +503,8 @@ body); `cargo fw` writes them to the options file `build.rs` reads:
 | `log` | `firmware { log #true }` | `off` at 128 KiB flash or less after the bootloader offset, `on` above (always stated, so it is in the build hash) | defmt logging over RTT; the tool sets `DEFMT_LOG` to match. See "Logging on or off" |
 
 The other options (`i2c-bus`, `spi-bus`, `accelerometer`, `can-bridge`,
-`step-output`, `tick-in-ram`, `unused-motors`, `socket-modules`,
-`comm-pin-idle`, `hardware-pwm`, `neopixel`, `heat-without-watchdog`) are described in their
+`step-output`, `tick-in-ram`, `unused-motors`, `motor-groups`,
+`socket-modules`, `comm-pin-idle`, `hardware-pwm`, `neopixel`, `heat-without-watchdog`) are described in their
 sections below, and the bench options (`test-pwm-outputs`, `test-neopixel`,
 `boot-marker`, `step-mirror`, `steps-per-tick-limit`, `allow-placeholder`,
 `opt-level`, `size-budget-pct`) are `--set name=value` (or `set "name"

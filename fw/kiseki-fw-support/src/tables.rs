@@ -1223,6 +1223,118 @@ pub fn park_motors(r: &mut Resources, names: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// The motor groups of a `motor-groups` value (`"M3+M4+M5,M1+M2"`:
+/// groups separated by `,`, members by `+`, board motor names;
+/// `docs/proposals/motor-groups-proposal.md` section 3) as the image's
+/// group table: one motor mask per group, unused entries 0. Refused: more
+/// than [`crate::motor_group::MAX_MOTOR_GROUPS`] groups, a group of fewer
+/// than two motors, a name that is no motor of the board, a motor above 7
+/// (the wire's masks are 8 bits), an unused motor (`unused-motors`: a
+/// member must be driven), a motor in two groups, and any order but the
+/// board's (groups by their lowest motor, members ascending: one spelling,
+/// one build hash). The image's merger takes exactly these groups
+/// ([`crate::motor_group::groups_valid`]). `motors` is the board's motor
+/// table after [`park_motors`].
+pub fn motor_groups(motors: &[Motor], spec: &str) -> Result<[u8; 4], String> {
+    use crate::motor_group::MAX_MOTOR_GROUPS;
+    let names = || {
+        motors
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut out = [0u8; MAX_MOTOR_GROUPS];
+    let groups: Vec<&str> = spec
+        .split(',')
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .collect();
+    // An image built with the option carries a group (an empty value
+    // would build the group merger with nothing to join).
+    if groups.is_empty() {
+        return Err(format!(
+            "motor groups `{spec}`: no group; give one or more, members joined by `+` (\"M3+M4+M5\"), or leave the option out"
+        ));
+    }
+    if groups.len() > MAX_MOTOR_GROUPS {
+        return Err(format!(
+            "motor groups `{spec}`: {} groups; an image carries at most {MAX_MOTOR_GROUPS} (one limit table entry per grouping)",
+            groups.len()
+        ));
+    }
+    let mut seen = 0u8;
+    let mut last_leader: Option<usize> = None;
+    for (k, g) in groups.iter().enumerate() {
+        let mut mask = 0u8;
+        let mut prev: Option<usize> = None;
+        let members: Vec<&str> = g
+            .split('+')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .collect();
+        if members.len() < 2 {
+            return Err(format!(
+                "motor group `{g}`: a group has two or more motors, joined by `+` (\"M3+M4+M5\")"
+            ));
+        }
+        for n in members {
+            let Some(i) = motors.iter().position(|m| m.name == n) else {
+                return Err(format!(
+                    "motor group `{g}`: no motor `{n}` (motors: {})",
+                    names()
+                ));
+            };
+            if i >= 8 {
+                return Err(format!(
+                    "motor group `{g}`: motor `{n}` is motor {i}; motor groups hold motors 0 to 7"
+                ));
+            }
+            if motors.get(i).is_some_and(|m| m.unused) {
+                return Err(format!(
+                    "motor group `{g}`: motor `{n}` is left unused (`unused-motors`); every member is driven"
+                ));
+            }
+            let bit = 1u8 << i;
+            if (seen | mask) & bit != 0 {
+                return Err(format!(
+                    "motor group `{g}`: motor `{n}` is in two groups or named twice"
+                ));
+            }
+            if prev.is_some_and(|p| p > i) {
+                return Err(format!(
+                    "motor group `{g}`: members in board order (ascending motor index)"
+                ));
+            }
+            prev = Some(i);
+            mask |= bit;
+        }
+        let leader = mask.trailing_zeros() as usize;
+        if last_leader.is_some_and(|l| l > leader) {
+            return Err(format!(
+                "motor groups `{spec}`: groups in board order (by their lowest motor)"
+            ));
+        }
+        last_leader = Some(leader);
+        seen |= mask;
+        if let Some(o) = out.get_mut(k) {
+            *o = mask;
+        }
+    }
+    let driven = motors
+        .iter()
+        .take(8)
+        .enumerate()
+        .filter(|(_, m)| !m.unused)
+        .fold(0u8, |a, (i, _)| a | (1u8 << i));
+    if !crate::motor_group::groups_valid(motors.len().min(8), driven, &out) {
+        return Err(format!(
+            "motor groups `{spec}`: not valid for the board's driven motors"
+        ));
+    }
+    Ok(out)
+}
+
 /// The `uart-bus` named `name`, checked to be usable as a driver bus.
 fn driver_uart_bus(board: &kiseki_board::Board, name: &str) -> Result<DriverBus, String> {
     let bus = board
@@ -3524,6 +3636,44 @@ mod tests {
             "/../../configs/boards/btt-octopus-v1.1-h723.board.kdl"
         );
         Board::load(p).unwrap()
+    }
+
+    /// `motor-groups` (motor groups slice 4): the group table, and every
+    /// refusal with its reason.
+    #[test]
+    fn motor_groups_option() {
+        let b = octopus_h723();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        park_motors(&mut r, &["MOTOR7"]).unwrap();
+        let m = &r.motors;
+        assert_eq!(
+            motor_groups(m, "MOTOR2+MOTOR3+MOTOR4").unwrap(),
+            [0b1_1100, 0, 0, 0]
+        );
+        assert_eq!(
+            motor_groups(m, " MOTOR0 + MOTOR1 , MOTOR2+MOTOR3, MOTOR4+MOTOR5 ,").unwrap(),
+            [0b11, 0b1100, 0b11_0000, 0]
+        );
+        for (spec, why) in [
+            ("", "no group"),
+            (" , ,", "no group"),
+            (" , + ", "two or more motors"),
+            (
+                "MOTOR0+MOTOR1,MOTOR2+MOTOR3,MOTOR4+MOTOR5,MOTOR6+MOTOR0,MOTOR1+MOTOR2",
+                "at most 4",
+            ),
+            ("MOTOR2", "two or more motors"),
+            ("MOTOR2+MOTOR9", "no motor `MOTOR9`"),
+            ("MOTOR6+MOTOR7", "left unused"),
+            ("MOTOR2+MOTOR3,MOTOR3+MOTOR4", "in two groups"),
+            ("MOTOR2+MOTOR2", "in two groups or named twice"),
+            ("MOTOR3+MOTOR2", "board order"),
+            ("MOTOR4+MOTOR5,MOTOR2+MOTOR3", "board order"),
+        ] {
+            let e = motor_groups(m, spec).unwrap_err();
+            assert!(e.contains(why), "{spec}: {e}");
+        }
     }
 
     /// Driver SPI (ksk-fu66, ksk-4jik): the Octopus's sockets on SPI1

@@ -1344,3 +1344,198 @@ fn stepper_mirror_on_an_rp2040_device_is_refused() {
         );
     }
 }
+
+// ------------------------------------------------------------------ motor groups (slice 4)
+
+/// The shipped configs: every `.kdl` printer config under
+/// `configs/printers`, `configs/machines` and `configs/sim`.
+fn shipped_configs() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for dir in ["configs/printers", "configs/machines", "configs/sim"] {
+        for e in std::fs::read_dir(root().join(dir)).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if name.ends_with(".kdl") && !name.ends_with(".board.kdl") {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// `motor-groups` is derived only for a device on precise-ring that has a
+/// group (decision 7); every other device's options and build hash are
+/// what they are without the option, so no shipped config changes hash
+/// except the precise-ring Trident, the one with a precise-ring device and
+/// a group. The firmware view (`cargo fw`) derives exactly what the full
+/// load's view (the host's expected hash) does.
+#[test]
+fn motor_groups_option_only_on_precise_ring_devices() {
+    use kiseki_board::build_options::{BuildOptions, OptionKey};
+    let o = LoadOptions {
+        board_dirs: vec![root().join("configs/sim"), root().join("configs/boards")],
+        include_dirs: Vec::new(),
+    };
+    let mut with_groups = Vec::new();
+    for p in shipped_configs() {
+        let full = PrinterConfig::load(&p, &o).unwrap();
+        let fv = full.firmware_view();
+        let v = PrinterConfig::load_firmware(&p, &o).unwrap();
+        assert_eq!(v.motor_groups, fv.motor_groups, "{}", p.display());
+        for (i, d) in full.devices.iter().enumerate() {
+            let derived = kiseki_config::firmware_options::derive(&v, i);
+            assert_eq!(
+                derived,
+                kiseki_config::firmware_options::derive(&fv, i),
+                "{} device `{}`",
+                p.display(),
+                d.name
+            );
+            let Ok(derived) = derived else { continue };
+            let ring = d
+                .firmware
+                .step_output
+                .as_ref()
+                .is_some_and(|s| s.value == "precise-ring");
+            let has_group = full.motor_groups.iter().any(|g| g.device == i);
+            let opt = derived
+                .options
+                .iter()
+                .find(|(k, _, _)| *k == OptionKey::MotorGroups);
+            assert_eq!(
+                opt.is_some(),
+                ring && has_group,
+                "{} `{}`",
+                p.display(),
+                d.name
+            );
+            // Without the option: the hash the device had before slice 4.
+            let mut without = BuildOptions::empty();
+            for (k, val, _) in &derived.options {
+                if *k != OptionKey::MotorGroups {
+                    without.set(*k, val.clone());
+                }
+            }
+            let e = full.expected_build(i);
+            let base_hash = without.image_build_hash(e.base, &[]);
+            if let Some((_, val, from)) = opt {
+                assert_ne!(e.hash, base_hash);
+                with_groups.push((
+                    p.file_name().unwrap().to_owned(),
+                    d.name.clone(),
+                    val.clone(),
+                    from.clone(),
+                ));
+            } else if !d.board.info.simulated && !matches!(d.link.transport, Transport::Sim) {
+                assert_eq!(e.hash, base_hash, "{} `{}`", p.display(), d.name);
+            }
+        }
+    }
+    assert_eq!(with_groups.len(), 1, "{with_groups:?}");
+    let (file, dev, val, from) = &with_groups[0];
+    assert_eq!(file, "trident-manta-ebb36-precise-ring.kdl");
+    assert_eq!(dev, "main");
+    assert_eq!(val, "M3+M4+M5");
+    assert!(
+        from.starts_with("kinematics role `z` (") && from.contains("trident-manta-ebb36.kdl:"),
+        "{from}"
+    );
+}
+
+/// A group on another output leaves the options as without it; the same
+/// group on precise-ring derives the option in board order (groups by
+/// their leader, members ascending, whatever the role lines' order); a
+/// role with `group=#false` is no group; a fifth group is refused.
+#[test]
+fn motor_groups_option_per_output_and_order() {
+    use kiseki_board::build_options::OptionKey::MotorGroups;
+    let steppers = (1..=8)
+        .map(|i| format!("stepper \"s{i}\" motor=\"main:M{i}\" {{ rotation-distance 8; full-steps-per-rotation 200; microsteps 16; }}\n"))
+        .collect::<String>();
+    let cfg = |output: &str, roles: &str| {
+        format!(
+            "format-version 1\ndevice \"main\" board=\"btt-manta-m8p-v2.0\" {{\n    link \"usb\" id=\"m\"\n    firmware {{ step-output \"{output}\"; }}\n}}\nkinematics \"corexy\" {{\n    max-velocity 300\n    max-accel 3000\n{roles}}}\n{steppers}"
+        )
+    };
+    let load = |test: &str, text: &str| {
+        PrinterConfig::load_firmware(write(test, &[("p.kdl", text)]), &opts()).unwrap()
+    };
+    let roles = "    a \"s6\" \"s2\"\n    b \"s1\"\n    z \"s5\" \"s3\" \"s4\"\n    e \"s7\" \"s8\" group=#false\n";
+    for out in ["burst", "precise-dma"] {
+        let v = load(&format!("mg-{out}"), &cfg(out, roles));
+        assert_eq!(option_of(&v, 0, MotorGroups), None, "{out}");
+    }
+    let v = load("mg-ring", &cfg("precise-ring", roles));
+    assert_eq!(
+        option_of(&v, 0, MotorGroups).as_deref(),
+        Some("M2+M6,M3+M4+M5")
+    );
+}
+
+/// Board mode's `firmware { motor-groups }` (test configs): one argument
+/// per group, the option in board order; refused without precise-ring,
+/// outside board mode, and for an unknown motor, a motor above 7, a motor
+/// in two groups, a group of one, a fifth group.
+#[test]
+fn motor_groups_in_board_mode() {
+    use kiseki_board::build_options::OptionKey::MotorGroups;
+    let layers = |board: &str, fw: &str| -> Result<FirmwareView, Error> {
+        let base = format!(
+            "format-version 1\ndevice \"main\" board=\"{board}\" {{\n    link \"usb\"\n    firmware {{ {fw} }}\n}}\n"
+        );
+        PrinterConfig::load_firmware_layers(
+            root().join("configs/boards/board mode config"),
+            &[(PathBuf::from("board mode config"), base)],
+            None,
+            &opts(),
+        )
+    };
+    let manta = "btt-manta-m8p-v2.0";
+    let v = layers(
+        manta,
+        r#"step-output "precise-ring"; motor-groups "M5 + M3+M4" "M1+M2""#,
+    )
+    .unwrap();
+    assert_eq!(
+        option_of(&v, 0, MotorGroups).as_deref(),
+        Some("M1+M2,M3+M4+M5")
+    );
+    let e = kiseki_config::firmware_options::derive(
+        &layers(manta, r#"motor-groups "M3+M4""#).unwrap(),
+        0,
+    )
+    .unwrap_err();
+    assert!(
+        e.contains("built for `step-output \"precise-ring\"` only"),
+        "{e}"
+    );
+    let e = kiseki_config::firmware_options::derive(
+        &layers(
+            "btt-octopus-v1.1-h723",
+            r#"step-output "precise-ring"; motor-groups "MOTOR0+MOTOR1" "MOTOR2+MOTOR3" "MOTOR4+MOTOR5" "MOTOR6+MOTOR7" "#,
+        )
+        .unwrap(),
+        0,
+    );
+    assert!(e.is_ok(), "{e:?}");
+    for (fw, want) in [
+        (r#"motor-groups "M3+M9""#, "has no motor `M9`"),
+        (
+            r#"motor-groups "M3+M4" "M4+M5""#,
+            "in two groups or named twice",
+        ),
+        (r#"motor-groups "M3""#, "fewer than two motors"),
+    ] {
+        let e = layers(manta, &format!("step-output \"precise-ring\"; {fw}"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(want), "{fw}: {e}");
+    }
+    let body = "    link \"usb\" id=\"a\"\n    firmware {\n        motor-groups \"X+Y\"\n    }";
+    let e = view_err("mg-printer", body);
+    assert!(
+        e.contains("`motor-groups` is taken in board mode only"),
+        "{e}"
+    );
+}
