@@ -366,12 +366,95 @@ Every screen has the same frame:
   `now/target`, the devices with a working link, and the **STOP** chip
   at the right,
 * the **tabs** 1 to 7: Dashboard, Tune, Files, Calibrate, Monitor,
-  Console, Machine. Only the Console is built so far; the others say
-  which stage brings them,
+  Console, Machine. The Dashboard (shown first) and the Console are
+  built so far; the others say which stage brings them,
 * a **banner** under the tabs while the machine is halted (red, with the
   reason), while the TUI has no connection to the daemon (amber), and for
   10 s after a stop that was not sent (red),
 * a **footer** with the keys that work now.
+
+### The Dashboard
+
+The Dashboard shows six panels: **Job**, **Toolhead** and **Live tune**
+on the left, **Temperatures** in the middle, **Console** and **Machine**
+on the right (three columns at 140 columns or more; at 100 to 139 the
+Temperatures, Console and Machine panels share the right column). It
+needs a terminal of at least 100 x 28; a smaller one shows the other
+tabs' compact view and says so.
+
+One panel has the focus (its border is in the accent colour); Tab and
+Shift-Tab move it, `z` shows the focused panel alone with more detail,
+and Esc goes back (`z` on the Console panel goes to the Console tab).
+The footer lists the focused panel's keys; **a key acts only in the
+focused panel and only when the footer shows it**. A key that cannot
+act now is still shown, crossed out, and the panel says why above its
+keys (pressing it shows the reason in the footer and sends nothing).
+`?` shows every key and the reasons in full.
+
+| panel | shows | keys |
+|---|---|---|
+| Job | the file, its state, a progress bar with the percentage, elapsed and remaining time, line, Z, speed and flow | `p` pause, `r` resume, `c` cancel… |
+| Toolhead | X, Y, Z with the homed marks, the bed outline, the jog step | arrows jog X and Y, PgUp/PgDn jog Z, `[` `]` step (0.1, 1, 10, 50 mm), `s` type a step, `h` home all |
+| Live tune | Z offset, speed, flow, part fan | ↑↓ choose a row, ←→ change it (Z offset by 0.01, 0.05, 0.10 or 0.25 mm, `[` `]` choose, 0.01 to start; speed and flow by 5 %; fan by 10 %), `e` type a value |
+| Temperatures | each heater's temperature, target and power (more heaters than rows: the rows scroll with ↑↓ and say how many more there are), a chart of what the TUI has seen since it started (one sample a second, 30 minutes kept; the daemon keeps no history) | ↑↓ choose a heater, `t` type its target, `o` all heaters off…; zoomed: `[` `]` chart span |
+| Console | the newest log lines | Enter opens the console line, PgUp/PgDn scroll, `f` follow |
+| Machine | devices and their links, machine state, the command queue | `r` recover…, `n` reconnect… |
+
+Moves (jog, home) and all heaters off are refused while a job prints,
+as on the web page, with the same reasons; targets, fans, speed, flow
+and the Z offset work during a job. Keys marked … ask first: the panel shows the
+question with `y` and "any other key". **Only `y` acts**, and only half
+a second after the question appeared (a quick double press does not
+confirm); any other key, pressing the same key again included, leaves
+things as they are. The question goes away after 10 s, when an
+emergency stop is sent, when the connection is lost or when what it
+asked about changed (the job ended, for example); a `y` that comes after
+that does nothing. `y` cancels whatever job runs when the daemon reads
+it: the question is withdrawn as soon as the TUI sees another job, but
+a job that ends and another that starts within a moment of the `y` is
+not seen in time (the web page has the same limit; the daemon's
+`job.cancel` names no job).
+
+**Held keys.** A terminal cannot tell a held key from presses, so a key
+that moves or adjusts (the jog keys, and ←→ in Live tune) is taken by
+runs: the first event of a run acts, and every further event of the same
+key less than a second after the one before it is dropped; a run ends
+after a second without that key. So a held key acts once, however fast
+or slow the keyboard repeats and also when a slow link delivers the
+keys in bursts ("held key: one step per press; wait a second between
+presses, or ..." in the footer, naming the other way: the jog's `s`
+step field, Live tune's `e` field, or a larger Z step with `[ ]`).
+Press again after a second for each further step, or type the value.
+A terminal whose repeat delay is a second or more takes its first
+repeat as a second press. As on the web page, one request of a kind
+waits for its answer before the next is sent ("not sent: waiting for
+the last jog"), so a jog never queues behind another and no further jog
+is sent after the key is let go; the jog already under way runs to its
+end (one step: a 50 mm step takes about 2.5 s at the jog speed;
+Ctrl-\ twice stops it). The Z offset has no total limit (the web page
+has none either): each run is one step.
+
+Typed values (a target, a jog step, a factor, a fan duty) go through a
+field at the panel's bottom: Enter sets, Esc leaves it. A value that is
+not a plain number or is out of range is refused there with the reason
+and nothing is sent, and so is Enter when the key that opened the field
+is off now (the state went stale, the machine halted): the field stays
+with the reason. A field whose Enter was refused, or that was open
+across a halt, a stop, a lost connection or a reconnect, is stale: it
+says so, and Enter is refused until the text is edited (any edit), so a
+value typed for a state that is gone is never sent by a later Enter. A
+field takes at most 16 characters and says so. Each request is logged
+("→ pause the job", then "pause the job: done" or the daemon's
+refusal); a refusal also shows in the panel's title for 10 s.
+
+`:` opens the console line from any tab at the screen's bottom (it takes
+the same lines as `ks console`; Esc closes it). Tab completes; with
+several candidates a popup lists them with each command's help, or why
+it would be refused now; ↑↓ choose, Tab or Enter insert, Esc closes.
+After Enter the line closes and the footer shows the newest log line
+until the next key.
+
+### The Console tab
 
 The Console tab is the console in full screen: a status panel (state,
 position, G-code offset, heaters, sensors, fans, the job with a progress
@@ -381,7 +464,7 @@ the same lines and keys as `ks console`.
 
 | key | does |
 |---|---|
-| Ctrl-\ twice | **emergency stop**, from every tab and while a line runs |
+| Ctrl-\ twice | **emergency stop**, from every tab, while a line runs, with a question, a field or the `:` line open |
 | PgUp, PgDn | scroll the log a page (Shift-Up, Shift-Down: a line; End: back to the newest) |
 | Esc | leave the console line (its text stays); then 1 to 7 switch tabs, Enter or `:` come back, `q` quits |
 | Alt-1 to Alt-7 | switch tabs from anywhere |

@@ -1,7 +1,8 @@
 # TUI redesign: `ks-tui`, a standalone terminal front end
 
-Status: **design; direction accepted by the user (2026-12-16); stage 0
-built (section 13, "As built: stage 0"), stages 1 to 6 not built.** Section 2 lists what the user decided; everything else marked
+Status: **design; direction accepted by the user (2026-12-16); stages 0
+and 1 built (section 13, "As built: stage 0" and "As built: stage 1"),
+stages 2 to 6 not built.** Section 2 lists what the user decided; everything else marked
 PROPOSED is this document's choice, OPEN is unsettled, and section 16
 ends with the decisions still needed.
 Lific: epic K-908, plan K-PLAN-28, stages K-909 (0) to K-915 (6).
@@ -195,7 +196,7 @@ not an exit (section 10). Options from stage 5 on (`--theme`,
 | answered with an error | the error, in red, in the banner. |
 | no answer in 2 s | "STOP sent, no answer in 2 s" in red; nothing is resent. |
 | typed `estop` on the console line | unchanged: an immediate word on the session connection. |
-| a stop is sent | every open question is withdrawn (section 6.3). Text in an open field stays. |
+| a stop is sent | every open question is withdrawn (section 6.3). Text in an open field stays, marked stale: its Enter is refused until the text is edited. |
 
 **Why 1.5 s:** two deliberate presses take 0.2 to 0.5 s; 1.5 s leaves room
 for a first press that did not register visibly, and is short enough
@@ -585,7 +586,10 @@ in each theme and colour depth into `DIR` as `.ans` (ANSI, for `cat` in
 a terminal) and `.html` (one page, inline colours, an index), from the
 same fixtures. Reviewers write to `~/proj/kiseki-docs/tui-screens/<change
 id>/`, never into the repo. A manual run against `ks-printer serve
---sim` with the representative configs is each stage's acceptance.
+--sim` with the representative configs is each stage's acceptance; give
+it its own `--data DIR` (and `--socket`), or an emergency-stop latch
+file left by an earlier run in the default data directory starts it
+HALTED.
 
 ## 12. Costs
 
@@ -775,6 +779,144 @@ After the delta review (`~/proj/kiseki-docs/tui-shots/stage0/FIXES.md`,
   refuses a `ks-tui` of another version (or one that does not say it)
   with "install ks and ks-tui from one package". The fixtures hold
   repo-relative paths.
+
+### As built: stage 1
+
+Stage 1 (K-910) is two commits: `cli:` (the console runner's
+`Input::Send` and `Front::answer`, Shift-Tab as `TermEvent::BackTab`)
+and `tui:` (the Dashboard). Code: `crates/kiseki-tui/src/` `panel.rs`
+(the contract: `Panel` with `title`, `reads`, `note`, `draw` basic and
+zoomed, `keys` as `KeyHint`s with labels and `Result<(), reason>`,
+`act`, `field`), `panels.rs` (the six panels), `dashboard.rs` (focus,
+zoom, the dispatch `press`, the layouts, the question and field rows),
+`rules.rs` (enable rules, a port of `web/src/lib/control/controls.ts`
+with its reason strings), `ask.rs` (question lines), `numbers.rs` (the
+port of `numbers.ts`), `field.rs` (number fields), `history.rs` (the
+temperatures seen).
+
+* **Dispatch.** The footer is built from the focused panel's table, so
+  "shown in the footer" and "acts" are one list: `dashboard::press`
+  looks the key up in the table; not listed is not seen by the panel,
+  listed and disabled flashes its reason in the footer and does
+  nothing. The global keys (1-7, `z`, `:`, `?`, `q`, Tab, Shift-Tab,
+  Esc) are never in a panel's table (a test checks every table). The
+  test `a_key_not_shown_enabled_in_the_footer_sends_nothing` presses
+  every printable key, the arrows, PgUp/PgDn, Enter, Tab, Esc, every
+  Ctrl- and Alt-letter in every panel, basic and zoomed, in each
+  fixture state, and follows every question and field it opens.
+* **Disabled keys** are drawn crossed out and dimmed in the footer and
+  in the panel; the panel shows the reasons above its keys, at most two
+  rows in a basic panel (six zoomed), cut with "…"; `?` shows each in
+  full.
+* **Question lines** (`ask.rs`): cancel, all heaters off, recover and
+  reconnect. `y` acts after 500 ms; the opening key again is ignored
+  (the question stays); any other key withdraws it, nothing sent; it is
+  withdrawn after 10 s, on a sent stop (`StopNote::Sent`), on losing or
+  reconnecting the session, on a paste, and when its target changes
+  (another job, a cancel no longer allowed, other heaters, recover or
+  reconnect no longer allowed). The withdrawal is said in the footer.
+  Its life and its target are checked before a key is given to it,
+  against the key's own time and the state now, and at the start of
+  every poll (the objects and state the runner applied since the last
+  poll count before the poll's keys); `Question::key` itself refuses
+  any key after the 10 s, and a late `y` keeps the withdrawal's reason
+  in view. What remains: `job.cancel` names no job, so a job that ends
+  and another that starts between the TUI's last state and the daemon
+  reading the `y` is cancelled; the web page has the same window
+  (K-927). A question open when the terminal shrinks below 100 columns
+  is no longer drawn, but the footer still offers `y` and "any other
+  key".
+* **Number fields**: target, jog step, speed, flow and fan duty. One
+  parser, `numbers::parse_num`, with the web page's rules and caps
+  (target 0 to the heater's limit, 500 °C when unknown; factors 1 to
+  1000 %; fan 0 to 100 %); the jog step is capped at 100 mm (PROPOSED;
+  the web page has no typed step). A refused number keeps the field
+  open with "refused, nothing sent: …". A field takes 16 characters; a
+  17th is refused with a word, and Enter is refused until the text is
+  edited.
+* **One gate for every request** (`App::send`, after the review's
+  findings 1, 4 and 5): a panel key, a question's `y` and a field's
+  Enter all go through it, and at the moment of sending it checks (1)
+  the session was up when the key came (never sent later), (2) the
+  action's key (the one that opened the question or field) is still
+  listed enabled in the panel's table against the state now, so a field
+  or question cannot send what the footer would now show off, (3) no
+  request of the same method is unanswered (the web's `isBusy`: one
+  `machine.jog` in flight, likewise every method). A refusal says why
+  in the panel's title, the footer and the log ("not sent: waiting for
+  the last jog"); a refused field stays open with the reason, stale:
+  its Enter is refused until the text is edited, as for a field open
+  across a halt, a stop, a lost session or a reconnect (the delta
+  review's finding 2). Sent
+  requests go as `Input::Send` with a tag; the log says "→ what", then
+  "what: done" or "what: reason"; a daemon's refusal also shows in the
+  panel's title for 10 s, cut after the title (never over it). A
+  request whose write fails is answered at once ("not sent: …").
+* **Held keys** (`held.rs`; the review's findings 1 and 2, the delta
+  review's finding 1): the terminal cannot tell key repeat from presses,
+  so every key that moves or adjusts (jog, Z offset, speed, flow, part
+  fan; `Panel::held`) is taken by runs. The first event of a run acts;
+  every further event of the same key closer than 1.0 s to the previous
+  event of that key (acted or dropped) belongs to the run and is
+  dropped; a run ends after 1.0 s without the key. A held key acts once
+  at any repeat interval up to 1 s and when its events arrive in bursts
+  (an earlier 300 ms rule let a 400 ms repeat, Windows' slowest, walk
+  the Z offset 3.25 mm in a 5 s hold); deliberate presses need a 1 s
+  pause, and a repeat delay of 1 s or more counts its first repeat as a
+  second press. Time is the key's arrival on the input thread. The
+  footer note on a dropped event says "one step per press; wait a
+  second between presses, or ..." and names the panel's field for the
+  same value (`s` jog step, `e` speed, flow and fan, `[ ]` the Z step;
+  `Panel::held_alt`). Telling repeats from presses with the kitty
+  keyboard protocol, where the terminal has it, is a user decision
+  (K-930). With the busy rule a held jog key leaves no further move
+  queued after release, but the jog under way runs to its end (under
+  tmux against the simulator, step 10 mm, Left held 0.5 s: 102.5 mm
+  moved after release before, 7.09 mm after, the rest of the jog in
+  flight; the delta review measured 2.06 s of movement after release at
+  a 50 mm step). The Z offset steps are 0.01,
+  0.05, 0.10 and 0.25 mm (the user's ruling of 2026-12-16, the same on
+  the web page), 0.01 at start; there is no cap on the total offset,
+  as on the web page.
+* **Temperatures**: the history is what ks-tui saw since it started,
+  one sample a second, 30 minutes kept; the basic chart spans what was
+  seen (whole minutes up to 10), zoomed `[` `]` choose 5, 10 or 30
+  minutes. The daemon keeps none (K-892). More heaters than rows: the
+  rows scroll with the picked heater and the last says "+N more"; the
+  name column widens to the longest name when the panel is wide, and a
+  cut name keeps its end (`extrude…-name-7`). A temperature that is
+  not finite is left out of the chart and anything above 1000 °C is
+  drawn at 1000 (the chart's bounds stay finite: ±1e308 hung the draw);
+  a number of a million or more is shown as `1.0e308`.
+* **`:` line** on every tab but the Console (whose own line takes `:`),
+  over the content's last row; it closes after Enter and the footer
+  shows the newest log line until the next key. Tab with several
+  candidates opens the popup (also on the Console tab's line): each
+  command word with its `about` from the `cli::Line` grammar, or why
+  the enable rules would refuse it now.
+* **Layouts**: three columns at 140 x 32 or more (Job, Toolhead, Live
+  tune; Temperatures; Console, Machine), two at 100 x 28 (Temperatures,
+  Console, Machine on the right). Below 100 x 28 the Dashboard says it
+  needs that size, and the shell's compact view stays (stage 5).
+  `--tab` defaults to `dashboard`.
+
+Deviations from the stage table and sections 5 and 6:
+
+* `Front::answer` takes `Result<Value, String>`, not `ApiError`: the TUI
+  only shows the error.
+* Temperature presets on 1-4 are left out: those are the tab keys, and
+  presets belong in the settings file (stage 5; K-891 on the daemon).
+* Live tune has no pressure advance (the daemon does not serve the
+  value in force, K-893); the Job panel has no "ends at" clock time
+  (no wall clock under virtual time, and K-900 for the daemon's clock)
+  and shows the factors instead of the current speed (K-900).
+* The Machine panel shows the devices, machine state and the queue
+  object; the queue chart needs the monitor feed, which is on the TCP
+  port, not the Unix socket: stage 4 (K-913).
+* `z` on the Console panel goes to the Console tab rather than zooming.
+* Per-axis home, extrude and retract, and heater calibration are not in
+  stage 1's panels (stages 2 and 3).
+* No mouse (stage 5).
 
 ## 14. Where older text disagrees
 
