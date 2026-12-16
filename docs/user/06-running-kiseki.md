@@ -426,7 +426,7 @@ ks objects          # name, [excluded], [current], centre
 ks exclude NAME
 ```
 
-Both work while the job runs or is paused. The web control page has an
+Both work while the job runs or is paused. The web Dashboard has an
 Objects panel for the same thing, and the console accepts
 `EXCLUDE_OBJECT NAME=<name>`.
 
@@ -687,12 +687,33 @@ Things to know:
 
 ## The web pages
 
-`http://127.0.0.1:8780/#/control` shows the printer's state, position,
-heaters and fans, and has controls for enabling, homing (all axes or one),
-recovering and the emergency stop. It also has the shared console, the
-Files panel (print, download, delete, upload), the job with pause, resume
-and cancel, the live G-code offset with Z buttons, and the event log. The
-page reconnects by itself.
+`http://127.0.0.1:8780/` opens the Dashboard (`#/control` leads there
+too): a grid of panels you can rearrange in Edit layout (kept in this
+browser). The default has Job (pause, resume, cancel), Temperatures,
+Live tune (Z offset, speed, flow, part fan), Toolhead (position, homing,
+jog, extrude), Objects, Console (the shared console and the event log),
+Files (print, download, delete, upload), Macros and Machine (devices,
+Recover, Reconnect, Reload config). Fans and outputs and Events can be
+added from the panel library. Each panel has a basic and an advanced
+view. The top bar keeps the printer's state, the heaters and the
+emergency stop in view: click the state for the Machine actions, a
+heater for its target. The page reconnects by itself.
+
+Cancelling a job, deleting or replacing a file, excluding an object,
+turning all heaters off, and reconnecting, reloading the config,
+aborting or clearing the queue ask a question first, in the panel,
+naming what they act on; only the question's own button acts, and only
+half a second after it appears, so a double click never confirms. A
+question left alone goes away after 10 s, and at once if what it asks
+about changes. Each question can be switched off under the settings
+menu's "All settings…". The emergency stop never asks. Abort ends the
+running command: a move, homing or probe under way stops and faults
+the machine; a heat wait ends with every heater set to 0; a dwell with
+nothing moving ends. On a touch screen the sliders are locked against
+a stray touch: tap the lock beside one to use it; it locks again 5 s
+after you let go of it (the same setting changes this). The Console
+keeps the last 50 lines typed in this browser; "All settings…" clears
+them.
 
 * **Jog** moves one axis by the chosen step (0.1, 1, 10 or 50 mm) at
   20 mm/s, in machine coordinates: the G-code offset does not apply and the
@@ -709,7 +730,7 @@ page reconnects by itself.
   to 0, and only works when the printer is idle: no job printing or
   paused, nothing running (no homing, probing, Z tilt, mesh, heater
   calibration, console command), no eddy calibration session, not
-  faulted. Otherwise it is disabled and its tooltip says why. It is a
+  faulted. Otherwise it is disabled and the panel says why. It is a
   convenience, not a safety stop: in an emergency use the emergency stop.
 * **Fans**: a slider for each fan you set by hand. A fan driven by a
   `with-motors` or `cool` rule shows the rule instead.
@@ -737,12 +758,14 @@ refusal is shown in the banner at the top.
 
 While a job with labelled objects runs or is paused, the Objects panel
 shows the bed from above with each object's outline, or a dot at its
-centre, and a list of the objects. The current object is green and
-excluded ones are hatched grey. Click an object on the plate or in the
-list, then confirm with Exclude. A refusal appears in the panel with the
-reason. "Zoom to the objects" enlarges the view for small objects on a
-large bed. The panel has been checked by component tests only, not yet in
-a browser against a real print.
+centre, and a list of the objects. The object being printed is filled
+orange with a thick outline; excluded ones are dashed and crossed out.
+Click an object on the plate or in the list (or Tab to it and press
+Enter), then confirm with Exclude. A refusal appears in the panel with
+the reason. Small objects on a large bed are shown zoomed in; the Zoom
+box switches between them and the whole bed. The panel has been checked
+by component tests and in a browser against the simulator, not yet
+against a real print.
 
 `#/calibration` runs the eddy probe calibration described below.
 

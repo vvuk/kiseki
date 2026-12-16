@@ -312,6 +312,17 @@ run on hardware.
   without hover, controls gated on a live state). Component tests and
   the browser checks against `--sim` daemons; not viewed on a real
   printer. The proposal's section 16.
+  Stage 2 part B (K-845) is built on its own branch (`web-ui-s2b`,
+  stacked on `web-ui-s2a`), not landed, reviewed with one fix round
+  (one confirmation pattern for every asking action, the slider lock
+  relocking at the end of any touch, title priority in panel headers,
+  light-scheme contrast; `confirm-check.mjs`): Console,
+  Files, Objects, Macros and Machine rebuilt as panels with both views,
+  a new Fans and outputs type, a confirmation setting per action and a
+  touch slider lock in the settings dialog, the state pill and heater
+  chip popovers, Recover in the fault banner. Component tests and the
+  browser checks against `--sim` daemons; not viewed on a real printer.
+  The proposal's section 17.
 
 * **Driver table**. All four slices are
   built: the `socket-modules` build option from the steppers' socket

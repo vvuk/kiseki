@@ -192,9 +192,118 @@ nothing falls back to a default. The ranges:
 | Toolhead | extruder length | above 0 up to 100 mm (the daemon has no cap on an extrude-only move, K-856) | refused |
 | Toolhead | filament speed | above 0 up to 50 mm/s | the daemon's |
 
-The sliders (Live tune's speed, flow and part fan) are not typed. The other types (Objects, Files,
-Macros, Console, Machine, Events) are the old control page's parts in
-`src/lib/panels/control/` (their look, `control.css`, until part B).
+The sliders (Live tune's speed, flow and part fan, the Fans panel's)
+are not typed; Macros' number parameters are (`macroSpec`: signed, the
+macro's own min/max, "any number" without).
+
+**Stage 2 part B** (section 17 of the proposal) rebuilt the other types
+in the same style, in `src/lib/panels/printing/`:
+
+- `ConsolePanel.svelte`: the shared console (every client's lines) and
+  the events, merged by time in one monospace log (sent lines, output,
+  refusals and event levels in their own colours); follows the newest
+  line until the user scrolls up ("N new" brings it back); filters for
+  commands, events and each level (in the panel's options); the input
+  with Send and the typed history on up and down (`console-history.ts`,
+  `localStorage` `kiseki.console.history`, 50 lines, shared by every
+  Console panel, cleared in the settings; a line that never ran takes
+  the newest time seen, so it sorts among the events; the log is not a
+  live region, only this browser's refused lines are announced); the job's
+  allow-list as a note while one runs. Advanced: Tab completes a macro
+  name from `macros.list`, a copy button per line, Clear (this view
+  only). The Events type stays in the library (`panels/control/EventsPanel.svelte`).
+- `FilesPanel.svelte`: name and size, the running file marked (not
+  deletable, not replaceable), Print (idle only, the reason shown),
+  Download, Delete (asks first). Upload by the button or a file dropped
+  on the panel, with a progress bar (`files.svelte.ts`, XMLHttpRequest
+  for its upload progress); over `MAX_UPLOAD` nothing is sent and it
+  says so; a name in use asks before replacing; the daemon's refusal is
+  shown. The list follows the `files` object (no Refresh); without it,
+  `files.list` and a Refresh button. Advanced: sort by name or size,
+  search.
+- `ObjectsPanel.svelte` (the plate is `control/Objects.svelte`): the
+  objects from `job.objects`, the current one in the extruder colour
+  with a thick outline and a centre dot, excluded ones dashed, crossed
+  and unfilled, the rest plain (lightness and shape, not hue alone);
+  zoomed to the objects at first when they cover less than half the bed
+  each way (a box toggles it); hover or focus names an object; click,
+  or Tab and Enter, selects it and the exclusion asks first, naming it.
+  The list sits beside the plate, under it when narrow; in basic view
+  at 520 px or less the list is left out. Advanced: every object with
+  its state.
+- `MacrosPanel.svelte`: buttons by the macro's `group` (ungrouped last
+  as "Other"); a macro with parameters opens a form (a field per number
+  or text, a yes/no/default choice per boolean, the default as the
+  placeholder, required ones marked), the line built by `macroLine`,
+  refused with the reason while a field does not parse. Runs during a
+  job too (the daemon checks each line against the allow-list; the
+  panel says so). Advanced: hidden macros, descriptions, the line before
+  it is sent.
+- `MachinePanel.svelte`: the summary and session in words, the fault
+  reason, the devices (board, link), the homed axes; the actions with a
+  line each saying what they do (or, when disabled, why): Recover (the
+  main action while faulted), Reconnect, Reload config, and under
+  "More" Abort, Clear queue, Skip dwell. Reconnect, Reload, Abort and
+  Clear queue ask first. Advanced: the config file and its messages,
+  the daemon's version, instance, uptime, queue and latch, per device
+  its image, clock and link counters, the steppers. Position, homing,
+  motors and fans are left to Toolhead, Live tune and Fans.
+- `FansPanel.svelte` (new type "Fans and outputs", library only, offered
+  only when the printer has a fan or an LED: the library attaches each
+  type's `probe` want to judge `available`): a slider per fan set by
+  hand (`fan.set` on release), the rule, the duty and the linked heater
+  for one its config drives, the forced state; LEDs read only.
+
+**Confirmations** are one pattern for every asking action (Machine's
+Reconnect, Reload config, Abort, Clear queue, in the panel and in the
+popover; Files' Delete and Replace; Temperatures' All off; Objects'
+Exclude; Job's Cancel): `control/ask.svelte.ts` (`Ask`: the armed
+question, its target captured when armed, withdrawn when `valid` says
+the target changed or went) and `control/AskLine.svelte` (the question).
+The arming button only arms (pressed again, nothing happens); only the
+question's act button sends, to the captured target. The question text
+comes first and its buttons under it, placed in or beside the arming
+row so the act button is never where the arming click was; both
+buttons ignore clicks for ASK_GUARD_MS (500 ms) after it appears; a
+held Enter or Space repeats nothing inside it; the focus goes to the
+safe button without scrolling; Esc, the safe button and ASK_MS (10 s)
+withdraw it. Each copy of a panel (a tab's, a popover's) has its own
+question. Each question has a setting (`prefs.svelte.ts`,
+`localStorage` `kiseki.confirm.cancel`, `.delete`, `.exclude`,
+`.alloff`, `.machine`, `off` meaning do not ask; anything else asks;
+another open tab follows a change through the `storage` event).
+Actions that do not ask (Skip dwell) ignore a repeat within 500 ms.
+
+The touch slider lock (`kiseki.sliderlock`: `auto`, the default, locks
+on a coarse pointer, followed when that changes; `on`; `off`) is in
+`control/ReleaseSlider.svelte`, so every slider has it: a lock button
+opens it; it locks again 5 s after the end of its last use, whatever
+ended it (a release on the slider or elsewhere, a touch that became a
+scroll, lost capture, the focus leaving, a key press), never while
+held, and at once when the tab is hidden. Locked, the input is
+disabled: no key, no touch on the thumb, no drag from the lock button
+moves it.
+
+The panel header gives the title priority: the panel's own line
+shrinks first; if the title is still cut, the line and the
+Basic/Advanced switch leave the header (the menu has the same choice)
+until it is wide enough again (`PanelFrame.svelte`). Light-scheme
+state and level colours used as small text are mixed with `--text`
+(`--tone-ink`, `theme.css`) to keep 4.5:1 on their tints.
+
+The slider fixes its `send` at the press (a part fan changed while it
+is held does not retarget that drag).
+
+**Settings and popovers** (`src/lib/shell/`): `Settings.svelte` (from
+the settings menu's "All settings…") holds the questions, the slider
+lock, the scheme, the tabs and the layout's Export and a link to edit
+mode for Import and Reset. Clicking the state pill opens Machine's
+basic view, a heater chip Temperatures' basic rows with that heater's
+target focused (`PanelHost.svelte` renders a panel type outside the
+grid; `Popout.svelte` is the non-modal box: below the bar and the
+banners (`clear-top.ts`), Esc or a click elsewhere closes it, the
+settings stay until closed). The fault banner has a Recover button.
+
 A stored stage 1 layout is migrated (version 2): `jog` becomes
 `toolhead`, and a tab with Machine or Job gets Temperatures or Live tune
 below its panels (the heaters, the factors and the offset moved there).
@@ -219,6 +328,10 @@ dialog, sheet):
   resizing panel stays under the banners (sticky under the bar,
   z-index 40), the menus and tooltips (50) and the top bar (10001); the
   library's drag helper is held at 30 (`Grid.svelte`, "Stacking");
+- the top bar's popovers and the settings (`Popout.svelte`) are fixed
+  boxes at z-index 60 whose top is kept below the bar and the banners
+  (`clear-top.ts`, again when a banner comes or goes); they are not
+  modal and set nothing on `<body>`;
 - independently, `.estop` has `pointer-events: auto`, so it takes the
   click even under a `<body>` set to none.
 
@@ -226,7 +339,10 @@ jsdom cannot see any of this (no hit testing). `scripts/estop-check.mjs`
 checks it in Chromium at 1440 and 390 px: menu open, one click on the
 stop, exactly one `estop` frame; a tooltip open, the same; the menu
 opened from the keyboard, Tab reaches the stop, Enter and Space send one
-each; with `TOKEN` set, after log out the stop is disabled and the bar
+each; on the Dashboard, a panel menu, a maximised panel, edit mode and
+a drag; the machine and heater popovers and the settings open (each
+below the bar and the banners, one click one frame), the fault banner's
+Recover; with `TOKEN` set, after log out the stop is disabled and the bar
 shows no state. Run it by hand before a stage lands (it faults the
 simulated machine and latches the fault in the daemon's data directory:
 give it its own; not part of `npm test`, which has no Chromium):
@@ -241,7 +357,21 @@ ks-printer serve --config $CFG --sim --listen 127.0.0.1:8795 --socket /tmp/k-che
   --data /tmp/k-check --static dist --require-token
 TOKEN=<the token> node scripts/estop-check.mjs http://127.0.0.1:8795/
 node scripts/layout-check.mjs http://127.0.0.1:8795/ /tmp/layout-shots
+node scripts/confirm-check.mjs http://127.0.0.1:8795/ /tmp/confirm-shots
 ```
+
+`confirm-check.mjs` (a daemon without `--require-token`, its own data
+directory: it uploads `data/test-data/orca-exclude-object.gcode`,
+starts and cancels jobs, queues dwells) double clicks every asking
+button at 1440 and 390 px, in its panel and in the Machine popover,
+clicks again at the same point after the guard and holds Enter on it:
+no request frame of the action may be sent and the question's act
+button is never under the arming point. With touch (390 px) it checks
+the slider lock: locked, a tap, a drag and a drag from the lock button
+send nothing; a tap on the thumb that changes nothing, then 6 s:
+locked again. It checks that no panel title is cut on the default
+Dashboard while printing (1440 and 1280 px, both schemes) and for
+every panel type alone at its minimum size; screenshots.
 
 (Without `--require-token` and `TOKEN` the log-out section is skipped.
 `layout-check.mjs` does not log in: run it against a daemon without

@@ -819,3 +819,108 @@ the settings page) is separate. `web/README.md` lists the panels.
     the rule and the hotend's temperature;
   - the monitor feed's heater names without a hello on
     `/monitor/history`: the backlog over `/monitor/ws` is read instead.
+
+## 17. As built: stage 2 part B (K-845)
+
+Not landed; on its own branch (`web-ui-s2b`, stacked on part A) for
+review. `web/README.md` lists the panels and the files.
+
+- **Six panel types in part A's style** (`src/lib/panels/printing/`,
+  `.pp`), replacing the old control page's parts; sizes in cells of 12
+  columns (basic / advanced / smallest): Console 5×4 / 6×6 / 3×3, Files
+  5×4 / 6×6 / 3×3, Objects 3×4 / 5×6 / 3×3, Macros 3×4 / 4×6 / 2×2,
+  Machine 4×4 / 6×8 / 3×4, Fans and outputs 3×4 / (basic only) / 3×3.
+  No type id changed, so a stored version 2 layout keeps working and
+  nothing is migrated; Fans is library only; the default Dashboard is
+  unchanged (it already is the mockup's arrangement). A frame's own line
+  (the panel's count or state) now gives way before its title.
+- **Console.** The shared console and the events in one log by time;
+  filters (commands, events, info, warn, error) in the panel's options;
+  history on up and down (50 lines, this browser); follows the newest
+  line until scrolled up. Advanced: Tab completes macro names
+  (`macros.list`), copy per line, Clear (the view only: the shared
+  console is kept). During a job a note gives the allow-list; lines
+  stay sendable (the daemon refuses the rest, and the refusal shows).
+- **Files.** Print is idle only, with the reason; Delete asks; the
+  running file can be neither deleted nor replaced by an upload. Upload
+  shows its progress (an XMLHttpRequest, for `upload.onprogress`); a
+  file over `MAX_UPLOAD` is refused before anything is sent; an upload
+  over an existing name asks first; the daemon's refusal is shown. The
+  list follows the `files` object; only without it a Refresh button
+  (`files.list`).
+- **Objects.** States in lightness and shape: the current object filled
+  in the extruder colour with a thick outline and a dot, excluded ones
+  dashed and crossed with no fill, the rest a light fill. The plate is
+  zoomed to the objects at first when they cover under half the bed
+  each way (a box overrides it), so a small print on a large bed is not
+  a few pixels. Exclude asks, naming the object, unless switched off.
+- **Macros.** Run during a job too (the daemon checks each line the
+  macro yields against the allow-list). A number parameter is a plain
+  decimal, signed, within the macro's own min and max (none: "any
+  number"); a boolean is a three-way choice (default, true, false); text
+  is quoted by `macroLine`; an empty field leaves the parameter out (the
+  macro's default), a required one empty disables Run with the reason.
+- **Machine.** Words for the summary and session, the devices with
+  board and link, homed axes. Actions with a line each: Recover (the
+  main button while faulted), Reconnect, Reload config, and under
+  "More" Abort (not during a job, only with a command running), Clear
+  queue (only with commands waiting), Skip dwell. A disabled action
+  shows its reason in place of its explanation. Position, homing,
+  motors and fans left this panel.
+- **Fans and outputs** (new): a slider per fan set by hand, the rule,
+  duty and linked heater for one its config drives, the forced state;
+  LEDs read only. Offered in the library only when the printer has a
+  fan or an LED (a type's `probe` want is attached while the library is
+  open, so `available` sees those objects).
+- **Confirmations and settings.** One confirmation pattern for every
+  asking action, part A's Job Cancel and Objects' Exclude included
+  (`control/ask.svelte.ts` and `control/AskLine.svelte`; fix round of
+  the review): the arming button only arms; only the question's act
+  button sends, to the target captured when armed (the file, the
+  object, the job), and the question is withdrawn when that target
+  changes or goes, or the action stops being possible; its buttons
+  ignore clicks for 500 ms after it appears and are never under the
+  arming point (`confirm-check.mjs` double clicks each at 1440 and
+  390 px); a held key repeats nothing in it; focus on the safe button,
+  Esc or 10 s withdraws it; a panel's copy and its popover's copy ask
+  on their own. Settings
+  (`kiseki.confirm.cancel|delete|exclude|alloff|machine`, `off` = do
+  not ask, anything else asks; the emergency stop never asks): cancel a
+  job, delete a file, exclude an object, all heaters off (now asks, it
+  did not in part A), and one for Reconnect, Reload config, Abort and
+  Clear queue together. The touch slider lock (`kiseki.sliderlock`:
+  `auto` locks on a coarse pointer, `on`, `off`) is in the one shared
+  slider, part A's included: a lock button opens it, it locks again 5 s
+  after the end of its last use however it ended (a release anywhere,
+  a cancelled touch, the focus leaving), never while held, at once when
+  the tab is hidden. Objects' Exclude is gated by "state not live" as
+  every control (`excludeReasons` in `controls.ts`); the popovers say
+  "values not live"; a panel title has priority over its own line and
+  the Basic/Advanced switch (`PanelFrame.svelte`). The settings dialog (from the
+  settings menu's "All settings…") also holds the scheme, the tabs and
+  the layout's Export and a link to edit mode (Import and Reset are
+  there, so nothing is replaced outside edit mode's Save). The quick
+  menu stays.
+- **Popovers.** The state pill opens Machine's basic view (Recover and
+  Reconnect; Reload and More are left to the panel), a heater chip
+  Temperatures' basic rows (no chart) with that heater's target
+  focused. Not modal: below the bar and the banners, Esc or a click
+  elsewhere closes them; the settings stay until closed. They render
+  the panel components themselves (`PanelHost.svelte`). The fault
+  banner has a Recover button. `estop-check.mjs` checks the three open
+  at 1440 and 390 px and the banner's Recover.
+- **Carry-overs.** The shared slider fixes its target at the press, so
+  the part fan slider no longer retargets a drag when the active
+  toolhead changes meanwhile. A typed heater target across a fault and
+  recovery was not changed (not cheap in this part: the field's draft
+  is keyed by heater, and clearing it on a state change needs a rule
+  for which changes; left as is).
+- **What the daemon does not serve** (left out, not invented):
+  - whether the motors are enabled: Machine shows the homed axes only
+    (`DeviceObj.drivers_unreleased` is the fault-release confirmation,
+    not this);
+  - file modification time, thumbnails and print time estimates:
+    Files shows name and size only, and says nothing about the rest;
+  - setting an LED (no `led.set`): LEDs are read only;
+  - the daemon's uptime under a virtual clock (`started_wall` is null):
+    Machine's advanced view leaves it out then.
