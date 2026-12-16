@@ -7,7 +7,10 @@
 // die with it, a panel that throws shows its error in its own frame, an
 // unknown type is a placeholder, maximise and Esc, and edit mode (Edit
 // layout, Save, Cancel; nothing moves outside it).
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from 'vitest';
+import { ALL_CHUNKS } from '../shell/chunk';
+import { loadPanel } from './types';
+
 import { flushSync, mount, unmount } from 'svelte';
 import { ALL, delta, jobObj, serve } from '../api/objects-testkit';
 import type { JobStatus } from '../api/types';
@@ -39,6 +42,12 @@ globalThis.ResizeObserver ??= class {
 window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 
 const mounted: { c: object; app: App }[] = [];
+// The parts loaded on demand, loaded first (as in a browser that has
+// them already): the tests read the page synchronously.
+beforeAll(async () => {
+  await Promise.all([...ALL_CHUNKS.map((c) => c()), ...PANELS.filter((d) => ['machine', 'files', 'macros', 'fans', 'events'].includes(d.type)).map((d) => loadPanel(d))]);
+});
+
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   for (const m of mounted.splice(0)) {

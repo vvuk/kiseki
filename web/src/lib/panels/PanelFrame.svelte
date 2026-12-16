@@ -27,7 +27,7 @@
   import { provideFault, type App } from '../shell/app.svelte';
   import { AsideSlot, fitAside, provideAside } from './aside.svelte';
   import type { PanelPlace } from './layout';
-  import { loadPanel, type PanelDef } from './types';
+  import { loadPanel, loadedPanel, type PanelDef } from './types';
 
   let {
     app,
@@ -80,6 +80,8 @@
   const phoneH = $derived(phone && !maximised ? (def?.phone ?? null) : null);
 
   const aside = new AsideSlot();
+  // A failed load of the panel's code: Retry imports again.
+  let loadTry = $state(0);
   provideAside(aside);
   // A part the panel attached (a model's connection callback) that threw:
   // shown here like an error of the panel's own rendering.
@@ -282,9 +284,11 @@
       </div>
     {:else if def}
       <svelte:boundary onerror={(e) => console.error(`panel ${place.type}:`, e)}>
-        {#if def.component}
-          <def.component {app} {objs} view={place.view} {options} setOptions={(o) => onoptions?.(o)} {size} />
+        {@const Ready = loadedPanel(def)}
+        {#if Ready}
+          <Ready {app} {objs} view={place.view} {options} setOptions={(o) => onoptions?.(o)} {size} />
         {:else}
+          {#key loadTry}
           {#await loadPanel(def)}
             <p class="muted" role="status">Loading {title}…</p>
           {:then C}
@@ -292,9 +296,11 @@
           {:catch e}
             <div class="broken" role="alert" data-testid="panel-error">
               <p><b>This panel did not load:</b> {e instanceof Error ? e.message : String(e)}</p>
-              <p class="muted">Reload the page.</p>
+              <p class="muted">The printer did not send its code (is it still reachable?).</p>
+              <div class="row"><button onclick={() => loadTry++} data-testid="panel-retry">Retry</button><button onclick={() => location.reload()}>Reload the page</button></div>
             </div>
           {/await}
+          {/key}
         {/if}
         {#snippet failed(error, reset)}
           <div class="broken" role="alert" data-testid="panel-error">
@@ -568,8 +574,14 @@
     border-radius: 6px;
     background: var(--surface);
     color: var(--text);
-    padding: 4px 10px;
+    min-height: var(--control-h);
+    padding: 0 10px;
     cursor: pointer;
+  }
+  .broken .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
   }
   @media (max-width: 560px) {
     header {

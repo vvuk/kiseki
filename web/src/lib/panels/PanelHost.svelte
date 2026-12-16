@@ -14,6 +14,7 @@
   import { provideFault, type App } from '../shell/app.svelte';
   import { AsideSlot, provideAside } from './aside.svelte';
   import { panelDef } from './registry';
+  import { loadPanel, loadedPanel } from './types';
 
   let {
     app,
@@ -37,6 +38,7 @@
     untrack(() => onaside?.(s));
   });
   let fault = $state<{ e: unknown } | null>(null);
+  let loadTry = $state(0);
   provideFault((e) => (fault = { e }));
   const detach = untrack(() => (def ? app.attach({}, def.want) : () => {}));
   onDestroy(() => detach());
@@ -48,13 +50,26 @@
 </script>
 
 <div class="host" bind:clientWidth={bw} bind:clientHeight={bh} data-testid={`host-${type}`}>
-  {#if !def || !def.component}
+  {#if !def}
     <p>Unknown panel type {type}.</p>
   {:else if fault}
     <p class="broken" role="alert">This stopped: {fault.e instanceof Error ? fault.e.message : String(fault.e)}</p>
   {:else}
     <svelte:boundary onerror={(e) => console.error(`popover ${type}:`, e)}>
-      <def.component {app} {objs} view="basic" options={opts} setOptions={() => {}} {size} />
+      {@const Ready = loadedPanel(def)}
+      {#if Ready}
+        <Ready {app} {objs} view="basic" options={opts} setOptions={() => {}} {size} />
+      {:else}
+        {#key loadTry}
+          {#await loadPanel(def)}
+            <p class="muted" role="status">Loading…</p>
+          {:then C}
+            <C {app} {objs} view="basic" options={opts} setOptions={() => {}} {size} />
+          {:catch}
+            <p class="broken" role="alert">This did not load: the printer did not send its code. <button onclick={() => loadTry++}>Retry</button></p>
+          {/await}
+        {/key}
+      {/if}
       {#snippet failed(error)}
         <p class="broken" role="alert">This stopped: {error instanceof Error ? error.message : String(error)}</p>
       {/snippet}
@@ -67,6 +82,10 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+  }
+  .muted {
+    color: var(--text-3);
+    font-size: var(--f-sm);
   }
   .broken {
     color: var(--fault);

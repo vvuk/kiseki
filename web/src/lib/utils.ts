@@ -3,15 +3,16 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Helpers the components in `ui/` (from shadcn-svelte) import as
-// `$lib/utils.js`: class merging and the prop types they use. `cn` and
+// `$lib/utils.js`: class joining and the prop types they use. `cn` and
 // the `With*` types are shadcn-svelte's (MIT, `ui/LICENSE.md`).
 import { clsx, type ClassValue } from 'clsx';
-import { twMerge } from 'tailwind-merge';
 
-/** Join class values; a later Tailwind class wins over an earlier one of
- *  the same kind (`px-2` then `px-4` is `px-4`). */
+/** Join class values. Not merged (tailwind-merge cost 30 kB of the first
+ *  load, K-852): a component's own classes and the ones passed to it must
+ *  not set the same thing (the menu's width and the label's colour and
+ *  weight are left to the caller in `ui/dropdown-menu`). */
 export function cn(...inputs: ClassValue[]): string {
-  return twMerge(clsx(inputs));
+  return clsx(inputs);
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */

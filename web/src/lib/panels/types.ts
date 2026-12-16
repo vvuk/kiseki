@@ -75,12 +75,34 @@ export const GROUPS: { id: PanelGroup; label: string }[] = [
 ];
 
 const LOADED = new WeakMap<PanelDef, Promise<Component<PanelProps>>>();
+const READY = new WeakMap<PanelDef, Component<PanelProps>>();
 
-/** A type's component, loaded once (`load`) or as it is (`component`). */
+/** A type's component if it is at hand now (eager, or loaded already):
+ *  shown at once, without a frame of "Loading". */
+export function loadedPanel(def: PanelDef): Component<PanelProps> | null {
+  return def.component ?? READY.get(def) ?? null;
+}
+
+/** A type's component, loaded once (`load`) or as it is (`component`);
+ *  a failed load is forgotten, so Retry imports again. */
 export function loadPanel(def: PanelDef): Promise<Component<PanelProps>> {
   let p = LOADED.get(def);
   if (!p) {
-    p = def.component ? Promise.resolve(def.component) : def.load ? def.load().then((m) => m.default) : Promise.reject(new Error(`panel type ${def.type} has no component`));
+    p = def.component
+      ? Promise.resolve(def.component)
+      : def.load
+        ? def.load().then(
+            (m) => {
+              READY.set(def, m.default);
+              return m.default;
+            },
+            (e: unknown) => {
+              // Not kept: the next try imports again.
+              LOADED.delete(def);
+              throw e;
+            },
+          )
+        : Promise.reject(new Error(`panel type ${def.type} has no component`));
     LOADED.set(def, p);
   }
   return p;

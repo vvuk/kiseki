@@ -17,7 +17,8 @@
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import * as Tooltip from '$lib/ui/tooltip';
   import SettingsMenu from './SettingsMenu.svelte';
-  import Settings from './Settings.svelte';
+  import Lazy from './Lazy.svelte';
+  import { settingsChunk } from './chunk';
   import Popout from './Popout.svelte';
   import PanelHost from '../panels/PanelHost.svelte';
   import { type Snippet, untrack } from 'svelte';
@@ -231,7 +232,11 @@
     <PanelHost {app} type="temperatures" options={{ popover: true, focus: pop.name }} onaside={(s) => (popAside = s)} />
   </Popout>
 {:else if pop?.kind === 'settings'}
-  <Settings {theme} {prefs} {layouts} {layoutTab} anchor={menuEl} onclose={() => (pop = null)} />
+  <Lazy load={settingsChunk} what="the settings" floating onclose={() => (pop = null)}>
+    {#snippet children({ default: Settings })}
+      <Settings {theme} {prefs} {layouts} {layoutTab} anchor={menuEl} onclose={() => (pop = null)} />
+    {/snippet}
+  </Lazy>
 {/if}
 
 <style>

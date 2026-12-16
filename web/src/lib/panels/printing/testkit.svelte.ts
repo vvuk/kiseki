@@ -13,6 +13,7 @@ import type { ObjectValue } from '../../api/types';
 import { FakeSocket } from '../../calibration/testkit';
 import { openApp } from '../../shell/app-testkit';
 import { panelDef } from '../registry';
+import { loadPanel } from '../types';
 
 const mounted: (() => void)[] = [];
 
@@ -67,7 +68,8 @@ export async function panel(type: string, over: Record<string, ObjectValue | nul
   // The body of h rows of 88 px (12 px gaps, a 40 px header); 600 px
   // for the tall default.
   const props = $state({ view, options: { ...def.defaults }, size: { w: 6, h, px: { w: 500, h: h && h < 6 ? h * 100 - 52 : 600 } } });
-  const c = mount(def.component!, {
+  const C = await loadPanel(def);
+  const c = mount(C, {
     target,
     props: {
       app,

@@ -157,16 +157,9 @@
     }
   }
 
-  // Leaving the page with unsaved changes: the browser asks.
-  $effect(() => {
-    if (!layouts.dirty) return;
-    const f = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', f);
-    return () => window.removeEventListener('beforeunload', f);
-  });
+  // Leaving the page with unsaved changes: the browser asks
+  // (`routes/TabPage.svelte`, in the main chunk: it must hold while this
+  // chunk is missing).
 </script>
 
 <svelte:window onkeydown={key} />

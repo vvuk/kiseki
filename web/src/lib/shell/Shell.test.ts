@@ -7,7 +7,11 @@
 // chips from the objects, the emergency stop (one request per click,
 // enabled only with an open link), the banner, the tabs and theme
 // settings.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, beforeAll } from 'vitest';
+import { ALL_CHUNKS } from './chunk';
+import { PANELS } from '../panels/registry';
+import { loadPanel } from '../panels/types';
+
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import fixture from '../api/fixture.json';
 import { ApiClient } from '../api/client';
@@ -37,6 +41,12 @@ globalThis.ResizeObserver ??= class {
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const mounted: { c: object; app: App }[] = [];
+// The parts loaded on demand, loaded first (as in a browser that has
+// them already): the tests read the page synchronously.
+beforeAll(async () => {
+  await Promise.all([...ALL_CHUNKS.map((c) => c()), ...PANELS.filter((d) => ['machine', 'files', 'macros', 'fans', 'events'].includes(d.type)).map((d) => loadPanel(d))]);
+});
+
 beforeEach(() => localStorage.clear());
 afterEach(() => {
   for (const m of mounted.splice(0)) {

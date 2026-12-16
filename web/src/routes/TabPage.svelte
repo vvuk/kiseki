@@ -13,10 +13,10 @@
   import { useApp } from '../lib/shell/app.svelte';
   import { useLayouts } from '../lib/panels/store.svelte';
   import Grid, { NARROW_PX } from '../lib/panels/Grid.svelte';
-  import EditBar from '../lib/panels/EditBar.svelte';
-  import Library from '../lib/panels/Library.svelte';
+  import Lazy from '../lib/shell/Lazy.svelte';
+  import { editBarChunk, layoutFilesChunk, libraryChunk } from '../lib/shell/chunk';
   import { known, panelDef } from '../lib/panels/registry';
-  import LayoutFiles from '../lib/panels/LayoutFiles.svelte';
+  import { loadPanel } from '../lib/panels/types';
   import { copyPanelTo, duplicatePanel, movePanelInOrder } from '../lib/panels/doc-ops';
   import { provideTab } from '../lib/panels/tab-context';
   import { theme } from '../lib/theme.svelte';
@@ -29,7 +29,41 @@
   const layouts = useLayouts();
   // The edit session spans every tab; this one is the tab shown.
   const tab = $derived(layouts.tab(TAB));
+  // The code of this tab's panels that is loaded on demand: asked for at
+  // once, beside the grid's own (K-852), not when each frame mounts.
+  $effect.pre(() => {
+    for (const p of tab.panels) {
+      const d = panelDef(p.type);
+      if (d && !d.component) void loadPanel(d).catch(() => {});
+    }
+  });
   const editing = $derived(layouts.editing);
+  // The edit bar's code (loaded on demand): until it is there the grid
+  // stays locked (no move, no remove, no resize: nothing could be saved);
+  // its failure box offers Retry and Leave edit mode.
+  let barReady = $state(!!editBarChunk.loaded());
+  const gridEditing = $derived(editing && barReady);
+  // Leave edit mode from that box with unsaved changes (an edit made on
+  // another tab of the session): asked here, in the main chunk.
+  let leaveAsk = $state(false);
+  $effect(() => {
+    if (!editing) leaveAsk = false;
+  });
+  function leaveEdit() {
+    if (layouts.dirty) leaveAsk = true;
+    else layouts.cancel();
+  }
+  // Leaving the page with unsaved changes: the browser asks. Here, not
+  // in the edit bar's chunk, so it holds while that chunk is missing.
+  $effect(() => {
+    if (!layouts.dirty) return;
+    const f = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', f);
+    return () => window.removeEventListener('beforeunload', f);
+  });
   layouts.current = TAB;
   let library = $state(false);
   let narrow = $state(false);
@@ -65,14 +99,29 @@
 </script>
 
 {#if editing}
-  <EditBar {layouts} bind:library {narrow} onfiles={(a) => (files = a)} />
-  {#if library && narrow}<Library {app} inline onadd={(t) => add(t)} onclose={() => (library = false)} on={tab.panels.map((p) => p.type)} />{/if}
+  <Lazy load={editBarChunk} what="the edit bar" onclose={leaveEdit} closeText="Leave edit mode" onready={() => (barReady = true)}>
+    {#snippet children({ default: EditBar })}<EditBar {layouts} bind:library {narrow} onfiles={(a) => (files = a)} />{/snippet}
+  </Lazy>
+  {#if gridEditing && library && narrow}
+    <Lazy load={libraryChunk} what="the panel library" onclose={() => (library = false)}>
+      {#snippet children({ default: Library })}<Library {app} inline onadd={(t) => add(t)} onclose={() => (library = false)} on={tab.panels.map((p) => p.type)} />{/snippet}
+    </Lazy>
+  {/if}
+  {#if leaveAsk}
+    <p class="notice" role="alert" data-testid="leave-ask">
+      This layout has unsaved changes and the edit bar that saves them did not load. Discard them?
+      <button class="ask-b" onclick={() => layouts.cancel()} data-testid="leave-discard">Discard the changes</button>
+      <button class="ask-b" onclick={() => (leaveAsk = false)} data-testid="leave-keep">Keep editing</button>
+    </p>
+  {/if}
   {#if moveWhy}<p class="notice" role="status" data-testid="move-why">{moveWhy}</p>{/if}
 {:else if layouts.notice}
   <p class="notice" role="status" data-testid="layout-notice">{layouts.notice}</p>
 {/if}
 {#if files !== undefined}
-  <LayoutFiles {layouts} tabId={TAB} anchor={files} onclose={() => (files = undefined)} />
+  <Lazy load={layoutFilesChunk} what="the layout file box" floating onclose={() => (files = undefined)}>
+    {#snippet children({ default: LayoutFiles })}<LayoutFiles {layouts} tabId={TAB} anchor={files ?? null} onclose={() => (files = undefined)} />{/snippet}
+  </Lazy>
 {/if}
 
 {#if empty}
@@ -99,7 +148,7 @@
     <Grid
       {app}
       {tab}
-      {editing}
+      editing={gridEditing}
       onplace={(m) => layouts.place(m, TAB)}
       onremove={(id) => layouts.remove(id, TAB)}
       onmove={(id, d) => {
@@ -113,7 +162,11 @@
       onpanel={(id, c) => layouts.setPanel(id, c, TAB)}
     />
   </div>
-  {#if editing && library && !narrow}<Library {app} onadd={(t) => add(t)} onclose={() => (library = false)} on={tab.panels.map((p) => p.type)} />{/if}
+  {#if gridEditing && library && !narrow}
+    <Lazy load={libraryChunk} what="the panel library" onclose={() => (library = false)}>
+      {#snippet children({ default: Library })}<Library {app} onadd={(t) => add(t)} onclose={() => (library = false)} on={tab.panels.map((p) => p.type)} />{/snippet}
+    </Lazy>
+  {/if}
 </div>
 
 <style>
@@ -154,6 +207,22 @@
     color: var(--accent-fg);
     font: 600 var(--f-md) var(--font);
     cursor: pointer;
+  }
+  .ask-b {
+    min-height: var(--control-h);
+    margin-left: var(--s2);
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--surface-2);
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+  }
+  @media (pointer: coarse) {
+    .ask-b {
+      min-height: 44px;
+    }
   }
   .notice {
     margin: 0 0 var(--s3);

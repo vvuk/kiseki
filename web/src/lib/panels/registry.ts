@@ -20,12 +20,10 @@ import TemperaturesPanel from "./printing/TemperaturesPanel.svelte";
 import LiveTunePanel from "./printing/LiveTunePanel.svelte";
 import ToolheadPanel from "./printing/ToolheadPanel.svelte";
 import ObjectsPanel from "./printing/ObjectsPanel.svelte";
-import FilesPanel from "./printing/FilesPanel.svelte";
-import MacrosPanel from "./printing/MacrosPanel.svelte";
 import ConsolePanel from "./printing/ConsolePanel.svelte";
 import MachinePanel from "./printing/MachinePanel.svelte";
-import FansPanel from "./printing/FansPanel.svelte";
-import EventsPanel from "./control/EventsPanel.svelte";
+import MacrosPanel from "./printing/MacrosPanel.svelte";
+import FilesPanel from "./printing/FilesPanel.svelte";
 
 const always = () => true;
 const s = (w: number, h: number): Size => ({ w, h });
@@ -52,6 +50,22 @@ function def(
     available: always,
     blurb,
   };
+}
+
+/** A type with one view whose code is loaded when first shown. */
+function lazyDef(
+  type: string,
+  title: string,
+  group: PanelDef["group"],
+  load: NonNullable<PanelDef["load"]>,
+  basic: Size,
+  min: Size,
+  want: Want,
+  blurb: string,
+): PanelDef {
+  const d = def(type, title, group, null as unknown as Component<PanelProps>, basic, min, want, blurb);
+  delete d.component;
+  return { ...d, load };
 }
 
 /** A monitor panel type (group Diagnostics; loaded on demand; reads the
@@ -256,11 +270,12 @@ export const PANELS: PanelDef[] = [
     "Devices, links, homed axes; recover, reconnect, reload; daemon and clocks",
   ),
   {
-    ...def(
+    // Not on a shipped tab: loaded when first shown (K-852).
+    ...lazyDef(
       "fans",
       "Fans and outputs",
       "machine",
-      FansPanel,
+      () => import("./printing/FansPanel.svelte"),
       s(3, 4),
       s(3, 3),
       { daemon: null, "fans.*": null, "leds.*": null },
@@ -270,11 +285,11 @@ export const PANELS: PanelDef[] = [
     available: (o: Objects) =>
       o.members("fans").length > 0 || o.members("leds").length > 0,
   },
-  def(
+  lazyDef(
     "events",
     "Events",
     "diagnostics",
-    EventsPanel,
+    () => import("./control/EventsPanel.svelte"),
     s(5, 5),
     s(3, 2),
     {},

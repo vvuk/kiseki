@@ -19,8 +19,8 @@
   import TopBar from './TopBar.svelte';
   import Banner from './Banner.svelte';
   import TabStrip from './TabStrip.svelte';
-  import TabDialog from '../panels/TabDialog.svelte';
-  import KeysHelp from './KeysHelp.svelte';
+  import Lazy from './Lazy.svelte';
+  import { keysHelpChunk, tabDialogChunk } from './chunk';
   import { SETTINGS_EVENT, shortcutListener } from './shortcuts';
   import type { App } from './app.svelte';
   import type { Prefs } from './prefs.svelte';
@@ -99,11 +99,17 @@
     </div>
   </div>
   {#if help}
-    <KeysHelp {prefs} onclose={() => (help = false)} />
+    <Lazy load={keysHelpChunk} what="the keyboard help" floating onclose={() => (help = false)}>
+      {#snippet children({ default: KeysHelp })}<KeysHelp {prefs} onclose={() => (help = false)} />{/snippet}
+    </Lazy>
   {/if}
   {#if layouts?.dialog}
     <!-- Optional reads: the props are read once more as the box closes. -->
-    <TabDialog {layouts} kind={layouts.dialog?.kind ?? 'new'} anchor={layouts.dialog?.anchor ?? null} tabId={current.layout} onclose={() => layouts && (layouts.dialog = null)} />
+    <Lazy load={tabDialogChunk} what="the tab box" floating onclose={() => layouts && (layouts.dialog = null)}>
+      {#snippet children({ default: TabDialog })}
+        <TabDialog {layouts} kind={layouts?.dialog?.kind ?? 'new'} anchor={layouts?.dialog?.anchor ?? null} tabId={current.layout} onclose={() => layouts && (layouts.dialog = null)} />
+      {/snippet}
+    </Lazy>
   {/if}
 </Tooltip.Provider>
 
