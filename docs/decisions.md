@@ -502,6 +502,13 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   API, and the daemon renders nothing (user, 2026-12-11). Diagnostics in
   the state document never cause a state push by themselves (user,
   2026-12-03).
+- The host may rewrite a user's files, the printer config included; the
+  earlier rule that it never does is lifted (user, 2026-12-15).
+- Saved data: for a top-level config `<stem>.kdl` (the file `--config`
+  names), a `<stem>.saved-data.kdl` beside it is always loaded when it
+  exists, as the last layer: after the top file and all its includes,
+  so its values win (user, 2026-12-15). Not built (K-422); the eddy
+  probe's calibration file has its own loader today.
 - Web front end: Svelte 5, TypeScript and Vite in one project (user,
   2026-11-28).
 

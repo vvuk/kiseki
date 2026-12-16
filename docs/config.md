@@ -1477,9 +1477,10 @@ macros, with `plugin` set.
 
 ## Not built
 
-Conditionals, machine-written overlays (calibration and front-end changes
-kept apart from the user's files, which the host never rewrites) and
-configuring through the API are design only
+Conditionals and configuring through the API are design only
 ([extensions-proposal.md](proposals/extensions-proposal.md) section 4.9).
+Saved data is decided but not built (K-422): `<stem>.saved-data.kdl`
+beside the top-level config, always loaded last
+([decisions.md](decisions.md) "Host daemon and binaries").
 There is no compatibility with Klipper's `printer.cfg`.
 
