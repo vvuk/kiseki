@@ -60,7 +60,10 @@ fn every_repo_printer_config_still_loads() {
         for f in std::fs::read_dir(root().join(dir)).unwrap() {
             let p = f.unwrap().path();
             let name = p.file_name().unwrap().to_string_lossy().to_string();
-            if !name.ends_with(".kdl") || name.ends_with(".board.kdl") {
+            if !name.ends_with(".kdl")
+                || name.ends_with(".board.kdl")
+                || name.ends_with(".saved-data.kdl")
+            {
                 continue;
             }
             if let Err(e) = PrinterConfig::load(&p, &opts()) {

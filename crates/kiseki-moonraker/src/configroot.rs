@@ -213,8 +213,8 @@ impl ConfigRoot {
 /// The message every write to this root is refused with.
 pub fn read_only() -> RpcError {
     RpcError::bad(
-        "the config root is read only: Kiseki has no SAVE_CONFIG and the daemon never writes its \
-         config. Edit the printer's .kdl file on the host and send RESTART",
+        "the config root is read only: Kiseki has no SAVE_CONFIG and the daemon writes only \
+         its saved data (calibration results). Edit the printer's .kdl file on the host and send RESTART",
     )
 }
 

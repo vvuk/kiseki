@@ -24,7 +24,9 @@ pub fn deployed(name: &str) -> PathBuf {
         std::fs::create_dir_all(d.join(sub)).unwrap();
         for e in std::fs::read_dir(repo().join(sub)).unwrap() {
             let e = e.unwrap();
-            if e.file_name().to_string_lossy().ends_with(".kdl") {
+            let name = e.file_name().to_string_lossy().into_owned();
+            // Not the local, untracked saved data.
+            if name.ends_with(".kdl") && !name.ends_with(".saved-data.kdl") {
                 std::fs::copy(e.path(), d.join(sub).join(e.file_name())).unwrap();
             }
         }

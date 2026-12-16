@@ -87,7 +87,10 @@ fn the_simulator_builds_the_firmware_driver_table() {
         for e in std::fs::read_dir(repo().join(dir)).unwrap() {
             let p = e.unwrap().path();
             let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            if name.ends_with(".kdl") && !name.ends_with(".board.kdl") {
+            if name.ends_with(".kdl")
+                && !name.ends_with(".board.kdl")
+                && !name.ends_with(".saved-data.kdl")
+            {
                 n += compare(&p);
             }
         }

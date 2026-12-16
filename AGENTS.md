@@ -65,7 +65,7 @@ H723 stays a supported board without a printer.
 | `web/` | web front end (Svelte 5, TypeScript, Vite, uPlot) |
 | `configs/boards/` | real board files `<id>.board.kdl` |
 | `configs/printers/` | representative printer configs (pinned by tests, run under `--sim`) |
-| `configs/machines/` | the owner's printers (`bigfoot` Trident, `deadender` Ender 3, `crankyfrank` Sovol Zero): hardware tests run with these, calibrations go here |
+| `configs/machines/` | the owner's printers (`bigfoot` Trident, `deadender` Ender 3, `crankyfrank` Sovol Zero): hardware tests run with these, their tuning goes here (saved data is git-ignored) |
 | `configs/sim/` | simulator-only boards and the printers that need them |
 | `data/test-data/` | test G-code used by tests, docs and hardware tests |
 | `docs/` | design and decisions; `docs/dev/` developer guide, `docs/user/` user guide, `docs/proposals/` designs not yet fully built |

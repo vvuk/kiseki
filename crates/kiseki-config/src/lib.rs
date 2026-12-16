@@ -46,6 +46,7 @@ pub mod plugin;
 pub use motor_group::MotorGroupConfig;
 pub use parse::DEVICE_CHILD_NAMES;
 pub mod probing;
+pub mod saved_data;
 pub mod search;
 mod stall;
 pub mod stepper_mirror;
@@ -1116,6 +1117,10 @@ pub struct PrinterConfig {
     pub machine: MachineConfig,
     /// The file named on load.
     pub file: PathBuf,
+    /// Where results are saved (`saved_data::save`): the saved data of
+    /// `file` (`<stem>.saved-data.kdl` beside it), loaded as the last layer
+    /// when it exists. The simulator points it elsewhere.
+    pub saved_data: PathBuf,
     /// Devices.
     pub devices: Vec<DeviceConfig>,
     /// Steppers.
@@ -1303,8 +1308,13 @@ impl PrinterConfig {
         if !errors.is_empty() {
             return Err(Error(errors));
         }
-        let (items, _warnings) =
-            merge_and_parse(map, file_layers, parse::Mode::Firmware, "the config so far")?;
+        let (items, _warnings) = merge_and_parse(
+            map,
+            file_layers,
+            None,
+            parse::Mode::Firmware,
+            "the config so far",
+        )?;
         build_firmware(path, items, opts, true)
     }
 
@@ -1315,8 +1325,8 @@ impl PrinterConfig {
     /// a config whose typed check fails is still printed. A relative path
     /// value (a plugin's `path=`, a macro's `gcode file=`) is rewritten
     /// relative to `path`'s directory, so the text saved beside `path`
-    /// loads to the same config (the eddy probe's default calibration
-    /// file is named after the config file, `docs/config.md`).
+    /// loads to the same config. The saved data (`saved_data`) is the
+    /// last layer, as in a load.
     pub fn effective(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<String, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
@@ -1329,17 +1339,10 @@ impl PrinterConfig {
             &mut map,
             &mut layers,
         )?;
+        let saved = read_saved_data(path, &mut map)?;
+        let has_saved = saved.is_some();
         let mut ctx = Ctx::with_map(map.clone());
-        let mut merged = Vec::new();
-        for layer in layers {
-            kiseki_kdl::merge_layer(
-                &mut ctx,
-                &parse::MERGE_RULES,
-                &mut merged,
-                layer,
-                "the included files",
-            );
-        }
+        let merged = merge_all(&mut ctx, layers, saved, "the included files");
         if !ctx.errors.is_empty() {
             return Err(Error(ctx.errors));
         }
@@ -1387,28 +1390,21 @@ impl PrinterConfig {
                 rewrite: &rewrite,
             },
         );
-        // The default calibration file is named after the config file.
-        let default_cal = merged.iter().any(|n| {
-            n.name().value() == "eddy-probe"
-                && !n
-                    .children()
-                    .is_some_and(|c| c.nodes().iter().any(|k| k.name().value() == "calibration"))
-        });
-        let cal = if default_cal {
-            let n = eddy_probe::default_calibration_name(path);
+        let layers = if has_saved {
             format!(
-                "\n// The eddy probe's calibration file is named after the config file\n\
-                 // ({n}): saved under another name, give the probe\n\
-                 // `calibration \"{n}\"`."
+                "its includes merged into one, then its saved data\n\
+                 // ({}) as the last layer;",
+                show_file(&saved_data::path_for(path))
             )
         } else {
-            String::new()
+            "its includes merged into one;".to_string()
         };
         Ok(format!(
             "// The effective config of {}:\n\
-             // its includes merged into one, `remove`s applied (`ks-printer\n\
-             // check --effective`). Each line ends with the file and line that\n\
-             // wrote it. Saved beside it, it loads to the same config.{cal}\n\
+             // {layers} `remove`s applied and `depends-on`\n\
+             // checked (`ks-printer check --effective`). Each line ends with\n\
+             // the file and line that wrote it. Saved beside it, it loads to\n\
+             // the same config.\n\
              format-version 1\n{body}",
             path.display()
         ))
@@ -1686,7 +1682,53 @@ fn resolve(
     let mut map = kiseki_kdl::SourceMap::new();
     let mut layers = Vec::new();
     read_files(path, &mut Vec::new(), include_dirs, &mut map, &mut layers)?;
-    merge_and_parse(map, layers, mode, "the included files")
+    let saved = read_saved_data(path, &mut map)?;
+    merge_and_parse(map, layers, saved, mode, "the included files")
+}
+
+/// What a saved-data layer's messages call the layers below it.
+const BELOW_SAVED: &str = "the config and its includes";
+
+/// The saved data of the top-level config `path` (`saved_data`), read
+/// into `map` as a layer when the file exists: checked alone as an
+/// included file is; it takes no `include`.
+fn read_saved_data(
+    path: &Path,
+    map: &mut kiseki_kdl::SourceMap,
+) -> Result<Option<Vec<kiseki_kdl::kdl::KdlNode>>, Error> {
+    let p = saved_data::path_for(path);
+    let src = match std::fs::read_to_string(&p) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(Error(vec![Diagnostic::file(
+                &p,
+                format!("cannot read the saved data: {e}"),
+                None,
+            )]));
+        }
+    };
+    let mut doc = map.parse(&p, &src).map_err(Error)?;
+    // Empty or only comments (every block deleted): no saved data.
+    if doc.nodes().is_empty() {
+        return Ok(None);
+    }
+    let base = map.files().last().map_or(0, |f| f.base);
+    let mut ctx = Ctx::with_map(map.clone());
+    let (includes, layer) = parse::file_head(&mut ctx, std::mem::take(doc.nodes_mut()), base, true);
+    for (_, off) in &includes {
+        ctx.err_help(
+            *off,
+            "the saved data takes no `include`",
+            Some(
+                "it is loaded after the config and all its includes: include files from the config",
+            ),
+        );
+    }
+    if !ctx.errors.is_empty() {
+        return Err(Error(ctx.errors));
+    }
+    Ok(Some(layer))
 }
 
 /// A board mode layer: its device children (and a `remove` of one) go
@@ -1717,17 +1759,32 @@ fn in_device(layer: Vec<kiseki_kdl::kdl::KdlNode>, device: &str) -> Vec<kiseki_k
     rest
 }
 
+/// Merge `layers`, then the saved data `saved` (last), into one tree.
+fn merge_all(
+    ctx: &mut Ctx<'_>,
+    layers: Vec<Vec<kiseki_kdl::kdl::KdlNode>>,
+    saved: Option<Vec<kiseki_kdl::kdl::KdlNode>>,
+    below: &str,
+) -> Vec<kiseki_kdl::kdl::KdlNode> {
+    let mut merged = Vec::new();
+    for layer in layers {
+        kiseki_kdl::merge_layer(ctx, &parse::MERGE_RULES, &mut merged, layer, below);
+    }
+    if let Some(layer) = saved {
+        kiseki_kdl::merge_layer(ctx, &parse::MERGE_RULES, &mut merged, layer, BELOW_SAVED);
+    }
+    merged
+}
+
 fn merge_and_parse(
     map: kiseki_kdl::SourceMap,
     layers: Vec<Vec<kiseki_kdl::kdl::KdlNode>>,
+    saved: Option<Vec<kiseki_kdl::kdl::KdlNode>>,
     mode: parse::Mode,
     below: &str,
 ) -> Result<(Vec<Item>, Vec<Diagnostic>), Error> {
     let mut ctx = Ctx::with_map(map);
-    let mut merged = Vec::new();
-    for layer in layers {
-        kiseki_kdl::merge_layer(&mut ctx, &parse::MERGE_RULES, &mut merged, layer, below);
-    }
+    let merged = merge_all(&mut ctx, layers, saved, below);
     if !ctx.errors.is_empty() {
         return Err(Error(ctx.errors));
     }
@@ -4440,6 +4497,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut cfg = PrinterConfig {
         machine,
         file: path.to_path_buf(),
+        saved_data: saved_data::path_for(path),
         devices,
         steppers,
         motor_groups,

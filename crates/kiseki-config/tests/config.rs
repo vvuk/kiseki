@@ -5561,3 +5561,184 @@ fn spi_bus_declared_and_named() {
         assert_eq!(c.spi_buses[0].option_value(), bus);
     }
 }
+
+/// The saved data (`<stem>.saved-data.kdl` beside the top-level config)
+/// is the last layer: after the top file and all its includes, so its
+/// values win; it may `remove`; it takes no `include`; its diagnostics
+/// name it (K-864).
+#[test]
+fn saved_data_is_the_last_layer() {
+    let top = "format-version 1\ninclude \"base.kdl\"\nstepper \"stepper-x\" { run-current 0.6 }\n";
+    let saved =
+        "format-version 1\nstepper \"stepper-x\" { run-current 0.7 }\nremove fan \"part\"\n";
+    let base = format!("{MIN}fan \"part\" output=\"main:FAN0\"\n");
+    let c = load(
+        "saved-last",
+        &[
+            ("p.kdl", top),
+            ("base.kdl", &base),
+            ("p.saved-data.kdl", saved),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        c.steppers[0].driver.as_ref().map(|d| d.run_current),
+        Some(0.7)
+    );
+    assert!(c.fans.is_empty());
+    assert_eq!(c.saved_data, c.file.with_file_name("p.saved-data.kdl"));
+    // Only the top-level config's saved data: an included file's is not
+    // read.
+    let c = load(
+        "saved-only-top",
+        &[
+            ("p.kdl", top),
+            ("base.kdl", &base),
+            ("base.saved-data.kdl", "format-version 1\nbad-node\n"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        c.steppers[0].driver.as_ref().map(|d| d.run_current),
+        Some(0.6)
+    );
+    // Errors name the saved data's file and line.
+    let e = errors(
+        "saved-errors",
+        &[
+            ("p.kdl", MIN),
+            (
+                "p.saved-data.kdl",
+                "format-version 1\n\nremove fan \"part\"\n",
+            ),
+        ],
+    );
+    assert!(has(&e, "cannot remove fan \"part\""), "{e:?}");
+    assert!(e[0].file.ends_with("p.saved-data.kdl"), "{e:?}");
+    assert_eq!(e[0].location, Some((3, 1)));
+    assert!(has(&e, "the config and its includes"), "{e:?}");
+    let e = errors(
+        "saved-include",
+        &[
+            ("p.kdl", MIN),
+            ("p.saved-data.kdl", "format-version 1\ninclude \"x.kdl\"\n"),
+        ],
+    );
+    assert!(has(&e, "the saved data takes no `include`"), "{e:?}");
+    // The typed parse checks it like any layer.
+    let e = errors(
+        "saved-typed",
+        &[
+            ("p.kdl", MIN),
+            (
+                "p.saved-data.kdl",
+                "format-version 1\nstepper \"stepper-x\" { run-curent 1 }\n",
+            ),
+        ],
+    );
+    assert!(has(&e, "did you mean `run-current`?"), "{e:?}");
+    assert!(e[0].file.ends_with("p.saved-data.kdl"), "{e:?}");
+}
+
+/// A saved data with no nodes (emptied by hand, `touch`ed) is no saved
+/// data; one with a node still needs its version.
+#[test]
+fn an_empty_or_comment_only_saved_data_is_no_saved_data() {
+    for saved in ["", "\n", "// nothing\n", "/* gone */\n/-a { b 1; }\n"] {
+        load(
+            "saved-empty",
+            &[("p.kdl", MIN), ("p.saved-data.kdl", saved)],
+        )
+        .unwrap_or_else(|e| panic!("{saved:?}: {e:?}"));
+    }
+    let e = errors(
+        "saved-no-version",
+        &[
+            ("p.kdl", MIN),
+            ("p.saved-data.kdl", "remove fan \"part\"\n"),
+        ],
+    );
+    assert!(has(&e, "missing `format-version`"), "{e:?}");
+}
+
+/// `depends-on` in a printer config: a block of the saved data whose node
+/// changed is skipped with a warning naming the saved data; in user files
+/// a node a later include defines is not there yet (K-864).
+#[test]
+fn depends_on_in_printer_configs() {
+    let saved = |v: &str| {
+        format!(
+            "format-version 1\nstepper \"stepper-x\" {{\n    depends-on stepper \"stepper-x\" {{ rotation-distance {v} }}\n    run-current 0.7\n}}\n"
+        )
+    };
+    let c = load(
+        "dep-holds",
+        &[("p.kdl", MIN), ("p.saved-data.kdl", &saved("40"))],
+    )
+    .unwrap();
+    assert_eq!(
+        c.steppers[0].driver.as_ref().map(|d| d.run_current),
+        Some(0.7)
+    );
+    assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    let c = load(
+        "dep-skips",
+        &[("p.kdl", MIN), ("p.saved-data.kdl", &saved("32"))],
+    )
+    .unwrap();
+    assert_eq!(
+        c.steppers[0].driver.as_ref().map(|d| d.run_current),
+        Some(0.5)
+    );
+    let w = &c.warnings[0];
+    assert!(
+        w.message
+            .contains("skipped this `stepper \"stepper-x\"` block")
+            && w.message
+                .contains("`rotation-distance 32`, but here it is `rotation-distance 40`"),
+        "{w:?}"
+    );
+    assert!(w.file.ends_with("p.saved-data.kdl"), "{w:?}");
+    assert_eq!(w.location, Some((3, 5)));
+    // Two results for the same node, each its own block (K-863: a node
+    // repeated in one file merges in order).
+    let two = format!(
+        "{}stepper \"stepper-x\" {{\n    depends-on stepper \"stepper-x\"\n    hold-fraction 0.3\n}}\n",
+        saved("40")
+    );
+    let c = load("dep-two", &[("p.kdl", MIN), ("p.saved-data.kdl", &two)]).unwrap();
+    let d = c.steppers[0].driver.as_ref().unwrap();
+    assert_eq!((d.run_current, d.hold_fraction), (0.7, 0.3));
+    assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    // The order rule: the top file includes `a.kdl` then `b.kdl`; a block
+    // in `a.kdl` that depends on a node `b.kdl` defines is skipped, one in
+    // the top file is not.
+    let a = "format-version 1\naxis \"x\" { homing { depends-on fan \"part\"; speed 22 } }\n";
+    let b = "format-version 1\nfan \"part\" output=\"main:FAN0\"\n";
+    let top = MIN
+        .replacen(
+            "format-version 1\n",
+            "format-version 1\ninclude \"a.kdl\"\ninclude \"b.kdl\"\n",
+            1,
+        )
+        .replacen(
+            "homing { direction \"min\"; speed 20; }\n}\naxis \"z\"",
+            "homing { depends-on fan \"part\"; direction \"min\"; speed 21; }\n}\naxis \"z\"",
+            1,
+        );
+    assert!(top.contains("speed 21"), "MIN changed");
+    let c = load("dep-order", &[("p.kdl", &top), ("a.kdl", a), ("b.kdl", b)]).unwrap();
+    let speed = |i: usize| c.axes[i].homing.as_ref().map(|h| h.speed);
+    assert_eq!((speed(0), speed(1)), (Some(20.0), Some(21.0)));
+    assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
+    assert!(c.warnings[0].file.ends_with("a.kdl"));
+    assert!(
+        c.warnings[0]
+            .help
+            .as_deref()
+            .unwrap_or("")
+            .contains("a later include defines is not there yet"),
+        "{:?}",
+        c.warnings
+    );
+}

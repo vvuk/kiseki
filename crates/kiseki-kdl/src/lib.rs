@@ -36,7 +36,7 @@ pub use kdl;
 
 pub mod effective;
 mod merge;
-pub use merge::{ChildKind, MergeRules, merge_layer};
+pub use merge::{ChildKind, DEPENDS_ON, MergeRules, merge_layer};
 
 // ------------------------------------------------------------------ errors
 

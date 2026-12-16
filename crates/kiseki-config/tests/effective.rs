@@ -20,7 +20,8 @@ fn copy_dir(from: &Path, to: &Path) {
         let t = to.join(e.file_name());
         if e.file_type().unwrap().is_dir() {
             copy_dir(&e.path(), &t);
-        } else {
+        } else if !e.file_name().to_string_lossy().ends_with(".saved-data.kdl") {
+            // Not the local, untracked saved data.
             std::fs::copy(e.path(), t).unwrap();
         }
     }
@@ -237,6 +238,7 @@ fn lines_name_where_they_were_written_and_paths_follow() {
         let mut c = PrinterConfig::load(d.join(f), &opts).unwrap();
         c.warnings.clear();
         c.file = PathBuf::new();
+        c.saved_data = PathBuf::new();
         if let Some(p) = c.eddy_probe.as_mut() {
             p.calibration_file = PathBuf::new();
         }
@@ -318,6 +320,7 @@ fn plugin_include_dir_and_tilde_paths_follow() {
         c.warnings.clear();
         c.file = PathBuf::new();
         // Named after the config file.
+        c.saved_data = PathBuf::new();
         if let Some(p) = c.eddy_probe.as_mut() {
             p.calibration_file = PathBuf::new();
         }
@@ -328,4 +331,38 @@ fn plugin_include_dir_and_tilde_paths_follow() {
     let (want, got) = (load("top.kdl"), load("eff.kdl"));
     assert_eq!(want.0, got.0, "{text}");
     same(&want.1, &got.1, &text);
+}
+
+/// The saved data is printed as the last layer, its lines named; a block
+/// whose `depends-on` does not hold is not in the text (K-864).
+#[test]
+fn saved_data_is_shown_as_the_last_layer() {
+    let d = fresh("saved");
+    std::fs::copy(
+        root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
+        d.join("top.kdl"),
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("top.saved-data.kdl"),
+        "format-version 1\nstepper \"stepper-x\" {\n    depends-on stepper \"stepper-x\"\n    run-current 0.61\n}\nstepper \"stepper-y\" {\n    depends-on stepper \"nope\"\n    run-current 0.62\n}\n",
+    )
+    .unwrap();
+    let opts = LoadOptions {
+        board_dirs: vec![root().join("configs/boards")],
+        ..Default::default()
+    };
+    let text = PrinterConfig::effective(d.join("top.kdl"), &opts).unwrap();
+    assert!(
+        text.contains("then its saved data\n// (top.saved-data.kdl) as the last layer"),
+        "{text}"
+    );
+    assert!(
+        text.contains("run-current 0.61  // top.saved-data.kdl:4\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("0.62") && !text.contains("depends-on stepper"),
+        "{text}"
+    );
 }
