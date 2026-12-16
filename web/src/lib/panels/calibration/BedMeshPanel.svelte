@@ -286,7 +286,8 @@
     {#if mesh && fig}
       <div class="sect">
         <span class="lbl">Points, mm (rows by Y, top row the highest Y)</span>
-        <div class="tablewrap scroll-cue" role="region" aria-label="Mesh points">
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="tablewrap scroll-cue" role="region" tabindex="0" aria-label="Mesh points">
           <table class="pts m" data-testid="mesh-table">
             <thead>
               <tr><th scope="col">Y \ X</th>{#each fig.xs as x, i (i)}<th scope="col">{posMm(x)}</th>{/each}</tr>

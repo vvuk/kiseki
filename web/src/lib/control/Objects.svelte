@@ -220,7 +220,7 @@
         <span class="grow"></span>
         <label class="zoom"><input type="checkbox" checked={zoom} onchange={(e) => (zoomSet = (e.currentTarget as HTMLInputElement).checked)} /> Zoom</label>
       </div>
-      <p class="name" aria-live="polite" data-testid="plate-name">{hovered ? `${hovered}${excl.has(hovered) ? ' · excluded' : current === hovered ? ' · printing now' : ' · click (or Enter) to exclude it'}` : 'Click an object (or Tab to it, Enter) to stop printing it.'}</p>
+      <p class="name" aria-live="polite" data-testid="plate-name">{hovered ? `${hovered}${excl.has(hovered) ? ' · excluded' : current === hovered ? ' · printing now' : ' · tap, click or Enter to exclude it'}` : 'Tap or click an object (or Tab to it, Enter) to stop printing it.'}</p>
       {#if none}<p class="muted">{none} object{none === 1 ? ' has' : 's have'} no outline or centre: listed only.</p>{/if}
     </div>
     <div class="side">

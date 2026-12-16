@@ -117,12 +117,12 @@
   }}
   data-testid={testid}
 >
-  <header class="phead">
+  <div class="phead">
     <h2>{title}</h2>
     {#if aside}<div class="paside">{@render aside()}</div>{/if}
     <span class="sp"></span>
     <button class="pclose" onclick={() => close(true)} aria-label={`Close ${label}`} data-testid={`${testid}-close`}><XIcon aria-hidden="true" /></button>
-  </header>
+  </div>
   <div class="pbody">
     {@render children()}
   </div>

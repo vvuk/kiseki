@@ -114,10 +114,15 @@
   background: transparent;
 }
 .pp .btn.danger {
-  background: var(--fault);
-  border-color: var(--fault);
-  color: #fff;
+  /* Never the stop's filled red (only the emergency stop wears that):
+     the fault tone outlined on a tint. */
+  background: var(--danger-bg);
+  border: 1.5px solid var(--fault);
+  color: var(--danger-text);
   font-weight: 600;
+}
+.pp .btn.danger:hover:not(:disabled) {
+  background: var(--danger-bg-hover);
 }
 .pp .btn.sm {
   height: 28px;

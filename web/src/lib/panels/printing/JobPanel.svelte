@@ -193,7 +193,8 @@
     <div class="sect" data-testid="job-report">
       <span class="lbl">{job ? "The last job's report" : 'Report'}</span>
       {#if report?.heaters?.length}
-        <div class="scroll-cue" role="region" aria-label="Heater holds">
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="scroll-cue" role="region" tabindex="0" aria-label="Heater holds">
           <table class="holds">
             <thead><tr><th>Heater</th><th>Target</th><th title="The lowest and highest reading against the target once it settled">Held within</th><th>Samples</th></tr></thead>
             <tbody>

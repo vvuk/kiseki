@@ -12,6 +12,7 @@
   import { useApp } from '../shell/app.svelte';
   import { clock, dash, fmt } from '../monitor/format';
   import { EddyCalView, Z_DOWN, Z_UP, zLabel, type EddyStep } from './eddy.svelte';
+  import { stopPress } from '../shell/stop-press';
 
   let { view = new EddyCalView(useApp()), autostart = true }: { view?: EddyCalView; autostart?: boolean } = $props();
   onMount(() => {
@@ -45,7 +46,7 @@
     {#if m}<span class="chip">{m.state}</span>{/if}
     {#if !view.live}<span class="chip warn" role="status" title={view.staleWhy ?? ''}>values not live</span>{/if}
   </div>
-  <button class="stop" disabled={view.link !== 'open'} data-testid="estop" onclick={() => view.estop()} title="Heaters off, every device halted; the motors stay enabled">
+  <button class="stop" disabled={view.link !== 'open'} data-testid="estop" use:stopPress={() => view.estop()} title="Heaters off, every device halted; the motors stay enabled">
     Emergency stop
   </button>
 </div>
@@ -248,25 +249,37 @@
   button.primary:not(:disabled) {
     background: var(--accent);
     border-color: var(--accent);
-    color: #fff;
+    color: var(--accent-fg);
   }
+  /* This procedure's stop: the fault tone outlined on a tint, never the
+     emergency stop's filled red (the page's own "Emergency stop" above
+     is the one filled red button). */
   button.danger:not(:disabled) {
-    background: var(--fault);
-    border-color: var(--fault);
-    color: #fff;
+    background: var(--danger-bg);
+    border: 1.5px solid var(--fault);
+    color: var(--danger-text);
+    font-weight: 600;
   }
   button.big {
     min-height: 48px;
     padding: var(--s2) var(--s5);
     font-weight: 600;
   }
+  /* This page's emergency stop (the same `estop` as the top bar's): the
+     stop's filled red and its press rule (`stop-press.ts`). */
   .stop {
-    background: var(--fault);
-    border-color: var(--fault);
+    touch-action: none;
+    background: var(--estop);
+    border-color: var(--estop);
     color: #fff;
     font-weight: 650;
     padding: var(--s2) var(--s5);
     min-height: 44px;
+  }
+  @media (forced-colors: active) {
+    .stop:not(:disabled) {
+      forced-color-adjust: none;
+    }
   }
   .stop:disabled {
     background: var(--surface-2);

@@ -108,7 +108,7 @@
 .cp button.primary:not(.own *):not(:disabled) {
     background: var(--accent);
     border-color: var(--accent);
-    color: #fff;
+    color: var(--accent-fg);
 }
 .cp .row:not(.own *) {
     display: flex;

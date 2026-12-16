@@ -93,12 +93,13 @@
   <div class="shell" data-tabs={prefs.tabs} data-testid="shell" style:--bar-real={barH ? `${barH}px` : null}>
     <TopBar {app} {theme} {prefs} {auth} {layouts} layoutTab={auth.needed ? null : (current.layout ?? null)} />
     <TabStrip {routes} {current} {layouts} />
-    <div class="content">
+    <main class="content">
+      <h1 class="sr-only">{current.label}</h1>
       <div class="banners" data-testid="banners"><Banner {app} /></div>
       <Banner {app} part="flow" />
       {#if !prefs.hintSeen && !auth.needed}<FirstRun {prefs} />{/if}
       {@render children()}
-    </div>
+    </main>
   </div>
   {#if help}
     <Lazy load={keysHelpChunk} what="the keyboard help" floating onclose={() => (help = false)}>

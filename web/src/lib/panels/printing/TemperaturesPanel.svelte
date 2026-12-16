@@ -420,7 +420,8 @@
   {#if view === 'advanced' && editing}
     <div class="sect editor" data-testid="presets-editor">
       <span class="lbl">Presets · stored in this browser · empty leaves a heater as it is, 0 turns it off</span>
-      <div class="scroll-cue" role="region" aria-label="Presets">
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="scroll-cue" role="region" tabindex="0" aria-label="Presets">
         <table>
           <thead>
             <tr>

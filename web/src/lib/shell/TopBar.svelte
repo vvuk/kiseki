@@ -24,6 +24,7 @@
   import { type Snippet, untrack } from 'svelte';
   import { devices, heaterChips, noPrinter, pill, stopOff, type Tone } from './status';
   import { feedStatusFor } from '../monitor/feed-status.svelte';
+  import { stopPress } from './stop-press';
   import type { App } from './app.svelte';
   import type { Theme } from '../theme.svelte';
   import type { Prefs } from './prefs.svelte';
@@ -156,7 +157,7 @@
         data-heater={c.name}
         aria-haspopup="dialog"
         aria-expanded={pop?.kind === 'heater' && pop.name === c.name}
-        title={`${c.name}: ${c.now} °C, ${c.target ? `target ${c.target}C` : 'off'}; click to set a target`}
+        title={`${c.name}: ${c.now} °C, ${c.target ? `target ${c.target}C` : 'off'}; tap or click to set a target`}
         onclick={() => toggle({ kind: 'heater', name: c.name })}
       >
         <span class="swatch" style:background={c.color} aria-hidden="true"></span>
@@ -209,7 +210,9 @@
        never covers the top bar; the stop also keeps `pointer-events:
        auto` against a <body> set to none. Checked in a browser by
        `scripts/estop-check.mjs` (web/README.md). -->
-  <button class="estop" disabled={stopDisabled} onclick={() => void app.estop()} title={stopTitle} data-testid="estop">
+  <!-- A touch or pen press acts on its own pointerup (a tap that stops
+       a fling gets no click): `stop-press.ts`. -->
+  <button class="estop" disabled={stopDisabled} use:stopPress={() => void app.estop()} title={stopTitle} data-testid="estop">
     <OctagonXIcon class="size-[18px]" aria-hidden="true" />
     <span class="long">Emergency stop</span><span class="short">Stop</span>
   </button>
@@ -471,6 +474,10 @@
   .estop {
     /* Clickable even while an overlay sets <body> to pointer-events: none. */
     pointer-events: auto;
+    /* A press that starts on the stop is never a pan or a zoom: the
+       browser does not take the pointer (pointercancel) for a finger
+       that moves a little on it (stop-press.ts). */
+    touch-action: none;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -494,8 +501,50 @@
     .estop {
       height: 44px;
     }
+    .icon-btn,
+    .edit-btn {
+      min-height: 44px;
+      min-width: 44px;
+    }
     .chip {
       min-height: 36px;
+    }
+  }
+  /* A finger's room for the state pill and the heater chips below 900 px
+     without a taller bar: their hit area reaches 44 px into what is
+     around them that takes no press (the printer's name above the pill,
+     the bar's bottom padding below the chips), never over the stop. */
+  @media (pointer: coarse) and (max-width: 899px) {
+    .devs {
+      min-height: 36px;
+    }
+    /* The chips' row scrolls sideways, which clips: room inside it for
+       the chips' hit area, taken back from the bar's bottom padding. */
+    .chips {
+      padding-bottom: 10px;
+      margin-bottom: -10px;
+    }
+    .pill,
+    .chip,
+    .devs {
+      position: relative;
+    }
+    .pill::after,
+    .chip::after,
+    .devs::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: 0;
+    }
+    .pill::after {
+      top: -13px;
+      bottom: -6px;
+    }
+    .chip::after,
+    .devs::after {
+      top: 0;
+      bottom: -10px;
     }
   }
   .estop:hover:not(:disabled) {
@@ -582,6 +631,13 @@
     }
     .estop {
       padding: 0 12px;
+    }
+  }
+  /* Forced colours (a high-contrast mode): the stop keeps its red and
+     white, the one colour that must survive. */
+  @media (forced-colors: active) {
+    .estop:not(:disabled) {
+      forced-color-adjust: none;
     }
   }
   /* The narrowest phones: Edit layout only in the settings, so the name

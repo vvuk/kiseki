@@ -244,7 +244,8 @@
     {#if devices.length}
       <div class="sect">
         <span class="lbl">Devices: clock and link</span>
-        <div class="scroll-cue" role="region" aria-label="Devices">
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="scroll-cue" role="region" tabindex="0" aria-label="Devices">
           <table class="tbl" data-testid="machine-device-table">
             <thead><tr><th>Device</th><th>Image</th><th class="r">Clock ppm</th><th class="r">± µs</th><th class="r">Samples</th><th class="r">Sent</th><th class="r">Received</th></tr></thead>
             <tbody>
@@ -267,7 +268,8 @@
     {#if steppers.length}
       <div class="sect">
         <span class="lbl">Steppers</span>
-        <div class="scroll-cue" role="region" aria-label="Steppers">
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div class="scroll-cue" role="region" tabindex="0" aria-label="Steppers">
           <table class="tbl" data-testid="machine-steppers">
             <thead><tr><th>Stepper</th><th>Device</th><th class="r">Index</th><th class="r">Microsteps</th><th class="r">Position</th></tr></thead>
             <tbody>

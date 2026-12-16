@@ -166,6 +166,29 @@ describe('Shell', () => {
     expect(q('banner-fault')).toBeNull();
   });
 
+  // Stage 5 fix round: on a small screen the fault banner is compact: its
+  // words cut to two lines, a tap shows the rest; Recover beside them.
+  it('shows a compact fault banner on a small screen, expanded on a tap', async () => {
+    const was = globalThis.matchMedia;
+    globalThis.matchMedia = ((m: string) => ({ matches: /max-width: 899px/.test(m), media: m, addEventListener() {}, removeEventListener() {} })) as unknown as typeof matchMedia;
+    try {
+      const { s, q } = await shell();
+      await push(s, { daemon: daemon('faulted'), machine: { reason: 'heater bed: no heating' } as ObjectValue });
+      const b = q('banner-fault')!;
+      expect(b.classList.contains('compact')).toBe(true);
+      const more = q('banner-fault-more')!;
+      expect(more.textContent).toMatch(/heater bed: no heating/);
+      expect(more.getAttribute('aria-expanded')).toBe('false');
+      more.click();
+      flushSync();
+      expect(more.getAttribute('aria-expanded')).toBe('true');
+      expect(b.classList.contains('open')).toBe(true);
+      expect(q('banner-recover')).not.toBeNull();
+    } finally {
+      globalThis.matchMedia = was;
+    }
+  });
+
   it('shows every heater with its temperature and target', async () => {
     const { s, qa, q } = await shell({
       objects: { daemon: daemon('idle'), 'heaters.bed': { ...ALL['heaters.bed'], temp: 59.84, target: 60 } as unknown as ObjectValue },
@@ -212,6 +235,25 @@ describe('Shell', () => {
     stop.click();
     await tick();
     expect(sockets.flatMap((x) => x.of('estop'))).toHaveLength(0);
+  });
+
+  // Stage 5 fix round: a tap that stops a fling gets pointerdown and
+  // pointerup but no click; the stop acts on the touch pointerup, and the
+  // click that may follow the same tap sends nothing more.
+  it('sends one estop on a touch tap without a click, and one with the click after it', async () => {
+    const { s, q } = await shell();
+    const stop = q('estop') as HTMLButtonElement;
+    stop.getBoundingClientRect = () => ({ left: 0, right: 80, top: 0, bottom: 44, x: 0, y: 0, width: 80, height: 44, toJSON: () => ({}) });
+    const ptr = (type: string, id: number) => stop.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { pointerType: 'touch', pointerId: id, clientX: 40, clientY: 20 }));
+    ptr('pointerdown', 1);
+    ptr('pointerup', 1);
+    await tick();
+    expect(s.of('estop')).toHaveLength(1);
+    ptr('pointerdown', 2);
+    ptr('pointerup', 2);
+    stop.dispatchEvent(Object.assign(new MouseEvent('click', { bubbles: true, detail: 1 }), { pointerType: 'touch' }));
+    await tick();
+    expect(s.of('estop')).toHaveLength(2);
   });
 
   it('sends exactly one estop per click, and shows a refusal', async () => {

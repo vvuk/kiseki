@@ -180,7 +180,8 @@
         <div class="sect" data-testid={`cands-${a}`}>
           <span class="lbl">{U(a)} candidates</span>
           {@render candidateLine(r, a)}
-          <div class="scroll-cue" role="region" aria-label={`${U(a)} candidates`}>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <div class="scroll-cue" role="region" tabindex="0" aria-label={`${U(a)} candidates`}>
             <table class="cands m">
               <thead><tr><th scope="col">Shaper</th><th scope="col">Hz</th><th scope="col">Left</th><th scope="col">Worst</th><th scope="col">Passes</th><th scope="col">Length</th></tr></thead>
               <tbody>

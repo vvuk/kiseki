@@ -57,6 +57,11 @@
   --chamber: #15803d;
   --estop: #c62828;
   --estop-hover: #a91f1f;
+  /* A danger button (not the stop): the fault tone outlined on a tint,
+     text 5.8:1 on its own tint (web/README.md "Contrast"). */
+  --danger-text: #b42323;
+  --danger-bg: color-mix(in srgb, var(--fault) 8%, var(--surface));
+  --danger-bg-hover: color-mix(in srgb, var(--fault) 15%, var(--surface));
   --dev-0: #2563eb;
   --dev-1: #0d9488;
   --dev-2: #7c3aed;
@@ -109,6 +114,9 @@
   --chamber: #7bd88f;
   --estop: #d13438;
   --estop-hover: #e04549;
+  --danger-text: #f46b6b;
+  --danger-bg: color-mix(in srgb, var(--fault) 14%, var(--surface));
+  --danger-bg-hover: color-mix(in srgb, var(--fault) 22%, var(--surface));
   --dev-0: #6aa5ff;
   --dev-1: #34c6b4;
   --dev-2: #b293f7;

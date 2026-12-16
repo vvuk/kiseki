@@ -15,11 +15,12 @@
   import WifiOffIcon from '@lucide/svelte/icons/wifi-off';
   import OctagonAlertIcon from '@lucide/svelte/icons/octagon-exclamation-point';
   import XIcon from '@lucide/svelte/icons/x';
+  import ChevronDownIcon from '@lucide/svelte/icons/chevron-down';
   import { clock } from '../monitor/format';
   import type { ConfigObj, DaemonObj, MachineObj } from '../api/types';
   import { machineReasons, stateWhy } from '../control/controls';
   import type { App } from './app.svelte';
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { feedStatusFor } from '../monitor/feed-status.svelte';
   import { noPrinter } from './status';
 
@@ -42,6 +43,21 @@
   const daemon = $derived(app.objs.get<DaemonObj>('daemon'));
   const recoverWhy = $derived(machineReasons(stateWhy(app), app.summary, daemon?.queue_running, daemon?.queue_pending).recover);
   const lastError = $derived(app.live ? (app.objs.get<DaemonObj>('daemon')?.last_error ?? null) : null);
+
+  // A small screen (a phone, or any window under 500 px tall): the fault
+  // banner is compact, its words cut to two lines; a tap on them shows
+  // the rest (at most a quarter of the window, scrolled inside). Recover
+  // stays beside them.
+  const SMALL = '(max-width: 899px), (max-height: 500px)';
+  let small = $state(typeof matchMedia === 'function' && matchMedia(SMALL).matches);
+  let faultOpen = $state(false);
+  onMount(() => {
+    if (typeof matchMedia !== 'function') return;
+    const m = matchMedia(SMALL);
+    const on = () => (small = m.matches);
+    m.addEventListener?.('change', on);
+    return () => m.removeEventListener?.('change', on);
+  });
 </script>
 
 {#if part === 'flow'}
@@ -76,15 +92,23 @@
     </span>
   </p>
 {/if}
+{#snippet faultWords()}
+  <b>Faulted:</b> {machine?.reason ?? 'no reason given'}. Heaters are off and every device is halted.
+  {#if machine?.release_in_s != null}The motors are released in {clock(machine.release_in_s)}.{/if}
+  {#if machine?.fault_released}The motors are released.{/if}
+  Nothing recovers by itself: fix the cause, then Recover.
+{/snippet}
 {#if faulted}
-  <p class="banner fault" role="alert" data-testid="banner-fault">
+  <div class="banner fault" class:compact={small} class:open={small && faultOpen} role="alert" data-testid="banner-fault">
     <OctagonAlertIcon class="icon" aria-hidden="true" />
-    <span>
-      <b>Faulted:</b> {machine?.reason ?? 'no reason given'}. Heaters are off and every device is halted.
-      {#if machine?.release_in_s != null}The motors are released in {clock(machine.release_in_s)}.{/if}
-      {#if machine?.fault_released}The motors are released.{/if}
-      Nothing recovers by itself: fix the cause, then Recover.
-    </span>
+    {#if small}
+      <button class="fwords" aria-expanded={faultOpen} onclick={() => (faultOpen = !faultOpen)} title={faultOpen ? 'Show less' : 'Show all of it'} data-testid="banner-fault-more">
+        <span class="ftext">{@render faultWords()}</span>
+        <ChevronDownIcon class="chev" aria-hidden="true" />
+      </button>
+    {:else}
+      <span>{@render faultWords()}</span>
+    {/if}
     <button
       class="act"
       disabled={recoverWhy !== null || app.isBusy('machine.recover')}
@@ -94,7 +118,7 @@
       }}
       data-testid="banner-recover">Recover</button
     >
-  </p>
+  </div>
 {/if}
 {#if config && !config.ok}
   <div class="banner fault" role="alert" data-testid="banner-config">
@@ -164,17 +188,85 @@
   .banner.fault {
     --tone: var(--state-fault);
   }
+  /* The compact fault banner (a small screen): two lines of words, the
+     rest on a tap; open, at most a quarter of the window. */
+  .banner.compact {
+    padding: 6px 10px;
+    align-items: center;
+  }
+  .fwords {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .ftext {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+  .open .fwords {
+    max-height: calc(25vh - 12px);
+    overflow-y: auto;
+  }
+  .open .ftext {
+    display: block;
+    -webkit-line-clamp: unset;
+    line-clamp: none;
+  }
+  .fwords :global(.chev) {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    color: var(--tone);
+    transition: transform 0.15s;
+  }
+  .open .fwords :global(.chev) {
+    transform: rotate(180deg);
+  }
+  /* Recover and the banners' other actions: the fault tone outlined on
+     a tint, never the stop's filled red (the stop sits right above). */
   .act {
     flex: none;
     align-self: center;
     height: 30px;
     padding: 0 14px;
     border-radius: var(--radius-control);
-    border: 1px solid var(--state-fault);
-    background: var(--state-fault);
-    color: #fff;
+    border: 1.5px solid var(--fault);
+    background: var(--danger-bg);
+    color: var(--danger-text);
     font: 600 13px var(--font);
     cursor: pointer;
+  }
+  .act:hover:not(:disabled) {
+    background: var(--danger-bg-hover);
+  }
+  @media (pointer: coarse) {
+    .act {
+      height: 44px;
+    }
+    .fwords {
+      min-height: 44px;
+      align-items: center;
+    }
+    .close {
+      min-width: 44px;
+      min-height: 44px;
+      justify-content: center;
+      align-items: center;
+      margin: -10px -10px -10px 0;
+    }
   }
   .act:disabled {
     background: transparent;

@@ -348,10 +348,10 @@
   white-space: nowrap;
 }
 .mon .tile.warn .tv {
-  color: var(--warn);
+  color: color-mix(in srgb, var(--warn) var(--tone-ink), var(--text));
 }
 .mon .tile.fault .tv {
-  color: var(--fault);
+  color: color-mix(in srgb, var(--fault) var(--tone-ink), var(--text));
 }
 .mon .ts {
   font-size: var(--f-xs);

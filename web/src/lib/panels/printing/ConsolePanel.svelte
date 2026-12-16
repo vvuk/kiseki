@@ -227,7 +227,9 @@
     <!-- Not a live region (a print's stream of events would be read out
          line by line): only this browser's refused or failed lines are
          announced, below. -->
-    <ol class="log" bind:this={log} onscroll={onScroll} aria-live="off" aria-label="Console" data-testid="console-log">
+    <!-- A scroller needs the keyboard too (Tab, then the arrows). -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <ol class="log" bind:this={log} onscroll={onScroll} aria-live="off" aria-label="Console" tabindex="0" data-testid="console-log">
       {#each items as it (it.key)}
         {#if it.kind === 'cmd'}
           {@const r = it.r}
