@@ -17,6 +17,13 @@
 //! protocol travels as a byte stream cut into pieces of up to 8 bytes.
 //! What the description leaves open is in [`super::assumed`] (questions 7
 //! to 10).
+//!
+//! Another firmware's admin messages (K-925; user-provided excerpt of
+//! Katapult's flashtool, 2026-12-16, interface facts only): its nodes
+//! answer the query with `[0x20, uuid0..5, x]`, `x` not `0x11` (its own
+//! set-id command, `0x01`), and reboot into the bootloader on
+//! `[0x02, uuid0..5]` on [`ADMIN_ID`], the UUID in wire order (the order
+//! Katapult prints it). Katapult ignores that command.
 
 use super::assumed;
 use super::client::{Port, SendError};
@@ -36,6 +43,9 @@ pub const CMD_QUERY: u8 = 0x00;
 pub const CMD_SET_ID: u8 = 0x11;
 /// Clear every node's id (bus-wide; NOT sent by this tool).
 pub const CMD_CLEAR: u8 = 0x12;
+/// Another firmware's (Klipper's) request to reboot into the bootloader:
+/// `[0x02, uuid0..5]`, only the node with that UUID reboots (K-925).
+pub const CMD_OTHER_REBOOT: u8 = 0x02;
 /// First byte of a query reply: "I need a node id".
 pub const REPLY_NEED_ID: u8 = 0x20;
 /// Last byte of a query reply from a Katapult node: the set-id command it
@@ -119,14 +129,30 @@ pub fn parse_query_reply(f: &CanFrame) -> Option<Uuid> {
     }
 }
 
+/// A query reply from another firmware's node (the same layout, a last
+/// byte other than `0x11`): its UUID.
+pub fn parse_other_reply(f: &CanFrame) -> Option<Uuid> {
+    match f.bytes() {
+        [REPLY_NEED_ID, u @ .., last]
+            if f.id == ADMIN_REPLY_ID && u.len() == 6 && *last != KATAPULT_SET_ID =>
+        {
+            <Uuid>::try_from(u).ok()
+        }
+        _ => None,
+    }
+}
+
 /// What one query showed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QueryResult {
     /// UUIDs of unassigned Katapult nodes, in the order they answered,
     /// each once.
     pub nodes: Vec<Uuid>,
+    /// UUIDs of another firmware's nodes that answered (without a node id,
+    /// so no host of theirs holds them), each once.
+    pub others: Vec<Uuid>,
     /// Frames on the reply id that are not Katapult query replies (another
-    /// firmware's nodes): ignored, counted.
+    /// firmware's nodes among them): ignored, counted.
     pub foreign: u32,
 }
 
@@ -146,7 +172,14 @@ pub fn query(bus: &mut dyn CanPort, clock: &Clock, wait: Duration) -> Result<Que
             Some(f) if f.id == ADMIN_REPLY_ID => match parse_query_reply(&f) {
                 Some(u) if !r.nodes.contains(&u) => r.nodes.push(u),
                 Some(_) => {}
-                None => r.foreign += 1,
+                None => {
+                    r.foreign += 1;
+                    if let Some(u) = parse_other_reply(&f)
+                        && !r.others.contains(&u)
+                    {
+                        r.others.push(u);
+                    }
+                }
             },
             Some(_) | None => {}
         }
@@ -161,6 +194,16 @@ pub fn set_node(bus: &mut dyn CanPort, uuid: &Uuid, node: u8) -> Result<(), Stri
     d[0] = CMD_SET_ID;
     d[1..7].copy_from_slice(uuid);
     d[7] = node;
+    bus.send(&CanFrame::new(ADMIN_ID, &d).ok_or("frame")?)
+}
+
+/// Ask another firmware's node with `uuid` to reboot into its bootloader
+/// (`[0x02, uuid]` on [`ADMIN_ID`], K-925). No reply exists; Katapult
+/// nodes ignore it.
+pub fn reboot_other(bus: &mut dyn CanPort, uuid: &Uuid) -> Result<(), String> {
+    let mut d = [0u8; 7];
+    d[0] = CMD_OTHER_REBOOT;
+    d[1..7].copy_from_slice(uuid);
     bus.send(&CanFrame::new(ADMIN_ID, &d).ok_or("frame")?)
 }
 
@@ -261,6 +304,10 @@ mod tests {
         // Another firmware's node: same ids, another set-id command.
         let other = CanFrame::new(ADMIN_REPLY_ID, &[0x20, 1, 2, 3, 4, 5, 6, 0x15]).unwrap();
         assert_eq!(parse_query_reply(&other), None);
+        assert_eq!(parse_other_reply(&other), Some([1, 2, 3, 4, 5, 6]));
+        assert_eq!(parse_other_reply(&ok), None);
+        let short_other = CanFrame::new(ADMIN_REPLY_ID, &[0x20, 1, 2, 3, 4, 5, 0x01]).unwrap();
+        assert_eq!(parse_other_reply(&short_other), None);
         let short = CanFrame::new(ADMIN_REPLY_ID, &[0x20, 1, 2, 3, 4, 5, 0x11]).unwrap();
         assert_eq!(parse_query_reply(&short), None);
         let wrong_id = CanFrame::new(ADMIN_ID, &[0x20, 1, 2, 3, 4, 5, 6, 0x11]).unwrap();

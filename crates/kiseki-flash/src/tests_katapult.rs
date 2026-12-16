@@ -102,6 +102,8 @@ struct KFake {
     kat_open_vanishes: bool,
     /// The first failure also raises an interrupt.
     kat_open_interrupts: bool,
+    /// The running board does not answer Identify (another firmware).
+    silent: bool,
 }
 
 impl KFake {
@@ -139,6 +141,7 @@ impl KFake {
             kat_open_error: "Permission denied".into(),
             kat_open_vanishes: false,
             kat_open_interrupts: false,
+            silent: false,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -161,11 +164,15 @@ struct FSession {
     ident: Identity,
     state: Result<BoardState, String>,
     entry: Result<BootloaderKind, EnterError>,
+    silent: bool,
 }
 
 impl Session for FSession {
     fn identify(&mut self) -> Result<Identity, String> {
         self.s.borrow_mut().log.push("identify".into());
+        if self.silent {
+            return Err("no reply".into());
+        }
         Ok(self.ident)
     }
     fn read_state(&mut self) -> Result<BoardState, String> {
@@ -253,6 +260,7 @@ impl Env for KFake {
             ident,
             state: self.state.clone(),
             entry: self.entry.clone(),
+            silent: self.silent,
         }))
     }
     fn run(&mut self, c: &ExtCommand, _t: Duration) -> Result<Option<i32>, String> {
@@ -1514,4 +1522,31 @@ fn an_interrupt_before_the_confirmation_stops_before_the_bootloader_request() {
         "{:?}",
         f.log()
     );
+}
+
+/// A board on USB that does not answer Identify (another firmware, e.g.
+/// Klipper, K-925): refused before anything is sent to it (no bootloader
+/// request, no 1200-baud touch); the help names the way by hand and --port.
+#[test]
+fn a_board_that_runs_other_firmware_is_not_reset_over_usb() {
+    let mut f = KFake::new();
+    f.silent = true;
+    let e = run_with(
+        &mut f,
+        Request {
+            port: Some("/dev/ttyACM0".into()),
+            yes: true,
+            accept_unknown_state: true,
+            ..Request::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("does not answer Identify") && m.contains("Klipper") && m.contains("--port"),
+        "{m}"
+    );
+    assert!(!m.contains("--dead-board"), "{m}");
+    assert!(!f.logged("touch") && !f.logged("enter"), "{:?}", f.log());
 }

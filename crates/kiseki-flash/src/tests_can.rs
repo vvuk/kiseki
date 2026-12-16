@@ -15,7 +15,9 @@
 use super::*;
 use crate::env::{Env, ExtCommand, Session};
 use crate::katapult::can::{CanPort, Uuid, uuid_hex};
-use crate::katapult::cansim::{BeforeFrame, CanFault, CanKatapult, SharedNode, attach};
+use crate::katapult::cansim::{
+    BeforeFrame, CanFault, CanKatapult, CanOther, SharedNode, SharedOther, attach, attach_other,
+};
 use crate::katapult::proto::ConnectInfo;
 use crate::katapult::sim::SimKatapult;
 use kiseki_link::can::{CanFrame, CanFrameIo};
@@ -289,6 +291,8 @@ struct CanEnv {
     on_confirm: Option<SharedNode>,
     /// Questions containing this are answered no (the others `answer`).
     deny: Option<&'static str>,
+    /// Given a node id (its own host took it) at every question (K-925).
+    on_confirm_other: Option<SharedOther>,
 }
 
 impl CanEnv {
@@ -306,6 +310,7 @@ impl CanEnv {
             reads: std::cell::Cell::new(0),
             on_confirm: None,
             deny: None,
+            on_confirm_other: None,
         }
     }
     fn said(&self, p: &str) -> bool {
@@ -376,6 +381,9 @@ impl kiseki_term::Term for CanEnv {
         self.asked += 1;
         if let Some(n) = &self.on_confirm {
             n.lock().unwrap().reset();
+        }
+        if let Some(n) = &self.on_confirm_other {
+            n.lock().unwrap().node = Some(3);
         }
         self.log.push(format!("? {prompt}"));
         self.answer && !self.deny.is_some_and(|d| prompt.contains(d))
@@ -1621,4 +1629,376 @@ fn precheck_on_an_image_without_the_chip_id_stops_before_the_request() {
         assert!(!e.b.devices.lock().unwrap()[0].is_finished());
         assert_eq!(e.asked, 0);
     }
+}
+
+// A board running another firmware (Klipper), K-925.
+
+impl Bench {
+    /// Another firmware's node with `u` on the bus, rebooting into `k`.
+    fn klipper(&mut self, u: Uuid, k: Option<SharedNode>) -> SharedOther {
+        let o: SharedOther = Arc::new(Mutex::new(CanOther::new(u, k)));
+        self._ends.push(attach_other(&self.bus, o.clone()));
+        o
+    }
+}
+
+/// The board runs Klipper: its Katapult node (`katapult`) appears only when
+/// the other firmware's node gets its reboot request; without one it
+/// restarts as itself.
+fn bench_klipper(back: Option<u64>, katapult: bool) -> (Bench, SharedOther) {
+    let mut b = bench(&UID, false, back);
+    b.node.lock().unwrap().present = false;
+    let k = katapult.then(|| b.node.clone());
+    let o = b.klipper(uuid(), k);
+    (b, o)
+}
+
+/// A Kiseki device of another board on the same bus.
+fn bystander(b: &Bench) -> SimHandle {
+    let mut cfg = sim_cfg_suffix(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], OLD, false);
+    cfg.device_id = DeviceId::new("bed").unwrap();
+    spawn_can_virtual(b.bus.endpoint(), &b.clock, cfg)
+}
+
+fn by_uuid_all(u: Uuid) -> Request {
+    Request {
+        katapult_uuid: Some(u),
+        yes: true,
+        accept_unknown_state: true,
+        ..Request::default()
+    }
+}
+
+fn reboot_frame(u: &Uuid) -> Vec<u8> {
+    let mut v = vec![0x02];
+    v.extend_from_slice(u);
+    v
+}
+
+/// The named board answers the query as Klipper: one `[0x02, uuid]`, it
+/// reboots into Katapult under the same UUID, is written and comes back.
+/// Another Klipper node, a waiting Katapult node and a Kiseki device on
+/// the bus are left alone.
+#[test]
+fn klipper_board_is_rebooted_and_written() {
+    let (mut b, o) = bench_klipper(Some(NEW), true);
+    let stray = b.klipper([7, 7, 7, 7, 7, 7], None);
+    let waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    let bed = bystander(&b);
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test95", by_uuid_all(uuid()));
+    assert!(
+        r.as_ref().is_ok_and(|m| m.contains("ready as 'tool'")),
+        "{r:?}\n{:#?}",
+        e.log
+    );
+    assert!(written(&e));
+    let o = o.lock().unwrap();
+    assert_eq!(o.rebooted, 1);
+    assert_eq!(o.reboot_requests, vec![reboot_frame(&uuid())]);
+    let s = stray.lock().unwrap();
+    assert_eq!(s.rebooted, 0, "another Klipper node is not rebooted");
+    assert!(s.present);
+    assert!(waiting.lock().unwrap().dev.commands.is_empty());
+    assert!(!bed.is_finished(), "the Kiseki device was not reset");
+    assert!(e.said(&format!(
+        "Asked {} to reboot into Katapult",
+        uuid_hex(&uuid())
+    )));
+    assert!(e.said("as another firmware (Klipper)"), "{:#?}", e.log);
+}
+
+/// The unknown state and the unchecked identity: no terminal needs
+/// --yes and --accept-unknown-state; a terminal is asked once; "no"
+/// sends nothing.
+#[test]
+fn klipper_board_confirmation() {
+    let (b, o) = bench_klipper(Some(NEW), true);
+    let mut e = CanEnv::new(b);
+    for r in [
+        Request {
+            katapult_uuid: Some(uuid()),
+            yes: true,
+            ..Request::default()
+        },
+        Request {
+            katapult_uuid: Some(uuid()),
+            accept_unknown_state: true,
+            ..Request::default()
+        },
+    ] {
+        let f = run_req(&mut e, "vcan-test96", r).unwrap_err();
+        assert_eq!(f.kind, ExitKind::Refused);
+        assert!(
+            f.message
+                .to_string()
+                .contains("--yes --accept-unknown-state"),
+            "{}",
+            f.message
+        );
+    }
+    assert_eq!(e.asked, 0);
+    e.interactive = true;
+    e.answer = false;
+    let named = Request {
+        katapult_uuid: Some(uuid()),
+        ..Request::default()
+    };
+    let f = run_req(&mut e, "vcan-test96", named.clone()).unwrap_err();
+    assert_eq!(f.kind, ExitKind::Refused);
+    assert_eq!(e.asked, 1, "one question for both");
+    assert!(
+        e.said("State unknown: it runs another firmware"),
+        "{:#?}",
+        e.log
+    );
+    assert!(o.lock().unwrap().reboot_requests.is_empty());
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+    // A terminal and "yes", no flags: one question, then written.
+    e.answer = true;
+    let r = run_req(&mut e, "vcan-test96", named);
+    assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
+    assert_eq!(e.asked, 2);
+    assert!(written(&e));
+}
+
+/// Both flags answer both questions, on a terminal too (the shared rules).
+#[test]
+fn klipper_board_flags_on_a_terminal() {
+    let (b, _o) = bench_klipper(Some(NEW), true);
+    let mut e = CanEnv::new(b);
+    e.interactive = true;
+    let r = run_req(&mut e, "vcan-test102", by_uuid_all(uuid()));
+    assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
+    assert_eq!(e.asked, 0);
+}
+
+/// A UUID that is not the Klipper node's: it is never asked to reboot
+/// (the run fails as for any UUID nobody answers to), and the refusal
+/// lists the Klipper node as such.
+#[test]
+fn klipper_wrong_uuid_is_not_rebooted() {
+    let (b, o) = bench_klipper(Some(NEW), true);
+    let mut e = CanEnv::new(b);
+    let f = run_req(&mut e, "vcan-test97", by_uuid_all([5, 5, 5, 5, 5, 5])).unwrap_err();
+    assert_eq!(f.kind, ExitKind::Refused, "{}", f.message);
+    let m = f.message.to_string();
+    assert!(m.contains("Katapult UUID 050505050505: no answer"), "{m}");
+    assert!(
+        m.contains(&format!("{} (another firmware", uuid_hex(&uuid()))),
+        "{m}"
+    );
+    let o = o.lock().unwrap();
+    assert!(o.reboot_requests.is_empty(), "no reboot request at all");
+    assert!(o.present);
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+}
+
+/// Named by the config only (no --katapult-uuid): no Kiseki device, so
+/// refused; the Klipper node is listed and --katapult-uuid named; never
+/// matched by anything else.
+#[test]
+fn klipper_board_without_uuid_is_refused() {
+    let (b, o) = bench_klipper(Some(NEW), true);
+    let mut e = CanEnv::new(b);
+    let f = run_req(&mut e, "vcan-test98", Request::default()).unwrap_err();
+    assert_eq!(f.kind, ExitKind::Refused);
+    let m = f.message.to_string();
+    assert!(
+        m.contains("--katapult-uuid") && m.contains("Klipper"),
+        "{m}"
+    );
+    assert!(
+        m.contains(&format!("{} (another firmware", uuid_hex(&uuid()))),
+        "{m}"
+    );
+    assert!(o.lock().unwrap().reboot_requests.is_empty());
+}
+
+/// A Klipper node its own host holds (a node id: silent to the query) is
+/// never asked to reboot, even with the right UUID and every flag; the
+/// refusal says to stop that host.
+#[test]
+fn klipper_board_held_by_its_host_is_refused() {
+    let (b, o) = bench_klipper(Some(NEW), true);
+    o.lock().unwrap().node = Some(5);
+    let mut e = CanEnv::new(b);
+    let f = run_req(&mut e, "vcan-test99", by_uuid_all(uuid())).unwrap_err();
+    assert_eq!(f.kind, ExitKind::Refused, "{}", f.message);
+    assert!(
+        f.message.to_string().contains("Stop that host"),
+        "{}",
+        f.message
+    );
+    let o = o.lock().unwrap();
+    assert!(o.reboot_requests.is_empty());
+    assert!(o.present);
+    // What reaches a host-held node, exactly: the query, the set-id for
+    // node 128 and GET_CANBUS_ID on 0x200 (the Katapult path for a node
+    // still holding an id), and the query of the refusal's node list.
+    // Never `[0x02, ...]`. Its host's ids (node 5) are not used.
+    let mut set_id = vec![0x11];
+    set_id.extend_from_slice(&uuid());
+    set_id.push(128);
+    let admin: Vec<_> = o.frames.iter().filter(|(id, _)| *id == 0x3F0).collect();
+    assert_eq!(
+        admin,
+        [&(0x3F0, vec![0x00]), &(0x3F0, set_id), &(0x3F0, vec![0x00])],
+        "{:x?}",
+        o.frames
+    );
+    let others: Vec<_> = o
+        .frames
+        .iter()
+        .filter(|(id, _)| *id != 0x3F0 && *id != 0x200)
+        .collect();
+    assert!(others.is_empty(), "{others:x?}");
+    assert!(
+        o.frames.iter().any(|(id, _)| *id == 0x200),
+        "{:x?}",
+        o.frames
+    );
+}
+
+/// A Klipper node with id 128 whose host is busy: the frames on 0x201
+/// during the first query refuse the run before the set-id; only the
+/// query reached the bus, for every `--katapult-uuid` path (here the named
+/// UUID is a waiting Katapult node).
+#[test]
+fn traffic_on_node_128_refuses_before_the_set_id() {
+    let (mut b, o) = bench_klipper(Some(NEW), true);
+    {
+        let mut o = o.lock().unwrap();
+        o.node = Some(128);
+        o.host_talks = true;
+    }
+    let waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    let mut e = CanEnv::new(b);
+    for u in [uuid(), [1, 1, 1, 1, 1, 1]] {
+        let f = run_req(&mut e, "vcan-test103", by_uuid_all(u)).unwrap_err();
+        assert_eq!(f.kind, ExitKind::Refused, "{}", f.message);
+        let m = f.message.to_string();
+        assert!(
+            m.contains("frames on 0x201") && m.contains("Klipper host"),
+            "{m}"
+        );
+    }
+    let o = o.lock().unwrap();
+    let sent: Vec<_> = o
+        .frames
+        .iter()
+        .filter(|(id, _)| *id != 0x201 && *id != 0x3F1)
+        .collect();
+    assert_eq!(
+        sent,
+        [&(0x3F0, vec![0x00]), &(0x3F0, vec![0x00])],
+        "{:x?}",
+        o.frames
+    );
+    assert!(o.reboot_requests.is_empty());
+    assert!(waiting.lock().unwrap().dev.commands.is_empty());
+    assert_eq!(waiting.lock().unwrap().node, None);
+    assert_eq!(e.asked, 0);
+}
+
+/// On a terminal one flag alone still leaves one question: only --yes
+/// (the state unknown is asked), only --accept-unknown-state (the
+/// identity is asked).
+#[test]
+fn klipper_board_one_flag_on_a_terminal_asks_once() {
+    for (yes, accept) in [(true, false), (false, true)] {
+        let (b, o) = bench_klipper(Some(NEW), true);
+        let mut e = CanEnv::new(b);
+        e.interactive = true;
+        e.answer = false;
+        let r = Request {
+            katapult_uuid: Some(uuid()),
+            yes,
+            accept_unknown_state: accept,
+            ..Request::default()
+        };
+        let f = run_req(&mut e, "vcan-test104", r).unwrap_err();
+        assert_eq!(f.kind, ExitKind::Refused, "{}", f.message);
+        assert_eq!(e.asked, 1, "yes={yes} accept={accept}: {:#?}", e.log);
+        assert!(e.said("State unknown: it runs another firmware"));
+        assert_eq!(e.said("--accept-unknown-state: continuing"), accept);
+        assert!(
+            e.said("no Klipper host runs for this board"),
+            "{:#?}",
+            e.log
+        );
+        assert!(o.lock().unwrap().reboot_requests.is_empty());
+    }
+}
+
+/// The re-query finds the UUID already waiting in Katapult (the board
+/// was rebooted meanwhile): written without any `[0x02, ...]`.
+#[test]
+fn klipper_board_found_in_katapult_at_the_requery() {
+    let (b, o) = bench_klipper(Some(NEW), true);
+    let mut e = CanEnv::new(b);
+    e.interactive = true;
+    e.on_confirm_other = Some(o.clone());
+    e.on_confirm = Some(e.b.node.clone());
+    let r = run_req(
+        &mut e,
+        "vcan-test105",
+        Request {
+            katapult_uuid: Some(uuid()),
+            ..Request::default()
+        },
+    );
+    assert!(r.is_ok(), "{r:?}\n{:#?}", e.log);
+    assert_eq!(e.asked, 1);
+    assert!(written(&e));
+    assert!(o.lock().unwrap().reboot_requests.is_empty());
+    assert!(
+        e.said(&format!("Katapult UUID {} answers", uuid_hex(&uuid()))),
+        "{:#?}",
+        e.log
+    );
+}
+
+/// Its host takes it while the question waits: the query right before the
+/// request no longer shows it, nothing is sent to it.
+#[test]
+fn klipper_board_taken_meanwhile_is_not_rebooted() {
+    let (b, o) = bench_klipper(Some(NEW), true);
+    let mut e = CanEnv::new(b);
+    e.interactive = true;
+    e.on_confirm_other = Some(o.clone());
+    let f = run_req(
+        &mut e,
+        "vcan-test100",
+        Request {
+            katapult_uuid: Some(uuid()),
+            ..Request::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(f.kind, ExitKind::Refused, "{}", f.message);
+    assert!(
+        f.message.to_string().contains("no longer answers"),
+        "{}",
+        f.message
+    );
+    assert_eq!(e.asked, 1);
+    assert!(o.lock().unwrap().reboot_requests.is_empty());
+}
+
+/// A Klipper board without Katapult restarts as itself: no Katapult node
+/// answers, nothing written, the failure says why.
+#[test]
+fn klipper_board_without_katapult_fails_unwritten() {
+    let (b, o) = bench_klipper(Some(NEW), false);
+    let mut e = CanEnv::new(b);
+    let f = run_req(&mut e, "vcan-test101", by_uuid_all(uuid())).unwrap_err();
+    assert_eq!(f.kind, ExitKind::Failed, "{}", f.message);
+    let m = f.message.to_string();
+    assert!(
+        m.contains("nothing was written") && m.contains("without Katapult"),
+        "{m}"
+    );
+    assert_eq!(o.lock().unwrap().rebooted, 1);
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
 }

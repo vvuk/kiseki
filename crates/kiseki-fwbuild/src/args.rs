@@ -652,7 +652,10 @@ pub struct FlashCmd {
     ///
     /// Written without an identity check, which the come-back check makes
     /// afterwards. Without it the UUID is computed from the chip id the
-    /// running image reports.
+    /// running image reports. A board running Klipper that answers the
+    /// Katapult query is asked to reboot into Katapult first (its state is
+    /// unknown: also --accept-unknown-state, or a terminal). Make sure no
+    /// Klipper host runs for that board: rebooting it ends what it is doing.
     #[arg(long = "katapult-uuid", value_name = "UUID", value_parser = kiseki_flash::katapult::can::parse_uuid, help_heading = "Flash")]
     pub katapult_uuid: Option<[u8; 6]>,
     /// katapult on CAN: the interface (a board without a printer config; with

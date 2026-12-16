@@ -345,7 +345,7 @@ The methods:
 |---|---|
 | `probe-rs` | Requires exactly one debug probe. Checks that the probe is wired to the right board by comparing the chip UID read through it with the board's `uid_hash`. Then `download --verify` and `reset`. |
 | `katapult` on USB | Resets the board into Katapult and accepts only the Katapult device on the same USB port path. Kiseki's own Katapult client (`katapult/`) writes each block and reads it back. |
-| `katapult` on CAN | Finds the board by Kiseki discovery and reads its `uid_hash`, whose low 6 bytes are the Katapult CAN UUID. After the bootloader request it waits for that UUID and runs the same Katapult session over CAN (`canflow.rs`, `katapult/can.rs`). |
+| `katapult` on CAN | Finds the board by Kiseki discovery and reads its `uid_hash`, whose low 6 bytes are the Katapult CAN UUID. After the bootloader request it waits for that UUID and runs the same Katapult session over CAN (`canflow.rs`, `katapult/can.rs`). A board named by `--katapult-uuid` that answers the Katapult query as Klipper (assumed, not verified: no Klipper host holds it) is first sent Klipper's reboot request `[0x02, uuid]` (K-925; simulated node `CanOther` in `katapult/cansim.rs`). |
 | `rp2040-rom` | Sends the firmware's reboot request and accepts only the ROM boot device on the same USB port path. Speaks PICOBOOT (`picoboot/`): erase and write per sector, with every page read back, then reboot. |
 
 A board whose identity cannot be checked first, such as one already in its

@@ -3,8 +3,11 @@
 Kiseki firmware hands a board back to the Katapult bootloader (a RAM
 request word and a reset), and `ks-fw flash` writes images with its own
 client of Katapult's documented flash protocol over USB serial or CAN
-(`crates/kiseki-flash`, `katapult/`). Kiseki speaks no Klipper protocol;
-it needs only the facts below.
+(`crates/kiseki-flash`, `katapult/`). Kiseki speaks no Klipper protocol
+beyond one CAN admin message: the request that makes a CAN board running
+Klipper reboot into Katapult, known only from a user-provided excerpt of
+Katapult's flashtool (see "Another firmware's reboot request" below); it
+needs only the facts below.
 
 Katapult is GPL-3.0. By the exception in `AGENTS.md` its documentation and,
 where the documentation is silent, the minimum of its source were
@@ -491,10 +494,14 @@ Per-node identifiers once assigned: CAN id = `0x100 + 2 * nodeid`.
 
 Flashing sequence as described (the first step of Katapult's own tool makes a
 node running the other firmware reboot into Katapult, with an admin command
-Katapult itself ignores; Kiseki does not use it: a Kiseki device enters the
-bootloader through Kiseki's own bootloader request):
+Katapult itself ignores, "Another firmware's reboot request" below; a
+Kiseki device enters the bootloader through Kiseki's own bootloader
+request instead):
 
-1. Kiseki's bootloader request to the device (over Kiseki's CAN link).
+1. Into the bootloader: a Kiseki device by Kiseki's bootloader request
+   (over Kiseki's CAN link); a board running the other firmware, named by
+   `--katapult-uuid` and answering the query as that firmware, by
+   `[0x02, uuid]` on `0x3F0` (K-925).
 2. On `0x3F0`: `[0x12]`, clearing the node ids of Katapult nodes already listening.
 3. Optionally on `0x3F0`: `[0x00]`; collect `0x20` replies on `0x3F1`, keeping those whose last byte is `0x11`.
 4. On `0x3F0`: `[0x11, uuid..., 128]`; the node now listens on `0x200` and replies on `0x201`.
@@ -505,10 +512,43 @@ would clear the ids of every Katapult node on the bus; a board that just
 reset into Katapult has no node id, question 9, and the set-id rule frees
 id 128 from a stale holder); step 3 is the wait (query until the computed
 UUID answers); step 4 as described; step 5 starts with GET_CANBUS_ID.
-Kiseki sends only `0x00` and `0x11` on `0x3F0`, so a bus shared with
-devices of another firmware is not disturbed; the interface ownership
-lock (`can-<if>.lock`) keeps a second Kiseki host off the bus during the
-flash.
+Kiseki sends only `0x00` and `0x11` on `0x3F0`, and `0x02` for the one
+board named by `--katapult-uuid` that answers the query as the other
+firmware, so a bus shared with devices of another firmware is not
+otherwise disturbed; the interface ownership lock (`can-<if>.lock`) keeps
+a second Kiseki host off the bus during the flash.
+
+### Another firmware's reboot request: user-provided excerpt (2026-12-16)
+
+Source: an excerpt of Katapult's `scripts/flashtool.py` the user provided
+(Lific K-925; `AGENTS.md` clean-room exception 1: interface facts only, no
+code). Neither Klipper's code nor its documentation was read.
+
+| fact | basis |
+|---|---|
+| The other firmware (Klipper) uses the same admin id, `0x3F0` host to all nodes | user-provided excerpt |
+| Its reboot-to-bootloader command: 7 bytes `[0x02, uuid0..uuid5]` on `0x3F0` | user-provided excerpt |
+| The UUID bytes are in the order Katapult prints the UUID (flashtool reads the printed hex as an integer and sends it most significant byte first), which is the wire order Kiseki uses for `katapult_can_uuid` and `--katapult-uuid` | user-provided excerpt |
+| Its set-node-id command is `0x01` (Katapult's is `0x11`); its nodes answer the `0x00` query with a last byte other than `0x11` (the set-id command they understand) | user-provided excerpt, with the description of 2026-12-01 above |
+| A node of that firmware that holds a node id (its host is running) does not answer the query | inferred from the query rule above; **not verified** |
+| After the request the board's Katapult answers the query under the same UUID | implied by flashtool using one UUID for both steps; **not verified** (hardware test 419) |
+| A node of that firmware does nothing on Katapult's set-id `[0x11, uuid, 128]` (also when the UUID is its own) | assumed: the excerpt names only `0x01` as its set-id; **not verified** (hardware test 419) |
+| No node of that firmware that its host drives uses node id 128's ids `0x200`/`0x201`, so GET_CANBUS_ID and the stream to a Katapult node never land in its session | assumed; **not verified** (hardware test 419). Guarded in part: traffic on those ids during the first query refuses the run |
+
+How `ks-fw flash` uses it (`crates/kiseki-flash/src/canflow.rs`, user
+decisions 2026-12-16): only for a UUID given with `--katapult-uuid`, never
+matched by chip suffix; only when that UUID answers the query as the other
+firmware (assumed, not verified: then no host of its own holds it),
+queried again right before the request; with the board's state unknown
+and its identity unchecked, both confirmed (a terminal, or `--yes
+--accept-unknown-state`), the confirmation naming that no Klipper host
+may run for the board. A node that does not answer is never sent the
+request. Every `--katapult-uuid` run watches `0x200`/`0x201` during its
+first query and one more query wait, and refuses with nothing sent but the
+query if a frame appears there. A silent UUID (a Katapult node still
+holding an id, or a node another firmware's host holds) still gets the
+set-id and GET_CANBUS_ID on `0x200`, never `[0x02, ...]`; that this is
+harmless to the other firmware rests on the two assumptions above.
 
 ### fasthash64 and the CAN UUID: user-provided description (2026-12-02)
 

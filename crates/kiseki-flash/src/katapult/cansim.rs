@@ -27,8 +27,8 @@
 //! resend), later than a real node would send it.
 
 use super::can::{
-    ADMIN_ID, ADMIN_REPLY_ID, CMD_CLEAR, CMD_QUERY, CMD_SET_ID, KATAPULT_SET_ID, REPLY_NEED_ID,
-    Uuid, node_ids,
+    ADMIN_ID, ADMIN_REPLY_ID, CMD_CLEAR, CMD_OTHER_REBOOT, CMD_QUERY, CMD_SET_ID, KATAPULT_SET_ID,
+    REPLY_NEED_ID, Uuid, node_ids,
 };
 use super::sim::SimKatapult;
 use kiseki_link::can::{CanFrame, CanFrameIo};
@@ -227,6 +227,126 @@ impl CanKatapult {
     }
 }
 
+/// The set-id command of another firmware's nodes (K-925 excerpt): the
+/// last byte of their query reply.
+pub const OTHER_SET_ID: u8 = 0x01;
+
+/// Another firmware's (Klipper's) node on CAN (K-925): answers the query
+/// with `[0x20, uuid, 0x01]` while it holds no node id (no host of its
+/// own drives it); on `[0x02, uuid]` with its own UUID it reboots into
+/// `katapult` (that node is reset: it appears unassigned) and leaves the
+/// bus, or, without one, comes back as itself (no Katapult installed). Any
+/// other UUID is ignored. While held with `host_talks`, its session with
+/// its host answers every admin frame with one frame on its node's
+/// node-to-host id (a busy session, as seen by a listener).
+pub struct CanOther {
+    /// Its UUID.
+    pub uuid: Uuid,
+    /// The node id its own host gave it: while set it answers no query.
+    pub node: Option<u8>,
+    /// The Katapult node it reboots into, if Katapult is installed.
+    pub katapult: Option<SharedNode>,
+    /// Whether it runs (false once rebooted into Katapult).
+    pub present: bool,
+    /// Every `[0x02, ...]` frame seen, matching or not.
+    pub reboot_requests: Vec<Vec<u8>>,
+    /// Every frame seen on the bus while present: `(id, data)`.
+    pub frames: Vec<(u32, Vec<u8>)>,
+    /// While held: talk on the node's id (see the type).
+    pub host_talks: bool,
+    /// Times it rebooted.
+    pub rebooted: u32,
+}
+
+impl CanOther {
+    /// A node with `uuid`, running, unassigned, rebooting into `katapult`.
+    pub fn new(uuid: Uuid, katapult: Option<SharedNode>) -> Self {
+        CanOther {
+            uuid,
+            node: None,
+            katapult,
+            present: true,
+            reboot_requests: Vec::new(),
+            frames: Vec::new(),
+            host_talks: false,
+            rebooted: 0,
+        }
+    }
+
+    /// One frame seen on the bus; the frames it sends in answer.
+    pub fn on_frame(&mut self, f: &CanFrame) -> Vec<CanFrame> {
+        if !self.present {
+            return Vec::new();
+        }
+        let d = f.bytes();
+        self.frames.push((f.id, d.to_vec()));
+        if f.id != ADMIN_ID {
+            return Vec::new();
+        }
+        let talk = match (self.node, self.host_talks) {
+            (Some(n), true) => CanFrame::new(node_ids(n).1, &[0x0f, 0x10, 0x7e]),
+            _ => None,
+        };
+        let mut out: Vec<CanFrame> = talk.into_iter().collect();
+        out.extend(self.admin(d));
+        out
+    }
+
+    /// An admin frame's data `d`: the frames sent in answer.
+    fn admin(&mut self, d: &[u8]) -> Vec<CanFrame> {
+        match d.first().copied() {
+            Some(CMD_QUERY) if self.node.is_none() => {
+                let mut r = [0u8; 8];
+                r[0] = REPLY_NEED_ID;
+                r[1..7].copy_from_slice(&self.uuid);
+                r[7] = OTHER_SET_ID;
+                CanFrame::new(ADMIN_REPLY_ID, &r).into_iter().collect()
+            }
+            Some(CMD_OTHER_REBOOT) => {
+                self.reboot_requests.push(d.to_vec());
+                if d.len() == 7 && d[1..7] == self.uuid {
+                    self.rebooted += 1;
+                    // Its own host's id is lost with the reset.
+                    self.node = None;
+                    if let Some(k) = &self.katapult
+                        && let Ok(mut k) = k.lock()
+                    {
+                        self.present = false;
+                        k.reset();
+                    }
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// A [`CanOther`] shared with the bus hook.
+pub type SharedOther = Arc<Mutex<CanOther>>;
+
+/// Put another firmware's `node` on `bus` (as [`attach`]).
+pub fn attach_other(bus: &MemCanBus, node: SharedOther) -> Arc<Mutex<MemBusEnd>> {
+    let end = Arc::new(Mutex::new(bus.endpoint()));
+    let e2 = end.clone();
+    let hook = Arc::new(move || {
+        let Ok(mut e) = e2.lock() else { return };
+        while let Ok(Some(f)) = e.try_recv_frame() {
+            let out = {
+                let Ok(mut n) = node.lock() else { return };
+                n.on_frame(&f)
+            };
+            for o in out {
+                let _ = e.try_send_frame(&o);
+            }
+        }
+    });
+    if let Ok(e) = end.lock() {
+        e.set_delivery_hook(hook);
+    }
+    end
+}
+
 /// A [`CanKatapult`] shared with the bus hook.
 pub type SharedNode = Arc<Mutex<CanKatapult>>;
 
@@ -324,6 +444,47 @@ mod tests {
             b.on_frame(&CanFrame::new(0x200, &[1, 0x88]).unwrap())
                 .is_empty()
         );
+    }
+
+    /// Another firmware's node: answers the query only without an id,
+    /// reboots only on `[0x02, its uuid]` (7 bytes); Katapult ignores it.
+    #[test]
+    fn other_firmware_rules() {
+        let k: SharedNode = Arc::new(Mutex::new(CanKatapult::new(uuid(1), SimKatapult::skr(&[]))));
+        k.lock().unwrap().present = false;
+        let mut o = CanOther::new(uuid(1), Some(k.clone()));
+        let q = CanFrame::new(ADMIN_ID, &[0]).unwrap();
+        let r = o.on_frame(&q);
+        assert_eq!(r[0].bytes(), [0x20, 1, 2, 3, 4, 5, 6, OTHER_SET_ID]);
+        assert_eq!(can::parse_other_reply(&r[0]), Some(uuid(1)));
+        o.node = Some(4);
+        assert!(o.on_frame(&q).is_empty(), "held by its host: silent");
+        o.node = None;
+        o.on_frame(&CanFrame::new(ADMIN_ID, &[0x02, 9, 2, 3, 4, 5, 6]).unwrap());
+        o.on_frame(&CanFrame::new(ADMIN_ID, &[0x02, 1, 2, 3, 4, 5]).unwrap());
+        assert_eq!((o.rebooted, o.present), (0, true));
+        assert!(!k.lock().unwrap().present);
+        // Katapult itself ignores the request.
+        let mut kk = CanKatapult::new(uuid(1), SimKatapult::skr(&[]));
+        assert!(
+            kk.on_frame(&CanFrame::new(ADMIN_ID, &[0x02, 1, 2, 3, 4, 5, 6]).unwrap())
+                .is_empty()
+        );
+        assert_eq!(kk.node, None);
+        o.on_frame(&CanFrame::new(ADMIN_ID, &[0x02, 1, 2, 3, 4, 5, 6]).unwrap());
+        assert_eq!((o.rebooted, o.present), (1, false));
+        assert!(k.lock().unwrap().present, "reset into Katapult");
+        assert_eq!(o.reboot_requests.len(), 3);
+        assert_eq!(o.frames.len(), 5, "every frame seen while present");
+        // Held with a busy host: one frame on its node-to-host id per
+        // admin frame, logged frames on any id.
+        let mut h = CanOther::new(uuid(2), None);
+        h.node = Some(128);
+        h.host_talks = true;
+        let r = h.on_frame(&q);
+        assert_eq!((r.len(), r[0].id), (1, 0x201));
+        assert!(h.on_frame(&CanFrame::new(0x123, &[1]).unwrap()).is_empty());
+        assert_eq!(h.frames, vec![(ADMIN_ID, vec![0]), (0x123, vec![1])]);
     }
 
     /// Two Katapult nodes and another firmware's node on one bus: the

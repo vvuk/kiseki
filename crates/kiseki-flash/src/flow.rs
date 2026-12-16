@@ -372,6 +372,15 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
                     Err(e) if req.dead_board => {
                         Known::Unknown(format!("{shown} does not answer Identify ({e})"))
                     }
+                    Err(e) if p.method == Method::Katapult => {
+                        return Err(Failure::refused(
+                            Message::error(format!("{name} does not answer Identify ({e})"))
+                                .help("if it runs other firmware (Klipper): this tool does not reset it over USB; stop that \
+                                       firmware's host, put the board into Katapult by hand (docs/user/05-flashing.md, \
+                                       \"First flash from other firmware\") and name the Katapult port with --port")
+                                .help("a Kiseki image that hangs: power-cycle the board, or enter Katapult by hand as above"),
+                        ));
+                    }
                     Err(e) => {
                         return Err(Failure::refused(
                             Message::error(format!("{name} does not answer Identify ({e})"))

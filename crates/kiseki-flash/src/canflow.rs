@@ -35,6 +35,17 @@
 //! set-id for the computed UUID (a stale node holding id 128 drops it).
 //! It never sends Katapult's clear `[0x12]` (PROPOSED: a freshly reset
 //! node has no id; the set-id rule frees 128 from a stale holder).
+//!
+//! A board running Klipper (K-925, user decisions 2026-12-16): only when
+//! named by `--katapult-uuid`, and only when that UUID answers the query
+//! as another firmware's node (assumed, not verified: then no Klipper host
+//! holds it); its state is unknown and its identity unchecked, both
+//! confirmed, and the confirmation names that no Klipper host may run for
+//! the board; queried once more right before, then that firmware's reboot
+//! request `[0x02, uuid]` and the flow of a board waiting in Katapult. A
+//! node that does not answer (perhaps a Klipper host gave it an id) is
+//! never asked to reboot. Traffic on node 128's ids during the first query
+//! refuses every `--katapult-uuid` run before the set-id.
 
 use crate::confirm;
 use crate::env::{DynCan, EnterError, Env, LinkSession, Session};
@@ -49,6 +60,7 @@ use kiseki_link::owner;
 use kiseki_proto::SCHEMA_HASH;
 use kiseki_proto::identity::katapult_can_uuid;
 use kiseki_term::Message;
+use kiseki_time::Clock;
 
 /// Receive filter of a discovery socket (`SocketCanIo::open_discovery`):
 /// discovery ids and Kiseki's node ids.
@@ -174,6 +186,13 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
                 uuid_hex(uuid)
             ));
             line("  identity      NOT checked (which board answers to that UUID is not known): --katapult-uuid with --yes, else a terminal question, else refused".into());
+            line(format!(
+                "  klipper       if that UUID answers the query as another firmware (Klipper): state unknown too, and no Klipper host \
+                 may run for it (a terminal question, else --yes --accept-unknown-state); queried again, then [0x02, {}] on \
+                 0x3F0 asks it to reboot into Katapult; a node that does not answer is never asked; traffic on node \
+                 {NODE_ID}'s ids during the first query refuses the run",
+                uuid_hex(uuid)
+            ));
         }
         Finding::Can { id, previous, .. } => {
             line(format!(
@@ -225,7 +244,8 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
     }
     line(format!(
         "  bus-wide      sent on 0x3F0: query [0x00] (only Katapult nodes without a node id answer) and set node id \
-         [0x11, uuid, {NODE_ID}] (a stale node holding {NODE_ID} drops it); NEVER clear [0x12]"
+         [0x11, uuid, {NODE_ID}] (a stale node holding {NODE_ID} drops it); NEVER clear [0x12]; \
+         [0x02, uuid] only for a Klipper node named by --katapult-uuid (above)"
     ));
     let (tx, rx) = can::node_ids(NODE_ID);
     line(format!(
@@ -274,9 +294,23 @@ fn waiting(env: &mut dyn Env, iface: &str) -> (String, Vec<String>) {
         .can_port(iface, &[(can::ADMIN_REPLY_ID, 0x7ff)])
         .and_then(|mut b| can::query(&mut b, &clock, crate::katapult::assumed::CAN_QUERY_WAIT));
     match r {
-        Ok(q) => (
+        Ok(q) if q.others.is_empty() => (
             format!("Katapult nodes on {iface}"),
             q.nodes.iter().map(uuid_hex).collect(),
+        ),
+        // Another firmware's nodes that no host holds (K-925): named too,
+        // as --katapult-uuid moves such a board.
+        Ok(q) => (
+            format!("Nodes answering the Katapult query on {iface}"),
+            q.nodes
+                .iter()
+                .map(|u| format!("{} (Katapult)", uuid_hex(u)))
+                .chain(
+                    q.others
+                        .iter()
+                        .map(|u| format!("{} (another firmware, e.g. Klipper)", uuid_hex(u))),
+                )
+                .collect(),
         ),
         Err(e) => (format!("Katapult query on {iface} failed"), vec![e]),
     }
@@ -519,7 +553,7 @@ fn running(
         drop(session);
         let uuid = match &node_is {
             NodeIs::Uuid(uuid) => {
-                wait_for_node(p, env, name, iface, uuid, &mut qport)?;
+                wait_for_node(p, env, name, iface, uuid, &mut qport, None)?;
                 *uuid
             }
             NodeIs::New { suffix_of } => {
@@ -887,7 +921,10 @@ fn not_found(
                 .map(|pr| format!(" or `{pr}`"))
                 .unwrap_or_default(),
         ))
-        .help("a board already waiting in Katapult is written only when named: --katapult-uuid <its UUID>")
+        .help(
+            "a board already waiting in Katapult, or running Klipper with no Klipper host running for it, is written only when \
+             named: --katapult-uuid <its UUID>",
+        )
         .list(heading, nodes),
     )
 }
@@ -901,6 +938,7 @@ fn wait_for_node(
     iface: &str,
     uuid: &Uuid,
     q: &mut Box<dyn can::CanPort>,
+    no_answer: Option<&str>,
 ) -> Result<(), Failure> {
     let clock = env.clock();
     let end = clock.now() + p.timeouts.bootloader;
@@ -943,6 +981,7 @@ fn wait_for_node(
                     "{name} is probably running its old image (the reset did not reach Katapult; power-cycle to start it), or its Katapult \
                      has another UUID than the chip id gives (hardware test 238)"
                 ))
+                .detail_opt(no_answer.map(str::to_string))
                 .detail(recover(iface, uuid))
                 .help(format!(
                     "check `ks-device devices --can {iface}`; a Katapult built for another bit rate is not heard"
@@ -1027,7 +1066,43 @@ fn session_write(
     write_session(p, env, name, c, img, &at, &again)
 }
 
-/// A board already waiting in Katapult, named by `--katapult-uuid`.
+/// The id of the first frame on one of `ids` that `port` receives within
+/// `wait`.
+fn traffic_on(
+    port: &mut Box<dyn can::CanPort>,
+    clock: &Clock,
+    wait: std::time::Duration,
+    ids: &[u32],
+) -> Result<Option<u32>, String> {
+    let end = clock.now() + wait;
+    loop {
+        let left = end.saturating_duration_since(clock.now());
+        match port.recv(left)? {
+            Some(f) if ids.contains(&f.id) => return Ok(Some(f.id)),
+            Some(_) if !left.is_zero() => {}
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// The question of an unchecked identity on the `--katapult-uuid` path.
+const UNCHECKED_UUID: &str = "which board answers to that UUID is not known, only its chip family and application start, after CONNECT";
+
+/// How the node named by `--katapult-uuid` answered the query before the
+/// question.
+enum Answer {
+    /// As a Katapult node without an id.
+    Katapult,
+    /// As another firmware's (Klipper's) node without an id (K-925).
+    Other,
+    /// Not at all: a Katapult node still holding an id (an interrupted
+    /// run), a node another firmware's host holds, or no such node.
+    Silent,
+}
+
+/// A board named by `--katapult-uuid`: waiting in Katapult, or running
+/// another firmware (Klipper) with no host of its own attached, which is
+/// asked to reboot into Katapult first (K-925).
 fn already_in(
     p: &FlashPlan,
     env: &mut dyn Env,
@@ -1038,6 +1113,45 @@ fn already_in(
 ) -> Result<String, Failure> {
     let hex = uuid_hex(&uuid);
     env.heading(name, &format!("{iface}:{hex}"));
+    // One query before the question: how the named node answers. Only the
+    // query is sent; a failed one leaves it unknown (silent). Meanwhile,
+    // and for one more query wait, the ids of node 128 are watched: every
+    // path below sends the set-id for 128 and then talks on them, so
+    // traffic there (another node using them, perhaps one a running
+    // Klipper host drives) refuses the run before anything else is sent.
+    let clock = env.clock();
+    let wait = crate::katapult::assumed::CAN_QUERY_WAIT;
+    let (tx, rx) = can::node_ids(NODE_ID);
+    let mut watch = env
+        .can_port(iface, &[(tx, 0x7ff), (rx, 0x7ff)])
+        .map_err(|e| Failure::refused(format!("{name}: {e}: nothing was sent")))?;
+    let seen = env
+        .can_port(iface, &[(can::ADMIN_REPLY_ID, 0x7ff)])
+        .and_then(|mut q| can::query(&mut q, &clock, wait))
+        .ok();
+    let busy = traffic_on(&mut watch, &clock, wait, &[tx, rx]).map_err(|e| {
+        Failure::refused(format!(
+            "{name}: watching {iface} failed ({e}): nothing was sent but the Katapult query"
+        ))
+    })?;
+    if let Some(id) = busy {
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{name}: frames on {id:#05x} on {iface}, an id of the node id {NODE_ID} this tool gives the board: another node \
+                 uses it, perhaps a board a running Klipper host drives; nothing was sent but the Katapult query"
+            ))
+            .help("stop every Klipper host on this bus and power-cycle its boards, then run this again"),
+        ));
+    }
+    drop(watch);
+    let answer = match &seen {
+        Some(r) if r.nodes.contains(&uuid) => Answer::Katapult,
+        Some(r) if r.others.contains(&uuid) => Answer::Other,
+        _ => Answer::Silent,
+    };
+    if let Answer::Other = answer {
+        return from_other_firmware(p, env, name, iface, uuid, img);
+    }
     env.gap();
     env.notice("Writing image directly");
     confirm::ask(
@@ -1046,19 +1160,16 @@ fn already_in(
         true,
         &format!("--katapult-uuid {hex}"),
         name,
-        "which board answers to that UUID is not known, only its chip family and application start, after CONNECT",
+        UNCHECKED_UUID,
     )?;
     env.hold_interrupts(true);
     let r = (|| {
         // Informational: an unassigned node answers the query; one that
         // still holds an id (an interrupted run) does not, and the set-id
         // below reaches it either way.
-        let clock = env.clock();
-        if let Ok(mut q) = env.can_port(iface, &[(can::ADMIN_REPLY_ID, 0x7ff)])
-            && let Ok(r) = can::query(&mut q, &clock, crate::katapult::assumed::CAN_QUERY_WAIT)
-        {
+        if seen.is_some() {
             env.gap();
-            if r.nodes.contains(&uuid) {
+            if let Answer::Katapult = answer {
                 env.line(&format!("Katapult UUID {hex} answers on {iface}"));
             } else {
                 env.notice(&format!("Katapult UUID {hex}: setting node id"));
@@ -1072,11 +1183,126 @@ fn already_in(
                         "Katapult UUID {hex}: no answer on {iface}, nothing was written"
                     ))
                     .help("check the UUID, that the board waits in Katapult, and that Katapult runs at the bus's bit rate")
+                    .help(
+                        "a board running Klipper is not asked to reboot while it does not answer the Katapult query: a Klipper host \
+                         may hold it (have given it a node id) and drive it. Stop that host and power-cycle the board, \
+                         then run this again: a board that answers as Klipper is asked to reboot into Katapult",
+                    )
                     .list(heading, nodes),
                 );
             }
             f
         })?;
+        come_back(p, env, name, iface, None)
+    })();
+    env.hold_interrupts(false);
+    r
+}
+
+/// The node named by `--katapult-uuid` runs another firmware (Klipper)
+/// and answers the query, which is assumed (not verified, hardware test
+/// 419) to mean no host of its own holds it (K-925): its state is
+/// unknown, the confirmation names that no Klipper host may run for it,
+/// and its identity is unchecked (both confirmed as
+/// elsewhere: a terminal, or `--katapult-uuid ... --yes
+/// --accept-unknown-state`); right before the request the query must still
+/// show it so; then `[0x02, uuid]`, the wait for Katapult under that UUID,
+/// the write and the come-back check.
+fn from_other_firmware(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    iface: &str,
+    uuid: Uuid,
+    img: &[u8],
+) -> Result<String, Failure> {
+    let hex = uuid_hex(&uuid);
+    let naming = format!("--katapult-uuid {hex}");
+    env.gap();
+    env.notice(&format!(
+        "UUID {hex} answers on {iface} as another firmware (Klipper): it is asked to reboot into Katapult, then written. \
+         Make sure no Klipper host runs for this board: rebooting it ends what it is doing (that such a board does not \
+         answer the query is assumed, not verified)"
+    ));
+    let req = &p.request;
+    if !env.interactive() && !(req.yes && req.accept_unknown_state) {
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{name}: it runs another firmware, so its state is unknown, no Klipper host may run for it, and which board \
+                 answers to UUID {hex} is not checked, and there is no terminal to ask: nothing was sent to it"
+            ))
+            .help(format!(
+                "run it on a terminal, or, once no Klipper host runs for this board and the axes are supported, with {naming} --yes \
+                 --accept-unknown-state"
+            )),
+        ));
+    }
+    let (reasons, _) = check_known(
+        p,
+        env,
+        name,
+        &Known::Unknown(
+            "it runs another firmware (Klipper), whose state this tool cannot read; make sure no Klipper host runs for \
+             this board: rebooting it ends what it is doing"
+                .into(),
+        ),
+    )?;
+    let identity = confirm::decide(env, req.yes, true, &naming, name, UNCHECKED_UUID)?;
+    crate::flow::stop_if_interrupted(env, name)?;
+    if !reasons.is_empty() || identity == confirm::Unchecked::Ask {
+        env.gap();
+        for c in &reasons {
+            env.notice(c);
+        }
+        if !confirm::go_ahead(env) {
+            return Err(Failure::refused("not confirmed"));
+        }
+    }
+    let clock = env.clock();
+    let mut q = env
+        .can_port(iface, &[(can::ADMIN_REPLY_ID, 0x7ff)])
+        .map_err(|e| Failure::refused(format!("{name}: {e}")))?;
+    env.hold_interrupts(true);
+    let r = (|| {
+        // Again right before the request: a host of its own may have taken
+        // it while the question waited.
+        let now =
+            can::query(&mut q, &clock, crate::katapult::assumed::CAN_QUERY_WAIT).map_err(|e| {
+                Failure::refused(format!(
+                    "{name}: the Katapult query on {iface} failed ({e}): nothing was sent to it"
+                ))
+            })?;
+        if now.nodes.contains(&uuid) {
+            env.line(&format!("Katapult UUID {hex} answers on {iface}"));
+        } else if now.others.contains(&uuid) {
+            can::reboot_other(&mut q, &uuid).map_err(|e| {
+                Failure::refused(format!(
+                    "{name}: the reboot request on {iface} could not be sent ({e})"
+                ))
+            })?;
+            env.gap();
+            env.line(&format!("Asked {hex} to reboot into Katapult..."));
+            wait_for_node(
+                p,
+                env,
+                name,
+                iface,
+                &uuid,
+                &mut q,
+                Some(
+                    "a board without Katapult (or with a Katapult for another bit rate) restarts its old firmware after the request",
+                ),
+            )?;
+        } else {
+            return Err(Failure::refused(
+                Message::error(format!(
+                    "UUID {hex} no longer answers the Katapult query on {iface}: nothing was sent to it"
+                ))
+                .help("a Klipper host may have taken it meanwhile: stop that host and power-cycle the board, then run this again"),
+            ));
+        }
+        drop(q);
+        session_write(p, env, name, iface, &uuid, img)?;
         come_back(p, env, name, iface, None)
     })();
     env.hold_interrupts(false);

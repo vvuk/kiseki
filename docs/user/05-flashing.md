@@ -70,7 +70,7 @@ confirmation. Without a terminal, name the target explicitly (`--port`,
 | `--probe VID:PID[:SN]` | the debug probe, when more than one is attached |
 | `--usb-path PATH` | an RP2040 already in BOOTSEL on this USB port path (such as `1-1.3`) |
 | `--uf2-dir DIR` | an RP2040 boot drive that you mounted at DIR |
-| `--katapult-uuid U` | a CAN board already waiting in Katapult (12 hex digits) |
+| `--katapult-uuid U` | a CAN board already waiting in Katapult, or running Klipper with no Klipper host running for it (12 hex digits) |
 | `--can-interface IF` | the CAN interface, for a board without a printer config |
 | `--force-release` | reset the board although a driver is enabled |
 | `--accept-unknown-state` | flash although the board's state could not be read |
@@ -182,9 +182,10 @@ bootloader by hand and flash it alone, naming the waiting board:
    if it was built with that option, a button if it has one, or what the
    old firmware offers. On USB, Katapult's own `flashtool.py -r -d
    <node>` makes a board running Klipper enter it
-   ([Using Katapult's own tool](#using-katapults-own-tool)). A board with
-   no application waits in Katapult by itself. RP2040: hold BOOT while
-   plugging it in.
+   ([Using Katapult's own tool](#using-katapults-own-tool)). On CAN,
+   `ks-fw flash` does this step itself for a board running Klipper with
+   Katapult installed (next section). A board with no application waits
+   in Katapult by itself. RP2040: hold BOOT while plugging it in.
 4. **Flash each board alone**, in this order: a mainboard that is the CAN
    adapter first (its Kiseki image brings `can0`); then set up the CAN
    interface
@@ -214,6 +215,59 @@ Katapult without the fixed UUID.
 This way has run on the Sovol Zero: the main board over USB and the
 toolhead over CAN, each entered by hand from the stock firmware
 (hardware tests 324 and 348).
+
+### A CAN board running Klipper
+
+A CAN board that runs Klipper and has Katapult installed is moved to
+Kiseki in one run: name it by its Katapult UUID, and `ks-fw flash` asks
+Klipper to reboot it into Katapult (Klipper's own CAN reboot request,
+the one Katapult's `flashtool.py` sends), then writes it as a board
+waiting in Katapult.
+
+1. Stop the Klipper host (`sudo systemctl disable --now klipper`) and
+   **power-cycle the board**. Making sure that no Klipper host runs for
+   the board is your job: rebooting it ends what it is doing (heaters
+   off, motors released, a Z axis on it may drop). `ks-fw` asks a board to
+   reboot only when it answers the Katapult query, and it **assumes** that
+   a board a Klipper host holds (has given a node id) does not answer it.
+   That is not verified yet (hardware test 419); the run's question, and
+   `--yes --accept-unknown-state` without a terminal, are your
+   confirmation that no Klipper host runs for it.
+2. Find its UUID with a failed `ks-fw flash --device <name>` run, which
+   lists every node that answers the query, Klipper's marked
+   `another firmware`. The flash waits for Katapult under that same UUID
+   (Katapult's own tool uses one UUID for both steps; hardware test
+   419 checks it on a real board).
+3. Flash it:
+
+   ```sh
+   ks-fw flash --device toolhead --katapult-uuid <uuid> --yes --accept-unknown-state
+   ```
+
+   The board's state is unknown (Klipper's cannot be read) and which
+   board answers to that UUID is not checked: without both flags a
+   terminal is asked once, and without a terminal the run is refused.
+   Right before the request the query runs again; if the board no longer
+   answers (a Klipper host took it meanwhile) nothing is sent to it.
+
+Only the board with the UUID you give is asked; the tool never picks a
+Klipper board by itself (not by the chip suffix of an id either). A
+board without Katapult restarts Klipper after the request: the run fails
+with nothing written. A UUID that answers as a node already waiting in
+Katapult is flashed as before. Every `--katapult-uuid` run gives the
+board node id 128 (CAN ids `0x200`/`0x201`); traffic on those ids during
+the first query (another node uses them, perhaps one a running Klipper
+host drives) refuses the run with nothing sent but the query. This only
+catches a session that talks within that short window.
+
+A Klipper USB-to-CAN bridge board (the one that provides `can0`) is not
+moved this way: once it reboots, `can0` is gone, and the run fails
+although the board waits in Katapult over USB. Move it over USB by hand,
+as below.
+
+Over USB `ks-fw flash` does not reach a board that runs Klipper (it does
+not answer Kiseki's Identify): put it into Katapult by hand (step 3
+above) and name the Katapult port with `--port`.
 
 ## Katapult over USB
 
