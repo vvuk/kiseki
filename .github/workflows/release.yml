@@ -32,14 +32,15 @@ jobs:
       - name: Build the host programs
         run: |
           cargo build --release --locked --target aarch64-apple-darwin \
-            -p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-fwbuild \
-            -p kiseki-moonraker
+            -p kiseki-printer -p kiseki-cli -p kiseki-tui -p kiseki-device \
+            -p kiseki-fwbuild -p kiseki-moonraker
       - uses: actions/upload-artifact@v7
         with:
           name: programs-aarch64-apple-darwin
           path: |
             target/aarch64-apple-darwin/release/ks-printer
             target/aarch64-apple-darwin/release/ks
+            target/aarch64-apple-darwin/release/ks-tui
             target/aarch64-apple-darwin/release/ks-device
             target/aarch64-apple-darwin/release/ks-fw
             target/aarch64-apple-darwin/release/ks-moonraker

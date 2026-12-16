@@ -1,0 +1,24 @@
+ KISEKI  ender3-skr-…  ● idle   hotend 22/0  bed 22/0                 STOP ^\^\ 
+  1 Dash  2 Tune  3 Files  4 Calib  5 Mon  6 Cons  7 Mach                       
+ ender3-skr-mini-test-fixture ───────────────  thermal ─────────────────────────
+state   idle                                  hotend   22.0 /   0 °C            
+machine ready                                 bed      22.0 /   0 °C            
+pos     X --  Y --  Z --                      fans    part 0%  hotend-fan 0%    
+no job                                                                          
+ log ───────────────────────────────────────────────────────────────────────────
+ 0:00:00 connected to ender3-skr-mini-test-fixture (idle); `help` for commands, 
+         `quit` to leave                                                        
+ 0:00:01 kiseki> status                                                         
+ 0:00:01 idle: machine ready, no job                                            
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+kiseki>                                                                         
+  Enter  run   Tab  complete   ↑↓  history   Ctrl-R  search   ^\ ^\  stop       

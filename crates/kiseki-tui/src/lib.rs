@@ -1,0 +1,32 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `ks-tui`: the full-screen terminal front end of one running
+//! `ks-printer` (docs/proposals/tui-proposal.md). Stage 0: the shell on
+//! every screen (top bar with the stop, tabs, banner, footer), the
+//! Console tab (what `ks tui` was), the emergency stop on Ctrl-\ pressed
+//! twice on its own thread and connection, and a session that survives a
+//! lost daemon.
+//!
+//! Threads: the input thread (`input.rs`) reads the terminal, recognises
+//! the stop and sends it (`stop.rs`); the main thread runs the console
+//! runner of `kiseki_cli::console` with the [`app::App`] as its front end
+//! and reconnects (`session.rs`).
+#![forbid(unsafe_code)]
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
+pub mod app;
+pub mod bg;
+pub mod console_tab;
+pub mod dump;
+pub mod input;
+pub mod session;
+pub mod shell;
+pub mod stop;
+pub mod theme;
+
+#[cfg(test)]
+mod tests_e2e;
+#[cfg(test)]
+mod tests_screens;

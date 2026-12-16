@@ -261,7 +261,7 @@ z) in one form. No argument: show it.",
     },
     /// Interactive session (line editing on a terminal).
     Console,
-    /// Full-screen session: status panel, log, input line.
+    /// Full-screen session: starts ks-tui (Ctrl-\ twice is the emergency stop).
     Tui,
     /// The telemetry monitor over the daemon's TCP port.
     Monitor(MonitorArgs),

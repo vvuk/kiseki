@@ -190,6 +190,8 @@ pub struct SocketTransport {
     w: UnixStream,
     next: u64,
     buf: Vec<u8>,
+    /// Reads and writes never wait ([`SocketTransport::set_nonblocking`]).
+    nonblocking: bool,
 }
 
 impl SocketTransport {
@@ -206,7 +208,22 @@ impl SocketTransport {
             r: BufReader::new(s),
             next: 1,
             buf: Vec::new(),
+            nonblocking: false,
         })
+    }
+
+    /// Never wait: a poll returns at once whatever its `wait`, and a write
+    /// the socket has no room for fails at once (a daemon that does not
+    /// read: stopped, wedged) instead of blocking the caller for good.
+    /// Such a write leaves none of a request behind (it is not sent): on
+    /// Linux a short line goes whole or fails with `EAGAIN`; elsewhere
+    /// (BSD, macOS) a write may be partial when room is short, which the
+    /// stop line's cap of four requests keeps far away.
+    pub fn set_nonblocking(&mut self) -> Res {
+        // `r` and `w` share one open socket: the flag is for both.
+        self.w.set_nonblocking(true)?;
+        self.nonblocking = true;
+        Ok(())
     }
 }
 
@@ -220,14 +237,25 @@ impl Transport for SocketTransport {
         self.next += 1;
         let mut line = serde_json::to_string(&call.request(id))?;
         line.push('\n');
-        self.w.write_all(line.as_bytes()).map_err(lost)?;
+        self.w.write_all(line.as_bytes()).map_err(|e| {
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) {
+                Fail::no_daemon("the daemon is not reading its connection (no room to write)")
+            } else {
+                lost(e)
+            }
+        })?;
         Ok(id)
     }
 
     fn poll(&mut self, wait: Duration) -> Res<Option<ServerMessage>> {
-        self.r
-            .get_ref()
-            .set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+        if !self.nonblocking {
+            self.r
+                .get_ref()
+                .set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+        }
         match self.r.read_until(b'\n', &mut self.buf) {
             Ok(0) => Err(lost("the daemon closed it")),
             Ok(_) if self.buf.ends_with(b"\n") => {
@@ -320,6 +348,22 @@ impl Conn {
     /// The transport's clock.
     pub fn clock(&self) -> Clock {
         self.t.clock()
+    }
+
+    /// Send a request without waiting for its answer: its id. The answer
+    /// comes back through [`Conn::pump`] (to the watcher, or returned).
+    pub fn send(&mut self, call: &Call) -> Res<u64> {
+        self.t.send(call)
+    }
+
+    /// The watcher's turn alone (inputs looked at, immediate words sent):
+    /// for a command that waits on something other than this connection
+    /// (an upload's HTTP request).
+    pub fn watch(&mut self) -> Res {
+        if let Some(w) = &mut self.watcher {
+            w.tick(&mut *self.t)?;
+        }
+        Ok(())
     }
 
     /// One wait of at most [`TICK`]: the watcher's turn, then one message
@@ -727,10 +771,10 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
     }
     match &cli.cmd {
         Cmd::Upload { local, name, http } => {
-            upload(local, name.as_deref(), http, out).map(|_| EXIT_OK)
+            upload(local, name.as_deref(), http, out, &mut || Ok(())).map(|_| EXIT_OK)
         }
         Cmd::Console => crate::console::main(&sock()?),
-        Cmd::Tui => crate::tui::main(&sock()?),
+        Cmd::Tui => crate::tui::main(cli.socket.as_deref()),
         Cmd::Monitor(m) => crate::monitor_cmd::main(m),
         cmd => {
             let mut c = Conn::open(&sock()?)?;
@@ -1207,7 +1251,7 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
             }
         }
         Cmd::Upload { local, name, http } => {
-            upload(local, name.as_deref(), http, out)?;
+            upload(local, name.as_deref(), http, out, &mut || c.watch())?;
         }
         Cmd::Delete { name } => {
             let r: FilesDeleteResult = c.call(
@@ -1587,10 +1631,25 @@ fn encode_name(name: &str) -> String {
     o
 }
 
+/// How long an upload's TCP connect to one address may take (the
+/// console's screen and keys wait for it; each address of the name is
+/// tried in turn).
+pub const UPLOAD_CONNECT: Duration = Duration::from_secs(5);
+
 /// `upload LOCAL [NAME] [--http ADDR:PORT]`: one `PUT /api/files/NAME`;
-/// a leading `~` of LOCAL is the home directory.
-fn upload(local: &str, name: Option<&str>, addr: &str, out: &mut dyn Write) -> Res<UploadResult> {
+/// a leading `~` of LOCAL is the home directory. `tick` runs at least
+/// every [`TICK`] while the request waits (the console's watcher: its
+/// keys and screen); only the name lookup (unbounded) and the connect
+/// ([`UPLOAD_CONNECT`] for each address) can hold it longer.
+pub(crate) fn upload(
+    local: &str,
+    name: Option<&str>,
+    addr: &str,
+    out: &mut dyn Write,
+    tick: &mut dyn FnMut() -> Res,
+) -> Res<UploadResult> {
     use std::io::Read;
+    use std::net::ToSocketAddrs as _;
     let name = match name {
         Some(n) => n.to_string(),
         None => Path::new(local)
@@ -1602,22 +1661,77 @@ fn upload(local: &str, name: Option<&str>, addr: &str, out: &mut dyn Write) -> R
     let local = crate::editor::expand_tilde(local);
     let mut f = std::fs::File::open(&local).map_err(|e| format!("{}: {e}", local.display()))?;
     let len = f.metadata()?.len();
-    let mut s = std::net::TcpStream::connect(addr).map_err(|e| {
+    let no_daemon = |e: &dyn std::fmt::Display| {
         Fail::no_daemon(format!(
             "{addr}: {e} (the daemon's TCP port: --listen of ks-printer; --http here)"
         ))
-    })?;
+    };
+    let mut last = None;
+    let mut conn = None;
+    for a in addr.to_socket_addrs().map_err(|e| no_daemon(&e))? {
+        match std::net::TcpStream::connect_timeout(&a, UPLOAD_CONNECT) {
+            Ok(s) => {
+                conn = Some(s);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let mut s = match (conn, last) {
+        (Some(s), _) => s,
+        (None, Some(e)) => return Err(no_daemon(&e)),
+        (None, None) => return Err(no_daemon(&"no address")),
+    };
     write!(
         s,
         "PUT {}{} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
         kiseki_api::FILES_PATH,
         encode_name(&name)
     )?;
+    // Every wait on the socket is at most a tick, so the console's
+    // watcher keeps its turn.
+    s.set_write_timeout(Some(TICK))?;
+    s.set_read_timeout(Some(TICK))?;
+    let waits = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::Interrupted
+        )
+    };
     // A refusal can come before the body is all sent: read the answer
     // whatever the copy did.
-    let sent = std::io::copy(&mut f, &mut s);
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut copy = || -> Res<std::io::Result<()>> {
+        loop {
+            let n = match f.read(&mut chunk) {
+                Ok(0) => return Ok(Ok(())),
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Ok(Err(e)),
+            };
+            let mut off = 0;
+            while off < n {
+                match s.write(&chunk[off..n]) {
+                    Ok(0) => return Ok(Err(std::io::ErrorKind::WriteZero.into())),
+                    Ok(k) => off += k,
+                    Err(e) if waits(&e) => tick()?,
+                    Err(e) => return Ok(Err(e)),
+                }
+            }
+        }
+    };
+    let sent = copy()?;
     let mut answer = Vec::new();
-    let _ = s.read_to_end(&mut answer);
+    loop {
+        match s.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => answer.extend_from_slice(&chunk[..n]),
+            Err(e) if waits(&e) => tick()?,
+            Err(_) => break,
+        }
+    }
     let text = String::from_utf8_lossy(&answer);
     let body = text.split_once("\r\n\r\n").map_or("", |x| x.1);
     let ok = text

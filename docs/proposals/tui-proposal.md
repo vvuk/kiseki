@@ -1,7 +1,7 @@
 # TUI redesign: `ks-tui`, a standalone terminal front end
 
-Status: **design; direction accepted by the user (2026-12-16), nothing
-built.** Section 2 lists what the user decided; everything else marked
+Status: **design; direction accepted by the user (2026-12-16); stage 0
+built (section 13, "As built: stage 0"), stages 1 to 6 not built.** Section 2 lists what the user decided; everything else marked
 PROPOSED is this document's choice, OPEN is unsettled, and section 16
 ends with the decisions still needed.
 Lific: epic K-908, plan K-PLAN-28, stages K-909 (0) to K-915 (6).
@@ -553,7 +553,7 @@ and exits 1. No file: defaults.
 | no daemon at start | the shell comes up with `connecting`; same loop |
 | terminal resize | relayout; questions and fields stay |
 | SIGTERM, SIGHUP | leave at once, exit 130 (today's `signal_flag`); nothing sent |
-| panic | the terminal restored (`term::restore_on_panic`), mouse capture off |
+| panic | the terminal restored (`term::restore_on_panic`), mouse capture off. As built: only for the main thread's panic; another thread's leaves raw mode on, and the input thread's makes the main thread leave (stage 0 "As built") |
 | leaving | changes nothing on the printer, as today |
 
 Reconnect loop (stage 0, `kiseki-tui` `main.rs`): open the socket; on
@@ -614,6 +614,167 @@ Sizes are rough estimates of new lines including tests.
 
 Stage 0's part (a) is a cross-cutting change to a crate other branches
 touch: it lands first, alone (`AGENTS.md`, "Branches and landing").
+
+### As built: stage 0
+
+Stage 0 (K-909) is built on one branch as two commits, (a) and (b),
+rather than (a) landing alone first; the review and the landing decide
+whether (a) goes ahead of (b).
+
+* **(a)** `kiseki-cli` has a library target, `kiseki_cli`
+  (`crates/kiseki-cli/src/lib.rs`), with `ks` a thin `main.rs`;
+  ratatui 0.30 (crossterm 0.29 through it); the `test-support` feature
+  holds the in-process `Local` transport. Two `ks monitor` text
+  snapshots were redrawn: ratatui 0.30 draws braille slightly
+  differently. It also puts a heater's line and its target dots in the
+  same row where the heater sits at its target, and the dots hid the
+  line (the bed at 60/60 in the 160x50 snapshot); the thermal chart now
+  draws every target first and the measured lines over them, so the
+  line shows again.
+* **(b)** the `kiseki-tui` crate and `ks-tui` (`--socket`, `--tab`):
+  * `theme.rs`: the dark tokens of `web/src/styles/theme.css` as
+    24-bit colours, checked against that file by a test; `NO_COLOR`
+    gives no colour at all, with reverse video for the STOP chip, the
+    HALTED label and the armed hint. The 256 and 16 colour fallbacks
+    wait for stage 5.
+  * `stop.rs`: `StopKeys` (1.5 s window, clock injected) and
+    `StopLine` (its own Unix connection, its own hello and API check,
+    reconnect every second, the 2 s "no answer" note, at most four
+    stops unanswered per connection, answers matched on the connection
+    as well as the id); `input.rs`: the
+    input thread that owns the terminal's events, classifies the stop
+    key (Ctrl-\, which crossterm reads as Ctrl-4) before anything else
+    and sends the stop itself. The main loop only draws what the input
+    thread reports.
+  * `shell.rs`: the top bar (printer, state pill, heaters, devices,
+    STOP chip, dropping in the order of section 5.1), the tab strip of
+    all seven tabs (unbuilt tabs dimmed, with a panel naming the stage
+    that brings them), the banners (halted, stop not sent, no
+    connection), and the footer of valid keys, which always keeps the
+    stop key. Below 80x24 a compact view: one status line, the log and
+    the line.
+  * `console_tab.rs`: today's `tui.rs` (status panel, log, line) as the
+    Console tab, themed.
+  * `session.rs` and `console::run_session`: the session stays up when
+    the daemon goes away, reconnects every second, and answers a line
+    typed while down "not connected: not sent" (a line is sent only if
+    its Enter came while the session was up).
+  * `dump.rs` and `examples/screens.rs`: the screens of section 11 as
+    `.ans` and `.html` from fixtures captured on the simulator.
+* `ks tui` starts `ks-tui` (beside `ks`, then on `PATH`) with `exec`;
+  `scripts/deploy.sh`, `scripts/build-release-package.sh` and the
+  release workflow ship it.
+
+Differences from the text above, all small:
+
+* All seven tabs are in the strip from stage 0, the unbuilt ones
+  dimmed and saying which stage brings them (the brief for stage 0
+  asked for this; section 4 shows only built tabs).
+* The footer shows no wall clock and the log stamps are the daemon's
+  time, as today's TUI: the host code reads no wall clock outside
+  `kiseki-time`.
+* A stop that was not sent ("STOP NOT SENT: ...") and a refused stop
+  are shown in the banner, red, for 10 s; "STOP sent", the daemon's
+  answer and "no answer" are shown in the top bar beside the chip.
+* `Front::objects` is added and called, but no front uses it yet
+  (stage 1 does).
+* Mouse capture is not turned on (stage 5); resize and focus events go
+  through the input thread like keys.
+* `estop` typed on the console line is still the console's immediate
+  word over the session connection, not the stop line.
+
+After the review (fix round, `~/proj/kiseki-docs/tui-shots/stage0/FIXES.md`):
+
+* **Nothing on the stop's path blocks.** The stop line connects on a
+  helper thread (`bg.rs`, polled from the input thread), its socket is
+  non-blocking (a read with nothing there and a write with no room both
+  return at once; such a write is NOT sent, takes the line down and
+  closes that connection), and at most four `estop`s may be unanswered
+  on one connection: a press beyond them says "STOP NOT SENT: the daemon
+  has not answered the 4 stops already sent". Four because a held key on
+  a daemon that answers within about 100 ms never reaches it, and four
+  stops waiting in a stopped daemon's socket do nothing more than one.
+  An `estop` written and reported "no answer" is in the daemon's socket
+  and acts if the daemon reads it later. A write either goes whole or not
+  at all: on Linux a non-blocking Unix stream socket writes a short
+  request line whole or fails with `EAGAIN` (measured in the delta
+  review); other systems (BSD, macOS) may write part of it when room is
+  short. The cap keeps at most four requests (about 160 bytes) in the
+  socket, far from its buffer, so that is not reached on them either; a
+  cut request would be a parse error on the daemon, not another call.
+  (Stated as built after the delta review: the claim relies on Linux
+  Unix-socket behaviour plus the cap.)
+* **The main thread never blocks on the daemon either.** The session's
+  connect also runs on a helper thread, and the hello is waited for a
+  tick at a time with the app's turn in between (`session.rs`), so `q`,
+  keys and the stop's notes work while a daemon does not accept or does
+  not say hello; after 10 s without the connect finishing the banner
+  says "the daemon does not accept the connection". `upload` waits on
+  its HTTP request a tick at a time with the console's watcher in
+  between; only its name lookup and TCP connect can hold the screen:
+  the lookup without a bound, the connect up to 5 s for each address it
+  gives (`localhost`: two).
+  Limit: while a line runs on a daemon that stopped answering (SIGSTOP),
+  `q` and Ctrl-D leave only after the line ends, as in `ks console`;
+  Ctrl-C sends `abort` and the stop works, but the TUI cannot be left
+  from its keys until the daemon answers (or the terminal is closed).
+* **Stale state.** While the session is not up, and after a reconnect
+  until the new session's first state, the status panel is dimmed and
+  titled "last known, <why>", the top bar's heaters and devices are
+  dimmed, and the pill and the HALTED banner do not use it (section 10).
+  The same holds when the daemon's objects stop parsing mid-session
+  (`Front::state_failed`): "last known, the state does not parse (see the
+  log)", the pill says "state unreadable", the error is logged once, and
+  the next state that parses makes it live again.
+
+After the delta review (`~/proj/kiseki-docs/tui-shots/stage0/FIXES.md`,
+"Final round"):
+
+* A stop whose connection the daemon's side closed or reset before an
+  answer is reported "STOP sent, no answer, connection gone" (it will
+  not act later); one whose connection is still up, or was closed by
+  this side after a failed write, keeps "acts if the daemon reads it
+  later".
+* The stop line says why it is down once per reason (not at every
+  retry) when the reason is not simply "no daemon there": an API version
+  that does not match, no hello, a connect helper that panicked. A press
+  then gives "STOP NOT SENT: no connection to the daemon: <why>".
+* Repeats of one "STOP NOT SENT" reason count on one log line ("(x N)").
+  Panic reports of other threads kept for the exit stop at four, then
+  one line counts the rest.
+* **One stop outcome at a time**, the newest: a note (sent, answered,
+  no answer) replaces an alarm (NOT sent, refused) and the other way
+  round. In the compact view the note is cut (with `…`) to the room
+  the pill leaves, or left out below 6 columns; the pill is never
+  written over.
+* **Pastes.** Bracketed paste is on (off again on leaving and on a
+  panic). A paste never presses the stop key and disarms like a key. A
+  one-line paste goes into the console line without its control
+  characters (a pasted 0x1C is neither a stop nor text) and is not run;
+  a paste of several lines inserts nothing and logs "paste of N lines
+  refused ... `batch FILE`". A paste the terminal does not bracket (tmux
+  `paste-buffer` without `-p`) cannot be told from typing.
+* **The input thread's end.** Its panic reaches the main thread (and a
+  closed channel counts the same), which leaves; `ks-tui` then restores
+  the terminal and exits 1 with "the input thread ended (...)". Only the
+  main thread's panic restores the terminal from the panic hook, so raw
+  mode stays on (Ctrl-\ never becomes SIGQUIT) while the main thread
+  runs; `ratatui::try_init` is not used because its hook restores on
+  any thread's panic.
+* **The stop key** is every form crossterm reports as Ctrl-\ or Ctrl-4:
+  byte 0x1C (Ctrl-\, and Ctrl-4 on most terminals), ESC 0x1C
+  (Alt-Ctrl-\, ALT is ignored), and the CSI-u forms `ESC[92;5u` and
+  `ESC[52;5u` (crossterm parses them even with the kitty protocol off);
+  a CSI-u release does not disarm, a focus event does not either. Not
+  narrowed: every one of them is a deliberate Ctrl-\.
+* A lost line's sent list is kept per connection (ids start at 1 on
+  each), so an answer on a new connection is never matched to an old
+  stop. Lines queued when a session ends with any error are said as
+  "not sent". Bidi and zero-width format characters are scrubbed from
+  cells like control characters. `ks tui` runs `ks-tui --version` and
+  refuses a `ks-tui` of another version (or one that does not say it)
+  with "install ks and ks-tui from one package". The fixtures hold
+  repo-relative paths.
 
 ## 14. Where older text disagrees
 

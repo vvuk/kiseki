@@ -34,7 +34,7 @@ before .tar.gz under --no-vendor) and prints its path. <id> is the jj
 change and commit, as scripts/deploy.sh names a deploy (in a git checkout
 without jj, as CI has: the commit). It unpacks to kiseki/:
 
-  bin/          ks-printer, ks, ks-device, ks-fw, ks-moonraker (release)
+  bin/          ks-printer, ks, ks-tui, ks-device, ks-fw, ks-moonraker (release)
   configs/      the repository's configs/
   web/dist/     the built web pages
   fw/           the firmware workspace (Cargo.lock, .cargo/config.toml),
@@ -139,8 +139,8 @@ trap 'rm -rf "$stage" "$out/vendor.toml" "$out/vendor.log" "$out/files"' EXIT
 if [ -z "$bindir" ]; then
     echo "== host programs ($target)"
     cargo zigbuild --release --target "$target" \
-        -p kiseki-printer -p kiseki-cli -p kiseki-device -p kiseki-fwbuild \
-        -p kiseki-moonraker
+        -p kiseki-printer -p kiseki-cli -p kiseki-tui -p kiseki-device \
+        -p kiseki-fwbuild -p kiseki-moonraker
     # Cargo's real target directory (CARGO_TARGET_DIR, build.target-dir).
     tdir=$(cargo metadata --no-deps --format-version 1 --locked | python3 -I -c '
 import json, sys
@@ -161,7 +161,7 @@ t2=$(date +%s)
 
 rm -rf "$stage"
 mkdir -p "$pkg/bin" "$pkg/web"
-for b in ks-printer ks ks-device ks-fw ks-moonraker; do
+for b in ks-printer ks ks-tui ks-device ks-fw ks-moonraker; do
     [ -f "$bindir/$b" ] || { echo "release: no $bindir/$b" >&2; exit 1; }
     cp -p "$bindir/$b" "$pkg/bin/"
     chmod +x "$pkg/bin/$b"

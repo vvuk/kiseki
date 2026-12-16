@@ -1,0 +1,1202 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `ks-tui` end to end against an in-process `ks-printer` on the
+//! simulated Ender 3, in virtual time: the input thread with a scripted
+//! terminal and its stop line over an in-process connection, the main
+//! thread's console runner with the app on ratatui's test backend.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::app::{App, AppFront, Inbox};
+use crate::input::{EventSource, ToMain};
+use crate::shell::{Screen, Tab};
+use crate::stop::{StopLine, StopNote};
+use crate::theme::Theme;
+use kiseki_api::Summary;
+use kiseki_cli::client::{Conn, EXIT_OK, Fail, Res, Transport};
+use kiseki_cli::console::{self, Front, Input, Kind};
+use kiseki_cli::editor::Key;
+use kiseki_cli::term::TermEvent;
+use kiseki_cli::test_support::Local;
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_machine::sim::SimOptions;
+use kiseki_printer::{Daemon, DaemonOptions, LocalClient};
+use kiseki_time::Clock;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+static DIRS: AtomicU32 = AtomicU32::new(0);
+
+struct Rig {
+    clock: Clock,
+    daemon: Option<Daemon>,
+    dir: PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        if let Some(d) = self.daemon.take() {
+            d.shutdown();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+impl Rig {
+    fn up(seed: u64) -> Rig {
+        let cfg = kiseki_machine::sim::with_model_calibration(
+            PrinterConfig::load(
+                root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
+                &LoadOptions::default(),
+            )
+            .unwrap(),
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "kiseki-tui-e2e-{}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = kiseki_time::World::new(seed);
+        let (source, _sim) = kiseki_printer::sim_source(SimOptions {
+            clock: Some(clock.clone()),
+            seed,
+            start: Some([100.0, 100.0, 10.0]),
+            ..SimOptions::default()
+        });
+        let opts = DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(cfg), source, &dir);
+        let daemon = Daemon::spawn(&clock, opts).unwrap();
+        let r = Rig {
+            clock,
+            daemon: Some(daemon),
+            dir,
+        };
+        let d = r
+            .local()
+            .wait_state(Duration::from_secs(30), |d| {
+                d.summary != Summary::Connecting
+            })
+            .unwrap();
+        assert_eq!(d.summary, Summary::Idle, "{d:?}");
+        r
+    }
+
+    fn local(&self) -> LocalClient {
+        self.daemon.as_ref().unwrap().handle().client()
+    }
+
+    fn conn(&self) -> Conn {
+        Conn::new(Box::new(Local::with_hello(self.local()))).unwrap()
+    }
+
+    fn summary(&self) -> Summary {
+        self.local().state().unwrap().summary
+    }
+
+    /// A stop line over in-process connections, refused while `reachable`
+    /// is false.
+    fn stop_line(&self, reachable: Arc<AtomicBool>) -> StopLine {
+        let h = self.daemon.as_ref().unwrap().handle().clone();
+        StopLine::new(
+            Box::new(move || {
+                if !reachable.load(Ordering::SeqCst) {
+                    return Err(Fail::no_daemon("connection refused"));
+                }
+                Ok(Some(
+                    Box::new(Local::with_hello(h.client())) as Box<dyn Transport + Send>
+                ))
+            }),
+            self.clock.now(),
+        )
+    }
+}
+
+fn key(c: KeyCode, m: KeyModifiers) -> Event {
+    Event::Key(KeyEvent::new(c, m))
+}
+
+/// Ctrl-\ as crossterm reports it in raw mode.
+fn stop_key() -> Event {
+    key(KeyCode::Char('4'), KeyModifiers::CONTROL)
+}
+
+/// A line typed at `ms`: its keys and Enter.
+fn typed(ms: u64, s: &str) -> Vec<(u64, Event)> {
+    s.chars()
+        .map(|c| key(KeyCode::Char(c), KeyModifiers::NONE))
+        .chain([key(KeyCode::Enter, KeyModifiers::NONE)])
+        .map(|e| (ms, e))
+        .collect()
+}
+
+type Probe = (Duration, Box<dyn FnMut() + Send>);
+
+/// The terminal of the input thread: events at their times, probes run
+/// from the thread at theirs.
+struct Script {
+    clock: Clock,
+    t0: Instant,
+    v: VecDeque<(Duration, Event)>,
+    probes: Vec<Probe>,
+}
+
+impl EventSource for Script {
+    fn next(&mut self, wait: Duration) -> Option<Event> {
+        let now = self.clock.now();
+        let mut i = 0;
+        while i < self.probes.len() {
+            if now >= self.t0 + self.probes[i].0 {
+                let (_, mut f) = self.probes.remove(i);
+                f();
+            } else {
+                i += 1;
+            }
+        }
+        if let Some((at, _)) = self.v.front()
+            && now >= self.t0 + *at
+        {
+            return self.v.pop_front().map(|x| x.1);
+        }
+        self.clock.sleep(wait);
+        None
+    }
+}
+
+type Got = Rc<RefCell<Vec<(Duration, ToMain)>>>;
+
+/// The main thread's inbox, recording what came with its time.
+struct Rec {
+    rx: std::sync::mpsc::Receiver<ToMain>,
+    clock: Clock,
+    t0: Instant,
+    got: Got,
+}
+
+impl Inbox for Rec {
+    fn next(&mut self) -> Option<ToMain> {
+        let m = self.rx.try_recv().ok()?;
+        self.got
+            .borrow_mut()
+            .push((self.clock.elapsed(self.t0), m.clone()));
+        Some(m)
+    }
+}
+
+type TestApp = App<TestBackend>;
+
+/// The app as the runner's front, taking screens at given times.
+struct Shots {
+    app: Rc<RefCell<TestApp>>,
+    inner: AppFront<TestBackend>,
+    clock: Clock,
+    t0: Instant,
+    at: VecDeque<Duration>,
+    shots: Rc<RefCell<Vec<String>>>,
+}
+
+impl Front for Shots {
+    fn poll(&mut self) -> Option<Input> {
+        let i = self.inner.poll();
+        if let Some(at) = self.at.front()
+            && self.clock.now() >= self.t0 + *at
+        {
+            self.at.pop_front();
+            let a = self.app.borrow();
+            let b = a.terminal().backend().buffer();
+            self.shots
+                .borrow_mut()
+                .push(crate::dump::text(b).join("\n"));
+        }
+        i
+    }
+    fn line(&mut self, kind: Kind, text: &str) {
+        self.inner.line(kind, text);
+    }
+    fn event(&mut self, e: &kiseki_api::Event) {
+        self.inner.event(e);
+    }
+    fn busy(&mut self, running: Option<&str>) {
+        self.inner.busy(running);
+    }
+    fn state(&mut self, d: &kiseki_api::StateDoc) {
+        self.inner.state(d);
+    }
+    fn state_failed(&mut self, why: &str) {
+        self.inner.state_failed(why);
+    }
+    fn wants_state(&self) -> bool {
+        true
+    }
+}
+
+/// What a session gave.
+struct Out {
+    res: Res<u8>,
+    shots: Vec<String>,
+    app: Rc<RefCell<TestApp>>,
+    got: Got,
+}
+
+fn notes(got: &Got) -> Vec<StopNote> {
+    got.borrow()
+        .iter()
+        .filter_map(|(_, m)| match m {
+            ToMain::Stop(n) => Some(n.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn log_of(app: &Rc<RefCell<TestApp>>) -> String {
+    app.borrow()
+        .screen
+        .model
+        .log
+        .iter()
+        .map(|e| e.text.clone())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+impl Out {
+    fn count(&self, f: impl Fn(&StopNote) -> bool) -> usize {
+        notes(&self.got).iter().filter(|n| f(n)).count()
+    }
+    fn log(&self) -> String {
+        log_of(&self.app)
+    }
+}
+
+struct Session {
+    size: (u16, u16),
+    keys: Vec<(u64, Event)>,
+    shots: Vec<u64>,
+    probes: Vec<Probe>,
+    reachable: Arc<AtomicBool>,
+}
+
+impl Session {
+    fn new(size: (u16, u16), keys: Vec<(u64, Event)>, shots: &[u64]) -> Session {
+        Session {
+            size,
+            keys,
+            shots: shots.to_vec(),
+            probes: Vec::new(),
+            reachable: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+struct Started {
+    app: Rc<RefCell<TestApp>>,
+    got: Got,
+    t0: Instant,
+    shots: Vec<u64>,
+}
+
+impl Rig {
+    /// The app and its input thread, without a session yet.
+    fn app(&self, s: Session) -> Started {
+        let t0 = self.clock.now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let src = Script {
+            clock: self.clock.clone(),
+            t0,
+            v: s.keys
+                .into_iter()
+                .map(|(ms, e)| (Duration::from_millis(ms), e))
+                .collect(),
+            probes: s.probes,
+        };
+        crate::input::spawn(&self.clock, Box::new(src), self.stop_line(s.reachable), tx).unwrap();
+        let inbox = Rec {
+            rx,
+            clock: self.clock.clone(),
+            t0,
+            got: got.clone(),
+        };
+        let screen = Screen::new("", Theme { colour: true }, Tab::Console);
+        let app = Rc::new(RefCell::new(App::with(
+            Terminal::new(TestBackend::new(s.size.0, s.size.1)).unwrap(),
+            Box::new(inbox),
+            screen,
+            self.clock.clone(),
+        )));
+        Started {
+            app,
+            got,
+            t0,
+            shots: s.shots,
+        }
+    }
+
+    /// One session of the console runner with the app as its front.
+    fn tui(&self, s: Session) -> Out {
+        let st = self.app(s);
+        let c = self.conn();
+        st.app.borrow_mut().connected(&c.hello);
+        let shots = Rc::new(RefCell::new(Vec::new()));
+        let front = Shots {
+            app: st.app.clone(),
+            inner: AppFront(st.app.clone()),
+            clock: self.clock.clone(),
+            t0: st.t0,
+            at: st
+                .shots
+                .iter()
+                .map(|ms| Duration::from_millis(*ms))
+                .collect(),
+            shots: shots.clone(),
+        };
+        let res = console::run_front(c, Box::new(front), true);
+        let shots = shots.borrow().clone();
+        Out {
+            res,
+            shots,
+            app: st.app,
+            got: st.got,
+        }
+    }
+}
+
+// --- The Console tab (today's `ks tui`) inside the shell -----------------
+
+#[test]
+fn the_console_tab_shows_the_job_in_progress_and_the_log() {
+    let r = Rig::up(11);
+    let mut g = String::from("G28\nG1 X20 Y20 F6000\n");
+    for i in 0..40 {
+        g += &format!("G1 X{} F3000\nG4 S1\n", 20 + i % 2 * 10);
+    }
+    std::fs::write(r.dir.join("cube.gcode"), g).unwrap();
+    let mut keys = typed(0, "enable");
+    keys.extend(typed(100, "print cube.gcode"));
+    keys.extend(typed(30_000, "quit"));
+    let o = r.tui(Session::new((120, 32), keys, &[20_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let s = &o.shots[0];
+    // The shell: the printer, the pill with the job's progress, heaters,
+    // the STOP chip with its keys, the tabs, the footer.
+    let top = s.lines().next().unwrap();
+    assert!(
+        top.starts_with(" KISEKI  ender3-skr-mini-test-fixture"),
+        "{top}"
+    );
+    assert!(top.contains("● printing "), "{top}");
+    assert!(top.contains("hotend "), "{top}");
+    assert!(top.ends_with(" STOP ^\\^\\ "), "{top}");
+    assert!(s.contains(" 6 Console "), "{s}");
+    // The Console tab: job with the file, a bar and percent, thermal.
+    assert!(s.contains("file    cube.gcode"), "{s}");
+    assert!(s.contains("state   printing"), "{s}");
+    assert!(s.contains('░') && s.contains('%'), "{s}");
+    // Log: the typed lines echoed, the answer, the stamp column.
+    assert!(s.contains("kiseki> print cube.gcode"), "{s}");
+    assert!(s.contains("job cube.gcode started"), "{s}");
+    let a = o.app.borrow();
+    assert!(
+        a.screen
+            .model
+            .log
+            .iter()
+            .any(|e| e.kind == Kind::Echo && e.text == "enable")
+    );
+}
+
+#[test]
+fn typed_estop_still_halts_and_ctrl_c_aborts_the_running_line() {
+    let r = Rig::up(12);
+    let mut keys = typed(0, "enable");
+    keys.extend(typed(100, "G4 S600"));
+    keys.push((5_000, key(KeyCode::Char('c'), KeyModifiers::CONTROL)));
+    keys.extend(typed(6_000, "estop"));
+    keys.extend(typed(9_000, "quit"));
+    let o = r.tui(Session::new((100, 30), keys, &[4_000, 8_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0].contains(" Ctrl-C  abort the line"),
+        "{}",
+        o.shots[0]
+    );
+    let s = &o.shots[1];
+    assert!(s.contains("abort requested for gcode.run"), "{s}");
+    assert!(s.contains("● HALTED "), "{s}");
+    assert!(s.contains(" HALTED  emergency stop (api)"), "{s}");
+    assert!(s.contains("type `recover` once the cause is fixed"), "{s}");
+    assert!(s.contains("emergency stop requested"), "{s}");
+    assert_eq!(r.summary(), Summary::Faulted);
+    // Typed, not the key: no stop note at all.
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 0);
+}
+
+#[test]
+fn scrollback_follows_again_on_end_and_the_view_is_compact_when_small() {
+    let r = Rig::up(13);
+    let mut keys = Vec::new();
+    for i in 0..6 {
+        keys.extend(typed(i * 100, "status"));
+    }
+    keys.push((2_000, key(KeyCode::PageUp, KeyModifiers::NONE)));
+    keys.push((2_000, key(KeyCode::Up, KeyModifiers::SHIFT)));
+    keys.push((3_000, key(KeyCode::End, KeyModifiers::NONE)));
+    keys.extend(typed(4_000, "quit"));
+    let o = r.tui(Session::new((80, 30), keys, &[1_500, 2_500, 3_500]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(!o.shots[0].contains("rows back"), "{}", o.shots[0]);
+    assert!(
+        o.shots[1].contains("rows back · End follows"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(!o.shots[2].contains("rows back"), "{}", o.shots[2]);
+    // A tiny terminal: the status line with the STOP chip, the log, the
+    // input line, the footer.
+    let mut keys = typed(0, "status");
+    keys.extend(typed(1_000, "quit"));
+    let o = r.tui(Session::new((40, 7), keys, &[500]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let rows: Vec<&str> = o.shots[0].lines().collect();
+    assert_eq!(rows.len(), 7);
+    assert!(rows[0].starts_with(" idle "), "{}", o.shots[0]);
+    assert!(rows[0].ends_with(" STOP ^\\^\\ "), "{}", o.shots[0]);
+    assert!(rows[5].starts_with("kiseki> "), "{}", o.shots[0]);
+}
+
+// --- The emergency stop ---------------------------------------------------
+
+/// Two presses within the window send one `estop` on the stop line and
+/// the machine halts, while the session's line runs a long dwell; the key
+/// never reaches the main thread.
+#[test]
+fn two_presses_halt_the_machine_while_a_line_runs() {
+    let r = Rig::up(21);
+    let mut keys = typed(0, "enable");
+    keys.extend(typed(100, "G4 S600"));
+    keys.push((3_000, stop_key()));
+    keys.push((3_300, stop_key()));
+    keys.extend(typed(8_000, "quit"));
+    let o = r.tui(Session::new((140, 42), keys, &[3_100, 3_350, 6_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Faulted);
+    // Exactly one estop, answered.
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    assert_eq!(
+        o.count(|n| matches!(n, StopNote::Answered(a) if a.halted)),
+        1
+    );
+    // Sent at the second press, not later: the main thread was busy with
+    // the dwell all along.
+    let got = o.got.borrow();
+    let sent_at = got
+        .iter()
+        .find(|(_, m)| matches!(m, ToMain::Stop(StopNote::Sent { .. })))
+        .unwrap()
+        .0;
+    assert!(sent_at < Duration::from_millis(3_400), "{sent_at:?}");
+    // The key itself never reached the main thread.
+    assert!(
+        !got.iter()
+            .any(|(_, m)| matches!(m, ToMain::Term(TermEvent::Key(Key::Ctrl('4' | '\\')), _))),
+        "{got:?}"
+    );
+    drop(got);
+    // The armed hint, then the sent note, then halted.
+    assert!(
+        o.shots[0].contains("press Ctrl-\\ again to stop"),
+        "{}",
+        o.shots[0]
+    );
+    let top = o.shots[1].lines().next().unwrap();
+    assert!(top.contains("STOP sent"), "{top}");
+    assert!(o.shots[2].contains("● HALTED "), "{}", o.shots[2]);
+    // The dwell ended (cancelled by the stop), so `quit` ran.
+    let log = o.log();
+    assert!(log.contains("STOP sent (Ctrl-\\ twice)"), "{log}");
+    assert!(log.contains("STOP sent: halted"), "{log}");
+    assert!(!o.app.borrow().screen.ed.line().contains('4'));
+}
+
+#[test]
+fn a_single_press_sends_nothing_another_key_disarms_a_third_press_fires_again() {
+    let r = Rig::up(22);
+    // A single press, then nothing for 5 s, then one more: nothing sent.
+    let mut keys = vec![(500, stop_key()), (6_000, stop_key())];
+    keys.extend(typed(9_000, "quit"));
+    let o = r.tui(Session::new((100, 30), keys, &[1_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0].contains("press Ctrl-\\ again to stop"),
+        "{}",
+        o.shots[0]
+    );
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 0);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Armed { .. })), 2);
+    assert_eq!(r.summary(), Summary::Idle);
+    // Press, another key, press: armed twice, nothing sent; the key goes
+    // to the line.
+    let mut keys = vec![
+        (500, stop_key()),
+        (700, key(KeyCode::Char('x'), KeyModifiers::NONE)),
+        (900, stop_key()),
+        (1_000, key(KeyCode::Backspace, KeyModifiers::NONE)),
+    ];
+    keys.extend(typed(4_000, "quit"));
+    let o = r.tui(Session::new((100, 30), keys, &[800]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("kiseki> x"), "{}", o.shots[0]);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 0);
+    assert_eq!(r.summary(), Summary::Idle);
+    // Three presses: two estops, each answered.
+    let mut keys = vec![(500, stop_key()), (700, stop_key()), (900, stop_key())];
+    keys.extend(typed(4_000, "quit"));
+    let o = r.tui(Session::new((100, 30), keys, &[]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 2);
+    assert_eq!(
+        o.count(|n| matches!(n, StopNote::Answered(a) if a.halted)),
+        2
+    );
+    assert_eq!(r.summary(), Summary::Faulted);
+}
+
+/// The stop line down: the second press sends nothing, says NOT sent, and
+/// nothing goes once the line is back.
+#[test]
+fn a_stop_while_its_line_is_down_is_never_sent() {
+    let r = Rig::up(23);
+    let reachable = Arc::new(AtomicBool::new(false));
+    let back = reachable.clone();
+    let mut keys = vec![(1_000, stop_key()), (1_300, stop_key())];
+    keys.extend(typed(8_000, "quit"));
+    let mut s = Session::new((120, 32), keys, &[500, 1_500, 4_000]);
+    s.reachable = reachable;
+    s.probes.push((
+        Duration::from_millis(2_000),
+        Box::new(move || back.store(true, Ordering::SeqCst)),
+    ));
+    let o = r.tui(s);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    // Down from the start: the chip says so.
+    let top = o.shots[0].lines().next().unwrap();
+    assert!(top.ends_with(" STOP (no link) "), "{top}");
+    assert_eq!(
+        o.count(|n| matches!(n, StopNote::NotSent { why } if why == "no connection to the daemon")),
+        1
+    );
+    assert!(
+        o.shots[1].contains("STOP NOT SENT: no connection to the daemon"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(
+        o.log()
+            .contains("STOP NOT SENT: no connection to the daemon")
+    );
+    // Back up (the chip says so), and nothing was sent then or later.
+    assert_eq!(o.count(|n| *n == StopNote::LineUp), 1);
+    let top = o.shots[2].lines().next().unwrap();
+    assert!(top.ends_with(" STOP ^\\^\\ "), "{top}");
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 0);
+    assert_eq!(r.summary(), Summary::Idle);
+}
+
+/// The main thread blocked (here: in `Conn::new`'s own 10 s wait for a
+/// hello that never comes; the TUI's session no longer waits there, see
+/// below, but any wait of the main thread stands for it): the stop still
+/// goes at once.
+#[test]
+fn a_blocked_console_runner_does_not_delay_the_stop() {
+    let r = Rig::up(24);
+    let seen: Arc<Mutex<Option<Summary>>> = Arc::new(Mutex::new(None));
+    let seen2 = seen.clone();
+    let probe_client = r.local();
+    let keys = vec![(200, stop_key()), (400, stop_key())];
+    let mut s = Session::new((100, 30), keys, &[]);
+    s.probes.push((
+        Duration::from_millis(1_000),
+        Box::new(move || {
+            *seen2.lock().unwrap() = probe_client.state().ok().map(|d| d.summary);
+        }),
+    ));
+    let st = r.app(s);
+    // The main thread: a connection whose hello never comes.
+    let e = Conn::new(Box::new(Local::new(r.local(), None)))
+        .err()
+        .unwrap();
+    assert!(e.msg.contains("no hello"), "{e:?}");
+    assert!(r.clock.elapsed(st.t0) >= Duration::from_secs(10));
+    // Meanwhile, 1 s in, the machine was halted already.
+    assert_eq!(*seen.lock().unwrap(), Some(Summary::Faulted));
+    // The notes waited in the channel for the main thread.
+    st.app.borrow_mut().poll_input();
+    let n = notes(&st.got);
+    assert!(
+        n.iter().any(|n| matches!(n, StopNote::Sent { .. })),
+        "{n:?}"
+    );
+    assert!(
+        n.iter()
+            .any(|n| matches!(n, StopNote::Answered(a) if a.halted)),
+        "{n:?}"
+    );
+}
+
+/// Review finding 6: while the session waits for a hello that never
+/// comes, the main thread takes the stop's notes as they come (so they are
+/// drawn at once), and `quit` leaves at once.
+#[test]
+fn the_stop_is_drawn_and_quit_works_while_no_hello_comes() {
+    let r = Rig::up(26);
+    let mut keys = vec![(200, stop_key()), (400, stop_key())];
+    keys.extend(typed(2_000, "quit"));
+    let st = r.app(Session::new((100, 30), keys, &[]));
+    let h = r.daemon.as_ref().unwrap().handle().clone();
+    let mut connect = move || -> Res<Option<Box<dyn Transport>>> {
+        Ok(Some(Box::new(Local::new(h.client(), None))))
+    };
+    let code = crate::session::run(st.app.clone(), &mut connect);
+    assert_eq!(code, EXIT_OK);
+    let took = r.clock.elapsed(st.t0);
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    let answered = st
+        .got
+        .borrow()
+        .iter()
+        .find(|(_, m)| matches!(m, ToMain::Stop(StopNote::Answered(a)) if a.halted))
+        .map(|(t, _)| *t);
+    assert!(
+        answered.is_some_and(|t| t < Duration::from_millis(1000)),
+        "the answer reached the screen at {answered:?}"
+    );
+    let top = crate::dump::text(st.app.borrow().terminal().backend().buffer())[0].clone();
+    assert!(top.contains("STOP sent: halted"), "{top}");
+    assert_eq!(r.summary(), Summary::Faulted);
+}
+
+/// Review finding 1, the main thread's side: a connect that never ends (a
+/// daemon that does not accept) does not block the app: it says so after
+/// 10 s, keys and the stop's notes go on, and `q` leaves.
+#[test]
+fn a_daemon_that_never_accepts_does_not_block_the_tui() {
+    let r = Rig::up(27);
+    let mut keys = vec![(500, stop_key()), (700, stop_key())];
+    keys.push((11_000, key(KeyCode::Esc, KeyModifiers::NONE)));
+    keys.push((11_100, key(KeyCode::Char('q'), KeyModifiers::NONE)));
+    let s = Session::new((100, 30), keys, &[]);
+    s.reachable.store(false, Ordering::SeqCst);
+    let st = r.app(s);
+    let mut connect = || -> Res<Option<Box<dyn Transport>>> { Ok(None) };
+    let code = crate::session::run(st.app.clone(), &mut connect);
+    assert_eq!(code, EXIT_OK);
+    let took = r.clock.elapsed(st.t0);
+    assert!(took < Duration::from_secs(12), "{took:?}");
+    let log = log_of(&st.app);
+    assert!(
+        log.contains("the daemon does not accept the connection"),
+        "{log}"
+    );
+    let not_sent = st
+        .got
+        .borrow()
+        .iter()
+        .find(|(_, m)| matches!(m, ToMain::Stop(StopNote::NotSent { .. })))
+        .map(|(t, _)| *t);
+    assert!(
+        not_sent.is_some_and(|t| t < Duration::from_millis(1000)),
+        "{not_sent:?}"
+    );
+    assert!(log.contains("STOP NOT SENT"), "{log}");
+}
+
+/// Review finding 4: a bracketed paste of one line goes into the console
+/// line without its control characters (two 0x1C in it are neither a stop
+/// nor text) and is not run; a paste of several lines is refused whole.
+#[test]
+fn a_paste_never_stops_and_never_runs_a_line() {
+    let r = Rig::up(28);
+    let keys = vec![
+        (200, Event::Paste("M104\x1c\x1c S0".into())),
+        (300, Event::Paste("G28\nG1 X10\r\nM104 S200\n".into())),
+    ];
+    let o = r.tui(Session::new(
+        (100, 30),
+        [keys, typed(600, " ; end"), typed(900, "quit")].concat(),
+        &[],
+    ));
+    assert_eq!(*o.res.as_ref().unwrap(), EXIT_OK);
+    let log = o.log();
+    assert!(
+        log.contains("paste of 3 lines refused, nothing inserted"),
+        "{log}"
+    );
+    assert!(log.contains("M104 S0 ; end"), "{log}");
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 0);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Armed { .. })), 0);
+    let d = r.local().state().unwrap();
+    assert_eq!(d.summary, Summary::Idle);
+    assert!(
+        d.machine.as_ref().unwrap().homed.iter().all(|h| !h),
+        "{d:?}"
+    );
+}
+
+/// Review finding 3: when the input thread is gone, the app leaves (the
+/// caller restores the terminal and says why), instead of running on with
+/// no key and no stop.
+#[test]
+fn the_app_leaves_when_the_input_thread_is_gone() {
+    let clock = Clock::real();
+    let (tx, rx) = std::sync::mpsc::channel::<ToMain>();
+    let screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    let mut app = App::with(
+        Terminal::new(TestBackend::new(100, 30)).unwrap(),
+        Box::new(rx),
+        screen,
+        clock,
+    );
+    assert_eq!(app.poll_input(), None);
+    tx.send(ToMain::Ended("boom".into())).unwrap();
+    assert_eq!(app.poll_input(), Some(Input::Terminate));
+    assert_eq!(app.input_ended(), Some("boom"));
+    // Gone without a word: the closed channel says it.
+    drop(tx);
+    let (tx, rx) = std::sync::mpsc::channel::<ToMain>();
+    drop(tx);
+    let screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    let mut app = App::with(
+        Terminal::new(TestBackend::new(100, 30)).unwrap(),
+        Box::new(rx),
+        screen,
+        Clock::real(),
+    );
+    assert_eq!(app.poll_input(), Some(Input::Terminate));
+    assert_eq!(app.input_ended(), Some("it stopped"));
+    // Only the main thread's panic puts the terminal back (raw mode stays
+    // on, so Ctrl-\ stays a key while the main thread runs).
+    assert!(crate::app::restores_on_panic(Some("main")));
+    assert!(!crate::app::restores_on_panic(Some(crate::input::THREAD)));
+    assert!(!crate::app::restores_on_panic(None));
+}
+
+/// Review finding 7 (rv-3): one stop outcome at a time, the newest: a
+/// stop sent and answered takes the place of an earlier NOT sent alarm,
+/// and a NOT sent one the place of an earlier note.
+#[test]
+fn the_newest_stop_outcome_wins() {
+    struct Q(VecDeque<ToMain>);
+    impl Inbox for Q {
+        fn next(&mut self) -> Option<ToMain> {
+            self.0.pop_front()
+        }
+    }
+    let clock = Clock::real();
+    let now = clock.now();
+    let halted = kiseki_api::EstopResult {
+        halted: true,
+        pending: false,
+        dropped: 0,
+    };
+    let q = Q(VecDeque::from(vec![
+        ToMain::Stop(StopNote::NotSent {
+            why: crate::stop::NO_LINK.into(),
+        }),
+        ToMain::Stop(StopNote::LineUp),
+        ToMain::Stop(StopNote::Sent { at: now }),
+        ToMain::Stop(StopNote::Answered(halted)),
+    ]));
+    let mut screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    screen.session = crate::shell::Session::Up;
+    let mut app = App::with(
+        Terminal::new(TestBackend::new(120, 30)).unwrap(),
+        Box::new(q),
+        screen,
+        clock.clone(),
+    );
+    app.poll_input();
+    // The top bar and the banner rows (the log keeps every line).
+    let top = crate::dump::text(app.terminal().backend().buffer())[..4].join("\n");
+    assert!(top.contains("STOP sent: halted"), "{top}");
+    assert!(!top.contains("STOP NOT SENT"), "{top}");
+    let q = Q(VecDeque::from(vec![
+        ToMain::Stop(StopNote::Sent { at: now }),
+        ToMain::Stop(StopNote::NoAnswer { lost: false }),
+        ToMain::Stop(StopNote::NotSent { why: "x".into() }),
+    ]));
+    let mut screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    screen.session = crate::shell::Session::Up;
+    let mut app = App::with(
+        Terminal::new(TestBackend::new(120, 30)).unwrap(),
+        Box::new(q),
+        screen,
+        clock,
+    );
+    app.poll_input();
+    let top = crate::dump::text(app.terminal().backend().buffer())[..4].join("\n");
+    assert!(top.contains("STOP NOT SENT: x"), "{top}");
+    assert!(!top.contains("no answer"), "{top}");
+}
+
+// --- A lost session --------------------------------------------------------
+
+/// A transport that can be cut (the daemon gone, for this connection).
+struct Cut {
+    inner: Local,
+    cut: Arc<AtomicBool>,
+}
+
+impl Transport for Cut {
+    fn send(&mut self, call: &kiseki_api::Call) -> Res<u64> {
+        if self.cut.load(Ordering::SeqCst) {
+            return Err(Fail::no_daemon(
+                "the connection to the daemon was lost: broken pipe",
+            ));
+        }
+        self.inner.send(call)
+    }
+    fn poll(&mut self, wait: Duration) -> Res<Option<kiseki_api::ServerMessage>> {
+        if self.cut.load(Ordering::SeqCst) {
+            return Err(Fail::no_daemon(
+                "the connection to the daemon was lost: the daemon closed it",
+            ));
+        }
+        self.inner.poll(wait)
+    }
+    fn clock(&self) -> Clock {
+        self.inner.clock()
+    }
+}
+
+/// No daemon at start, then a session, then the session lost: the TUI
+/// stays, says what was not sent, sends none of it later, and reconnects.
+#[test]
+fn the_tui_stays_up_reconnects_and_sends_nothing_typed_while_down() {
+    let r = Rig::up(25);
+    let mut keys = typed(300, "G28");
+    keys.extend(typed(3_500, "M104 S200"));
+    keys.extend(typed(9_000, "quit"));
+    let st = r.app(Session::new((100, 30), keys, &[]));
+    let cut = Arc::new(AtomicBool::new(false));
+    let tries = Rc::new(RefCell::new(0));
+    let (c2, t2) = (cut.clone(), tries.clone());
+    let h = r.daemon.as_ref().unwrap().handle().clone();
+    let mut connect = move || -> Res<Option<Box<dyn Transport>>> {
+        *t2.borrow_mut() += 1;
+        let n = *t2.borrow();
+        if n == 1 {
+            return Err(Fail::no_daemon("/run/kiseki.sock: connection refused"));
+        }
+        // The second session is cut 3 s in; the later ones stay.
+        let cut = if n == 2 {
+            c2.clone()
+        } else {
+            Arc::new(AtomicBool::new(false))
+        };
+        Ok(Some(Box::new(Cut {
+            inner: Local::with_hello(h.client()),
+            cut,
+        })))
+    };
+    let clock = r.clock.clone();
+    let at = st.t0 + Duration::from_secs(3);
+    let _cutter = r
+        .clock
+        .spawn_daemon("cutter", move || {
+            clock.sleep_until(at);
+            cut.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+    let code = crate::session::run(st.app.clone(), &mut connect);
+    assert_eq!(code, EXIT_OK);
+    assert!(*tries.borrow() >= 3, "{}", tries.borrow());
+    let log = log_of(&st.app);
+    assert!(
+        log.contains("no connection: /run/kiseki.sock: connection refused"),
+        "{log}"
+    );
+    assert!(log.contains("not connected: not sent: G28"), "{log}");
+    assert!(log.contains("connection lost: "), "{log}");
+    assert!(log.contains("not connected: not sent: M104 S200"), "{log}");
+    // None of it reached the daemon, then or later.
+    let d = r.local().state().unwrap();
+    assert_eq!(d.summary, Summary::Idle);
+    assert!(
+        d.machine.as_ref().unwrap().homed.iter().all(|h| !h),
+        "{d:?}"
+    );
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{d:?}");
+}
+
+// --- Fixtures for the screens ---------------------------------------------
+
+/// The state documents the screens example and the snapshot tests draw,
+/// captured from the simulator; `KISEKI_UPDATE_FIXTURES=1` captures them
+/// again. Without it, they must parse (a schema change fails here first).
+#[test]
+fn fixtures_parse_and_can_be_captured_again() {
+    let dir = crate::dump::fixture_dir();
+    if std::env::var_os("KISEKI_UPDATE_FIXTURES").is_some() {
+        let r = Rig::up(31);
+        // Paths of this checkout (the config's, in its warnings) are
+        // written repo-relative: no home directory or user name goes into
+        // the fixtures, and a capture elsewhere gives the same text.
+        let repo = format!("{}/", root().display());
+        let save = |name: &str, d: &kiseki_api::StateDoc| {
+            let text = serde_json::to_string_pretty(d).unwrap().replace(&repo, "");
+            std::fs::write(dir.join(name), text + "\n").unwrap();
+        };
+        r.clock.sleep(Duration::from_secs(5));
+        let mut c = r.conn();
+        let mut out = Vec::new();
+        let mut run = |w: &[&str]| {
+            kiseki_cli::client::command(&mut c, w, &mut out, false).unwrap();
+        };
+        run(&["enable"]);
+        save("idle.json", &r.local().state().unwrap());
+        let mut g = String::from("G28\nG1 X20 Y20 F6000\n");
+        for i in 0..40 {
+            g += &format!("G1 X{} F3000\nG4 S1\n", 20 + i % 2 * 10);
+        }
+        std::fs::write(r.dir.join("cube.gcode"), g).unwrap();
+        run(&["heater", "set", "hotend", "60"]);
+        run(&["heater", "set", "bed", "40"]);
+        run(&["print", "cube.gcode", "--no-wait"]);
+        r.clock.sleep(Duration::from_secs(45));
+        save("printing.json", &r.local().state().unwrap());
+        run(&["estop"]);
+        r.clock.sleep(Duration::from_secs(1));
+        save("halted.json", &r.local().state().unwrap());
+    }
+    for name in ["idle.json", "printing.json", "halted.json"] {
+        crate::dump::fixture_doc(dir, name).unwrap();
+        // Review finding 9: no path of the machine they were captured on.
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        let home = std::env::var("HOME").unwrap_or_default();
+        for bad in [root().display().to_string(), "/home/".into(), home] {
+            assert!(
+                bad.len() < 2 || !text.contains(&bad),
+                "{name} holds {bad:?}"
+            );
+        }
+    }
+    let now = kiseki_time::World::new(1).now();
+    for f in crate::dump::Fixture::ALL {
+        crate::dump::fixture(f, dir, Theme { colour: true }, now).unwrap();
+    }
+}
+
+/// A hello with another instance than the last one says the daemon
+/// restarted; the same instance (a reconnect to the same daemon) does not.
+#[test]
+fn a_new_daemon_instance_is_logged_as_a_restart() {
+    let r = Rig::up(32);
+    let st = r.app(Session::new((100, 30), Vec::new(), &[]));
+    let c = r.conn();
+    let mut h = c.hello.clone();
+    st.app.borrow_mut().connected(&h);
+    st.app.borrow_mut().connected(&h);
+    assert!(
+        !log_of(&st.app).contains("the daemon restarted"),
+        "{}",
+        log_of(&st.app)
+    );
+    h.instance = format!("{}x", h.instance);
+    st.app.borrow_mut().connected(&h);
+    assert!(
+        log_of(&st.app).contains("the daemon restarted"),
+        "{}",
+        log_of(&st.app)
+    );
+}
+
+// --- The daemon's objects stop parsing ------------------------------------
+
+/// A transport whose object deltas, once `bad` is set, carry a value of the
+/// wrong type for every number they change (an object this client cannot
+/// parse: a daemon of another build, or a bug).
+struct Garble {
+    inner: Local,
+    bad: Arc<AtomicBool>,
+    garbled: Arc<AtomicU32>,
+}
+
+impl Transport for Garble {
+    fn send(&mut self, call: &kiseki_api::Call) -> Res<u64> {
+        self.inner.send(call)
+    }
+    fn poll(&mut self, wait: Duration) -> Res<Option<kiseki_api::ServerMessage>> {
+        use kiseki_api::{Notification, ServerMessage};
+        let mut m = self.inner.poll(wait)?;
+        if self.bad.load(Ordering::SeqCst)
+            && let Some(ServerMessage::Notification(Notification::Objects(d))) = &mut m
+        {
+            for v in d.changed.values_mut() {
+                if let Some(o) = v.as_object_mut() {
+                    for f in o.values_mut().filter(|f| f.is_number()) {
+                        *f = serde_json::Value::String("?".into());
+                        self.garbled.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+        Ok(m)
+    }
+    fn clock(&self) -> Clock {
+        self.inner.clock()
+    }
+}
+
+/// Delta review finding 4: when the daemon's objects stop parsing in a
+/// session, the last good state stays drawn but marked stale ("last
+/// known, the state does not parse"), the pill no longer shows it as
+/// live, and the error is logged once.
+#[test]
+fn a_state_that_stops_parsing_is_marked_stale() {
+    let r = Rig::up(33);
+    let st = r.app(Session::new((120, 32), typed(8_000, "quit"), &[]));
+    let bad = Arc::new(AtomicBool::new(false));
+    let garbled = Arc::new(AtomicU32::new(0));
+    let (b2, g2) = (bad.clone(), garbled.clone());
+    let h = r.daemon.as_ref().unwrap().handle().clone();
+    let mut connect = move || -> Res<Option<Box<dyn Transport>>> {
+        Ok(Some(Box::new(Garble {
+            inner: Local::with_hello(h.client()),
+            bad: b2.clone(),
+            garbled: g2.clone(),
+        })))
+    };
+    let app = st.app.clone();
+    let clock = r.clock.clone();
+    let at = st.t0 + Duration::from_secs(3);
+    let _garbler = r
+        .clock
+        .spawn_daemon("garbler", move || {
+            clock.sleep_until(at);
+            bad.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+    let code = crate::session::run(app.clone(), &mut connect);
+    assert_eq!(code, EXIT_OK);
+    assert!(garbled.load(Ordering::SeqCst) > 0, "no delta was garbled");
+    let a = st.app.borrow();
+    assert!(a.screen.stale());
+    assert_eq!(a.screen.stale_why(), Some(crate::shell::STATE_BAD));
+    let (pill, _, _) = crate::shell::pill(&a.screen);
+    assert_eq!(pill, "state unreadable");
+    let b = crate::dump::render(&a.screen, 140, 42, a.clock().now());
+    let all = crate::dump::text(&b).join("\n");
+    assert!(
+        all.contains("last known, the state does not parse"),
+        "{all}"
+    );
+    assert!(!crate::dump::text(&b)[0].contains("idle"), "{all}");
+    drop(a);
+    let log = log_of(&st.app);
+    assert_eq!(log.matches("objects: ").count(), 1, "{log}");
+    assert!(log.contains("did not parse"), "{log}");
+}
+
+// --- How the stop's notes are logged (delta review) -----------------------
+
+/// Delta review findings 1, 3 and note 6: a stop whose connection the
+/// daemon lost says it will not act later (one still waiting says it may);
+/// a reason the stop line never came up for is logged; repeats of the
+/// same NOT SENT reason count on one line.
+#[test]
+fn stop_notes_are_logged_as_they_mean() {
+    struct Q(VecDeque<ToMain>);
+    impl Inbox for Q {
+        fn next(&mut self) -> Option<ToMain> {
+            self.0.pop_front()
+        }
+    }
+    let clock = Clock::real();
+    let cap = "the daemon has not answered the 4 stops already sent";
+    let mut v = vec![
+        ToMain::Stop(StopNote::LineDown(
+            "the daemon speaks API version 9, this client 1".into(),
+        )),
+        ToMain::Stop(StopNote::NoAnswer { lost: false }),
+        ToMain::Stop(StopNote::NoAnswer { lost: true }),
+    ];
+    for _ in 0..10 {
+        v.push(ToMain::Stop(StopNote::NotSent { why: cap.into() }));
+    }
+    v.push(ToMain::Stop(StopNote::NotSent { why: "x".into() }));
+    v.push(ToMain::Stop(StopNote::NotSent { why: cap.into() }));
+    let mut screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    screen.session = crate::shell::Session::Up;
+    let app = Rc::new(RefCell::new(App::with(
+        Terminal::new(TestBackend::new(120, 30)).unwrap(),
+        Box::new(Q(VecDeque::from(v))),
+        screen,
+        clock,
+    )));
+    for _ in 0..20 {
+        app.borrow_mut().poll_input();
+    }
+    let log = log_of(&app);
+    assert!(
+        log.contains("stop line down: the daemon speaks API version 9, this client 1"),
+        "{log}"
+    );
+    let waits = "STOP sent, no answer in 2 s: it waits in the daemon's socket and acts if \
+                 the daemon reads it later";
+    assert_eq!(log.matches(waits).count(), 1, "{log}");
+    assert!(
+        log.contains(
+            "STOP sent, not answered, and the connection to the daemon is gone: it will not \
+             act later"
+        ),
+        "{log}"
+    );
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("STOP NOT SENT"))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        3,
+        "ten repeats on one line, another reason, the first again: {log}"
+    );
+    assert!(lines[0].ends_with(&format!("{cap} (x 10)")), "{log}");
+    assert!(lines[2].ends_with(cap), "{log}");
+}
+
+/// Delta review finding 3: panics of other threads while the terminal is
+/// the TUI's are kept for the exit, the first few only, then counted.
+#[test]
+fn late_panic_reports_are_capped() {
+    crate::app::panic_hook();
+    for _ in 0..10 {
+        let h = Clock::real()
+            .spawn("helper", || -> () { panic!("boom") })
+            .unwrap();
+        assert!(h.join().is_err());
+    }
+    let v = crate::app::late_panics();
+    assert_eq!(v.len(), crate::app::LATE_KEPT + 1, "{v:?}");
+    assert!(
+        v[0].contains("thread `helper` panicked") && v[0].contains("boom"),
+        "{v:?}"
+    );
+    assert_eq!(
+        v[crate::app::LATE_KEPT],
+        "... and 6 more panic reports like these"
+    );
+    assert!(crate::app::late_panics().is_empty());
+}

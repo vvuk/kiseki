@@ -261,7 +261,7 @@ toolhead, and each device's clock and link counters.
 | command | does |
 |---|---|
 | `console` | An interactive session with line editing. |
-| `tui` | A full-screen session with a status panel. |
+| `tui` | A full-screen session: starts `ks-tui` ([The TUI](#the-tui)). |
 
 ### Exit codes
 
@@ -349,21 +349,111 @@ A leading `~` in a local file name is your home directory.
 ## The TUI
 
 ```sh
-ks tui
+ks tui            # or: ks-tui [--socket SOCK] [--tab NAME]
 ```
 
-The TUI is a full-screen console. It takes the same lines and keys, and
-adds:
+`ks tui` starts `ks-tui`, the full-screen terminal front end, which is
+installed next to `ks` (it is looked for there, then on `PATH`; without
+it, `ks tui` says "`ks-tui` is not installed next to ks or on PATH" and
+exits 1). `ks tui` also refuses, with exit 1, a `ks-tui` of another
+version than itself: install both from one package. Both need a
+terminal on stdin and stdout; from a pipe they refuse with exit 64.
 
-* a status panel: the printer's state, position, G-code offset, heaters,
-  sensors, fans, and the job with a progress bar, layer, and elapsed and
-  remaining time. A red `HALTED` bar shows while an emergency stop or
-  fault is latched,
-* a scrolling log of what you typed, the answers and the events.
+Every screen has the same frame:
 
-PgUp and PgDn scroll the log by a page, Shift-Up and Shift-Down by a line,
-and End returns to the newest lines. There is no single-key emergency
-stop: type `estop` and press Enter.
+* a **top bar**: the printer, its state (`idle`, `printing 61% · 28s
+  left`, `paused`, `HALTED`, `no connection`, ...), each heater as
+  `now/target`, the devices with a working link, and the **STOP** chip
+  at the right,
+* the **tabs** 1 to 7: Dashboard, Tune, Files, Calibrate, Monitor,
+  Console, Machine. Only the Console is built so far; the others say
+  which stage brings them,
+* a **banner** under the tabs while the machine is halted (red, with the
+  reason), while the TUI has no connection to the daemon (amber), and for
+  10 s after a stop that was not sent (red),
+* a **footer** with the keys that work now.
+
+The Console tab is the console in full screen: a status panel (state,
+position, G-code offset, heaters, sensors, fans, the job with a progress
+bar, layer, elapsed and remaining time), a scrolling log of what you
+typed, the answers and the events, and the console's line, which takes
+the same lines and keys as `ks console`.
+
+| key | does |
+|---|---|
+| Ctrl-\ twice | **emergency stop**, from every tab and while a line runs |
+| PgUp, PgDn | scroll the log a page (Shift-Up, Shift-Down: a line; End: back to the newest) |
+| Esc | leave the console line (its text stays); then 1 to 7 switch tabs, Enter or `:` come back, `q` quits |
+| Alt-1 to Alt-7 | switch tabs from anywhere |
+| Ctrl-C | abort the running line |
+
+### The emergency stop: Ctrl-\ twice
+
+Press **Ctrl-\ twice within 1.5 s** to send an emergency stop
+(`estop`). The first press only arms it: the top bar shows "press Ctrl-\
+again to stop" and nothing is sent. Any other key in between disarms it,
+and so does waiting longer than 1.5 s. Each further press within 1.5 s of
+the one before sends another stop, so holding the keys down stops too.
+The top bar then shows "STOP sent", and "STOP sent: halted" once the
+daemon answers.
+
+The stop goes on a connection of its own, from a thread of its own: a
+running line, a slow answer, a daemon that does not answer or a busy
+screen does not delay it, and nothing on that connection can hold up
+the keys. While that connection is down the chip shows "STOP (no
+link)", and a double press sends nothing: the banner shows "STOP NOT
+SENT: no connection to the daemon" (with the reason when it is not
+simply that no daemon is there, such as an API version that does not
+match), and the stop is never sent later. If the daemon does not answer
+within 2 s, the top bar says "STOP sent, no answer in 2 s"; the stop is
+not repeated, but it waits in the daemon's connection and **acts if the
+daemon reads it later** (a daemon stopped with Ctrl-Z or SIGSTOP and
+then resumed halts). If instead the daemon's side closed or reset that
+connection before answering (the daemon was killed or restarted), the
+top bar says "STOP sent, no answer, connection gone": that stop will not
+act later; check the printer and stop again once the TUI is connected.
+Once four stops are unanswered, further presses send nothing more and
+say "STOP NOT SENT: the daemon has not answered the 4 stops already
+sent" (repeats count on one log line). The banner shows one stop outcome
+at a time, the newest.
+
+What counts as Ctrl-\: the key itself (byte 0x1C), Ctrl-4 (most
+terminals send the same byte), Alt-Ctrl-\, and the forms a terminal
+with the kitty keyboard protocol sends for Ctrl-\ and Ctrl-4. Typing
+`estop` on the console line works as before. A terminal multiplexer
+whose prefix key is Ctrl-\ (tmux or screen set up that way) takes the
+key itself: use its "send prefix" binding twice (in tmux,
+`send-prefix`, which you must have bound to a key), or type `estop`.
+Keyboard layouts that need AltGr for `\` may not produce Ctrl-\ at all;
+type `estop` there.
+
+A paste never stops, even when the pasted text holds the Ctrl-\ byte,
+and is never run: one pasted line goes into the console line (without
+control characters) for you to check and run with Enter; a paste of
+several lines inserts nothing and says so (put them in a file and use
+`batch FILE`). This needs a terminal that marks pastes (bracketed
+paste: almost all do); tmux marks them only for `paste-buffer -p`, its
+usual paste key binding included, and a paste it does not mark is
+typing as far as the TUI can tell. So an unmarked paste that holds two
+Ctrl-\ bytes **stops the machine**, and an unmarked paste of several
+lines **runs each line** as if typed.
+
+### When the daemon goes away
+
+The TUI stays open when the daemon stops or the connection breaks: the
+state says `no connection`, the banner says it reconnects, and it tries
+again every second. The last state stays on screen, dimmed and titled
+"last known", until the daemon sends a new one. The same happens if the
+daemon sends a state this TUI cannot read (a daemon of another build):
+"last known, the state does not parse", with the reason in the log. A line typed while
+there is no connection is answered "not connected: not sent" and is
+never sent later, and so is a line still queued when a session ends;
+`quit` and `q` still leave, also while a daemon does not accept the
+connection or does not answer it. One exception: while a line runs on a
+daemon that stopped answering (stopped with Ctrl-Z, for example), `q`
+and Ctrl-D leave only once the line ends, as in `ks console`; Ctrl-C
+asks for an abort and Ctrl-\ twice still stops. Leaving the TUI changes
+nothing on the printer. Colours are off when `NO_COLOR` is set.
 
 ## Printing
 

@@ -26,7 +26,7 @@
 
 use crate::client::{self, COMMANDS, Conn, EXIT_FAILED, EXIT_OK, Fail, Res, Transport, Watcher};
 use kiseki_api::objects::{
-    Mirror, ObjectsGetParams, ObjectsGetResult, ObjectsListResult, ObjectsSubscribeParams,
+    Mirror, Model, ObjectsGetParams, ObjectsGetResult, ObjectsListResult, ObjectsSubscribeParams,
 };
 use kiseki_api::{
     Call, Event, Level, Notification, ServerMessage, StateDoc, Topic, TopicsParams, text,
@@ -112,6 +112,13 @@ pub trait Front {
     /// The state document, as a view of the objects the console follows
     /// (only when [`Front::wants_state`]).
     fn state(&mut self, _d: &StateDoc) {}
+    /// The typed object model the state document is built from, with the
+    /// daemon's clock then (s); called just before [`Front::state`].
+    fn objects(&mut self, _m: &Model, _t_s: f64) {}
+    /// The objects no longer make a state (one does not parse; why): the
+    /// last [`Front::state`] is no longer current. Called on every change
+    /// while it lasts; the error line is said once.
+    fn state_failed(&mut self, _why: &str) {}
     /// Follow the object model (`objects.subscribe`) for [`Front::state`].
     fn wants_state(&self) -> bool {
         false
@@ -234,9 +241,11 @@ impl State {
         match m.model() {
             Ok(model) => {
                 self.object_error = None;
+                self.front.objects(&model, t);
                 self.front.state(&model.state_doc(t));
             }
             Err(e) => {
+                self.front.state_failed(&e);
                 // Said once, not on every delta (the document keeps the
                 // last good state under it).
                 if self.object_error.as_deref() != Some(e.as_str()) {
@@ -426,15 +435,52 @@ pub fn run(c: Conn, inputs: Box<dyn Inputs>, out: Out, interactive: bool) -> Res
 }
 
 /// The console over a connection with any front end.
-pub fn run_front(mut c: Conn, front: Box<dyn Front>, interactive: bool) -> Res<u8> {
-    let wants = front.wants_state();
-    let clock = c.clock();
-    // The high-water mark of the event log, read before the event
-    // subscription below (which replays every event newer than it).
-    let (after, _) = client::last_event(&mut c)?;
-    // The watcher goes in before the subscriptions, so the replayed events
-    // and any live one during the object calls below are not discarded.
-    let st = Rc::new(RefCell::new(State {
+pub fn run_front(c: Conn, front: Box<dyn Front>, interactive: bool) -> Res<u8> {
+    run_session(c, front, interactive).1
+}
+
+/// The console over a connection with any front end; the front is handed
+/// back with the result, so a caller that reconnects keeps it (its log and
+/// state survive a lost connection). Lines still waiting to run when the
+/// session ends with an error (the connection lost, or any other) are
+/// dropped, each said as not sent: nothing typed during one session is
+/// sent in a later one.
+pub fn run_session(c: Conn, front: Box<dyn Front>, interactive: bool) -> (Box<dyn Front>, Res<u8>) {
+    let st = Rc::new(RefCell::new(new_state(front, interactive, c.clock())));
+    let r = session(c, &st, interactive);
+    if let Err(e) = &r {
+        let lost: Vec<String> = st.borrow_mut().queue.drain(..).collect();
+        for l in lost {
+            let m = if e.code == client::EXIT_NO_DAEMON {
+                format!("not connected: not sent: {l}")
+            } else {
+                format!("the session ended ({e}): not sent: {l}")
+            };
+            st.borrow_mut().say(Kind::Error, &m);
+        }
+    }
+    // `session` dropped the connection (and with it the watcher's clone).
+    let front = match Rc::try_unwrap(st) {
+        Ok(s) => s.into_inner().front,
+        // Not reached: the connection (whose watcher holds the other
+        // reference) is gone when `session` returns.
+        Err(_) => Box::new(Closed),
+    };
+    (front, r)
+}
+
+/// A front end that has ended: every poll is the end of input.
+struct Closed;
+
+impl Front for Closed {
+    fn poll(&mut self) -> Option<Input> {
+        Some(Input::Eof)
+    }
+    fn line(&mut self, _kind: Kind, _text: &str) {}
+}
+
+fn new_state(front: Box<dyn Front>, interactive: bool, clock: Clock) -> State {
+    State {
         front,
         interactive,
         queue: VecDeque::new(),
@@ -443,14 +489,25 @@ pub fn run_front(mut c: Conn, front: Box<dyn Front>, interactive: bool) -> Res<u
         sleeping: false,
         interrupted: false,
         terminated: false,
-        after,
+        after: 0,
         side: HashMap::new(),
         printed: true,
         objects: None,
         daemon_t: None,
         object_error: None,
-        clock: clock.clone(),
-    }));
+        clock,
+    }
+}
+
+fn session(mut c: Conn, st: &Rc<RefCell<State>>, interactive: bool) -> Res<u8> {
+    let wants = st.borrow().front.wants_state();
+    let clock = c.clock();
+    // The high-water mark of the event log, read before the event
+    // subscription below (which replays every event newer than it).
+    let (after, _) = client::last_event(&mut c)?;
+    st.borrow_mut().after = after;
+    // The watcher goes in before the subscriptions, so the replayed events
+    // and any live one during the object calls below are not discarded.
     c.watcher = Some(Box::new(Watch(st.clone())));
     c.events_shown = true;
     let topics = vec![Topic::Event];
@@ -512,7 +569,7 @@ pub fn run_front(mut c: Conn, front: Box<dyn Front>, interactive: bool) -> Res<u
                     s.busy = true;
                     s.front.busy(Some(line.trim()));
                 }
-                let r = run_line(&mut c, &st, &line, &mut w);
+                let r = run_line(&mut c, st, &line, &mut w);
                 w.flush_part();
                 {
                     let mut s = st.borrow_mut();
@@ -646,23 +703,12 @@ mod tests {
     #[test]
     fn an_uploads_event_is_always_shown_and_kinds_are_kept() {
         let got = Rc::new(RefCell::new(Vec::new()));
-        let st = Rc::new(RefCell::new(State {
-            front: Box::new(Rec(got.clone())),
-            interactive: true,
-            queue: VecDeque::new(),
-            eof: false,
-            busy: false,
-            sleeping: false,
-            interrupted: false,
-            terminated: false,
-            after: 0,
-            side: HashMap::new(),
-            printed: false,
-            objects: None,
-            daemon_t: None,
-            object_error: None,
-            clock: Clock::real(),
-        }));
+        let st = Rc::new(RefCell::new(new_state(
+            Box::new(Rec(got.clone())),
+            true,
+            Clock::real(),
+        )));
+        st.borrow_mut().printed = false;
         let mut w = Watch(st.clone());
         assert!(w.message(&event(1, Level::Warn, "something")));
         assert!(w.message(&event(2, Level::Info, "file a.gcode uploaded (3 bytes)")));

@@ -1,0 +1,247 @@
+{
+  "summary": "idle",
+  "t_s": 5.391695758,
+  "config": {
+    "ok": true,
+    "file": "",
+    "errors": [
+      "configs/printers/ender3-skr-mini-test-fixture.kdl:231:5: warning: heater `hotend`: a beta-only sensor model is exact only near its reference temperatures; expect several °C error at 275 °C\n  help: prefer a datasheet table type or `sensor-type \"points\"` with three measured points"
+    ]
+  },
+  "session": "up",
+  "last_error": null,
+  "machine": {
+    "state": "ready",
+    "reason": null,
+    "homed": [
+      false,
+      false,
+      false
+    ],
+    "position": [
+      null,
+      null,
+      null
+    ],
+    "release_in_s": null,
+    "fault_released": false,
+    "devices": [
+      {
+        "name": "main",
+        "board": "btt-skr-mini-e3-v3.0",
+        "link_failed": null,
+        "drivers_unreleased": false,
+        "image_id": null
+      }
+    ],
+    "lock_hold_max_s": 0.251695758
+  },
+  "machine_age_s": 0.0,
+  "heaters": [
+    {
+      "name": "hotend",
+      "temp": 21.95645133645928,
+      "target": 0.0,
+      "duty": 0.0,
+      "control": "bang-bang"
+    },
+    {
+      "name": "bed",
+      "temp": 21.991999059736088,
+      "target": 0.0,
+      "duty": 0.0,
+      "control": "bang-bang"
+    }
+  ],
+  "fans": [
+    {
+      "name": "part",
+      "duty": 0.0,
+      "set_duty": 0.0,
+      "heater": null,
+      "forced": false
+    },
+    {
+      "name": "hotend-fan",
+      "duty": 0.0,
+      "set_duty": 0.0,
+      "heater": "hotend",
+      "forced": false
+    }
+  ],
+  "sensors": [],
+  "leds": [
+    {
+      "name": "strip",
+      "kind": "neopixel",
+      "brightness": null,
+      "colors": [
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ]
+      ]
+    }
+  ],
+  "job": null,
+  "last_job": null,
+  "queue": {
+    "running": null,
+    "pending": 0
+  },
+  "ext": {},
+  "eddy": {
+    "name": "eddy",
+    "problem": null,
+    "calibrated": {
+      "points": 51,
+      "range_mm": [
+        0.0,
+        5.0
+      ],
+      "freq_hz": [
+        3006226.30136211,
+        3075851.878741424
+      ],
+      "rms_mm": 0.0008895450260045197,
+      "max_residual_mm": 0.0026111869969005497
+    },
+    "uncalibrated": null,
+    "session": null,
+    "last_reading": null,
+    "last_reading_t_s": null,
+    "sweep": null,
+    "last_result": null,
+    "closed": null
+  },
+  "gcode_offset": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0
+  },
+  "diagnostics": {
+    "devices": [
+      {
+        "name": "main",
+        "clock_ppm": 75.00927527703816,
+        "clock_uncertainty_us": 0.9590000000000001,
+        "clock_samples": 76,
+        "link": {
+          "sent_messages": 255,
+          "sent_bytes": 1596,
+          "received_messages": 233,
+          "received_bytes": 2334
+        }
+      }
+    ],
+    "clock_samples": 52,
+    "heaters": [
+      {
+        "name": "hotend",
+        "c_per_code": 0.14227458994583725
+      },
+      {
+        "name": "bed",
+        "c_per_code": 0.14209769566857705
+      }
+    ],
+    "motor_position": [
+      null,
+      null,
+      null
+    ],
+    "mesh": null,
+    "motors": [
+      {
+        "stepper": "stepper-x",
+        "device": "main",
+        "index": 0,
+        "usteps": 0,
+        "mm": 0.0
+      },
+      {
+        "stepper": "stepper-y",
+        "device": "main",
+        "index": 1,
+        "usteps": 0,
+        "mm": 0.0
+      },
+      {
+        "stepper": "stepper-z",
+        "device": "main",
+        "index": 2,
+        "usteps": 0,
+        "mm": 0.0
+      },
+      {
+        "stepper": "extruder",
+        "device": "main",
+        "index": 3,
+        "usteps": 0,
+        "mm": 0.0
+      }
+    ],
+    "sim_toolhead": [
+      100.0,
+      100.0,
+      10.0
+    ],
+    "can_bus": null
+  }
+}

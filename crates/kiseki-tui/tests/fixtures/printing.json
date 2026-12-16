@@ -1,0 +1,267 @@
+{
+  "summary": "printing",
+  "t_s": 50.141695758,
+  "config": {
+    "ok": true,
+    "file": "",
+    "errors": [
+      "configs/printers/ender3-skr-mini-test-fixture.kdl:231:5: warning: heater `hotend`: a beta-only sensor model is exact only near its reference temperatures; expect several °C error at 275 °C\n  help: prefer a datasheet table type or `sensor-type \"points\"` with three measured points"
+    ]
+  },
+  "session": "up",
+  "last_error": null,
+  "machine": {
+    "state": "ready",
+    "reason": null,
+    "homed": [
+      true,
+      true,
+      true
+    ],
+    "position": [
+      30.0,
+      20.0,
+      3.999069644547806
+    ],
+    "release_in_s": null,
+    "fault_released": false,
+    "devices": [
+      {
+        "name": "main",
+        "board": "btt-skr-mini-e3-v3.0",
+        "link_failed": null,
+        "drivers_unreleased": false,
+        "image_id": null
+      }
+    ],
+    "lock_hold_max_s": 11.943804125
+  },
+  "machine_age_s": 0.0,
+  "heaters": [
+    {
+      "name": "hotend",
+      "temp": 61.38207810619889,
+      "target": 60.0,
+      "duty": 0.0,
+      "control": "bang-bang"
+    },
+    {
+      "name": "bed",
+      "temp": 32.5186712449821,
+      "target": 40.0,
+      "duty": 1.0,
+      "control": "bang-bang"
+    }
+  ],
+  "fans": [
+    {
+      "name": "part",
+      "duty": 0.0,
+      "set_duty": 0.0,
+      "heater": null,
+      "forced": false
+    },
+    {
+      "name": "hotend-fan",
+      "duty": 1.0,
+      "set_duty": 0.0,
+      "heater": "hotend",
+      "forced": true
+    }
+  ],
+  "sensors": [],
+  "leds": [
+    {
+      "name": "strip",
+      "kind": "neopixel",
+      "brightness": null,
+      "colors": [
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.2,
+          0.0
+        ]
+      ]
+    }
+  ],
+  "job": {
+    "name": "cube.gcode",
+    "state": "running",
+    "id": "67bb08fa15084757-1",
+    "reason": null,
+    "line": 50,
+    "read_line": 60,
+    "total_lines": 82,
+    "bytes": 477,
+    "total_bytes": 781,
+    "layer": null,
+    "progress": 0.6107554417413572,
+    "z_mm": 3.999069644547806,
+    "elapsed_s": 44.50072457,
+    "paused_s": 0.0,
+    "remaining_s": 28.361048783,
+    "waiting": null,
+    "current_object": null,
+    "excluded_objects": [],
+    "object_count": 0
+  },
+  "last_job": null,
+  "queue": {
+    "running": "job.start",
+    "pending": 0
+  },
+  "ext": {},
+  "eddy": {
+    "name": "eddy",
+    "problem": null,
+    "calibrated": {
+      "points": 51,
+      "range_mm": [
+        0.0,
+        5.0
+      ],
+      "freq_hz": [
+        3006226.30136211,
+        3075851.878741424
+      ],
+      "rms_mm": 0.0008895450260045197,
+      "max_residual_mm": 0.0026111869969005497
+    },
+    "uncalibrated": null,
+    "session": null,
+    "last_reading": null,
+    "last_reading_t_s": null,
+    "sweep": null,
+    "last_result": null,
+    "closed": null
+  },
+  "gcode_offset": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0
+  },
+  "diagnostics": {
+    "devices": [
+      {
+        "name": "main",
+        "clock_ppm": 75.05824038012143,
+        "clock_uncertainty_us": 0.884,
+        "clock_samples": 128,
+        "link": {
+          "sent_messages": 1659,
+          "sent_bytes": 13199,
+          "received_messages": 1507,
+          "received_bytes": 16507
+        }
+      }
+    ],
+    "clock_samples": 397,
+    "heaters": [
+      {
+        "name": "hotend",
+        "c_per_code": 0.05004755376916336
+      },
+      {
+        "name": "bed",
+        "c_per_code": 0.10062308531988448
+      }
+    ],
+    "motor_position": [
+      30.0,
+      20.0,
+      3.999069644547806
+    ],
+    "mesh": null,
+    "motors": [
+      {
+        "stepper": "stepper-x",
+        "device": "main",
+        "index": 0,
+        "usteps": -5600,
+        "mm": 30.0
+      },
+      {
+        "stepper": "stepper-y",
+        "device": "main",
+        "index": 1,
+        "usteps": -6400,
+        "mm": 20.0
+      },
+      {
+        "stepper": "stepper-z",
+        "device": "main",
+        "index": 2,
+        "usteps": -2400,
+        "mm": 3.999069644547806
+      },
+      {
+        "stepper": "extruder",
+        "device": "main",
+        "index": 3,
+        "usteps": 0,
+        "mm": 0.0
+      }
+    ],
+    "sim_toolhead": [
+      30.0,
+      20.0,
+      4.0
+    ],
+    "can_bus": null
+  }
+}

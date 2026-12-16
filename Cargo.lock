@@ -1386,6 +1386,22 @@ name = "kiseki-time"
 version = "0.1.0"
 
 [[package]]
+name = "kiseki-tui"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "kiseki-api",
+ "kiseki-cli",
+ "kiseki-config",
+ "kiseki-machine",
+ "kiseki-printer",
+ "kiseki-term",
+ "kiseki-time",
+ "ratatui",
+ "serde_json",
+]
+
+[[package]]
 name = "kiseki-uf2"
 version = "0.1.0"
 dependencies = [

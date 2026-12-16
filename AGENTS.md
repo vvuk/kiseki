@@ -53,6 +53,7 @@ H723 stays a supported board without a printer.
 | `crates/kiseki-api` | wire types of the daemon API (no I/O) |
 | `crates/kiseki-printer` | `ks-printer`: the daemon (`serve`) and its one-shot modes (`check`, `run`, `exec`, `token`, `replay`) |
 | `crates/kiseki-cli` | `ks`: client of a running daemon (`console`, `tui`, `monitor`, `model`); its lib `kiseki_cli` (client, console runner, editor) is shared with `ks-tui` |
+| `crates/kiseki-tui` | `ks-tui`: the full-screen terminal front end (`ks tui` starts it), with the emergency stop on Ctrl-\ pressed twice |
 | `crates/kiseki-device` | `ks-device`: device-level debug and bench tool |
 | `crates/kiseki-moonraker` | `ks-moonraker`: a Moonraker-compatible API in front of the daemon |
 | `crates/kiseki-httpd` | small synchronous HTTP/WebSocket server |

@@ -1,0 +1,32 @@
+[package]
+name = "kiseki-tui"
+description = "ks-tui: the full-screen terminal front end of a running kiseki-printer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+kiseki-cli = { path = "../kiseki-cli" }
+kiseki-api.workspace = true
+kiseki-time.workspace = true
+kiseki-term.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+# MIT. The same version as kiseki-cli (crossterm re-exported as
+# ratatui::crossterm).
+ratatui = "0.30.2"
+
+[dev-dependencies]
+kiseki-cli = { path = "../kiseki-cli", features = ["test-support"] }
+kiseki-printer.workspace = true
+kiseki-config.workspace = true
+kiseki-machine = { workspace = true, features = ["sim"] }
+
+[[bin]]
+name = "ks-tui"
+path = "src/main.rs"
+
+[lints]
+workspace = true

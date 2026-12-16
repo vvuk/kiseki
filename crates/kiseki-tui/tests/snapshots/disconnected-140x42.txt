@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● no connection   hotend 22/0  bed 22/0  devices 1/1                                  STOP (no link) 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+ no connection to the daemon: the connection to the daemon was lost: the daemon closed it · reconnecting every second; lines typed now are n
+ last known, no connection · ender3-skr-mini-tes   job ────────────────────────────────────────────   thermal ──────────────────────────────
+state   idle                                      no job                                             hotend   22.0 /   0 °C                 
+machine ready                                                                                        bed      22.0 /   0 °C                 
+pos     X --  Y --  Z --                                                                             fans    part 0%  hotend-fan 0%         
+ log ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ 0:00:00 connected to ender3-skr-mini-test-fixture (idle); `help` for commands, `quit` to leave                                             
+ 0:00:01 kiseki> status                                                                                                                     
+ 0:00:01 idle: machine ready, no job                                                                                                        
+ 0:00:05 connection lost: the connection to the daemon was lost: the daemon closed it; reconnecting every second                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+kiseki>                                                                                                                                     
+  Enter  run   Tab  complete   ↑↓  history   Ctrl-R  search   PgUp/PgDn  scroll   Esc  leave the line   Alt-1..7  tabs   ^\ ^\  stop        

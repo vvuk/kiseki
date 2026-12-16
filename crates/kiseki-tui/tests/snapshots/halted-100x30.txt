@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-…  ● HALTED   hotend 61/0  bed 33/0                STOP sent: halted  STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+  HALTED  emergency stop (api) · type `recover` once the cause is fixed                             
+ ender3-skr-mini-test-fixture ────   job ─────────────────────────────   thermal ───────────────────
+state   faulted                     no job                              hotend   61.2 /   0 °C      
+machine faulted                     last    cube.gcode                  bed      32.8 /   0 °C      
+pos     X --  Y --  Z --            failed after 0:00:45                fans    part 0%  hotend-fan 
+ log ───────────────────────────────────────────────────────────────────────────────────────────────
+ 0:00:01 kiseki> G4 S600                                                                            
+ 0:00:03 STOP sent (Ctrl-\ twice)                                                                   
+ 0:00:03 [error] emergency stop requested                                                           
+ 0:00:03 STOP sent: halted                                                                          
+ 0:00:03 error: gcode.run: cancelled                                                                
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+kiseki>                                                                                             
+  Enter  run   Tab  complete   ↑↓  history   Ctrl-R  search   PgUp/PgDn  scroll   ^\ ^\  stop       

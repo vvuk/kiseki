@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-…  ● printing 61% · 28s left              press Ctrl-\ again to stop  STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+ ender3-skr-mini-test-fixture ────   job ─────────────────────────────   thermal ───────────────────
+state   printing                    file    cube.gcode                  hotend   61.4 /  60 °C      
+machine ready                       state   running                     bed      32.5 /  40 °C  100%
+pos     X 30.000  Y 20.000  Z 3.99          ███████████▌░░░░░░░  61.1%  fans    part 0%  hotend-fan 
+queue   job.start (+0)              line    50/82  Z 4.00                                           
+                                    time    0:00:44  left ~0:00:28                                  
+ log ───────────────────────────────────────────────────────────────────────────────────────────────
+ 0:00:01 kiseki> enable                                                                             
+ 0:00:01 [info] machine: motors enabled                                                             
+ 0:00:02 kiseki> print cube.gcode                                                                   
+ 0:00:02 job cube.gcode started                                                                     
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+kiseki>                                                                                             
+  Enter  run   Tab  complete   ↑↓  history   Ctrl-R  search   PgUp/PgDn  scroll   ^\ ^\  stop       

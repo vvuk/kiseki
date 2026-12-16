@@ -56,7 +56,8 @@ the repository root ([Building from source](#building-from-source)).
 | program | what it does | chapter |
 |---|---|---|
 | `ks-printer` | Runs the printer described by a config, on real devices or, with `--sim`, on simulated ones. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md) |
-| `ks` | Talks to a running `ks-printer`: status, G-code, files, prints, calibration, an interactive console and a full-screen TUI, and `ks monitor`, the live statistics of a running printer. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md#telemetry-and-the-monitor) |
+| `ks` | Talks to a running `ks-printer`: status, G-code, files, prints, calibration, an interactive console, and `ks monitor`, the live statistics of a running printer. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md#telemetry-and-the-monitor) |
+| `ks-tui` | The full-screen terminal front end of a running `ks-printer` (`ks tui` starts it), with Ctrl-\ twice as the emergency stop. | [Running Kiseki](06-running-kiseki.md#the-tui) |
 | `ks-fw` | Builds and flashes firmware (`cargo fw` in a checkout). | [Building firmware](04-building-firmware.md), [Flashing](05-flashing.md) |
 | `ks-device` | Debug tool that talks to one board without a printer config. | [Talking to a device](10-talking-to-a-device.md) |
 | `ks-moonraker` | A Moonraker-compatible API for the Klipper web front ends. | [Fluidd and Mainsail](13-moonraker-shim.md) |
@@ -299,7 +300,7 @@ rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi
 Build the programs:
 
 ```sh
-cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-device
+cargo build --release -p kiseki-printer -p kiseki-cli -p kiseki-tui -p kiseki-device
 ```
 
 The [first session on the simulator](#a-first-session-on-the-simulator)
@@ -425,7 +426,7 @@ grow `PATH`. A rerun changes nothing; an install into another
 `KISEKI_DIR` rewrites the marked line; a profile that already names the
 directory is left alone; a symlinked profile is written through. The
 installer names the files it changed: open a new shell (or `. ~/.profile`)
-and `ks-printer`, `ks-fw`, `ks`, `ks-device` and `ks-moonraker` run by
+and `ks-printer`, `ks-fw`, `ks`, `ks-tui`, `ks-device` and `ks-moonraker` run by
 name, as this guide writes them. `KISEKI_NO_MODIFY_PATH=1` skips this
 step; a `KISEKI_DIR` with characters other than letters, digits and
 `. _ / + @ , -` is not written into a profile (the installer says so).
@@ -518,7 +519,7 @@ The package unpacks to `kiseki/`:
 
 | path | contents |
 |---|---|
-| `bin/` | `ks-printer`, `ks`, `ks-device`, `ks-fw`, `ks-moonraker` |
+| `bin/` | `ks-printer`, `ks`, `ks-tui`, `ks-device`, `ks-fw`, `ks-moonraker` |
 | `configs/` | the configs of the tree it was made from; the package's programs search it for included files and `configs/boards/` for boards after every other place (`include "printers/<name>.kdl"` from a config anywhere) |
 | `web/dist/` | the web pages |
 | `fw/`, `crates/`, `Cargo.toml` | the firmware source and the host crates it uses |

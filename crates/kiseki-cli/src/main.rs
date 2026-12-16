@@ -9,7 +9,7 @@
 //! ```text
 //! ks [--socket SOCK] COMMAND ...     (`ks --help` lists the commands, `cli.rs`)
 //! ks [--socket SOCK] console         interactive session
-//! ks [--socket SOCK] tui             full-screen session (`tui.rs`)
+//! ks [--socket SOCK] tui             full-screen session: starts ks-tui (`tui.rs`)
 //! ```
 //!
 //! The device-level commands (identify, endpoint calls, drivers, bench,

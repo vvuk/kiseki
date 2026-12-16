@@ -376,6 +376,30 @@ fn a_signal_ends_a_terminal_console_with_exit_130() {
     }
 }
 
+/// A session that ends with an error other than a lost connection (here:
+/// a signal while a line runs) says every line still queued as not sent
+/// (review finding 10 of K-909: they were dropped without a word).
+#[test]
+fn lines_queued_when_a_session_ends_with_any_error_are_said_as_not_sent() {
+    let r = Rig::up(21);
+    let (res, out, _) = r.console(
+        true,
+        &[
+            (0, line("enable")),
+            (0, line("G4 S600")),
+            (1_000, line("M104 S200")),
+            (2_000, Input::Terminate),
+        ],
+    );
+    assert_eq!(res.unwrap_err().code, client::EXIT_SIGNALLED, "{out}");
+    assert!(
+        out.contains("the session ended (terminated by a signal): not sent: M104 S200"),
+        "{out}"
+    );
+    let d = r.local().state().unwrap();
+    assert!(d.heaters.iter().all(|h| h.target == 0.0), "{d:?}");
+}
+
 #[test]
 fn estop_typed_while_a_line_runs_is_sent_at_once() {
     let r = Rig::up(6);
@@ -672,202 +696,6 @@ fn accel_record_writes_the_csv() {
             .unwrap_err();
         assert!(format!("{e:?}").contains(want), "{want}: {e:?}");
     }
-}
-
-// --- The TUI front end over the same runner -------------------------------
-
-use crate::editor::Key;
-use crate::term::{TermEvent, TermEvents};
-use crate::tui::{Model, TuiFront};
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-
-/// Terminal events that appear at their time.
-struct TimedKeys {
-    clock: Clock,
-    t0: std::time::Instant,
-    v: VecDeque<(Duration, TermEvent)>,
-}
-
-impl TermEvents for TimedKeys {
-    fn next(&mut self) -> Option<TermEvent> {
-        let (at, _) = self.v.front()?;
-        if self.clock.now() >= self.t0 + *at {
-            return self.v.pop_front().map(|x| x.1);
-        }
-        None
-    }
-}
-
-/// A line typed at `ms`: its keys and Enter.
-fn typed(ms: u64, s: &str) -> Vec<(u64, TermEvent)> {
-    s.chars()
-        .map(|c| TermEvent::Key(Key::Char(c)))
-        .chain([TermEvent::Key(Key::Enter)])
-        .map(|e| (ms, e))
-        .collect()
-}
-
-type Tui = TuiFront<TestBackend>;
-
-/// The TUI shared with the test, which takes screens at given times.
-struct Shared {
-    tui: Rc<RefCell<Tui>>,
-    clock: Clock,
-    t0: std::time::Instant,
-    snaps_at: VecDeque<Duration>,
-    snaps: Rc<RefCell<Vec<String>>>,
-}
-
-impl console::Front for Shared {
-    fn poll(&mut self) -> Option<Input> {
-        let i = self.tui.borrow_mut().poll();
-        if let Some(at) = self.snaps_at.front()
-            && self.clock.now() >= self.t0 + *at
-        {
-            self.snaps_at.pop_front();
-            let t = self.tui.borrow();
-            self.snaps
-                .borrow_mut()
-                .push(crate::tui::tests::screen(t.terminal()).join("\n"));
-        }
-        i
-    }
-    fn line(&mut self, kind: console::Kind, text: &str) {
-        self.tui.borrow_mut().line(kind, text);
-    }
-    fn event(&mut self, e: &kiseki_api::Event) {
-        self.tui.borrow_mut().event(e);
-    }
-    fn busy(&mut self, running: Option<&str>) {
-        self.tui.borrow_mut().busy(running);
-    }
-    fn state(&mut self, d: &kiseki_api::StateDoc) {
-        self.tui.borrow_mut().state(d);
-    }
-    fn wants_state(&self) -> bool {
-        true
-    }
-}
-
-impl Rig {
-    /// A TUI session of `w` x `h` with timed keys; screens at `snaps`
-    /// (ms): (exit, screens, the TUI).
-    fn tui(
-        &self,
-        (w, h): (u16, u16),
-        keys: Vec<(u64, TermEvent)>,
-        snaps: &[u64],
-    ) -> (Res<u8>, Vec<String>, Rc<RefCell<Tui>>) {
-        let t0 = self.clock.now();
-        let events = TimedKeys {
-            clock: self.clock.clone(),
-            t0,
-            v: keys
-                .into_iter()
-                .map(|(ms, e)| (Duration::from_millis(ms), e))
-                .collect(),
-        };
-        let tui = Rc::new(RefCell::new(TuiFront::with(
-            Terminal::new(TestBackend::new(w, h)).unwrap(),
-            Box::new(events),
-            Model::new("ender3-skr-mini-test-fixture", true),
-        )));
-        let shots = Rc::new(RefCell::new(Vec::new()));
-        let front = Shared {
-            tui: tui.clone(),
-            clock: self.clock.clone(),
-            t0,
-            snaps_at: snaps.iter().map(|ms| Duration::from_millis(*ms)).collect(),
-            snaps: shots.clone(),
-        };
-        let r = console::run_front(self.conn(), Box::new(front), true);
-        let s = shots.borrow().clone();
-        (r, s, tui)
-    }
-}
-
-#[test]
-fn tui_shows_the_job_in_progress_and_the_log() {
-    let r = Rig::up(11);
-    let mut g = String::from("G28\nG1 X20 Y20 F6000\n");
-    for i in 0..40 {
-        g += &format!("G1 X{} F3000\nG4 S1\n", 20 + i % 2 * 10);
-    }
-    std::fs::write(r.dir.join("cube.gcode"), g).unwrap();
-    let mut keys = typed(0, "enable");
-    keys.extend(typed(100, "print cube.gcode"));
-    keys.extend(typed(30_000, "quit"));
-    let (res, shots, tui) = r.tui((120, 32), keys, &[20_000]);
-    assert_eq!(res, Ok(EXIT_OK));
-    let s = &shots[0];
-    // Panel: printer, job with the file, a bar and percent, thermal.
-    assert!(s.contains(" ender3-skr-mini-test-fixture "), "{s}");
-    assert!(s.contains("file    cube.gcode"), "{s}");
-    assert!(s.contains("state   printing"), "{s}");
-    assert!(s.contains("running"), "{s}");
-    assert!(s.contains('░') && s.contains('%'), "{s}");
-    assert!(s.contains("hotend"), "{s}");
-    // Log: the typed lines echoed, the answer, the stamp column.
-    assert!(s.contains("kiseki> print cube.gcode"), "{s}");
-    assert!(s.contains("job cube.gcode started"), "{s}");
-    assert!(s.contains("ready"), "{s}");
-    let log = &tui.borrow().model.log;
-    assert!(
-        log.iter()
-            .any(|e| e.kind == console::Kind::Echo && e.text == "enable")
-    );
-}
-
-#[test]
-fn tui_shows_an_estop_latch_and_ctrl_c_aborts_the_running_line() {
-    let r = Rig::up(12);
-    let mut keys = typed(0, "enable");
-    keys.extend(typed(100, "G4 S600"));
-    keys.push((5_000, TermEvent::Key(Key::Ctrl('c'))));
-    keys.extend(typed(6_000, "estop"));
-    keys.extend(typed(9_000, "quit"));
-    let (res, shots, _) = r.tui((100, 30), keys, &[4_000, 8_000]);
-    assert_eq!(res, Ok(EXIT_OK));
-    assert!(shots[0].contains("running G4 S600"), "{}", shots[0]);
-    let s = &shots[1];
-    assert!(s.contains("abort requested for gcode.run"), "{s}");
-    assert!(s.contains(" HALTED "), "{s}");
-    assert!(s.contains("`recover` once the cause is fixed"), "{s}");
-    assert!(s.contains("emergency stop requested"), "{s}");
-    // The footer says halted, not a green ready, while the latch is set.
-    let footer = s.lines().rfind(|l| !l.trim().is_empty()).unwrap();
-    assert!(
-        footer.contains("HALTED") && !footer.contains("ready"),
-        "{footer}"
-    );
-}
-
-#[test]
-fn tui_scrollback_follows_again_on_end_and_degrades_when_small() {
-    let r = Rig::up(13);
-    let mut keys = Vec::new();
-    for i in 0..6 {
-        keys.extend(typed(i * 100, "status"));
-    }
-    keys.push((2_000, TermEvent::PageUp));
-    keys.push((2_000, TermEvent::ShiftUp));
-    keys.push((3_000, TermEvent::Key(Key::End)));
-    keys.extend(typed(4_000, "quit"));
-    let (res, shots, _) = r.tui((80, 24), keys, &[1_500, 2_500, 3_500]);
-    assert_eq!(res, Ok(EXIT_OK));
-    assert!(!shots[0].contains("rows back"), "{}", shots[0]);
-    assert!(shots[1].contains("rows back · End follows"), "{}", shots[1]);
-    assert!(!shots[2].contains("rows back"), "{}", shots[2]);
-    // A tiny terminal: no panel, the one-line status, the input line.
-    let mut keys = typed(0, "status");
-    keys.extend(typed(1_000, "quit"));
-    let (res, shots, _) = r.tui((30, 7), keys, &[500]);
-    assert_eq!(res, Ok(EXIT_OK));
-    let rows: Vec<&str> = shots[0].lines().collect();
-    assert_eq!(rows.len(), 7);
-    assert!(rows[0].starts_with("idle"), "{}", shots[0]);
-    assert!(rows[5].starts_with("kiseki> "), "{}", shots[0]);
 }
 
 #[test]
@@ -1326,4 +1154,81 @@ fn action_words_in_a_script_run_in_order() {
         2,
         "{out}"
     );
+}
+
+/// Review finding 6 of K-909: an upload's waits on its HTTP request are a
+/// tick at a time with the console's watcher (keys, the screen, the
+/// stop's notes) between them; the body arrives whole and the answer is
+/// read.
+#[test]
+fn an_upload_ticks_the_watcher_while_it_waits() {
+    use std::io::{Read as _, Write as _};
+    let clock = Clock::real();
+    let dir = std::env::temp_dir().join(format!("kiseki-cli-upload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cube.gcode");
+    let body: Vec<u8> = (0..300_000u32)
+        .map(|i| b"G1 X1\n"[i as usize % 6])
+        .collect();
+    std::fs::write(&file, &body).unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let c = clock.clone();
+    let server = clock
+        .spawn("upload-server", move || {
+            let (mut s, _) = l.accept().unwrap();
+            // Slow to read and slow to answer: the client waits on both.
+            c.sleep(Duration::from_millis(300));
+            let mut got = Vec::new();
+            let mut buf = [0u8; 65536];
+            let mut want = None;
+            for _ in 0..100_000 {
+                let n = s.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                if want.is_none()
+                    && let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&got[..i]).to_string();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    want = Some(i + 4 + len);
+                }
+                if want.is_some_and(|w| got.len() >= w) || n == 0 {
+                    break;
+                }
+            }
+            c.sleep(Duration::from_millis(300));
+            let json = r#"{"name":"cube.gcode","size":300000,"replaced":false}"#;
+            write!(
+                s,
+                "HTTP/1.1 201 Created\r\nContent-Length: {}\r\n\r\n{json}",
+                json.len()
+            )
+            .unwrap();
+            let head_end = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            got[head_end..].to_vec()
+        })
+        .unwrap();
+    let mut ticks = 0;
+    let mut out = Vec::new();
+    let r = client::upload(file.to_str().unwrap(), None, &addr, &mut out, &mut || {
+        ticks += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!((r.name.as_str(), r.size), ("cube.gcode", 300_000));
+    assert_eq!(server.join().unwrap(), body);
+    // About 600 ms of waiting at a tick (50 ms) each.
+    assert!(ticks >= 6, "{ticks}");
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .contains("uploaded cube.gcode")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
