@@ -768,13 +768,18 @@ ks home z
 
 ```text
 this position is Z = 0; up to the top, then sampling every height on the way down
-51 points 0.000..5.000 mm, 3005098..3062101 Hz, fit RMS 0.0009 mm (largest 0.0025 mm); written to /tmp/kiseki-sim-ender3-skr-mini-test-fixture.eddy-probe.kdl
+51 points 0.000..5.000 mm, 3005098..3062101 Hz, fit RMS 0.0009 mm (largest 0.0025 mm); written to /tmp/kiseki-sim-ender3-skr-mini-test-fixture.saved-data.kdl
 ```
 
 > **`force-move` moves blind.** Each move goes exactly as far as you type,
 > and nothing stops it at the bed. Use small steps near the bed.
 
-The calibration is saved as `<printer>.eddy-probe.kdl` beside the config.
+The calibration is saved in `<printer>.saved-data.kdl` beside the config
+(its saved data, loaded after the config; under `--sim` in `$TMPDIR`). It
+holds the chip settings it was made with: change `drive-current` or
+another chip setting and the probe is not calibrated until you run the
+calibration again (the config check warns). A `<printer>.eddy-probe.kdl`
+from an older version is no longer read: calibrate again.
 `eddy status` shows the calibration and a current reading, and
 `eddy abort` ends a session. While a session is open, X/Y moves, homing
 and prints are refused.

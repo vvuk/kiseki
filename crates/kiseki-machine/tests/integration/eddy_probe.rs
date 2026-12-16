@@ -28,17 +28,17 @@ const HOME_TOL: f64 = 0.010;
 const KEEPALIVE_BOUND_MS: f64 = 50.0;
 
 /// The Ender 3 example in its own directory, with NO calibration (the
-/// test's own run writes `printer.eddy probe.kdl` there).
+/// test's own run writes its saved data, `printer.saved-data.kdl`, there).
 fn uncalibrated(test: &str) -> kiseki_config::PrinterConfig {
     let text =
         std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
             .unwrap();
     let mut cfg = config_text(&format!("eddy-probe-{test}"), &text);
-    let p = cfg.eddy_probe.as_mut().unwrap();
     // `config_text` injects the simulator's model calibration: remove it
     // and any file an earlier run left.
-    let _ = std::fs::remove_file(&p.calibration_file);
-    assert!(p.calibration_file.ends_with("printer.eddy-probe.kdl"));
+    let _ = std::fs::remove_file(&cfg.saved_data);
+    assert!(cfg.saved_data.ends_with("printer.saved-data.kdl"));
+    let p = cfg.eddy_probe.as_mut().unwrap();
     p.calibration = None;
     cfg
 }
@@ -147,11 +147,40 @@ fn calibrate_then_home_z_within_tolerance() {
     let p = sim.eddy_probe().unwrap();
     let low = p.lock().unwrap().min_height;
     assert!(low >= h0 - 1e-9, "{low}");
-    // The written file loads with the config and matches.
+    // The saved data loads with the config and matches.
+    assert_eq!(rep.file, cfg.saved_data);
+    let saved = std::fs::read_to_string(&rep.file).unwrap();
+    assert!(
+        saved.contains(
+            "depends-on eddy-probe \"eddy\" {\n        chip \"ldc1612\" address=42 channel=0\n"
+        ),
+        "{saved}"
+    );
     let back = kiseki_config::PrinterConfig::load(&cfg.file, &opts_load()).unwrap();
+    assert!(
+        back.warnings.iter().all(|w| !w.message.contains("skipped")),
+        "{:?}",
+        back.warnings
+    );
     let bp = back.eddy_probe.unwrap();
-    assert_eq!(bp.calibration_file, rep.file);
     assert_eq!(bp.calibration, Some(rep.map.clone()));
+    // Another drive current: the saved calibration is skipped with a
+    // warning, the probe is not calibrated, Z homing refuses.
+    let text = std::fs::read_to_string(&cfg.file).unwrap();
+    let changed = text.replacen("    drive-current 15 ", "    drive-current 16 ", 1);
+    assert_ne!(text, changed, "the fixture's drive-current line changed");
+    std::fs::write(&cfg.file, changed).unwrap();
+    let back = kiseki_config::PrinterConfig::load(&cfg.file, &opts_load()).unwrap();
+    assert!(back.eddy_probe.as_ref().unwrap().calibration.is_none());
+    assert!(
+        back.warnings.iter().any(|w| w
+            .message
+            .contains("skipped this `eddy-probe \"eddy\"` block")
+            && w.message
+                .contains("`drive-current 15`, but here it is `drive-current 16`")),
+        "{:?}",
+        back.warnings
+    );
     drop(m);
     sim.stop();
 }
@@ -416,7 +445,7 @@ fn noisy_or_reversed_eddy_probe_calibration_is_refused() {
         let e = m.eddy_probe_calibrate_accept().unwrap_err();
         println!("{name}: {e}");
         assert!(e.to_string().contains(want), "{e}");
-        assert!(!cfg.eddy_probe.as_ref().unwrap().calibration_file.exists());
+        assert!(!cfg.saved_data.exists());
         // Still uncalibrated: homing Z refuses.
         assert!(matches!(m.home(&[Axis::Z]), Err(MachineError::Refused(_))));
         drop(m);

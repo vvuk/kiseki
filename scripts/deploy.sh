@@ -46,7 +46,7 @@ copy (its parent when the working copy is empty), with "-dirty" when the
 working copy has changes, and ".2", ".3", ... when that name is taken.
 
 Files under current/configs that the tree does not have (written on the host,
-e.g. <printer>.eddy-probe.kdl calibration files) are carried into the new
+e.g. <printer>.saved-data.kdl with the calibrations) are carried into the new
 deploy. A file the tree also has that was changed on the host since the last
 deploy stops the deploy (see --overwrite-host-edits).
 EOF

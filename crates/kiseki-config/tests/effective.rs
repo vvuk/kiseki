@@ -161,7 +161,7 @@ fn every_config_prints_to_text_that_loads_the_same() {
             .map(|e| e.unwrap().path())
             .filter(|p| {
                 let n = p.file_name().unwrap().to_string_lossy();
-                n.ends_with(".kdl") && !n.ends_with(".board.kdl") && !n.ends_with(".eddy-probe.kdl")
+                n.ends_with(".kdl") && !n.ends_with(".board.kdl") && !n.ends_with(".saved-data.kdl")
             })
             .collect();
         files.sort();
@@ -239,9 +239,6 @@ fn lines_name_where_they_were_written_and_paths_follow() {
         c.warnings.clear();
         c.file = PathBuf::new();
         c.saved_data = PathBuf::new();
-        if let Some(p) = c.eddy_probe.as_mut() {
-            p.calibration_file = PathBuf::new();
-        }
         without_locations(&format!("{c:?}"))
     };
     same(&load("top.kdl"), &load("eff.kdl"), &text);
@@ -321,9 +318,6 @@ fn plugin_include_dir_and_tilde_paths_follow() {
         c.file = PathBuf::new();
         // Named after the config file.
         c.saved_data = PathBuf::new();
-        if let Some(p) = c.eddy_probe.as_mut() {
-            p.calibration_file = PathBuf::new();
-        }
         // `without_locations` drops every `file:`, the manifest's too.
         let plugins: Vec<PathBuf> = c.plugins.iter().map(|p| p.manifest.file.clone()).collect();
         (plugins, without_locations(&format!("{c:?}")))

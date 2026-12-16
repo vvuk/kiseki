@@ -64,9 +64,8 @@ device "toolhead" board="sovol-zero-toolhead" {  // ../printers/sovol-zero.kdl:5
   the original config: boards are looked for from there, and a relative
   path written in an included file in another directory (a plugin's
   `path=`, a macro's `gcode file=`) is rewritten relative to it, with a
-  comment saying so. The eddy probe's calibration file is named after the
-  config file: saved under another name, give the probe `calibration`
-  (the header says which).
+  comment saying so. The saved data (`<printer>.saved-data.kdl`) is
+  merged in as the last layer, so the text already holds the calibrations.
 * `ks-device board check --effective FILE` prints a board file with its
   `based-on` chain merged the same way.
 

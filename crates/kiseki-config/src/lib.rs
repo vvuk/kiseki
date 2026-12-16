@@ -1577,8 +1577,8 @@ impl PrinterConfig {
             );
             let _ = writeln!(
                 s,
-                "    calibration {}: {}",
-                p.calibration_file.display(),
+                "    calibration (saved data {}): {}",
+                self.saved_data.display(),
                 match (&p.calibration, &p.calibration_problem) {
                     (Some(m), _) => format!(
                         "{} points {:.3}..{:.3} mm, RMS {:.4} mm",
@@ -1589,8 +1589,7 @@ impl PrinterConfig {
                     ),
                     (None, Some(eddy_probe::CalibrationProblem::Mismatch { .. })) =>
                         "made with other chip settings: calibrate again (`ks eddy start`)".into(),
-                    (None, _) =>
-                        "missing: calibrate first (`ks eddy start`) before homing Z".into(),
+                    (None, _) => "none: calibrate first (`ks eddy start`) before homing Z".into(),
                 }
             );
         }
@@ -4231,6 +4230,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         &i2c_buses,
         raw_eddy_probes,
         path,
+        &saved_data::path_for(path),
         &mut e,
         &mut warnings,
     );

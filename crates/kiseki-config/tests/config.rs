@@ -181,8 +181,8 @@ fn example_printers_load() {
         Some(eddy_probe::CalibrationProblem::Missing)
     );
     assert!(
-        p.calibration_file
-            .ends_with("configs/printers/ender3-skr-mini-test-fixture.eddy-probe.kdl")
+        c.saved_data
+            .ends_with("configs/printers/ender3-skr-mini-test-fixture.saved-data.kdl")
     );
     assert_eq!(
         c.devices[0].link.transport,
@@ -3104,7 +3104,6 @@ fn eddy_probe_config_forms_and_checks() {
             sda: 0x19
         }
     );
-    assert_eq!(p.calibration_file.file_name().unwrap(), "p.eddy-probe.kdl");
     // A board bus that does not exist.
     let e = errors(
         "probe-nobus",
@@ -3295,15 +3294,32 @@ fn eddy_probe_config_forms_and_checks() {
     assert!(has(&e, "only Z homes against an eddy probe"), "{e:?}");
 }
 
+/// The eddy calibration is read from the saved data: a block written by
+/// `FreqMap::saved_block` loads back to the same map; a changed chip
+/// setting the config writes skips it (`depends-on`, a warning naming the
+/// saved data); other settings (the `settings` line) leave it unused with
+/// a warning; a damaged block or the old `calibration "<file>"` is an
+/// error; an old `<stem>.eddy-probe.kdl` is reported as no longer read
+/// (K-864).
 #[test]
-fn eddy_probe_calibration_file_is_loaded_and_checked() {
+fn eddy_probe_calibration_is_read_from_saved_data() {
     let ok_h = "direction \"min\"; speed 5; xy-position 100 100;";
     let text = eddy_probe_cfg(
-        &format!("i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"),
+        &format!(
+            "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} drive-current 15; }}"
+        ),
         ok_h,
     );
     let c = load("probe-cal", &[("p.kdl", &text)]).unwrap();
     let p = c.eddy_probe.unwrap();
+    assert_eq!(
+        p.chip_settings,
+        [
+            "chip \"ldc1612\"",
+            "reference-clock \"external\" hz=12000000",
+            "drive-current 15"
+        ]
+    );
     let pts: Vec<(f64, f64)> = (0..=50)
         .map(|i| {
             let h = f64::from(i) * 0.1;
@@ -3311,40 +3327,113 @@ fn eddy_probe_calibration_file_is_loaded_and_checked() {
         })
         .collect();
     let (m, _) = eddy_probe::FreqMap::fit(&pts, p.settings()).unwrap();
-    let good = m.to_kdl("p");
+    let block = m.saved_block(&p);
+    assert!(
+        block.starts_with(
+            "eddy-probe \"p\" {\n    depends-on eddy-probe \"p\" {\n        chip \"ldc1612\"\n"
+        ),
+        "{block}"
+    );
+    let saved = format!("format-version 1\n{block}");
     let c = load(
         "probe-cal2",
-        &[("p.kdl", &text), ("p.eddy-probe.kdl", &good)],
+        &[("p.kdl", &text), ("p.saved-data.kdl", &saved)],
     )
     .unwrap();
-    assert_eq!(c.eddy_probe.unwrap().calibration, Some(m.clone()));
-    // Other chip settings: loaded as a warning, homing refused later.
-    let (m2, _) = eddy_probe::FreqMap::fit(&pts, "other".into()).unwrap();
+    assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+    let p2 = c.eddy_probe.unwrap();
+    assert_eq!(p2.calibration, Some(m.clone()));
+    assert_eq!(p2.calibration_problem, None);
+    // A changed drive current: the block is skipped, not calibrated.
+    let changed = text.replace("drive-current 15;", "drive-current 20;");
     let c = load(
         "probe-cal3",
-        &[("p.kdl", &text), ("p.eddy-probe.kdl", &m2.to_kdl("p"))],
+        &[("p.kdl", &changed), ("p.saved-data.kdl", &saved)],
     )
     .unwrap();
-    let p = c.eddy_probe.unwrap();
-    assert!(p.calibration.is_none());
+    let p3 = c.eddy_probe.unwrap();
+    assert!(p3.calibration.is_none());
+    assert_eq!(
+        p3.calibration_problem,
+        Some(eddy_probe::CalibrationProblem::Missing)
+    );
+    assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
+    let w = &c.warnings[0];
+    assert!(
+        w.message.contains("skipped this `eddy-probe \"p\"` block")
+            && w.message
+                .contains("`drive-current 15`, but here it is `drive-current 20`"),
+        "{w:?}"
+    );
+    assert!(w.file.ends_with("p.saved-data.kdl"), "{w:?}");
+    // Other settings the config does not write (a default changed, or the
+    // block edited): the `settings` line leaves it unused, with a warning.
+    let (m2, _) = eddy_probe::FreqMap::fit(&pts, "other".into()).unwrap();
+    let c = load(
+        "probe-cal4",
+        &[
+            ("p.kdl", &text),
+            (
+                "p.saved-data.kdl",
+                &format!("format-version 1\n{}", m2.saved_block(&p)),
+            ),
+        ],
+    )
+    .unwrap();
+    let p4 = c.eddy_probe.unwrap();
+    assert!(p4.calibration.is_none());
     assert!(matches!(
-        p.calibration_problem,
+        p4.calibration_problem,
         Some(eddy_probe::CalibrationProblem::Mismatch { .. })
     ));
     assert!(
         c.warnings
             .iter()
-            .any(|w| w.message.contains("other chip settings"))
+            .any(|w| w.message.contains("other chip settings")
+                && w.message.contains("p.saved-data.kdl")),
+        "{:?}",
+        c.warnings
     );
-    // A damaged file is an error.
+    // A damaged block is an error at its line.
     let e = errors(
-        "probe-cal4",
+        "probe-cal5",
         &[
             ("p.kdl", &text),
-            ("p.eddy-probe.kdl", &good.replace("rms", "rmz")),
+            ("p.saved-data.kdl", &saved.replace("rms", "rmz")),
         ],
     );
     assert!(has(&e, "rmz"), "{e:?}");
+    assert!(e[0].file.ends_with("p.saved-data.kdl"), "{e:?}");
+    // The old file option.
+    let e = errors(
+        "probe-cal6",
+        &[(
+            "p.kdl",
+            &text.replace(
+                "drive-current 15;",
+                "drive-current 15; calibration \"x.kdl\";",
+            ),
+        )],
+    );
+    assert!(has(&e, "`calibration \"<file>\"` was removed"), "{e:?}");
+    // An old calibration file beside the config is no longer read.
+    let c = load(
+        "probe-cal7",
+        &[("p.kdl", &text), ("p.eddy-probe.kdl", "anything\n")],
+    )
+    .unwrap();
+    assert!(c.eddy_probe.unwrap().calibration.is_none());
+    assert!(
+        c.warnings
+            .iter()
+            .any(|w| w.message.contains("p.eddy-probe.kdl is no longer read")
+                && w.help
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("calibrate the probe again")),
+        "{:?}",
+        c.warnings
+    );
 }
 
 /// `endstop stall=`: sensorless homing on a TMC2209's DIAG.

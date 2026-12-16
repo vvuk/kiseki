@@ -3495,7 +3495,7 @@ impl Machine {
     }
 
     /// Accept the current position as Z = 0 (the nozzle just grips the
-    /// paper), sweep up, fit and write the calibration file. Z is left
+    /// paper), sweep up, fit and save the calibration in the saved data. Z is left
     /// unhomed: home it with the eddy probe next.
     pub fn eddy_probe_calibrate_accept(
         &self,

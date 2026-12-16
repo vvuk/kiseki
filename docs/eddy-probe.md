@@ -418,17 +418,25 @@ host moves Z up once to the top point (default 5 mm) plus 0.5 mm and
 samples **top down** to exactly 0 in 0.1 mm steps, each height approached
 downward as homing does (lead-screw backlash taken up the same way;
 nothing is commanded below the accepted zero). Each height: settle 50 ms,
-average 100 ms. Then fit, report residuals, write the calibration file
+average 100 ms. Then fit, report residuals, and save the result in the
+config's saved data (`<printer>.saved-data.kdl` beside the top-level
+config, `docs/config.md` "Saved data"): one block under the probe's node,
+replaced on the next calibration, the rest of the file kept, written
 atomically (temporary file fsynced, renamed, directory fsynced). `eddy
-start` checks the directory is writable before the force-moves. During a
+start` checks that the saved data can be written (the directory takes a
+file, an existing file reads as KDL) before the force-moves. During a
 session X/Y motion is refused.
 
-Calibration data: a generated `<printer>.eddy-probe.kdl` next to the
-config, named by the eddy-probe node (`calibration "..."`); the
-hand-written config is never rewritten. It records the chip settings it
-was made with; a calibration whose settings differ from the config's is
-refused, as is a missing one. On `--sim` the probe uses a calibration from
-the simulator's own model and writes to `$TMPDIR`, never next to the
+Calibration data: the saved block (`docs/config.md` "Calibration" under
+"Eddy-current probe") holds the map and the points, a `depends-on` line
+with the chip settings the config writes, and a `settings` line with all
+of them (defaults and a board probe's values too). A changed setting
+skips the block (`depends-on`, a load warning) or leaves it unused (the
+`settings` line, a warning naming both): the probe is then not
+calibrated and Z homing refuses, as with no calibration at all. The
+former `<printer>.eddy-probe.kdl` file is no longer read (a warning when
+one is found; calibrate again). On `--sim` the probe uses a calibration
+from the simulator's own model and saves to `$TMPDIR`, never next to the
 config.
 
 **Temperature drift** (no compensation, user decision 2026-12-01). The
@@ -540,7 +548,7 @@ fault, not a progress fault); once in range the limit is 0.05 mm
 fall the progress check wants against the noise.
 
 Not covered: a numeric reading that moves with the wrong slope (a wrong
-calibration file within the plausible span) is caught only by the
+saved calibration within the plausible span) is caught only by the
 agreement check after the trigger. Plausibility is coarse: one span is a
 guess about where a coil's free-air frequency lies.
 

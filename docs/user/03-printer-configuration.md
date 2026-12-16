@@ -77,8 +77,10 @@ axis "z" {
 ```
 
 Keep your own printer the same way: include an example, give only the
-values you tune, and calibrate there. The eddy probe
-calibration file is named after the top file (`deadender.eddy-probe.kdl`).
+values you tune, and calibrate there. Calibration results are saved
+beside the top file in its saved data (`deadender.saved-data.kdl`),
+loaded after it and its includes; see [the config reference](../config.md)
+"Saved data".
 
 ## A worked example
 

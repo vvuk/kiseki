@@ -73,7 +73,11 @@ pub(crate) const MERGE_RULES: MergeRules = MergeRules {
         (crate::macros::NODE, "param"),
         ("resonance-test", "accel"),
     ],
-    lists: &[("z-tilt", "point"), ("sensor-type", "point")],
+    lists: &[
+        ("z-tilt", "point"),
+        ("sensor-type", "point"),
+        ("calibration", "point"),
+    ],
 };
 
 /// Named node types (identified by type and name when layered).

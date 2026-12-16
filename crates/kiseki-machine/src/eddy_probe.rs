@@ -287,7 +287,7 @@ pub fn approach_progress(
 /// (amplitude-high) is; a frequency is when it lies within one calibrated
 /// span (`f_hi - f_lo`) beyond either end of the calibrated range. Far
 /// outside it (another coil, a wrong `reference-clock`, dividers or
-/// calibration file, a broken coil) the map's heights mean nothing.
+/// saved calibration, a broken coil) the map's heights mean nothing.
 pub fn plausible_start(m: &EddyProbeMeasurement, map: &FreqMap) -> Result<(), String> {
     if m.samples == 0 {
         return Ok(());
@@ -296,7 +296,7 @@ pub fn plausible_start(m: &EddyProbeMeasurement, map: &FreqMap) -> Result<(), St
     let (lo, hi) = (map.f_lo - span, map.f_hi + span);
     if !(lo..=hi).contains(&m.freq) {
         return Err(format!(
-            "the eddy probe reads {:.0} Hz, outside the plausible {lo:.0}..{hi:.0} Hz for its calibration ({:.0}..{:.0} Hz over {:.2}..{:.2} mm): check `reference-clock`, the dividers, the coil and the calibration file",
+            "the eddy probe reads {:.0} Hz, outside the plausible {lo:.0}..{hi:.0} Hz for its calibration ({:.0}..{:.0} Hz over {:.2}..{:.2} mm): check `reference-clock`, the dividers, the coil and the saved calibration (`ks eddy start` again)",
             m.freq, map.f_lo, map.f_hi, map.h_lo, map.h_hi
         ));
     }
@@ -459,7 +459,7 @@ pub struct EddyProbeCalibrationReport {
     pub map: FreqMap,
     /// Fit warnings.
     pub warnings: Vec<String>,
-    /// Where it was written.
+    /// Where it was written: the config's saved data.
     pub file: PathBuf,
 }
 
@@ -576,13 +576,13 @@ impl EddyProbeRt {
         let problem = match &p.calibration_problem {
             None => None,
             Some(kiseki_config::eddy_probe::CalibrationProblem::Missing) => Some(format!(
-                "not calibrated ({} does not exist): run `ks eddy start`",
-                p.calibration_file.display()
+                "not calibrated (no calibration of it in {}, or one skipped because the chip settings changed: see the config warnings): run `ks eddy start`",
+                cfg.saved_data.display()
             )),
-            Some(kiseki_config::eddy_probe::CalibrationProblem::Mismatch { file, config }) => {
+            Some(kiseki_config::eddy_probe::CalibrationProblem::Mismatch { saved, config }) => {
                 Some(format!(
-                    "the calibration {} was made with other chip settings (file: {file}; config: {config}): run `ks eddy start` again",
-                    p.calibration_file.display()
+                    "the calibration in {} was made with other chip settings (saved: {saved}; config: {config}): run `ks eddy start` again",
+                    cfg.saved_data.display()
                 ))
             }
         };
@@ -911,7 +911,8 @@ impl Inner {
                 "eddy probe calibration: bad height".into(),
             ));
         }
-        check_writable(&p.cfg.calibration_file).map_err(MachineError::Refused)?;
+        kiseki_config::saved_data::check_writable(&self.cfg.saved_data)
+            .map_err(|e| MachineError::Refused(format!("eddy probe calibration: {e}")))?;
         let cur = self.toolhead()?;
         let k = self.cfg.kinematics;
         self.move_toolhead(
@@ -1053,9 +1054,9 @@ impl Inner {
         }
         let (map, warnings) =
             FreqMap::fit(&points, p.cfg.settings()).map_err(MachineError::EddyProbe)?;
-        let file = p.cfg.calibration_file.clone();
-        write_atomic(&file, &map.to_kdl(&p.cfg.name))
-            .map_err(|e| MachineError::EddyProbe(format!("writing {}: {e}", file.display())))?;
+        let file = self.cfg.saved_data.clone();
+        kiseki_config::saved_data::save(&file, &map.saved_block(&p.cfg))
+            .map_err(|e| MachineError::EddyProbe(format!("saving the calibration: {e}")))?;
         if let Some(pr) = self.eddy_probe.as_mut() {
             pr.map = Some(map.clone());
             pr.problem = None;
@@ -1778,53 +1779,6 @@ impl Inner {
 /// the full travel.
 const HOMED_BOUND_ADVICE: &str = "either the eddy probe does not see the bed (every reading far: too much `drive-current`, another sheet, a hot bed, a moved coil, no metal under the coil) or the known Z is wrong (lost steps, the bed or the coil moved). To home over the full travel: release the motors (Z becomes unhomed), check the eddy probe near the bed with `eddy probe` (a numeric height, not far), then home Z";
 
-/// Can a calibration file be written at `path`? Checked at
-/// `eddy.start`, so a read-only directory is reported before
-/// the force-move and the sweep, not after.
-fn check_writable(path: &std::path::Path) -> Result<(), String> {
-    let dir = match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let eddy_probe = dir.join(".kiseki-write-test.tmp");
-    let r = std::fs::File::create(&eddy_probe).map(|_| ());
-    let _ = std::fs::remove_file(&eddy_probe);
-    r.map_err(|e| {
-        format!(
-            "eddy probe calibration: cannot write the calibration file in {} ({e}): make the directory writable or set `calibration` to a writable path",
-            dir.display()
-        )
-    })
-}
-
-/// Write `text` to `path` atomically: a temporary file in the same
-/// directory, written and fsynced, renamed over it, then the directory
-/// fsynced (the rename is durable). The temporary file is removed on any
-/// error.
-fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let tmp = path.with_extension("kdl.tmp");
-    let r = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return r;
-    }
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        // Directory fsync (Unix); where a directory cannot be opened this
-        // is best effort.
-        if let Ok(d) = std::fs::File::open(dir) {
-            d.sync_all()?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -2033,23 +1987,6 @@ mod tests {
         assert_eq!(stream_decimate(1.0 / 250.0), 1);
         assert_eq!(stream_decimate(1.0 / 500.0), 2);
         assert_eq!(stream_decimate(1.0 / 1000.0), 4);
-    }
-
-    #[test]
-    fn atomic_write_and_read_only_directory() {
-        let dir = std::env::temp_dir().join(format!("kiseki-probe-atomic-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("p.eddy-probe.kdl");
-        write_atomic(&f, "a").unwrap();
-        write_atomic(&f, "b").unwrap();
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), "b");
-        assert!(!f.with_extension("kdl.tmp").exists());
-        assert!(check_writable(&f).is_ok());
-        let missing = dir.join("no/such/dir/p.eddy-probe.kdl");
-        let e = check_writable(&missing).unwrap_err();
-        assert!(e.contains("cannot write"), "{e}");
-        assert!(write_atomic(&missing, "x").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

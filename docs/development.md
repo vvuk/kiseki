@@ -553,8 +553,8 @@ out; `--dry-run` builds nothing but the firmware images (it implies
 
 **Files written on the host.** A deploy replaces `configs/` wholesale. A
 file under `current/configs/` that the tree does not have (written on the
-host: the eddy probe's `<printer>.eddy-probe.kdl` calibration, written next
-to the config by default) is carried into the new deploy, and the deploy
+host: the saved data `<printer>.saved-data.kdl` with the calibrations,
+written next to the config) is carried into the new deploy, and the deploy
 lists it. A file the tree also has, changed on the host since the last
 deploy shipped it (told by `CONFIGS.sha256`) and different from the tree's
 version, is a host edit: the deploy refuses and lists those files; copy
@@ -582,7 +582,7 @@ the firmware source into `target/release-package/kiseki-<id>-<TARGET>.tar.gz`
 (`<id>` as a deploy's). The host crates under `crates/` are the path
 packages of `cargo metadata` in `fw/` (no hand-kept list), the root
 `Cargo.toml` comes along for their inherited fields, and only files jj
-tracks are copied (no `fw/target`, no calibration files). `cargo vendor`
+tracks are copied (no `fw/target`, no saved data). `cargo vendor`
 runs in the staged `fw/` and its source replacement goes into the staged
 package root's `.cargo/config.toml` with `directory = "fw/vendor"`;
 `fw/` stays as in the checkout, so the firmware source id in the saved

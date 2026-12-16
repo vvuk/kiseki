@@ -213,7 +213,8 @@ from a stationary averaged reading.
 **Calibration** is a guided procedure. The user moves the nozzle down to
 the bed with `force-move`. The machine then lifts to the top of the
 calibration range, samples the frequency at every height on the way down,
-fits the map and writes `<printer>.eddy-probe.kdl` beside the config. The
+fits the map and saves it in the config's saved data
+(`<printer>.saved-data.kdl`, `kiseki_config::saved_data::save`). The
 daemon runs this as a session of `eddy.*` requests
 ([chapter 9](09-host.md)).
 

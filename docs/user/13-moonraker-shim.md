@@ -141,8 +141,9 @@ G-code is in [Supported G-code](08-supported-gcode.md), not in that list.
 The **printer config files** are served read-only under the front end's
 "configuration" page: the `.kdl` file the daemon loaded and the files it
 includes, to look at and to download. **They cannot be edited from the
-front end** — Kiseki has no `SAVE_CONFIG`, and the daemon never writes
-its own config. Edit the file on the printer's host and press the front
+front end** — Kiseki has no `SAVE_CONFIG`; the daemon writes only its
+saved data (calibration results, `<printer>.saved-data.kdl`), which the
+page does not list. Edit the file on the printer's host and press the front
 end's "restart" (which reloads the config).
 
 **Cancelling one object of a print** works: the objects a sliced file

@@ -359,8 +359,8 @@ fn eddy_probe_point_refusals_before_motion() {
     // Not calibrated (Z can not be homed without a calibration, so this
     // refusal is the first one met).
     let mut cfg = ender("refuse-uncal", |t| t);
+    let _ = std::fs::remove_file(&cfg.saved_data);
     let p = cfg.eddy_probe.as_mut().unwrap();
-    let _ = std::fs::remove_file(&p.calibration_file);
     p.calibration = None;
     let (m, sim) = bring_up(
         &cfg,

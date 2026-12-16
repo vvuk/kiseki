@@ -34,8 +34,8 @@ fn root() -> PathBuf {
 
 static DIRS: AtomicU32 = AtomicU32::new(0);
 
-/// The Ender 3 example copied into `dir` (so its calibration file,
-/// `printer.eddy-probe.kdl`, is written there), loaded as the daemon's
+/// The Ender 3 example copied into `dir` (so its saved data,
+/// `printer.saved-data.kdl`, is written there), loaded as the daemon's
 /// loader would: no calibration at first.
 fn load(dir: &Path) -> Result<PrinterConfig, Vec<String>> {
     PrinterConfig::load(
@@ -76,7 +76,7 @@ impl Rig {
         std::fs::write(dir.join("printer.kdl"), edit(text)).unwrap();
         let cfg = load(&dir).unwrap();
         let p = cfg.eddy_probe.as_ref().unwrap();
-        assert!(p.calibration.is_none() && p.calibration_file.starts_with(&dir));
+        assert!(p.calibration.is_none() && cfg.saved_data.starts_with(&dir));
         let clock = kiseki_time::World::new(seed);
         let (source, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
@@ -123,7 +123,7 @@ impl Rig {
     }
 
     fn cal_file(&self) -> PathBuf {
-        self.dir.join("printer.eddy-probe.kdl")
+        self.dir.join("printer.saved-data.kdl")
     }
 }
 

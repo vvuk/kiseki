@@ -15,9 +15,9 @@
 // part-cooling fan during a print have not run on hardware.
 //
 // Images: `cargo fw build configs/printers/ender3-skr-mini-eddy.kdl
-// --device main` and `--device eddy`. Eddy calibration:
-// `ender3-skr-mini-eddy.eddy-probe.kdl` beside this file (generated,
-// not committed).
+// --device main` and `--device eddy`. Eddy calibration: saved in
+// `<stem>.saved-data.kdl` beside the top-level config (`ks eddy start`,
+// then `accept`; not committed).
 //
 // Z: belt-driven through a geared motor; it drops when the motor is not
 // energised (the end of a `ks-printer` one-shot, `disable`, 5 s after
@@ -174,7 +174,7 @@ eddy-probe "probe" from="eddy:LDC" bus="ldc-i2c" {
     // Coil centre minus nozzle, mm (user-stated 2026-12-02).
     offset x=-40 y=-10
     home-trigger-height 2
-    // Where the COIL goes for `eddy-probe-calibrate` (the nozzle goes to
+    // Where the COIL goes for `ks eddy start` (the nozzle goes to
     // this minus `offset`); the same spot as the Z homing `xy-position`
     // above, so the calibration made there stays valid when that line is
     // removed to home in place.

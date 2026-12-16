@@ -515,8 +515,8 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   so its values win (user, 2026-12-15). Every calibration writes its
   result there, the eddy probe calibration included (it moves out of
   its own file and loader); saved-data may use `remove` like any layer.
-  A user never has to edit it, but may (user, 2026-12-15). Not built
-  (K-422).
+  A user never has to edit it, but may (user, 2026-12-15). Built with
+  the eddy calibration (K-864); the other calibrations follow (K-422).
 - `depends-on <path> [{ <values> }]`, in any layer of any file: the
   enclosing block (the node whose children include it) is skipped with
   a warning (with a did-you-mean) unless the node at `<path>` exists in
@@ -530,7 +530,7 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   its inputs this way should. Skipped blocks stay in the file (a way to
   fix them comes later); a skipped calibration leaves the defaults in
   force. The config docs explain the order rule (user, 2026-12-15).
-  Not built (K-422).
+  Built (K-864).
 - Web front end: Svelte 5, TypeScript and Vite in one project (user,
   2026-11-28).
 

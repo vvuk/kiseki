@@ -903,7 +903,8 @@ lag, regress the temperature rate (over 4 s strides) on the duty seen
 through that first-order lag, `T − Tamb` and `f·(T − Tamb)` by least
 squares; the lag with the smallest residual wins (for a block + sensor
 plant this equation is exact). Result printed as the `control "model"`
-block to paste into the config (the host never rewrites config files);
+block to paste into the config (the heater fit does not save into the
+saved data yet: a later slice of K-422);
 on the simulated hotend it recovers gain, τ, lag and fan loss within
 about 5 %. Roadmap: K-37.
 

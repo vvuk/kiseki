@@ -22,7 +22,7 @@ Examples:
 | `configs/printers/ender3-skr-mini-eddy.kdl` | the Ender 3 that runs on hardware: SKR Mini E3 V3.0 and a BTT Eddy USB, both on USB |
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture: cartesian, SKR Mini E3 V3.0 on USB, eddy probe on the SKR's EXP1 |
 | `configs/printers/trident-manta-ebb36.kdl` | the Voron Trident: Manta M8P V2.0 (H723, CM5) on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, X and Y homed sensorless. Its header lists what format 1 cannot express yet (the second toolhead, neopixels on the H723, CAN through the Manta) |
-| `configs/machines/deadender.kdl`, `configs/machines/bigfoot.kdl` | the owner's Ender 3 and Trident: each `include`s the representative config above and sets the values specific to that machine (device ids, probe offsets and Z homing position, eddy tuning, probing tolerances). Calibrations and tuning from hardware tests go here, so the tested configs stay fixed; only a load check reads them |
+| `configs/machines/deadender.kdl`, `configs/machines/bigfoot.kdl` | the owner's Ender 3 and Trident: each `include`s the representative config above and sets the values specific to that machine (device ids, probe offsets and Z homing position, eddy tuning, probing tolerances). Tuning from hardware tests goes here, so the tested configs stay fixed (saved data beside them is git-ignored); only a load check reads them |
 | `configs/sim/trident-manta-extras.kdl` | test fixture: `include`s the Trident config and adds outputs and sensors that are not on the real printer (bound fans, the `chamber` and `bay` sensors, a case light) for the simulator tests; `configs/sim/trident-chamber-heat.kdl` adds a third heater on top |
 | `configs/sim/trident-eddy.kdl` | test fixture: the Trident config with an eddy probe (LDC1612 on the EBB36's I2C header, 20 mm behind the nozzle) as the Z endstop instead of its switch probe, `probing { scan-height 3 }` and a `z-tilt` sized for the reading window: Z tilt with the eddy probe on the simulator (not a hardware config) |
 | `configs/sim/corexy-4z-ebb36.kdl` | CoreXY, four Z motors on a simulator-only 7-port mainboard (`configs/sim/kiseki-sim-mainboard`), Z probe on the EBB36's `Probe` header on CAN |
@@ -273,11 +273,10 @@ remove stepper "z3"
   kind (`kinematics "cartesian"`). Checks about a node as a whole (two
   buses on the same wires, one accelerometer per device) stay at the
   node's first definition. A relative path (a macro's `gcode file=`, a
-  plugin's `path=`) is relative to the file that wrote it; the eddy
-  probe's `calibration` file is the exception: it lives next to the top
-  config.
-* Warnings of the layering (a `remove` of the file's own node) are shown
-  by `ks-printer check` and the daemon; `cargo fw` does not print them.
+  plugin's `path=`) is relative to the file that wrote it.
+* Warnings of the layering (a `remove` of the file's own node, a block
+  skipped by `depends-on`) are shown by `ks-printer check` and the
+  daemon; `cargo fw` does not print them.
 * `ks-printer check --effective` prints the merged config (K-807): the
   merged tree as KDL, every line ending in `// file:line` of the node and,
   when they differ, of each argument or property written elsewhere
@@ -288,11 +287,83 @@ remove stepper "z3"
   loads to the same typed config when saved beside the top file (tested
   for every config under `configs/`): a relative `path=` / `gcode file=`
   written in an included file in another directory is rewritten relative
-  to the top file's directory, and the header names the eddy probe's
-  default calibration file, which follows the file name. A top-level
-  `remove` leaves no trace in the output. `ks-device board check
+  to the top file's directory. The saved data is merged in as the last
+  layer (the header names it); `depends-on` lines and the blocks they
+  skipped are not in the text. A top-level `remove` leaves no trace in
+  the output. `ks-device board check
   --effective` does the same for a board file and its `based-on` chain
   (`Board::effective`); the renderer is `kiseki_kdl::effective`.
+
+**Saved data** (user decisions 2026-12-15, K-864). For the top-level
+config `<stem>.kdl` (the file `--config` names), `<stem>.saved-data.kdl`
+beside it is loaded when it exists, as the last layer: after the top file
+and all its includes, so its values win. It is an ordinary layer (it
+needs `format-version 1`, may `remove`, is checked and diagnosed like any
+file) except that it takes no `include`; an included file's own
+`.saved-data.kdl` is not read. A file with no nodes (empty, or only comments)
+counts as missing. Every calibration writes its result there
+(today the eddy probe's, "Eddy-current probe" below); you never have to
+edit it, but may. Code: `crates/kiseki-config/src/saved_data.rs`.
+
+* A result is one block: a top-level node of the config holding
+  `depends-on` lines and the result's own children, e.g.
+  `eddy-probe "eddy" { depends-on eddy-probe "eddy" { drive-current 15 };
+  calibration { ... } }`. Saving a result replaces the block with the
+  same node (type, and name for a named type) and the same result
+  children (their types, `depends-on` aside); with none it is appended,
+  and a missing file is created with a short header. When a user copied
+  a block, the first is replaced and the later copies deleted (they would
+  override it). The rest of the file stays byte for byte (its comments,
+  layout, other blocks and a user's own lines; the comments above the
+  replaced block stay too): the text is edited at the block's position.
+  The write is atomic (a temporary file, fsync, rename, directory fsync).
+  A file that is not valid KDL is never overwritten: the calibration is
+  refused before it runs.
+* Under `--sim` results go to `$TMPDIR/kiseki-sim-<stem>.saved-data.kdl`,
+  never beside the real config (the real one is still read).
+* Saved data is a host file next to the config: it is not committed for
+  the configs in this repository (`.gitignore`).
+
+**`depends-on`** (user decisions 2026-12-15). `depends-on <path> [{
+<values> }]` inside a block, in any layer of any file (printer configs
+and board files alike), guards that block, the node whose children
+include it:
+
+* The block is used only when the node at `<path>` exists in the merged
+  tree before the block applies, and, when a child block is given, has
+  the values it names. Otherwise the whole block (its properties too) is
+  skipped with a warning at the `depends-on` line (with a did-you-mean
+  for a misspelt type or name, or the value found), and the result so far
+  stays as it was. A skipped block stays in the file; a skipped
+  calibration leaves the defaults in force (a skipped eddy calibration:
+  the probe is not calibrated, Z homing refuses).
+* `<path>` is always the full path from the top, type and key pairs:
+  `depends-on extruder "e0" nozzle`, `depends-on device "main" jumper
+  "X-DIAG"`, also inside a nested block. A word after a named type (or a
+  keyed child, list above) is its name; every other word is a type.
+* Values: each child of the `depends-on` block must match the child of
+  that type (and key) at the path: its arguments when it gives any (all
+  of them), each property it gives, its own block the same way. Only what
+  it names is checked (`depends-on eddy-probe "probe" { drive-current 15
+  }` does not look at the probe's other values). Numbers compare by value
+  (`15` matches `15.0`). The arguments and properties on the node's own
+  line (`kinematics "corexy"`, a probe's `bus=`) are not its children
+  and cannot be named. A value the config does not write (a default,
+  a board probe's) is not in the merged tree and cannot be named: a
+  result records those another way (the eddy calibration's `settings`
+  line).
+* The `depends-on` lines are removed by the merge: the typed config
+  never sees them. Several `depends-on` lines in one block must all hold.
+  At the top level of a file, with properties, or without a path it is
+  an error.
+* **Order.** "Before the block applies" means the layers below (the
+  includes, for saved data the whole config) and what this file wrote
+  above the block, in the node being merged into too. In a user's own
+  files this is the include order: a block in an included `a.kdl` that
+  depends on a node which a later include `b.kdl`, or the including file,
+  defines is skipped, since that node is not there yet when `a.kdl` is
+  merged. Put the `depends-on` in the file that comes after the node it
+  names (saved data always does).
 
 ### Kinematics and steppers
 
@@ -1193,8 +1264,8 @@ device).
 
 A switch probe is a Z `endstop "<device>:<input>"` plus `probe-offset`;
 everything specific to the LDC1612 probe is spelled `eddy-probe` (the
-node, `endstop eddy-probe=`, the calibration file
-`<config stem>.eddy-probe.kdl`, `ks eddy status|start|accept|abort`; the
+node, `endstop eddy-probe=`, its calibration saved in the config's saved
+data, `ks eddy status|start|accept|abort`; the
 old spellings `probe`, `endstop probe=` are refused naming the new ones).
 Z has one endstop, so a printer with both kinds homes, meshes and tilts
 with its Z endstop's kind. Design and procedure:
@@ -1221,7 +1292,6 @@ eddy-probe "eddy" bus="probe" {
     home-max-approach 50    // mm, 1..1000, optional: tighter bound on the approach with Z unhomed
     calibration-xy 117.5 117.5   // COIL X/Y of the calibration (default: Z homing xy-position)
     far-flags "amplitude-high"   // chip flags read as "far" (default; `far-flags` alone: all fatal)
-    calibration "ender3-skr-mini-test-fixture.eddy-probe.kdl"   // default `<config stem>.eddy-probe.kdl`
     calibrate { height 5; step 0.1; settle-ms 50; dwell-ms 100; speed 2; }  // defaults
 }
 axis "z" {
@@ -1310,15 +1380,46 @@ stepper "y" motor="main:Y" { driver bus="drivers"; }   // a soldered TMC5160
   { height }`; `home-max-approach` above `home-trigger-height`
   ([eddy-probe.md](eddy-probe.md) "Approach bounds").
 
-#### Calibration file
+#### Calibration
 
-Written atomically by the calibration run; never hand-written, never
-committed (`/printers/*.eddy-probe.kdl` is ignored). One
-`eddy-probe-calibration "<eddy-probe>" format-version=1` node: `settings`,
-`frequency-range`, `height-range`, `coefficients` (Chebyshev, degree 9),
-`rms`, `max-residual`, `points`. Loaded with the config: missing means not
-calibrated (Z homing refuses); made with other chip settings is a warning
-and Z homing refuses until re-run; damaged is a load error.
+Saved by the calibration run (`ks eddy start`, then `accept`) in the
+config's saved data (`<stem>.saved-data.kdl`, "Saved data" above),
+never hand-written; the configs in this repository commit none. The
+block:
+
+```kdl
+eddy-probe "eddy" {
+    depends-on eddy-probe "eddy" {           // the chip settings the config writes
+        chip "ldc1612" address=42 channel=0
+        reference-clock "external" hz=12000000
+        drive-current 15
+    }
+    calibration {
+        settings "ldc1612 address=0x2a channel=0 clock=external hz=12000000 fin-divider=2 fref-divider=1 drive-current=15 rcount=3000"
+        frequency-range 3004980.1 3062101.7  // Hz
+        height-range 0.0 5.0                 // mm
+        coefficients 2.5 1.9 ...             // Chebyshev, degree 9 (10 values)
+        rms 0.0009                           // fit residuals, mm
+        max-residual 0.0025
+        point 0.0 3062101.7                  // the calibration points: height mm, frequency Hz
+        point 0.1 3059876.2
+    }
+}
+```
+
+`depends-on` records the chip settings of `chip`, `reference-clock`,
+`fin-divider`, `fref-divider`, `drive-current` and `sample-rate` that the
+config writes, as merged: change one and the block is skipped with a
+warning (not calibrated, Z homing refuses until the run is repeated). The
+`settings` line records all of them with their defaults and a board
+probe's values (`from=`); a calibration whose `settings` differ from the
+config's is not used either, with a warning naming both. Missing means
+not calibrated; a damaged block (a value missing or not a number, a map
+that is not monotonic) is a load error at its line. The `point`s are a
+list (a layer's set replaces the one below). The former
+`<stem>.eddy-probe.kdl` file and the `calibration "<file>"` option are
+gone (K-864): the option is an error, and an old file beside the config
+gets a warning that it is no longer read; calibrate again.
 
 ## Macros
 
@@ -1410,8 +1511,8 @@ macros, with `plugin` set.
 
 Conditionals and configuring through the API are design only
 ([extensions-proposal.md](proposals/extensions-proposal.md) section 4.9).
-Saved data is decided but not built (K-422): `<stem>.saved-data.kdl`
-beside the top-level config, always loaded last
-([decisions.md](decisions.md) "Host daemon and binaries").
+Saved data holds only the eddy probe calibration so far; the other
+calibrations (heater model fit, input shaper, probe offsets) are later
+slices of K-422.
 There is no compatibility with Klipper's `printer.cfg`.
 

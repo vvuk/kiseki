@@ -211,7 +211,8 @@ i2c-bus "ldc-i2c" from="toolhead:I2C2" {
 // past 6 MHz near the bed (crankyfrank, 2026-12-10), so FIN divider 2
 // (f_IN < f_REF / 4 = 3 MHz, the sensor below 6 MHz) pinned DATA at 2^26
 // close to the bed. The rest are Kiseki's (same as ender3-skr-mini-eddy.kdl).
-// The calibration file is per machine (`eddy-probe-calibrate`).
+// The calibration is per machine: saved in `<stem>.saved-data.kdl` beside
+// the top-level config (`ks eddy start`, then `accept`).
 eddy-probe "probe" bus="ldc-i2c" {
     chip "ldc1612" address=0x2a channel=0
     reference-clock "external" hz=12_000_000
@@ -223,7 +224,7 @@ eddy-probe "probe" bus="ldc-i2c" {
     // Coil minus nozzle, mm.
     offset x=-19.8 y=-0.75
     home-trigger-height 2
-    // Where the COIL goes for `eddy-probe-calibrate`: the same spot as the
+    // Where the COIL goes for `ks eddy start`: the same spot as the
     // Z homing `xy-position` (nozzle at 75, 75).
     calibration-xy 55.2 74.25
     far-flags "amplitude-high"

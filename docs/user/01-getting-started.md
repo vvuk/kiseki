@@ -126,8 +126,9 @@ Things to know:
   deploy, the deploy stops and lists the files. Copy the change back into
   your tree, or pass `--overwrite-host-edits`, which keeps the edited file
   beside the new one as `<file>.host-edit-<old version>`.
-* Files that exist only on the printer's computer, such as the eddy
-  probe's calibration file, are carried into the new deploy.
+* Files that exist only on the printer's computer, such as the saved
+  data with the eddy probe's calibration (`<printer>.saved-data.kdl`),
+  are carried into the new deploy.
 
 `scripts/deploy.sh --help` lists the other switches. The host asks for
 real-time priority for some of its threads; to grant it, see "Real-time

@@ -711,18 +711,16 @@ fn load_config(
         if !sim {
             return cfg;
         }
-        // The simulator's eddy probe is not the machine's: its calibration
-        // comes from the simulator's model, and a calibration run
-        // here never writes the real machine's file.
-        if let Some(p) = cfg.eddy_probe.as_mut() {
-            let name = p
-                .calibration_file
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("printer.eddy-probe.kdl")
-                .to_string();
-            p.calibration_file = std::env::temp_dir().join(format!("kiseki-sim-{name}"));
-        }
+        // The simulator is not the machine: its eddy probe calibration
+        // comes from the simulator's model, and a calibration run here
+        // never writes the real machine's saved data.
+        let name = cfg
+            .saved_data
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("printer.saved-data.kdl")
+            .to_string();
+        cfg.saved_data = std::env::temp_dir().join(format!("kiseki-sim-{name}"));
         kiseki_machine::sim::with_model_calibration(cfg)
     })
 }
@@ -2549,8 +2547,8 @@ mod tests {
         assert_eq!(journal_file(d, false), d.join("job.json"));
     }
 
-    /// Under `--sim` an eddy calibration never writes next to the real
-    /// config: the file is `$TMPDIR/kiseki-sim-<name>` (the CLI's rule);
+    /// Under `--sim` a calibration never writes next to the real config:
+    /// the saved data is `$TMPDIR/kiseki-sim-<name>` (the CLI's rule);
     /// without `--sim` it is the config's own.
     #[test]
     fn the_simulator_writes_its_eddy_calibration_to_the_temp_dir() {
@@ -2559,8 +2557,7 @@ mod tests {
         let file = |sim| {
             load_config(&cfg, &[], &[], sim)
                 .ok()
-                .and_then(|c| c.eddy_probe)
-                .map(|p| p.calibration_file)
+                .map(|c| c.saved_data)
                 .unwrap_or_default()
         };
         let (real, sim) = (file(false), file(true));
