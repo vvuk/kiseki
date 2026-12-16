@@ -777,7 +777,7 @@ deflated, fixed time and mode `0644`, and reads its own zip back under
 the limits. Crate `zip` 9.9.0, `default-features = false`, `deflate`
 (flate2 with zlib-rs, zopfli; pure Rust; `cargo check` passes for
 `aarch64-unknown-linux-gnu` and `aarch64-apple-darwin`, 2026-12-15).
-**`build --printer URL [--token-file FILE] [--out FILE]`** (K-789,
+**`build --printer URL [--token TOKEN|PASSWORD] [--out FILE]`** (K-789,
 proposal 6.4; `daemon.rs`): `GET /api/firmware/request` of the daemon
 (K-788), the answer read with `bundle::read_bytes` and built by the same
 `build_request` of `main.rs` that `build <zip>` runs (source compared
@@ -787,7 +787,8 @@ before cargo; any failure: "nothing was uploaded"); then one `PUT
 refused; any other status explained by `daemon::explain`). Plain HTTP/1.1
 over `TcpStream`, `Connection: close`, socket timeouts (connect 10 s, each
 read or write 90 s, the whole answer 120 s after the request is sent, the name lookup 10 s); `https://` refused; a host is a name or a bracketed IPv6 address (no zone, no whitespace); an interim `1xx` head is skipped, a malformed or repeated `Content-Length` refused; port 8780 by default; the token
-the first line of `--token-file`, trimmed, as `ks monitor`. `--out` keeps
+`--token`, else `KISEKI_TOKEN`, through `kiseki_api::credential` (a
+password hashed, 64 hex characters unchanged; K-920). `--out` keeps
 a copy of the uploaded zip. No input flag (`--config`, `--device`, ...)
 is taken with it.
 **`build --use-remote-builder [--listen-port N]` and `remote-builder --printer

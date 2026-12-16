@@ -152,6 +152,9 @@ error. The whole file is one request; a file over the daemon's request limit is 
         /// The daemon's TCP address.
         #[arg(long, value_name = "ADDR:PORT", default_value = kiseki_api::DEFAULT_ADDR)]
         http: String,
+        /// The API token or password (a port that needs one; default: $KISEKI_TOKEN).
+        #[arg(long, value_name = "TOKEN|PASSWORD")]
+        token: Option<String>,
     },
     /// Delete a file from the daemon's G-code directory.
     Delete {
@@ -457,9 +460,9 @@ pub struct MonitorArgs {
     /// The daemon (or replay) to watch.
     #[arg(long, value_name = "[ws://]HOST:PORT[/PATH]", default_value = kiseki_api::DEFAULT_ADDR)]
     pub url: String,
-    /// The API token, the first line of FILE (a port that needs one).
-    #[arg(long = "token-file", value_name = "FILE")]
-    pub token_file: Option<PathBuf>,
+    /// The API token or password (a port that needs one; default: $KISEKI_TOKEN).
+    #[arg(long, value_name = "TOKEN|PASSWORD")]
+    pub token: Option<String>,
 }
 
 fn finite(v: &str) -> Result<f64, String> {

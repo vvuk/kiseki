@@ -132,7 +132,7 @@ method check (`GET` for the WebSocket, `GET` or `HEAD` for the range):
 | case | answer |
 |---|---|
 | `--no-telemetry` (and a one-shot without `--telemetry`) | `404` `{code: "not-found", message: "telemetry is off (--no-telemetry)"}` |
-| no valid token where one is needed | `401`, as `/api/` |
+| no valid token or password where one is needed | `401`, as `/api/` |
 | `Origin` not the daemon's own (or allowed) | `403` |
 | non-`GET` WebSocket, non-`GET`/`HEAD` range | `405` |
 | 8 feed WebSockets open, or 2 range requests running | `503` `busy` ("too many monitor connections (8)", "too many monitor history requests (2)") |

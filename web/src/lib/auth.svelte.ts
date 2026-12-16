@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The API token of a daemon on the network
-//: the page asks
-// `GET /api/auth` whether it must log in; `POST /api/login` with the token
-// sets an `HttpOnly` cookie that the browser sends with the WebSocket
-// handshake and uploads. The page never keeps the token itself. No answer
+// The API token or password of a daemon on the network: the page asks
+// `GET /api/auth` whether it must log in; `POST /api/login` with the token,
+// or the password's credential (hashed in the page, `credential.ts`, its
+// own chunk: loaded at the first login, not with the main chunk), sets
+// an `HttpOnly` cookie that the browser sends with the WebSocket handshake
+// and uploads. The page never keeps the token or password itself. No answer
 // (any status that is not an auth status, `404` included, or a network
 // error) changes nothing but the problem line: it is asked again with the
 // socket's backoff, forever. One request at a time, each given up after
@@ -159,16 +160,19 @@ export class Auth {
     }, d);
   }
 
-  /** Log in with `token`; `true` when the daemon took it. */
-  async login(token: string): Promise<boolean> {
+  /** Log in with `entered`, a token or the password (hashed before it
+   *  is sent); `true` when the daemon took it. */
+  async login(entered: string): Promise<boolean> {
     this.failure = null;
-    const t = token.trim();
-    if (!t) {
-      this.failure = 'Enter the token.';
+    // Blank: only the characters `credential.ts` drops (ASCII spaces).
+    if (!/[^ \t\n\f\r]/.test(entered)) {
+      this.failure = 'Enter the token or password.';
       return false;
     }
     this.busy = true;
     try {
+      const { credential } = await import('./credential');
+      const t = credential(entered);
       const r = await this.fetchFn(LOGIN_PATH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -176,7 +180,12 @@ export class Auth {
         credentials: 'same-origin',
       });
       if (r.status === 401) {
-        this.failure = 'That token is not valid on this printer.';
+        this.failure = 'That token or password is not valid on this printer.';
+        return false;
+      }
+      if (r.status === 429) {
+        // The daemon slows down wrong guesses (about one a second).
+        this.failure = 'Too many wrong tokens or passwords were tried: wait a few seconds and try again.';
         return false;
       }
       if (!r.ok) {

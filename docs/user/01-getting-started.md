@@ -265,10 +265,17 @@ with the settings given in [Flashing](05-flashing.md#installing-katapult).
    then open `http://127.0.0.1:8780/` there), or put the daemon on the
    network: add `--listen 0.0.0.0` to the `ExecStart` line of
    `~/.config/systemd/user/kiseki.service` (the installer never rewrites
-   an existing unit, so this edit stays), make a token with `ks-printer
-   token add laptop`, then `systemctl --user daemon-reload` and
-   `systemctl --user restart kiseki`, and open `http://<printer
-   address>:8780/` and paste the token. A host name also needs the
+   an existing unit, so this edit stays), set your own password in the
+   printer config (`machine { password "..." }`; until you do it is
+   `kiseki`, and the daemon warns about it; a daemon updated from a
+   version without the password, already on the network with tokens
+   only, accepts `kiseki` too until you set one or `password #false`;
+   while the config does not load, `kiseki` applies whatever it says),
+   then `systemctl --user
+   daemon-reload` and `systemctl --user restart kiseki`, and open
+   `http://<printer address>:8780/` and log in with the password (or an
+   API token of `ks-printer token add --config CONFIG laptop`). A host
+   name also needs the
    address the browser uses: `--allow-origin http://printer.local:8780`
    ([Access](06-running-kiseki.md#access)).
 7. **Calibrate, home and print.** Calibrate the eddy probe if the printer
@@ -276,10 +283,11 @@ with the settings given in [Flashing](05-flashing.md#installing-katapult).
    ([Calibrating the eddy probe](06-running-kiseki.md#calibrating-the-eddy-probe)),
    home ([Homing](06-running-kiseki.md#homing)), then upload and print a
    file ([Printing](06-running-kiseki.md#printing)). To upload: the Files
-   panel of the web page; `curl -H "Authorization: Bearer TOKEN" -T
-   part.gcode http://<printer>:8780/api/files/part.gcode`; or `ks upload
-   part.gcode`, which works only while the port is loopback-only (it
-   cannot send a token yet).
+   panel of the web page; or `ks upload part.gcode`, adding `--http
+   <printer>:8780` with the password or a token in `KISEKI_TOKEN`
+   (`read -rs KISEKI_TOKEN && export KISEKI_TOKEN`; `--token` works too but
+   shows it in the process list) from another computer or on a port that
+   needs a login.
 
 ## Building from source
 

@@ -977,7 +977,49 @@ fn host_loss_timeout(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<HostLossTimeout>
     Some(HostLossTimeout::Millis(ms as u32))
 }
 
-const MACHINE_CHILDREN: &str = "faulted-release-timeout, realtime-priority";
+const MACHINE_CHILDREN: &str = "faulted-release-timeout, realtime-priority, password";
+
+/// `password "TEXT"` or `password #false` (passwords off: API tokens
+/// only). `Some(None)` is off. The text is never put in a message.
+fn password(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<Option<crate::Password>> {
+    shape(ctx, c, 1, &[], false);
+    let help = Some(
+        "write `password \"TEXT\"`, or `password #false` to accept API tokens only (no password)",
+    );
+    let e = arg(ctx, c, 0, "a password or #false")?;
+    match e.value() {
+        KdlValue::Bool(false) => Some(None),
+        KdlValue::String(s) if s.is_empty() => {
+            ctx.err_help(e.span().offset(), "the password is empty", help);
+            None
+        }
+        KdlValue::String(s) if kiseki_api::trim_entry(s) != s => {
+            // Clients drop the spaces around what is entered (ASCII space,
+            // tab, LF, FF, CR: `kiseki_api::ENTRY_SPACE`).
+            ctx.err_help(
+                e.span().offset(),
+                "the password starts or ends with a space",
+                help,
+            );
+            None
+        }
+        KdlValue::String(s) if kiseki_api::is_token_shaped(s) => {
+            // A client sends 64 hex characters unchanged as a token, so
+            // such a password could never log in.
+            ctx.err_help(
+                e.span().offset(),
+                "a password of 64 hex characters looks like an API token: clients would send it unhashed",
+                help,
+            );
+            None
+        }
+        KdlValue::String(s) => Some(Some(crate::Password::new(s))),
+        _ => {
+            ctx.err_help(e.span().offset(), "expected a password or #false", help);
+            None
+        }
+    }
+}
 
 fn machine(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMachine> {
     let mut m = RawMachine::default();
@@ -1027,6 +1069,10 @@ fn machine(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMachine> {
             }
             "realtime-priority" => match child_bool(ctx, c) {
                 Some(b) => m.realtime = Some(b),
+                None => ok = false,
+            },
+            "password" => match password(ctx, c) {
+                Some(p) => m.password = Some(p),
                 None => ok = false,
             },
             _ => {

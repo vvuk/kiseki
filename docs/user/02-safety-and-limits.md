@@ -133,12 +133,15 @@ Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-fl
   separately by a link check that keeps at least 5 KiB of stack. An image
   flashed with `flash --elf` (or a saved image) is not checked again.
 * **Access from the network.** On an address that is not loopback the
-  daemon's port needs an API token for everything, the emergency stop
-  included, and refuses to start without one. The token travels in clear
-  text (no TLS): it keeps out accidents and casual access on a trusted
-  network, not someone watching the traffic. `ks-printer replay`
+  daemon's port needs the printer config's password or an API token for
+  everything, the emergency stop included. The password is `kiseki` until
+  you set your own (the daemon warns while it is); with the password
+  turned off the daemon refuses to start without a token. Both travel in
+  clear text (no TLS; a password as its hash): they keep out accidents
+  and casual access on a trusted network, not someone watching the
+  traffic. `ks-printer replay`
   has no authentication at all. Keep both on loopback where that matters; see
-  [Running Kiseki](06-running-kiseki.md#access). Without a token or a
+  [Running Kiseki](06-running-kiseki.md#access). Without a login or a
   client, the printer is stopped by SIGUSR1, the Unix socket, the
   firmware's own limits and the power switch.
 

@@ -6,8 +6,10 @@ one-shot command (`check`, `run`, `exec`), through the same core.
 `ks` is the daemon's client. `ks-device` is the device-level
 debug tool, which talks to one device without a printer config.
 
-API tokens and extensions are designed but not built
-([`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md)). The object
+Extensions are designed but not built
+([`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md)). The API
+tokens and the password of the TCP port are built
+(`crates/kiseki-printer/src/auth.rs`; [Access](../user/06-running-kiseki.md#access)). The object
 model is built ("State and sessions" below), except extensions
 publishing into it.
 

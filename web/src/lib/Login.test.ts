@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { Auth, type Fetch } from './auth.svelte';
 import Login from './Login.svelte';
+import { credential } from './credential';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 let mounted: object | null = null;
@@ -22,7 +23,7 @@ describe('Login', () => {
     let ok = false;
     const f: Fetch = async (url, init) => {
       if (url === '/api/login') {
-        ok = JSON.parse(init?.body ?? '{}').token === 'good';
+        ok = JSON.parse(init?.body ?? '{}').token === credential('good');
         return { ok, status: ok ? 204 : 401, json: async () => null };
       }
       return { ok: true, status: 200, json: async () => ({ required: true, ok, name: ok ? 'n' : null }) };

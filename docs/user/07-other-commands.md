@@ -179,7 +179,7 @@ ks monitor            # in a second terminal
 |---|---|
 | `ks monitor` | terminal UI of the daemon at `127.0.0.1:8780` |
 | `ks monitor --url HOST:PORT` | another daemon |
-| `ks monitor --token-file FILE` | with an API token (a daemon that needs one; first line of the file) |
+| `ks monitor --token TOKEN\|PASSWORD` | with an API token or the password (a daemon that needs one; without `--token`, `KISEKI_TOKEN`) |
 | `ks monitor --plain` | one line per second instead of the UI |
 | `ks monitor --record run.jsonl.gz` | also record to a file (gzip when the name ends in `.gz`) |
 | `ks-printer replay run.jsonl.gz --speed 4` | serve a recording and the web pages on `127.0.0.1:8780` |

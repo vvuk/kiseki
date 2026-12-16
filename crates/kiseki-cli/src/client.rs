@@ -770,9 +770,20 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
         }
     }
     match &cli.cmd {
-        Cmd::Upload { local, name, http } => {
-            upload(local, name.as_deref(), http, out, &mut || Ok(())).map(|_| EXIT_OK)
-        }
+        Cmd::Upload {
+            local,
+            name,
+            http,
+            token,
+        } => upload(
+            local,
+            name.as_deref(),
+            http,
+            token.as_deref(),
+            out,
+            &mut || Ok(()),
+        )
+        .map(|_| EXIT_OK),
         Cmd::Console => crate::console::main(&sock()?),
         Cmd::Tui => crate::tui::main(cli.socket.as_deref()),
         Cmd::Monitor(m) => crate::monitor_cmd::main(m),
@@ -1250,8 +1261,20 @@ pub fn run(c: &mut Conn, cmd: &Cmd, out: &mut dyn Write, console: bool) -> Res<u
                 writeln!(out, "  {:>10}  {}", x.size, x.name)?;
             }
         }
-        Cmd::Upload { local, name, http } => {
-            upload(local, name.as_deref(), http, out, &mut || c.watch())?;
+        Cmd::Upload {
+            local,
+            name,
+            http,
+            token,
+        } => {
+            upload(
+                local,
+                name.as_deref(),
+                http,
+                token.as_deref(),
+                out,
+                &mut || c.watch(),
+            )?;
         }
         Cmd::Delete { name } => {
             let r: FilesDeleteResult = c.call(
@@ -1636,20 +1659,27 @@ fn encode_name(name: &str) -> String {
 /// tried in turn).
 pub const UPLOAD_CONNECT: Duration = Duration::from_secs(5);
 
-/// `upload LOCAL [NAME] [--http ADDR:PORT]`: one `PUT /api/files/NAME`;
-/// a leading `~` of LOCAL is the home directory. `tick` runs at least
-/// every [`TICK`] while the request waits (the console's watcher: its
-/// keys and screen); only the name lookup (unbounded) and the connect
-/// ([`UPLOAD_CONNECT`] for each address) can hold it longer.
+/// `upload LOCAL [NAME] [--http ADDR:PORT] [--token T]`: one `PUT
+/// /api/files/NAME`, with `Authorization: Bearer` when a token or
+/// password is given (`--token`, else `$KISEKI_TOKEN`; a password is
+/// hashed: [`kiseki_api::credential`]); a leading `~` of LOCAL is the
+/// home directory. `tick` runs at least every [`TICK`] while the request
+/// waits (the console's watcher: its keys and screen); only the name
+/// lookup (unbounded) and the connect ([`UPLOAD_CONNECT`] for each
+/// address) can hold it longer.
 pub(crate) fn upload(
     local: &str,
     name: Option<&str>,
     addr: &str,
+    token: Option<&str>,
     out: &mut dyn Write,
     tick: &mut dyn FnMut() -> Res,
 ) -> Res<UploadResult> {
     use std::io::Read;
     use std::net::ToSocketAddrs as _;
+    let auth = kiseki_api::credential_from_env(token)
+        .map(|c| format!("Authorization: Bearer {c}\r\n"))
+        .unwrap_or_default();
     let name = match name {
         Some(n) => n.to_string(),
         None => Path::new(local)
@@ -1684,7 +1714,7 @@ pub(crate) fn upload(
     };
     write!(
         s,
-        "PUT {}{} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+        "PUT {}{} HTTP/1.1\r\nHost: {addr}\r\n{auth}Content-Length: {len}\r\nConnection: close\r\n\r\n",
         kiseki_api::FILES_PATH,
         encode_name(&name)
     )?;
@@ -2035,6 +2065,70 @@ fn parse_offset<S: AsRef<str>>(rest: &[S]) -> Result<Option<Call>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// K-889, K-920: `upload --token` sends `Authorization: Bearer`, a
+    /// password hashed, a 64-hex token unchanged.
+    #[test]
+    #[allow(clippy::disallowed_methods, clippy::unwrap_used)] // a real socket's helper thread
+    fn upload_sends_the_token_or_the_password_s_credential() {
+        use std::io::{BufRead, BufReader, Read};
+        let dir = std::env::temp_dir().join(format!("kiseki-cli-upload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.gcode");
+        std::fs::write(&f, "G28\n").unwrap();
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        for (given, want) in [
+            ("kiseki", kiseki_api::password_credential("kiseki")),
+            (token, token.to_string()),
+        ] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap().to_string();
+            let j = std::thread::spawn(move || {
+                let (s, _) = l.accept().unwrap();
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut auth = None;
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.strip_prefix("Authorization: Bearer ") {
+                        auth = Some(v.to_string());
+                    }
+                    if let Some(v) = line.strip_prefix("Content-Length: ") {
+                        len = v.parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let b = r#"{"name":"a.gcode","size":4,"replaced":false}"#;
+                let mut s = s;
+                write!(
+                    s,
+                    "HTTP/1.1 201 Created\r\nContent-Length: {}\r\n\r\n{b}",
+                    b.len()
+                )
+                .unwrap();
+                auth
+            });
+            let mut out = Vec::new();
+            let u = upload(
+                f.to_str().unwrap(),
+                None,
+                &addr,
+                Some(given),
+                &mut out,
+                &mut || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(u.name, "a.gcode");
+            assert_eq!(j.join().unwrap().as_deref(), Some(want.as_str()), "{given}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Audit finding 18: one-shot output is escaped line by line, newlines
     /// kept, a partial last line written at the drop.

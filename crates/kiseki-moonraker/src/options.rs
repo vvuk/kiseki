@@ -53,9 +53,10 @@ pub struct Cli {
     /// The daemon's TCP port, which uploads go through.
     #[arg(long = "daemon-http", value_name = "ADDR:PORT", default_value = kiseki_api::DEFAULT_ADDR)]
     pub daemon_http: String,
-    /// A file holding one API token of the daemon, if it needs one.
-    #[arg(long = "daemon-token-file", value_name = "PATH")]
-    pub daemon_token_file: Option<PathBuf>,
+    /// The daemon's API token or password, if it needs one (default:
+    /// $KISEKI_TOKEN). A password is hashed before it is sent.
+    #[arg(long = "daemon-token", value_name = "TOKEN|PASSWORD")]
+    pub daemon_token: Option<String>,
     /// A client address or range allowed to use the API (repeatable).
     #[arg(long, value_name = "CIDR", value_parser = Cidr::parse)]
     pub trusted: Vec<Cidr>,
@@ -86,7 +87,7 @@ impl Cli {
             listen: kiseki_api::listen_addr(&self.listen, DEFAULT_PORT),
             socket: self.socket.or_else(kiseki_api::default_socket),
             daemon_http: self.daemon_http,
-            daemon_token_file: self.daemon_token_file,
+            daemon_token: kiseki_api::credential_from_env(self.daemon_token.as_deref()),
             trusted: self.trusted,
             cors: self.cors,
             disable_web_auth: self.disable_web_auth,
@@ -208,8 +209,9 @@ pub struct Options {
     pub socket: Option<PathBuf>,
     /// The daemon's TCP address (uploads go through its HTTP port).
     pub daemon_http: String,
-    /// A file holding one API token of the daemon.
-    pub daemon_token_file: Option<PathBuf>,
+    /// The credential sent to the daemon: a token, or a password's hash
+    /// ([`kiseki_api::credential`]).
+    pub daemon_token: Option<String>,
     /// Client addresses allowed (loopback is always allowed).
     pub trusted: Vec<Cidr>,
     /// Browser origins allowed.
@@ -228,7 +230,7 @@ impl Default for Options {
             listen: DEFAULT_LISTEN.into(),
             socket: kiseki_api::default_socket(),
             daemon_http: kiseki_api::DEFAULT_ADDR.into(),
-            daemon_token_file: None,
+            daemon_token: None,
             trusted: Vec::new(),
             cors: Vec::new(),
             disable_web_auth: false,
@@ -530,8 +532,8 @@ mod tests {
             "/run/k.sock",
             "--daemon-http",
             "10.0.0.2:8780",
-            "--daemon-token-file",
-            "/etc/ks/tokens",
+            "--daemon-token",
+            "kiseki",
             "--trusted",
             "10.0.0.0/8",
             "--trusted",
@@ -548,7 +550,11 @@ mod tests {
         .expect("accepted");
         assert_eq!(o.listen, "0.0.0.0:7000");
         assert_eq!(o.daemon_http, "10.0.0.2:8780");
-        assert_eq!(o.daemon_token_file, Some(PathBuf::from("/etc/ks/tokens")));
+        // A password, hashed; a token would pass unchanged.
+        assert_eq!(
+            o.daemon_token,
+            Some(kiseki_api::password_credential("kiseki"))
+        );
         assert_eq!(o.trusted.len(), 2);
         assert_eq!(o.cors, vec!["http://pi.local", "*.example.com"]);
         assert_eq!(o.static_dir, Some(PathBuf::from("/srv/fluidd")));

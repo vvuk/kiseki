@@ -801,6 +801,18 @@ fn run(o: Opts) -> Result<i32, String> {
     // The API tokens: checked before anything runs, so a port that needs
     // one and has none never starts a bring-up.
     let tokens = kiseki_printer::auth::Tokens::open(&kiseki_printer::auth::token_file(&data));
+    // The password of the printer config. A config that does not load at
+    // start gives the default one, even if it sets its own or turns the
+    // password off (user decision 2026-12-16, K-920: a broken config must
+    // not lock the user out of a daemon on the network; the startup line
+    // says so). Every later config load sets it again; a failed reload
+    // keeps it.
+    let default_password = kiseki_config::MachineConfig::default().password;
+    let (password, password_unread) = match &config {
+        Ok(c) => (c.machine.password.clone(), false),
+        Err(_) => (default_password, true),
+    };
+    tokens.init_password(password.as_ref().map(kiseki_config::Password::credential));
     if let Some(l) = &o.listen
         && !o.disable_token
         && token_required(l, o.require_token)
@@ -930,11 +942,21 @@ fn run(o: Opts) -> Result<i32, String> {
         // Bring-up once: a failure ends the run (exit 3).
         dopts.retry = None;
     } else {
+        let tokens = tokens.clone();
         dopts.reload = Some(Box::new(move || {
             let r = load();
             match &r {
+                // A config that does not load keeps the password it had.
                 Err(e) => show_diagnostics(&e.0, kiseki_term::Level::Error),
-                Ok(c) => show_diagnostics(&c.warnings, kiseki_term::Level::Warning),
+                Ok(c) => {
+                    show_diagnostics(&c.warnings, kiseki_term::Level::Warning);
+                    tokens.set_password(
+                        c.machine
+                            .password
+                            .as_ref()
+                            .map(kiseki_config::Password::credential),
+                    );
+                }
             }
             r.map_err(|e| diagnostic_lines(&e))
         }));
@@ -1254,10 +1276,23 @@ fn run(o: Opts) -> Result<i32, String> {
     if let Some(a) = srv.tcp_addr() {
         if srv.token_required() {
             errln!(
-                "API token required on {a}: {} in {} (no TLS: keep it on a trusted network)",
+                "API token or password required on {a}: {} token(s) in {}, password {} (no TLS: keep it on a trusted network)",
                 tokens.count(),
-                tokens.path().display()
+                tokens.path().display(),
+                if tokens.has_password() { "on" } else { "off" }
             );
+            if let Some(e) = tokens.error() {
+                errln!("{}", kiseki_term::notice(format!("api tokens: {e}")));
+            }
+            if password
+                .as_ref()
+                .is_some_and(kiseki_config::Password::is_default)
+            {
+                let w =
+                    kiseki_printer::auth::default_password_warning(&a.to_string(), password_unread);
+                errln!("{}", kiseki_term::notice(&w));
+                daemon.handle().note(kiseki_api::Level::Warn, w);
+            }
         } else if o.disable_token {
             errln!(
                 "{}",

@@ -513,6 +513,90 @@ fn removing_a_token_closes_its_live_connections() {
     std::fs::remove_dir_all(&b).unwrap();
 }
 
+/// The printer config's password (K-920): its credential opens the port as
+/// one more token named `(password)` (Bearer and login), the plain text
+/// does not, a port needing a token starts with only the password, and
+/// turning the password off (a config reload) closes its connections and
+/// refuses it. A file token named `password` is another credential: the
+/// password's change leaves its connection open (review finding 3).
+#[test]
+fn the_password_is_one_more_token() {
+    let b = base("password");
+    let d = daemon(&b);
+    let file = auth::token_file(&b);
+    let cred = kiseki_api::password_credential("secret");
+    // Passwords off, no token file: refused, as before.
+    let e = start(&d, &b, "0.0.0.0:0", Some(Tokens::open(&file)), false).unwrap_err();
+    assert!(e.to_string().contains("password is off"), "{e}");
+    let named = auth::add(&file, "password").unwrap();
+    let tokens = Tokens::open(&file);
+    tokens.set_password(Some(&cred));
+    let srv = start(&d, &b, "0.0.0.0:0", Some(tokens.clone()), false).unwrap();
+    assert!(srv.token_required());
+    let addr: SocketAddr = format!("127.0.0.1:{}", srv.tcp_addr().unwrap().port())
+        .parse()
+        .unwrap();
+    // The plain text is not a credential; the client's hash is.
+    assert_eq!(ws_status(ws(addr, &[bearer("secret")])), 401);
+    let mut c = ws(addr, &[bearer(&cred)]).unwrap();
+    let hello: Value = serde_json::from_str(c.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(hello["type"], "hello");
+    let body = format!(r#"{{"token":"{cred}"}}"#);
+    let (code, head, _) = http(
+        addr,
+        &format!(
+            "POST /api/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert_eq!(code, 204, "{head}");
+    let (_, _, body) = http(
+        addr,
+        &format!("GET /api/auth HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {cred}\r\n\r\n"),
+    );
+    let st: kiseki_api::AuthStatus = serde_json::from_str(&body).unwrap();
+    assert_eq!((st.required, st.ok), (true, true));
+    assert_eq!(st.name.as_deref(), Some("(password)"));
+    let mut cn = ws(addr, &[bearer(&named)]).unwrap();
+    let hello: Value = serde_json::from_str(cn.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(hello["type"], "hello");
+    // Passwords off (what a reload of a config with `password #false`
+    // does): its connection is closed, and it opens nothing.
+    tokens.set_password(None);
+    let t0 = Instant::now();
+    loop {
+        match c.read() {
+            Ok(tungstenite::Message::Close(_)) | Err(_) => break,
+            Ok(_) => {}
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "not closed");
+    }
+    assert_eq!(ws_status(ws(addr, &[bearer(&cred)])), 401);
+    // The file's token named `password` is still served.
+    cn.send(tungstenite::Message::text(
+        r#"{"id":5,"method":"files.list"}"#,
+    ))
+    .unwrap();
+    let r: Value = serde_json::from_str(cn.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(r["id"], 5, "{r}");
+    let _ = cn.close(None);
+    let ev = events(&b.join("api.sock"));
+    assert!(
+        ev.iter()
+            .any(|m| m == "token (password) logged in from 127.0.0.1"),
+        "{ev:#?}"
+    );
+    assert!(
+        ev.iter()
+            .any(|m| m.contains("no longer valid: (password) (1 connections closed)")),
+        "{ev:#?}"
+    );
+    assert!(ev.iter().all(|m| !m.contains(&cred[..16])), "{ev:#?}");
+    drop(srv);
+    d.shutdown();
+    std::fs::remove_dir_all(&b).unwrap();
+}
+
 /// Review finding 2: a refused request whose head is cut short frees its
 /// connection place within the head wait (2 s), not the socket's 5 s read
 /// timeout; a silent connection is judged the same way.
@@ -689,23 +773,124 @@ fn the_token_verbs_of_the_binary() {
         err.contains("old layout") && err.contains(old.to_str().unwrap()),
         "{err}"
     );
-    // No token: an exposed daemon does not start (nothing is brought up).
+    // `password` is a token name like another: the password's own name,
+    // `(password)`, is outside the names' alphabet (review finding 3).
+    let (code, _, err) = run(&["token", "add", "password"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&["token", "remove", "password"]);
+    assert_eq!(code, 0, "{err}");
+    // Back to no file at the new place (the old layout's is named below).
+    std::fs::remove_file(&file).unwrap();
+    let (code, _, err) = run(&["token", "add", "(password)"]);
+    assert_eq!(code, 1, "{err}");
+    // No token and the password off: an exposed daemon does not start
+    // (nothing is brought up). The config of the same name, elsewhere,
+    // includes the fixture and turns the password off.
+    let off = b.join("off/ender3-skr-mini-test-fixture.kdl");
+    std::fs::create_dir_all(off.parent().unwrap()).unwrap();
+    std::fs::write(
+        &off,
+        "format-version 1\ninclude \"printers/ender3-skr-mini-test-fixture.kdl\"\nmachine { password #false; }\n",
+    )
+    .unwrap();
     let sock = b.join("d.sock");
-    let (code, _, err) = run(&[
-        "--sim",
-        "--socket",
-        sock.to_str().unwrap(),
-        "--listen",
-        "0.0.0.0:0",
-    ]);
-    assert_ne!(code, 0);
+    let mut o = std::process::Command::new(bin)
+        .arg("serve")
+        .arg("--config")
+        .arg(&off)
+        .arg("--include-dir")
+        .arg(root.join("configs"))
+        .arg("--board-dir")
+        .arg(root.join("configs/boards"))
+        .arg("--data")
+        .arg(&data)
+        .args(["--sim", "--socket", sock.to_str().unwrap()])
+        .args(["--listen", "0.0.0.0:0"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A daemon that starts after all would never end: a capped wait.
+    let t0 = Instant::now();
+    while o.try_wait().unwrap().is_none() {
+        if t0.elapsed() > Duration::from_secs(60) {
+            let _ = o.kill();
+            panic!("the daemon started without a credential");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let o = o.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_ne!(o.status.code(), Some(0));
     assert!(
         err.contains("an API token is required here")
+            && err.contains("password is off")
             && err.contains("token add --config CONFIG NAME"),
         "{err}"
     );
     assert!(err.contains(old.to_str().unwrap()), "{err}");
     assert!(!sock.exists());
+    std::fs::remove_dir_all(&b).unwrap();
+}
+
+/// With the default password and no token, a daemon on a wildcard address
+/// starts (the password is a credential) and warns that the default
+/// password opens it, on stderr and in the event log (K-920).
+#[test]
+fn the_default_password_starts_an_exposed_daemon_with_a_warning() {
+    let b = base("default-password");
+    let data = b.join("data");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sock = b.join("d.sock");
+    let log = b.join("daemon.err");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ks-printer"))
+        .current_dir(&root)
+        .args([
+            "serve",
+            "--config",
+            "configs/printers/ender3-skr-mini-test-fixture.kdl",
+            "--sim",
+            "--sim-pace",
+            "4",
+        ])
+        .arg("--socket")
+        .arg(&sock)
+        .arg("--data")
+        .arg(&data)
+        .args(["--listen", "0.0.0.0:0"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(
+            std::fs::File::create(&log).unwrap(),
+        ))
+        .spawn()
+        .unwrap();
+    let t0 = Instant::now();
+    loop {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        if text.contains("the default password \"kiseki\" opens") {
+            assert!(text.contains("password on"), "{text}");
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60), "no warning: {text}");
+        assert!(child.try_wait().unwrap().is_none(), "exited: {text}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ev = events(&sock);
+    assert!(
+        ev.iter()
+            .any(|m| m.contains("the default password \"kiseki\" opens")),
+        "{ev:#?}"
+    );
+    let _ = std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let t0 = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     std::fs::remove_dir_all(&b).unwrap();
 }
 
@@ -766,6 +951,222 @@ fn a_token_file_error_reaches_stderr() {
     }
     let _ = std::process::Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
+        .status();
+    let t0 = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::remove_dir_all(&b).unwrap();
+}
+
+/// `POST /api/login` with `token`: the status and how long the answer took.
+fn login_timed(addr: SocketAddr, token: &str) -> (u16, Duration) {
+    let body = format!(r#"{{"token":"{token}"}}"#);
+    let t0 = Instant::now();
+    let (code, _, _) = http(
+        addr,
+        &format!(
+            "POST /api/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    (code, t0.elapsed())
+}
+
+/// Review finding 1: wrong credentials are slowed down daemon-wide (after
+/// [`server::REFUSAL_FREE`] at once, about one a second) on the login, the
+/// Bearer of an `/api/` path and `/api/auth`; a valid credential between
+/// them answers at once. (The bound on waiting connections and the `429`
+/// are in the unit test `the_throttle_slows_refusals_to_one_a_second`:
+/// here they would cost several seconds.)
+#[test]
+fn wrong_credentials_are_slowed_down_but_a_valid_one_is_not() {
+    let b = base("throttle");
+    let d = daemon(&b);
+    let file = auth::token_file(&b);
+    let token = auth::add(&file, "phone").unwrap();
+    let srv = start(&d, &b, "127.0.0.1:0", Some(Tokens::open(&file)), true).unwrap();
+    let addr = srv.tcp_addr().unwrap();
+    let wrong = kiseki_api::password_credential("guess");
+    let slow = Duration::from_millis(700);
+    for i in 0..server::REFUSAL_FREE {
+        let (code, took) = login_timed(addr, &wrong);
+        assert_eq!(code, 401);
+        assert!(took < slow, "refusal {i} of the free burst took {took:?}");
+    }
+    let (code, took) = login_timed(addr, &wrong);
+    assert_eq!(code, 401);
+    assert!(took >= slow, "the next refusal took {took:?}");
+    let (code, took) = login_timed(addr, &token);
+    assert_eq!(code, 204);
+    assert!(took < slow, "a valid login took {took:?}");
+    let t0 = Instant::now();
+    assert_eq!(ws_status(ws(addr, &[bearer(&wrong)])), 401);
+    assert!(
+        t0.elapsed() >= slow,
+        "a wrong Bearer took {:?}",
+        t0.elapsed()
+    );
+    let t0 = Instant::now();
+    let (code, _, body) = http(
+        addr,
+        &format!("GET /api/auth HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {wrong}\r\n\r\n"),
+    );
+    assert_eq!(code, 200);
+    let st: kiseki_api::AuthStatus = serde_json::from_str(&body).unwrap();
+    assert!(!st.ok);
+    assert!(
+        t0.elapsed() >= slow,
+        "a wrong /api/auth took {:?}",
+        t0.elapsed()
+    );
+    // No credential is no guess: at once.
+    let t0 = Instant::now();
+    assert_eq!(ws_status(ws(addr, &[])), 401);
+    assert!(t0.elapsed() < slow, "{:?}", t0.elapsed());
+    let mut c = ws(addr, &[bearer(&token)]).unwrap();
+    let hello: Value = serde_json::from_str(c.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(hello["type"], "hello");
+    let _ = c.close(None);
+    drop(srv);
+    d.shutdown();
+    std::fs::remove_dir_all(&b).unwrap();
+}
+
+/// Review findings 2 and 11, through the binary: a config that does not
+/// load at start gives the default password even though it turns the
+/// password off (user decision 2026-12-16), and the startup line says
+/// why; a SIGHUP reload sets the config's password (A, then B, each
+/// closing the old one's connections); a failed reload keeps B; a reload
+/// that brings the default back warns again.
+#[test]
+fn the_config_s_password_through_start_and_reloads() {
+    let b = base("reloads");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cfg = b.join("pw.kdl");
+    let write = |machine: &str, broken: bool| {
+        std::fs::write(
+            &cfg,
+            format!(
+                "format-version 1\ninclude \"printers/ender3-skr-mini-test-fixture.kdl\"\n{machine}\n{}",
+                if broken { "no-such-node 1\n" } else { "" }
+            ),
+        )
+        .unwrap();
+    };
+    write("machine { password #false; }", true);
+    let sock = b.join("d.sock");
+    let log = b.join("daemon.err");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ks-printer"))
+        .arg("serve")
+        .arg("--config")
+        .arg(&cfg)
+        .arg("--include-dir")
+        .arg(root.join("configs"))
+        .arg("--board-dir")
+        .arg(root.join("configs/boards"))
+        .arg("--data")
+        .arg(b.join("data"))
+        .args([
+            "--sim",
+            "--sim-pace",
+            "4",
+            "--socket",
+            sock.to_str().unwrap(),
+        ])
+        .args(["--listen", "127.0.0.1:0", "--require-token"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(
+            std::fs::File::create(&log).unwrap(),
+        ))
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    let text = || std::fs::read_to_string(&log).unwrap_or_default();
+    // Wait (capped) for `what` in stderr; the daemon must still run.
+    let mut wait_for = |what: &str, n: usize| {
+        let t0 = Instant::now();
+        loop {
+            let t = text();
+            if t.matches(what).count() >= n {
+                return t;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(60), "no {what:?}: {t}");
+            assert!(child.try_wait().unwrap().is_none(), "exited: {t}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let t = wait_for("API token or password required on ", 1);
+    let addr: SocketAddr = t
+        .split("API token or password required on ")
+        .nth(1)
+        .and_then(|r| r.split(": ").next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    let t = wait_for(
+        "the printer config did not load, so the default password \"kiseki\" opens",
+        1,
+    );
+    assert!(t.contains("password on"), "{t}");
+    assert!(!t.contains("set your own"), "{t}");
+    let cred = kiseki_api::credential;
+    assert_eq!(login_timed(addr, &cred("kiseki")).0, 204);
+    let hup = || {
+        let _ = std::process::Command::new("kill")
+            .args(["-HUP", &pid])
+            .status();
+    };
+    // Until `pw` logs in (capped; each miss is a refusal, a few at most).
+    let until_valid = |pw: &str| {
+        let t0 = Instant::now();
+        while login_timed(addr, &cred(pw)).0 != 204 {
+            assert!(t0.elapsed() < Duration::from_secs(60), "{pw} never valid");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    };
+    write("machine { password \"alpha\"; }", false);
+    hup();
+    until_valid("alpha");
+    assert_eq!(login_timed(addr, &cred("kiseki")).0, 401);
+    let mut ca = ws(addr, &[bearer(&cred("alpha"))]).unwrap();
+    let hello: Value = serde_json::from_str(ca.read().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(hello["type"], "hello");
+    write("machine { password \"beta\"; }", false);
+    hup();
+    let t0 = Instant::now();
+    loop {
+        match ca.read() {
+            Ok(tungstenite::Message::Close(_)) | Err(_) => break,
+            Ok(_) => {}
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(60),
+            "alpha's socket not closed"
+        );
+    }
+    until_valid("beta");
+    assert_eq!(login_timed(addr, &cred("alpha")).0, 401);
+    // A reload that fails keeps beta.
+    let errors = text().matches("no-such-node").count();
+    write("machine { password #false; }", true);
+    hup();
+    wait_for("no-such-node", errors + 1);
+    assert_eq!(login_timed(addr, &cred("beta")).0, 204);
+    assert_eq!(login_timed(addr, &cred("kiseki")).0, 401);
+    // The default back by a reload: warned again.
+    write("", false);
+    hup();
+    let t = wait_for("set your own with `machine { password", 1);
+    assert!(
+        t.contains("the default password \"kiseki\" opens 127.0.0.1:"),
+        "{t}"
+    );
+    assert_eq!(login_timed(addr, &cred("kiseki")).0, 204);
+    let _ = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
         .status();
     let t0 = Instant::now();
     while child.try_wait().unwrap().is_none() {

@@ -334,3 +334,66 @@ fn resonance_through_the_binary_and_the_console() {
     assert!(out.contains("unsupported command `RESONANCE`"), "{out}");
     assert!(!out.contains("printer corexy"), "{out}");
 }
+
+/// Review K-920 note 11: the binary takes `KISEKI_TOKEN` when there is no
+/// `--token` (a password hashed), and `--token` wins over it, an empty
+/// one sending nothing. A fake daemon records the `Authorization` header.
+#[test]
+fn upload_takes_the_token_from_the_environment() {
+    use std::io::{BufRead, BufReader, Read};
+    let dir = std::env::temp_dir().join(format!("kiseki-cli-bin-env-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.gcode");
+    std::fs::write(&f, "G28\n").unwrap();
+    let hash = |p: &str| kiseki_api::password_credential(p);
+    for (flag, want) in [
+        (None, Some(hash("from-env"))),
+        (Some("from-flag"), Some(hash("from-flag"))),
+        (Some(""), None),
+    ] {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let j = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut auth, mut len) = (None, 0usize);
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(v) = line.strip_prefix("Authorization: Bearer ") {
+                    auth = Some(v.to_string());
+                }
+                if let Some(v) = line.strip_prefix("Content-Length: ") {
+                    len = v.parse().unwrap();
+                }
+            }
+            let mut body = vec![0; len];
+            r.read_exact(&mut body).unwrap();
+            let b = r#"{"name":"a.gcode","size":4,"replaced":false}"#;
+            let mut s = s;
+            write!(
+                s,
+                "HTTP/1.1 201 Created\r\nContent-Length: {}\r\n\r\n{b}",
+                b.len()
+            )
+            .unwrap();
+            auth
+        });
+        let mut c = Command::new(cli());
+        c.args(["upload", f.to_str().unwrap(), "--http", &addr])
+            .env("KISEKI_TOKEN", "from-env");
+        if let Some(t) = flag {
+            c.args(["--token", t]);
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(j.join().unwrap(), want, "{flag:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

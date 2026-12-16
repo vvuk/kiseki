@@ -27,7 +27,7 @@ on `127.0.0.1:8780`, the defaults `ks-printer` uses. The options:
 | `--listen ADDR[:PORT]` | where to serve (default `127.0.0.1:7125`; a bare IP address such as `0.0.0.0` uses port 7125) |
 | `--socket PATH` | the daemon's Unix socket |
 | `--daemon-http ADDR:PORT` | the daemon's TCP port, which uploads go through |
-| `--daemon-token-file PATH` | a file holding one API token of the daemon, if it needs one |
+| `--daemon-token TOKEN\|PASSWORD` | the daemon's API token or password, if it needs one (default: the environment variable `KISEKI_TOKEN`; a password is hashed before it is sent) |
 | `--trusted CIDR` | a client address or range allowed to use the API (repeatable) |
 | `--disable-web-auth` | no `--trusted` check and no origin check, on any address; the listen address is not changed (see below) |
 | `--cors ORIGIN` | a browser origin allowed to use the API (repeatable) |

@@ -162,23 +162,9 @@ pub struct Files {
 }
 
 impl Files {
-    /// From the options (the token file is read once, at start).
+    /// From the options.
     pub fn new(opts: &Options) -> Files {
-        let token = opts.daemon_token_file.as_ref().and_then(|p| {
-            match std::fs::read_to_string(p) {
-                // `ks-printer token add` prints one token per line; a
-                // `NAME TOKEN` line from the daemon's own file works too.
-                Ok(text) => text
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty() && !l.starts_with('#'))
-                    .map(|l| l.split_whitespace().last().unwrap_or(l).to_string()),
-                Err(e) => {
-                    eprintln!("ks-moonraker: {}: {e}", p.display());
-                    None
-                }
-            }
-        });
+        let token = opts.daemon_token.clone();
         Files {
             daemon_http: opts.daemon_http.clone(),
             token,
@@ -621,21 +607,6 @@ mod tests {
             !missing.sent,
             "nothing was written, so a refusal may still be answered"
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_token_file_is_read_once() {
-        let dir = std::env::temp_dir().join(format!("ks-moonraker-token-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("tokens");
-        std::fs::write(&path, "# a comment\nshim 0123456789abcdef\n").unwrap();
-        let files = Files::new(&Options {
-            daemon_token_file: Some(path),
-            ..Options::default()
-        });
-        assert_eq!(files.token.as_deref(), Some("0123456789abcdef"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

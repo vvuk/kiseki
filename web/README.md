@@ -819,7 +819,9 @@ Node.
 # `/monitor/` (the Monitor page's feed) are proxied to it
 # (KISEKI_DAEMON=http://host:port to point elsewhere); the daemon checks
 # the WebSockets' Origin, so the dev server's must be allowed. With
-# `--require-token` the page shows its login form (src/lib/Login.svelte).
+# `--require-token` the page shows its login form (src/lib/Login.svelte;
+# the password, "kiseki" unless the config sets one, or a token; a password
+# is hashed in the page by src/lib/credential.ts, its own chunk).
 cargo run -p kiseki-printer -- serve --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --socket /tmp/k-dev.sock --allow-origin http://localhost:5173
 # The dev server with hot reload
 cd web && npm run dev
@@ -869,7 +871,8 @@ The resonance section's tests (`resonance-view.test.ts`,
 (`src/lib/calibration/resonance-recorded.json`); after a change to the
 `resonance.*` answers, record them again with
 `scripts/record-resonance.mjs` (its header gives the daemons to start;
-`KISEKI_TOKEN` for daemons that require an API token).
+`KISEKI_TOKEN`, a token or the password, for daemons that require a
+login).
 
 `src/lib/panels/layout.test.ts` covers the layout document (validation,
 the default, unknown types and newer versions kept, migration, an

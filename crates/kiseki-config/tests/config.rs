@@ -1267,6 +1267,71 @@ fn machine_settings() {
 }
 
 #[test]
+fn the_api_password() {
+    // Default: on, "kiseki".
+    let c = load("password-default", &[("p.kdl", MIN)]).unwrap();
+    let p = c.machine.password.as_ref().unwrap();
+    assert!(p.is_default());
+    assert_eq!(p.credential(), kiseki_api::password_credential("kiseki"));
+    let c = load(
+        "password-set",
+        &[(
+            "p.kdl",
+            &format!("{MIN}machine {{ password \"hunter2\"; }}\n"),
+        )],
+    )
+    .unwrap();
+    let p = c.machine.password.as_ref().unwrap();
+    assert!(!p.is_default());
+    assert_eq!(p.credential(), kiseki_api::password_credential("hunter2"));
+    // Neither the text nor the credential is in Debug.
+    let d = format!("{c:?}");
+    assert!(!d.contains("hunter2") && !d.contains(p.credential()));
+    let c = load(
+        "password-off",
+        &[("p.kdl", &format!("{MIN}machine {{ password #false; }}\n"))],
+    )
+    .unwrap();
+    assert_eq!(c.machine.password, None);
+    for (tag, v, msg) in [
+        ("password-empty", "\"\"", "the password is empty"),
+        ("password-space", "\" x\"", "starts or ends with a space"),
+        ("password-tab", "\"x\\t\"", "starts or ends with a space"),
+        (
+            "password-hex-upper",
+            "\"0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef\"",
+            "looks like an API token",
+        ),
+        ("password-true", "#true", "expected a password or #false"),
+        (
+            "password-hex",
+            "\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"",
+            "looks like an API token",
+        ),
+    ] {
+        let e = errors(
+            tag,
+            &[("p.kdl", &format!("{MIN}machine {{ password {v}; }}\n"))],
+        );
+        assert!(has(&e, msg), "{tag}: {e:?}");
+    }
+    // Review finding 5: a Unicode space is kept by every client (only
+    // ASCII spaces are dropped), so the config takes it as it is.
+    let c = load(
+        "password-feff",
+        &[(
+            "p.kdl",
+            &format!("{MIN}machine {{ password \"\\u{{feff}}pw\"; }}\n"),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        c.machine.password.as_ref().unwrap().credential(),
+        kiseki_api::credential("\u{feff}pw")
+    );
+}
+
+#[test]
 fn unmapped_stepper_hint_names_the_missing_role() {
     let src = MIN.replace("    y \"stepper-y\"\n", "");
     let e = errors("hint-missing", &[("p.kdl", &src)]);

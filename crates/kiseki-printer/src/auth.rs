@@ -51,8 +51,28 @@ pub fn token_file(data: &Path) -> PathBuf {
 }
 
 /// What to print when a token is required and none is configured.
-pub const NO_TOKENS: &str =
-    "no API tokens: create one with `ks-printer token add --config CONFIG NAME`";
+pub const NO_TOKENS: &str = "no API tokens and the password is off (`machine { password #false }`): \
+     create a token with `ks-printer token add --config CONFIG NAME`, or set a password";
+
+/// The warning when the default password ([`kiseki_api::DEFAULT_PASSWORD`])
+/// opens the port at `addr`. `config_unread`: the printer config did not
+/// load at start, so the default is in effect whatever it sets (user
+/// decision 2026-12-16, K-920) until a config load succeeds.
+pub fn default_password_warning(addr: &str, config_unread: bool) -> String {
+    let p = kiseki_api::DEFAULT_PASSWORD;
+    if config_unread {
+        format!(
+            "the printer config did not load, so the default password \"{p}\" opens {addr} \
+             (a password the config sets, or `password #false`, takes effect only once it loads): \
+             fix the config and reload"
+        )
+    } else {
+        format!(
+            "the default password \"{p}\" opens {addr}: set your own with \
+             `machine {{ password \"...\" }}` in the printer config"
+        )
+    }
+}
 
 /// One token of the file. `Debug` leaves the value out.
 #[derive(Clone, PartialEq, Eq)]
@@ -347,6 +367,14 @@ struct Snap {
     entries: Vec<Entry>,
     error: Option<String>,
     stamp: Option<Stamp>,
+    /// The password's credential (`None`: passwords off).
+    password: Option<String>,
+    /// The password changed since the watcher last looked: its
+    /// connections are to be closed.
+    password_gone: bool,
+    /// The password became the default one since the watcher last looked
+    /// (a reload brought it back): the watcher warns.
+    default_back: bool,
 }
 
 /// A change [`Tokens::refresh`] found.
@@ -359,6 +387,9 @@ pub struct Change {
     pub count: usize,
     /// Why the file is refused, if it is.
     pub error: Option<String>,
+    /// The password was changed to the default one
+    /// ([`kiseki_api::DEFAULT_PASSWORD`]).
+    pub default_password: bool,
 }
 
 /// The server's view of the token file.
@@ -421,10 +452,13 @@ impl Tokens {
         self.snap().error.clone()
     }
 
-    /// `Ok` when at least one token is usable; otherwise what to say (the
-    /// file's error, or [`NO_TOKENS`]).
+    /// `Ok` when a password is set or at least one token is usable;
+    /// otherwise what to say (the file's error, or [`NO_TOKENS`]).
     pub fn usable(&self) -> Result<(), String> {
         let s = self.snap();
+        if s.password.is_some() {
+            return Ok(());
+        }
         match (&s.error, s.entries.len()) {
             (Some(e), _) => Err(e.clone()),
             (None, 0) => Err(format!("{NO_TOKENS} ({})", self.path.display())),
@@ -433,16 +467,57 @@ impl Tokens {
     }
 
     /// The name of the token `presented` is, compared in constant time
-    /// against every token (no early exit).
+    /// against every token and the password's credential (no early exit).
+    /// The password's name is [`kiseki_api::PASSWORD_NAME`], which no
+    /// token name can be ([`valid_name`]).
     pub fn check(&self, presented: &str) -> Option<String> {
         let s = self.snap();
-        let mut found: Option<&Entry> = None;
+        let mut found: Option<&str> = None;
         for e in &s.entries {
             if ct_eq(presented.as_bytes(), e.token.as_bytes()) {
-                found = Some(e);
+                found = Some(&e.name);
             }
         }
-        found.map(|e| e.name.clone())
+        if let Some(p) = &s.password
+            && ct_eq(presented.as_bytes(), p.as_bytes())
+        {
+            found = Some(kiseki_api::PASSWORD_NAME);
+        }
+        found.map(str::to_string)
+    }
+
+    /// Set the password's credential (`None`: passwords off), from the
+    /// printer config at start and on every config load. A change closes
+    /// the connections opened with the old one (through the watcher,
+    /// which is woken).
+    pub fn set_password(&self, credential: Option<&str>) {
+        {
+            let mut g = self.st.write().unwrap_or_else(|e| e.into_inner());
+            if g.password.as_deref() == credential {
+                return;
+            }
+            g.password_gone |= g.password.is_some();
+            g.password = credential.map(str::to_string);
+            g.default_back = credential.is_some_and(|c| {
+                c == kiseki_api::password_credential(kiseki_api::DEFAULT_PASSWORD)
+            });
+        }
+        self.request_reload();
+    }
+
+    /// Set the password's credential at start, before the server runs:
+    /// nothing to close and nothing to warn about again (the startup line
+    /// does).
+    pub fn init_password(&self, credential: Option<&str>) {
+        let mut g = self.st.write().unwrap_or_else(|e| e.into_inner());
+        g.password = credential.map(str::to_string);
+        g.password_gone = false;
+        g.default_back = false;
+    }
+
+    /// A password is set.
+    pub fn has_password(&self) -> bool {
+        self.snap().password.is_some()
     }
 
     /// Ask for a reload (SIGHUP): the watcher reads the file at once.
@@ -487,6 +562,8 @@ impl Tokens {
         let read = read_file_at(&self.path);
         let mut g = self.st.write().unwrap_or_else(|e| e.into_inner());
         g.stamp = now;
+        let password_gone = std::mem::take(&mut g.password_gone);
+        let default_password = std::mem::take(&mut g.default_back);
         let (entries, error) = match read {
             Ok(v) => (v, None),
             // A mode error refuses every token (as built). Any other
@@ -496,21 +573,25 @@ impl Tokens {
             Err(Refusal::Mode(e)) => (Vec::new(), Some(e)),
             Err(e) => (g.entries.clone(), Some(e.message().to_string())),
         };
-        if g.entries == entries && g.error == error {
+        if g.entries == entries && g.error == error && !password_gone && !default_password {
             return None;
         }
-        let removed = g
+        let mut removed: Vec<String> = g
             .entries
             .iter()
             .filter(|o| !entries.contains(o))
             .map(|o| o.name.clone())
             .collect();
+        if password_gone {
+            removed.push(kiseki_api::PASSWORD_NAME.to_string());
+        }
         g.entries = entries;
         g.error = error.clone();
         Some(Change {
             removed,
             count: g.entries.len(),
             error,
+            default_password,
         })
     }
 }

@@ -38,8 +38,10 @@
 //! thread reads the token file again when it changes (looked at once a
 //! second) or on [`crate::auth::Tokens::request_reload`] (SIGHUP), and
 //! closes every connection opened with a token that is gone. Refusals are
-//! logged at most once a minute, never with the value presented. The Unix
-//! socket never needs a token.
+//! logged at most once a minute, never with the value presented. A wrong
+//! credential (login, Bearer, cookie, `/api/auth`) is slowed down by a
+//! daemon-wide throttle (see [`REFUSAL_FREE`]); a valid one never is. The
+//! Unix socket never needs a token.
 //!
 //! The monitor's feed (module
 //! [`crate::monitor`]): with [`ServerOptions::feed`],
@@ -671,6 +673,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
             required,
             cookie: format!("{TOKEN_COOKIE}_{}", bound.port()),
             refusals: Refusals::default(),
+            throttle: Throttle::default(),
             feed: opts.feed.clone(),
             any_origin: opts.disable_token,
             firmware: opts.firmware.clone(),
@@ -678,7 +681,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         if let (true, Some(tokens)) = (required, &opts.tokens) {
             server
                 .acceptors
-                .push(spawn_token_watch(handle, &ctl, tokens.clone())?);
+                .push(spawn_token_watch(handle, &ctl, tokens.clone(), bound)?);
         }
         let (h, dir) = (handle.clone(), opts.static_dir.clone());
         let extra = Arc::new(opts.allow_origins.clone());
@@ -1005,6 +1008,8 @@ struct HttpAuth {
     /// scopes a cookie by host, not port).
     cookie: String,
     refusals: Refusals,
+    /// Slows refused credentials down.
+    throttle: Throttle,
     /// The monitor's feed (`None`: its paths answer `404`).
     feed: Option<crate::monitor::Feed>,
     /// Every origin is allowed (`--disable-web-auth`).
@@ -1014,12 +1019,41 @@ struct HttpAuth {
 }
 
 impl HttpAuth {
-    /// The name of the valid token `head` carries (`Authorization: Bearer`
-    /// first, then the cookie).
+    /// The credential `head` carries (`Authorization: Bearer` first, then
+    /// the cookie).
+    fn presented<'a>(&self, head: &'a kiseki_httpd::PeekedHead) -> Option<&'a str> {
+        head.bearer().or_else(|| head.cookie(&self.cookie))
+    }
+
+    /// The name of the valid token `head` carries, unthrottled: only for a
+    /// credential already found valid by [`HttpAuth::verify`].
     fn name(&self, head: &kiseki_httpd::PeekedHead) -> Option<String> {
-        let t = self.tokens.as_ref()?;
-        let presented = head.bearer().or_else(|| head.cookie(&self.cookie))?;
-        t.check(presented)
+        self.tokens.as_ref()?.check(self.presented(head)?)
+    }
+
+    /// Check `presented` under the [`Throttle`]: a valid credential
+    /// answers at once, a refused one after its wait.
+    fn verify(&self, ctl: &Ctl, presented: Option<&str>) -> Verdict {
+        let (Some(t), Some(p)) = (self.tokens.as_ref(), presented) else {
+            return Verdict::Absent;
+        };
+        let reserved = match self.throttle.admit(Instant::now()) {
+            Admit::Busy => return Verdict::Busy,
+            Admit::Reserved => true,
+            Admit::Free => false,
+        };
+        if let Some(n) = t.check(p) {
+            if reserved {
+                self.throttle.release();
+            }
+            return Verdict::Valid(n);
+        }
+        let (wait, holds) = self.throttle.refuse(Instant::now(), reserved);
+        pause(ctl, wait);
+        if holds {
+            self.throttle.release();
+        }
+        Verdict::Refused
     }
 }
 
@@ -1057,8 +1091,155 @@ impl Refusals {
     }
 }
 
+/// Refused credentials answered at once from a rested state, before the
+/// throttle slows them down.
+pub const REFUSAL_FREE: u32 = 10;
+/// After [`REFUSAL_FREE`] refusals in a row, one refused credential is
+/// answered per this time (daemon-wide, every peer together).
+pub const REFUSAL_EVERY: Duration = Duration::from_secs(1);
+/// Connections at most waiting for their slowed-down `401`; one more
+/// credential while they wait is answered `429` without being checked, so
+/// the waits hold few connection places and the guessing rate stays at
+/// about one per [`REFUSAL_EVERY`].
+pub const MAX_REFUSED_WAITING: usize = 8;
+
+/// The throttle of refused credentials (review K-920 finding 1: a
+/// password, unlike a 256-bit token, can be guessed online). A valid
+/// credential is checked first and never waits; a refused one waits for
+/// its turn (a token bucket of [`REFUSAL_FREE`] refusals refilled one per
+/// [`REFUSAL_EVERY`]) before its `401`. While [`MAX_REFUSED_WAITING`]
+/// connections wait, every further credential is answered `429` unchecked
+/// (a valid one too: the price of a guessing attack in progress). A request
+/// without any credential is not a guess and is never slowed.
+#[derive(Default)]
+struct Throttle {
+    st: Mutex<ThrottleState>,
+}
+
+#[derive(Default)]
+struct ThrottleState {
+    /// When the refusals so far will have been paid off at one per
+    /// [`REFUSAL_EVERY`] (`None`: rested).
+    due: Option<Instant>,
+    /// Connections holding a place: waiting for their `401`, or reserved
+    /// by [`Throttle::admit`] while their credential is checked.
+    waiting: usize,
+}
+
+/// [`Throttle::admit`]'s answer.
+#[derive(Debug, PartialEq, Eq)]
+enum Admit {
+    /// Check the credential; a refusal now would not wait.
+    Free,
+    /// Check it; a place is held (give it back with [`Throttle::release`]).
+    Reserved,
+    /// Too many wait already: answer `429` without a check.
+    Busy,
+}
+
+impl Throttle {
+    fn lock(&self) -> std::sync::MutexGuard<'_, ThrottleState> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The burst: what the refusals so far may run ahead of `now` before
+    /// one waits.
+    fn burst() -> Duration {
+        REFUSAL_EVERY * REFUSAL_FREE
+    }
+
+    /// Before a credential is checked at `now`.
+    fn admit(&self, now: Instant) -> Admit {
+        let mut g = self.lock();
+        let ahead = g
+            .due
+            .map_or(Duration::ZERO, |d| d.saturating_duration_since(now));
+        if ahead + REFUSAL_EVERY <= Self::burst() {
+            return Admit::Free;
+        }
+        if g.waiting >= MAX_REFUSED_WAITING {
+            return Admit::Busy;
+        }
+        g.waiting += 1;
+        Admit::Reserved
+    }
+
+    /// Give back a place.
+    fn release(&self) {
+        let mut g = self.lock();
+        g.waiting = g.waiting.saturating_sub(1);
+    }
+
+    /// A credential refused at `now` (`reserved`: [`Throttle::admit`] held
+    /// a place for it): how long it waits before its `401`, and whether it
+    /// holds a place to [`Throttle::release`] after.
+    fn refuse(&self, now: Instant, reserved: bool) -> (Duration, bool) {
+        let mut g = self.lock();
+        let due = g.due.map_or(now, |d| d.max(now)) + REFUSAL_EVERY;
+        g.due = Some(due);
+        let wait = due
+            .saturating_duration_since(now)
+            .saturating_sub(Self::burst());
+        if !reserved && !wait.is_zero() {
+            g.waiting += 1;
+            return (wait, true);
+        }
+        (wait, reserved)
+    }
+}
+
+/// [`HttpAuth::verify`]'s answer.
+enum Verdict {
+    /// A valid credential: the token's name.
+    Valid(String),
+    /// No credential presented (or no token store).
+    Absent,
+    /// A credential that is not valid (its wait is over).
+    Refused,
+    /// Not checked: too many refused credentials wait ([`Throttle`]).
+    Busy,
+}
+
+/// The body of a `429` of the [`Throttle`].
+const BUSY_BODY: &[u8] = br#"{"code":"busy","message":"too many wrong tokens or passwords were tried: wait a few seconds and try again","summary":null}"#;
+
+/// `429` for a credential the [`Throttle`] did not check, after reading
+/// at most the request head.
+fn throttled(mut s: TcpStream, method: &str, left: Duration) -> std::io::Result<()> {
+    let within = set_head_timeout(&s, left);
+    kiseki_httpd::consume_request(&mut s, within);
+    reply_busy(&mut s, method)
+}
+
+/// The `429` of the [`Throttle`], then the write side shut.
+fn reply_busy(s: &mut TcpStream, method: &str) -> std::io::Result<()> {
+    let r = kiseki_httpd::reply_with(
+        s,
+        method,
+        "429 Too Many Requests",
+        "application/json",
+        kiseki_httpd::NO_STORE,
+        &[("Retry-After", "2")],
+        BUSY_BODY,
+    );
+    let _ = s.shutdown(std::net::Shutdown::Write);
+    r
+}
+
+/// Sleep `d`, in short steps, returning early when the server stops.
+fn pause(ctl: &Ctl, d: Duration) {
+    let end = Instant::now() + d;
+    while !ctl.stopping() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+}
+
 /// The body of every `401`.
-const UNAUTHORIZED_BODY: &[u8] = br#"{"code":"unauthorized","message":"an API token is needed: log in (POST /api/login) or send Authorization: Bearer TOKEN","summary":null}"#;
+const UNAUTHORIZED_BODY: &[u8] = br#"{"code":"unauthorized","message":"an API token or password is needed: log in (POST /api/login) or send Authorization: Bearer TOKEN","summary":null}"#;
 /// How long the request head may take to arrive in full before the
 /// connection is judged on what came.
 const HEAD_WAIT: Duration = Duration::from_secs(2);
@@ -1111,6 +1292,7 @@ fn spawn_token_watch(
     h: &DaemonHandle,
     ctl: &Arc<Ctl>,
     tokens: Arc<Tokens>,
+    bound: SocketAddr,
 ) -> std::io::Result<JoinHandle<()>> {
     let (h, ctl) = (h.clone(), ctl.clone());
     std::thread::Builder::new()
@@ -1144,6 +1326,12 @@ fn spawn_token_watch(
                     }
                     None => h.note(Level::Info, format!("api tokens: {} usable{gone}", c.count)),
                 }
+                if c.default_password {
+                    // A reload brought the default password back.
+                    let w = crate::auth::default_password_warning(&bound.to_string(), false);
+                    errln(format_args!("ks-printer: {w}"));
+                    h.note(Level::Warn, w);
+                }
             }
         })
 }
@@ -1176,8 +1364,8 @@ fn http_conn(
         allowed.push(o.to_string());
     }
     match req.path.as_str() {
-        AUTH_PATH => return auth_status(s, &head, auth, left),
-        LOGIN_PATH => return login(h, s, &allowed, auth, left),
+        AUTH_PATH => return auth_status(h, ctl, s, &head, auth, left),
+        LOGIN_PATH => return login(h, ctl, s, &allowed, auth, left),
         LOGOUT_PATH => return logout(s, &allowed, &auth.cookie),
         _ => {}
     }
@@ -1186,9 +1374,17 @@ fn http_conn(
     let api = req.path.starts_with("/api/") || req.path.starts_with("/monitor/");
     let mut name = None;
     if api && auth.required {
-        match auth.name(&head) {
-            Some(n) => name = Some(n),
-            None => {
+        match auth.verify(ctl, auth.presented(&head)) {
+            Verdict::Valid(n) => name = Some(n),
+            Verdict::Busy => {
+                auth.refusals.note(
+                    h,
+                    s.peer_addr().ok(),
+                    "a request while wrong credentials are slowed down",
+                );
+                return throttled(s, &req.method, left);
+            }
+            Verdict::Absent | Verdict::Refused => {
                 auth.refusals
                     .note(h, s.peer_addr().ok(), "a request without a valid API token");
                 return unauthorized(s, &req.method, left);
@@ -1428,6 +1624,8 @@ fn reply_error(s: &mut TcpStream, method: &str, e: &ApiError) -> std::io::Result
 
 /// `GET /api/auth`: an [`kiseki_api::AuthStatus`] for this request.
 fn auth_status(
+    h: &DaemonHandle,
+    ctl: &Ctl,
     mut s: TcpStream,
     head: &kiseki_httpd::PeekedHead,
     auth: &HttpAuth,
@@ -1439,7 +1637,27 @@ fn auth_status(
     if kiseki_httpd::refuse_non_get(&mut s, method)? {
         return Ok(());
     }
-    let name = auth.name(head);
+    // It tells whether a credential is valid: throttled as a login.
+    let name = match auth.verify(ctl, auth.presented(head)) {
+        Verdict::Valid(n) => Some(n),
+        Verdict::Absent => None,
+        Verdict::Refused => {
+            auth.refusals.note(
+                h,
+                s.peer_addr().ok(),
+                "an auth status with an unknown token",
+            );
+            None
+        }
+        Verdict::Busy => {
+            auth.refusals.note(
+                h,
+                s.peer_addr().ok(),
+                "a request while wrong credentials are slowed down",
+            );
+            return reply_busy(&mut s, method);
+        }
+    };
     let st = kiseki_api::AuthStatus {
         required: auth.required,
         ok: !auth.required || name.is_some(),
@@ -1455,6 +1673,7 @@ fn auth_status(
 /// no `Secure`: there is no TLS), a wrong one `401`.
 fn login(
     h: &DaemonHandle,
+    ctl: &Ctl,
     mut s: TcpStream,
     allowed: &[String],
     auth: &HttpAuth,
@@ -1502,7 +1721,13 @@ fn login(
         }
     };
     let peer = s.peer_addr().ok();
-    let Some(name) = auth.tokens.as_ref().and_then(|t| t.check(&token)) else {
+    let verdict = auth.verify(ctl, Some(&token));
+    if let Verdict::Busy = verdict {
+        auth.refusals
+            .note(h, peer, "a login while wrong credentials are slowed down");
+        return reply_busy(&mut s, "POST");
+    }
+    let Verdict::Valid(name) = verdict else {
         auth.refusals.note(h, peer, "a login with an unknown token");
         let r = kiseki_httpd::reply(
             &mut s,
@@ -1885,6 +2110,63 @@ fn firmware(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review K-920 finding 1: the first [`REFUSAL_FREE`] refusals answer
+    /// at once, then one per [`REFUSAL_EVERY`]; a serial guesser waits
+    /// about a second per guess; at most [`MAX_REFUSED_WAITING`] wait, a
+    /// further credential is not checked; a rest refills the bucket.
+    /// Instants are given, not slept on.
+    #[test]
+    fn the_throttle_slows_refusals_to_one_a_second() {
+        let t = Throttle::default();
+        let t0 = Instant::now();
+        let s = |n: u64| t0 + Duration::from_secs(n);
+        for _ in 0..REFUSAL_FREE {
+            assert_eq!(t.admit(t0), Admit::Free);
+            assert_eq!(t.refuse(t0, false), (Duration::ZERO, false));
+        }
+        // The next one waits a second, with a place held.
+        assert_eq!(t.admit(t0), Admit::Reserved);
+        assert_eq!(t.refuse(t0, true), (REFUSAL_EVERY, true));
+        t.release();
+        // A serial guesser that waited its second: one more second each.
+        for n in 1..5 {
+            assert_eq!(t.admit(s(n)), Admit::Reserved);
+            assert_eq!(t.refuse(s(n), true), (REFUSAL_EVERY, true));
+            t.release();
+        }
+        // A valid credential checked meanwhile gives its place back.
+        assert_eq!(t.admit(s(5)), Admit::Reserved);
+        t.release();
+        // Parallel guessers: each waits a second longer, up to the bound.
+        let mut waits = Vec::new();
+        for _ in 0..MAX_REFUSED_WAITING {
+            assert_eq!(t.admit(s(5)), Admit::Reserved);
+            waits.push(t.refuse(s(5), true).0);
+        }
+        assert_eq!(waits.first(), Some(&REFUSAL_EVERY));
+        assert_eq!(
+            waits.last(),
+            Some(&(REFUSAL_EVERY * u32::try_from(MAX_REFUSED_WAITING).unwrap()))
+        );
+        assert_eq!(
+            t.admit(s(5)),
+            Admit::Busy,
+            "no check while the queue is full"
+        );
+        for _ in 0..MAX_REFUSED_WAITING {
+            t.release();
+        }
+        assert_eq!(t.admit(s(5)), Admit::Reserved);
+        t.release();
+        // A refusal that found the bucket free but now has to wait holds a
+        // place too (two checks raced).
+        assert!(t.refuse(s(5), false).1);
+        t.release();
+        // A rest of the burst's length and more: free again.
+        assert_eq!(t.admit(s(40)), Admit::Free);
+        assert_eq!(t.refuse(s(40), false), (Duration::ZERO, false));
+    }
 
     /// Audit finding 17: the upload name comes from the request's own
     /// first line (read fully by `read_head`), so a `PUT /api/files/a`

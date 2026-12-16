@@ -678,7 +678,8 @@ without copying files by hand:
 On the desktop one command does all of it:
 
 ```sh
-ks-fw build --printer http://printer --token-file desk.token --out images.zip
+read -rs KISEKI_TOKEN && export KISEKI_TOKEN    # the password or a token, not shown
+ks-fw build --printer http://printer --out images.zip
 ```
 
 It fetches the request, builds it exactly as `ks-fw build req.zip` does
@@ -694,32 +695,37 @@ it nothing is written on the desktop.
   may be left out too). There is no TLS in the daemon: `https://` is
   refused; for a daemon bound to loopback only, `ssh -L
   8780:localhost:8780 printer` and `--printer http://localhost:8780`.
-- `--token-file FILE`: the API token, the first line of FILE (trimmed), as
-  `ks monitor` reads it. Make one on the printer with `ks-printer token add
-  --config CONFIG desktop` (a regular token; no permission of its own) and
-  save the token it prints. A port that needs none (loopback without
-  `--require-token`) takes the command without it.
-- The answers are explained: `401` (no token, or not one of the daemon's,
-  with how to make one), `404 unavailable` (the daemon does not run from a
+- `--token TOKEN|PASSWORD`: the printer config's password, or an API
+  token (`ks-printer token add --config CONFIG desktop` on the printer; a
+  regular token, no permission of its own). Without `--token` the
+  environment variable `KISEKI_TOKEN` is used; the flag wins (an empty
+  one sends nothing). Prefer `KISEKI_TOKEN`: a flag is visible to other
+  users of the computer in the process list. A password
+  is hashed before it is sent, as every client does
+  ([Access](06-running-kiseki.md#access)). A port that needs none
+  (loopback without `--require-token`) takes the command without it.
+- The answers are explained: `401` (no token or password, or a wrong one,
+  with how to get one), `404 unavailable` (the daemon does not run from a
   release package), `429` (another firmware request or upload is being
   served: try again), `413`, `400` (the zip refused whole, nothing stored),
   `503` (shutting down) and `504` (the daemon's `ks-fw` was stopped at its
   time limit, with what it wrote).
 
-By hand, the same with `curl`:
+By hand, the same with `curl` (`$TOKEN`: a token, or the password's hash,
+[Access](06-running-kiseki.md#access)):
 
 ```sh
-curl -H "Authorization: Bearer $(cat desk.token)" -o req.zip http://printer:8780/api/firmware/request
+curl -H "Authorization: Bearer $TOKEN" -o req.zip http://printer:8780/api/firmware/request
 ks-fw build req.zip --out images.zip
-curl -H "Authorization: Bearer $(cat desk.token)" -T images.zip http://printer:8780/api/firmware/images
+curl -H "Authorization: Bearer $TOKEN" -T images.zip http://printer:8780/api/firmware/images
 ```
 
 The daemon runs its package's own `ks-fw` for both (`build-request`, then
 `import` with `--origin "daemon token NAME from ADDRESS"`), with
 `KISEKI_DATA` set to the daemon's data directory (`--data`, else the
 default), so every check above applies unchanged and the images land where
-`ks-fw flash` with the same data directory finds them; `flash` shows that origin with the image. The
-paths take the same token as the rest of the API (on loopback without
+`ks-fw flash` with the same data directory finds them; `flash` shows that origin with the image (`daemon token (password) ...` for the password). The
+paths take the same token or password as the rest of the API (on loopback without
 `--require-token`, none; `--disable-web-auth` opens them like every other
 path): **anyone who may use the API may store an image** in
 `firmware-builds/`. Nothing

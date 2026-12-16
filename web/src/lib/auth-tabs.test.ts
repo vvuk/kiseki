@@ -7,6 +7,7 @@
 // finding 5).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Auth, AUTH_SIGNAL_KEY, NEEDED_POLL_MS, type Fetch } from './auth.svelte';
+import { credential } from './credential';
 
 /** A daemon that takes `good`, with one cookie for every tab. */
 function daemon(good: string) {
@@ -17,7 +18,7 @@ function daemon(good: string) {
     const ans = (status: number, v: unknown = null) => ({ ok: status < 300, status, json: async () => v });
     if (url === '/api/auth') return ans(200, { required: true, ok: cookie, name: cookie ? 'phone' : null });
     if (url === '/api/login') {
-      if ((JSON.parse(init?.body ?? '{}') as { token?: string }).token !== good) return ans(401);
+      if ((JSON.parse(init?.body ?? '{}') as { token?: string }).token !== credential(good)) return ans(401);
       cookie = true;
       return ans(204);
     }

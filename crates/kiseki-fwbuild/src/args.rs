@@ -15,7 +15,7 @@
 //! ks-fw source-id [--files]
 //! ks-fw build-request [--config <printer.kdl>] [--device <name>] --out <request.zip>
 //! ks-fw build <request.zip> --out <images.zip>
-//! ks-fw build --printer <http://host[:port]> [--token-file FILE] [--out <images.zip>]
+//! ks-fw build --printer <http://host[:port]> [--token TOKEN|PASSWORD] [--out <images.zip>]
 //! ks-fw import <images.zip> [--origin TEXT]
 //! ks-fw build --use-remote-builder [--config <printer.kdl>] [--device <name>] [--listen-port N]
 //! ks-fw remote-builder --printer <host[:port]>
@@ -106,8 +106,9 @@ pub enum Remote {
     Printer {
         /// `--printer`, as given.
         url: String,
-        /// `--token-file`: the API token, the file's first line.
-        token_file: Option<String>,
+        /// `--token`: the API token or password as given (`None`: the
+        /// environment's `KISEKI_TOKEN`, if any).
+        token: Option<String>,
     },
     /// `build --use-remote-builder [--listen-port N]`: the request of the printer
     /// config the input flags name, served to a `remote-builder` on the
@@ -462,10 +463,18 @@ pub struct BuildCmd {
     /// http://localhost:PORT.
     #[arg(long, value_name = "URL", value_parser = non_empty(), help_heading = "Another machine")]
     pub printer: Option<String>,
-    /// --printer: the API token, the first line of FILE (a daemon port that
-    /// needs one; `ks-printer token add` on the printer makes it).
-    #[arg(long = "token-file", value_name = "FILE", value_parser = non_empty(), requires = "printer", help_heading = "Another machine")]
-    pub token_file: Option<String>,
+    /// --printer: the daemon's API token or password (a daemon port that
+    /// needs one; default: $KISEKI_TOKEN, which keeps it out of the process
+    /// list). A password is hashed before it is sent; 64 hex characters go
+    /// as a token. An empty value sends none, even with $KISEKI_TOKEN set
+    /// (as in ks and ks-moonraker).
+    #[arg(
+        long,
+        value_name = "TOKEN|PASSWORD",
+        requires = "printer",
+        help_heading = "Another machine"
+    )]
+    pub token: Option<String>,
     /// Build on another machine of the LAN: make the build request of the
     /// printer config (as build-request, no cargo), wait for `ks-fw
     /// remote-builder --printer THIS-HOST` there, store the images it
@@ -477,7 +486,7 @@ pub struct BuildCmd {
     /// trusted; each builder's address is printed. Ends when the images
     /// are stored (exit 0; 1 when any was refused) or the builder reports
     /// a failed build (exit 1). Release package only. Ctrl-C stops it.
-    #[arg(long = "use-remote-builder", conflicts_with_all = ["printer", "token_file"], help_heading = "Another machine")]
+    #[arg(long = "use-remote-builder", conflicts_with_all = ["printer", "token"], help_heading = "Another machine")]
     pub use_remote_builder: bool,
     /// --use-remote-builder: the port to listen on.
     #[arg(
@@ -711,7 +720,7 @@ or over the LAN, no daemon needed:
   ks-fw build --use-remote-builder --config printer.kdl      (on the printer: waits)
   ks-fw remote-builder --printer printer                     (on a machine with Rust)
 or through the printer's daemon, from the machine with Rust:
-  ks-fw build --printer http://printer --token-file tok      (then ks-fw flash on the printer)
+  KISEKI_TOKEN=PASSWORD ks-fw build --printer http://printer   (then ks-fw flash on the printer)
 
 Exit codes: 0 done; 1 a build error, or a flash that failed after touching the board; \
 2 a flash refused before touching the board; 3 the board was left in a bootloader.
@@ -836,7 +845,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             stray = b.stray.stray;
             a.out = b.out;
             if let Some(url) = b.printer {
-                return printer_build(url, b.token_file, a.out, &b.input, &stray);
+                return printer_build(url, b.token, a.out, &b.input, &stray);
             }
             if b.use_remote_builder {
                 if a.out.is_some() {
@@ -1068,11 +1077,11 @@ fn request_build(zip: &str, out: Option<String>, input: &InputArgs) -> Result<Ar
     })
 }
 
-/// `build --printer URL [--token-file FILE] [--out FILE]`: the daemon's
+/// `build --printer URL [--token T] [--out FILE]`: the daemon's
 /// request names what to build.
 fn printer_build(
     url: String,
-    token_file: Option<String>,
+    token: Option<String>,
     out: Option<String>,
     input: &InputArgs,
     stray: &[String],
@@ -1094,7 +1103,7 @@ fn printer_build(
     crate::daemon::Printer::parse(&url)?;
     Ok(Args {
         out,
-        remote: Some(Remote::Printer { url, token_file }),
+        remote: Some(Remote::Printer { url, token }),
         ..Args::default()
     })
 }

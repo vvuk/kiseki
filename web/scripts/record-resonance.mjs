@@ -14,13 +14,15 @@
 //   node web/scripts/record-resonance.mjs ws://127.0.0.1:8791/api/ws ws://127.0.0.1:8792/api/ws \
 //       web/src/lib/calibration/resonance-recorded.json
 //
-// A daemon that requires an API token (`--require-token`, or not bound to
-// loopback) gets it from KISEKI_TOKEN, sent as `Authorization: Bearer` to
-// both daemons.
+// A daemon that requires an API token or its password (`--require-token`,
+// or not bound to loopback) gets it from KISEKI_TOKEN, sent as
+// `Authorization: Bearer` to both daemons (a password as its hash, as
+// every client sends it: src/lib/credential.ts).
 //
 // Then stop both daemons. Every answer is the daemon's, unchanged; only
 // the exchanges of interest are kept, by name.
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 
 const [accelUrl, noAccelUrl, out] = process.argv.slice(2);
 if (!out) {
@@ -32,7 +34,12 @@ const rec = { exchanges: {}, events: [], queue_while_measuring: null };
 
 function connect(url) {
   return new Promise((resolve, reject) => {
-    const token = process.env.KISEKI_TOKEN;
+    const entered = (process.env.KISEKI_TOKEN ?? '').trim();
+    const token = !entered
+      ? null
+      : /^[0-9a-fA-F]{64}$/.test(entered)
+        ? entered
+        : crypto.createHash('sha256').update(`kiseki-password:${entered}`).digest('hex');
     const ws = new WebSocket(url, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
     let id = 1;
     const pend = new Map();

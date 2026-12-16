@@ -159,27 +159,6 @@ impl std::fmt::Display for Printer {
     }
 }
 
-/// The token of `--token-file FILE`: its first line, trimmed (as `ks
-/// monitor` reads it).
-pub fn read_token(path: &std::path::Path) -> Result<String, String> {
-    let t = std::fs::read_to_string(path)
-        .map_err(|e| format!("--token-file {}: {e}", path.display()))?;
-    let t = t.lines().next().unwrap_or("").trim().to_string();
-    if t.is_empty() {
-        return Err(format!(
-            "--token-file {}: the first line is empty",
-            path.display()
-        ));
-    }
-    if !t.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(format!(
-            "--token-file {}: the token has characters a header cannot hold",
-            path.display()
-        ));
-    }
-    Ok(t)
-}
-
 /// An answer: its status and body.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
@@ -524,14 +503,15 @@ pub fn explain(p: &Printer, a: &Answer, what: &str, token: bool) -> String {
     }
     let mut m = match (a.status, code) {
         (401, _) if token => format!(
-            "{p} refused the token of --token-file (401){said}: it is not one of the daemon's \
-             tokens; on the printer `ks-printer token list` shows them and `ks-printer token add \
-             --config CONFIG desktop` makes a new one"
+            "{p} refused the token or password of --token (or KISEKI_TOKEN) (401){said}: it is \
+             not one of the daemon's tokens nor its password; on the printer `ks-printer token \
+             list` shows the tokens and `ks-printer token add --config CONFIG desktop` makes a \
+             new one"
         ),
         (401, _) => format!(
-            "{p} needs an API token (401){said}: on the printer run `ks-printer token add \
-             --config CONFIG desktop`, save the token it prints in a file here and give \
-             --token-file FILE"
+            "{p} needs an API token or password (401){said}: set KISEKI_TOKEN to the printer \
+             config's password, or to a token `ks-printer token add --config CONFIG desktop` \
+             prints on the printer (--token works too, but shows it in the process list)"
         ),
         (403, _) => format!("{p} refused {what} (403){said}"),
         (404, Some(ErrorCode::Unavailable)) => format!(
@@ -845,14 +825,17 @@ mod tests {
             "the request",
             false,
         );
-        assert!(e.contains("needs an API token (401)"), "{e}");
+        assert!(e.contains("needs an API token or password (401)"), "{e}");
         assert!(
             e.contains("ks-printer token add --config CONFIG desktop"),
             "{e}"
         );
-        assert!(e.contains("--token-file FILE"), "{e}");
+        assert!(e.contains("set KISEKI_TOKEN"), "{e}");
         let e = explain(&p(), &answer(401, "{}"), "the request", true);
-        assert!(e.contains("refused the token of --token-file (401)"), "{e}");
+        assert!(
+            e.contains("refused the token or password of --token"),
+            "{e}"
+        );
         let e = explain(
             &p(),
             &answer(
@@ -1101,6 +1084,9 @@ mod tests {
         let body = vec![0u8; 32 << 20];
         let e = upload_images(&p, Some("t"), &body, None).unwrap_err();
         j.join().unwrap();
-        assert!(e.contains("refused the token of --token-file (401)"), "{e}");
+        assert!(
+            e.contains("refused the token or password of --token"),
+            "{e}"
+        );
     }
 }

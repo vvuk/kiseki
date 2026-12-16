@@ -124,6 +124,8 @@ pub(crate) struct RawMachine {
     /// `Some(None)` = "off".
     pub faulted_release: Option<Option<std::time::Duration>>,
     pub realtime: Option<bool>,
+    /// `Some(None)` = `#false` (passwords off).
+    pub password: Option<Option<Password>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1099,8 +1101,45 @@ pub const MIN_EXTRUDE_TEMP_DEFAULT: f64 = 170.0;
 /// Default `faulted-release-timeout`: 10 minutes (user decision 2026-11-26).
 pub const FAULTED_RELEASE_DEFAULT: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// The daemon API's password (`machine { password "TEXT" }`), kept only as
+/// its credential ([`kiseki_api::password_credential`]): the text itself
+/// is not kept. `Debug` leaves the credential out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Password {
+    credential: String,
+    default: bool,
+}
+
+impl Password {
+    /// The password `text`.
+    pub fn new(text: &str) -> Password {
+        Password {
+            credential: kiseki_api::password_credential(text),
+            default: text == kiseki_api::DEFAULT_PASSWORD,
+        }
+    }
+
+    /// The credential a client sends for it (64 hex characters).
+    pub fn credential(&self) -> &str {
+        &self.credential
+    }
+
+    /// It is the default password ([`kiseki_api::DEFAULT_PASSWORD`]).
+    pub fn is_default(&self) -> bool {
+        self.default
+    }
+}
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Password")
+            .field("default", &self.default)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Machine-level settings (`machine { ... }`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineConfig {
     /// Release every driver once the machine has been Faulted this long
     /// (`faulted-release-timeout`, default 600 s); `None` = "off".
@@ -1108,6 +1147,10 @@ pub struct MachineConfig {
     /// Hub (relay) threads ask for real-time priority
     /// (`realtime-priority`, default `#true`; never for simulated worlds).
     pub realtime_priority: bool,
+    /// The daemon API's password (`password`, default
+    /// [`kiseki_api::DEFAULT_PASSWORD`]); `None` = `#false`, API tokens
+    /// only.
+    pub password: Option<Password>,
 }
 
 impl Default for MachineConfig {
@@ -1115,6 +1158,7 @@ impl Default for MachineConfig {
         Self {
             faulted_release: Some(FAULTED_RELEASE_DEFAULT),
             realtime_priority: true,
+            password: Some(Password::new(kiseki_api::DEFAULT_PASSWORD)),
         }
     }
 }
@@ -3408,6 +3452,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                 }
                 if let Some(r) = m.realtime {
                     machine.realtime_priority = r;
+                }
+                if let Some(p) = m.password {
+                    machine.password = p;
                 }
             }
             Top::Heater(h) => raw_heaters.push(h),

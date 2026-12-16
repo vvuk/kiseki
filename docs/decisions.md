@@ -509,9 +509,23 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   2026-11-30, 2026-12-01, 2026-12-11).
 - Remote access assumes a trusted intranet: no TLS; the Unix socket by
   file mode, never a token; a non-loopback bind only on purpose and then
-  with a token (named tokens in a file), loopback may; a WebSocket
-  `Origin` check. `--disable-web-auth` drops these for a non-loopback bind
-  on request (user, 2026-11-30, 2026-12-06; K-716, K-759).
+  with a token (named tokens in a file) or the password, loopback may; a
+  WebSocket `Origin` check. `--disable-web-auth` drops these for a
+  non-loopback bind on request (user, 2026-11-30, 2026-12-06; K-716,
+  K-759).
+- A password is accepted everywhere a token is: set in the printer config,
+  on by default with the password `kiseki`, can be turned off (tokens
+  only). Clients send hex(SHA-256(`kiseki-password:` + password)), which
+  the daemon takes as one more token; an entry of exactly 64 hex
+  characters is a token, anything else a password. With the default
+  password a non-loopback bind starts, with a warning. A config that
+  does not load at start gives the default password even when it sets
+  its own or `#false` (fail-open, so a broken config does not lock the
+  user out of a networked daemon; the startup line says the config did
+  not load); a failed reload keeps the password in effect. Wrong
+  credentials are slowed down daemon-wide. Clients take
+  `--token TOKEN|PASSWORD` or `KISEKI_TOKEN` (the flag wins); no
+  `--token-file` (user, 2026-12-16; K-920).
 - Console lines during a print run between job lines under an allow-list;
   moves, homing, modal changes and waits are refused (user, 2026-12-01).
 - Daemon SIGINT/SIGTERM: the job is cancelled, then shutdown with heaters

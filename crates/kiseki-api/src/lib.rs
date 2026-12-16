@@ -94,8 +94,82 @@ pub struct AuthStatus {
 /// The body of `POST` [`LOGIN_PATH`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LoginRequest {
-    /// The token as `ks-printer token add` printed it.
+    /// The token as `ks-printer token add` printed it, or the password's
+    /// credential ([`credential`]: a client hashes a password before it
+    /// sends it).
     pub token: String,
+}
+
+/// The printer config's password when it sets none (`machine { password
+/// }`; user decision 2026-12-16).
+pub const DEFAULT_PASSWORD: &str = "kiseki";
+/// The name the daemon gives the password's credential (as a token's
+/// name in the log and in [`AuthStatus::name`]). Its parentheses are
+/// outside the token-name alphabet, so no token in the file can share it
+/// (revocation closes connections by name).
+pub const PASSWORD_NAME: &str = "(password)";
+/// What is hashed before the password.
+pub const PASSWORD_PREFIX: &str = "kiseki-password:";
+
+/// A token's shape: exactly 64 hex characters (32 bytes).
+pub fn is_token_shaped(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The credential of a password: lowercase hex of
+/// SHA-256(`kiseki-password:` + password), 64 characters, a token's
+/// shape. The daemon accepts it as one more token; clients send it
+/// instead of the password.
+pub fn password_credential(password: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(PASSWORD_PREFIX.as_bytes());
+    h.update(password.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The characters dropped around an entered token or password: ASCII
+/// space, tab, line feed, form feed and carriage return, nothing else
+/// (the web page drops the same set, `web/src/lib/credential.ts`; Rust's
+/// and JavaScript's own `trim` differ on Unicode spaces).
+pub const ENTRY_SPACE: [char; 5] = [' ', '\t', '\n', '\x0c', '\r'];
+
+/// `entered` without the [`ENTRY_SPACE`] around it.
+pub fn trim_entry(entered: &str) -> &str {
+    entered.trim_matches(ENTRY_SPACE)
+}
+
+/// What a client sends for an entered token or password: the
+/// [`ENTRY_SPACE`] around it dropped (a password cannot start or end with
+/// one), then a token ([`is_token_shaped`]) in lower case (tokens are
+/// printed and compared in lower case), anything else hashed as a
+/// password ([`password_credential`]).
+pub fn credential(entered: &str) -> String {
+    let entered = trim_entry(entered);
+    if is_token_shaped(entered) {
+        entered.to_ascii_lowercase()
+    } else {
+        password_credential(entered)
+    }
+}
+
+/// The environment variable a client reads its token or password from
+/// when no `--token` is given.
+pub const TOKEN_ENV: &str = "KISEKI_TOKEN";
+
+/// A client's credential: `--token` if given, else [`TOKEN_ENV`] if set
+/// passed through [`credential`]; an empty value is none. The flag wins
+/// over the environment, even an empty one. `None`: no credential.
+pub fn client_credential(flag: Option<&str>, env: Option<&str>) -> Option<String> {
+    flag.or(env)
+        .filter(|v| !trim_entry(v).is_empty())
+        .map(credential)
+}
+
+/// [`client_credential`] with this process's [`TOKEN_ENV`]. The value is
+/// always 64 hex characters, so it fits a header.
+pub fn credential_from_env(flag: Option<&str>) -> Option<String> {
+    client_credential(flag, std::env::var(TOKEN_ENV).ok().as_deref())
 }
 /// Largest upload accepted, bytes (256 MiB; a bigger body is refused
 /// `too-large` before any of it is written).
@@ -2793,6 +2867,127 @@ pub struct ConsoleEntry {
 
 #[cfg(test)]
 mod tests {
+    /// The password hash vectors; `web/src/lib/credential.test.ts` pins the
+    /// page's hash to the same values.
+    pub const PASSWORD_VECTORS: [(&str, &str); 5] = [
+        (
+            "kiseki",
+            "9347b09e5bf7ad9fe428c0a7b8c80c7661b4a879cbd3d2771204e1776de28fa8",
+        ),
+        (
+            "secret",
+            "51c542b537d42677eae43d93910309b501f8ff08bf6d9ce7b58511b06b147868",
+        ),
+        (
+            "pässwörd",
+            "a6ddbb52d21b564c00af8c92f2de4d89de093c741be2c3fa1f75aeef50dc6993",
+        ),
+        (
+            "",
+            "b78877d051171caca21f590e8d2d3e6a9ff11c5942e6b91c21d30470431a95e3",
+        ),
+        (
+            "correct horse battery staple",
+            "825ccc83899c724b539b7b617c5d4437611ee9401ecd8b3cedc2106a0258904c",
+        ),
+    ];
+
+    #[test]
+    fn the_password_hash_matches_its_vectors() {
+        for (p, h) in PASSWORD_VECTORS {
+            assert_eq!(super::password_credential(p), h, "{p:?}");
+            assert!(super::is_token_shaped(h));
+        }
+    }
+
+    /// The web page's test pins its hash to these same vectors.
+    #[test]
+    fn the_web_page_tests_the_same_vectors() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web/src/lib/credential.test.ts"
+        );
+        let web = std::fs::read_to_string(p).expect("the web page's credential test");
+        for (pw, h) in PASSWORD_VECTORS {
+            assert!(
+                web.contains(&format!("['{pw}', '{h}']")),
+                "{pw:?} missing in {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_token_shaped_entry_passes_unchanged() {
+        let t = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(super::credential(t), t);
+        // Upper case hex is still a token's shape, sent in lower case (a
+        // token is printed and compared in lower case; review finding 4).
+        assert_eq!(super::credential(&t.to_uppercase()), t);
+        assert_eq!(
+            super::credential(" 0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"),
+            t
+        );
+        // One character short or long, or not hex: a password.
+        assert_eq!(
+            super::credential(&t[1..]),
+            super::password_credential(&t[1..])
+        );
+        let long = format!("{t}0");
+        assert_eq!(super::credential(&long), super::password_credential(&long));
+        let g = t.replace('a', "g");
+        assert_eq!(super::credential(&g), super::password_credential(&g));
+        assert_eq!(super::credential("kiseki"), PASSWORD_VECTORS[0].1);
+        // Spaces around an entry are dropped, as the web page does.
+        assert_eq!(super::credential(" kiseki\n"), PASSWORD_VECTORS[0].1);
+        assert_eq!(super::credential(&format!(" {t} ")), t);
+    }
+
+    /// Review finding 5: only ASCII space, tab, LF, FF and CR are dropped
+    /// around an entry, as in the web page (`credential.test.ts` tests the
+    /// same entries); a Unicode space is part of the password.
+    #[test]
+    fn only_ascii_spaces_are_dropped_around_an_entry() {
+        let k = PASSWORD_VECTORS[0].1;
+        assert_eq!(super::credential(" \t\n\x0c\rkiseki \t\n\x0c\r"), k);
+        for kept in [
+            "\u{feff}kiseki",
+            "kiseki\u{85}",
+            "\u{a0}kiseki",
+            "\x0bkiseki",
+        ] {
+            assert_eq!(
+                super::credential(kept),
+                super::password_credential(kept),
+                "{kept:?}"
+            );
+            assert_eq!(super::trim_entry(kept), kept, "{kept:?}");
+        }
+        let web = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../web/src/lib/credential.ts"
+        ))
+        .expect("the web page's credential module");
+        assert!(
+            web.contains(r"const ENTRY_SPACE = ' \t\n\f\r';"),
+            "the page drops another set of characters"
+        );
+    }
+
+    #[test]
+    fn the_flag_wins_over_the_environment() {
+        let c = super::client_credential;
+        assert_eq!(
+            c(Some("kiseki"), Some("other")),
+            Some(PASSWORD_VECTORS[0].1.into())
+        );
+        assert_eq!(c(None, Some("kiseki")), Some(PASSWORD_VECTORS[0].1.into()));
+        assert_eq!(c(None, None), None);
+        // Empty values are none; an empty flag still wins.
+        assert_eq!(c(None, Some("")), None);
+        assert_eq!(c(None, Some("  ")), None);
+        assert_eq!(c(Some(""), Some("kiseki")), None);
+    }
+
     #[test]
     fn a_bare_ip_gets_the_default_port() {
         let l = |t: &str| super::listen_addr(t, 8780);

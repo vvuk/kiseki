@@ -1216,10 +1216,17 @@ fn an_upload_ticks_the_watcher_while_it_waits() {
         .unwrap();
     let mut ticks = 0;
     let mut out = Vec::new();
-    let r = client::upload(file.to_str().unwrap(), None, &addr, &mut out, &mut || {
-        ticks += 1;
-        Ok(())
-    })
+    let r = client::upload(
+        file.to_str().unwrap(),
+        None,
+        &addr,
+        None,
+        &mut out,
+        &mut || {
+            ticks += 1;
+            Ok(())
+        },
+    )
     .unwrap();
     assert_eq!((r.name.as_str(), r.size), ("cube.gcode", 300_000));
     assert_eq!(server.join().unwrap(), body);

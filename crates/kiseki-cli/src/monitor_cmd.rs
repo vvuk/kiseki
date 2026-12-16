@@ -6,8 +6,9 @@
 //! the monitor's terminal UI, a one-line-per-second summary (`--plain`)
 //! and recording (`--record FILE[.gz]`), all over the daemon's TCP port at
 //! `/monitor/ws` (`ks-printer replay` serves the same path). The daemon
-//! needs no token on a loopback port; where it does, `--token-file F`
-//! sends it as `Authorization: Bearer`.
+//! needs no token on a loopback port; where it does, `--token T` (or
+//! `$KISEKI_TOKEN`; a password is hashed first) goes as
+//! `Authorization: Bearer`.
 //!
 //! One thread reads the WebSocket, reconnecting every second while the
 //! daemon is away, and sends [`Msg`]s on a channel; the UI or the plain
@@ -99,7 +100,9 @@ const READ_POLL: Duration = Duration::from_millis(250);
 fn why(e: &tungstenite::Error) -> String {
     match e {
         tungstenite::Error::Http(r) => match r.status().as_u16() {
-            401 => "401: the daemon needs an API token (--token-file FILE)".into(),
+            401 => {
+                "401: the daemon needs an API token or password (--token, or KISEKI_TOKEN)".into()
+            }
             403 => "403: refused (Origin or token)".into(),
             404 => {
                 "404: the daemon runs without telemetry (--no-telemetry), or this is not a daemon"
@@ -309,20 +312,11 @@ fn apply(m: Msg, app: &mut App, target: &Target) {
     }
 }
 
-/// The token from `--token-file` (the first line, trimmed).
-fn read_token(p: &std::path::Path) -> Res<String> {
-    let t = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let t = t.lines().next().unwrap_or("").trim().to_string();
-    if t.is_empty() {
-        return Err(Fail::usage(format!("{}: empty token file", p.display())));
-    }
-    Ok(t)
-}
-
 /// `ks monitor ...`: the exit code.
 pub fn main(o: &crate::cli::MonitorArgs) -> Res<u8> {
     let url = Target::parse(&o.url).map_err(Fail::usage)?;
-    let token = o.token_file.as_deref().map(read_token).transpose()?;
+    // A password is hashed; a token passes unchanged.
+    let token = kiseki_api::credential_from_env(o.token.as_deref());
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stop = stop.clone();
@@ -648,7 +642,7 @@ mod tests {
         let h = spawn_reader(target.clone(), None, String::new(), tx, None, stop.clone()).unwrap();
         assert!(wait(
             &rx,
-            &|m| matches!(m, Msg::Status(s) if s.contains("401") && s.contains("--token-file"))
+            &|m| matches!(m, Msg::Status(s) if s.contains("401") && s.contains("--token"))
         ));
         stop.store(true, Ordering::SeqCst);
         h.join().unwrap();
@@ -673,19 +667,6 @@ mod tests {
         done.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect(&addr);
         j.join().unwrap();
-    }
-
-    #[test]
-    fn the_token_file_is_read_and_trimmed() {
-        let dir = std::env::temp_dir().join(format!("kiseki-cli-tok-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("t");
-        std::fs::write(&f, "  abc \nignored\n").unwrap();
-        assert_eq!(read_token(&f).unwrap(), "abc");
-        std::fs::write(&f, "\n").unwrap();
-        assert!(read_token(&f).is_err());
-        assert!(read_token(&dir.join("missing")).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `--record` over a disconnect: the second backlog repeats the first

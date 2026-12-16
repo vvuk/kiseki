@@ -7,9 +7,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import fixture from './api/fixture.json';
 import { Auth, AUTH_TIMEOUT_MS, type Fetch } from './auth.svelte';
+import { credential } from './credential';
 
-/** A daemon that takes `good` and keeps a cookie like a browser would. */
+/** A daemon that takes `good` (a token, or a password's credential) and
+ *  keeps a cookie like a browser would. */
 function daemon(good: string) {
+  good = credential(good);
   let cookie = false;
   const calls: { url: string; method: string; body?: string; credentials?: string }[] = [];
   const f: Fetch = async (url, init) => {
@@ -40,7 +43,7 @@ describe('auth', () => {
     await a.check();
     expect(a.needed).toBe(true);
     expect(await a.login('  ')).toBe(false);
-    expect(a.failure).toMatch(/Enter the token/);
+    expect(a.failure).toMatch(/Enter the token or password/);
     expect(await a.login('wrong')).toBe(false);
     expect(a.failure).toMatch(/not valid/);
     expect(a.needed).toBe(true);
@@ -49,7 +52,14 @@ describe('auth', () => {
     expect(a.needed).toBe(false);
     expect(a.status?.name).toBe('phone');
     const login = d.calls.filter((c) => c.url === '/api/login').at(-1)!;
-    expect(login).toEqual({ url: '/api/login', method: 'POST', body: '{"token":"s3cret"}', credentials: 'same-origin' });
+    // A password goes as its credential, never as typed.
+    expect(login).toEqual({
+      url: '/api/login',
+      method: 'POST',
+      body: `{"token":"${credential('s3cret')}"}`,
+      credentials: 'same-origin',
+    });
+    expect(login.body).not.toContain('s3cret');
     // The body is the fixture's LoginRequest shape.
     expect(Object.keys(JSON.parse(login.body!))).toEqual(Object.keys(fixture.login));
     // The token removed on the daemon: the next check asks for the login.
@@ -60,6 +70,18 @@ describe('auth', () => {
     await a.login('s3cret');
     await a.logout();
     expect(a.needed).toBe(true);
+  });
+
+  it('says so when the daemon slows down wrong guesses (429)', async () => {
+    const f: Fetch = async (url) => {
+      const ans = (status: number, v: unknown = null) => ({ ok: status < 300, status, json: async () => v });
+      if (url === '/api/auth') return ans(200, { required: true, ok: false, name: null });
+      return ans(429, { code: 'busy', message: 'x', summary: null });
+    };
+    const a = new Auth(f);
+    await a.check();
+    expect(await a.login('s3cret')).toBe(false);
+    expect(a.failure).toMatch(/wait a few seconds/);
   });
 
   it('takes a 404 for no answer (not for "no login"), keeps state when unreachable', async () => {

@@ -152,7 +152,7 @@ session is down are answered "not connected: not sent" and dropped
   pure function (exe dir, `PATH`) with a unit test.
 - **`ks monitor`** (stage 4): on a terminal without `--plain` or
   `--record` it `exec`s `ks-tui --tab monitor --monitor-url URL
-  [--token-file F] [--socket SOCK]`. Without `ks-tui`: the same error,
+  [--token T] [--socket SOCK]`. Without `ks-tui`: the same error,
   naming `--plain`.
 - `scripts/deploy.sh` (`bins=`) and `scripts/build-release-package.sh`
   (the `for b in ...` list and the `bin/` comment) gain `ks-tui` in
@@ -165,7 +165,7 @@ ks-tui [--socket SOCK] [--tab dashboard|tune|files|calibrate|monitor|console|mac
        [--theme dark|light] [--accent blue|violet|teal|magenta|slate]
        [--colour auto|truecolor|256|16|none] [--no-mouse] [--graphics auto|on|off]
        [--settings FILE] [--check-settings]
-       [--monitor-url [ws://]HOST:PORT[/PATH]] [--token-file FILE]
+       [--monitor-url [ws://]HOST:PORT[/PATH]] [--token TOKEN|PASSWORD]
 ```
 
 Defaults: `--socket` as `ks` (`$XDG_RUNTIME_DIR/kiseki.sock`), the first
@@ -608,7 +608,7 @@ Sizes are rough estimates of new lines including tests.
 | 1 | K-910 | panel trait and frame, focus, zoom, footer dispatch, enable rules, question lines, `Input::Send`/`Front::answer`; Dashboard panels Job, Temperatures, Toolhead, Live tune, Console (short), Machine (summary); three- and two-column layouts; `:` line with the popup; `?` reference | kiseki-tui, kiseki-cli (console) | ~3,000 |
 | 2 | K-911 | Files, Macros, Objects, Machine (advanced), Fans and outputs; Tune, Files and Machine tabs | kiseki-tui | ~2,000 |
 | 3 | K-912 | Calibrate: Bed mesh (heat map, Level Z), Input shaper (braille PSD, apply, measure), Probe (eddy), Heater models | kiseki-tui | ~2,000 |
-| 4 | K-913 | Monitor tab: `monitor_tui.rs` views as panels, the feed reader shared, `--monitor-url`/`--token-file`; `ks monitor` on a terminal launches `ks-tui --tab monitor`; `monitor_tui.rs` leaves `kiseki-cli`; `docs/monitor.md` | kiseki-tui, kiseki-cli | ~1,200 |
+| 4 | K-913 | Monitor tab: `monitor_tui.rs` views as panels, the feed reader shared, `--monitor-url`/`--token`; `ks monitor` on a terminal launches `ks-tui --tab monitor`; `monitor_tui.rs` leaves `kiseki-cli`; `docs/monitor.md` | kiseki-tui, kiseki-cli | ~1,200 |
 | 5 | K-914 | 80x24 single-panel and compact layouts; 256, 16 and no colour; light theme, accents; mouse (focus, tabs, wheel, the STOP chip click); `tui.kdl`; user guide chapter for the TUI | kiseki-tui | ~2,500 |
 | 6 | K-915 | graphics: `ratatui-image` without chafa, detection rules of 8.3, mesh, PSD and zoomed chart images, `--graphics` | kiseki-tui | ~1,000 |
 
@@ -823,7 +823,7 @@ own (6).
 - The Monitor tab's feed is TCP while the session is the Unix socket.
   On a daemon started with `--no-listen` the tab says the feed needs the
   TCP port; on a non-loopback `--listen` it gets `401` and says
-  "the daemon needs an API token: start ks-tui with --token-file FILE"
+  "the daemon needs an API token: start ks-tui with --token TOKEN|PASSWORD (or KISEKI_TOKEN)"
   (the text `monitor_cmd::why` has). The rest of the TUI works in both.
   Serving the feed over the Unix socket would remove both cases; not
   designed here (decision 6).
@@ -850,7 +850,7 @@ own (6).
    key. Recommend: one click, as the web; a click on a small labelled
    target is deliberate, and dragging off before release takes it back.
 6. **The Monitor tab and tokens (K-691).** Options: `--monitor-url`
-   and `--token-file` with the 401 said in the tab, K-691 stays in the
+   and `--token` with the 401 said in the tab, K-691 stays in the
    backlog / pull K-691 into this plan / design the feed over the Unix
    socket. Recommend: the flags; K-691 is the remote-use feature and the
    TUI gains from it later without change.

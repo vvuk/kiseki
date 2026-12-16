@@ -37,12 +37,29 @@ fn ks(
     fake: &Path,
     v: &[&str],
 ) -> (Option<i32>, String, String) {
+    ks_env(exe, cwd, cargo, fake, None, v)
+}
+
+/// [`ks`] with `KISEKI_TOKEN` set to `token` (`None`: removed).
+fn ks_env(
+    exe: &Path,
+    cwd: &Path,
+    cargo: &Path,
+    fake: &Path,
+    token: Option<&str>,
+    v: &[&str],
+) -> (Option<i32>, String, String) {
     for d in ["by-id", "sys", "locks"] {
         std::fs::create_dir_all(fake.join(d)).unwrap();
     }
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(fake.join("locks"), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let out = Command::new(exe)
+    let mut c = Command::new(exe);
+    match token {
+        Some(t) => c.env("KISEKI_TOKEN", t),
+        None => c.env_remove("KISEKI_TOKEN"),
+    };
+    let out = c
         .current_dir(cwd)
         .env("CARGO", cargo)
         .env("KISEKI_DATA", common::pkg::data_dir_for(exe))
@@ -919,40 +936,55 @@ fn build_printer_fetches_builds_and_uploads() {
     );
     let url = rig.url();
     let d = |v: &[&str]| ks(&desk.join("bin/ks-fw"), &desk, &cargo, &dfake, v);
+    let de =
+        |t: &str, v: &[&str]| ks_env(&desk.join("bin/ks-fw"), &desk, &cargo, &dfake, Some(t), v);
     // No token: 401 with how to get one; nothing built.
     let (code, text, err) = d(&["build", "--printer", &url]);
     assert_eq!(code, Some(1), "{text}\n{err}");
     for want in [
-        "needs an API token (401)",
+        "needs an API token or password (401)",
         "ks-printer token add --config CONFIG desktop",
-        "--token-file FILE",
+        "set KISEKI_TOKEN",
     ] {
         assert!(err.contains(want), "{want}:\n{err}");
     }
-    // A wrong token: named as the token of --token-file.
-    std::fs::write(desk.join("wrong"), "kst_not-a-token\n").unwrap();
-    let (code, text, err) = d(&["build", "--printer", &url, "--token-file", "wrong"]);
+    // A wrong token (a password to the client: hashed), even with the
+    // right one in KISEKI_TOKEN: the flag wins over the environment.
+    let (code, text, err) = de(
+        &token,
+        &["build", "--printer", &url, "--token", "kst_not-a-token"],
+    );
     assert_eq!(code, Some(1), "{text}\n{err}");
     assert!(!text.contains("kst_not-a-token") && !err.contains("kst_not-a-token"));
     assert!(
-        err.contains("refused the token of --token-file (401)"),
+        err.contains("refused the token or password of --token (or KISEKI_TOKEN) (401)"),
+        "{err}"
+    );
+    // An empty --token sends none, even with the right one in KISEKI_TOKEN
+    // (as `ks` and `ks-moonraker` do; review K-920 note 9).
+    let (code, text, err) = de(&token, &["build", "--printer", &url, "--token", ""]);
+    assert_eq!(code, Some(1), "{text}\n{err}");
+    assert!(
+        err.contains("needs an API token or password (401)"),
         "{err}"
     );
     assert!(!dfake.join("log").exists(), "cargo was run");
-    // The token: the whole way.
-    std::fs::write(desk.join("tok"), format!("  {token}  \nsecond line\n")).unwrap();
+    // The token: the whole way (the wrong one in KISEKI_TOKEN loses).
     std::fs::write(desk.join("req.zip"), get_request(&url, &token)).unwrap();
     let staged = stage_request(&desk, &dfake, &desk.join("req.zip"));
     assert_eq!(staged.len(), 2);
-    let (code, text, err) = d(&[
-        "build",
-        "--printer",
-        &url,
-        "--token-file",
-        "tok",
-        "--out",
-        "copy.zip",
-    ]);
+    let (code, text, err) = de(
+        "kst_not-a-token",
+        &[
+            "build",
+            "--printer",
+            &url,
+            "--token",
+            &token,
+            "--out",
+            "copy.zip",
+        ],
+    );
     assert_eq!(code, Some(0), "{text}\n{err}");
     // The token is in no output and not in the copy of the images zip.
     assert!(
@@ -1216,7 +1248,7 @@ fn build_printer_explains_busy_and_refuses_another_source() {
     let (code, _, err) = d(&["build", "--printer", "http://zero", "--config", ENDER]);
     assert_eq!(code, Some(1));
     assert!(err.contains("--config cannot be given with it"), "{err}");
-    let (code, _, err) = d(&["build", "--token-file", "tok", "--out", "x"]);
+    let (code, _, err) = d(&["build", "--token", "tok", "--out", "x"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("--printer"), "{err}");
     let _ = std::fs::remove_dir_all(&printer);

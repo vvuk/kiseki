@@ -158,9 +158,8 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         Some(args::Remote::Build(zip)) => {
             return build_from_request(zip, &a, &cwd).map(|()| None);
         }
-        Some(args::Remote::Printer { url, token_file }) => {
-            return build_for_printer(url, token_file.as_deref(), a.out.as_deref(), &cwd)
-                .map(|()| None);
+        Some(args::Remote::Printer { url, token }) => {
+            return build_for_printer(url, token.as_deref(), a.out.as_deref(), &cwd).map(|()| None);
         }
         Some(args::Remote::Builder { printer, poll_ms }) => {
             return remote_builder(printer, std::time::Duration::from_millis(*poll_ms), &cwd)
@@ -1401,20 +1400,19 @@ fn build_request(
     })
 }
 
-/// `build --printer URL [--token-file FILE] [--out FILE]`: the daemon's
+/// `build --printer URL [--token T] [--out FILE]`: the daemon's
 /// request fetched, built as `build <request zip>` builds it, the images
 /// zip uploaded once (nothing when any device fails), the daemon's result
 /// per image printed.
 fn build_for_printer(
     url: &str,
-    token_file: Option<&str>,
+    token: Option<&str>,
     out: Option<&str>,
     cwd: &std::path::Path,
 ) -> Result<(), Stop> {
     let p = kiseki_fwbuild::daemon::Printer::parse(url)?;
-    let token = token_file
-        .map(|f| kiseki_fwbuild::daemon::read_token(&absolute(cwd, f)))
-        .transpose()?;
+    // `--token`, else KISEKI_TOKEN; a password is hashed, a token is not.
+    let token = kiseki_api::credential_from_env(token);
     let mut o = kiseki_term::stdout();
     let _ = writeln!(o, "fetching the build request from {p}");
     let bytes = kiseki_fwbuild::daemon::fetch_request(&p, token.as_deref())?;

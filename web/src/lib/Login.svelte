@@ -4,7 +4,7 @@
   file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -->
 
-<!-- The login form of a daemon that needs an API token. -->
+<!-- The login form of a daemon that needs an API token or its password. -->
 <script lang="ts">
   import { auth as shared, type Auth } from './auth.svelte';
 
@@ -20,15 +20,16 @@
 <form class="login" onsubmit={submit} data-testid="login">
   <h2>Log in</h2>
   <p>
-    This printer's daemon needs an API token. Create one on the printer host with
-    <code>ks-printer token add CONFIG NAME</code> and paste it here. This browser keeps it as a cookie.
+    This printer's daemon needs its password (<code>password</code> in the printer config; "kiseki" until it is
+    changed) or an API token (<code>ks-printer token add --config CONFIG NAME</code> on the printer host). This browser
+    keeps the login as a cookie.
   </p>
   <p class="no-estop" data-testid="login-no-estop">
-    Without a token this page cannot stop the printer: use the printer's power switch, or
+    Without logging in this page cannot stop the printer: use the printer's power switch, or
     <code>ks estop</code> on the printer host.
   </p>
   <label>
-    Token
+    Token or password
     <input type="password" autocomplete="current-password" bind:value={token} data-testid="login-token" />
   </label>
   <button type="submit" disabled={auth.busy} data-testid="login-submit">Log in</button>
