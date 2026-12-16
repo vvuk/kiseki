@@ -4,12 +4,13 @@
 
 //! The `katapult` method over USB serial (flash slice 2): after the common
 //! checks of `flow.rs`, ask the running image to enter its bootloader (the
-//! 1200-baud touch for an image on another schema), wait for Katapult's USB
+//! frozen request on any schema, K-924; the 1200-baud touch for an image
+//! too old to know it), wait for Katapult's USB
 //! device on the USB port path the board was on, CONNECT and check what it
 //! reports against the board file, write every block, EOF, read every block
 //! back and compare, COMPLETE, then the come-back check of slice 1.
 
-use crate::env::Env;
+use crate::env::{EnterError, Env};
 use crate::flow::{Pre, come_back};
 use crate::katapult::assumed::Assumption;
 use crate::katapult::client::{Client, KError, Port, Stage, transfer};
@@ -223,18 +224,18 @@ pub(crate) fn run(
 
     env.hold_interrupts(true);
     let r = (|| {
-        // Enter the bootloader.
-        if schema_ok {
-            let mut s = env
-                .open(&shown)
-                .map_err(|e| Failure::refused(format!("{name}: {e}")))?;
-            match s.enter_bootloader() {
+        // Enter the bootloader: the frozen request on any schema (K-924);
+        // an image too old to know it (or one whose port cannot be opened
+        // for it, on another schema) gets the 1200-baud touch.
+        let touch = match env.open(&shown) {
+            Ok(mut s) => match s.enter_bootloader() {
                 Ok(
                     kiseki_proto::BootloaderKind::Katapult
                     | kiseki_proto::BootloaderKind::Simulated,
                 ) => {
                     env.gap();
                     env.line("Entering Katapult");
+                    false
                 }
                 Ok(k) => {
                     return Err(Failure::refused_written(
@@ -244,12 +245,19 @@ pub(crate) fn run(
                         .help("flash it by the method its image was built for"),
                     ));
                 }
-                Err(e) if e.starts_with("refused") => {
+                Err(e @ EnterError::Refused(_)) => {
                     return Err(Failure::refused_written(format!(
                         "{name} refused to enter its bootloader ({e})"
                     )));
                 }
-                Err(e) => {
+                Err(EnterError::NotUnderstood(e)) => {
+                    env.gap();
+                    env.notice(&format!(
+                        "The image does not know the bootloader request ({e}): entering Katapult by the 1200-baud touch"
+                    ));
+                    true
+                }
+                Err(EnterError::NoReply(e)) => {
                     // The board resets right after its reply, so the reply
                     // can be lost; whether it reset is what the wait for
                     // Katapult on its USB path shows.
@@ -257,11 +265,21 @@ pub(crate) fn run(
                     env.notice(&format!(
                         "No reply to the bootloader request ({e}); it may be resetting"
                     ));
+                    false
                 }
+            },
+            Err(e) if schema_ok => {
+                return Err(Failure::refused(format!("{name}: {e}")));
             }
-        } else {
-            env.gap();
-            env.notice("Image on another schema: entering Katapult by the 1200-baud touch");
+            Err(e) => {
+                env.gap();
+                env.notice(&format!(
+                    "{shown} cannot be opened for the bootloader request ({e}): entering Katapult by the 1200-baud touch"
+                ));
+                true
+            }
+        };
+        if touch {
             let doubt = env.touch_1200(&shown).map_err(|e| {
                 Failure::refused(format!("{name}: the 1200-baud touch failed ({e})"))
             })?;

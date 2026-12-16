@@ -820,6 +820,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 uid_hash: kiseki_proto::identity::uid_hash(hal.unique_id()),
             };
             self.reply(out, &hdr, Describe::RESP_ID, &info);
+        } else if *k == ChipIdEp::REQ_ID && hal.answers_chip_id() {
+            // The frozen chip id (K-924): readable on any schema.
+            let c = ChipId {
+                uid_hash: kiseki_proto::identity::uid_hash(hal.unique_id()),
+            };
+            self.reply(out, &hdr, ChipIdEp::RESP_ID, &c);
         } else if *k == GetClock::REQ_ID {
             let s = ClockSample { tick: now };
             self.reply(out, &hdr, GetClock::RESP_ID, &s);
@@ -1080,7 +1086,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
                 writes = r.is_some();
                 self.forward_h(p, out, Some(&hdr), HouseCmd::HostTimeout(hdr, r))
             });
-        } else if *k == BootloaderEnterEp::REQ_ID {
+        } else if *k == BootloaderEnterEp::REQ_ID && hal.answers_bootloader_request() {
             req!(BootloaderEnter, |r| {
                 let res = self.enter_bootloader(hal, p, r);
                 self.reply(out, &hdr, BootloaderEnterEp::RESP_ID, &res);

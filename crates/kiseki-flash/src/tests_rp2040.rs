@@ -10,7 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
-use crate::env::{BoardState, Env, ExtCommand, Session};
+use crate::env::{BoardState, EnterError, Env, ExtCommand, Session};
 use crate::picoboot::client::{PicobootUsb, UsbError};
 use crate::picoboot::proto;
 use crate::picoboot::sim::SimRom;
@@ -96,7 +96,7 @@ struct RFake {
     /// (the sync fails), or it fails after this many blocks.
     uf2_vanish_after_write: bool,
     uf2_fail_mid_write: bool,
-    entry: Result<BootloaderKind, String>,
+    entry: Result<BootloaderKind, EnterError>,
     /// What the image file holds after the first read, and the reads.
     elf_later: Option<Vec<u8>>,
     reads: std::cell::Cell<usize>,
@@ -225,7 +225,7 @@ struct FSession {
     s: S,
     ident: Identity,
     state: Result<BoardState, String>,
-    entry: Result<BootloaderKind, String>,
+    entry: Result<BootloaderKind, EnterError>,
 }
 
 impl Session for FSession {
@@ -237,10 +237,13 @@ impl Session for FSession {
         self.s.borrow_mut().log.push("state".into());
         self.state.clone()
     }
-    fn enter_bootloader(&mut self) -> Result<BootloaderKind, String> {
+    fn enter_bootloader(&mut self) -> Result<BootloaderKind, EnterError> {
         let mut s = self.s.borrow_mut();
         s.log.push("enter".into());
-        if matches!(self.entry, Ok(BootloaderKind::RomUsb) | Err(_)) {
+        if matches!(
+            self.entry,
+            Ok(BootloaderKind::RomUsb) | Err(EnterError::NoReply(_))
+        ) {
             s.phase = Phase::Boot;
         }
         self.entry.clone()
@@ -583,8 +586,30 @@ fn energised_moving_and_other_schema_boards() {
     );
     assert!(!f.logged("enter"));
 
+    // Another schema (K-924): the state is unknown, so refused without a
+    // terminal or --accept-unknown-state; accepted, the frozen request is
+    // sent and the board flashed.
     let mut f = RFake::new();
     f.schema = 0x42;
+    let e = run(&mut f).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.to_string().contains("another schema"), "{e}");
+    assert!(!f.logged("enter"));
+    let mut f = RFake::new();
+    f.schema = 0x42;
+    let r = run_with(
+        &mut f,
+        Request {
+            accept_unknown_state: true,
+            ..Request::default()
+        },
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert!(f.logged("enter"));
+    // An image too old to know the request: refused, naming --usb-path.
+    let mut f = RFake::new();
+    f.schema = 0x42;
+    f.entry = Err(EnterError::NotUnderstood("UnknownKey".into()));
     let e = run_with(
         &mut f,
         Request {
@@ -595,11 +620,12 @@ fn energised_moving_and_other_schema_boards() {
     .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     assert!(
-        e.message.to_string().contains("another schema")
+        e.message
+            .to_string()
+            .contains("does not know the bootloader request")
             && e.message.to_string().contains("--usb-path 3-2"),
         "{e}"
     );
-    assert!(!f.logged("enter"));
 }
 
 #[test]
@@ -613,7 +639,7 @@ fn the_entry_to_another_bootloader_is_refused() {
     assert!(f.rom().commands.is_empty());
     // a lost reply is not a failure by itself
     let mut f = RFake::new();
-    f.entry = Err("timeout".into());
+    f.entry = Err(EnterError::NoReply("timeout".into()));
     assert!(run(&mut f).is_ok());
 }
 

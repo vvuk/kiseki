@@ -841,7 +841,7 @@ impl FlashPlan {
         line(
             "                the board's USB port path (sysfs) must be known, else refused".into(),
         );
-        line("  enter         kiseki/bootloader/enter (an image on another schema: the 1200-baud touch)".into());
+        line("  enter         kiseki/bootloader/enter, frozen across schemas (an image that does not know it: the 1200-baud touch)".into());
         line(format!(
             "  match         exactly one Katapult device (USB id {}:{}) on the SAME USB port path within {} s; others are ignored, several refused",
             usb::KATAPULT_USB_ID.0,

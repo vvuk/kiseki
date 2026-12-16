@@ -762,6 +762,18 @@ where
         Ok(id)
     }
 
+    /// The frozen chip id (`kiseki/chip-id`, K-924), readable from any
+    /// Kiseki firmware since the message whatever its schema; no
+    /// compatibility check. Older firmware answers
+    /// `HostError::Wire(WireError::UnknownKey)`.
+    pub fn chip_id_stable(&mut self) -> Result<ChipId, HostError> {
+        let seq = self.send_request::<ChipIdEp>(&())?;
+        let body = self.wait_raw(ChipIdEp::RESP_ID, seq, ChipIdEp::PATH)?;
+        identity::decode_chip_id(&body)
+            .map(|(c, _rest)| c)
+            .map_err(|_| HostError::Decode(ChipIdEp::PATH))
+    }
+
     /// The identity read by the last identify, if any.
     pub fn identity(&self) -> Option<&Identity> {
         self.identity.as_ref()

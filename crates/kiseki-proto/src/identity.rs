@@ -24,6 +24,21 @@
 //! reads it when it is there and takes [`ImageId::NONE`] when an older
 //! device sends none.
 //!
+//! Two more exchanges are frozen beside identify (user decision
+//! 2026-12-16, K-924), so `ks-fw flash` can send a board on any schema to
+//! its bootloader:
+//!
+//! * the bootloader request: key `0x1e` ([`crate::BootloaderEnterEp`]),
+//!   request [`crate::BootloaderEnter`] (`magic: u32`), response
+//!   [`crate::BootloaderResult`] (`Result<BootloaderAck, BootloaderError>`);
+//!   [`crate::BootloaderKind`] and [`crate::BootloaderError`] may only gain
+//!   variants at their end. Unchanged since 2026-12-03, so every image
+//!   since then speaks it.
+//! * the chip id: key `0x1d` ([`crate::ChipIdEp`]), empty request,
+//!   response [`ChipId`] (`uid_hash: u64`), appendable like the identify
+//!   reply ([`decode_chip_id`]). Firmware older than it answers the
+//!   unknown-key error.
+//!
 //! Everything else (capabilities, link kind, every other endpoint) is read
 //! with [`crate::Describe`] only after the schema hash matched.
 //!
@@ -666,6 +681,35 @@ pub fn take_optional<'a, T: serde::Deserialize<'a>>(
         .map_err(|_| crate::CodecError::BadBody)
 }
 
+/// Response to [`crate::ChipIdEp`] (`kiseki/chip-id`, key `0x1d`): the
+/// frozen chip-id message (user decision 2026-12-16, K-924). A host reads
+/// it from a device on any schema, so it can address the Katapult node
+/// the board resets into without [`crate::Describe`]. Field order and
+/// encoding are frozen; later versions may only append fields, which
+/// [`decode_chip_id`] skips. Largest reply: a 6-byte header and a 10-byte
+/// varint, far below [`crate::MIN_LINK_MESSAGE`].
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ChipId {
+    /// [`uid_hash`] of the chip's unique id (postcard varint), the same
+    /// value as `kiseki/describe`'s `uid_hash`: 0 when the chip has none.
+    /// Its low 6 bytes are the chip's Katapult CAN UUID
+    /// ([`katapult_can_uuid`]).
+    pub uid_hash: u64,
+}
+
+/// Largest encoded [`ChipId`] reply: a 6-byte header and a 10-byte varint.
+pub const CHIP_ID_REPLY_MAX: usize = 6 + 10;
+const _: () = assert!(CHIP_ID_REPLY_MAX <= crate::MIN_LINK_MESSAGE);
+
+/// Decode a chip-id response body: the frozen field, ignoring whatever a
+/// newer device appended (returned as the rest, for
+/// [`take_optional`]).
+pub fn decode_chip_id(body: &[u8]) -> Result<(ChipId, &[u8]), crate::CodecError> {
+    let (uid_hash, rest) =
+        postcard::take_from_bytes::<u64>(body).map_err(|_| crate::CodecError::BadBody)?;
+    Ok((ChipId { uid_hash }, rest))
+}
+
 /// Bytes left in [`crate::MIN_LINK_MESSAGE`] for identity extensions
 /// after the 3-byte header and the largest frozen core (57 bytes): 4,
 /// all taken by [`Identity::image_id`] ([`ImageId::WIRE_LEN`]). The core
@@ -978,6 +1022,30 @@ mod tests {
                 12, 0xb4, 0x24, 7, 3, b'd', b'e', b'v', 5, b'0', b'.', b'1', b'.', b'0', 0x4d,
                 0x3c, 0x2b, 0x1a
             ]
+        );
+    }
+
+    /// The chip-id reply (K-924): one varint, appendable; a cut varint is
+    /// an error.
+    #[test]
+    fn chip_id_prefix_tolerates_appended_fields() {
+        let c = ChipId {
+            uid_hash: 0x0000_d7fc_ff71_5d1c,
+        };
+        let mut buf = [0u8; 32];
+        let n = postcard::to_slice(&c, &mut buf).unwrap().len();
+        assert_eq!(&buf[..n], &[0x9c, 0xba, 0xc5, 0xfb, 0xcf, 0xff, 0x35]);
+        assert_eq!(decode_chip_id(&buf[..n]).unwrap(), (c, &[][..]));
+        // A future device appends a field.
+        let m = postcard::to_slice(&(c, 7u32), &mut buf).unwrap().len();
+        let (got, rest) = decode_chip_id(&buf[..m]).unwrap();
+        assert_eq!((got, take_optional::<u32>(rest).unwrap().0), (c, Some(7)));
+        assert!(decode_chip_id(&buf[..n - 1]).is_err());
+        assert!(decode_chip_id(&[]).is_err());
+        assert_eq!(
+            decode_chip_id(&[0]).unwrap().0,
+            ChipId { uid_hash: 0 },
+            "no unique id"
         );
     }
 

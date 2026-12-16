@@ -114,16 +114,31 @@ fn bench_with(
     new_suffix: bool,
     new: impl Fn(&mut SimConfig) + Send + Sync + 'static,
 ) -> Bench {
+    bench_full(uid, kiseki, back, old_suffix, new_suffix, |_| {}, new)
+}
+
+/// [`bench_with`] with `old` applied to the running image's simulated
+/// device too (another schema, no chip-id message: K-924).
+fn bench_full(
+    uid: &[u8],
+    kiseki: bool,
+    back: Option<u64>,
+    old_suffix: bool,
+    new_suffix: bool,
+    old: impl Fn(&mut SimConfig),
+    new: impl Fn(&mut SimConfig) + Send + Sync + 'static,
+) -> Bench {
     let clock = World::new(11);
     let bus = MemCanBus::new(&clock, 11);
     bus.set_latency(Duration::from_micros(150), Duration::from_micros(50));
     let devices: Arc<Mutex<Vec<SimHandle>>> = Arc::new(Mutex::new(Vec::new()));
     if kiseki {
-        devices.lock().unwrap().push(spawn_can_virtual(
-            bus.endpoint(),
-            &clock,
-            sim_cfg_suffix(uid, OLD, old_suffix),
-        ));
+        let mut cfg = sim_cfg_suffix(uid, OLD, old_suffix);
+        old(&mut cfg);
+        devices
+            .lock()
+            .unwrap()
+            .push(spawn_can_virtual(bus.endpoint(), &clock, cfg));
     }
     let mut k = CanKatapult::new(
         katapult_can_uuid(uid_hash(uid)),
@@ -176,6 +191,28 @@ impl Bench {
         k.node = holds;
         let n: SharedNode = Arc::new(Mutex::new(k));
         self._ends.push(attach(&self.bus, n.clone(), None));
+        self.others.push(n.clone());
+        n
+    }
+
+    /// Another board's Katapult node that appears (unassigned) when the
+    /// Kiseki device leaves the bus, as if a second board reset with it.
+    fn resets_too(&mut self, u: Uuid) -> SharedNode {
+        let mut k = CanKatapult::new(u, ebb_katapult(&[0x77; 256]));
+        k.present = false;
+        let n: SharedNode = Arc::new(Mutex::new(k));
+        let d = self.devices.clone();
+        let hook: BeforeFrame = Arc::new(move |n: &mut CanKatapult| {
+            if !n.present
+                && d.lock()
+                    .unwrap()
+                    .first()
+                    .is_some_and(SimHandle::is_finished)
+            {
+                n.reset();
+            }
+        });
+        self._ends.push(attach(&self.bus, n.clone(), Some(hook)));
         self.others.push(n.clone());
         n
     }
@@ -247,6 +284,11 @@ struct CanEnv {
     /// What the image file holds after the first read, and the reads.
     elf_later: Option<Vec<u8>>,
     reads: std::cell::Cell<usize>,
+    /// Made present (reset into Katapult) at every question: a node that
+    /// appears while the user answers (K-924 review finding 2).
+    on_confirm: Option<SharedNode>,
+    /// Questions containing this are answered no (the others `answer`).
+    deny: Option<&'static str>,
 }
 
 impl CanEnv {
@@ -262,6 +304,8 @@ impl CanEnv {
             elf: crate::image::tests::elf(&[(START, &image())]),
             elf_later: None,
             reads: std::cell::Cell::new(0),
+            on_confirm: None,
+            deny: None,
         }
     }
     fn said(&self, p: &str) -> bool {
@@ -330,8 +374,11 @@ impl kiseki_term::Term for CanEnv {
     }
     fn confirm(&mut self, prompt: &str) -> bool {
         self.asked += 1;
+        if let Some(n) = &self.on_confirm {
+            n.lock().unwrap().reset();
+        }
         self.log.push(format!("? {prompt}"));
-        self.answer
+        self.answer && !self.deny.is_some_and(|d| prompt.contains(d))
     }
 }
 
@@ -1125,4 +1172,453 @@ fn an_interrupt_before_the_confirmation_stops_before_the_bootloader_request() {
         "the board left the bus"
     );
     assert!(e.b.node.lock().unwrap().dev.block_addrs.is_empty());
+}
+
+/// K-924: the running image is on another schema.
+fn other_schema(c: &mut SimConfig) {
+    c.resources.schema_hash = kiseki_proto::SCHEMA_HASH ^ 1;
+}
+
+/// K-924: on another schema and older than the chip-id message (the
+/// toolhead's image of 2026-12-14, schema 0xf6348b29eae09b93).
+fn older_than_chip_id(c: &mut SimConfig) {
+    other_schema(c);
+    c.resources.chip_id = false;
+}
+
+fn accept_unknown() -> Request {
+    Request {
+        accept_unknown_state: true,
+        ..Request::default()
+    }
+}
+
+/// K-924, decisions 2a and 3: an image on another schema answers the
+/// frozen chip id; without a terminal and --accept-unknown-state the
+/// unknown state is refused before anything is reset; accepted, the board
+/// is reset by the frozen request and flashed by the UUID its chip id
+/// gives, with another node waiting on the bus left alone.
+#[test]
+fn another_schema_is_flashed_by_the_frozen_chip_id() {
+    let mut e = CanEnv::new(bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        other_schema,
+        |_| {},
+    ));
+    let r = run_req(&mut e, "vcan-test40", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
+    assert!(
+        r.message.to_string().contains("state unknown")
+            && r.message.to_string().contains("--accept-unknown-state"),
+        "{}",
+        r.message
+    );
+    assert!(!e.b.devices.lock().unwrap()[0].is_finished(), "not reset");
+    let mut b = bench_full(&UID, true, Some(NEW), false, false, other_schema, |_| {});
+    let waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test41", accept_unknown());
+    assert!(
+        r.as_ref().is_ok_and(|m| m.contains("ready as 'tool'")),
+        "{r:?}\n{:#?}",
+        e.log
+    );
+    assert!(written(&e));
+    assert!(e.said(&format!("Found Katapult node {}", uuid_hex(&uuid()))));
+    assert!(!e.said("no chip-id message"), "{:#?}", e.log);
+    assert!(waiting.lock().unwrap().dev.commands.is_empty());
+}
+
+/// K-924, decision 2b (the toolhead's case) with an id that has no chip
+/// suffix (user decision 2026-12-16): nothing can check the one new node,
+/// so the user is asked on a terminal whether its UUID is the board, a
+/// question --yes and --accept-unknown-state do not answer. Without a
+/// terminal it is refused before the reset. Other nodes waiting before are
+/// left alone.
+#[test]
+fn an_image_without_the_chip_id_is_flashed_as_the_one_new_node() {
+    let both = Request {
+        yes: true,
+        accept_unknown_state: true,
+        ..Request::default()
+    };
+    // No terminal: refused before the reset, whatever the flags.
+    let mut b = bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        older_than_chip_id,
+        |_| {},
+    );
+    let waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test42", both.clone()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
+    let m = r.message.to_string();
+    assert!(
+        m.contains("no terminal")
+            && m.contains("--katapult-uuid")
+            && m.contains("ks-device --can vcan-test42 --id tool bootloader")
+            && m.contains("010101010101"),
+        "{m}"
+    );
+    assert!(!e.b.devices.lock().unwrap()[0].is_finished(), "not reset");
+    assert!(waiting.lock().unwrap().dev.commands.is_empty());
+    // On a terminal, with --yes: asked about the node's UUID, then written.
+    let mut b = bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        older_than_chip_id,
+        |_| {},
+    );
+    let waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    b.stranger();
+    let mut e = CanEnv::new(b);
+    e.interactive = true;
+    let r = run_req(&mut e, "vcan-test48", both);
+    assert!(
+        r.as_ref().is_ok_and(|m| m.contains("ready as 'tool'")),
+        "{r:?}\n{:#?}",
+        e.log
+    );
+    assert!(written(&e));
+    assert!(e.said("no chip-id message"), "{:#?}", e.log);
+    assert!(
+        e.said(&format!("? Is Katapult node {} tool?", uuid_hex(&uuid()))),
+        "{:#?}",
+        e.log
+    );
+    let w = waiting.lock().unwrap();
+    assert!(w.dev.commands.is_empty() && w.node.is_none());
+}
+
+/// Review finding 1 (K-924): the board's own Katapult node does not show
+/// as new (here it answers under a UUID that already waited) and a second
+/// board of the same MCU resets into Katapult in the same window. With an
+/// id without a chip suffix that second board must not be written
+/// unasked: refused before the reset without a terminal; on a terminal
+/// its UUID is shown and answering no writes nothing.
+#[test]
+fn another_board_new_after_the_reset_is_not_written_unasked() {
+    let mut b = bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        older_than_chip_id,
+        |_| {},
+    );
+    b.node.lock().unwrap().uuid = [1, 1, 1, 1, 1, 1];
+    let _waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    let y = b.resets_too([7, 7, 7, 7, 7, 7]);
+    let mut e = CanEnv::new(b);
+    let r = run_req(&mut e, "vcan-test90", accept_unknown()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
+    assert!(!e.b.devices.lock().unwrap()[0].is_finished(), "not reset");
+    assert!(!e.said("writing"), "{:#?}", e.log);
+    assert!(y.lock().unwrap().dev.commands.is_empty());
+
+    let mut b = bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        older_than_chip_id,
+        |_| {},
+    );
+    b.node.lock().unwrap().uuid = [1, 1, 1, 1, 1, 1];
+    let _waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    let y = b.resets_too([7, 7, 7, 7, 7, 7]);
+    let mut e = CanEnv::new(b);
+    e.interactive = true;
+    e.deny = Some("070707070707");
+    let r = run_req(&mut e, "vcan-test92", accept_unknown()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::InBootloader, "{}", r.message);
+    let m = r.message.to_string();
+    assert!(
+        m.contains("nothing was written") && m.contains("--katapult-uuid"),
+        "{m}"
+    );
+    assert!(
+        e.said("? Is Katapult node 070707070707 tool?"),
+        "{:#?}",
+        e.log
+    );
+    assert!(!e.said("writing"), "{:#?}", e.log);
+    assert!(y.lock().unwrap().dev.commands.is_empty());
+}
+
+/// Review finding 2 (K-924): a node that enters Katapult while the
+/// unknown-state question waits on the terminal is not new: the nodes
+/// before the request are taken after the question.
+#[test]
+fn a_node_appearing_during_the_question_is_not_new() {
+    let mut b = bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        older_than_chip_id,
+        |_| {},
+    );
+    b.node.lock().unwrap().uuid = [1, 1, 1, 1, 1, 1];
+    let _waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    let mut k = CanKatapult::new([7, 7, 7, 7, 7, 7], ebb_katapult(&[0x77; 256]));
+    k.present = false;
+    let y: SharedNode = Arc::new(Mutex::new(k));
+    b._ends.push(attach(&b.bus, y.clone(), None));
+    let mut e = CanEnv::new(b);
+    e.interactive = true;
+    e.on_confirm = Some(y.clone());
+    let r = run_req(&mut e, "vcan-test91", Request::default()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Failed, "{}\n{:#?}", r.message, e.log);
+    assert!(
+        r.message.to_string().contains("no new Katapult node"),
+        "{}",
+        r.message
+    );
+    assert!(!e.said("writing"), "{:#?}", e.log);
+    let y = y.lock().unwrap();
+    assert!(y.dev.commands.is_empty() && y.dev.block_addrs.is_empty());
+}
+
+/// Review finding 3 (K-924): an id that only looks chip-suffixed
+/// (`tool-cafe` in a config with `id-suffix` off) is no suffix: the new
+/// node is not checked against `cafe` (which would leave the board in
+/// Katapult) but asked about.
+#[test]
+fn a_chosen_id_that_looks_suffixed_is_no_chip_suffix() {
+    let named = |c: &mut SimConfig| c.device_id = DeviceId::new("tool-cafe").unwrap();
+    let mut e = CanEnv::new(bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        move |c| {
+            older_than_chip_id(c);
+            named(c);
+        },
+        named,
+    ));
+    e.interactive = true;
+    let t = Target {
+        id: Some("tool-cafe".into()),
+        ..target("vcan-test93")
+    };
+    let r = run_target(&mut e, t, accept_unknown());
+    assert!(
+        r.as_ref().is_ok_and(|m| m.contains("ready as 'tool-cafe'")),
+        "{r:?}\n{:#?}",
+        e.log
+    );
+    assert!(e.said(&format!("? Is Katapult node {}", uuid_hex(&uuid()))));
+    assert!(!e.said("starting with cafe"), "{:#?}", e.log);
+}
+
+/// Review finding 5 (K-924): an image older than the bootloader request
+/// (2026-12-03, no 0x1e) on CAN: refused once it answers the unknown-key
+/// error, nothing reset, the help names --katapult-uuid.
+#[test]
+fn an_image_older_than_the_request_is_refused_on_can() {
+    let mut e = CanEnv::new(bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        |c| {
+            older_than_chip_id(c);
+            c.resources.bootloader_request = false;
+        },
+        |_| {},
+    ));
+    e.interactive = true;
+    let r = run_req(&mut e, "vcan-test94", accept_unknown()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Refused, "{}", r.message);
+    let m = r.message.to_string();
+    assert!(
+        m.contains("does not know the bootloader request") && m.contains("--katapult-uuid"),
+        "{m}"
+    );
+    assert!(!e.b.devices.lock().unwrap()[0].is_finished(), "not reset");
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+}
+
+/// Decision 2b with a chip-suffixed running id: the new node's UUID must
+/// start with the suffix; the board comes back under the same full id.
+#[test]
+fn an_image_without_the_chip_id_is_checked_against_its_chip_suffix() {
+    let id = format!("tool-{}", uid_suffix());
+    let mut e = CanEnv::new(bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        true,
+        true,
+        older_than_chip_id,
+        |_| {},
+    ));
+    let r = run_target(
+        &mut e,
+        suffixed_target("vcan-test43", &id, None),
+        accept_unknown(),
+    );
+    assert!(
+        r.as_ref()
+            .is_ok_and(|m| m.contains(&format!("ready as '{id}'"))),
+        "{r:?}\n{:#?}",
+        e.log
+    );
+    assert!(
+        e.said(&format!("its UUID starting with {}", uid_suffix())),
+        "{:#?}",
+        e.log
+    );
+    // The one new node has another suffix than the running id: not the
+    // board, nothing written; the board waits in Katapult (exit 3) and the
+    // help names --katapult-uuid with the nodes listed.
+    let b = bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        true,
+        true,
+        older_than_chip_id,
+        |_| {},
+    );
+    let wrong = if uid_suffix().starts_with('0') {
+        [0xff, 0xff, 1, 2, 3, 4]
+    } else {
+        [0, 0, 1, 2, 3, 4]
+    };
+    b.node.lock().unwrap().uuid = wrong;
+    let mut e = CanEnv::new(b);
+    let r = run_target(
+        &mut e,
+        suffixed_target("vcan-test44", &id, None),
+        accept_unknown(),
+    )
+    .unwrap_err();
+    assert_eq!(r.kind, ExitKind::InBootloader, "{}", r.message);
+    let m = r.message.to_string();
+    assert!(
+        m.contains("does not start with the chip suffix")
+            && m.contains("--katapult-uuid")
+            && m.contains(&uuid_hex(&wrong)),
+        "{m}"
+    );
+    assert!(!m.contains("double reset"), "{m}");
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+}
+
+/// Decision 2b: two nodes new after the request cannot be told apart:
+/// nothing is written to either; the help names --katapult-uuid and lists
+/// them.
+#[test]
+fn two_new_nodes_are_not_guessed() {
+    let mut b = bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        older_than_chip_id,
+        |_| {},
+    );
+    let second = b.resets_too([7, 7, 7, 7, 7, 7]);
+    let mut e = CanEnv::new(b);
+    e.interactive = true;
+    let r = run_req(&mut e, "vcan-test45", accept_unknown()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::InBootloader, "{}", r.message);
+    let m = r.message.to_string();
+    assert!(
+        m.contains("2 new Katapult nodes")
+            && m.contains("070707070707")
+            && m.contains(&uuid_hex(&uuid()))
+            && m.contains("--katapult-uuid"),
+        "{m}"
+    );
+    assert!(!e.said("? Is Katapult node"), "{:#?}", e.log);
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+    assert!(second.lock().unwrap().dev.commands.is_empty());
+}
+
+/// Decision 2b: no node is new (here the board's Katapult answers under a
+/// UUID that was already waiting): a failure, nothing written, the
+/// waiting nodes listed beside --katapult-uuid.
+#[test]
+fn no_new_node_is_a_failure_naming_katapult_uuid() {
+    let mut b = bench_full(
+        &UID,
+        true,
+        Some(NEW),
+        false,
+        false,
+        older_than_chip_id,
+        |_| {},
+    );
+    b.node.lock().unwrap().uuid = [1, 1, 1, 1, 1, 1];
+    let waiting = b.other([1, 1, 1, 1, 1, 1], None);
+    let mut e = CanEnv::new(b);
+    e.interactive = true;
+    let r = run_req(&mut e, "vcan-test46", accept_unknown()).unwrap_err();
+    assert_eq!(r.kind, ExitKind::Failed, "{}", r.message);
+    let m = r.message.to_string();
+    assert!(
+        m.contains("no new Katapult node")
+            && m.contains("--katapult-uuid")
+            && m.contains("010101010101"),
+        "{m}"
+    );
+    assert!(waiting.lock().unwrap().dev.commands.is_empty());
+    assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
+}
+
+/// The pre-check on another schema without the chip id stops before the
+/// bootloader request: the board stays on the bus. With an id without a
+/// chip suffix it needs a terminal (the node question); without one it is
+/// refused as the flash would be.
+#[test]
+fn precheck_on_an_image_without_the_chip_id_stops_before_the_request() {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    for interactive in [true, false] {
+        let mut e = CanEnv::new(bench_full(
+            &UID,
+            true,
+            Some(NEW),
+            false,
+            false,
+            older_than_chip_id,
+            |_| {},
+        ));
+        e.interactive = interactive;
+        let p = plan(target("vcan-test47"), accept_unknown()).unwrap();
+        let r = crate::precheck(&p, &mut e);
+        if interactive {
+            let r = r.unwrap();
+            assert!(r.contains("checks passed, nothing written"), "{r}");
+        } else {
+            let r = r.unwrap_err();
+            assert!(
+                r.message.to_string().contains("--katapult-uuid"),
+                "{}",
+                r.message
+            );
+        }
+        assert!(!e.b.devices.lock().unwrap()[0].is_finished());
+        assert_eq!(e.asked, 0);
+    }
 }

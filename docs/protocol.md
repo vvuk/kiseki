@@ -113,6 +113,32 @@ and a build hash below 2^58 (9 bytes): at most 64 bytes
 (`IDENTITY_REPLY_MAX`, compile-time assertions here and in each firmware).
 Nothing further fits; anything more belongs in `kiseki/describe`.
 
+### Bootloader request and chip id (frozen beside identify)
+
+So `ks-fw flash` can send a board on any schema to its bootloader, two
+more exchanges are frozen (user decision 2026-12-16, K-924; golden bytes
+in `crates/kiseki-host/tests/frozen_identify.rs`):
+
+8. **Bootloader request**: key `0x1e` (`kiseki/bootloader/enter`),
+   request `BootloaderEnter { magic: u32 }` (varint, `0x4b53424c`
+   "KSBL"), reply `Result<BootloaderAck { kind: BootloaderKind,
+   reboot_after_ms: u16 }, BootloaderError>`. `BootloaderKind` (`None`,
+   `SdCard`, `Katapult`, `Other`, `Simulated`, `RomUsb`) and
+   `BootloaderError` (`NotSupported`, `MotorsMoving`, `BadMagic`) only gain
+   variants at their end. Unchanged since 2026-12-03 (the schema keys are
+   pinned to that image's), so every image since then speaks it. Example:
+   request `00 1e 2a cc 84 cd da 04`; reply `00 1e 2a 00 02 64` (Katapult,
+   100 ms).
+9. **Chip id**: key `0x1d` (`kiseki/chip-id`, a read), empty request,
+   reply `ChipId { uid_hash: u64 }` (varint): the same value as
+   `DeviceInfo::uid_hash` below, 0 without a unique id. Later fields may
+   only be appended (`identity::decode_chip_id`). Firmware older than the
+   message answers the error reply `UnknownKey`. Example: reply `00 1d 2a`
+   followed by the varint.
+
+The host sends both with `kiseki_host::Client` whatever the device's
+schema (`Client::request` checks none; `Client::chip_id_stable`).
+
 Everything else (`LinkKind`, `Capabilities`, ...) comes from
 `kiseki/describe` (`0x15`) once the hash matched. `Client::identify` does
 both, `Client::identify_stable` the first only.
@@ -206,7 +232,8 @@ in "Host liveness" below.
 | 12 | `kiseki/driver/reg` | `DriverReg { motor, reg, write: Option<u32> }` | `Result<u32, DriverError>` |
 | 13 | `kiseki/driver/configured` | `DriverConfigured { motor, configured }` | `Result<(), DriverError>` |
 | 14 | `kiseki/host/timeout` | `Option<HostTimeout>` | `Result<HostTimeout, HostTimeoutError>` |
-| 1e | `kiseki/bootloader/enter` | `BootloaderEnter { magic }` | `Result<BootloaderAck, BootloaderError>` |
+| 1d | `kiseki/chip-id` (frozen) | `()` | `ChipId { uid_hash }` |
+| 1e | `kiseki/bootloader/enter` (frozen) | `BootloaderEnter { magic }` | `Result<BootloaderAck, BootloaderError>` |
 | 1f | `kiseki/system/info` | `()` | `SystemInfo { bootloader, reset_cause, watchdog, bench }` |
 | 20 | `kiseki/input/cfg` | `InputConfig { input, pull }` | `Result<Option<InputPull>, InputConfigError>` |
 | 21 | `kiseki/system/timing` | `TimingReq { page, reset }` | `Result<TimingPage, TimingError>` |
@@ -551,7 +578,7 @@ fw-core applies it at the end of dispatch.
 | class | messages |
 |---|---|
 | counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `eddy-probe/cfg`, `eddy-probe/stream`, `accel/cfg`, `accel/stream`, `motor-group/set`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
-| never (reads) | `identify`, `describe`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info`, `motor-group/get` |
+| never (reads) | `identify`, `describe`, `chip-id`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info`, `motor-group/get` |
 | on write | `driver/reg` (a write counts), `host/timeout` (a set counts) |
 
 A request that commanded nothing does not count: an undecodable body, and

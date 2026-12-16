@@ -222,7 +222,10 @@ Katapult client, so Katapult's Python tool is not needed.
 
 The tool asks the running firmware to enter Katapult, waits for the
 Katapult device to appear on the same USB port, writes and verifies the
-image, and waits for the board to come back.
+image, and waits for the board to come back. An image of another schema
+gets the same request once its unknown state is accepted (see
+[A board that runs an image of another schema](#a-board-that-runs-an-image-of-another-schema));
+an image too old to know the request gets the 1200-baud touch instead.
 
 Every method ends with the come-back check: the board must answer under
 its id with this host's schema, the image's build hash and the image's
@@ -292,6 +295,43 @@ For a board that is already waiting in Katapult, pass
 `--katapult-uuid <uuid>`. Without a printer config, give the interface and
 id as a config node:
 `--config-node 'link "can" interface="can0" id="<id>"'`.
+
+### A board that runs an image of another schema
+
+A board whose image comes from other sources than the tool (an older
+image, typically) is flashed the same way. Its state cannot be read, so
+the tool treats it as unknown: it asks on a terminal, and without one it
+needs `--accept-unknown-state`. The board itself still refuses to reset
+while a motor moves. The request to enter the bootloader never changes
+between schemas, so every image since 2026-12-03 understands it.
+
+The tool must know which Katapult node the board will become:
+
+- An image that has the chip-id message tells the tool its Katapult UUID,
+  as an image of the tool's own schema does.
+- An older image does not. The tool then queries Katapult right before
+  the reset (after any question), asks the board to reset, and queries
+  again: the one node that is new is the board. Nodes that were waiting
+  before are left alone.
+  - If the image is chip-suffixed (`id="tool-1c5d" id-suffix="chip"`),
+    the node's UUID must start with the suffix.
+  - Otherwise nothing can check that the new node is this board (another
+    board resetting at the same moment would look the same). The tool
+    shows the node's UUID and asks whether it is the board; answer no if
+    you do not recognise it. `--yes` and `--accept-unknown-state` do not
+    answer this question, so without a terminal the flash is refused
+    before anything is reset. Then reset the board yourself
+    (`ks-device --can can0 --id <id> bootloader`), find its UUID with the
+    Katapult query (`flashtool.py -i can0 -q`; it is the node that was
+    not there before) and flash with `--katapult-uuid <its UUID> --yes`.
+
+If no node is new, or more than one, nothing is written and the error
+lists the Katapult nodes waiting on the interface. Run the flash again
+with `--katapult-uuid <its UUID> --yes`, taking the UUID from that list.
+
+```sh
+cargo fw flash --config configs/machines/bigfoot.kdl --device tool --accept-unknown-state
+```
 
 ### Identical boards with one image (toolchangers)
 
@@ -423,7 +463,9 @@ cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --device eddy
 ```
 
 The tool asks the firmware to reboot into the ROM bootloader, writes and
-verifies the image, reboots the board and waits for it to come back.
+verifies the image, reboots the board and waits for it to come back. An
+image of another schema gets the same request once its unknown state is
+accepted (`--accept-unknown-state`, or the question on a terminal).
 
 **A blank board, or one left in BOOTSEL.** Hold BOOT while plugging the
 board in. It appears as the `RPI-RP2` drive. Find its USB port path:

@@ -152,6 +152,7 @@ fn read_poll(d: &mut Dev) {
     let mut o = out();
     send(d, &mut o, Identify::REQ_ID, &());
     send(d, &mut o, Describe::REQ_ID, &());
+    send(d, &mut o, ChipIdEp::REQ_ID, &());
     send(d, &mut o, GetClock::REQ_ID, &());
     send(d, &mut o, Position::REQ_ID, &GetPosition { motor: 0 });
     send(d, &mut o, GroupListEp::REQ_ID, &());
@@ -198,7 +199,7 @@ fn reads_never_keep_it_alive() {
         .iter()
         .filter(|e| e.liveness == Liveness::Never)
         .count();
-    assert_eq!(reads, 13, "add the new read endpoint to read_poll");
+    assert_eq!(reads, 14, "add the new read endpoint to read_poll");
     let mut d = dev_at(0xFFFF_0000);
     enable(&mut d, 0);
     let mut released_at = None;

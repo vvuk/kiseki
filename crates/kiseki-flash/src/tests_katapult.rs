@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
-use crate::env::{BoardState, Env, ExtCommand, Session};
+use crate::env::{BoardState, EnterError, Env, ExtCommand, Session};
 use crate::katapult::client::{Port, SendError};
 use crate::katapult::sim::{Fault, SimKatapult, SimPort};
 use crate::usb::TtyDevice;
@@ -92,6 +92,8 @@ struct KFake {
     touch: Result<Option<String>, String>,
     /// Whether the touch resets the board into Katapult.
     touch_resets: bool,
+    /// The running image's answer to the bootloader request.
+    entry: Result<BootloaderKind, EnterError>,
     /// open_katapult fails this many times with Permission denied first.
     kat_open_failures: usize,
     /// The text of those failures.
@@ -132,6 +134,7 @@ impl KFake {
             back_id: "a".into(),
             touch: Ok(None),
             touch_resets: true,
+            entry: Ok(BootloaderKind::Katapult),
             kat_open_failures: 0,
             kat_open_error: "Permission denied".into(),
             kat_open_vanishes: false,
@@ -157,6 +160,7 @@ struct FSession {
     s: S,
     ident: Identity,
     state: Result<BoardState, String>,
+    entry: Result<BootloaderKind, EnterError>,
 }
 
 impl Session for FSession {
@@ -168,11 +172,16 @@ impl Session for FSession {
         self.s.borrow_mut().log.push("state".into());
         self.state.clone()
     }
-    fn enter_bootloader(&mut self) -> Result<BootloaderKind, String> {
+    fn enter_bootloader(&mut self) -> Result<BootloaderKind, EnterError> {
         let mut s = self.s.borrow_mut();
         s.log.push("enter".into());
-        s.phase = Phase::Boot;
-        Ok(BootloaderKind::Katapult)
+        if matches!(
+            self.entry,
+            Ok(BootloaderKind::Katapult) | Err(EnterError::NoReply(_))
+        ) {
+            s.phase = Phase::Boot;
+        }
+        self.entry.clone()
     }
 }
 
@@ -243,6 +252,7 @@ impl Env for KFake {
             s: self.s.clone(),
             ident,
             state: self.state.clone(),
+            entry: self.entry.clone(),
         }))
     }
     fn run(&mut self, c: &ExtCommand, _t: Duration) -> Result<Option<i32>, String> {
@@ -486,13 +496,15 @@ fn energised_and_moving_boards() {
         || l.starts_with("say")));
 }
 
+/// K-924: an image on another schema gets the frozen bootloader request,
+/// once its unknown state is accepted; no touch.
 #[test]
-fn another_schema_uses_the_touch_and_needs_the_unknown_state_accepted() {
+fn another_schema_gets_the_frozen_request_and_needs_the_unknown_state_accepted() {
     let mut f = KFake::new();
     f.schema = 0x1;
     let e = run(&mut f).unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
-    assert!(!f.logged("touch"));
+    assert!(!f.logged("touch") && !f.logged("enter"));
     let mut f = KFake::new();
     f.schema = 0x1;
     run_with(
@@ -503,8 +515,33 @@ fn another_schema_uses_the_touch_and_needs_the_unknown_state_accepted() {
         },
     )
     .unwrap();
-    assert!(f.logged("touch /dev/ttyACM0"));
-    assert!(!f.logged("enter"));
+    assert!(f.logged("enter"));
+    assert!(!f.logged("touch"));
+}
+
+/// K-924: an image too old to know the bootloader request (the error
+/// reply) gets the 1200-baud touch instead; one that refuses (a motor
+/// moving) is not touched.
+#[test]
+fn an_image_without_the_request_gets_the_touch_a_refusal_does_not() {
+    let accept = Request {
+        accept_unknown_state: true,
+        ..Default::default()
+    };
+    let mut f = KFake::new();
+    f.schema = 0x1;
+    f.entry = Err(EnterError::NotUnderstood("UnknownKey".into()));
+    run_with(&mut f, accept.clone()).unwrap();
+    assert!(f.logged("enter") && f.logged("touch /dev/ttyACM0"));
+    let mut f = KFake::new();
+    f.schema = 0x1;
+    f.entry = Err(EnterError::Refused(
+        kiseki_proto::BootloaderError::MotorsMoving,
+    ));
+    let e = run_with(&mut f, accept).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.to_string().contains("MotorsMoving"), "{e}");
+    assert!(!f.logged("touch"));
 }
 
 /// ksk-pkgs (seen on the SKR Mini E3 V3.0): the board resets on DTR
@@ -514,6 +551,7 @@ fn another_schema_uses_the_touch_and_needs_the_unknown_state_accepted() {
 fn a_touch_whose_dtr_request_fails_as_the_board_resets_still_flashes() {
     let mut f = KFake::new();
     f.schema = 0x1;
+    f.entry = Err(EnterError::NotUnderstood("UnknownKey".into()));
     f.touch = Ok(Some("/dev/ttyACM0: Broken pipe".into()));
     run_with(
         &mut f,
@@ -539,6 +577,7 @@ fn a_touch_whose_dtr_request_fails_as_the_board_resets_still_flashes() {
 fn a_touch_error_without_a_reset_fails_at_the_wait_for_katapult() {
     let mut f = KFake::new();
     f.schema = 0x1;
+    f.entry = Err(EnterError::NotUnderstood("UnknownKey".into()));
     f.touch = Ok(Some("/dev/ttyACM0: Broken pipe".into()));
     f.touch_resets = false;
     let e = run_with(
@@ -563,6 +602,7 @@ fn a_touch_error_without_a_reset_fails_at_the_wait_for_katapult() {
 fn a_touch_that_cannot_open_the_port_is_refused() {
     let mut f = KFake::new();
     f.schema = 0x1;
+    f.entry = Err(EnterError::NotUnderstood("UnknownKey".into()));
     f.touch = Err("/dev/ttyACM0: Permission denied".into());
     let e = run_with(
         &mut f,

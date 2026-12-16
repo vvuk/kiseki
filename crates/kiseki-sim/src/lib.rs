@@ -405,6 +405,15 @@ pub struct SimResources {
     /// `SCHEMA_HASH` by default; a test sets another to stand for firmware
     /// built from other sources.
     pub schema_hash: u64,
+    /// Whether the device answers the frozen `kiseki/chip-id` (K-924):
+    /// `true` by default, as every image since the message; a test sets
+    /// `false` to stand for older firmware, which answers the unknown-key
+    /// error.
+    pub chip_id: bool,
+    /// Whether the device answers the frozen bootloader request (K-924):
+    /// `true` by default; a test sets `false` to stand for an image older
+    /// than the request (2026-12-03), which answers the unknown-key error.
+    pub bootloader_request: bool,
     /// Motors that keep their index but are not driven (bit i = motor i):
     /// a firmware image built with `unused-motors`.
     pub unavailable_motors: u8,
@@ -446,6 +455,8 @@ impl Default for SimResources {
             board_hash: 0,
             image_id: kiseki_proto::ImageId::NONE,
             schema_hash: kiseki_proto::SCHEMA_HASH,
+            chip_id: true,
+            bootloader_request: true,
             unavailable_motors: 0,
             line_chips: [None; 8],
             spi_chips: 0,
@@ -583,6 +594,8 @@ impl SimResources {
             board_hash: device.build_hash(),
             image_id: kiseki_proto::ImageId::NONE,
             schema_hash: kiseki_proto::SCHEMA_HASH,
+            chip_id: true,
+            bootloader_request: true,
             unavailable_motors,
             line_chips,
             spi_chips,
@@ -1563,6 +1576,12 @@ impl DeviceIdentity for SimHal {
     }
     fn schema_hash(&self) -> u64 {
         self.resources.schema_hash
+    }
+    fn answers_chip_id(&self) -> bool {
+        self.resources.chip_id
+    }
+    fn answers_bootloader_request(&self) -> bool {
+        self.resources.bootloader_request
     }
 }
 

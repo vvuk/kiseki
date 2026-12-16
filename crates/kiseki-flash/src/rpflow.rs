@@ -10,7 +10,7 @@
 //! its ROM bootloader is written only when named: by `--usb-path`, or by
 //! its boot drive mounted by the user (`--uf2-dir`).
 
-use crate::env::Env;
+use crate::env::{EnterError, Env};
 use crate::flow::{Pre, come_back};
 use crate::katflow::confirm_reset;
 use crate::picoboot::usb::{BootDevice, ROM_USB_ID, permission_help};
@@ -105,7 +105,6 @@ pub(crate) fn run(
         answered_id,
         new_id,
         confirm: reasons,
-        schema_ok,
         check,
         ..
     } = pre;
@@ -126,16 +125,6 @@ pub(crate) fn run(
             .help("hold BOOT while plugging it in and name it with --usb-path"),
         ));
     };
-    if !schema_ok {
-        return Err(Failure::refused(
-            Message::error(format!(
-                "{name} runs an image on another schema: the reboot request may not decode"
-            ))
-            .help(format!(
-                "hold BOOT while plugging it in, then run again with --usb-path {usb}"
-            )),
-        ));
-    }
     if check {
         crate::katflow::unconfirmable(env, &name, &reasons)?;
         return Ok(crate::flow::prechecked(&name));
@@ -165,12 +154,22 @@ pub(crate) fn run(
                     "{name} runs an image built for bootloader {k:?}, not the RP2040 ROM: it would not reboot into it"
                 )));
             }
-            Err(e) if e.starts_with("refused") => {
+            Err(e @ EnterError::Refused(_)) => {
                 return Err(Failure::refused_written(format!(
                     "{name} refused to enter its bootloader ({e})"
                 )));
             }
-            Err(e) => {
+            Err(EnterError::NotUnderstood(e)) => {
+                return Err(Failure::refused_written(
+                    Message::error(format!(
+                        "{name} does not know the bootloader request ({e}): its image is older than the request (2026-12-03)"
+                    ))
+                    .help(format!(
+                        "hold BOOT while plugging it in, then run again with --usb-path {usb}"
+                    )),
+                ));
+            }
+            Err(EnterError::NoReply(e)) => {
                 env.gap();
                 env.notice(&format!(
                     "No reply to the bootloader request ({e}); it may be rebooting"
@@ -620,7 +619,7 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
                 "                moving: refused; driver enabled: refused unless --force-release"
                     .into(),
             );
-            line("                another schema: refused (no other way into the ROM from the host: BOOT at plug-in, --usb-path)".into());
+            line("                another schema: state unknown, confirmed like any unknown state (the bootloader request is frozen across schemas)".into());
             line(
                 "                the board's USB port path (sysfs) must be known, else refused"
                     .into(),

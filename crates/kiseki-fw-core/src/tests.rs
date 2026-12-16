@@ -237,6 +237,11 @@ fn identify_and_clock() {
     assert_eq!(info[0].caps.motors, 2);
     let c: Vec<ClockSample> = o.take(GetClock::RESP_ID);
     assert_eq!(c[0].tick, 1234);
+    // The frozen chip id (K-924): describe's uid_hash, 0 without a UID.
+    req(&mut d, &mut o, ChipIdEp::REQ_ID, &());
+    let c: Vec<kiseki_proto::ChipId> = o.take(ChipIdEp::RESP_ID);
+    assert_eq!(c[0].uid_hash, info[0].uid_hash);
+    assert_eq!(c[0].uid_hash, 0);
 }
 
 #[test]

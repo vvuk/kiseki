@@ -123,6 +123,7 @@ pub const PRE_FLASH_REQUESTS: &[kiseki_proto::WireKey] = &[
     <kiseki_proto::Identify as kiseki_proto::EndpointId>::REQ_ID,
     <Describe as kiseki_proto::EndpointId>::REQ_ID,
     <Position as kiseki_proto::EndpointId>::REQ_ID,
+    <kiseki_proto::ChipIdEp as kiseki_proto::EndpointId>::REQ_ID,
 ];
 
 const _: () = {
@@ -148,10 +149,37 @@ pub trait Session {
     /// Every motor's enable/stream state. Only
     /// called when Identify gave this host's schema.
     fn read_state(&mut self) -> Result<BoardState, String>;
-    /// `kiseki/bootloader/enter` (only on this host's schema): the kind of
-    /// bootloader the device resets into, or why it refused.
-    fn enter_bootloader(&mut self) -> Result<kiseki_proto::BootloaderKind, String> {
-        Err("bootloader entry not supported by this session".into())
+    /// `kiseki/bootloader/enter`, frozen across schemas (K-924), so sent
+    /// whatever schema the image has: the kind of bootloader the device
+    /// resets into, or why not.
+    fn enter_bootloader(&mut self) -> Result<kiseki_proto::BootloaderKind, EnterError> {
+        Err(EnterError::NoReply(
+            "bootloader entry not supported by this session".into(),
+        ))
+    }
+}
+
+/// Why the bootloader request gave no bootloader kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnterError {
+    /// The device answered and refused (a motor moving, a kind that cannot
+    /// be entered from the application).
+    Refused(kiseki_proto::BootloaderError),
+    /// The device answered with the error reply: its image does not know
+    /// the request (firmware from before 2026-12-03). It did not reset.
+    NotUnderstood(String),
+    /// No usable reply (lost, or cut by the reset itself): whether it
+    /// reset is what the wait for the bootloader shows.
+    NoReply(String),
+}
+
+impl std::fmt::Display for EnterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EnterError::Refused(e) => write!(f, "refused: {e:?}"),
+            EnterError::NotUnderstood(e) => write!(f, "not understood: {e}"),
+            EnterError::NoReply(e) => f.write_str(e),
+        }
     }
 }
 
@@ -967,17 +995,36 @@ where
         read_state(&mut self.client)
     }
 
-    fn enter_bootloader(&mut self) -> Result<kiseki_proto::BootloaderKind, String> {
+    fn enter_bootloader(&mut self) -> Result<kiseki_proto::BootloaderKind, EnterError> {
         use kiseki_proto::{BOOTLOADER_MAGIC, BootloaderEnter, BootloaderEnterEp};
-        match self
-            .client
-            .request::<BootloaderEnterEp>(&BootloaderEnter {
-                magic: BOOTLOADER_MAGIC,
-            })
-            .map_err(|e| e.to_string())?
-        {
-            Ok(a) => Ok(a.kind),
-            Err(e) => Err(format!("refused: {e:?}")),
+        // `Client::request` checks no schema: the request and its reply are
+        // frozen (K-924).
+        match self.client.request::<BootloaderEnterEp>(&BootloaderEnter {
+            magic: BOOTLOADER_MAGIC,
+        }) {
+            Ok(Ok(a)) => Ok(a.kind),
+            Ok(Err(e)) => Err(EnterError::Refused(e)),
+            Err(e @ kiseki_host::HostError::Wire(_)) => {
+                Err(EnterError::NotUnderstood(e.to_string()))
+            }
+            Err(e) => Err(EnterError::NoReply(e.to_string())),
+        }
+    }
+}
+
+impl<L: kiseki_link::BlockingLink> LinkSession<L>
+where
+    L::Error: std::fmt::Debug,
+{
+    /// The frozen `kiseki/chip-id` (K-924): `Ok(Some(uid_hash))`, with 0
+    /// for a chip without a unique id; `Ok(None)` when the image is older
+    /// than the message (the unknown-key error reply); `Err` when nothing
+    /// usable came back.
+    pub(crate) fn chip_id(&mut self) -> Result<Option<u64>, String> {
+        match self.client.chip_id_stable() {
+            Ok(c) => Ok(Some(c.uid_hash)),
+            Err(kiseki_host::HostError::Wire(_)) => Ok(None),
+            Err(e) => Err(e.to_string()),
         }
     }
 }

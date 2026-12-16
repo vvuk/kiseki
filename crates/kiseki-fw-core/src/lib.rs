@@ -497,6 +497,19 @@ pub trait DeviceIdentity {
     fn schema_hash(&self) -> u64 {
         kiseki_proto::SCHEMA_HASH
     }
+    /// Whether the frozen `kiseki/chip-id` is answered (K-924): always,
+    /// on firmware. Only the simulator overrides it, to stand for an image
+    /// older than the message (which answers the unknown-key error).
+    fn answers_chip_id(&self) -> bool {
+        true
+    }
+    /// Whether the frozen bootloader request is answered (K-924): always,
+    /// on firmware. Only the simulator overrides it, to stand for an image
+    /// older than the request (2026-12-03), which answers the unknown-key
+    /// error.
+    fn answers_bootloader_request(&self) -> bool {
+        true
+    }
 }
 
 /// Everything a board provides.

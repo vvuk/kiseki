@@ -182,7 +182,7 @@ pub struct DeviceInfo {
 
 pub mod identity;
 pub use identity::{
-    DEVICE_ID_MAX, DeviceId, FIRMWARE_MAX, FirmwareVersion, IDENTITY_MAX_MESSAGE, Identity,
+    ChipId, DEVICE_ID_MAX, DeviceId, FIRMWARE_MAX, FirmwareVersion, IDENTITY_MAX_MESSAGE, Identity,
     ImageId, ShortStr,
 };
 
@@ -608,7 +608,8 @@ pub type HostTimeoutResult = Result<HostTimeout, HostTimeoutError>;
 // ---------------------------------------------------------------- system: bootloader, reset cause
 
 /// Bootloader the firmware image was built for (the device instance's
-/// `bootloader` kind, `docs/board-definition.md`).
+/// `bootloader` kind, `docs/board-definition.md`). Part of the frozen
+/// bootloader reply (K-924): new variants only at the end.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootloaderKind {
     /// No bootloader: the image starts at the start of flash.
@@ -1224,7 +1225,9 @@ pub type TimingResult = Result<TimingPage, TimingError>;
 /// host with a wrong key table could reset an idle device by accident.
 pub const BOOTLOADER_MAGIC: u32 = 0x4B53_424C;
 
-/// Request of [`BootloaderEnterEp`].
+/// Request of [`BootloaderEnterEp`]. Frozen with its response (user
+/// decision 2026-12-16, K-924): a host on any schema sends it
+/// (`identity` module docs).
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootloaderEnter {
     /// Must be [`BOOTLOADER_MAGIC`]; anything else is refused (`BadMagic`).
@@ -1241,7 +1244,8 @@ pub struct BootloaderAck {
     pub reboot_after_ms: u16,
 }
 
-/// Why [`BootloaderEnterEp`] was refused.
+/// Why [`BootloaderEnterEp`] was refused. Frozen: new variants only at
+/// the end.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootloaderError {
     /// This bootloader kind cannot be entered from the application.
@@ -3178,8 +3182,14 @@ kiseki_endpoints! {
     // driver table); never reassigned.
     0x14 HostTimeoutEp: HostTimeoutReq => HostTimeoutResult, "kiseki/host/timeout", OnWrite;
     // 0x1e/0x1f: chosen away from the next free key (0x15) on purpose, so
-    // endpoints added in parallel work do not collide.
+    // endpoints added in parallel work do not collide. 0x1e is frozen
+    // beside identify (user decision 2026-12-16, K-924; `identity` module
+    // docs): its key, request and response never change, whatever the
+    // schema; its enums may only gain variants at their end.
     0x1e BootloaderEnterEp: BootloaderEnter => BootloaderResult, "kiseki/bootloader/enter", Counts;
+    // 0x1d: the frozen chip id (K-924), readable on any schema like
+    // identify; its reply may only gain appended fields.
+    0x1d ChipIdEp: () => ChipId, "kiseki/chip-id", Never;
     0x1f SystemInfoEp: () => SystemInfo, "kiseki/system/info", Never;
     // 0x20: kept apart from the keys other work adds after 0x14.
     0x20 InputConfigEp: InputConfig => InputConfigResult, "kiseki/input/cfg", Counts;
@@ -3500,6 +3510,7 @@ mod tests {
             ("kiseki/driver/configured", Counts),
             ("kiseki/host/timeout", OnWrite),
             ("kiseki/bootloader/enter", Counts),
+            ("kiseki/chip-id", Never),
             ("kiseki/system/info", Never),
             ("kiseki/input/cfg", Counts),
             ("kiseki/system/timing", Never),

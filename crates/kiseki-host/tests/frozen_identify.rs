@@ -266,6 +266,103 @@ fn frozen_can_discovery_subset() {
     assert_eq!(&ra.message()[..got.unwrap()], &msg[..]);
 }
 
+/// The frozen bootloader request (user decision 2026-12-16, K-924): key
+/// 0x1e, `BootloaderEnter { magic }` with the magic as a varint; its
+/// replies, the ack and each refusal. The schema keys of request and
+/// response are the ones of the images since 2026-12-03 (taken from the
+/// schema file of 0xf6348b29eae09b93, an image of 2026-12-14): same path,
+/// same types, byte for byte.
+#[test]
+fn frozen_bootloader_request() {
+    let mut b = [0u8; 16];
+    let n = encode(
+        &mut b,
+        BootloaderEnterEp::REQ_ID,
+        0x2a,
+        &BootloaderEnter {
+            magic: BOOTLOADER_MAGIC,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        &b[..n],
+        &[HDR_KEY1_SEQ1, 0x1e, 0x2a, 0xcc, 0x84, 0xcd, 0xda, 0x04]
+    );
+    let ack: BootloaderResult = Ok(BootloaderAck {
+        kind: BootloaderKind::Katapult,
+        reboot_after_ms: 100,
+    });
+    let n = encode(&mut b, BootloaderEnterEp::RESP_ID, 0x2a, &ack).unwrap();
+    // Ok = 0, kind Katapult = 2, 100 ms.
+    assert_eq!(&b[..n], &[HDR_KEY1_SEQ1, 0x1e, 0x2a, 0x00, 0x02, 0x64]);
+    for (kind, v) in [
+        (BootloaderKind::None, 0u8),
+        (BootloaderKind::SdCard, 1),
+        (BootloaderKind::Katapult, 2),
+        (BootloaderKind::Other, 3),
+        (BootloaderKind::Simulated, 4),
+        (BootloaderKind::RomUsb, 5),
+    ] {
+        let r: BootloaderResult = Ok(BootloaderAck {
+            kind,
+            reboot_after_ms: 0,
+        });
+        let n = encode(&mut b, BootloaderEnterEp::RESP_ID, 1, &r).unwrap();
+        assert_eq!(&b[3..n], &[0x00, v, 0x00], "{kind:?}");
+    }
+    for (e, v) in [
+        (BootloaderError::NotSupported, 0u8),
+        (BootloaderError::MotorsMoving, 1),
+        (BootloaderError::BadMagic, 2),
+    ] {
+        let r: BootloaderResult = Err(e);
+        let n = encode(&mut b, BootloaderEnterEp::RESP_ID, 1, &r).unwrap();
+        assert_eq!(&b[3..n], &[0x01, v], "{e:?}");
+    }
+    assert_eq!(
+        <BootloaderEnterEp as Endpoint>::REQ_KEY.to_bytes(),
+        [0x6d, 0xdb, 0x82, 0x14, 0xf2, 0x85, 0xbb, 0x77],
+        "the request's path or type changed"
+    );
+    assert_eq!(
+        <BootloaderEnterEp as Endpoint>::RESP_KEY.to_bytes(),
+        [0x36, 0xcb, 0x4b, 0x2e, 0x11, 0x05, 0x4a, 0xce],
+        "the response's path or type changed (a variant inserted?)"
+    );
+}
+
+/// The frozen chip-id message (K-924): key 0x1d, empty request, reply
+/// `ChipId { uid_hash }` as one varint; appended fields are skipped.
+#[test]
+fn frozen_chip_id() {
+    let mut b = [0u8; 32];
+    let n = encode(&mut b, ChipIdEp::REQ_ID, 0x2a, &()).unwrap();
+    assert_eq!(&b[..n], &[HDR_KEY1_SEQ1, 0x1d, 0x2a]);
+    let c = ChipId {
+        uid_hash: 0x0102_0304_0506_0708,
+    };
+    let n = encode(&mut b, ChipIdEp::RESP_ID, 0x2a, &c).unwrap();
+    assert_eq!(
+        &b[..n],
+        &[
+            HDR_KEY1_SEQ1,
+            0x1d,
+            0x2a,
+            0x88,
+            0x8e,
+            0x98,
+            0xa8,
+            0xc0,
+            0xe0,
+            0x80,
+            0x81,
+            0x01
+        ]
+    );
+    let (_, body) = split(&b[..n]).unwrap();
+    assert_eq!(identity::decode_chip_id(body).unwrap(), (c, &[][..]));
+}
+
 /// The header's discriminant low nibble (postcard-rpc header version) is
 /// zero: frozen.
 #[test]

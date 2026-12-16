@@ -241,7 +241,7 @@ fn an_accepted_session_after_a_refusal_sees_host_lost_and_works() {
 }
 
 /// ksk-ah7s: a debug tool polling every read the device has, ten times a
-/// second for 60 s (identify, describe, the plain clock exchange,
+/// second for 60 s (identify, describe, the chip id, the plain clock exchange,
 /// position, stop groups, inputs, driver info and a register read, the
 /// host-timeout query, system info, timing, thermal info, probe stats,
 /// LED info): none of them restarts the timer (`docs/protocol.md` "Host
@@ -264,6 +264,8 @@ fn a_debug_tool_polling_every_read_does_not_keep_outputs_on() {
                     c.send_request::<Identify>(&()).unwrap();
                 } else if id == Describe::REQ_ID {
                     c.send_request::<Describe>(&()).unwrap();
+                } else if id == ChipIdEp::REQ_ID {
+                    c.send_request::<ChipIdEp>(&()).unwrap();
                 } else if id == GetClock::REQ_ID {
                     // Also what a non-session client's sample sends.
                     c.clock_sample().unwrap();

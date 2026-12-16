@@ -311,6 +311,19 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - Frozen: the message header, stream framing, CAN fragmentation, the
   discovery subset needed to find a device, and the identify request with
   the `Identity` core (`docs/protocol.md`).
+- Also frozen across schemas, beside identify: the bootloader request
+  (key `0x1e`, `BootloaderEnter { magic }` ->
+  `Result<BootloaderAck, BootloaderError>`, enums only appended) and the
+  chip-id message (key `0x1d`, `ChipId { uid_hash }`, fields only
+  appended). `ks-fw flash` sends a board on another schema to its
+  bootloader with them, after the confirmation of an unknown state; on
+  CAN, an image older than the chip-id message is told by being the one
+  new Katapult node after the request, checked against the image's chip
+  suffix when it has one (user, 2026-12-16, K-924). Without a chip
+  suffix (user, 2026-12-16): after the reset the tool shows that node's
+  UUID and asks on a terminal whether it is the board, a question
+  `--yes` and `--accept-unknown-state` do not answer; without a
+  terminal it refuses before the reset, naming `--katapult-uuid`.
 - Device id: derived from the chip UID by default, or the config's `link
   id=` baked into the image; it is the USB serial number. A device found
   only under `previous-id=` is never used: the host says to rebuild and
