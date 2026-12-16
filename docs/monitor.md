@@ -17,7 +17,7 @@ The tap is a **diagnostic stream, not the host's public API**: fields may change
 | host | `ks-printer` (daemon: on unless `--no-telemetry`; a one-shot with `--telemetry --listen ADDR`) | starts the tap and the feed |
 | daemon feed | `crates/kiseki-printer/src/monitor.rs` | the `monitor-feed` thread, history, `/monitor/ws` and `/monitor/history` on the TCP port; panics contained |
 | monitor library | `crates/kiseki-monitor` | `history`, `feed` (hub, WebSocket loop, range reply), `recording` (gzip files, replay pacing); no binary |
-| terminal client | `crates/kiseki-cli` (`monitor`, `monitor_cmd.rs`, `monitor_tui.rs`) | WebSocket reader, TUI, `--plain`, `--record` |
+| terminal client | `crates/kiseki-cli` (`monitor`, `monitor_cmd.rs`, `monitor_tui.rs`) | WebSocket reader, TUI, `--plain`, `--record` (proposed: the full-screen view moves to `ks-tui`'s Monitor tab, `docs/proposals/tui-proposal.md`) |
 | replay | `crates/kiseki-printer/src/replay.rs` (`ks-printer replay FILE`) | the feed code over a recording, plus the web app's files |
 | in-process sink | `telemetry.rs` `TapOptions::sink` | the sampler's `try_send` channel to the feed |
 
