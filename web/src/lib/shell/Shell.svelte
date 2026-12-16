@@ -20,6 +20,7 @@
   import Banner from './Banner.svelte';
   import TabStrip from './TabStrip.svelte';
   import Lazy from './Lazy.svelte';
+  import FirstRun from './FirstRun.svelte';
   import { keysHelpChunk, tabDialogChunk } from './chunk';
   import { SETTINGS_EVENT, shortcutListener } from './shortcuts';
   import type { App } from './app.svelte';
@@ -95,6 +96,7 @@
     <div class="content">
       <div class="banners" data-testid="banners"><Banner {app} /></div>
       <Banner {app} part="flow" />
+      {#if !prefs.hintSeen && !auth.needed}<FirstRun {prefs} />{/if}
       {@render children()}
     </div>
   </div>

@@ -585,6 +585,26 @@ describe('Shell', () => {
 // a heater chip opens that heater's Temperatures row with its target
 // focused), the settings, and the fault banner's Recover. A popover is
 // not modal: the emergency stop stays one click.
+describe('the first-run hint', () => {
+  it('shows once, in the page below the bar and the banners; dismissed, it stays away', async () => {
+    const a = await shell({ objects: faulted() });
+    const hint = a.q('first-run')!;
+    expect(hint.textContent).toMatch(/Edit layout/);
+    expect(hint.textContent).toMatch(/STOP/);
+    // In the content, after the banners: never over the bar.
+    expect(a.q('top-bar')!.contains(hint)).toBe(false);
+    expect(hint.closest('.content')).not.toBeNull();
+    expect(a.q('banners')!.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    a.q('first-run-close')!.click();
+    flushSync();
+    expect(a.q('first-run')).toBeNull();
+    expect(localStorage.getItem('kiseki.hint')).toBe('seen');
+    expect(a.s.sent.filter((r) => !['objects.list', 'objects.subscribe', 'subscribe', 'state.get'].includes(r.method))).toEqual([]);
+    const b = await shell();
+    expect(b.q('first-run')).toBeNull();
+  });
+});
+
 describe('top bar popovers and settings', () => {
   const acts = (s: FakeSocket) => s.sent.filter((r) => !/^(objects|state|subscribe|unsubscribe|macros|files|job\.objects|hello|auth)/.test(r.method));
 

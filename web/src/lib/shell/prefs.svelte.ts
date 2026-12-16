@@ -43,6 +43,8 @@ export type SliderLock = 'auto' | 'on' | 'off';
 export const SLIDER_LOCK_KEY = 'kiseki.sliderlock';
 /** The keyboard shortcuts (`shortcuts.ts`): on unless set to `off`. */
 export const SHORTCUTS_KEY = 'kiseki.shortcuts';
+/** The first-run hint (`FirstRun.svelte`): `seen` once dismissed. */
+export const HINT_KEY = 'kiseki.hint';
 /** An unlocked slider locks again this long after its last use. */
 export const SLIDER_RELOCK_MS = 5000;
 
@@ -88,6 +90,8 @@ export class Prefs {
   confirms = $state<Record<ConfirmAction, boolean>>(storedConfirms());
   sliderLock = $state<SliderLock>(storedLock());
   shortcuts = $state(read(SHORTCUTS_KEY) !== 'off');
+  /** The first-run hint was dismissed in this browser. */
+  hintSeen = $state(read(HINT_KEY) === 'seen');
   /** The device's main pointer is coarse (`auto` follows it; followed
    *  when it changes: a 2-in-1 docked or undocked). */
   coarse = $state(coarse());
@@ -106,6 +110,7 @@ export class Prefs {
       if (e.key === null || e.key === SLIDER_LOCK_KEY) this.sliderLock = storedLock();
       if (e.key === null || e.key === TABS_KEY) this.tabs = read(TABS_KEY) === 'top' ? 'top' : 'left';
       if (e.key === null || e.key === SHORTCUTS_KEY) this.shortcuts = read(SHORTCUTS_KEY) !== 'off';
+      if (e.key === null || e.key === HINT_KEY) this.hintSeen = read(HINT_KEY) === 'seen';
     });
   }
 
@@ -141,6 +146,13 @@ export class Prefs {
   setShortcuts(on: boolean): void {
     this.shortcuts = on;
     write(SHORTCUTS_KEY, on ? null : 'off');
+  }
+
+  /** Dismiss the first-run hint for good in this browser (`false`
+   *  shows it again). */
+  setHintSeen(seen: boolean): void {
+    this.hintSeen = seen;
+    write(HINT_KEY, seen ? 'seen' : null);
   }
 
   setTabs(at: TabsAt): void {
