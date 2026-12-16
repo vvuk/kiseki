@@ -13,7 +13,10 @@
 // same, and Cancel of a column change restores the screen exactly.
 // Then the Monitor tab: edit mode (move, resize, remove, add, Save,
 // reload), Reset restoring that tab only, and a version 2 document
-// migrated to version 3. Screenshots of each step go to OUTDIR.
+// migrated to version 3. Stage 4: a tab made in the page (New tab, its
+// panels, Save, reload, rename, move, delete, Undo; old addresses); the
+// fix round: Copy to tab stores no overlap, a long name in the rail.
+// Screenshots of each step go to OUTDIR.
 //
 // The library drag uses the real (CDP) mouse. gridstack's drag-in sends a
 // bubbling CustomEvent named `dragstart` from the library item when its
@@ -37,6 +40,16 @@ const check = (ok, what) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`);
 };
 const T = (id) => `[data-testid="${id}"]`;
+/** Cancel edit mode; with unsaved changes it asks (stage 4): the
+ *  question's Yes after its guard. */
+async function cancelEdit(page) {
+  await page.click(T('layout-cancel'));
+  if (await page.locator(T('layout-cancel-ask')).count()) {
+    await page.waitForTimeout(600);
+    await page.click(T('layout-cancel-ask-yes'));
+  }
+  await page.waitForTimeout(200);
+}
 const stored = (page) => page.evaluate(() => localStorage.getItem('kiseki.layout'));
 const placeOf = (page, id) =>
   page.evaluate((id) => {
@@ -168,7 +181,7 @@ for (const scheme of ['dark', 'light']) {
     await page.click(T('edit-layout'));
     await page.locator(T('grid-columns')).fill('6');
     await page.locator(T('grid-columns')).dispatchEvent('change');
-    await page.selectOption(T('grid-rows-mode'), 'fit');
+    await page.click(T('grid-rows-fit'));
     await page.locator(T('grid-rows-count')).fill('5');
     await page.locator(T('grid-rows-count')).dispatchEvent('change');
     await page.click(T('layout-save'));
@@ -189,7 +202,7 @@ for (const scheme of ['dark', 'light']) {
     await page.click(T('library-toggle'));
     await page.waitForTimeout(400);
     await page.screenshot({ path: `${out}/edit-library-${scheme}.png`, fullPage: false });
-    await page.click(T('layout-cancel'));
+    await cancelEdit(page);
     await page.locator(`[data-panel="machine"] ${T('panel-maximise')}`).click();
     await page.waitForTimeout(300);
     await page.screenshot({ path: `${out}/maximised-${scheme}.png` });
@@ -244,7 +257,7 @@ for (const scheme of ['dark', 'light']) {
   const added = await page.locator('[data-panel^="events"]').count();
   check(moved && n1 === n0 + 1 && added === 1, `library drag with the mouse adds a panel (${n0} -> ${n1}, Events ${added ? 'shown' : 'missing'})`);
   await page.screenshot({ path: `${out}/library-drag-dark.png` });
-  await page.click(T('layout-cancel'));
+  await cancelEdit(page);
   await page.waitForTimeout(400);
   check((await page.locator(T('panel')).count()) === n0, 'Cancel takes the dragged-in panel away');
 
@@ -252,7 +265,7 @@ for (const scheme of ['dark', 'light']) {
   await page.click(T('edit-layout'));
   await page.locator(`[data-panel="machine"] ${T('panel-remove')}`).click();
   await page.waitForTimeout(1200);
-  await page.click(T('layout-cancel'));
+  await cancelEdit(page);
   await page.waitForTimeout(1500);
   const errs = await page.locator(T('panel-error')).count();
   const recover = await page.locator('[data-panel="machine"] button', { hasText: 'Recover' }).count();
@@ -270,7 +283,7 @@ for (const scheme of ['dark', 'light']) {
   await page.click(T('edit-layout'));
   await columns(5);
   const five = await drawn(page);
-  await page.click(T('layout-cancel'));
+  await cancelEdit(page);
   await page.waitForTimeout(800);
   const back = await drawn(page);
   check(same(back.cells, reference.cells) && back.off < 0.05, `columns 12 -> 5, Cancel: the screen is as before (${back.cols} columns, off whole cells ${back.off}); at 5 it was ${JSON.stringify(five.cells.machine)} for Machine`);
@@ -386,6 +399,7 @@ for (const scheme of ['dark', 'light']) {
   const dash = await tabOf('dashboard');
   await open('#/monitor');
   await page.click(T('edit-layout'));
+  await page.click(T('tab-menu'));
   await page.click(T('layout-reset'));
   await page.waitForTimeout(600);
   await page.click(T('layout-save'));
@@ -428,6 +442,157 @@ for (const scheme of ['dark', 'light']) {
   await open('#/monitor');
   check(same((await drawn(page)).cells, ref), 'the migrated document has the shipped Monitor tab');
   await page.evaluate(() => localStorage.removeItem('kiseki.layout'));
+  await ctx.close();
+}
+
+// ---- Stage 4: a tab made in the page, end to end: New tab (name, icon,
+// a 2-column grid of 500 px rows), its empty state, three panels from the
+// library, Save, a reload; then rename, move left, delete (the question),
+// Undo brings it back, Save; and a reload shows it renamed and moved.
+{
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
+  const page = await ctx.newPage();
+  const doc = () => page.evaluate(() => JSON.parse(localStorage.getItem('kiseki.layout') ?? 'null'));
+  const strip = async () => (await page.locator(`${T('tabs')} a`).allTextContents()).map((t) => t.trim());
+  await page.goto(url);
+  await page.evaluate(() => {
+    localStorage.removeItem('kiseki.layout');
+    localStorage.setItem('kiseki.tabs', 'top');
+  });
+  await page.goto(url + '#/dashboard');
+  await page.reload();
+  await page.waitForSelector(T('grid'));
+  await page.click(T('tab-new'));
+  await page.fill(T('tab-name'), 'Tune');
+  await page.click(`${T('tab-icon')}[aria-label="sliders horizontal"]`);
+  await page.click(`${T('tab-preset')}[data-preset="2x500"]`);
+  await page.click(T('tab-submit'));
+  await page.waitForTimeout(500);
+  check(new URL(page.url()).hash === '#/tune', `New tab: the page shows it (${new URL(page.url()).hash})`);
+  check(await page.locator(T('tab-empty')).isVisible(), 'New tab: the empty tab says how to add panels');
+  check(await page.locator(T('layout-save')).isVisible(), 'New tab: edit mode, so the new tab can be filled and saved');
+  check((await doc()) === null, 'New tab: nothing stored before Save');
+  await page.click(T('tab-empty-add'));
+  await page.waitForTimeout(300);
+  for (const type of ['bedmesh', 'shaper', 'temperatures']) {
+    await page.fill(T('library-search'), '');
+    await page.locator(`.lib-item[data-type="${type}"]`).click();
+    await page.waitForTimeout(300);
+  }
+  await page.click(T('layout-save'));
+  await page.waitForTimeout(400);
+  let d = await doc();
+  let tune = d?.tabs?.find((t) => t.id === 'tune');
+  check(
+    !!tune && tune.name === 'Tune' && tune.icon === 'sliders-horizontal' && tune.grid.columns === 2 && tune.grid.rows.px === 500 && tune.panels.map((p) => p.type).join() === 'bedmesh,shaper,temperatures',
+    `Save: the tab is stored with its three panels (${JSON.stringify(tune && { name: tune.name, grid: tune.grid, panels: tune.panels.map((p) => [p.type, p.x, p.y, p.w, p.h]) })})`,
+  );
+  check(!!tune && tune.panels.every((p) => p.w <= 2 && p.h <= 3), 'Save: the panels are sized for 2 columns of 500 px rows (none wider than the grid, none taller than 3 rows)');
+  await page.reload();
+  await page.waitForSelector(T('grid'));
+  const re = await drawn(page);
+  check(!!tune && same(re.cells, docCells(tune.panels)), `Reload: the tab is drawn as stored (${JSON.stringify(re.cells)})`);
+  await page.screenshot({ path: `${out}/stage4-tune-light.png` });
+
+  // Rename and move left (in one edit session), Save.
+  await page.click(T('edit-layout'));
+  await page.fill(T('edit-tab-name'), 'Tuning');
+  await page.press(T('edit-tab-name'), 'Enter');
+  await page.click(T('tab-menu'));
+  await page.click(T('tab-left'));
+  await page.waitForTimeout(200);
+  await page.click(T('layout-save'));
+  await page.waitForTimeout(400);
+  d = await doc();
+  const ids = d.tabs.filter((t) => !t.hidden).map((t) => t.id);
+  check(d.tabs.find((t) => t.id === 'tune')?.name === 'Tuning' && ids.indexOf('tune') === ids.length - 2, `Rename and move left: stored (${ids.join(', ')})`);
+  check((await strip()).some((t) => /Tuning/.test(t)), `Rename: the strip says Tuning (${(await strip()).join(', ')})`);
+  check(new URL(page.url()).hash === '#/tune', 'Rename: the address stays #/tune');
+
+  // Delete through its question, then Undo.
+  await page.click(T('edit-layout'));
+  await page.click(T('tab-menu'));
+  await page.click(T('tab-delete'));
+  const q = await page.locator(T('tab-delete-ask')).textContent();
+  check(/Tuning/.test(q ?? '') && /3 panels/.test(q ?? ''), `Delete asks, naming the tab and its panels (“${(q ?? '').trim()}”)`);
+  await page.waitForTimeout(600);
+  await page.click(T('tab-delete-ask-yes'));
+  await page.waitForTimeout(500);
+  check(!(await strip()).some((t) => /Tuning/.test(t)) && new URL(page.url()).hash === '#/calibrate', `Delete: the tab is gone, the page shows its right-hand neighbour (${new URL(page.url()).hash})`);
+  await page.click(T('layout-undo'));
+  await page.waitForTimeout(300);
+  check((await strip()).some((t) => /Tuning/.test(t)), 'Undo: the tab is back');
+  await page.click(T('layout-save'));
+  await page.waitForTimeout(400);
+  await page.reload();
+  await page.waitForSelector(T('tabs'));
+  d = await doc();
+  tune = d.tabs.find((t) => t.id === 'tune');
+  check(!!tune && tune.name === 'Tuning' && tune.panels.length === 3, 'Undo then Save and a reload: the tab is kept, renamed, with its panels');
+  await page.goto(url + '#/t/tune');
+  await page.waitForTimeout(400);
+  check((await page.locator(`${T('tabs')} [aria-current="page"]`).textContent())?.includes('Tuning'), '#/t/tune shows the tab');
+  await page.goto(url + '#/control');
+  await page.waitForTimeout(400);
+  check((await page.locator(`${T('tabs')} [aria-current="page"]`).textContent())?.includes('Dashboard'), 'the old #/control still shows the Dashboard');
+  await page.evaluate(() => {
+    localStorage.removeItem('kiseki.layout');
+    localStorage.removeItem('kiseki.tabs');
+  });
+  await ctx.close();
+}
+
+// Stage 4 fix round. Review finding 4: a panel copied from a 2-column
+// tab of 500 px rows into a hole of the Dashboard lands where the screen
+// shows it, the stored document has no overlap and a reload repairs
+// nothing. Finding 11: a 32-character tab name in the left rail takes at
+// most two lines, the whole name in its title.
+{
+  console.log('-- stage 4 fix round: copy to a tab, long names in the rail');
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const g12 = { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 };
+  const dash = { id: 'dashboard', name: 'Dashboard', icon: 'layout-grid', grid: g12, panels: [['job', 0, 0, 4, 5], ['temperatures', 4, 0, 5, 5], ['livetune', 9, 0, 3, 5], ['toolhead', 0, 5, 4, 4], ['objects', 4, 5, 3, 4], ['console', 7, 5, 5, 4], ['files', 0, 9, 5, 4], ['machine', 8, 9, 4, 4]].map(([t, x, y, w, h]) => ({ id: t, type: t, x, y, w, h, view: 'basic', options: {} })) };
+  const tune = { id: 'tune', name: 'Tune', icon: 'gauge', grid: { columns: 2, rows: { mode: 'fixed', px: 500 }, gap: 12 }, panels: [{ id: 'shaper', type: 'shaper', x: 0, y: 0, w: 1, h: 2, view: 'basic', options: {} }] };
+  const long = { id: 'long', name: 'W'.repeat(32), icon: 'box', grid: g12, panels: [] };
+  await ctx.addInitScript((d) => {
+    if (!sessionStorage.getItem('seeded')) {
+      sessionStorage.setItem('seeded', '1');
+      localStorage.setItem('kiseki.layout', JSON.stringify(d));
+      localStorage.setItem('kiseki.tabs', 'left');
+    }
+  }, { v: 3, tabs: [dash, { id: 'monitor', name: 'Monitor', icon: 'activity', grid: g12, panels: [] }, { id: 'calibrate', name: 'Calibrate', icon: 'crosshair', grid: g12, panels: [] }, tune, long] });
+  const page = await ctx.newPage();
+  await page.goto(url + '#/tune');
+  await page.waitForSelector(T('tabs'));
+  await page.waitForTimeout(1500);
+  await page.click(T('edit-layout'));
+  await page.waitForTimeout(400);
+  await page.click('[data-panel="shaper"] [data-testid="panel-edit-menu"]');
+  await page.waitForTimeout(300);
+  await page.click('[data-testid="panel-copy-to"][data-to="dashboard"]');
+  await page.waitForTimeout(300);
+  await page.evaluate(() => (location.hash = '#/dashboard'));
+  await page.waitForTimeout(1500);
+  const draft = await page.evaluate(() => [...document.querySelectorAll('.grid-stack-item[gs-id]')].map((e) => [e.getAttribute('gs-id'), ...['gs-x', 'gs-y', 'gs-w', 'gs-h'].map((a) => Number(e.getAttribute(a)))]));
+  await page.click(T('layout-save'));
+  await page.waitForTimeout(500);
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('kiseki.layout')).tabs[0].panels.map((p) => [p.id, p.x, p.y, p.w, p.h]));
+  const overlap = stored.some((a, i) => stored.some((b, k) => k > i && a[1] < b[1] + b[3] && b[1] < a[1] + a[3] && a[2] < b[2] + b[4] && b[2] < a[2] + a[4]));
+  const same = JSON.stringify([...draft].sort()) === JSON.stringify([...stored].sort());
+  check(!overlap && same && stored.some((p) => p[0] === 'shaper-1'), `Copy to tab: the copy stored without an overlap, as the screen showed it (${stored.filter((p) => /shaper|machine|files/.test(p[0])).map((p) => p.join(':')).join(' ')})`);
+  await page.screenshot({ path: `${out}/s4fix-copy-to-tab.png`, fullPage: true });
+  await page.reload();
+  await page.waitForTimeout(1500);
+  const notice = await page.locator('[data-testid="layout-notice"]').count();
+  const kept = await page.evaluate(() => localStorage.getItem('kiseki.layout.before-repair'));
+  check(notice === 0 && kept === null, `Copy to tab: a reload repairs nothing (notice ${notice}, before-repair ${kept === null ? 'none' : 'written'})`);
+  const item = page.locator(`${T('tabs')} a[href$="/long"], ${T('tabs')} a[href$="/t/long"]`).first();
+  const label = item.locator('.tlabel');
+  const lh = await label.evaluate((e) => parseFloat(getComputedStyle(e).lineHeight) || parseFloat(getComputedStyle(e).fontSize) * 1.2);
+  const lb = await label.boundingBox();
+  const title = await item.getAttribute('title');
+  check(!!lb && lb.height <= 2 * lh + 1 && title === 'W'.repeat(32), `a 32-character name in the left rail: ${lb ? Math.round(lb.height) : '?'} px of label (at most 2 lines of ${lh} px), the whole name in its title`);
+  await page.screenshot({ path: `${out}/s4fix-rail-long-name.png`, clip: { x: 0, y: 0, width: 300, height: 900 } });
   await ctx.close();
 }
 

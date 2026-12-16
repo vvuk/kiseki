@@ -20,6 +20,9 @@
 // - titles: no panel title is cut on the default Dashboard while a job
 //   prints at 1440 and 1280 px in both schemes, nor for any panel type
 //   alone at its minimum size (basic and advanced); screenshots;
+// - stage 4: a tab's Delete (a menu item arming a question) double
+//   clicked, clicked again after the guard and Enter held on it: the tab
+//   stays and no frame is sent;
 // - header lines: on the shipped Dashboard and Monitor tabs while a job
 //   prints, at 1440, 1280 and 390 px, every header aside shown is whole
 //   (items that do not fit are dropped whole, none is cut).
@@ -238,6 +241,64 @@ if (process.env.ONLY === 'confirm') {
   await browser.close();
   console.log(failed ? `${failed} check(s) failed` : 'all checks passed');
   process.exit(failed ? 1 : 0);
+}
+
+// ---- 1b. Stage 4: a tab's Delete (a menu item that arms a question in
+// the edit bar). A double click on it, then a click at the same point
+// after the guard, and Enter held on it: the tab stays (in the strip and
+// in the stored document) and no frame at all is sent.
+for (const width of [1440, 390]) {
+  const doc = JSON.stringify({
+    v: 3,
+    tabs: [
+      ...JSON.parse(tab([P('j', 'job', 0, 0, 4, 5)])).tabs,
+      { id: 'tune', name: 'Tune', icon: 'gauge', grid: { columns: 2, rows: { mode: 'fixed', px: 500 }, gap: 12 }, panels: [P('b', 'bedmesh', 0, 0, 1, 1)] },
+    ],
+  });
+  const s = await open(width, { layout: doc });
+  const { page, frames } = s;
+  await page.goto(url + '#/tune');
+  await sleep(800);
+  const strip = async () => (await page.locator(`${T('tabs')} a`).allTextContents()).join('|');
+  const kept = async () => /Tune/.test(await strip()) && (await page.evaluate(() => JSON.parse(localStorage.getItem('kiseki.layout')).tabs.some((t) => t.id === 'tune')));
+  await page.click(T('edit-layout'));
+  await sleep(300);
+  await page.click(T('tab-menu'));
+  await sleep(300);
+  const item = page.locator(T('tab-delete'));
+  const b = await item.boundingBox();
+  const x = b.x + b.width / 2;
+  const y = b.y + b.height / 2;
+  const before = frames.length;
+  await page.mouse.dblclick(x, y);
+  await sleep(150);
+  const shown = await page.locator(T('tab-delete-ask')).count();
+  const under = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('[data-testid="tab-delete-ask-yes"]'), [x, y]);
+  await sleep(600);
+  await page.mouse.click(x, y);
+  await sleep(300);
+  check(shown > 0 && !under && (await kept()) && frames.length === before, `${width} Delete tab: double click then a click at the same point: question ${shown ? 'shown' : 'MISSING'}, act button under the point ${under}, tab kept ${await kept()}, frames ${frames.slice(before).join(', ') || 'none'}`);
+  await page.screenshot({ path: `${out}/${width}-delete-tab.png` });
+  await page.keyboard.press('Escape');
+  await sleep(200);
+  if (await page.locator(T('tab-delete-ask')).count()) await page.locator(T('tab-delete-ask-no')).click();
+  // Enter held on the menu item.
+  await page.click(T('tab-menu'));
+  await sleep(300);
+  await page.locator(T('tab-delete')).focus();
+  await page.keyboard.down('Enter');
+  await sleep(700);
+  for (let i = 0; i < 15; i++) {
+    await page.keyboard.down('Enter');
+    await sleep(30);
+  }
+  await page.keyboard.up('Enter');
+  await sleep(300);
+  await page.keyboard.press('Escape');
+  await sleep(200);
+  const stillIn = /Tune/.test(await strip());
+  check(stillIn && (await kept()) && frames.length === before, `${width} Delete tab: Enter held on it: tab kept ${stillIn}, frames ${frames.slice(before).join(', ') || 'none'}`);
+  await s.ctx.close();
 }
 
 // ---- 2. The touch slider lock (390 px, touch).

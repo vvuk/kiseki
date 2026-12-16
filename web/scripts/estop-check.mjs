@@ -18,7 +18,11 @@
 // settings dialog: below the bar and the banners, the stop one click; the
 // fault banner's Recover clears the fault. Stage 3: the Monitor tab in
 // edit mode, a monitor chart held mid drag-zoom, the Calibrate tab (the
-// calibration page's own stop too); with REPLAY_URL (a `ks-printer
+// calibration page's own stop too). Stage 4: the New tab, rename,
+// Keyboard and layout file (import preview) boxes, a tab's delete
+// question and a tab held mid drag in the strip; the fix round: no key
+// sends a request, the save-conflict question, the stop's box the same
+// in every density and accent. With REPLAY_URL (a `ks-printer
 // replay` server) the page says it is a recording and the stop, disabled,
 // sends nothing. Behind a proxy (started by this script in front of URL)
 // that answers 404, 502, 401, 403, then drops connections, each for 4 s:
@@ -64,6 +68,16 @@ const check = (ok, what) => {
 };
 const settle = (page, ms = 600) => page.waitForTimeout(ms);
 const T = (id) => `[data-testid="${id}"]`;
+/** Cancel edit mode; with unsaved changes it asks (stage 4): the
+ *  question's Yes after its guard. */
+async function cancelEdit(page) {
+  await page.click(T('layout-cancel'));
+  if (await page.locator(T('layout-cancel-ask')).count()) {
+    await page.waitForTimeout(600);
+    await page.click(T('layout-cancel-ask-yes'));
+  }
+  await page.waitForTimeout(200);
+}
 // The top bar's stop (the calibration page has its own, same test id).
 const STOP = '[data-testid="top-bar"] [data-testid="estop"]';
 
@@ -309,7 +323,7 @@ for (const width of [1440, 390]) {
     await settle(page, 300);
     await clickStop(page, st, 'after the drag, library open');
   }
-  await page.click(T('layout-cancel'));
+  await cancelEdit(page);
   await ctx.close();
 }
 
@@ -342,7 +356,7 @@ for (const width of [1440, 390]) {
   await settle(page, 400);
   check((await page.locator(T('library')).count()) > 0, 'Monitor tab edit mode: library open');
   await clickStop(page, st, 'Monitor tab, edit mode, library open');
-  await page.click(T('layout-cancel'));
+  await cancelEdit(page);
   await page.goto(url + '#/calibrate');
   await page.waitForSelector('[data-type="calibration"]');
   await settle(page, 1000);
@@ -355,6 +369,83 @@ for (const width of [1440, 390]) {
     const n = (await frames(page, st, before + 1)) - before;
     check(n === 1, `the calibration page's own stop: one click -> ${n} estop frame(s)`);
   } else check(false, "the calibration page's own stop is shown");
+  await ctx.close();
+}
+
+// 4c. Stage 4: the New tab box, a tab's rename box, the Keyboard box
+// (`?`), the layout file box with an import preview, a tab's delete
+// question, and a tab held mid drag in the strip (edit mode): the stop
+// is never covered and takes one click (Enter while the drag is held).
+for (const width of [1440, 390]) {
+  console.log(`-- stage 4 boxes, ${width} px`);
+  const { ctx, page, st } = await open(width, '#/dashboard');
+  await page.waitForSelector(T('grid'));
+  await settle(page, 800);
+  // Under 900 px with more tabs than the bar holds, New tab is in More.
+  if (await page.locator(T('tabs-more')).isVisible()) {
+    await page.click(T('tabs-more'));
+    await page.click(T('tabs-more-new'));
+  } else await page.click(T('tab-new'));
+  await settle(page, 300);
+  check((await page.locator(T('tab-dialog')).count()) > 0, 'New tab box open');
+  await clickStop(page, st, 'New tab box open');
+  // The click on the stop took the focus (and closed a box that is not
+  // sticky): close what is still open by its button.
+  if (await page.locator(T('tab-dialog-close')).count()) await page.click(T('tab-dialog-close'));
+  await settle(page, 200);
+  await page.keyboard.press('Shift+?');
+  await settle(page, 300);
+  check((await page.locator(T('keys-help')).count()) > 0, 'Keyboard box open (?)');
+  await clickStop(page, st, 'Keyboard box open');
+  if (await page.locator(T('keys-help-close')).count()) await page.click(T('keys-help-close'));
+  await page.click(T('edit-layout'));
+  await settle(page, 300);
+  await page.click(T('tab-menu'));
+  await page.click(T('tab-rename'));
+  await settle(page, 300);
+  check((await page.locator(T('tab-dialog')).count()) > 0, 'rename box open');
+  await clickStop(page, st, 'a tab’s rename box open');
+  if (await page.locator(T('tab-dialog-close')).count()) await page.click(T('tab-dialog-close'));
+  await page.click(T('layout-files-open'));
+  await settle(page, 300);
+  await page.click(T('layout-paste-toggle'));
+  const one = JSON.stringify({ v: 3, tabs: [{ id: 'tune', name: 'Tune', icon: 'gauge', grid: { columns: 2, rows: { mode: 'fixed', px: 500 }, gap: 12 }, panels: [] }] });
+  await page.fill(T('layout-paste'), one);
+  await page.click(T('layout-paste-preview'));
+  await settle(page, 300);
+  check((await page.locator(T('import-preview')).count()) > 0, 'import preview open');
+  await clickStop(page, st, 'layout file box with an import preview');
+  if (await page.locator(T('layout-files-close')).count()) await page.click(T('layout-files-close'));
+  await settle(page, 200);
+  await page.click(T('tab-menu'));
+  await page.click(T('tab-delete'));
+  await settle(page, 200);
+  check((await page.locator(T('tab-delete-ask')).count()) > 0, 'delete question open');
+  await clickStop(page, st, 'a tab’s delete question open');
+  if (width >= 900) {
+    // Hold the Monitor tab mid drag over the strip (HTML5 drag: by
+    // events, as a browser does; Playwright's mouse waits for drag data).
+    const held = await page.evaluate(() => {
+      const a = [...document.querySelectorAll('[data-testid="tabs"] a[draggable="true"]')].find((x) => /Monitor/.test(x.textContent ?? ''));
+      const b = [...document.querySelectorAll('[data-testid="tabs"] a[draggable="true"]')].find((x) => /Dashboard/.test(x.textContent ?? ''));
+      if (!a || !b) return false;
+      const dt = new DataTransfer();
+      a.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+      b.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      b.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      window.__heldTab = { a, dt };
+      return true;
+    });
+    check(held, 'a tab held mid drag in the strip');
+    const h = await hit(page);
+    const before = st.estops;
+    await page.focus(STOP);
+    await page.keyboard.press('Enter');
+    const n = (await frames(page, st, before + 1)) - before;
+    check(guards(h) && n === 1, `a tab held mid drag (${said(h)}): Enter -> ${n} estop frame(s)`);
+    await page.evaluate(() => window.__heldTab?.a.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: window.__heldTab.dt })));
+    await clickStop(page, st, 'after a tab drag');
+  }
   await ctx.close();
 }
 
@@ -402,6 +493,117 @@ for (const width of [1440, 390]) {
   check((await page.locator(T('banner-fault')).count()) === 0, 'the fault banner\'s Recover cleared the fault');
   await clickStop(page, st, 'settings open, no banner');
   await ctx.close();
+}
+
+// 5b. Stage 4 fix round. (a) Keys: with the focus on the page, every
+// single key, and `/` then Esc then text then Enter, send no request
+// frame at all (review finding 2: `/` moves the typing into the console
+// line, Esc leaves it; only text typed there and sent with Enter is a
+// console line). (b) The save-conflict question (finding 3: no native
+// `confirm`): open, the stop one click. (c) The stop's box is the same in
+// both densities and every accent, at 1440 and 390 (finding 9); at 390
+// it is at least 40 px tall on a coarse pointer and 38 px otherwise
+// (finding 10).
+{
+  console.log('-- stage 4 fix round: keys, the save question, the stop box');
+  const { ctx, page, st } = await open(1440, '#/dashboard');
+  const reqs = [];
+  page.on('websocket', (ws) =>
+    ws.on('framesent', (f) => {
+      try {
+        const m = JSON.parse(String(f.payload)).method;
+        if (!/^(objects\.|subscribe|unsubscribe|macros\.list|files\.list|auth|hello)/.test(m ?? '')) reqs.push(m);
+      } catch {
+        reqs.push('?');
+      }
+    }),
+  );
+  const toBody = () => page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+  const keys = [];
+  for (let c = 33; c < 127; c++) keys.push(String.fromCharCode(c));
+  keys.push('Space', 'Enter', 'Tab', 'Escape', 'Backspace', 'Delete', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'F1');
+  for (const k of keys) {
+    await toBody();
+    await page.keyboard.press(k);
+    await settle(page, 30);
+    // Whatever opened (help, settings, edit mode) closes; the focus back
+    // on the page.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    if (await page.locator(T('layout-cancel')).count()) await cancelEdit(page);
+    if (!(await page.evaluate(() => location.hash)).startsWith('#/dashboard')) await page.evaluate(() => (location.hash = '#/dashboard'));
+  }
+  await settle(page, 500);
+  check(reqs.length === 0, `every single key with the focus on the page sends no request (${keys.length} keys): ${JSON.stringify(reqs)}`);
+  await toBody();
+  await page.keyboard.press('/');
+  const inLine = await page.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'G-code line');
+  const ring = await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle !== 'none' && parseFloat(getComputedStyle(document.activeElement).outlineWidth) >= 2);
+  await page.keyboard.press('Escape');
+  const left = await page.evaluate(() => document.activeElement === document.body);
+  await page.keyboard.type('g1 x50');
+  await page.keyboard.press('Enter');
+  await settle(page, 600);
+  check(inLine && ring && left && reqs.length === 0, `'/' focuses the console line (${inLine}) with a 2 px ring (${ring}); Esc leaves it (${left}); then 'g1 x50' and Enter send nothing: ${JSON.stringify(reqs)}`);
+  // (b) The save-conflict question: another tab of this browser saves
+  // during an edit (the storage event), then Save asks in the page.
+  await page.click(T('edit-layout'));
+  await settle(page, 300);
+  await page.fill(T('edit-tab-name'), 'Mine');
+  await page.keyboard.press('Enter');
+  const other = await ctx.newPage();
+  await other.goto(url + '#/monitor');
+  await other.evaluate(() => {
+    const d = JSON.parse(localStorage.getItem('kiseki.layout') ?? 'null') ?? null;
+    const doc = d ?? { v: 3, tabs: [] };
+    doc.tabs = [...(doc.tabs ?? []), { id: 'shop', name: 'Shop', icon: 'box', grid: { columns: 12, rows: { mode: 'fixed', px: 88 }, gap: 12 }, panels: [] }];
+    localStorage.setItem('kiseki.layout', JSON.stringify(doc));
+  });
+  await other.close();
+  await settle(page, 400);
+  check((await page.locator(T('layout-elsewhere')).count()) > 0, 'the edit bar says another tab saved a layout');
+  let dialogs = 0;
+  page.on('dialog', (d) => {
+    dialogs++;
+    void d.dismiss();
+  });
+  await page.click(T('layout-save'));
+  await settle(page, 300);
+  check((await page.locator(T('layout-replace-ask')).count()) > 0 && dialogs === 0, `Save asks in the page (no browser dialog: ${dialogs})`);
+  await clickStop(page, st, 'the save-conflict question open');
+  if (await page.locator(T('layout-replace-ask-no')).count()) {
+    await settle(page, 500);
+    await page.click(T('layout-replace-ask-no'));
+  }
+  await cancelEdit(page);
+  await ctx.close();
+  // (c) The stop's box across densities and accents.
+  for (const [w, h, touch] of [[1440, 900, false], [390, 844, false], [390, 844, true]]) {
+    const boxes = new Set();
+    let height = 0;
+    for (const density of ['comfortable', 'compact'])
+      for (const accent of ['blue', 'violet', 'teal', 'magenta', 'slate']) {
+        const c = await browser.newContext({ viewport: { width: w, height: h }, ...(touch ? { hasTouch: true, isMobile: true } : {}) });
+        await c.addInitScript((a) => {
+          localStorage.setItem('kiseki.density', a.density);
+          localStorage.setItem('kiseki.accent', a.accent);
+        }, { density, accent });
+        const pg = await c.newPage();
+        await pg.goto(url + '#/dashboard');
+        await settle(pg, 800);
+        if (TOKEN && (await pg.locator('input[type="password"]').count())) {
+          await pg.fill('input', TOKEN);
+          await pg.keyboard.press('Enter');
+          await settle(pg, 1200);
+        }
+        const b = await pg.locator(STOP).boundingBox();
+        boxes.add(b ? [b.x, b.y, b.width, b.height].map((v) => Math.round(v * 10) / 10).join(',') : 'none');
+        height = b?.height ?? 0;
+        await c.close();
+      }
+    const min = touch ? 40 : 38;
+    check(boxes.size === 1 && height >= min, `the stop at ${w} px${touch ? ', coarse pointer' : ''}: one box in both densities and 5 accents (${[...boxes].join(' | ')}), ${height} px tall (at least ${min})`);
+  }
 }
 
 // 6. Log out: the stop is disabled, the bar shows no printer state.
