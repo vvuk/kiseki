@@ -277,3 +277,240 @@ pub fn render(s: &Screen, w: u16, h: u16, now: Instant) -> Buffer {
     crate::shell::draw(&mut b, s, now);
     b
 }
+
+/// A Dashboard fixture: the objects captured from the simulator in a
+/// state, with the temperatures seen before (`tests/fixtures/dash-*.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DashFixture {
+    /// Idle, heating, not homed.
+    Idle,
+    /// A job running.
+    Printing,
+    /// The job paused.
+    Paused,
+    /// Halted by an emergency stop.
+    Halted,
+    /// The printing state, the session lost.
+    Disconnected,
+}
+
+impl DashFixture {
+    /// Every one.
+    pub const ALL: [DashFixture; 5] = [
+        DashFixture::Idle,
+        DashFixture::Printing,
+        DashFixture::Paused,
+        DashFixture::Halted,
+        DashFixture::Disconnected,
+    ];
+
+    /// Its file-name word.
+    pub fn word(self) -> &'static str {
+        match self {
+            DashFixture::Idle => "idle",
+            DashFixture::Printing => "printing",
+            DashFixture::Paused => "paused",
+            DashFixture::Halted => "halted",
+            DashFixture::Disconnected => "disconnected",
+        }
+    }
+
+    /// The capture it is drawn from.
+    pub fn file(self) -> &'static str {
+        match self {
+            DashFixture::Idle => "dash-idle.json",
+            DashFixture::Printing | DashFixture::Disconnected => "dash-printing.json",
+            DashFixture::Paused => "dash-paused.json",
+            DashFixture::Halted => "dash-halted.json",
+        }
+    }
+}
+
+/// A capture: the daemon's clock, `objects.list`, `objects.get` of every
+/// object, and the heaters seen before it as (seconds before the
+/// capture, heater, temperature, target).
+pub struct Capture {
+    /// The daemon's clock at the capture, s.
+    pub t_s: f64,
+    /// The objects.
+    pub model: kiseki_api::objects::Model,
+    /// The history.
+    pub hist: Vec<(f64, String, Option<f64>, f64)>,
+}
+
+/// Read a capture file.
+pub fn capture(dir: &Path, name: &str) -> Result<Capture, String> {
+    use kiseki_api::objects::{Mirror, ObjectsGetResult, ObjectsListResult};
+    let p = dir.join(name);
+    let e = |x: &dyn std::fmt::Display| format!("{}: {x}", p.display());
+    let s = std::fs::read_to_string(&p).map_err(|x| e(&x))?;
+    let v: serde_json::Value = serde_json::from_str(&s).map_err(|x| e(&x))?;
+    let list: ObjectsListResult = serde_json::from_value(v["list"].clone()).map_err(|x| e(&x))?;
+    let get: ObjectsGetResult = serde_json::from_value(v["get"].clone()).map_err(|x| e(&x))?;
+    let mut m = Mirror::new(&list);
+    m.snapshot(get);
+    let model = m.model().map_err(|x| e(&x))?;
+    let hist: Vec<(f64, String, Option<f64>, f64)> =
+        serde_json::from_value(v["hist"].clone()).map_err(|x| e(&x))?;
+    Ok(Capture {
+        t_s: v["t_s"].as_f64().unwrap_or(0.0),
+        model,
+        hist,
+    })
+}
+
+/// The Dashboard screen of a fixture at `now`.
+pub fn dash(f: DashFixture, dir: &Path, theme: Theme, now: Instant) -> Result<Screen, String> {
+    let c = capture(dir, f.file())?;
+    let mut s = Screen::new("ender3-skr-mini-test-fixture", theme, Tab::Dashboard);
+    s.daemon = Some("0.1.0".into());
+    s.session = Session::Up;
+    s.stop = StopView {
+        link: true,
+        ..StopView::default()
+    };
+    s.daemon_at = Some((c.t_s, now));
+    // The history at its ages before `now`, a second apart.
+    let mut by_age: std::collections::BTreeMap<u64, Vec<(String, Option<f64>, f64)>> =
+        std::collections::BTreeMap::new();
+    for (age, name, temp, target) in &c.hist {
+        by_age
+            .entry((age * 1000.0).round() as u64)
+            .or_default()
+            .push((name.clone(), *temp, *target));
+    }
+    for (age_ms, hs) in by_age.iter().rev() {
+        if let Some(at) = now.checked_sub(Duration::from_millis(*age_ms)) {
+            s.hist.push(at, hs);
+        }
+    }
+    let log: &[(Kind, &str)] = match f {
+        DashFixture::Idle => &[
+            (
+                Kind::Info,
+                "connected to ender3-skr-mini-test-fixture (idle); `help` for commands, `quit` to leave",
+            ),
+            (Kind::Echo, "enable"),
+            (Kind::Info, "→ hotend target 60 °C"),
+            (Kind::Out, "hotend target 60 °C: done"),
+        ],
+        DashFixture::Printing | DashFixture::Disconnected => &[
+            (Kind::Echo, "G28"),
+            (Kind::Echo, "print cube.gcode"),
+            (Kind::Out, "job cube.gcode started"),
+            (
+                Kind::Event(kiseki_api::Level::Info),
+                "[info] job cube.gcode: layer 1",
+            ),
+        ],
+        DashFixture::Paused => &[
+            (Kind::Echo, "print cube.gcode"),
+            (Kind::Out, "job cube.gcode started"),
+            (Kind::Info, "→ pause the job"),
+            (Kind::Out, "pause the job: done"),
+        ],
+        DashFixture::Halted => &[
+            (
+                Kind::Event(kiseki_api::Level::Error),
+                "STOP sent (Ctrl-\\ twice)",
+            ),
+            (
+                Kind::Event(kiseki_api::Level::Error),
+                "[error] emergency stop requested",
+            ),
+            (Kind::Out, "STOP sent: halted"),
+        ],
+    };
+    for (k, l) in log {
+        s.model.push(*k, Some(c.t_s), l, 120);
+    }
+    s.model.doc = Some(c.model.state_doc(c.t_s));
+    s.objs = Some(c.model);
+    s.state_fresh = true;
+    if f == DashFixture::Disconnected {
+        s.session =
+            Session::Down("the connection to the daemon was lost: the daemon closed it".into());
+        s.stop.link = false;
+    }
+    Ok(s)
+}
+
+/// The Dashboard's extra screens for reviewers (and their snapshot
+/// tests): a zoomed panel, the question line, a number field with a
+/// refused number, the `:` line with its completion popup, the key
+/// reference. Each is (name, screen).
+pub fn dash_variants(
+    dir: &Path,
+    theme: Theme,
+    now: Instant,
+) -> Result<Vec<(String, Screen)>, String> {
+    use crate::panel::{Effect, KeyId, PanelId};
+    let mut v = Vec::new();
+    let press = |s: &mut Screen, id: PanelId, k: KeyId| -> Effect {
+        s.dash.focus_on(id);
+        let cx = crate::shell::cx_parts(
+            s.blocked(),
+            s.live_doc().map(|d| d.summary),
+            s.stale(),
+            s.objs.as_ref(),
+            &s.theme,
+            now,
+            &s.hist,
+            &s.model,
+        );
+        match crate::dashboard::press(&mut s.dash, k, &cx) {
+            crate::dashboard::Press::Acted(e) => *e,
+            _ => Effect::None,
+        }
+    };
+    // The zoomed Temperatures panel, 30 minutes.
+    let mut s = dash(DashFixture::Printing, dir, theme, now)?;
+    s.dash.focus_on(PanelId::Temps);
+    s.dash.zoom = true;
+    v.push(("zoom-temps".to_string(), s));
+    // The zoomed Job panel.
+    let mut s = dash(DashFixture::Printing, dir, theme, now)?;
+    s.dash.focus_on(PanelId::Job);
+    s.dash.zoom = true;
+    v.push(("zoom-job".to_string(), s));
+    // Cancel asked.
+    let mut s = dash(DashFixture::Printing, dir, theme, now)?;
+    if let Effect::Ask(mut q) = press(&mut s, PanelId::Job, KeyId::Char('c')) {
+        q.opened = now - Duration::from_millis(1800);
+        s.question = Some(q);
+    }
+    v.push(("ask-cancel".to_string(), s));
+    // A target typed wrong.
+    let mut s = dash(DashFixture::Idle, dir, theme, now)?;
+    if let Effect::Field(mut f) = press(&mut s, PanelId::Temps, KeyId::Char('t')) {
+        for c in "21o".chars() {
+            f.key(kiseki_cli::editor::Key::Char(c));
+        }
+        f.key(kiseki_cli::editor::Key::Enter);
+        s.field = Some(f);
+    }
+    v.push(("field-refused".to_string(), s));
+    // The `:` line with its popup.
+    let mut s = dash(DashFixture::Halted, dir, theme, now)?;
+    s.line_open = true;
+    s.ed.set_line("he");
+    let cx = s.cx(now);
+    let cands: Vec<(String, String, Option<String>)> = ["heater", "help", "home"]
+        .iter()
+        .map(|w| {
+            (
+                w.to_string(),
+                crate::app::about(w),
+                crate::app::word_why(w, &cx),
+            )
+        })
+        .collect();
+    s.popup = Some(crate::shell::Popup { cands, sel: 0 });
+    v.push(("line-popup".to_string(), s));
+    // The key reference over the idle Dashboard, Toolhead focused.
+    let mut s = dash(DashFixture::Idle, dir, theme, now)?;
+    s.dash.focus_on(PanelId::Toolhead);
+    s.help = true;
+    v.push(("help".to_string(), s));
+    Ok(v)
+}

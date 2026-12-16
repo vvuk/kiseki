@@ -176,6 +176,18 @@ fn log_lines(m: &Model, th: &Theme, width: usize) -> Vec<Line<'static>> {
     v
 }
 
+/// The log's last rows (or scrolled back) in `area`, no frame (the
+/// Dashboard's Console panel).
+pub fn draw_log(buf: &mut Buffer, area: Rect, m: &Model, th: &Theme) {
+    let lines = log_lines(m, th, area.width as usize);
+    let total = lines.len();
+    let h = area.height as usize;
+    let scroll = m.scroll.min(total.saturating_sub(h));
+    let end = total - scroll;
+    let start = end.saturating_sub(h);
+    Paragraph::new(lines[start..end].to_vec()).render(area, buf);
+}
+
 /// The rows the log has at `width`.
 pub fn log_height(m: &Model, width: usize) -> usize {
     m.log.iter().map(|e| entry_rows(e, width).len()).sum()

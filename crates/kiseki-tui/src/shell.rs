@@ -10,8 +10,15 @@
 //! [`Screen`] and the time, so the tests and the screens example draw
 //! exactly what the program draws.
 
+use crate::ask::Question;
 use crate::console_tab::{self, Model};
+use crate::dashboard::{self, Dash, Over};
+use crate::field::Field;
+use crate::history::History;
+use crate::panel::{Cx, PanelId};
+use crate::rules;
 use crate::theme::{self, Theme, Token};
+use kiseki_api::objects::Model as Objects;
 use kiseki_api::{StateDoc, Summary, text};
 use kiseki_cli::editor::Editor;
 use ratatui::buffer::Buffer;
@@ -19,6 +26,7 @@ use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Widget, Wrap};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// The seven tabs, on keys 1 to 7 (numbers never change).
@@ -92,11 +100,10 @@ impl Tab {
     /// Not built yet: the stage and issue that build it.
     pub fn not_built(self) -> Option<(u8, &'static str)> {
         match self {
-            Tab::Dashboard => Some((1, "K-910")),
+            Tab::Dashboard | Tab::Console => None,
             Tab::Tune | Tab::Files | Tab::Machine => Some((2, "K-911")),
             Tab::Calibrate => Some((3, "K-912")),
             Tab::Monitor => Some((4, "K-913")),
-            Tab::Console => None,
         }
     }
 }
@@ -168,6 +175,41 @@ pub struct Screen {
     /// The daemon's objects stopped parsing in this session: the state
     /// shown is the last that did (stale) until one parses again.
     pub state_bad: bool,
+    /// The typed objects of the last state (the panels read them).
+    pub objs: Option<Objects>,
+    /// The temperatures seen since the TUI started.
+    pub hist: History,
+    /// The Dashboard's panels, focus and zoom.
+    pub dash: Dash,
+    /// The open question (one at a time).
+    pub question: Option<Question>,
+    /// The open number field.
+    pub field: Option<Field>,
+    /// The `:` console line is open over a tab other than the Console.
+    pub line_open: bool,
+    /// The completion popup over the console line.
+    pub popup: Option<Popup>,
+    /// The key reference (`?`) is shown.
+    pub help: bool,
+    /// A panel's last refusal, shown in its title until then.
+    pub notes: BTreeMap<PanelId, (String, Instant)>,
+    /// A note in the footer until the next key (a disabled key's reason,
+    /// a withdrawn question).
+    pub flash: Option<String>,
+    /// The footer shows the newest log line until the next key (after a
+    /// line run from the `:` line).
+    pub flash_log: bool,
+}
+
+/// The completion popup: the candidates for the word before the cursor,
+/// each with its help and, where an enable rule maps to the word, why it
+/// would be refused now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Popup {
+    /// (word, its one-line help, why refused now).
+    pub cands: Vec<(String, String, Option<String>)>,
+    /// The one picked.
+    pub sel: usize,
 }
 
 impl Screen {
@@ -185,7 +227,28 @@ impl Screen {
             daemon_at: None,
             state_fresh: false,
             state_bad: false,
+            objs: None,
+            hist: History::default(),
+            dash: Dash::default(),
+            question: None,
+            field: None,
+            line_open: false,
+            popup: None,
+            help: false,
+            notes: BTreeMap::new(),
+            flash: None,
+            flash_log: false,
         }
+    }
+
+    /// Why the state cannot be acted on now (`rules::state_why`).
+    pub fn blocked(&self) -> Option<String> {
+        rules::state_why(self.session == Session::Up, self.stale_why())
+    }
+
+    /// What the panels read, at `now`.
+    pub fn cx(&self, now: Instant) -> Cx<'_> {
+        cx_of(self, now)
     }
 
     /// The daemon's clock (s) at the client instant `at`, as well as it is
@@ -214,12 +277,55 @@ impl Screen {
     }
 
     /// The state document shown, when it is live.
-    fn live_doc(&self) -> Option<&StateDoc> {
+    pub fn live_doc(&self) -> Option<&StateDoc> {
         if self.stale() {
             None
         } else {
             self.model.doc.as_ref()
         }
+    }
+}
+
+/// The panels' view of a screen (the fields it borrows, so that a
+/// caller can hold the Dashboard's panels mutably beside it).
+pub fn cx_of(s: &Screen, now: Instant) -> Cx<'_> {
+    cx_parts(
+        s.blocked(),
+        s.live_doc().map(|d| d.summary),
+        s.stale(),
+        s.objs.as_ref(),
+        &s.theme,
+        now,
+        &s.hist,
+        &s.model,
+    )
+}
+
+/// A [`Cx`] from its parts.
+#[allow(clippy::too_many_arguments)]
+pub fn cx_parts<'a>(
+    blocked: Option<String>,
+    summary: Option<Summary>,
+    stale: bool,
+    objs: Option<&'a Objects>,
+    th: &'a Theme,
+    now: Instant,
+    hist: &'a History,
+    log: &'a Model,
+) -> Cx<'a> {
+    let summary = if blocked.is_some() { None } else { summary };
+    Cx {
+        m: objs,
+        busy: objs
+            .and_then(|m| m.daemon())
+            .and_then(|d| d.queue_running.as_deref()),
+        blocked,
+        summary,
+        th,
+        now,
+        hist,
+        log,
+        stale,
     }
 }
 
@@ -322,8 +428,8 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
         area.height.saturating_sub(3 + nb),
     );
     let mut drawn = Drawn::default();
-    match s.tab.not_built() {
-        None => {
+    match s.tab {
+        Tab::Console => {
             let (h, cur) = console_tab::draw(
                 buf,
                 content,
@@ -336,10 +442,178 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
             drawn.log_rows = h;
             drawn.cursor = cur;
         }
-        Some((stage, issue)) => not_built(buf, s, content, stage, issue),
+        Tab::Dashboard => {
+            let cx = s.cx(now);
+            let over = Over {
+                question: s.question.as_ref(),
+                field: s.field.as_ref(),
+                notes: &s.notes,
+            };
+            drawn.cursor = dashboard::draw(buf, content, &s.dash, &cx, &over);
+        }
+        t => {
+            if let Some((stage, issue)) = t.not_built() {
+                not_built(buf, s, content, stage, issue);
+            }
+        }
     }
-    footer(buf, s, row(area, area.height - 1));
+    if content.height > 0 {
+        let line_row = row(content, content.height - 1);
+        if s.line_open && s.tab != Tab::Console {
+            drawn.cursor = Some(line_overlay(buf, s, line_row));
+        }
+        if let Some(p) = &s.popup
+            && (s.line_open || (s.tab == Tab::Console && s.line_focus))
+        {
+            popup(buf, s, p, content, line_row);
+        }
+        if s.help {
+            help(buf, s, content, now);
+        }
+    }
+    footer(buf, s, now, row(area, area.height - 1));
     drawn
+}
+
+/// The `:` console line over the content's last row: where the cursor
+/// goes.
+fn line_overlay(buf: &mut Buffer, s: &Screen, r: Rect) -> Position {
+    let th = &s.theme;
+    ratatui::widgets::Clear.render(r, buf);
+    buf.set_style(r, th.on(theme::TEXT, theme::SURFACE_2));
+    let p =
+        s.ed.search_prompt()
+            .unwrap_or_else(|| kiseki_cli::term::PROMPT.to_string());
+    let pw = Span::raw(p.as_str()).width();
+    let (v, col) = s.ed.view((r.width as usize).saturating_sub(pw + 1));
+    Paragraph::new(Line::from(vec![
+        Span::styled(p, th.bold(th.fg(theme::ACCENT))),
+        Span::styled(v, th.fg(theme::TEXT)),
+    ]))
+    .render(r, buf);
+    let x = (r.x as usize + pw + col).min(r.right().saturating_sub(1) as usize) as u16;
+    Position::new(x, r.y)
+}
+
+/// The completion popup above the console line.
+fn popup(buf: &mut Buffer, s: &Screen, p: &Popup, content: Rect, line: Rect) {
+    let th = &s.theme;
+    let n = p.cands.len().min(10) as u16;
+    let h = (n + 2).min(line.y.saturating_sub(content.y));
+    if h < 3 {
+        return;
+    }
+    let w = content.width.min(72);
+    let area = Rect::new(content.x + 1, line.y - h, w.saturating_sub(1), h);
+    ratatui::widgets::Clear.render(area, buf);
+    let inner = crate::panel::frame(buf, area, th, "completions", Some("↑↓ Tab Esc"), true);
+    buf.set_style(inner, th.on(theme::TEXT, theme::SURFACE_2));
+    let first = p
+        .sel
+        .saturating_sub(inner.height.saturating_sub(1) as usize);
+    let mut lines = Vec::new();
+    for (i, (word, about, why)) in p
+        .cands
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(inner.height as usize)
+    {
+        let on = i == p.sel;
+        let st = if on {
+            th.bold(th.on(theme::ACCENT_TEXT, theme::ACCENT_SOFT))
+        } else {
+            th.fg(theme::TEXT)
+        };
+        let mut v = vec![Span::styled(format!(" {word:<16} "), st)];
+        let room = (inner.width as usize).saturating_sub(19);
+        let cut = |t: &str| -> String {
+            if t.chars().count() > room {
+                t.chars().take(room.saturating_sub(1)).collect::<String>() + "…"
+            } else {
+                t.to_string()
+            }
+        };
+        match why {
+            Some(w) => v.push(Span::styled(
+                format!(" {}", cut(&format!("off: {w}"))),
+                th.fg(theme::WARN),
+            )),
+            None => v.push(Span::styled(format!(" {}", cut(about)), th.dim())),
+        }
+        lines.push(Line::from(v));
+    }
+    Paragraph::new(lines).render(inner, buf);
+}
+
+/// The key reference (`?`).
+fn help(buf: &mut Buffer, s: &Screen, content: Rect, now: Instant) {
+    let th = &s.theme;
+    let w = content.width.min(80);
+    let h = content.height.min(30);
+    let area = Rect::new(
+        content.x + (content.width - w) / 2,
+        content.y + (content.height - h) / 2,
+        w,
+        h,
+    );
+    ratatui::widgets::Clear.render(area, buf);
+    let inner = crate::panel::frame(buf, area, th, "Keys", Some("any key closes"), true);
+    buf.set_style(inner, th.base());
+    const KW: usize = 17;
+    let tw = (inner.width as usize).saturating_sub(KW + 1);
+    let mut v: Vec<Line<'static>> = Vec::new();
+    let mut k = |a: &str, b: &str, st: Style| {
+        for (i, l) in crate::panel::wrap_words(b, tw).into_iter().enumerate() {
+            let key = if i == 0 { a } else { "" };
+            v.push(Line::from(vec![
+                Span::styled(format!(" {key:<KW$}"), th.bold(th.fg(theme::TEXT))),
+                Span::styled(l, st),
+            ]));
+        }
+    };
+    let t2 = th.fg(theme::TEXT_2);
+    k(
+        "Ctrl-\\ Ctrl-\\",
+        "emergency stop, from every screen, fields and questions included",
+        t2,
+    );
+    k(
+        "1 to 7",
+        "tabs (Alt-1 to Alt-7 also from the console line)",
+        t2,
+    );
+    k("Tab, Shift-Tab", "next, previous panel", t2);
+    k("z, Esc", "zoom the focused panel; back", t2);
+    k(":", "the console line (Tab completes; Esc closes it)", t2);
+    k("?", "this reference", t2);
+    k("q", "leave (changes nothing on the printer)", t2);
+    k(
+        "",
+        "A panel's keys act only in the focused panel and only when the footer shows \
+         them; a dimmed key says why it is off. Keys ending in … ask a question: only y \
+         acts, after half a second; any other key keeps things as they are; the question \
+         goes after 10 s.",
+        th.dim(),
+    );
+    if s.tab == Tab::Dashboard
+        && let Some(p) = s.dash.focused()
+    {
+        let cx = s.cx(now);
+        k("", "", t2);
+        k(p.title(), "", th.bold(th.fg(theme::ACCENT_TEXT)));
+        for h in p.keys(&cx, s.dash.view()) {
+            match &h.enabled {
+                Ok(()) => k(&h.shown, &h.label, t2),
+                Err(r) => k(
+                    &h.shown,
+                    &format!("{} (off: {r})", h.label),
+                    th.fg(theme::WARN),
+                ),
+            }
+        }
+    }
+    Paragraph::new(v).render(inner, buf);
 }
 
 /// The compact view: one status line with the STOP chip at its right, the
@@ -362,6 +636,17 @@ fn draw_compact(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn
     if h >= 2 {
         let content = Rect::new(area.x, area.y + top, area.width, h - top - footer_rows);
         match s.tab.not_built() {
+            None if s.tab == Tab::Dashboard => {
+                Paragraph::new(vec![
+                    Line::styled(
+                        "The Dashboard needs at least 100 x 28.",
+                        th.bold(th.fg(theme::TEXT)),
+                    ),
+                    Line::styled("6: the Console works at any size.", th.fg(theme::TEXT_2)),
+                ])
+                .wrap(Wrap { trim: true })
+                .render(content, buf);
+            }
             None => {
                 let (rows, cur) = console_tab::draw(
                     buf,
@@ -379,7 +664,7 @@ fn draw_compact(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn
         }
     }
     if footer_rows == 1 {
-        footer(buf, s, row(area, h - 1));
+        footer(buf, s, now, row(area, h - 1));
     }
     drawn
 }
@@ -815,67 +1100,177 @@ fn not_built(buf: &mut Buffer, s: &Screen, area: Rect, stage: u8, issue: &str) {
         .render(area, buf);
 }
 
-/// The keys valid now, as (key, what).
-pub fn keys(s: &Screen) -> Vec<(&'static str, &'static str)> {
+/// One entry of the footer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FKey {
+    /// The key as shown.
+    pub key: String,
+    /// What it does.
+    pub what: String,
+    /// Enabled (a disabled key is dimmed; its reason is in its panel).
+    pub on: bool,
+}
+
+fn fk(k: &str, w: &str) -> FKey {
+    FKey {
+        key: k.into(),
+        what: w.into(),
+        on: true,
+    }
+}
+
+/// The Dashboard's panels are drawn (the terminal is large enough).
+pub fn dash_live(s: &Screen, term: (u16, u16)) -> bool {
+    s.tab == Tab::Dashboard
+        && term.0 >= dashboard::TWO.0
+        && term.1 >= dashboard::TWO.1
+        && !s.line_open
+        && !s.help
+}
+
+/// The keys valid now, in a terminal of `term` columns and rows; the
+/// stop's key last. On the Dashboard the focused panel's table comes
+/// first: it is the only dispatch of a panel's keys.
+pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
     let mut v = Vec::new();
-    match (s.tab, s.line_focus, s.model.busy.is_some()) {
-        (Tab::Console, true, true) => {
-            v.push(("Ctrl-C", "abort the line"));
-            v.push(("Enter", "queue a line"));
-            v.push(("estop pause cancel", "go at once"));
-            v.push(("PgUp/PgDn", "scroll"));
+    let busy = s.model.busy.is_some();
+    if let Some(q) = &s.question {
+        v.push(fk("y", &q.yes));
+        v.push(fk("any other key", &q.no));
+    } else if s.field.is_some() {
+        v.push(fk("Enter", "set"));
+        v.push(fk("Esc", "leave it"));
+    } else if s.help {
+        v.push(fk("any key", "close"));
+    } else if s.popup.is_some() {
+        v.push(fk("↑↓", "choose"));
+        v.push(fk("Tab/Enter", "insert"));
+        v.push(fk("Esc", "close"));
+    } else if s.line_open && s.tab != Tab::Console {
+        if busy {
+            v.push(fk("Ctrl-C", "abort the line"));
+            v.push(fk("Enter", "queue a line"));
+        } else {
+            v.push(fk("Enter", "run"));
         }
-        (Tab::Console, true, false) => {
-            v.push(("Enter", "run"));
-            v.push(("Tab", "complete"));
-            v.push(("↑↓", "history"));
-            v.push(("Ctrl-R", "search"));
-            v.push(("PgUp/PgDn", "scroll"));
-            v.push(("Esc", "leave the line"));
-            v.push(("Alt-1..7", "tabs"));
-        }
-        (Tab::Console, false, _) => {
-            v.push(("Enter", "console line"));
-            v.push(("1-7", "tabs"));
-            v.push(("PgUp/PgDn", "scroll"));
-            v.push(("q", "quit"));
-        }
-        _ => {
-            v.push(("6", "console"));
-            v.push(("1-7", "tabs"));
-            v.push(("q", "quit"));
+        v.push(fk("Tab", "complete"));
+        v.push(fk("↑↓", "history"));
+        v.push(fk("Esc", "close the line"));
+        v.push(fk("Alt-1..7", "tabs"));
+    } else {
+        match (s.tab, s.line_focus, busy) {
+            (Tab::Console, true, true) => {
+                v.push(fk("Ctrl-C", "abort the line"));
+                v.push(fk("Enter", "queue a line"));
+                v.push(fk("estop pause cancel", "go at once"));
+                v.push(fk("PgUp/PgDn", "scroll"));
+            }
+            (Tab::Console, true, false) => {
+                v.push(fk("Enter", "run"));
+                v.push(fk("Tab", "complete"));
+                v.push(fk("↑↓", "history"));
+                v.push(fk("Ctrl-R", "search"));
+                v.push(fk("PgUp/PgDn", "scroll"));
+                v.push(fk("Esc", "leave the line"));
+                v.push(fk("Alt-1..7", "tabs"));
+            }
+            (Tab::Console, false, _) => {
+                v.push(fk("Enter", "console line"));
+                v.push(fk("1-7", "tabs"));
+                v.push(fk("PgUp/PgDn", "scroll"));
+                v.push(fk("q", "quit"));
+            }
+            (Tab::Dashboard, _, _) if dash_live(s, term) => {
+                let cx = s.cx(now);
+                if let Some(p) = s.dash.focused() {
+                    for h in p.keys(&cx, s.dash.view()) {
+                        v.push(FKey {
+                            key: h.shown.clone(),
+                            what: h.label.clone(),
+                            on: h.enabled.is_ok(),
+                        });
+                    }
+                }
+                if busy {
+                    v.push(fk("Ctrl-C", "abort the line"));
+                }
+                if s.dash.zoom {
+                    v.push(fk("Esc", "back"));
+                } else {
+                    v.push(fk("Tab", "next panel"));
+                    v.push(fk("z", "zoom"));
+                }
+                v.push(fk(":", "command"));
+                v.push(fk("1-7", "tabs"));
+                v.push(fk("?", "keys"));
+                v.push(fk("q", "quit"));
+            }
+            _ => {
+                v.push(fk(":", "command"));
+                v.push(fk("6", "console"));
+                v.push(fk("1-7", "tabs"));
+                v.push(fk("q", "quit"));
+            }
         }
     }
-    v.push(("^\\ ^\\", "stop"));
+    v.push(fk("^\\ ^\\", "stop"));
     v
 }
 
-fn footer(buf: &mut Buffer, s: &Screen, r: Rect) {
+fn footer(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) {
     let th = &s.theme;
     buf.set_style(r, th.base());
-    let span = |k: &str, what: &str| {
-        vec![
-            Span::styled(format!(" {k} "), th.bold(th.bar())),
-            Span::styled(format!(" {what}  "), th.dim()),
-        ]
+    let span = |k: &FKey| {
+        if k.on {
+            vec![
+                Span::styled(format!(" {} ", k.key), th.bold(th.bar())),
+                Span::styled(format!(" {}  ", k.what), th.dim()),
+            ]
+        } else {
+            vec![
+                Span::styled(
+                    format!(" {} ", k.key),
+                    th.dim().add_modifier(ratatui::style::Modifier::CROSSED_OUT),
+                ),
+                Span::styled(format!(" {}  ", k.what), th.dim()),
+            ]
+        }
     };
-    let width = |v: &[(&str, &str)]| -> usize {
+    let width = |v: &[FKey]| -> usize {
         1 + v
             .iter()
-            .map(|(k, w)| k.chars().count() + w.chars().count() + 5)
+            .map(|k| k.key.chars().count() + k.what.chars().count() + 5)
             .sum::<usize>()
     };
     // The stop's key is last and never dropped; others go from the end
     // until the row fits.
-    let mut ks = keys(s);
+    let mut ks = keys(s, now, (buf.area.width, buf.area.height));
     let stop = ks.pop();
-    while !ks.is_empty() && width(&ks) + stop.map_or(0, |k| width(&[k]) - 1) > r.width as usize {
+    // A note until the next key takes the keys' place (not the stop's).
+    let note = s.flash.clone().or_else(|| {
+        s.flash_log
+            .then(|| s.model.log.back().map(|e| e.text.replace('\n', " ")))
+            .flatten()
+    });
+    if note.is_some() {
+        ks.clear();
+    }
+    let sw = stop
+        .as_ref()
+        .map_or(0, |k| width(std::slice::from_ref(k)) - 1);
+    while !ks.is_empty() && width(&ks) + sw > r.width as usize {
         ks.pop();
     }
-    ks.extend(stop);
     let mut v = vec![Span::raw(" ")];
-    for (k, what) in &ks {
-        v.extend(span(k, what));
+    if let Some(n) = note {
+        let room = (r.width as usize).saturating_sub(sw + 3);
+        let n: String = n.chars().take(room).collect();
+        let pad = room.saturating_sub(n.chars().count());
+        v.push(Span::styled(n, th.fg(theme::WARN)));
+        v.push(Span::raw(" ".repeat(pad + 1)));
+    }
+    for k in ks.iter().chain(stop.as_ref()) {
+        v.extend(span(k));
     }
     Paragraph::new(Line::from(v)).render(r, buf);
 }

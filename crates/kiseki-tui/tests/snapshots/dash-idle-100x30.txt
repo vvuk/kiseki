@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Job ─────────────────────────────────── no job ╮╭ Temperatures ───────────────────────── seen 1m ╮
+│ no job                                         ││   heater      now  target  power               │
+│ speed 100%  flow 100%                          ││ ▸■ hotend    61.2°     60°  ░░░░░░░░░░░░░   0% │
+│ start a print: `:print FILE`                   ││  ■ bed       41.2°     40°  ░░░░░░░░░░░░░   0% │
+│                                                ││                                                │
+│ pause: No job is printing                      ││ 100│                                           │
+│ resume, cancel: No job                         ││ 50 │⠈⠉⢀⡠⠤⠒⠒⠊⠉⠑⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠑⠒⠒⠚⠉⠉⠉⠉⠉ │
+│  p  pause   r  resume   c  cancel…             ││ 0  │⠐⠉⠁⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉                            │
+╰────────────────────────────────────────────────╯│    └────────────────────────────────────────── │
+╭ Toolhead ─────────────────────────── step 1 mm ╮│  -2m                                       now │
+│ X        —  ○ not homed                        ││  ↑↓  heater   t  set target   o  all off…      │
+│ Y        —  ○ not homed                        │╰────────────────────────────────────────────────╯
+│ Z        —  ○ not homed                        │╭ Console ──────────────────────────── following ╮
+│ X ±1: X is not homed: home it first            ││  0:02:00 kiseki> enable                        │
+│ Y ±1: Y is not homed: home it first…           ││  0:02:00 → hotend target 60 °C                 │
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           ││  0:02:00 hotend target 60 °C: done             │
+│  h  home   [ ]  step   s  type step            ││ kiseki> Enter or : opens the line              │
+╰────────────────────────────────────────────────╯│  Enter  console line   PgUp/Dn  scroll         │
+╭ Live tune ─────────────────────────────────────╮│  f  follow                                     │
+│ ▸ Z offset   +0.000 mm   step 0.01             │╰────────────────────────────────────────────────╯
+│   speed         100 %  ██████▊░░░░░░░░░░░░░░░  │╭ Machine ────────────────────────── devices 1/1 ╮
+│   flow          100 %  ██████▊░░░░░░░░░░░░░░░  ││ ● main      btt-skr-mini-e3-v…                 │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░░░░  ││ machine ready                                  │
+│                                                ││ queue   idle (+0 waiting)                      │
+│                                                ││                                                │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  r  recover…   n  reconnect…                   │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+  p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   :  command   ^\ ^\  stop          

@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● printing 15% · 5m left   hotend 62/60  bed 39/40  devices 1/1                            STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+╭ Job ────────────────────────────────────────╮╭ Temperatures ───────────────────── seen 3m ╮╭ Console ───────────────────────── following ╮
+│ cube.gcode                          pausing ││   heater      now  target  power           ││  0:03:05 kiseki> print cube.gcode           │
+│ █████▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ ▸■ hotend    62.0°     60°  ░░░░░░░░░   0% ││  0:03:05 job cube.gcode started             │
+│ elapsed 1m 05s    remaining 5m 48s          ││  ■ bed       39.4°     40°  ░░░░░░░░░   0% ││  0:03:05 → pause the job                    │
+│ Z 4.00  line 25 of 162                      ││                                            ││  0:03:05 pause the job: done                │
+│ speed 100%  flow 100%                       ││ 100│                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│ off: The job is pausing                     ││    │                                       ││                                             │
+│  p  pause   r  resume   c  cancel…          ││    │                                       ││                                             │
+╰─────────────────────────────────────────────╯│    │                                       ││                                             │
+╭ Toolhead ──────────────────────── step 1 mm ╮│    │                                       ││                                             │
+│ X    50.26  ● homed      ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢹ ││    │                                       ││                                             │
+│ Y    49.74  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││    │        ⢀⣀⣀⣀⣀⣀⢰⠙⠢⢄⡀⢀⠎⠓⢤⣀⣀⡸⠙⠢⠤⡄⢀⠏⠒⢤⣀⣀⡜⠙ ││                                             │
+│ Z     4.00  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││    │           ⢸⠉⠙⠃   ⠉⠛   ⠈⠙⠃   ⠈⠛   ⠈⠙⠃  ││                                             │
+│                          ⡇ ⠄ ⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││    │           ⡇                           ││                                             │
+│ step  0.1   1   10   50  ⡇ ⠄⢀⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││ 50 │          ⢠⠃                           ││                                             │
+│                          ⡇ ⡀⢚⢒ ⢀  ⡀ ⡀ ⡀ ⢀ ⢸ ││    │          ⢸                            ││ kiseki> Enter or : opens the line           │
+│                          ⣇⣀⣀⣈⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ ││    │          ⡜          ⡠⠤⠤⠤⢤⣀⣀⣀⣀⣀        ││  Enter  console line   PgUp/Dn  scroll      │
+│ off: Not during a job (printing): moves,    ││    │        ⠈⠉⡇⠉⠉⠉⠉⠉⠉⠉⢀⡴⠋⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠓⠒ ││  f  follow                                  │
+│ homing and the motors are refused until it… ││    │         ⢠⠃     ⣠⠖⠉                    │╰─────────────────────────────────────────────╯
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1        ││    │         ⢸    ⡠⠞⠁                      │╭ Machine ─────────────────────── devices 1/1 ╮
+│  h  home   [ ]  step   s  type step         ││    │         ⡜ ⢀⡤⠊                         ││ ● main      btt-skr-mini-e3-v…              │
+╰─────────────────────────────────────────────╯│    │        ⢀⡇⠴⠋                           ││ machine ready                               │
+╭ Live tune ──────────────────────────────────╮│    │                                       ││ queue   job.start (+0 waiting)              │
+│ ▸ Z offset   +0.000 mm   step 0.01          ││    │                                       ││                                             │
+│   speed         100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│   flow          100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│                                             ││ 0  │                                       ││                                             │
+│                                             ││    └────────────────────────────────────── ││                                             │
+│                                             ││  -4m                                   now ││                                             │
+│                                             ││ off: Only while the printer is idle: a job ││                                             │
+│                                             ││ is printing (the emergency stop is the…    ││ recover: Nothing to recover: the printer is │
+│                                             ││  ↑↓  heater   t  set target                ││ printing…                                   │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││  o  all off…                               ││  r  recover…   n  reconnect…                │
+╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+  p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                  

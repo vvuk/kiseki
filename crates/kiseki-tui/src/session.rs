@@ -98,6 +98,13 @@ fn idle<B: Backend>(app: &Rc<RefCell<App<B>>>) -> Option<u8> {
         }
         Some(Input::Eof) => Some(EXIT_OK),
         Some(Input::Terminate) => Some(EXIT_SIGNALLED),
+        // A panel's request while no session runs: never sent, then or
+        // later (the app refuses it first; this is the backstop).
+        Some(Input::Send { tag, .. }) => {
+            app.borrow_mut()
+                .answer(tag, Err("not connected: not sent".into()));
+            None
+        }
         Some(Input::Interrupt) | None => None,
     }
 }

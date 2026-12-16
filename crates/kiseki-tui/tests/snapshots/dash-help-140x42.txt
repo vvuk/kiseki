@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+╭ Job ──────────────────────────────── no job ╮╭ Temperatures ───────────────────── seen 1m ╮╭ Console ───────────────────────── following ╮
+│ no job                                      ││   heater      now  target  power           ││  0:02:00 connected to ender3-skr-mini-test- │
+│ speed 100%  flow 100%                       ││ ▸■ hotend    61.2°     60°  ░░░░░░░░░   0% ││          fixture (idle); `help` for command │
+│ start a print: `:print FILE`                ││  ■ bed       41.2°     40°  ░░░░░░░░░   0% ││          s, `quit` to leave                 │
+│                             ╭ Keys ──────────────────────────────────────────────────────── any key closes ╮> enable                     │
+│                             │ Ctrl-\ Ctrl-\    emergency stop, from every screen, fields and questions     │nd target 60 °C              │
+│                             │                  included                                                    │ target 60 °C: done          │
+│                             │ 1 to 7           tabs (Alt-1 to Alt-7 also from the console line)            │                             │
+│                             │ Tab, Shift-Tab   next, previous panel                                        │                             │
+│ pause: No job is printing   │ z, Esc           zoom the focused panel; back                                │                             │
+│ resume, cancel: No job      │ :                the console line (Tab completes; Esc closes it)             │                             │
+│  p  pause   r  resume   c  c│ ?                this reference                                              │                             │
+╰─────────────────────────────│ q                leave (changes nothing on the printer)                      │                             │
+╭ Toolhead ───────────────────│                  A panel's keys act only in the focused panel and only when  │                             │
+│ X        —  ○ not homed  ⡏⠉⠉│                  the footer shows them; a dimmed key says why it is off. Keys│                             │
+│ Y        —  ○ not homed  ⡇ ⠂│                  ending in … ask a question: only y acts, after half a       │                             │
+│ Z        —  ○ not homed  ⡇ ⠂│                  second; any other key keeps things as they are; the question│                             │
+│                          ⡇ ⠄│                  goes after 10 s.                                            │                             │
+│ step  0.1   1   10   50  ⡇ ⠄│                                                                              │                             │
+│                          ⡇ ⡀│ Toolhead                                                                     │r : opens the line           │
+│                          ⣇⣀⣀│ ←→               X ±1 (off: X is not homed: home it first)                   │ line   PgUp/Dn  scroll      │
+│ X ±1: X is not homed: home i│ ↑↓               Y ±1 (off: Y is not homed: home it first)                   │                             │
+│ Y ±1: Y is not homed: home i│ PgUp/Dn          Z ±1 (off: Z is not homed: home it first)                   │─────────────────────────────╯
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/│ h                home                                                        │──────────────── devices 1/1 ╮
+│  h  home   [ ]  step   s  ty│ [ ]              step                                                        │-skr-mini-e3-v…              │
+╰─────────────────────────────│ s                type step                                                   │                             │
+╭ Live tune ──────────────────│                                                                              │0 waiting)                   │
+│ ▸ Z offset   +0.000 mm   ste│                                                                              │                             │
+│   speed         100 %  █████│                                                                              │                             │
+│   flow          100 %  █████│                                                                              │                             │
+│   part fan        0 %  ░░░░░│                                                                              │                             │
+│                             │                                                                              │                             │
+│                             │                                                                              │                             │
+│                             ╰──────────────────────────────────────────────────────────────────────────────╯                             │
+│                                             ││    └────────────────────────────────────── ││                                             │
+│                                             ││  -2m                                   now ││                                             │
+│                                             ││  ↑↓  heater   t  set target                ││                                             │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││  o  all off…                               ││  r  recover…   n  reconnect…                │
+╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+  any key  close   ^\ ^\  stop                                                                                                              

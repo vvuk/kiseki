@@ -1,0 +1,275 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The enable rules of the panels: a port of the web page's
+//! `web/src/lib/control/controls.ts` (`stateWhy`, `reasons`, `jogWhy`,
+//! `allOffBlocked`, `machineReasons`) with the same reasons, word for
+//! word. The daemon stays the authority: an action enabled here may still
+//! be refused, and the refusal is shown.
+
+use kiseki_api::Summary;
+
+/// Why the TUI cannot act on the printer's state now (`None`: it can):
+/// the session is not up, or it is up and its state is not live yet
+/// (`stale`: the shell's reason, as `Screen::stale_why`). Every action's
+/// reason then; the emergency stop is not gated by it.
+pub fn state_why(session_up: bool, stale: Option<&str>) -> Option<String> {
+    if !session_up {
+        return Some("Not connected".into());
+    }
+    stale.map(|w| format!("State not live: {w}"))
+}
+
+fn no_machine(blocked: Option<&str>, summary: Option<Summary>) -> Option<String> {
+    if let Some(b) = blocked {
+        return Some(b.to_string());
+    }
+    Some(
+        match summary {
+            Some(Summary::Idle | Summary::Printing | Summary::Paused) => return None,
+            Some(Summary::Faulted) => {
+                "The machine is faulted: Recover first (Machine panel or the banner)"
+            }
+            Some(Summary::Connecting) => "The machine is coming up",
+            Some(Summary::NoDevice) => "No device: the machine is not up",
+            Some(Summary::ConfigError) => "The config has errors: no machine",
+            Some(Summary::Shutdown) => "The machine is shut down",
+            None => "No state yet",
+        }
+        .to_string(),
+    )
+}
+
+/// Why each control of the panels is disabled (`None`: enabled).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Reasons {
+    /// Jog, home: idle only. Jog also needs the axis homed ([`jog_why`]).
+    pub moves: Option<String>,
+    /// A heater target, a fan: also during a job.
+    pub heat: Option<String>,
+    /// Speed and flow factors: also during a job.
+    pub factors: Option<String>,
+    /// The live G-code offset: whenever connected.
+    pub offset: Option<String>,
+    /// Pause the job.
+    pub pause: Option<String>,
+    /// Resume it.
+    pub resume: Option<String>,
+    /// Cancel it.
+    pub cancel: Option<String>,
+}
+
+/// The reasons for `summary` and the job's state (`None` or `none`: no
+/// job). `blocked`: [`state_why`], every control's reason when set.
+pub fn reasons(blocked: Option<&str>, summary: Option<Summary>, job: Option<&str>) -> Reasons {
+    let none = no_machine(blocked, summary);
+    let in_job = matches!(summary, Some(Summary::Printing | Summary::Paused));
+    let s = summary.map_or_else(|| "no state".to_string(), |s| s.to_string());
+    let job = job.filter(|j| *j != "none");
+    let nc = blocked.map(str::to_string);
+    Reasons {
+        moves: none.clone().or_else(|| {
+            in_job.then(|| {
+                format!(
+                    "Not during a job ({s}): moves, homing and the motors are refused until it ends"
+                )
+            })
+        }),
+        heat: none.clone(),
+        factors: none,
+        offset: nc.clone(),
+        pause: nc.clone().or_else(|| match job {
+            Some("running") => None,
+            Some(j) => Some(format!("The job is {j}")),
+            None => Some("No job is printing".into()),
+        }),
+        resume: nc.clone().or_else(|| match job {
+            Some("paused" | "pausing") => None,
+            Some(j) => Some(format!("The job is {j}, not paused")),
+            None => Some("No job".into()),
+        }),
+        cancel: nc.or_else(|| match job {
+            Some("cancelling" | "done" | "cancelled" | "failed") => {
+                job.map(|j| format!("The job is {j}"))
+            }
+            Some(_) => None,
+            None => Some("No job".into()),
+        }),
+    }
+}
+
+/// Why a jog of `axis` (0 X, 1 Y, 2 Z) is disabled: the move rule, then
+/// the axis must be homed.
+pub fn jog_why(r: &Reasons, axis: usize, homed: Option<[bool; 3]>) -> Option<String> {
+    if let Some(m) = &r.moves {
+        return Some(m.clone());
+    }
+    let Some(h) = homed else {
+        return Some("No toolhead: the printer serves none".into());
+    };
+    let name = ["X", "Y", "Z"].get(axis).copied().unwrap_or("?");
+    (!h.get(axis).copied().unwrap_or(false)).then(|| format!("{name} is not homed: home it first"))
+}
+
+/// Why "all heaters off" is disabled (`None`: enabled). A convenience,
+/// not a safety stop; the daemon takes it only while idle (user decision
+/// 2026-12-07).
+pub fn all_off_blocked(
+    summary: Option<Summary>,
+    running: Option<&str>,
+    eddy_session: bool,
+) -> Option<String> {
+    match summary {
+        Some(Summary::Idle) => {}
+        Some(s @ (Summary::Printing | Summary::Paused)) => {
+            return Some(format!(
+                "Only while the printer is idle: a job is {s} (the emergency stop is the safety stop)"
+            ));
+        }
+        Some(Summary::Faulted) => {
+            return Some("The machine is faulted: a fault turns every heater off".into());
+        }
+        None => return Some("Not connected".into()),
+        Some(_) => return Some("Only while the printer is idle: no machine".into()),
+    }
+    if let Some(r) = running.filter(|r| !r.is_empty()) {
+        return Some(format!("Only while the printer is idle: {r} is running"));
+    }
+    eddy_session
+        .then(|| "Only while the printer is idle: an eddy calibration session is open".into())
+}
+
+/// Why each Machine action is disabled (`None`: enabled).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MachineReasons {
+    /// `machine.recover`.
+    pub recover: Option<String>,
+    /// `session.reconnect`.
+    pub reconnect: Option<String>,
+}
+
+/// The Machine actions' reasons for `summary`.
+pub fn machine_reasons(blocked: Option<&str>, summary: Option<Summary>) -> MachineReasons {
+    if let Some(b) = blocked {
+        return MachineReasons {
+            recover: Some(b.into()),
+            reconnect: Some(b.into()),
+        };
+    }
+    let s = summary.map_or_else(|| "no state".to_string(), |s| s.to_string());
+    let in_job = matches!(summary, Some(Summary::Printing | Summary::Paused));
+    MachineReasons {
+        recover: (!matches!(summary, Some(Summary::Faulted | Summary::Idle)))
+            .then(|| format!("Nothing to recover: the printer is {s}")),
+        reconnect: match summary {
+            Some(Summary::NoDevice | Summary::Idle | Summary::Faulted | Summary::Shutdown) => None,
+            _ if in_job => Some(format!("Not during a job ({s}): cancel it first")),
+            _ => Some(format!("Not while {s}")),
+        },
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The cases of `controls.test.ts`, same reasons.
+    #[test]
+    fn reasons_follow_the_web_page() {
+        let idle = reasons(None, Some(Summary::Idle), None);
+        assert_eq!(idle.moves, None);
+        assert_eq!(idle.heat, None);
+        assert_eq!(idle.pause.as_deref(), Some("No job is printing"));
+        assert_eq!(idle.cancel.as_deref(), Some("No job"));
+        let p = reasons(None, Some(Summary::Printing), Some("running"));
+        assert_eq!(
+            p.moves.as_deref(),
+            Some(
+                "Not during a job (printing): moves, homing and the motors are refused until it ends"
+            )
+        );
+        assert_eq!(p.heat, None);
+        assert_eq!(p.pause, None);
+        assert_eq!(p.resume.as_deref(), Some("The job is running, not paused"));
+        assert_eq!(p.cancel, None);
+        let q = reasons(None, Some(Summary::Paused), Some("paused"));
+        assert_eq!(q.resume, None);
+        assert_eq!(q.pause.as_deref(), Some("The job is paused"));
+        let f = reasons(None, Some(Summary::Faulted), None);
+        assert_eq!(
+            f.heat.as_deref(),
+            Some("The machine is faulted: Recover first (Machine panel or the banner)")
+        );
+        assert_eq!(f.offset, None);
+        let c = reasons(None, Some(Summary::Printing), Some("cancelling"));
+        assert_eq!(c.cancel.as_deref(), Some("The job is cancelling"));
+        let nc = reasons(Some("Not connected"), Some(Summary::Idle), None);
+        assert_eq!(nc.offset.as_deref(), Some("Not connected"));
+        assert_eq!(nc.moves.as_deref(), Some("Not connected"));
+        assert_eq!(nc.cancel.as_deref(), Some("Not connected"));
+        assert_eq!(
+            reasons(None, None, None).heat.as_deref(),
+            Some("No state yet")
+        );
+    }
+
+    #[test]
+    fn jog_needs_the_axis_homed() {
+        let idle = reasons(None, Some(Summary::Idle), None);
+        assert_eq!(
+            jog_why(&idle, 2, Some([true, true, false])).as_deref(),
+            Some("Z is not homed: home it first")
+        );
+        assert_eq!(jog_why(&idle, 0, Some([true, true, false])), None);
+        assert_eq!(
+            jog_why(&idle, 0, None).as_deref(),
+            Some("No toolhead: the printer serves none")
+        );
+    }
+
+    #[test]
+    fn all_off_only_while_idle() {
+        assert_eq!(all_off_blocked(Some(Summary::Idle), None, false), None);
+        assert_eq!(
+            all_off_blocked(Some(Summary::Printing), None, false).as_deref(),
+            Some(
+                "Only while the printer is idle: a job is printing (the emergency stop is the safety stop)"
+            )
+        );
+        assert_eq!(
+            all_off_blocked(Some(Summary::Idle), Some("gcode.run"), false).as_deref(),
+            Some("Only while the printer is idle: gcode.run is running")
+        );
+        assert_eq!(
+            all_off_blocked(Some(Summary::Idle), None, true).as_deref(),
+            Some("Only while the printer is idle: an eddy calibration session is open")
+        );
+        assert_eq!(
+            all_off_blocked(None, None, false).as_deref(),
+            Some("Not connected")
+        );
+    }
+
+    #[test]
+    fn machine_actions() {
+        let m = machine_reasons(None, Some(Summary::Faulted));
+        assert_eq!(m.recover, None);
+        assert_eq!(m.reconnect, None);
+        let m = machine_reasons(None, Some(Summary::Printing));
+        assert_eq!(
+            m.recover.as_deref(),
+            Some("Nothing to recover: the printer is printing")
+        );
+        assert_eq!(
+            m.reconnect.as_deref(),
+            Some("Not during a job (printing): cancel it first")
+        );
+        assert_eq!(
+            state_why(true, Some("connecting")).as_deref(),
+            Some("State not live: connecting")
+        );
+        assert_eq!(state_why(false, None).as_deref(), Some("Not connected"));
+    }
+}

@@ -9,7 +9,7 @@
 //! rewrites them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::dump::{self, Fixture};
+use crate::dump::{self, DashFixture, Fixture};
 use crate::shell::{Screen, Session, Tab};
 use crate::theme::{self, Theme};
 use ratatui::buffer::Buffer;
@@ -354,5 +354,106 @@ fn the_stop_note_never_covers_the_pill() {
                 }
             }
         }
+    }
+}
+
+/// The Dashboard in every fixture state at 140x42 and 100x30, and its
+/// extra screens (zoom, question, refused number, `:` line and popup, key
+/// reference), against `tests/snapshots/dash-*.txt`.
+#[test]
+fn dashboard_snapshots() {
+    // One instant for the whole test: the history is placed before it.
+    let t = now();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
+    let fx = dump::fixture_dir();
+    let update = std::env::var_os("KISEKI_UPDATE_SNAPSHOTS").is_some();
+    let th = Theme { colour: true };
+    let mut cases: Vec<(String, Screen)> = Vec::new();
+    let mut failed = Vec::new();
+    for (w, h) in [(140u16, 42u16), (100, 30)] {
+        cases.clear();
+        for f in DashFixture::ALL {
+            cases.push((f.word().to_string(), dump::dash(f, fx, th, t).unwrap()));
+        }
+        cases.extend(dump::dash_variants(fx, th, t).unwrap());
+        for (name, s) in &cases {
+            let b = dump::render(s, w, h, t);
+            let got = dump::text(&b).join("\n") + "\n";
+            let name = format!("dash-{name}-{w}x{h}.txt");
+            let p = dir.join(&name);
+            if update {
+                std::fs::write(&p, &got).unwrap();
+                continue;
+            }
+            let want = std::fs::read_to_string(&p).unwrap_or_default();
+            if want != got {
+                failed.push(format!("{name} differs from the snapshot:\n{got}"));
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{}\n(KISEKI_UPDATE_SNAPSHOTS=1 to accept)",
+        failed.join("\n")
+    );
+}
+
+/// The Dashboard at every size: no panic, the STOP chip on the top row.
+#[test]
+fn the_dashboard_at_any_size_does_not_panic() {
+    let t = now();
+    let fx = dump::fixture_dir();
+    for f in DashFixture::ALL {
+        let mut screens = vec![dump::dash(f, fx, Theme { colour: true }, t).unwrap()];
+        screens.extend(
+            dump::dash_variants(fx, Theme { colour: false }, t)
+                .unwrap()
+                .into_iter()
+                .map(|v| v.1),
+        );
+        for s in &mut screens {
+            for zoom in [false, true] {
+                s.dash.zoom = zoom;
+                for (w, h) in [
+                    (1, 1),
+                    (16, 3),
+                    (60, 20),
+                    (99, 27),
+                    (100, 28),
+                    (101, 29),
+                    (139, 31),
+                    (140, 32),
+                    (160, 33),
+                    (300, 100),
+                ] {
+                    let b = dump::render(s, w, h, t);
+                    if w >= 16 {
+                        let r = &dump::text(&b)[0];
+                        assert!(r.contains("STOP"), "{w}x{h}: {r}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A disabled key is drawn crossed out in the footer and in its panel, in
+/// colour and without.
+#[test]
+fn a_disabled_key_is_crossed_out() {
+    let t = now();
+    for colour in [true, false] {
+        let fx = dump::fixture_dir();
+        let mut s = dump::dash(DashFixture::Printing, fx, Theme { colour }, t).unwrap();
+        s.dash.focus_on(crate::panel::PanelId::Job);
+        let b = dump::render(&s, 140, 42, t);
+        let rows = dump::text(&b);
+        let y = 41;
+        let x = rows[y].find(" r ").expect("r in the footer");
+        let x = rows[y][..x].chars().count() as u16 + 1;
+        assert!(b[(x, y as u16)].modifier.contains(Modifier::CROSSED_OUT));
+        let x = rows[y].find(" p ").unwrap();
+        let x = rows[y][..x].chars().count() as u16 + 1;
+        assert!(!b[(x, y as u16)].modifier.contains(Modifier::CROSSED_OUT));
     }
 }

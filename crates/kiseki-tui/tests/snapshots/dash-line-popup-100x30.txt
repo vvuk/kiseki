@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● HALTED   hotend 62/0  bed 39/0  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+  HALTED  emergency stop (api) · type `recover` once the cause is fixed                             
+╭ Job ─────────────────────────────────── no job ╮╭ Temperatures ───────────────────────── seen 3m ╮
+│ no job                                         ││   heater      now  target  power               │
+│ last  cube.gcode  failed after 1m 05s          ││ ▸■ hotend    61.7°      0°  ░░░░░░░░░░░░░   0% │
+│ speed 100%  flow 100%                          ││  ■ bed       39.4°      0°  ░░░░░░░░░░░░░   0% │
+│ start a print: `:print FILE`                   ││                                                │
+│ pause: No job is printing                      ││ 100│         ⠠⠤⠴⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒ │
+│ resume, cancel: No job                         ││    └────────────────────────────────────────── │
+│  p  pause   r  resume   c  cancel…             ││  -4m                                       now │
+╰────────────────────────────────────────────────╯│ set target: The machine is faulted: Recover    │
+╭ Toolhead ─────────────────────────── step 1 mm ╮│ first (Machine panel or the banner)…           │
+│ X        —  ○ not homed                        ││  ↑↓  heater   t  set target   o  all off…      │
+│ Y        —  ○ not homed                        │╰────────────────────────────────────────────────╯
+│ off: The machine is faulted: Recover first     │╭ Console ──────────────────────────── following ╮
+│ (Machine panel or the banner)                  ││  0:03:07 STOP sent (Ctrl-\ twice)              │
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1           ││  0:03:07 [error] emergency stop requested      │
+│  h  home   [ ]  step   s  type step            ││  0:03:07 STOP sent: halted                     │
+╰────────────────────────────────────────────────╯│ kiseki> Enter or : opens the line              │
+╭ Live tune ─────────────────────────────────────╮│  Enter  console line   PgUp/Dn  scroll         │
+│ ▸ Z offset   +0.000 mm   step 0.01             ││  f  follow                                     │
+│   speed         100 %  ██████▊░░░░░░░░░░░░░░░  │╰────────────────────────────────────────────────╯
+│╭ completions ──────────────────────────────────────────── ↑↓ Tab Esc ╮────────────── devices 1/1 ╮
+││ heater            off: The machine is faulted: Recover first (Machi…│mini-e3-v…                 │
+││ help                                                                │rgency stop (api)          │
+││ home              off: The machine is faulted: Recover first (Machi…│ting)                      │
+│╰─────────────────────────────────────────────────────────────────────╯connect…                   │
+kiseki> he                                                                                          
+  ↑↓  choose   Tab/Enter  insert   Esc  close   ^\ ^\  stop                                         

@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● no connection   hotend 62/60  bed 40/40  devices 1/1                                STOP (no link) 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+ no connection to the daemon: the connection to the daemon was lost: the daemon closed it · reconnecting every second; lines typed now are n
+╭ Job ────────────────────────────────────────╮╭ Temperatures ───────────────────── seen 2m ╮╭ Console ───────────────────────── following ╮
+│ cube.gcode                          running ││   heater      now  target  power           ││  0:03:00 kiseki> G28                        │
+│ █████▉░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% ││ ▸■ hotend    62.4°     60°  ░░░░░░░░░   0% ││  0:03:00 kiseki> print cube.gcode           │
+│ elapsed 1m 00s    remaining 5m 22s          ││  ■ bed       39.6°     40°  ░░░░░░░░░   0% ││  0:03:00 job cube.gcode started             │
+│ Z 4.00  line 25 of 162                      ││                                            ││  0:03:00 [info] job cube.gcode: layer 1     │
+│ speed 100%  flow 100%                       ││ 100│                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│ off: Not connected                          ││    │                                       ││                                             │
+│  p  pause   r  resume   c  cancel…          ││    │                                       ││                                             │
+╰─────────────────────────────────────────────╯│    │                                       ││                                             │
+╭ Toolhead ──────────────────────── step 1 mm ╮│    │                                       ││                                             │
+│ X    43.73  ● homed      ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢹ ││    │                                       ││                                             │
+│ Y    31.86  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││    │⣀⣀⣀⣀⢀⡀⣀⢠⠊⠓⠢⢤⣀⣀⣀⡞⠙⠲⠤⣀⡀⣀⡸⠉⠓⠦⠤⢤⣀⢠⠋⠓⠢⢤⣀⣀⢀⠎ ││                                             │
+│ Z     4.00  ● homed      ⡇ ⠂ ⠐ ⠐  ⠂ ⠂ ⠂ ⠐ ⢸ ││    │    ⡏⠈⠙⠚    ⠈⠉⠓⠁    ⠉⠑⠁    ⠈⠙⠊    ⠈⠉⠚  ││                                             │
+│                          ⡇ ⠄ ⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││    │   ⡸                                   ││                                             │
+│ step  0.1   1   10   50  ⡇ ⠄ ⠠ ⠠  ⠄ ⠄ ⠄ ⠠ ⢸ ││ 50 │  ⢠⠃                                   ││                                             │
+│                          ⡇ ⣀⣰⣀ ⢀  ⡀ ⡀ ⡀ ⢀ ⢸ ││    │  ⢸                                    ││ kiseki> Enter or : opens the line           │
+│                          ⣇⣀⣀⣰⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ ││    │  ⡜             ⢀⡤⠤⠤⠤⠤⢤⣀⣀⣀⣀⣀⣀⣀         ││  Enter  console line   PgUp/Dn  scroll      │
+│ off: Not connected                          ││    │⠉⢀⠇⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⣀⡴⠊⠁⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠈⠉⠉⠉⠉⠉⠉⠙⠒ ││  f  follow                                  │
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1        ││    │ ⢸        ⣀⠴⠊⠁                         │╰─────────────────────────────────────────────╯
+│  h  home   [ ]  step   s  type step         ││    │ ⢸     ⣠⠴⠋⠁                            │╭ Machine ─────────────────────── devices 1/1 ╮
+╰─────────────────────────────────────────────╯│    │ ⡇  ⣀⠴⠊⠁                               ││ ● main      btt-skr-mini-e3-v…              │
+╭ Live tune ──────────────────────────────────╮│    │⣸⣠⠴⠊⠁                                  ││ machine ready                               │
+│ ▸ Z offset   +0.000 mm   step 0.01          ││    │                                       ││ queue   job.start (+0 waiting)              │
+│   speed         100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│   flow          100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││ 0  │                                       ││                                             │
+│                                             ││    └────────────────────────────────────── ││                                             │
+│                                             ││  -3m                                   now ││                                             │
+│                                             ││ off: Not connected                         ││                                             │
+│ off: Not connected                          ││  ↑↓  heater   t  set target                ││ off: Not connected                          │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││  o  all off…                               ││  r  recover…   n  reconnect…                │
+╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+  p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                  

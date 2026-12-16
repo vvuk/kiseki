@@ -17,16 +17,29 @@
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod app;
+pub mod ask;
 pub mod bg;
 pub mod console_tab;
+pub mod dashboard;
 pub mod dump;
+pub mod field;
+pub mod held;
+pub mod history;
 pub mod input;
+pub mod numbers;
+pub mod panel;
+pub mod panels;
+pub mod rules;
 pub mod session;
 pub mod shell;
 pub mod stop;
 pub mod theme;
 
 #[cfg(test)]
+mod tests_dash;
+#[cfg(test)]
 mod tests_e2e;
+#[cfg(test)]
+mod tests_gate;
 #[cfg(test)]
 mod tests_screens;

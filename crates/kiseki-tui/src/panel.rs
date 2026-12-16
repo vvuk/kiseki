@@ -1,0 +1,544 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The panel contract (docs/proposals/tui-proposal.md section 6.2): what
+//! a panel declares (its title, the objects it reads, its basic and
+//! zoomed drawing, its keys with labels and enable rules) and what a key
+//! does ([`Effect`]). A panel's [`Panel::keys`] is the footer and the only
+//! dispatch table: [`Panel::act`] is called only with a key listed there
+//! as enabled; a listed key that is disabled shows its reason and sends
+//! nothing; a key not listed never reaches the panel.
+
+use crate::ask::Question;
+use crate::console_tab::Model as LogModel;
+use crate::field::{Field, FieldUse};
+use crate::history::History;
+use crate::shell::Tab;
+use crate::theme::{self, Theme};
+use kiseki_api::objects::{
+    DeviceObj, FanObj, HeaterObj, JobObj, Model, Object, SensorObj, TOOLHEAD_VIEW, ToolheadObj,
+};
+use kiseki_api::{Call, Summary};
+use kiseki_cli::editor::Key;
+use kiseki_cli::term::TermEvent;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Widget};
+use std::time::Instant;
+
+/// Which panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PanelId {
+    /// The job.
+    Job,
+    /// Heaters and sensors, the chart.
+    Temps,
+    /// Position, jog, home.
+    Toolhead,
+    /// Z offset, speed, flow, part fan.
+    Tune,
+    /// The log's last lines.
+    Console,
+    /// Devices.
+    Machine,
+}
+
+/// Basic or zoomed (the advanced form, the whole content area).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// In the tab's layout.
+    Basic,
+    /// Zoomed with `z`.
+    Zoomed,
+}
+
+/// A key a panel can list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyId {
+    /// A printable key.
+    Char(char),
+    /// Arrow up.
+    Up,
+    /// Arrow down.
+    Down,
+    /// Arrow left.
+    Left,
+    /// Arrow right.
+    Right,
+    /// Page up.
+    PageUp,
+    /// Page down.
+    PageDown,
+    /// Enter.
+    Enter,
+}
+
+impl KeyId {
+    /// The panel key of a terminal event (`None`: not one a panel can
+    /// list).
+    pub fn of(e: &TermEvent) -> Option<KeyId> {
+        Some(match e {
+            TermEvent::Key(Key::Char(c)) => KeyId::Char(*c),
+            TermEvent::Key(Key::Up) => KeyId::Up,
+            TermEvent::Key(Key::Down) => KeyId::Down,
+            TermEvent::Key(Key::Left) => KeyId::Left,
+            TermEvent::Key(Key::Right) => KeyId::Right,
+            TermEvent::Key(Key::Enter) => KeyId::Enter,
+            TermEvent::PageUp => KeyId::PageUp,
+            TermEvent::PageDown => KeyId::PageDown,
+            _ => return None,
+        })
+    }
+
+    /// Every key a panel could list (the dispatch property test presses
+    /// each of them, and more).
+    pub fn every() -> Vec<KeyId> {
+        let mut v: Vec<KeyId> = (' '..='~').map(KeyId::Char).collect();
+        v.extend([
+            KeyId::Up,
+            KeyId::Down,
+            KeyId::Left,
+            KeyId::Right,
+            KeyId::PageUp,
+            KeyId::PageDown,
+            KeyId::Enter,
+        ]);
+        v
+    }
+}
+
+/// The global keys of the shell (section 5.3), as panel keys: no panel
+/// may list one of them (a test checks every panel's table).
+pub fn global(k: KeyId) -> bool {
+    matches!(k, KeyId::Char('1'..='7' | 'z' | ':' | '?' | 'q'))
+}
+
+/// One entry of a panel's key table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyHint {
+    /// The keys it takes (`←→`: two).
+    pub keys: Vec<KeyId>,
+    /// How the keys are shown.
+    pub shown: String,
+    /// What they do (ends in `…` when it asks).
+    pub label: String,
+    /// `Err(reason)`: shown dimmed with the reason, and sends nothing.
+    pub enabled: Result<(), String>,
+}
+
+impl KeyHint {
+    /// One key, shown as itself.
+    pub fn one(c: char, label: impl Into<String>, why: Option<String>) -> KeyHint {
+        KeyHint {
+            keys: vec![KeyId::Char(c)],
+            shown: c.to_string(),
+            label: label.into(),
+            enabled: why.map_or(Ok(()), Err),
+        }
+    }
+
+    /// Several keys shown as `shown`.
+    pub fn many(
+        keys: &[KeyId],
+        shown: &str,
+        label: impl Into<String>,
+        why: Option<String>,
+    ) -> KeyHint {
+        KeyHint {
+            keys: keys.to_vec(),
+            shown: shown.into(),
+            label: label.into(),
+            enabled: why.map_or(Ok(()), Err),
+        }
+    }
+}
+
+/// What a key did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// Nothing to send (the panel changed only itself).
+    None,
+    /// A machine request, named for the log.
+    Send {
+        /// The request.
+        call: Call,
+        /// How it is named in the log.
+        what: String,
+    },
+    /// Open a question.
+    Ask(Question),
+    /// Open a number field.
+    Field(Field),
+    /// Show another tab.
+    Goto(Tab),
+    /// Open the `:` console line.
+    OpenLine,
+    /// Scroll the log (rows back; negative: forward, 0: follow).
+    Scroll(i64),
+}
+
+/// What a panel reads to draw and decide.
+pub struct Cx<'a> {
+    /// The typed objects of the last state (stale or live).
+    pub m: Option<&'a Model>,
+    /// Why the state cannot be acted on now (`rules::state_why`).
+    pub blocked: Option<String>,
+    /// The summary while live (`None` when [`Cx::blocked`]).
+    pub summary: Option<Summary>,
+    /// The look.
+    pub th: &'a Theme,
+    /// Now (the TUI's clock).
+    pub now: Instant,
+    /// The temperatures seen.
+    pub hist: &'a History,
+    /// The Console's log.
+    pub log: &'a LogModel,
+    /// The console line running.
+    pub busy: Option<&'a str>,
+    /// The state is stale: drawn dimmed.
+    pub stale: bool,
+}
+
+impl Cx<'_> {
+    /// The job object, when there is a job.
+    pub fn job(&self) -> Option<&JobObj> {
+        self.m?.job().filter(|j| j.state != "none")
+    }
+
+    /// The active toolhead.
+    pub fn toolhead(&self) -> Option<&ToolheadObj> {
+        match self.m?.get(TOOLHEAD_VIEW)? {
+            Object::Toolhead(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The heaters, by name, in the daemon's order.
+    pub fn heaters(&self) -> Vec<(&str, &HeaterObj)> {
+        coll(self.m, "heaters.", |o| match o {
+            Object::Heater(h) => Some(h),
+            _ => None,
+        })
+    }
+
+    /// The sensors without a heater.
+    pub fn sensors(&self) -> Vec<(&str, &SensorObj)> {
+        coll(self.m, "sensors.", |o| match o {
+            Object::Sensor(s) => Some(s),
+            _ => None,
+        })
+    }
+
+    /// The fans.
+    pub fn fans(&self) -> Vec<(&str, &FanObj)> {
+        coll(self.m, "fans.", |o| match o {
+            Object::Fan(f) => Some(f),
+            _ => None,
+        })
+    }
+
+    /// The devices.
+    pub fn devices(&self) -> Vec<(&str, &DeviceObj)> {
+        coll(self.m, "devices.", |o| match o {
+            Object::Device(d) => Some(d),
+            _ => None,
+        })
+    }
+
+    /// The object `id` as a fan.
+    pub fn fan(&self, id: &str) -> Option<&FanObj> {
+        match self.m?.get(id)? {
+            Object::Fan(f) => Some(f),
+            _ => None,
+        }
+    }
+}
+
+/// The objects whose id starts with `prefix`, by the rest of their id.
+fn coll<'a, T>(
+    m: Option<&'a Model>,
+    prefix: &str,
+    f: impl Fn(&'a Object) -> Option<&'a T>,
+) -> Vec<(&'a str, &'a T)> {
+    let Some(m) = m else { return Vec::new() };
+    m.objects
+        .iter()
+        .filter_map(|(id, o)| Some((id.strip_prefix(prefix)?, f(o)?)))
+        .collect()
+}
+
+/// A panel of a tab.
+pub trait Panel {
+    /// Which.
+    fn id(&self) -> PanelId;
+    /// Its title.
+    fn title(&self) -> &'static str;
+    /// The object ids (or id prefixes) it reads.
+    fn reads(&self) -> &'static [&'static str];
+    /// The right-hand note of its title.
+    fn note(&self, _cx: &Cx, _view: View) -> Option<String> {
+        None
+    }
+    /// Draw its content in `area` (inside the frame, above its key rows).
+    fn draw(&self, buf: &mut Buffer, area: Rect, cx: &Cx, view: View);
+    /// Its keys now: the footer and the only dispatch table.
+    fn keys(&self, cx: &Cx, view: View) -> Vec<KeyHint>;
+    /// A key listed by [`Panel::keys`] as enabled.
+    fn act(&mut self, key: KeyId, cx: &Cx, view: View) -> Effect;
+    /// Whether `key` moves or adjusts something (a jog, the Z offset, a
+    /// factor, a fan): such a key acts once per run of its events, so
+    /// once while held ([`crate::held`]).
+    fn held(&self, _key: KeyId) -> bool {
+        false
+    }
+    /// The other way to a larger change than one step of the held `key`
+    /// (the end of the note on a dropped event): the number field for the
+    /// same value and its key.
+    fn held_alt(&self, _key: KeyId) -> &'static str {
+        "type the value"
+    }
+    /// A number field it opened was entered (`v`: the number).
+    fn field(&mut self, _what: &FieldUse, _v: Option<f64>, _cx: &Cx) -> Effect {
+        Effect::None
+    }
+    /// Rows it wants in the basic view (content only).
+    fn rows(&self, cx: &Cx) -> u16;
+}
+
+/// The key a panel's table maps `k` to: its entry, if listed.
+pub fn find(keys: &[KeyHint], k: KeyId) -> Option<&KeyHint> {
+    keys.iter().find(|h| h.keys.contains(&k))
+}
+
+/// Draw a panel's frame: a rounded border (the accent when focused, the
+/// fault colour when `alarm`), the title and its note. Returns the inside.
+pub fn frame(
+    buf: &mut Buffer,
+    area: Rect,
+    th: &Theme,
+    title: &str,
+    note: Option<&str>,
+    focused: bool,
+) -> Rect {
+    let border = if focused {
+        th.fg(theme::ACCENT)
+    } else {
+        th.fg(theme::BORDER)
+    };
+    let tstyle = if focused {
+        th.bold(th.fg(theme::ACCENT_TEXT))
+    } else {
+        th.bold(th.fg(theme::TEXT_2))
+    };
+    let tstyle = if focused && !th.colour {
+        tstyle.add_modifier(Modifier::REVERSED)
+    } else {
+        tstyle
+    };
+    let mut b = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .title(Span::styled(format!(" {title} "), tstyle));
+    if let Some(n) = fit_note(area.width, title, note) {
+        b = b.title_top(Line::from(Span::styled(format!(" {n} "), th.dim())).right_aligned());
+    }
+    let inner = b.inner(area);
+    buf.set_style(area, th.on(theme::TEXT, theme::SURFACE));
+    b.render(area, buf);
+    inner
+}
+
+/// The title's right-hand note cut to the width the title leaves (with
+/// "…" at its end), never over the title (`None`: no room).
+pub fn fit_note(width: u16, title: &str, note: Option<&str>) -> Option<String> {
+    let n = note?;
+    // Two corners, the title with its two spaces, one rule cell between,
+    // the note's two spaces.
+    let room = (width as usize).saturating_sub(2 + title.chars().count() + 2 + 1 + 2);
+    if room < 2 {
+        return None;
+    }
+    Some(if n.chars().count() <= room {
+        n.to_string()
+    } else {
+        n.chars().take(room - 1).collect::<String>() + "…"
+    })
+}
+
+/// A key chip and its label, as the panels draw them.
+pub fn hint_spans(h: &KeyHint, th: &Theme, focused: bool) -> Vec<Span<'static>> {
+    let on = h.enabled.is_ok();
+    let kst = if on && focused {
+        th.bold(th.on(theme::TEXT, theme::SURFACE_2))
+    } else if on {
+        th.on(theme::TEXT_2, theme::SURFACE_2)
+    } else {
+        th.dim().add_modifier(Modifier::CROSSED_OUT)
+    };
+    let lst = if on { th.fg(theme::TEXT_3) } else { th.dim() };
+    vec![
+        Span::styled(format!(" {} ", h.shown), kst),
+        Span::styled(format!(" {}  ", h.label), lst),
+    ]
+}
+
+/// Word-wrap `s` to `w` columns (a word longer than a row is cut).
+pub fn wrap_words(s: &str, w: usize) -> Vec<String> {
+    let w = w.max(1);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in s.split(' ') {
+        let n = cur.chars().count();
+        let wl = word.chars().count();
+        if n > 0 && n + 1 + wl > w {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+        while cur.chars().count() > w {
+            let head: String = cur.chars().take(w).collect();
+            cur = cur.chars().skip(w).collect();
+            out.push(head);
+        }
+    }
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Groups of spans packed into rows of `w` columns, a group never split.
+pub fn pack(groups: Vec<Vec<Span<'static>>>, w: usize) -> Vec<Line<'static>> {
+    let mut rows: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut used = 0;
+    for g in groups {
+        let gw: usize = g.iter().map(Span::width).sum();
+        if used > 0 && used + gw > w {
+            rows.push(Vec::new());
+            used = 0;
+        }
+        used += gw;
+        if let Some(r) = rows.last_mut() {
+            r.extend(g);
+        }
+    }
+    rows.into_iter().map(Line::from).collect()
+}
+
+/// The rows of a panel's keys at `w` columns: the reasons of its disabled
+/// keys (word-wrapped, at most three rows), then its keys (at most two).
+pub fn key_lines(keys: &[KeyHint], th: &Theme, focused: bool, w: usize) -> Vec<Line<'static>> {
+    key_lines_max(keys, th, focused, w, 3)
+}
+
+/// [`key_lines`] with at most `max_why` rows of reasons (the full reason
+/// is in the key reference and flashed when the key is pressed).
+pub fn key_lines_max(
+    keys: &[KeyHint],
+    th: &Theme,
+    focused: bool,
+    w: usize,
+    max_why: usize,
+) -> Vec<Line<'static>> {
+    let rs = reasons(keys);
+    let one = rs.len() == 1;
+    let mut why: Vec<Line<'static>> = Vec::new();
+    for (r, labels) in &rs {
+        let text = if one {
+            format!("off: {r}")
+        } else {
+            format!("{}: {r}", labels.join(", "))
+        };
+        for l in wrap_words(&text, w) {
+            why.push(Line::styled(l, th.fg(theme::WARN)));
+        }
+    }
+    if why.len() > max_why {
+        why.truncate(max_why.max(1));
+        if let Some(l) = why.last_mut() {
+            let t: String = l.to_string().chars().take(w.saturating_sub(1)).collect();
+            *l = Line::styled(t + "…", th.fg(theme::WARN));
+        }
+    }
+    let mut k = pack(keys.iter().map(|h| hint_spans(h, th, focused)).collect(), w);
+    k.truncate(2);
+    why.extend(k);
+    why
+}
+
+/// The rows [`key_lines`] takes.
+pub fn key_rows(keys: &[KeyHint], th: &Theme, w: usize) -> u16 {
+    key_lines(keys, th, false, w).len() as u16
+}
+
+/// The distinct reasons of the disabled keys, each with the labels it
+/// disables.
+pub fn reasons(keys: &[KeyHint]) -> Vec<(String, Vec<String>)> {
+    let mut v: Vec<(String, Vec<String>)> = Vec::new();
+    for h in keys {
+        if let Err(r) = &h.enabled {
+            let label = h.label.trim_end_matches('…').to_string();
+            match v.iter_mut().find(|(x, _)| x == r) {
+                Some((_, ls)) => ls.push(label),
+                None => v.push((r.clone(), vec![label])),
+            }
+        }
+    }
+    v
+}
+
+/// Draw the key rows at the bottom of `area`: a disabled action is shown
+/// with its reason, never hidden.
+pub fn draw_keys(buf: &mut Buffer, area: Rect, keys: &[KeyHint], th: &Theme, focused: bool) {
+    let lines = key_lines(keys, th, focused, area.width as usize);
+    let n = (lines.len() as u16).min(area.height);
+    let skip = lines.len() - n as usize;
+    let r = Rect::new(area.x, area.bottom() - n, area.width, n);
+    Paragraph::new(lines[skip..].to_vec()).render(r, buf);
+}
+
+/// `label` in the dim colour, then `value`: one row of a panel.
+pub fn kv(th: &Theme, label: &str, w: usize, value: Vec<Span<'static>>) -> Line<'static> {
+    let mut s = vec![Span::styled(format!("{label:<w$}"), th.fg(theme::TEXT_3))];
+    s.extend(value);
+    Line::from(s)
+}
+
+/// A value's style: bold text.
+pub fn strong(th: &Theme) -> Style {
+    th.bold(th.fg(theme::TEXT))
+}
+
+/// A number or a dash; an absurd one (a million or more either way) in
+/// short scientific form, so that it never fills a row.
+pub fn num(v: Option<f64>, decimals: usize) -> String {
+    v.filter(|x| x.is_finite()).map_or_else(
+        || "—".to_string(),
+        |x| {
+            if x.abs() >= 1e6 {
+                format!("{x:.1e}")
+            } else {
+                format!("{x:.decimals$}")
+            }
+        },
+    )
+}
+
+/// A duration as `1h 03m`, `12m 05s`, `40s`.
+pub fn dur(secs: Option<f64>) -> String {
+    let Some(s) = secs.filter(|s| s.is_finite() && *s >= 0.0) else {
+        return "—".into();
+    };
+    let s = s.round() as u64;
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s / 60 % 60),
+    }
+}

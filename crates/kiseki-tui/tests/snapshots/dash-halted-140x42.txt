@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● HALTED   hotend 62/0  bed 39/0  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+  HALTED  emergency stop (api) · type `recover` once the cause is fixed                                                                     
+╭ Job ──────────────────────────────── no job ╮╭ Temperatures ───────────────────── seen 3m ╮╭ Console ───────────────────────── following ╮
+│ no job                                      ││   heater      now  target  power           ││  0:03:07 STOP sent (Ctrl-\ twice)           │
+│ last  cube.gcode  failed after 1m 05s       ││ ▸■ hotend    61.7°      0°  ░░░░░░░░░   0% ││  0:03:07 [error] emergency stop requested   │
+│ speed 100%  flow 100%                       ││  ■ bed       39.4°      0°  ░░░░░░░░░   0% ││  0:03:07 STOP sent: halted                  │
+│ start a print: `:print FILE`                ││                                            ││                                             │
+│                                             ││ 100│                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│                                             ││    │                                       ││                                             │
+│ pause: No job is printing                   ││    │                                       ││                                             │
+│ resume, cancel: No job                      ││    │                                       ││                                             │
+│  p  pause   r  resume   c  cancel…          ││    │                                       ││                                             │
+╰─────────────────────────────────────────────╯│    │                                       ││                                             │
+╭ Toolhead ──────────────────────── step 1 mm ╮│    │                                       ││                                             │
+│ X        —  ○ not homed  ⡏⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢹ ││    │              ⢀⣀   ⢀⣀⡀   ⣀⣀   ⢀⣀⡀   ⣀⣀ ││                                             │
+│ Y        —  ○ not homed  ⡇ ⠁ ⠈ ⠈  ⠁ ⠁ ⠁ ⠈ ⢸ ││    │        ⠐⠒⠒⡠⠤⣄⠇⠒⠙⠲⢤⡸⠒⠉⠓⠦⣀⠇⠈⠉⠉⢇⡸⠒⠉⠓⠤⣀⠇⠂ ││                                             │
+│ Z        —  ○ not homed  ⡇ ⠁ ⠈ ⠈  ⠁ ⠁ ⠁ ⠈ ⢸ ││    │           ⡇                           ││                                             │
+│                          ⡇ ⡁ ⢈ ⢈  ⡁ ⡁ ⡁ ⢈ ⢸ ││    │          ⢰⠁                           ││                                             │
+│ step  0.1   1   10   50  ⡇ ⡀ ⢀ ⢀  ⡀ ⡀ ⡀ ⢀ ⢸ ││ 50 │          ⡸                            ││                                             │
+│                          ⣇⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ ││    │          ⡇                            ││ kiseki> Enter or : opens the line           │
+│ off: The machine is faulted: Recover first  ││    │        ⠠⢠⠃⠤⠤⠤⠤⠤⠤⠤⠤⣠⠖⠉⠉⠉⠉⠉⠉⠓⠒⠒⠒⠒⠲⠤⠤⠤⠤⠤ ││  Enter  console line   PgUp/Dn  scroll      │
+│ (Machine panel or the banner)               ││    │         ⢸      ⢀⡤⠚                    ││  f  follow                                  │
+│  ←→  X ±1   ↑↓  Y ±1   PgUp/Dn  Z ±1        ││    │         ⡜    ⣀⠴⠋                      │╰─────────────────────────────────────────────╯
+│  h  home   [ ]  step   s  type step         ││    │         ⡇  ⣠⠞⠁                        │╭ Machine ─────────────────────── devices 1/1 ╮
+╰─────────────────────────────────────────────╯│    │        ⢠⠃⡤⠊                           ││ ● main      btt-skr-mini-e3-v…              │
+╭ Live tune ──────────────────────────────────╮│    │        ⠈⠉                             ││ machine faulted  emergency stop (api)       │
+│ ▸ Z offset   +0.000 mm   step 0.01          ││    │                                       ││ queue   idle (+0 waiting)                   │
+│   speed         100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│   flow          100 %  █████▉░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│   part fan        0 %  ░░░░░░░░░░░░░░░░░░░  ││    │                                       ││                                             │
+│                                             ││ 0  │                                       ││                                             │
+│                                             ││    └────────────────────────────────────── ││                                             │
+│                                             ││  -4m                                   now ││                                             │
+│                                             ││ set target: The machine is faulted:        ││                                             │
+│                                             ││ Recover first (Machine panel or the…       ││                                             │
+│                                             ││  ↑↓  heater   t  set target                ││                                             │
+│  ↑↓  row   ←→  Z offset −/+   [ ]  Z step   ││  o  all off…                               ││  r  recover…   n  reconnect…                │
+╰─────────────────────────────────────────────╯╰────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+  p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                  

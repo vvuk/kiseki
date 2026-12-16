@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Job ────╭ Keys ──────────────────────────────────────────────────────── any key closes ╮ seen 1m ╮
+│ no job  │ Ctrl-\ Ctrl-\    emergency stop, from every screen, fields and questions     │         │
+│ speed 10│                  included                                                    │░░░   0% │
+│ start a │ 1 to 7           tabs (Alt-1 to Alt-7 also from the console line)            │░░░   0% │
+│         │ Tab, Shift-Tab   next, previous panel                                        │         │
+│ pause: N│ z, Esc           zoom the focused panel; back                                │         │
+│ resume, │ :                the console line (Tab completes; Esc closes it)             │⠒⠒⠚⠉⠉⠉⠉⠉ │
+│  p  paus│ ?                this reference                                              │         │
+╰─────────│ q                leave (changes nothing on the printer)                      │──────── │
+╭ Toolhead│                  A panel's keys act only in the focused panel and only when  │     now │
+│ X       │                  the footer shows them; a dimmed key says why it is off. Keys│ff…      │
+│ Y       │                  ending in … ask a question: only y acts, after half a       │─────────╯
+│ Z       │                  second; any other key keeps things as they are; the question│ollowing ╮
+│ X ±1: X │                  goes after 10 s.                                            │         │
+│ Y ±1: Y │                                                                              │         │
+│  ←→  X ±│ Toolhead                                                                     │         │
+│  h  home│ ←→               X ±1 (off: X is not homed: home it first)                   │         │
+╰─────────│ ↑↓               Y ±1 (off: Y is not homed: home it first)                   │         │
+╭ Live tun│ PgUp/Dn          Z ±1 (off: Z is not homed: home it first)                   │         │
+│ ▸ Z offs│ h                home                                                        │─────────╯
+│   speed │ [ ]              step                                                        │ices 1/1 ╮
+│   flow  │ s                type step                                                   │         │
+│   part f│                                                                              │         │
+│         │                                                                              │         │
+│         │                                                                              │         │
+│  ↑↓  row│                                                                              │         │
+╰─────────╰──────────────────────────────────────────────────────────────────────────────╯─────────╯
+  any key  close   ^\ ^\  stop                                                                      

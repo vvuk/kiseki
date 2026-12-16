@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● printing 15% · 5m left   hotend 62/60  bed 40/40  devices 1/1                            STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+╭ Temperatures ──────────────────────────────────────────────────────────────────────────────────── span 5m · seen 2m since ks-tui started ╮
+│ 100│                                                                                        heater      now  target  power               │
+│    │                                                                                      ▸■ hotend    62.4°     60°  ░░░░░░░░░░░░░   0% │
+│    │                                                                                       ■ bed       39.6°     40°  ░░░░░░░░░░░░░   0% │
+│    │                                                                                                                                     │
+│    │                                                                                      hotend                                         │
+│    │                                                                                      control    bang-bang                           │
+│    │                                                                                      limit      260°                                │
+│    │                                                                                      fan link   hotend-fan (held on)                │
+│    │                                                                                                                                     │
+│    │                                                                                      History: what ks-tui has seen since it         │
+│    │                                                                                      started, one sample a second, 30 minutes kept  │
+│    │                                                                                      (the daemon serves none: K-892). Presets come  │
+│    │                                            ⡴⠲⠤⣄⡀    ⢠⠔⠢⠤⣀     ⡰⠒⠦⢄⣀⣀⣀⡀  ⡤⠒⠤⢄⡀    ⢀⠔  with the settings file (stage 5; K-891 on the  │
+│    │                                 ⠈⠉⠉⠉⠉⢀⠖⠒⠤⢄⡸⠉⠉⠉⠉⠉⠙⠲⠤⣄⡎⠉⠉⠉⠉⠉⠑⠢⠤⣠⠃⠉⠉⠉⠉⠉⠉⠱⢤⣰⠁⠉⠉⠉⠈⠉⠒⠤⢄⡸⠉  daemon).                                       │
+│    │                                      ⡸                                                                                              │
+│    │                                     ⢠⠃                                                                                              │
+│ 50 │                                     ⡜                                                                                               │
+│    │                                    ⢰⠁                                                                                               │
+│    │                                    ⢸                                                                                                │
+│    │                                 ⢀⣀⣀⡇⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⢀⡠⠖⠋⠉⠉⠉⠉⠉⠉⠑⠒⠒⠒⠒⠒⠒⠒⠢⠤⠤⠤⠤⠤⠤⣄⣀⣀⣀⣀⣀                                                 │
+│    │                                   ⢀⠇             ⣀⠤⠚⠁                                                                               │
+│    │                                   ⢸           ⣠⠔⠊⠁                                                                                  │
+│    │                                   ⡎       ⢀⡠⠖⠉                                                                                      │
+│    │                                  ⢀⠇    ⢀⡤⠖⠉                                                                                         │
+│    │                                  ⡜  ⣀⠴⠊⠁                                                                                            │
+│    │                                 ⠠⠃⠖⠋                                                                                                │
+│    │                                                                                                                                     │
+│    │                                                                                                                                     │
+│    │                                                                                                                                     │
+│    │                                                                                                                                     │
+│    │                                                                                                                                     │
+│    │                                                                                                                                     │
+│ 0  │                                                                                                                                     │
+│    └────────────────────────────────────────────────────────────────────────────────────                                                 │
+│  -5m                                                                                 now                                                 │
+│ off: Only while the printer is idle: a job is printing (the emergency stop is the safety stop)                                           │
+│  ↑↓  heater   t  set target   o  all off…   [ ]  span                                                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ↑↓  heater   t  set target   o  all off…   [ ]  span   Esc  back   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop               

@@ -40,7 +40,7 @@ struct Args {
     #[arg(long, value_name = "SOCK")]
     socket: Option<PathBuf>,
     /// The tab shown first.
-    #[arg(long, value_enum, default_value = "console")]
+    #[arg(long, value_enum, default_value = "dashboard")]
     tab: TabArg,
 }
 

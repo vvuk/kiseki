@@ -143,6 +143,25 @@ fn typed(ms: u64, s: &str) -> Vec<(u64, Event)> {
         .collect()
 }
 
+/// Keys pressed at `ms`, no Enter.
+fn keys_at(ms: u64, s: &str) -> Vec<(u64, Event)> {
+    s.chars()
+        .map(|c| (ms, key(KeyCode::Char(c), KeyModifiers::NONE)))
+        .collect()
+}
+
+/// A named key at `ms`.
+fn at(ms: u64, c: KeyCode) -> (u64, Event) {
+    (ms, key(c, KeyModifiers::NONE))
+}
+
+/// A console line from the Dashboard: `:`, the line, Enter.
+fn colon(ms: u64, s: &str) -> Vec<(u64, Event)> {
+    let mut v = keys_at(ms, ":");
+    v.extend(typed(ms, s));
+    v
+}
+
 type Probe = (Duration, Box<dyn FnMut() + Send>);
 
 /// The terminal of the input thread: events at their times, probes run
@@ -241,6 +260,12 @@ impl Front for Shots {
     fn wants_state(&self) -> bool {
         true
     }
+    fn objects(&mut self, m: &kiseki_api::objects::Model, t_s: f64) {
+        self.inner.objects(m, t_s);
+    }
+    fn answer(&mut self, tag: u64, r: Result<serde_json::Value, String>) {
+        self.inner.answer(tag, r);
+    }
 }
 
 /// What a session gave.
@@ -287,6 +312,7 @@ struct Session {
     shots: Vec<u64>,
     probes: Vec<Probe>,
     reachable: Arc<AtomicBool>,
+    tab: Tab,
 }
 
 impl Session {
@@ -297,6 +323,15 @@ impl Session {
             shots: shots.to_vec(),
             probes: Vec::new(),
             reachable: Arc::new(AtomicBool::new(true)),
+            tab: Tab::Console,
+        }
+    }
+
+    /// The same on the Dashboard.
+    fn dash(size: (u16, u16), keys: Vec<(u64, Event)>, shots: &[u64]) -> Session {
+        Session {
+            tab: Tab::Dashboard,
+            ..Session::new(size, keys, shots)
         }
     }
 }
@@ -330,7 +365,7 @@ impl Rig {
             t0,
             got: got.clone(),
         };
-        let screen = Screen::new("", Theme { colour: true }, Tab::Console);
+        let screen = Screen::new("", Theme { colour: true }, s.tab);
         let app = Rc::new(RefCell::new(App::with(
             Terminal::new(TestBackend::new(s.size.0, s.size.1)).unwrap(),
             Box::new(inbox),
@@ -999,6 +1034,91 @@ fn fixtures_parse_and_can_be_captured_again() {
     }
 }
 
+/// The Dashboard's fixtures (objects and the heaters seen before),
+/// captured from the simulator; `KISEKI_UPDATE_DASH_FIXTURES=1` captures
+/// them again. Without it, they must parse into a model.
+#[test]
+fn dash_fixtures_parse_and_can_be_captured_again() {
+    let dir = crate::dump::fixture_dir();
+    if std::env::var_os("KISEKI_UPDATE_DASH_FIXTURES").is_some() {
+        let r = Rig::up(33);
+        let repo = format!("{}/", root().display());
+        let mut c = r.conn();
+        let mut hist: Vec<(f64, String, Option<f64>, f64)> = Vec::new();
+        let sample = |hist: &mut Vec<(f64, String, Option<f64>, f64)>, secs: u64| {
+            for _ in 0..secs {
+                r.clock.sleep(Duration::from_secs(1));
+                let d = r.local().state().unwrap();
+                for h in &d.heaters {
+                    hist.push((d.t_s, h.name.clone(), h.temp, h.target));
+                }
+            }
+        };
+        let save = |c: &mut Conn, name: &str, hist: &[(f64, String, Option<f64>, f64)]| {
+            let list: kiseki_api::objects::ObjectsListResult =
+                c.call(&kiseki_api::Call::ObjectsList, |_| {}).unwrap();
+            let get: kiseki_api::objects::ObjectsGetResult = c
+                .call(
+                    &kiseki_api::Call::ObjectsGet(kiseki_api::objects::ObjectsGetParams {
+                        select: kiseki_cli::client::every_object(),
+                    }),
+                    |_| {},
+                )
+                .unwrap();
+            let t_s = r.local().state().unwrap().t_s;
+            let ages: Vec<(f64, &String, Option<f64>, f64)> = hist
+                .iter()
+                .filter(|h| t_s - h.0 <= 1800.0)
+                .map(|(t, n, v, g)| ((t_s - t).max(0.0), n, *v, *g))
+                .collect();
+            let v = serde_json::json!({ "t_s": t_s, "list": list, "get": get, "hist": ages });
+            let text = serde_json::to_string_pretty(&v).unwrap().replace(&repo, "");
+            std::fs::write(dir.join(name), text + "\n").unwrap();
+        };
+        let mut out = Vec::new();
+        let mut run = |c: &mut Conn, w: &[&str]| {
+            kiseki_cli::client::command(c, w, &mut out, false).unwrap();
+        };
+        run(&mut c, &["enable"]);
+        run(&mut c, &["heater", "set", "hotend", "60"]);
+        run(&mut c, &["heater", "set", "bed", "40"]);
+        sample(&mut hist, 120);
+        save(&mut c, "dash-idle.json", &hist);
+        let mut g = String::from("G28\nG1 X20 Y20 F6000\n");
+        for i in 0..80 {
+            g += &format!(
+                "G1 X{} Y{} F3000\nG4 S1\n",
+                20 + i % 2 * 60,
+                20 + i % 3 * 30
+            );
+        }
+        std::fs::write(r.dir.join("cube.gcode"), g).unwrap();
+        run(&mut c, &["print", "cube.gcode", "--no-wait"]);
+        sample(&mut hist, 60);
+        save(&mut c, "dash-printing.json", &hist);
+        run(&mut c, &["pause"]);
+        sample(&mut hist, 5);
+        save(&mut c, "dash-paused.json", &hist);
+        run(&mut c, &["estop"]);
+        sample(&mut hist, 2);
+        save(&mut c, "dash-halted.json", &hist);
+    }
+    let now = kiseki_time::World::new(1).now();
+    for f in crate::dump::DashFixture::ALL {
+        let s = crate::dump::dash(f, dir, Theme { colour: true }, now).unwrap();
+        assert!(s.objs.is_some());
+        let text = std::fs::read_to_string(dir.join(f.file())).unwrap();
+        let home = std::env::var("HOME").unwrap_or_default();
+        for bad in [root().display().to_string(), "/home/".into(), home] {
+            assert!(
+                bad.len() < 2 || !text.contains(&bad),
+                "{} holds {bad:?}",
+                f.file()
+            );
+        }
+    }
+}
+
 /// A hello with another instance than the last one says the daemon
 /// restarted; the same instance (a reconnect to the same daemon) does not.
 #[test]
@@ -1199,4 +1319,232 @@ fn late_panic_reports_are_capped() {
         "... and 6 more panic reports like these"
     );
     assert!(crate::app::late_panics().is_empty());
+}
+
+// --- The Dashboard (stage 1) on the in-process daemon -------------------
+
+/// A slow test print: two minutes of dwells.
+fn slow_print(r: &Rig) {
+    let mut g = String::from("G28\nG1 X20 Y20 F6000\n");
+    for i in 0..120 {
+        g += &format!("G1 X{} F3000\nG4 S1\n", 20 + i % 2 * 10);
+    }
+    std::fs::write(r.dir.join("cube.gcode"), g).unwrap();
+}
+
+/// Pause and resume from the Job panel; cancel through its question,
+/// where a second `c` does not confirm and only `y` (after its guard)
+/// does.
+#[test]
+fn the_job_panel_pauses_resumes_and_cancels_with_the_question() {
+    let r = Rig::up(41);
+    slow_print(&r);
+    let mut keys = colon(0, "enable");
+    keys.extend(colon(200, "print cube.gcode --no-wait"));
+    // Pausing waits for the homing at the file's start (about 12 s).
+    keys.extend(keys_at(3_000, "p"));
+    keys.extend(keys_at(20_000, "r"));
+    keys.extend(keys_at(25_000, "c"));
+    keys.extend(keys_at(25_700, "c"));
+    keys.extend(keys_at(26_500, "y"));
+    keys.extend(keys_at(35_000, "q"));
+    let o = r.tui(Session::dash(
+        (140, 42),
+        keys,
+        &[2_500, 18_000, 23_000, 25_300, 26_000, 31_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0].contains("cube.gcode") && o.shots[0].contains("running"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(o.shots[1].contains("paused"), "{}", o.shots[1]);
+    assert!(o.shots[2].contains("running"), "{}", o.shots[2]);
+    // The question, on the Job panel's last rows, and the footer.
+    assert!(o.shots[3].contains("Cancel cube.gcode?"), "{}", o.shots[3]);
+    let foot = o.shots[3].lines().last().unwrap().to_string();
+    assert!(
+        foot.contains(" y ") && foot.contains("any other key"),
+        "{foot}"
+    );
+    // A second `c` was not a yes: still asking, still running.
+    assert!(o.shots[4].contains("Cancel cube.gcode?"), "{}", o.shots[4]);
+    assert!(o.shots[4].contains("● printing"), "{}", o.shots[4]);
+    assert!(!o.shots[5].contains("● printing"), "{}", o.shots[5]);
+    let log = o.log();
+    assert!(log.contains("pause the job: done"), "{log}");
+    assert!(log.contains("resume the job: done"), "{log}");
+    assert!(log.contains("cancel cube.gcode: done"), "{log}");
+    let d = r.local().state().unwrap();
+    assert!(d.job.is_none(), "{:?}", d.job);
+    assert_eq!(d.last_job.unwrap().status.state, "cancelled");
+}
+
+/// Home, then jog X while idle from the Toolhead panel; set a target
+/// through the field (a bad number first, refused and not sent); speed up
+/// from Live tune.
+#[test]
+fn jog_target_and_speed_from_the_dashboard() {
+    let r = Rig::up(42);
+    let mut keys = colon(0, "enable");
+    keys.push(at(500, KeyCode::Tab));
+    keys.extend(keys_at(600, "h"));
+    // Homing takes about 12 s.
+    keys.push(at(20_000, KeyCode::Right));
+    keys.push(at(21_000, KeyCode::Right));
+    // To Live tune, the speed row, +5 %.
+    keys.push(at(23_000, KeyCode::Tab));
+    keys.push(at(23_000, KeyCode::Down));
+    keys.push(at(23_100, KeyCode::Right));
+    // To Temperatures: a bad target, then 50.
+    keys.push(at(24_000, KeyCode::Tab));
+    keys.extend(keys_at(24_100, "t"));
+    keys.extend(typed(24_200, "5O"));
+    keys.push((24_300, key(KeyCode::Char('u'), KeyModifiers::CONTROL)));
+    keys.extend(typed(24_400, "50"));
+    keys.extend(keys_at(27_000, "q"));
+    let o = r.tui(Session::dash((140, 42), keys, &[19_000, 24_250, 26_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("● homed"), "{}", o.shots[0]);
+    assert!(
+        o.shots[1].contains("refused, nothing sent"),
+        "{}",
+        o.shots[1]
+    );
+    let log = o.log();
+    assert!(log.contains("home all axes: done"), "{log}");
+    assert!(log.contains("jog X +1 mm: done"), "{log}");
+    assert!(log.contains("speed 105 %: done"), "{log}");
+    assert!(log.contains("hotend target 50 °C: done"), "{log}");
+    assert!(!log.contains("5O"), "{log}");
+    let d = r.local().state().unwrap();
+    let m = d.machine.unwrap();
+    assert!(m.homed.iter().all(|h| *h));
+    let t = d
+        .heaters
+        .iter()
+        .find(|h| h.name == "hotend")
+        .unwrap()
+        .target;
+    assert_eq!(t, 50.0);
+    // Two jogs of +1 mm from where homing left X.
+    assert_eq!(log.matches("jog X +1 mm: done").count(), 2, "{log}");
+}
+
+/// A held arrow on the in-process daemon (review finding 1 of K-910):
+/// the press and 30 repeats 33 ms apart after a 500 ms delay, step 10
+/// mm. The first jog is in flight during the repeats (one request per
+/// method) and a held key acts at most twice, so at most two jogs are
+/// sent and nothing moves the printer after the key is let go.
+#[test]
+fn a_held_jog_key_leaves_no_moves_queued() {
+    let r = Rig::up(43);
+    let mut keys = colon(0, "enable");
+    keys.push(at(500, KeyCode::Tab));
+    keys.extend(keys_at(600, "h"));
+    // Homing takes about 12 s; the step to 10 mm.
+    keys.extend(keys_at(19_000, "]"));
+    keys.push(at(20_000, KeyCode::Left));
+    for i in 0..30 {
+        keys.push(at(20_500 + 33 * i, KeyCode::Left));
+    }
+    // Let go at 21.5 s; the shot at 25 s and the state at the end.
+    keys.extend(keys_at(30_000, "q"));
+    let o = r.tui(Session::dash((140, 42), keys, &[19_500, 25_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    let sent = log.matches("→ jog X -10 mm").count();
+    assert!((1..=2).contains(&sent), "{sent} jogs sent:\n{log}");
+    assert_eq!(log.matches("jog X -10 mm: done").count(), sent, "{log}");
+    // Where homing left X, then at most two steps of 10 mm.
+    let x0: f64 = o.shots[0]
+        .lines()
+        .find_map(|l| l.split("│ X ").nth(1))
+        .and_then(|t| t.split_whitespace().next())
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_else(|| panic!("{}", o.shots[0]));
+    let d = r.local().state().unwrap();
+    let x = d.machine.unwrap().position[0].unwrap();
+    assert!(
+        (x0 - x - 10.0 * sent as f64).abs() < 0.01,
+        "X {x0} -> {x} with {sent} jogs"
+    );
+}
+
+/// The stop through every new input mode: a double Ctrl-\ halts with a
+/// question open (and withdraws it), a number field open, the `:` line
+/// open, and a panel zoomed.
+fn stop_in_mode(seed: u64, mode: &[(u64, Event)], printing: bool) -> Out {
+    let r = Rig::up(seed);
+    let mut keys = colon(0, "enable");
+    if printing {
+        slow_print(&r);
+        keys.extend(colon(100, "print cube.gcode --no-wait"));
+    }
+    keys.extend(mode.iter().cloned());
+    keys.push((5_000, stop_key()));
+    keys.push((5_200, stop_key()));
+    keys.push((9_000, key(KeyCode::Esc, KeyModifiers::NONE)));
+    keys.push((9_100, key(KeyCode::Esc, KeyModifiers::NONE)));
+    keys.extend(keys_at(9_200, "q"));
+    let o = r.tui(Session::dash((140, 42), keys, &[4_900, 7_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Faulted);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    assert!(o.shots[1].contains("● HALTED "), "{}", o.shots[1]);
+    let got = o.got.borrow();
+    assert!(
+        !got.iter()
+            .any(|(_, m)| matches!(m, ToMain::Term(TermEvent::Key(Key::Ctrl('4' | '\\')), _))),
+        "{got:?}"
+    );
+    drop(got);
+    o
+}
+
+#[test]
+fn a_double_stop_halts_with_a_question_open() {
+    let o = stop_in_mode(43, &keys_at(4_000, "c"), true);
+    assert!(o.shots[0].contains("Cancel cube.gcode?"), "{}", o.shots[0]);
+    assert!(o.app.borrow().screen.question.is_none());
+    assert!(!o.shots[1].contains("Cancel cube.gcode?"), "{}", o.shots[1]);
+}
+
+#[test]
+fn a_double_stop_halts_with_a_number_field_open() {
+    let mut mode = vec![
+        at(3_000, KeyCode::Tab),
+        at(3_000, KeyCode::Tab),
+        at(3_000, KeyCode::Tab),
+    ];
+    mode.extend(keys_at(3_100, "t2"));
+    let o = stop_in_mode(44, &mode, false);
+    assert!(
+        o.shots[0].contains("hotend target (0 to 260 °C): 2"),
+        "{}",
+        o.shots[0]
+    );
+    // The field kept its text: the stop keys never reached it.
+    let a = o.app.borrow();
+    assert!(a.screen.field.is_none() || a.screen.field.as_ref().unwrap().text == "2");
+}
+
+#[test]
+fn a_double_stop_halts_with_the_colon_line_open() {
+    let mut mode = keys_at(3_000, ":");
+    mode.extend(keys_at(3_000, "stat"));
+    let o = stop_in_mode(45, &mode, false);
+    assert!(o.shots[0].contains("kiseki> stat"), "{}", o.shots[0]);
+    assert!(!o.app.borrow().screen.ed.line().contains('4'));
+}
+
+#[test]
+fn a_double_stop_halts_with_a_panel_zoomed() {
+    let o = stop_in_mode(46, &keys_at(3_000, "z"), true);
+    assert!(
+        o.shots[0].contains("╭ Job ") && !o.shots[0].contains("╭ Live tune"),
+        "{}",
+        o.shots[0]
+    );
 }

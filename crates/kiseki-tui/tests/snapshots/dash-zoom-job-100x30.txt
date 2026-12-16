@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-…  ● printing 15% · 5m left   hotend 62/60  bed 40/40                 STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Job ─────────────────────────────────────────────────────────────────────────────────────────────╮
+│ cube.gcode                                                                               running │
+│ ██████████████▏░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  15% │
+│ elapsed 1m 00s    remaining 5m 22s                                                               │
+│ Z 4.00  line 25 of 162                                                                           │
+│ speed 100%  flow 100%                                                                            │
+│                                                                                                  │
+│ bytes      291 of 1861                                                                           │
+│ read line  45                                                                                    │
+│ paused     0s                                                                                    │
+│ objects    0 named, 0 excluded                                                                   │
+│ The running job's heater holds and output are not served (K-900); they show in the last job's    │
+│ report once it ends.                                                                             │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│ off: The job is running, not paused                                                              │
+│  p  pause   r  resume   c  cancel…                                                               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  p  pause   r  resume   c  cancel…   Esc  back   :  command   1-7  tabs   ?  keys   ^\ ^\  stop    
