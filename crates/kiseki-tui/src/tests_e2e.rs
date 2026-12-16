@@ -57,13 +57,11 @@ fn root() -> PathBuf {
 
 impl Rig {
     fn up(seed: u64) -> Rig {
-        let cfg = kiseki_machine::sim::with_model_calibration(
-            PrinterConfig::load(
-                root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
-                &LoadOptions::default(),
-            )
-            .unwrap(),
-        );
+        Rig::with(seed, "")
+    }
+
+    /// The test fixture with `extra` KDL appended to its config.
+    fn with(seed: u64, extra: &str) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-tui-e2e-{}-{}",
             std::process::id(),
@@ -71,6 +69,25 @@ impl Rig {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let src = root().join("configs/printers/ender3-skr-mini-test-fixture.kdl");
+        let path = if extra.is_empty() {
+            src
+        } else {
+            // Next to the original, so its includes resolve.
+            let text = std::fs::read_to_string(&src).unwrap() + "\n" + extra;
+            let p = src.with_file_name(format!(
+                "tui-e2e-{}-{}.kdl",
+                std::process::id(),
+                DIRS.fetch_add(1, Ordering::SeqCst)
+            ));
+            std::fs::write(&p, text).unwrap();
+            p
+        };
+        let loaded = PrinterConfig::load(&path, &LoadOptions::default());
+        if !extra.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        }
+        let cfg = kiseki_machine::sim::with_model_calibration(loaded.unwrap());
         let clock = kiseki_time::World::new(seed);
         let (source, _sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
@@ -225,10 +242,22 @@ struct Shots {
     t0: Instant,
     at: VecDeque<Duration>,
     shots: Rc<RefCell<Vec<String>>>,
+    /// The session is ended here if it has not ended by itself (a
+    /// scripted `q` that a field took as text would hang the test run):
+    /// the test then fails.
+    deadline: Instant,
+    capped: Rc<std::cell::Cell<bool>>,
 }
+
+/// How long after its last scripted key a session may run, virtual time.
+const SESSION_CAP: Duration = Duration::from_secs(60);
 
 impl Front for Shots {
     fn poll(&mut self) -> Option<Input> {
+        if self.clock.now() >= self.deadline {
+            self.capped.set(true);
+            return Some(Input::Terminate);
+        }
         let i = self.inner.poll();
         if let Some(at) = self.at.front()
             && self.clock.now() >= self.t0 + *at
@@ -313,6 +342,7 @@ struct Session {
     probes: Vec<Probe>,
     reachable: Arc<AtomicBool>,
     tab: Tab,
+    port: Option<crate::upload::Port>,
 }
 
 impl Session {
@@ -324,6 +354,7 @@ impl Session {
             probes: Vec::new(),
             reachable: Arc::new(AtomicBool::new(true)),
             tab: Tab::Console,
+            port: None,
         }
     }
 
@@ -341,12 +372,15 @@ struct Started {
     got: Got,
     t0: Instant,
     shots: Vec<u64>,
+    /// The last scripted key's time.
+    last_key: Duration,
 }
 
 impl Rig {
     /// The app and its input thread, without a session yet.
     fn app(&self, s: Session) -> Started {
         let t0 = self.clock.now();
+        let last_key = Duration::from_millis(s.keys.iter().map(|k| k.0).max().unwrap_or(0));
         let (tx, rx) = std::sync::mpsc::channel();
         let got = Rc::new(RefCell::new(Vec::new()));
         let src = Script {
@@ -366,17 +400,24 @@ impl Rig {
             got: got.clone(),
         };
         let screen = Screen::new("", Theme { colour: true }, s.tab);
-        let app = Rc::new(RefCell::new(App::with(
+        let mut app = App::with(
             Terminal::new(TestBackend::new(s.size.0, s.size.1)).unwrap(),
             Box::new(inbox),
             screen,
             self.clock.clone(),
-        )));
+        );
+        // No upload leaves a test unless it gives the port.
+        app.port = s.port.clone().unwrap_or(crate::upload::Port {
+            addr: String::new(),
+            token: None,
+        });
+        let app = Rc::new(RefCell::new(app));
         Started {
             app,
             got,
             t0,
             shots: s.shots,
+            last_key,
         }
     }
 
@@ -386,6 +427,7 @@ impl Rig {
         let c = self.conn();
         st.app.borrow_mut().connected(&c.hello);
         let shots = Rc::new(RefCell::new(Vec::new()));
+        let capped = Rc::new(std::cell::Cell::new(false));
         let front = Shots {
             app: st.app.clone(),
             inner: AppFront(st.app.clone()),
@@ -397,8 +439,16 @@ impl Rig {
                 .map(|ms| Duration::from_millis(*ms))
                 .collect(),
             shots: shots.clone(),
+            deadline: st.t0 + st.last_key + SESSION_CAP,
+            capped: capped.clone(),
         };
         let res = console::run_front(c, Box::new(front), true);
+        assert!(
+            !capped.get(),
+            "the session did not end within {SESSION_CAP:?} of its last key (a field open \
+             at the scripted `q`?); log:\n{}",
+            log_of(&st.app)
+        );
         let shots = shots.borrow().clone();
         Out {
             res,
@@ -1547,4 +1597,594 @@ fn a_double_stop_halts_with_a_panel_zoomed() {
         "{}",
         o.shots[0]
     );
+}
+
+// --- Stage 2: the Tune, Files and Machine tabs on the in-process daemon --
+
+/// The same session on tab `tab`.
+fn on_tab(tab: Tab, size: (u16, u16), keys: Vec<(u64, Event)>, shots: &[u64]) -> Session {
+    Session {
+        tab,
+        ..Session::new(size, keys, shots)
+    }
+}
+
+/// A short print: home, a few moves.
+fn short_print(r: &Rig, name: &str) {
+    let g = "G28\nG1 X20 Y20 F6000\nG1 X40 F6000\nG1 X20 F6000\n";
+    std::fs::write(r.dir.join(name), g).unwrap();
+}
+
+/// Print a file from the Files tab with a held Enter (one job.start
+/// sent), then delete another file through its question: a second `d`
+/// does not confirm, `y` after its guard does.
+#[test]
+fn files_print_and_delete_with_the_question() {
+    let r = Rig::up(51);
+    short_print(&r, "a.gcode");
+    short_print(&r, "b.gcode");
+    let mut keys = colon(0, "enable");
+    // A held Enter on a.gcode (the first by name): the press and 20
+    // repeats 33 ms apart after 500 ms.
+    keys.push(at(1_000, KeyCode::Enter));
+    for i in 0..20 {
+        keys.push(at(1_500 + 33 * i, KeyCode::Enter));
+    }
+    // To b.gcode; delete asks; `d` again is not a yes; `y` is.
+    keys.push(at(30_000, KeyCode::Down));
+    keys.extend(keys_at(30_100, "d"));
+    keys.extend(keys_at(30_800, "d"));
+    keys.extend(keys_at(31_500, "y"));
+    keys.extend(keys_at(34_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Files,
+        (140, 42),
+        keys,
+        &[800, 3_000, 30_500, 31_200, 33_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0].contains("a.gcode") && o.shots[0].contains("b.gcode"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(
+        o.shots[1].contains("a.gcode") && o.shots[1].contains("running"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(o.shots[2].contains("Delete b.gcode"), "{}", o.shots[2]);
+    // The second `d` kept the question and deleted nothing.
+    assert!(o.shots[3].contains("Delete b.gcode"), "{}", o.shots[3]);
+    // Deleted: its row went, and with it the pick (nothing else is
+    // picked in its place).
+    assert!(
+        o.shots[4].contains("b.gcode is not listed any more"),
+        "{}",
+        o.shots[4]
+    );
+    assert_eq!(o.shots[4].matches("b.gcode").count(), 1, "{}", o.shots[4]);
+    let log = o.log();
+    assert_eq!(log.matches("→ print a.gcode").count(), 1, "{log}");
+    assert!(log.contains("print a.gcode: done"), "{log}");
+    assert!(log.contains("delete b.gcode: done"), "{log}");
+    assert!(!r.dir.join("b.gcode").exists());
+    assert!(r.dir.join("a.gcode").exists());
+    let d = r.local().state().unwrap();
+    assert_eq!(d.last_job.unwrap().status.state, "done");
+}
+
+/// Upload a local file from the Files tab over the daemon's TCP port
+/// (the in-process server on loopback, no token): typed in the field,
+/// its name kept as it is (spaces, a leading dash), the file arrives
+/// whole and the list shows it.
+#[test]
+fn upload_from_the_files_tab() {
+    let r = Rig::up(52);
+    let h = r.daemon.as_ref().unwrap().handle().clone();
+    let srv = kiseki_printer::server::start(
+        &h,
+        kiseki_printer::server::ServerOptions {
+            tcp: Some("127.0.0.1:0".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let addr = srv.tcp_addr().unwrap().to_string();
+    let src_dir = r.dir.with_extension("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let name = "-x two  spaces.gcode";
+    let body: Vec<u8> = (0..200_000u32)
+        .map(|i| b"G1 X1\n"[i as usize % 6])
+        .collect();
+    let local = src_dir.join(name);
+    std::fs::write(&local, &body).unwrap();
+    let mut keys = keys_at(500, "u");
+    keys.extend(typed(600, local.to_str().unwrap()));
+    keys.extend(keys_at(5_000, "q"));
+    let mut s = on_tab(Tab::Files, (140, 42), keys, &[550, 4_000]);
+    s.port = Some(crate::upload::Port { addr, token: None });
+    let o = r.tui(s);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("upload local file"), "{}", o.shots[0]);
+    let log = o.log();
+    assert!(log.contains(&format!("upload {name}: done")), "{log}");
+    assert_eq!(std::fs::read(r.dir.join(name)).unwrap(), body);
+    assert!(o.shots[1].contains(name), "{}", o.shots[1]);
+    let _ = std::fs::remove_dir_all(&src_dir);
+    srv.shutdown();
+}
+
+/// Without a token the port refuses an upload when it needs one: the
+/// field stays with the daemon's reason and what to do (K-889).
+#[test]
+fn an_upload_the_port_refuses_says_why() {
+    let r = Rig::up(53);
+    let h = r.daemon.as_ref().unwrap().handle().clone();
+    let tokens = r.dir.with_extension("tokens");
+    let srv = kiseki_printer::server::start(
+        &h,
+        kiseki_printer::server::ServerOptions {
+            tcp: Some("127.0.0.1:0".into()),
+            require_token: true,
+            tokens: Some({
+                let t = kiseki_printer::auth::Tokens::open(&tokens);
+                t.init_password(Some("a password"));
+                t
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let addr = srv.tcp_addr().unwrap().to_string();
+    let local = r.dir.with_extension("up.gcode");
+    std::fs::write(&local, "G28\n").unwrap();
+    let mut keys = keys_at(500, "u");
+    keys.extend(typed(600, local.to_str().unwrap()));
+    keys.extend(keys_at(5_000, "q"));
+    let mut s = on_tab(Tab::Files, (140, 42), keys, &[4_000]);
+    s.port = Some(crate::upload::Port { addr, token: None });
+    let o = r.tui(s);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert!(log.contains("--token"), "{log}");
+    assert!(!r.dir.join("up.gcode").exists());
+    let _ = std::fs::remove_file(&local);
+    let _ = std::fs::remove_file(&tokens);
+    srv.shutdown();
+}
+
+/// The macros of the test config: one with parameters, one hidden.
+const MACROS: &str = r#"
+gcode-macro "TUI_HEAT" group="test" {
+    description "Set the hotend target"
+    param "T" type="number" min=0 max=100
+    param "NOTE" type="string" default="tui"
+    gcode "M104 S{T}"
+}
+gcode-macro "TUI_HIDDEN" visible=#false {
+    description "Not listed by default"
+    gcode "M400"
+}
+"#;
+
+/// Run a macro with parameters from the Files tab's Macros panel: a held
+/// Enter opens the form once and the form takes no Enter of that run; a
+/// value out of range is refused and not sent; the hidden macro is
+/// listed only zoomed.
+#[test]
+fn a_macro_with_parameters_runs_from_its_form() {
+    let r = Rig::with(54, MACROS);
+    let mut keys = vec![at(500, KeyCode::Tab)];
+    // A held Enter: the form opens; the repeats do not run it.
+    keys.push(at(1_000, KeyCode::Enter));
+    for i in 0..15 {
+        keys.push(at(1_500 + 33 * i, KeyCode::Enter));
+    }
+    // Out of range first, then 45 and a note with a space.
+    keys.extend(keys_at(3_000, "500"));
+    keys.push(at(3_100, KeyCode::Enter));
+    keys.push((3_200, key(KeyCode::Char('u'), KeyModifiers::CONTROL)));
+    keys.extend(keys_at(3_300, "45"));
+    keys.push(at(3_400, KeyCode::Down));
+    keys.extend(keys_at(3_500, "a b"));
+    keys.push(at(3_600, KeyCode::Enter));
+    keys.extend(keys_at(6_000, "z"));
+    keys.extend(keys_at(7_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Files,
+        (140, 42),
+        keys,
+        &[900, 2_500, 3_150, 6_500],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("TUI_HEAT"), "{}", o.shots[0]);
+    assert!(!o.shots[0].contains("TUI_HIDDEN"), "{}", o.shots[0]);
+    assert!(o.shots[1].contains("run TUI_HEAT with"), "{}", o.shots[1]);
+    assert!(o.shots[2].contains("run TUI_HEAT with"), "{}", o.shots[2]);
+    assert!(o.shots[3].contains("TUI_HIDDEN"), "{}", o.shots[3]);
+    let log = o.log();
+    assert_eq!(log.matches("→ TUI_HEAT").count(), 1, "{log}");
+    assert!(log.contains("→ TUI_HEAT T=45 NOTE=\"a b\""), "{log}");
+    let d = r.local().state().unwrap();
+    let t = d
+        .heaters
+        .iter()
+        .find(|h| h.name == "hotend")
+        .unwrap()
+        .target;
+    assert_eq!(t, 45.0);
+}
+
+/// Exclude an object of a labelled file from the Tune tab: the plate
+/// and the list show its three objects; `x` asks naming it, `x` again is
+/// not a yes, `y` after the guard excludes it.
+#[test]
+fn exclude_an_object_with_the_question() {
+    let r = Rig::up(55);
+    std::fs::copy(
+        root().join("data/test-data/orca-exclude-object.gcode"),
+        r.dir.join("orca.gcode"),
+    )
+    .unwrap();
+    let mut keys = colon(0, "enable");
+    keys.extend(colon(100, "print orca.gcode --no-wait"));
+    // Live tune, Fans, Temperatures, Objects.
+    for _ in 0..3 {
+        keys.push(at(3_000, KeyCode::Tab));
+    }
+    keys.extend(keys_at(20_000, "x"));
+    keys.extend(keys_at(20_700, "x"));
+    keys.extend(keys_at(21_400, "y"));
+    keys.extend(keys_at(30_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Tune,
+        (140, 42),
+        keys,
+        &[19_000, 20_500, 21_200, 23_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("left_cube"), "{}", o.shots[0]);
+    assert!(o.shots[0].contains("3 of 3 printing"), "{}", o.shots[0]);
+    assert!(
+        o.shots[1].contains("Exclude left_cube.stl_id_0_copy_0"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(
+        o.shots[2].contains("Exclude left_cube.stl_id_0_copy_0"),
+        "{}",
+        o.shots[2]
+    );
+    assert!(o.shots[3].contains("2 of 3 printing"), "{}", o.shots[3]);
+    let log = o.log();
+    assert_eq!(log.matches("→ exclude left_cube").count(), 1, "{log}");
+    assert!(
+        log.contains("exclude left_cube.stl_id_0_copy_0: done"),
+        "{log}"
+    );
+    let d = r.local().state().unwrap();
+    let st = d.last_job.map(|l| l.status).or(d.job).unwrap();
+    assert_eq!(st.excluded_objects, ["left_cube.stl_id_0_copy_0"]);
+}
+
+/// From the Machine tab: release the motors (asks), then the stop, then
+/// recover (asks): the machine is up again.
+#[test]
+fn release_motors_and_recover_after_a_stop() {
+    let r = Rig::up(56);
+    let mut keys = colon(0, "enable");
+    keys.extend(keys_at(1_000, "m"));
+    keys.extend(keys_at(1_700, "y"));
+    keys.push((4_000, stop_key()));
+    keys.push((4_200, stop_key()));
+    keys.extend(keys_at(7_000, "r"));
+    keys.extend(keys_at(7_700, "y"));
+    keys.extend(keys_at(12_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Machine,
+        (140, 42),
+        keys,
+        &[1_300, 6_000, 7_300, 11_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("Release the motors?"), "{}", o.shots[0]);
+    assert!(o.shots[1].contains("● HALTED "), "{}", o.shots[1]);
+    assert!(
+        o.shots[2].contains("Recover the machine?"),
+        "{}",
+        o.shots[2]
+    );
+    assert!(!o.shots[3].contains("HALTED"), "{}", o.shots[3]);
+    let log = o.log();
+    assert!(log.contains("release the motors: done"), "{log}");
+    assert!(log.contains("recover: done"), "{log}");
+    assert_eq!(r.summary(), Summary::Idle);
+}
+
+/// The stop from each new tab with a question open and with a field
+/// open: the double Ctrl-\ halts, and neither got the stop's keys.
+fn stop_on_tab(seed: u64, tab: Tab, mode: &[(u64, Event)], want: &str) {
+    let r = Rig::up(seed);
+    short_print(&r, "cube.gcode");
+    let mut keys = colon(0, "enable");
+    keys.extend(mode.iter().cloned());
+    keys.push((5_000, stop_key()));
+    keys.push((5_200, stop_key()));
+    keys.push((9_000, key(KeyCode::Esc, KeyModifiers::NONE)));
+    keys.push((9_100, key(KeyCode::Esc, KeyModifiers::NONE)));
+    keys.extend(keys_at(9_200, "q"));
+    let o = r.tui(on_tab(tab, (140, 42), keys, &[4_900, 7_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Faulted, "{tab:?} {want}");
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    assert!(o.shots[0].contains(want), "{tab:?}: {}", o.shots[0]);
+    assert!(o.shots[1].contains("● HALTED "), "{}", o.shots[1]);
+    let got = o.got.borrow();
+    assert!(
+        !got.iter()
+            .any(|(_, m)| matches!(m, ToMain::Term(TermEvent::Key(Key::Ctrl('4' | '\\')), _))),
+        "{got:?}"
+    );
+    let a = o.app.borrow();
+    assert!(a.screen.question.is_none(), "{tab:?}: the question stayed");
+    if let Some(f) = &a.screen.field {
+        assert!(
+            !f.text.contains('\\') && !f.text.contains('4'),
+            "{:?}",
+            f.text
+        );
+    }
+}
+
+#[test]
+fn a_double_stop_halts_on_the_tune_tab() {
+    // A question: all heaters off (Temperatures, the third panel).
+    let mut q = vec![at(3_000, KeyCode::Tab), at(3_000, KeyCode::Tab)];
+    q.extend(keys_at(3_100, "o"));
+    stop_on_tab(61, Tab::Tune, &q, "Turn every heater off");
+    // A field: the fan's value (Fans and outputs, the second panel).
+    let mut f = vec![at(3_000, KeyCode::Tab)];
+    f.extend(keys_at(3_100, "e3"));
+    stop_on_tab(62, Tab::Tune, &f, "fan");
+}
+
+#[test]
+fn a_double_stop_halts_on_the_files_tab() {
+    stop_on_tab(63, Tab::Files, &keys_at(3_000, "d"), "Delete cube.gcode");
+    let mut f = keys_at(3_000, "u");
+    f.extend(keys_at(3_100, "/tmp/x"));
+    stop_on_tab(64, Tab::Files, &f, "/tmp/x");
+}
+
+#[test]
+fn a_double_stop_halts_on_the_machine_tab() {
+    stop_on_tab(65, Tab::Machine, &keys_at(3_000, "n"), "End the session");
+    let mut f = vec![at(3_000, KeyCode::Tab)];
+    f.extend(keys_at(3_100, "e3"));
+    stop_on_tab(66, Tab::Machine, &f, "fan");
+}
+
+// --- The fix round of the stage 2 review (K-911) ------------------------
+
+/// Macros whose parameters all have defaults, and one without any.
+const OPT_MACROS: &str = r#"
+gcode-macro "RV_OPT" group="test" {
+    description "Only optional parameters"
+    param "T" type="number" min=0 max=100 default=33
+    gcode "M104 S{T}"
+}
+gcode-macro "RV_INJ" group="test" {
+    description "A number and a string"
+    param "T" type="number" min=0 max=100 default=0
+    param "NOTE" type="string" default="tui"
+    gcode "M104 S{T}"
+}
+gcode-macro "RV_BARE" group="bare" {
+    description "No parameters"
+    gcode "M104 S21"
+}
+"#;
+
+fn hotend_target(r: &Rig) -> f64 {
+    let d = r.local().state().unwrap();
+    d.heaters
+        .iter()
+        .find(|h| h.name == "hotend")
+        .unwrap()
+        .target
+}
+
+/// Review finding 2 (its experiment R1): the Enter that closes the
+/// Files search, held, prints nothing.
+#[test]
+fn a_held_enter_closing_the_search_does_not_print() {
+    let r = Rig::up(71);
+    short_print(&r, "a.gcode");
+    short_print(&r, "b.gcode");
+    let mut keys = colon(0, "enable");
+    keys.extend(keys_at(1_000, "/b"));
+    keys.push(at(1_200, KeyCode::Enter));
+    for i in 0..20 {
+        keys.push(at(1_700 + 33 * i, KeyCode::Enter));
+    }
+    keys.extend(keys_at(8_000, "q"));
+    let o = r.tui(on_tab(Tab::Files, (140, 42), keys, &[1_100, 4_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert_eq!(log.matches("→ print").count(), 0, "{log}");
+    assert!(o.shots[1].contains("▸ b.gcode"), "{}", o.shots[1]);
+}
+
+/// Review finding 1 (R2): a held Enter opens a form of defaults once and
+/// does not run it (it set a heater target in the review).
+#[test]
+fn a_held_enter_does_not_run_a_form_of_defaults() {
+    let r = Rig::with(72, OPT_MACROS);
+    // The groups: bare (RV_BARE), test (RV_INJ, RV_OPT): to RV_OPT.
+    let mut keys = vec![at(500, KeyCode::Tab), at(600, KeyCode::Down)];
+    keys.push(at(700, KeyCode::Down));
+    keys.push(at(1_000, KeyCode::Enter));
+    for i in 0..15 {
+        keys.push(at(1_500 + 33 * i, KeyCode::Enter));
+    }
+    keys.push((5_900, key(KeyCode::Esc, KeyModifiers::NONE)));
+    keys.extend(keys_at(6_000, "q"));
+    let o = r.tui(on_tab(Tab::Files, (140, 42), keys, &[900, 3_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert!(o.shots[1].contains("run RV_OPT with"), "{}", o.shots[1]);
+    assert_eq!(log.matches("→ RV_").count(), 0, "{log}");
+    assert_eq!(hotend_target(&r), 0.0);
+}
+
+/// A macro without parameters under a burst of Enters runs once.
+#[test]
+fn a_held_enter_runs_a_bare_macro_once() {
+    let r = Rig::with(75, OPT_MACROS);
+    let mut keys = vec![at(500, KeyCode::Tab)];
+    keys.push(at(1_000, KeyCode::Enter));
+    for i in 0..20 {
+        keys.push(at(1_500 + 33 * i, KeyCode::Enter));
+    }
+    keys.extend(keys_at(6_000, "q"));
+    let o = r.tui(on_tab(Tab::Files, (140, 42), keys, &[900]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("▸ RV_BARE"), "{}", o.shots[0]);
+    let log = o.log();
+    assert_eq!(log.matches("→ RV_BARE").count(), 1, "{log}");
+    assert_eq!(hotend_target(&r), 21.0);
+}
+
+/// A number field's Enter in a burst submits once.
+#[test]
+fn a_field_enter_burst_submits_once() {
+    let r = Rig::up(76);
+    // Tune: Live tune, Fans, Temperatures.
+    let mut keys = vec![at(500, KeyCode::Tab), at(510, KeyCode::Tab)];
+    keys.extend(keys_at(1_000, "t"));
+    keys.extend(typed(1_100, "50"));
+    keys.push(at(2_000, KeyCode::Enter));
+    for i in 0..20 {
+        keys.push(at(2_500 + 33 * i, KeyCode::Enter));
+    }
+    keys.extend(keys_at(6_000, "q"));
+    let o = r.tui(on_tab(Tab::Tune, (140, 42), keys, &[]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert_eq!(log.matches("→ hotend target 50").count(), 1, "{log}");
+    assert_eq!(hotend_target(&r), 50.0);
+}
+
+/// R3: a string parameter cannot inject a parameter or a line; only T as
+/// typed reaches the heater.
+#[test]
+fn a_macro_string_cannot_inject() {
+    let r = Rig::with(73, OPT_MACROS);
+    // To RV_INJ (bare, then test: RV_INJ first).
+    let mut keys = vec![at(500, KeyCode::Tab), at(600, KeyCode::Down)];
+    keys.push(at(1_000, KeyCode::Enter));
+    keys.extend(keys_at(2_500, "5"));
+    keys.push(at(2_600, KeyCode::Down));
+    keys.extend(keys_at(2_700, "x\" T=90 Y=\" ; M104 S95 ; \\"));
+    keys.push(at(2_800, KeyCode::Enter));
+    keys.push((7_900, key(KeyCode::Esc, KeyModifiers::NONE)));
+    keys.extend(keys_at(8_000, "q"));
+    let o = r.tui(on_tab(Tab::Files, (140, 42), keys, &[2_750, 6_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert!(
+        log.contains(r#"→ RV_INJ T=5 NOTE="x\" T=90 Y=\" ; M104 S95 ; \\""#),
+        "{log}"
+    );
+    assert_eq!(hotend_target(&r), 5.0);
+}
+
+/// Review finding 3 (R4): the picked file goes (another client deletes
+/// it): Enter prints nothing, the panel says so.
+#[test]
+fn enter_after_the_picked_file_went_prints_nothing() {
+    let r = Rig::up(74);
+    short_print(&r, "a.gcode");
+    short_print(&r, "b.gcode");
+    let h = r.daemon.as_ref().unwrap().handle().clone();
+    let mut keys = colon(0, "enable");
+    keys.push(at(1_000, KeyCode::Down));
+    keys.push(at(4_000, KeyCode::Enter));
+    keys.extend(keys_at(4_100, "d"));
+    keys.extend(keys_at(9_000, "q"));
+    let mut s = on_tab(Tab::Files, (140, 42), keys, &[1_500, 3_900, 6_000]);
+    s.probes.push((
+        Duration::from_millis(2_000),
+        Box::new(move || {
+            let c = h.client();
+            let _ = c.call(kiseki_api::Call::FilesDelete(
+                kiseki_api::FilesDeleteParams {
+                    name: "b.gcode".into(),
+                },
+            ));
+        }),
+    ));
+    let o = r.tui(s);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert!(o.shots[0].contains("▸ b.gcode"), "{}", o.shots[0]);
+    assert!(
+        o.shots[1].contains("b.gcode is not listed any more"),
+        "{}",
+        o.shots[1]
+    );
+    assert_eq!(log.matches("→ print").count(), 0, "{log}");
+    assert!(!o.shots[2].contains("Delete"), "{}", o.shots[2]);
+    assert!(r.dir.join("a.gcode").exists());
+}
+
+/// The upload's token or password is never drawn or logged, refused or
+/// taken (review finding 9).
+#[test]
+fn the_upload_credential_is_never_drawn_or_logged() {
+    for (seed, given, ok) in [(77, "Wrong-Secret-4242", false), (78, "a password", true)] {
+        let r = Rig::up(seed);
+        let h = r.daemon.as_ref().unwrap().handle().clone();
+        let tokens = r.dir.with_extension("tokens");
+        let srv = kiseki_printer::server::start(
+            &h,
+            kiseki_printer::server::ServerOptions {
+                tcp: Some("127.0.0.1:0".into()),
+                require_token: true,
+                tokens: Some({
+                    let t = kiseki_printer::auth::Tokens::open(&tokens);
+                    t.init_password(Some(&kiseki_api::password_credential("a password")));
+                    t
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let addr = srv.tcp_addr().unwrap().to_string();
+        let local = r.dir.with_extension("cred.gcode");
+        std::fs::write(&local, "G28\n").unwrap();
+        let mut keys = keys_at(500, "u");
+        keys.extend(typed(600, local.to_str().unwrap()));
+        keys.push((5_900, key(KeyCode::Esc, KeyModifiers::NONE)));
+        keys.extend(keys_at(6_000, "q"));
+        let mut s = on_tab(Tab::Files, (140, 42), keys, &[550, 3_000, 5_000]);
+        s.port = Some(crate::upload::Port {
+            addr,
+            token: Some(given.into()),
+        });
+        let o = r.tui(s);
+        assert_eq!(o.res, Ok(EXIT_OK));
+        let log = o.log();
+        assert_eq!(log.contains("cred.gcode: done"), ok, "{log}");
+        let cred = kiseki_api::credential(given);
+        let port_dbg = format!("{:?}", o.app.borrow().port);
+        for text in o.shots.iter().chain([&log, &port_dbg]) {
+            assert!(!text.contains(given), "{text}");
+            assert!(!text.contains(&cred), "{text}");
+        }
+        let _ = std::fs::remove_file(&local);
+        let _ = std::fs::remove_file(&tokens);
+        srv.shutdown();
+    }
 }
