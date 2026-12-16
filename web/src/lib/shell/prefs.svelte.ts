@@ -41,6 +41,8 @@ export const CONFIRM_LABELS: [ConfirmAction, string, string][] = [
  *  (a touch screen), `on` and `off` force it. */
 export type SliderLock = 'auto' | 'on' | 'off';
 export const SLIDER_LOCK_KEY = 'kiseki.sliderlock';
+/** The keyboard shortcuts (`shortcuts.ts`): on unless set to `off`. */
+export const SHORTCUTS_KEY = 'kiseki.shortcuts';
 /** An unlocked slider locks again this long after its last use. */
 export const SLIDER_RELOCK_MS = 5000;
 
@@ -85,6 +87,7 @@ export class Prefs {
   tabs = $state<TabsAt>(read(TABS_KEY) === 'top' ? 'top' : 'left');
   confirms = $state<Record<ConfirmAction, boolean>>(storedConfirms());
   sliderLock = $state<SliderLock>(storedLock());
+  shortcuts = $state(read(SHORTCUTS_KEY) !== 'off');
   /** The device's main pointer is coarse (`auto` follows it; followed
    *  when it changes: a 2-in-1 docked or undocked). */
   coarse = $state(coarse());
@@ -102,6 +105,7 @@ export class Prefs {
       if (e.key === null || e.key.startsWith('kiseki.confirm.')) this.confirms = storedConfirms();
       if (e.key === null || e.key === SLIDER_LOCK_KEY) this.sliderLock = storedLock();
       if (e.key === null || e.key === TABS_KEY) this.tabs = read(TABS_KEY) === 'top' ? 'top' : 'left';
+      if (e.key === null || e.key === SHORTCUTS_KEY) this.shortcuts = read(SHORTCUTS_KEY) !== 'off';
     });
   }
 
@@ -132,6 +136,11 @@ export class Prefs {
   setSliderLock(v: SliderLock): void {
     this.sliderLock = v;
     write(SLIDER_LOCK_KEY, v === 'auto' ? null : v);
+  }
+
+  setShortcuts(on: boolean): void {
+    this.shortcuts = on;
+    write(SHORTCUTS_KEY, on ? null : 'off');
   }
 
   setTabs(at: TabsAt): void {

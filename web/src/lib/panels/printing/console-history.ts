@@ -73,6 +73,15 @@ export class Recall {
     this.at++;
     return this.at === this.list.length ? this.draft : this.list[this.at];
   }
+  /** A line of the history is in the field (up or down moved into it). */
+  get recalling(): boolean {
+    return this.at < this.list.length;
+  }
+  /** Leave the history: the line that was being typed before it. */
+  reset(): string {
+    this.at = this.list.length;
+    return this.draft;
+  }
 }
 
 /** Tab completion of the command word (the text before the first space)

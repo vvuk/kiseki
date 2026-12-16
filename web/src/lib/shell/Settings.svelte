@@ -127,6 +127,15 @@
       <p class="hint">Below 900 px the tabs are a bar at the bottom.</p>
     </section>
 
+    <section data-testid="keyboard">
+      <h3>Keyboard</h3>
+      <label class="tg">
+        <input type="checkbox" checked={prefs.shortcuts} onchange={(e) => prefs.setShortcuts((e.currentTarget as HTMLInputElement).checked)} data-testid="set-shortcuts" />
+        <span><span class="what">Keyboard shortcuts</span><span class="where">Press ? for the list</span></span>
+      </label>
+      <p class="hint">Keys go to tabs, edit mode, the settings and the console line; no shortcut acts on the printer (none stops, pauses, cancels, homes or heats). / only moves the typing into the console line, where Enter sends what you typed and Esc leaves. The monitor's keys work either way.</p>
+    </section>
+
     <section>
       <h3>Console history</h3>
       <div class="row">

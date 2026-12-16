@@ -20,6 +20,8 @@
   import Banner from './Banner.svelte';
   import TabStrip from './TabStrip.svelte';
   import TabDialog from '../panels/TabDialog.svelte';
+  import KeysHelp from './KeysHelp.svelte';
+  import { SETTINGS_EVENT, shortcutListener } from './shortcuts';
   import type { App } from './app.svelte';
   import type { Prefs } from './prefs.svelte';
   import type { Theme } from '../theme.svelte';
@@ -51,6 +53,39 @@
     ro.observe(bar);
     return () => ro.disconnect();
   });
+
+  // The keyboard shortcuts (`shortcuts.ts`): page actions only; none
+  // sends a request.
+  let help = $state(false);
+  const shown = $derived(routes.filter((r) => !r.hidden));
+  $effect(() => {
+    const listener = shortcutListener({
+      on: () => prefs.shortcuts && !auth.needed,
+      tab: (n) => {
+        const r = shown[n - 1];
+        if (!r) return false;
+        location.hash = `#${r.path}`;
+        return true;
+      },
+      edit: () => {
+        if (!layouts || !current.layout) return;
+        if (!layouts.editing) layouts.edit(current.layout);
+        else if (!layouts.dirty) layouts.cancel();
+        // Unsaved changes: the choice is the edit bar's (Save or Cancel).
+        else document.querySelector<HTMLElement>('[data-testid="layout-save"]')?.focus();
+      },
+      settings: () => window.dispatchEvent(new CustomEvent(SETTINGS_EVENT)),
+      console: () => {
+        const f = document.querySelector<HTMLInputElement>('.content input[aria-label="G-code line"]:not(:disabled)');
+        f?.focus();
+        return !!f;
+      },
+      scheme: () => theme.toggle(),
+      help: () => (help = true),
+    });
+    window.addEventListener('keydown', listener, true);
+    return () => window.removeEventListener('keydown', listener, true);
+  });
 </script>
 
 <Tooltip.Provider delayDuration={300}>
@@ -63,8 +98,12 @@
       {@render children()}
     </div>
   </div>
+  {#if help}
+    <KeysHelp {prefs} onclose={() => (help = false)} />
+  {/if}
   {#if layouts?.dialog}
-    <TabDialog {layouts} kind={layouts.dialog.kind} anchor={layouts.dialog.anchor} tabId={current.layout} onclose={() => layouts && (layouts.dialog = null)} />
+    <!-- Optional reads: the props are read once more as the box closes. -->
+    <TabDialog {layouts} kind={layouts.dialog?.kind ?? 'new'} anchor={layouts.dialog?.anchor ?? null} tabId={current.layout} onclose={() => layouts && (layouts.dialog = null)} />
   {/if}
 </Tooltip.Provider>
 

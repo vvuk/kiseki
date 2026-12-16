@@ -146,6 +146,16 @@ describe('console panel', () => {
     key(input, 'Tab');
     expect(input.value).toBe('PA');
     expect(p.text('console-candidates')).toBe('PARK  PAUSE_HERE');
+    // Esc (stage 4 review finding 2): first drops the candidates and keeps
+    // the typing in the line, then leaves the line; nothing sent.
+    input.focus();
+    key(input, 'Escape');
+    expect(p.q('console-candidates')).toBeNull();
+    expect(input.value).toBe('PA');
+    expect(document.activeElement).toBe(input);
+    key(input, 'Escape');
+    expect(document.activeElement).not.toBe(input);
+    expect(p.sent('gcode.run')).toEqual([]);
     // Basic: Tab is left to the browser.
     p.props.view = 'basic';
     flushSync();
@@ -191,7 +201,13 @@ describe('console history and completion', () => {
     expect(readHistory()).toEqual(['a', 'b']);
     const r = new Recall(['a', 'b']);
     expect(r.down()).toBeNull();
+    expect(r.recalling).toBe(false);
     expect(r.up('x')).toBe('b');
+    expect(r.recalling).toBe(true);
+    // Leaving the history gives back what was typed before it.
+    expect(r.reset()).toBe('x');
+    expect(r.recalling).toBe(false);
+    expect(r.up('y')).toBe('b');
   });
   it('completes only the command word', () => {
     expect(complete('pur', ['PURGE'])).toEqual({ text: 'PURGE ', candidates: ['PURGE'] });

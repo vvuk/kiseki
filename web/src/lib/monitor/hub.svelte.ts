@@ -24,6 +24,9 @@ import { MonitorSource } from "./source.svelte";
 import { MonitorView, WINDOWS, type ViewPrefs } from "./view.svelte";
 import type { MonitorStatus } from "../telemetry/types";
 import { FeedStatus, feedStatusFor } from "./feed-status.svelte";
+import { keyIsFree } from "../keys";
+
+export { keyIsFree };
 
 /** A tab id for panels rendered outside any tab (a popover, a test). */
 export const NO_TAB = "";
@@ -136,38 +139,6 @@ export class MonitorHub {
       this.win.removeEventListener("keydown", this.keys as EventListener);
     this.keys = null;
   }
-}
-
-/** An overlay or a question: while one is open anywhere in the page, no
- *  monitor key acts (also when the focus has left it for the body). */
-const OVERLAY =
-  '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [data-question]';
-
-/** Whether a key press may act on the monitor (not typing, not pressing
- *  a button, no menu, dialog or question open, no modifier). */
-export function keyIsFree(e: KeyboardEvent): boolean {
-  if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return false;
-  const t = e.target instanceof Element ? e.target : null;
-  const doc = t?.ownerDocument ?? (typeof document === "undefined" ? null : document);
-  if (doc?.querySelector(OVERLAY)) return false;
-  if (t) {
-    if (
-      /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) ||
-      (t as HTMLElement).isContentEditable
-    )
-      return false;
-    if (t.closest(OVERLAY))
-      return false;
-    // On a button, space and Enter press it; the other keys still work.
-    if (
-      (t.tagName === "BUTTON" ||
-        t.getAttribute("role") === "button" ||
-        t.tagName === "A") &&
-      (e.key === " " || e.key === "Enter")
-    )
-      return false;
-  }
-  return true;
 }
 
 function onKey(e: KeyboardEvent, hub: MonitorHub): void {

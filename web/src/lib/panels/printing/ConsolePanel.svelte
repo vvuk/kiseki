@@ -122,6 +122,10 @@
   let history = readHistory();
   let recall = new Recall(history);
   let candidates = $state<string[]>([]);
+  /** The history line put in the field (Up or Down), while it is there
+   *  unchanged: said under the field, and Esc drops it. */
+  let recalled = $state<string | null>(null);
+  let focused = $state(false);
   function submit(e: SubmitEvent) {
     e.preventDefault();
     const text = line.trim();
@@ -130,21 +134,40 @@
     recall = new Recall(history);
     line = '';
     candidates = [];
+    recalled = null;
     toBottom();
     void app.send(text);
   }
+  // Esc in the line (stage 4 review finding 2): first it drops what the
+  // field is in the middle of (a history line recalled and unchanged, the
+  // completion candidates), then, with nothing to drop, it leaves the
+  // line (the focus goes back to the page, where keys are shortcuts
+  // again and none sends anything).
   function keys(e: KeyboardEvent) {
-    if (e.key === 'ArrowUp') {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (candidates.length || (recalled !== null && line === recalled)) {
+        candidates = [];
+        if (recalled !== null && line === recalled) line = recall.reset();
+        recalled = null;
+      } else {
+        recall.reset();
+        recalled = null;
+        (e.currentTarget as HTMLInputElement).blur();
+      }
+    } else if (e.key === 'ArrowUp') {
       const v = recall.up(line);
       if (v !== null) {
         e.preventDefault();
         line = v;
+        recalled = v;
       }
     } else if (e.key === 'ArrowDown') {
       const v = recall.down();
       if (v !== null) {
         e.preventDefault();
         line = v;
+        recalled = recall.recalling ? v : null;
       }
     } else if (e.key === 'Tab' && view === 'advanced' && !e.shiftKey) {
       const c = complete(line, macros.macros.map((m) => m.name));
@@ -248,6 +271,11 @@
     <p class="hint m cands" data-testid="console-candidates">{candidates.join('  ')}</p>
   {/if}
   <LockLine reason={blocked} id={`${uid}-lock`} testid="console-lock" />
+  {#if focused && blocked === null}
+    <p class="hint m typing" data-testid="console-typing">
+      {#if recalled !== null && line === recalled}From the history: Enter sends this line to the printer; Esc drops it.{:else}Typing to the printer: Enter sends the line; Esc leaves it.{/if}
+    </p>
+  {/if}
   <form class="row send" onsubmit={submit}>
     <input
       class="field grow"
@@ -257,7 +285,10 @@
         // What another Console panel added, or the settings cleared.
         history = readHistory();
         recall = new Recall(history);
+        recalled = null;
+        focused = true;
       }}
+      onblur={() => (focused = false)}
       placeholder={view === 'advanced' ? 'G-code or macro · ↑ history · Tab completes' : 'G-code or macro · ↑ for history'}
       aria-label="G-code line"
       autocomplete="off"
@@ -271,6 +302,16 @@
 <style>
   .con {
     gap: var(--s2);
+  }
+  /* The line that sends: a focus ring nobody can miss (the field's usual
+     1 px one is not enough for a field `/` can put the typing in). */
+  .send .field:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .typing {
+    color: var(--accent-text);
   }
   .filters {
     row-gap: 6px;

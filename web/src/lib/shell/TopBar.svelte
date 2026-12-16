@@ -11,6 +11,7 @@
   // chip the Temperatures panel's (the same components as on a tab), the
   // menu's "All settings…" the settings; all three are non-modal boxes
   // under the bar and the banners (`Popout`).
+  import { SETTINGS_EVENT } from './shortcuts';
   import OctagonXIcon from '@lucide/svelte/icons/octagon-x';
   import LogOutIcon from '@lucide/svelte/icons/log-out';
   import PencilIcon from '@lucide/svelte/icons/pencil';
@@ -93,6 +94,15 @@
     pop = pop && pop.kind === p.kind && (p.kind !== 'heater' || (pop.kind === 'heater' && pop.name === p.name)) ? null : p;
   }
   const chipAnchor = (name: string) => chipsEl?.querySelector<HTMLElement>(`[data-heater="${CSS.escape(name)}"]`) ?? chipsEl;
+  // The `,` shortcut (`shortcuts.ts`): the settings, opened (not toggled).
+  $effect(() => {
+    const open = () => {
+      popAside = null;
+      pop = { kind: 'settings' };
+    };
+    window.addEventListener(SETTINGS_EVENT, open);
+    return () => window.removeEventListener(SETTINGS_EVENT, open);
+  });
   $effect(() => {
     // Logged out: nothing of the printer stays open.
     if (auth.needed && pop && pop.kind !== 'settings') pop = null;

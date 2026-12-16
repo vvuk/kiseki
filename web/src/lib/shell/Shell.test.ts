@@ -19,6 +19,8 @@ import { hubFor } from '../monitor/hub.svelte';
 import { THEME_KEY, Theme } from '../theme.svelte';
 import { tabRoutes, type Route } from '../../routes';
 import { defaultLayout } from '../panels/layout';
+import { LayoutStore } from '../panels/store.svelte';
+import { known, panelDef } from '../panels/registry';
 import { App, SHELL_WANT } from './app.svelte';
 import { Prefs, TABS_KEY } from './prefs.svelte';
 import Shell from './Shell.svelte';
@@ -48,7 +50,7 @@ afterEach(() => {
 const daemon = (summary: string) => ({ ...ALL.daemon, summary, queue_running: null }) as unknown as ObjectValue;
 
 /** A shell on a fake socket; `open` false leaves the link connecting. */
-async function shell(opts: { open?: boolean; objects?: Record<string, ObjectValue>; token?: boolean } = {}) {
+async function shell(opts: { open?: boolean; objects?: Record<string, ObjectValue>; token?: boolean; layouts?: LayoutStore; console?: boolean } = {}) {
   const sockets: FakeSocket[] = [];
   const app = new App(
     (h) =>
@@ -75,8 +77,31 @@ async function shell(opts: { open?: boolean; objects?: Record<string, ObjectValu
   }
   const target = document.createElement('div');
   document.body.appendChild(target);
-  const children = createRawSnippet(() => ({ render: () => '<p data-testid="page">page</p>' }));
-  const c = mount(Shell, { target, props: { app, theme, prefs, auth, routes, current: routes[1], children } });
+  // The page: a line of text, or a real Console panel (whose line `/`
+  // focuses).
+  const children = opts.console
+    ? createRawSnippet(() => ({
+        render: () => '<div data-testid="page"></div>',
+        setup: (el: Element) => {
+          const def = panelDef('console')!;
+          const p = mount(def.component!, {
+            target: el,
+            props: {
+              app,
+              get objs() {
+                return app.objs.narrow(def.want);
+              },
+              view: 'basic',
+              options: { ...def.defaults },
+              setOptions: () => {},
+              size: { w: 6, h: 6, px: { w: 500, h: 600 } },
+            },
+          });
+          return () => void unmount(p);
+        },
+      }))
+    : createRawSnippet(() => ({ render: () => '<p data-testid="page">page</p>' }));
+  const c = mount(Shell, { target, props: { app, theme, prefs, auth, routes, current: routes[1], children, layouts: opts.layouts ?? null } });
   mounted.push({ c, app });
   flushSync();
   const q = (id: string) => target.querySelector<HTMLElement>(`[data-testid="${id}"]`);
@@ -725,5 +750,182 @@ describe('top bar popovers and settings', () => {
     expect(p.confirm('cancel')).toBe(true);
     expect(p.confirm('exclude')).toBe(true);
     expect(p.sliderLock).toBe('auto');
+  });
+});
+
+describe('the New tab box', () => {
+  it('opens and closes without an error (its props are read as it closes)', async () => {
+    const layouts = new LayoutStore(known);
+    const errors: unknown[] = [];
+    const onErr = (e: ErrorEvent) => errors.push(e.error);
+    window.addEventListener('error', onErr);
+    const { q } = await shell({ layouts });
+    q('tab-new')!.click();
+    flushSync();
+    expect(document.querySelector('[data-testid="tab-dialog"]')).toBeTruthy();
+    expect(() => {
+      document.querySelector<HTMLElement>('[data-testid="tab-dialog-close"]')!.click();
+      flushSync();
+    }).not.toThrow();
+    await tick();
+    window.removeEventListener('error', onErr);
+    expect(document.querySelector('[data-testid="tab-dialog"]')).toBeNull();
+    expect(layouts.dialog).toBeNull();
+    expect(errors).toEqual([]);
+  });
+});
+
+describe('keyboard shortcuts', () => {
+  const key = (k: string, init: KeyboardEventInit = {}, target: EventTarget = document.body) => {
+    const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(e);
+    flushSync();
+    return e;
+  };
+
+  // A key as the browser handles it: down on the focused element; if
+  // nothing took it, a character goes into a focused text field, Enter
+  // submits a field's form, Enter or space clicks a focused button.
+  const press = (k: string) => {
+    const el = (document.activeElement as HTMLElement | null) ?? document.body;
+    const e = new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true });
+    el.dispatchEvent(e);
+    flushSync();
+    if (e.defaultPrevented) return;
+    if (el instanceof HTMLInputElement && el.type !== 'checkbox' && el.type !== 'radio') {
+      if (k.length === 1) {
+        el.value += k;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      } else if (k === 'Enter' && el.form) el.form.requestSubmit();
+    } else if (el instanceof HTMLButtonElement && (k === 'Enter' || k === ' ')) el.click();
+    flushSync();
+  };
+  const printable = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i));
+  const requests = (s: FakeSocket, from: number) => s.sent.slice(from).map((r) => r.method).filter((m) => !['objects.list', 'objects.subscribe', 'subscribe', 'macros.list'].includes(m));
+
+  // The property (stage 4 review finding 2): no shortcut sends a request;
+  // `/` only moves the focus into the console line; text typed into it
+  // after `/` and sent with Enter is a console command like any other.
+  // Every key is pressed as the browser would (typed into whatever has
+  // the focus), on a page with a real Console panel.
+  it('no shortcut sends a request: after each, Esc, then every printable key and Enter, idle, printing or faulted', async () => {
+    for (const objects of [{ daemon: daemon('idle') }, printing(), faulted()]) {
+      const { s, q, theme } = await shell({ objects, console: true });
+      const scheme = theme.scheme;
+      expect(q('console-input')).not.toBeNull();
+      const before = s.sent.length;
+      // Each shortcut (`SHORTCUTS`), and a key that is none.
+      for (const k of ['g', 'e', ',', '/', 'd', '?', 'x']) {
+        (document.activeElement as HTMLElement | null)?.blur();
+        press(k);
+        press('Escape');
+        // Every printable key but `/` (it moves the typing into the line:
+        // its own case below), then Enter.
+        for (const c of printable) if (c !== '/') press(c);
+        press('Enter');
+        press('Escape');
+        await tick();
+      }
+      expect(requests(s, before), JSON.stringify(objects.daemon)).toEqual([]);
+      expect(q('estop')).toBeTruthy();
+      theme.set(scheme);
+      location.hash = '';
+      localStorage.clear();
+      for (const m of mounted.splice(0)) {
+        void unmount(m.c);
+        m.app.stop();
+      }
+      document.body.innerHTML = '';
+    }
+  }, 60_000);
+
+  it('`/` only moves the focus; Esc leaves the line; what is typed there and sent with Enter is a console line', async () => {
+    const { s, q } = await shell({ console: true });
+    const input = q('console-input') as HTMLInputElement;
+    const before = s.sent.length;
+    press('/');
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('');
+    expect(q('console-typing')!.textContent).toMatch(/Typing to the printer: Enter sends the line; Esc leaves it/);
+    expect(requests(s, before)).toEqual([]);
+    // `/`, Esc, then text and Enter: typed on the page, nothing sent.
+    press('Escape');
+    expect(document.activeElement).toBe(document.body);
+    expect(q('console-typing')).toBeNull();
+    for (const c of 'g1 x50') press(c);
+    press('Enter');
+    expect(input.value).toBe('');
+    expect(requests(s, before)).toEqual([]);
+    // `/`, text, Enter: a console line like any other.
+    location.hash = '';
+    press('/');
+    for (const c of 'M117 hi') press(c);
+    press('Enter');
+    expect(s.sent.slice(before).filter((r) => r.method === 'gcode.run').map((r) => r.params)).toEqual([{ line: 'M117 hi' }]);
+    // A recalled line is said; the first Esc drops it, the second leaves.
+    (document.activeElement as HTMLElement).blur();
+    const n = s.sent.length;
+    press('/');
+    press('ArrowUp');
+    expect(input.value).toBe('M117 hi');
+    expect(q('console-typing')!.textContent).toMatch(/From the history: Enter sends this line to the printer; Esc drops it/);
+    press('Escape');
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+    press('Escape');
+    expect(document.activeElement).toBe(document.body);
+    press('Enter');
+    // Completion candidates too go on the first Esc (advanced view only:
+    // none here), and nothing was sent.
+    expect(requests(s, n)).toEqual([]);
+  });
+
+  it('? opens the Keyboard box, which says no shortcut acts on the printer and what / does; Esc closes it', async () => {
+    const { q } = await shell();
+    expect(q('keys-help')).toBeNull();
+    key('?');
+    const box = document.querySelector<HTMLElement>('[data-testid="keys-help"]')!;
+    expect(box).toBeTruthy();
+    expect(box.querySelector('[data-testid="keys-safe"]')!.textContent).toMatch(/No shortcut acts on the printer.*stop, pause, cancel, home or heat/s);
+    expect(box.querySelector('[data-testid="keys-console"]')!.textContent).toMatch(/moves the typing into the console line.*Enter goes to the printer.*Esc leaves the line/s);
+    expect(box.querySelector('[data-testid="keys-list"]')!.textContent).toContain('Go to tab');
+    // While it is open, no other shortcut acts (the box is a dialog).
+    key(',');
+    expect(document.querySelector('[data-testid="settings"]')).toBeNull();
+    key('Escape', {}, box);
+    expect(document.querySelector('[data-testid="keys-help"]')).toBeNull();
+  });
+
+  it(', opens the settings and d switches the scheme; neither with the setting off', async () => {
+    const { theme, prefs } = await shell();
+    const first = theme.scheme;
+    key('d');
+    expect(theme.scheme).not.toBe(first);
+    key(',');
+    expect(document.querySelector('[data-testid="settings"]')).toBeTruthy();
+    // The settings are a dialog: d does nothing while they are open.
+    key('d');
+    expect(theme.scheme).not.toBe(first);
+    document.querySelector<HTMLElement>('[data-testid="settings-close"]')?.click();
+    flushSync();
+    prefs.setShortcuts(false);
+    const now = theme.scheme;
+    key('d');
+    key('?');
+    expect(theme.scheme).toBe(now);
+    expect(document.querySelector('[data-testid="keys-help"]')).toBeNull();
+    expect(localStorage.getItem('kiseki.shortcuts')).toBe('off');
+  });
+
+  it('g then a digit goes to that tab of the strip', async () => {
+    await shell();
+    location.hash = '';
+    key('g');
+    key('2');
+    expect(location.hash).toBe(`#${routes[1].path}`);
+    key('g');
+    key('9');
+    expect(location.hash).toBe(`#${routes[1].path}`);
+    location.hash = '';
   });
 });
