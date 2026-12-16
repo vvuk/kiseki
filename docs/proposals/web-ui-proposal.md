@@ -1,7 +1,8 @@
 # Web UI redesign: tabs of movable panels on a user-chosen grid
 
-Status: **design accepted (user, 2026-12-15), nothing built.** Section 12
-lists what the user decided; every other choice here is **PROPOSED**.
+Status: **built through stage 5, not landed** (a branch stack,
+`web-ui-s0` ... `web-ui-s5`). Section 12 lists what the user decided;
+"Known gaps" (section 20) lists what is not built or not verified.
 Lific: K-842 (feature), plan K-PLAN-26, stages K-843 to K-848 (section
 11).
 
@@ -100,6 +101,41 @@ schema checks against the Rust types, and the component tests.
   never disables it: a click then sends nothing, never later, and an
   alert says the printer was NOT stopped (section 18, "Fix round of
   stage 3" and "Delta round").
+  *The stop's press* (stage 5 fix round, `shell/stop-press.ts`): a
+  browser may spend a tap on stopping a momentum scroll, so the button
+  gets `pointerdown` and `pointerup` but no `click`. For a touch or pen
+  pointer the stop therefore acts on a `pointerup` (delta round of
+  stage 5 for the slop and the contacts):
+  - each contact (pointer id) that goes down on the stop is kept, with
+    the stop's rectangle at that `pointerdown`; its `pointerup` and
+    `pointercancel` are seen on the window, wherever they are delivered
+    (a pen is not captured by the stop as a finger is);
+  - the up sends when it is within 16 px (about a browser's touch slop)
+    of the stop's rectangle at that contact's `pointerdown` or at the
+    `pointerup` (a finger rolls a few pixels as it lifts; a banner may
+    move the stop under a held finger); farther away it sends nothing:
+    that is how a press is taken back;
+  - several contacts on the stop (two fingers, a finger and a palm) are
+    one press: the first of them to lift within the slop sends exactly
+    one `estop`, and every contact then down on the stop is spent (its
+    lift sends nothing); all lifting far away sends nothing; a contact
+    going down after the send is a new press;
+  - never on `pointerdown` (a finger resting on it or sliding onto it
+    sends nothing), never on `pointercancel`, never on an up with no
+    down on the stop; a pointer going down anywhere ends its earlier
+    contact (an up the page never saw leaves no press waiting);
+  - the one `click` that may follow a press that sent (within 800 ms, a
+    pointer's click, not the keyboard's) is swallowed; a mouse
+    `pointerdown` ends that window (a browser whose click is no
+    PointerEvent then keeps a mouse click). A mouse and the keyboard keep the `click`; a held Enter or
+  Space does not repeat. Each press is its own request, also while an
+  earlier one is in flight (`App.estop`): two taps send two. The stop
+  has `touch-action: none` (a press on it is never taken for a pan).
+  The calibration page's own Emergency stop (the same `estop`) has the
+  same rule. Only the stops: other controls keep the browser's `click`,
+  so a first tap on them during a fling can be lost; that is safe
+  (Pause, say, is tapped again), while a control that fired during a
+  scroll would not be.
 - **Banner**: the daemon's refusals and faults, with the action that
   resolves them (Recover, Reconnect, Reload config). Replaces the control
   page's banner and applies to every tab.
@@ -1290,3 +1326,313 @@ re-ask, edit mode while printing, the busy Calibration panel),
 `Shell.test.ts` (the key property), `ConsolePanel.test.ts` (Esc),
 `theme.test.ts` (text on the tint, the compact values, the bar, the
 boot script).
+
+## 20. As built: stage 5 (K-848)
+
+Branch `web-ui-s5`, stacked on `web-ui-s4`; not landed. Viewed in
+headless Chromium with phone emulation (touch, DPR 3) against `--sim`
+daemons; not on a real phone. Built: the phone pass of the shell, the
+grid and every panel, bottom sheets, the touch rules, the Camera panel,
+K-852 (the chunk split), K-859, K-880, K-881, an accessibility and a
+consistency pass, the first-run hint.
+
+**Shell under 900 px.** The top bar: the brand mark, the printer's name
+over the state pill (the name truncates), edit, settings and the stop on
+the first row (under 380 px without edit, which stays in the settings, so
+the name and the state keep their room); the heater chips as small
+cards on a second row that fades at the edge when more lie past it. The stop is 44 px high on a
+coarse pointer (any width; a fine pointer keeps 38 px), its box the same
+in every density and accent. `viewport-fit=cover` and safe-area insets
+on the bar, the content and the bottom tab bar; `min-height: 100svh`
+(the small viewport), so the URL bar showing or hiding moves nothing;
+`interactive-widget=resizes-content`, so the on-screen keyboard shrinks
+the page and a sheet's field stays above it.
+
+**One column.** Reading order (y, then x). Each type may give a phone
+height (`PanelDef.phone`, `PHONE` in `registry.ts`; K-859): `fill` for
+what fills its box (Console 440, Objects 320, Bed mesh 420, Camera 260,
+the monitor charts 240 to 720 by their number of charts), `cap` for
+lists (Files, Macros 480; Events, Telemetry events 420; Segment queues
+320) that scroll inside with the body's edge shade; every other panel is
+as high as its content (the Health strip wraps its tiles). Fit-row tabs
+are content height too (a phone has no fit rows). A tap on a panel's
+title (a button with a chevron, `aria-expanded`) folds it to its header;
+`localStorage` `kiseki.collapsed` keeps `tab/panel` keys (at most 200);
+the body stays mounted (typed text, a question, an upload live on), and
+a folded Camera stops fetching. Above 900 px nothing is folded. The
+Basic/Advanced switch is in the panel menu on a phone.
+
+**Edit mode on a phone.** Each panel has up and down arrows
+(`movePanelInOrder` in `doc-ops.ts`: swaps places with its neighbour in
+reading order, the earlier one placed right after the later one on a
+shared row, then `settle`; refused with a line when the grid's shapes
+keep the order); add from the library, remove, copy, the Tab menu, the
+layout file, undo, Cancel and Save work as on a desktop. The grid's
+columns, rows and gap are not shown under 900 px; a line says the place
+and size on the grid are arranged on a wider screen. No drag or resize.
+
+**Sheets and dialogs.** Below 900 px every `Popout` (the machine and
+heater popovers, settings, keyboard help, new tab, name and icon, the
+layout file box) is a bottom sheet: full width from the bottom edge, its
+top never above the bar and the banners, 44 px close button, scrolling
+inside with `overscroll-behavior: contain`. Not modal, as before.
+
+**Touch.** On a coarse pointer `--control-h` is 44 px; the panels'
+small buttons and segmented choices, the jog pad, Z and steps (the step
+and extruder column go under the pad in a narrow panel), the slider
+locks and the slider rows, the calibration buttons and section switch,
+the Console filters, the Monitor toolbar and event rows, the plate's
+object rows (a long name wraps there) and the panel header's buttons
+(40 px) grow. `touch-action: manipulation` on every
+control (no double-tap zoom; pinch zoom of the page stays); the slider
+track `pan-y` (a vertical drag scrolls the page); no pull-to-refresh
+(`overscroll-behavior-y: none` on the page): a slider or a jog near the
+top never reloads it. No gesture acts on the machine.
+
+**K-880, K-881.** The top tab strip fades at an edge with tabs beyond it.
+The edit bar is one row at 1280 px and above: the tabs' side moved into
+the Tab menu, the row modes read Fixed and Fit, "Editing tab" is read
+out but not shown, the layout file is its icon under 1440 px, and Save
+says Save; under 1280 px the actions wrap to a second row (no overflow
+menu: the smaller option).
+
+**Camera** (`lib/panels/camera/`, type `camera`, group Machine, its own
+chunk, several allowed). Options in the panel (a gear button, or the
+"not set" state): address, kind (automatic, stream, snapshot, video),
+refresh 0.5 to 60 s (default 2), rotate 0/90/180/270, mirror, upside
+down, fit (whole picture or fill), a label (40 characters), stalled
+after 3 to 120 s (default 10); numbers through `numbers.ts`. Only
+`http:` and `https:` (relative addresses are the page's host), at most
+2048 characters. Automatic: `.mp4`/`.webm`/`.ogv`/`.mov` a video, an
+image ending or `snapshot` in the address a snapshot, else an MJPEG
+stream.
+
+*The login and the camera* (`loadRule` in `camera.ts`; stage 5 fix
+round). The facts: the daemon's login cookie is `kiseki_token_<port>`,
+set by `POST /api/login` as `HttpOnly; SameSite=Strict; Path=/;
+Max-Age` a year, without `Domain` and without `Secure`
+(`crates/kiseki-printer/src/server.rs`, `login`). Without `Domain` it
+is a host-only cookie: a browser sends it to the page's exact host name
+on any port. `SameSite=Strict` lets it go with any request the page
+itself starts there (an `<img>` included), and also when the request
+gets there through a redirect: a plain `<img>` of a camera on another
+host that answers with a redirect to the printer's host sends the
+cookie on that hop (Chromium does; seen by the review and in
+`camera-check.mjs` on the pre-fix build). A page cannot find out
+beforehand whether a camera redirects: `fetch` with `redirect:
+'manual'` refuses `mode: 'no-cors'` (a network error), and in `cors`
+mode a camera without CORS fails the check before the redirect is
+seen. `crossorigin="anonymous"` sends no cookie to another origin, and
+none after a redirect either (the request stays without credentials
+once it has been cross-origin, even back on the page's host). Hence no
+default path loads a camera with cookies:
+- any address not on the page's own origin (another host, or the
+  printer's host on another port or scheme): `crossorigin="anonymous"`
+  (no cookie, also after a redirect; the camera must send CORS). On a
+  failure the panel asks why without cookies (`fetch` with `mode:
+  'no-cors'`, `credentials: 'omit'`, no referrer; an opaque answer
+  means the camera answers): "no CORS header", with the choice to load
+  it the plain way (on another host: "if this camera redirects to the
+  printer's own host, the login cookie goes there"; on the printer's
+  host: "the printer's login cookie goes with it"), or "does not
+  answer", without the choice;
+- the page's own origin (a path through a proxy in front of the
+  daemon): the cookie would go with any load, so nothing is loaded until
+  that choice is made;
+- a daemon that asks for no login (`/api/auth` `required: false`) has
+  no cookie to keep: every camera loads as it is (before its first
+  answer a login counts as asked). Residual: a cookie left from a time
+  the daemon asked for a login would go to a camera that redirects to
+  the printer's host; it works only if the daemon asks for logins again
+  with that token.
+The choice is the user's click in this browser only: kept outside the
+layout document (`localStorage` `kiseki.camera-plain`, the exact
+addresses, at most 64; `panels/camera/choice.svelte.ts`), so no layout
+file, paste, restore, duplicate or copy carries it; a copy whose address
+changes is asked again, and in the settings form the box shows the
+choice of the address in the field (a tick never carries over to a
+changed address). An `allow_cookie` in a document (an earlier
+build's choice, or a hostile file's) is never read and is dropped on
+save and export. Residual risk, after the choice only: a camera the user
+allowed may start redirecting to the printer's host later (an MJPEG
+stream cannot be watched for redirects once it runs); the choice says
+so. An export also strips credentials from the stored text when that is
+exported as it is (unreadable or newer). The page has
+`<meta name="referrer" content="no-referrer">` and the image
+`referrerpolicy="no-referrer"`. States: not set, loading,
+live (the last frame's time on the picture), stalled (no new snapshot
+or video frame for the stall time: "Stalled: last frame HH:MM:SS, N s
+ago"; a snapshot that fails after it worked: "No new picture: N tries
+failed; last picture HH:MM:SS, … ago; trying again"), stream ("Stream since …": the browser reports no MJPEG frames, so
+a frozen stream cannot be told; Retry reloads it), failed (the address
+without credentials, the reason when known, and Retry; also when no
+first picture came within the stall time), not loaded (the page's own
+origin, waiting for the choice), blocked (an http camera on an https
+page), paused (the page hidden, the panel off screen or folded: the
+`<img>` is removed, nothing fetched). Exporting a layout (a tab or all)
+drops the user name and password from every camera address
+(`stripCameraSecrets`); the stored layout keeps them, the settings say
+so. Maximise works as for any panel.
+
+**Tests.** `phone.test.ts` (moves both ways, at the ends, shapes of
+different sizes, every shipped panel walked through the column without
+an overlap, the stored fold read and repaired, the phone heights);
+`frame.svelte.test.ts` (one column in reading order with the phone
+heights and none above 900 px; fold kept in the browser with the body
+mounted; up and down in edit mode change the document's order);
+`camera.test.ts` (schemes, relative and broken addresses, kinds,
+options, credentials stripped from an export and nothing else, mixed
+content, cache-busting, transforms); `CameraPanel.svelte.test.ts` (not
+set, the form's refusals and save, a stream without cookies or referrer
+and no request to the printer, failed and Retry, snapshots refreshed,
+stalled, paused off screen and when hidden, video, a stored `data:`
+address refused, each load rule and the probe, the choice stored, a
+first picture that never comes); `lazy.svelte.test.ts`; the first-run
+hint in `Shell.test.ts`. `web/scripts/phone-check.mjs` (every tab at 320, 360,
+390, 430 px and 740x360, touch: no sideways scroll, the stop on screen,
+44 px, under its own centre; small buttons listed);
+`web/scripts/camera-fixture.mjs` (a stream, snapshots, a stalling
+snapshot, a stream without CORS). `estop-check.mjs` expects the 44 px
+stop on a coarse pointer.
+
+**Phone review.** Every tab at 320, 360, 390, 430 px and 740x360 with
+touch, both schemes, idle, printing a file with labelled objects and
+paused, checked for clipped text, content past the panel, controls
+under 44 px and number fields without `inputmode` (all have one; the
+Console line asks for a send key and capitals). Found and fixed: the
+panel header's 40 px rule lost to the base rule (order); chart
+captions, the monitor's job line and the Job stats were cut with an
+ellipsis in the column (they wrap there); the Thermal panel's fan
+values wrapped; the controls named under Touch were under 44 px.
+Tables in panels (Machine's devices and steppers, Job's report,
+presets, shaper candidates, mesh points) scroll inside a region with a
+shade at the edge that has more (`.scroll-cue`), reachable with the
+keyboard. A tap on a bed mesh point shows its height; chart values
+follow a tap (uPlot's cursor), the plate's objects and disabled
+reasons already showed without hover.
+
+**Chunk split (K-852).** Loaded when first shown (`shell/chunk.ts`,
+`shell/Lazy.svelte`): the settings, the keyboard help, the tab box,
+the edit bar, the panel library, the layout file box, and the Fans and
+Events types (on no shipped tab). A slow part says "Loading …" after
+300 ms; a failed import says the printer did not send it, with Retry
+(imports again) and Reload; a panel type's failed import offers Retry
+in its frame. `cn` no longer runs tailwind-merge (30 kB of the first
+load); the two menu defaults that clashed with the classes passed to
+them were removed. The main chunk went from 562 to 488 kB (all JS 868
+to 847 kB); the first Dashboard paint under 4x CPU throttling did not
+change (median of 5: 403 ms before, 404 ms after). Making the
+Dashboard's own Machine, Files and Macros lazy was measured (547 ms)
+and dropped. gridstack stays one chunk loaded with the grid.
+
+**Accessibility and consistency.** `web/scripts/a11y-check.mjs` runs
+axe-core (WCAG 2.2 A/AA and best practices) over every tab idle and
+printing, both schemes, 1440 and 390 px, and each box and edit mode:
+56 audits, 8 rules and 198 nodes before, 1 rule after (`region`: the
+menus' content, which the menu library places at the end of the body).
+Fixed: one `main` landmark and a read-out `h1` (the tab's name); a
+box's head no longer a second banner; scrolling lists and tables
+focusable; the settings button's name begins with its text; white text
+on the dark scheme's light red and light accent (the calibration
+page's stop and primary button, danger buttons, the fault banner's
+action: now the stop's red, and primary buttons the accent's ink);
+warning tiles' ink in the light scheme. Tab order is the bar, the
+tabs, then the panels; headings are the `h1` then each panel's `h2`; at
+200 % zoom of a 1280 px window the phone layout applies with no
+sideways scroll; in forced colours the stop keeps its red; reduced
+motion was already honoured.
+
+**Fix round (stage 5).** The stop's press rule (section 3). The camera
+rule above (no default path with cookies; the choice in this browser
+only). Snapshots: each fetch is its own `<img>`, shown only once it has
+loaded (the same element then, no second fetch), so a failed fetch never
+replaces the last good picture; after a failure the next try waits the
+refresh time doubled per failure in a row, at most 30 s
+(`RETRY_MAX_S`), only while the panel is seen; a fetch that hangs counts
+as failed after the stall time; the camera back, it is live again by
+itself. A snapshot that never worked fails as a stream does (Retry).
+The camera cannot tell a snapshot that answers the same bytes, or a
+200 with an error picture, from a live one. Colour: only an emergency
+stop wears the stop's filled red; danger buttons (a procedure's Stop on
+the calibration page, AskLine's danger answers, the printing panels'
+danger buttons) and the fault banner's Recover are the fault tone
+outlined on a tint (`--danger-text`, `--danger-bg`: text 5.8:1 light,
+4.9:1 dark). The calibration page's "Emergency stop" is the same
+request as the top bar's, so it keeps the filled red and the press
+rule; its procedure stops ("Stop the measurement", the sweep's "Stop")
+are danger buttons. On a coarse pointer every top bar and banner button
+has a 44 px hit area (the state pill, heater chips and devices by a hit
+area reaching into the name above or the bar's padding below, the bar
+no taller). On a small screen (under 900 px wide or 500 px tall) the
+fault banner is compact: its words cut to two lines, a tap on them
+shows the rest (at most a quarter of the window, scrolled inside),
+Recover 44 px beside them; measured faulted (bar ends at 105 px in
+each): fault banner 184/144/123/103/63 px before and 58 px after at
+320x640/360x740/390x844/430x932/740x360, content 279 to 406 px at
+320x640 and 121 to 126 px at 740x360 (the two-row top bar, kept, and
+the bottom tab bar take the rest there). The edit bar's chunk: until it
+has loaded the grid stays locked (no move, remove, resize, library);
+its failure box offers Retry and Leave edit mode (asked when there are
+unsaved changes); the leave-page guard is in `routes/TabPage.svelte`,
+the main chunk. No other lazy part holds anything safety- or
+data-relevant: the stops, the banners, Recover, the alerts and the
+leave guard are in the main chunk; a failed settings, library, layout
+file box or panel chunk shows its failure with Retry and loses
+nothing.
+
+**Delta round (stage 5).** The stop's press (section 3): a lift within
+16 px of the stop's rectangle at the down or at the up sends (a tap
+during a fling that rolled 3 px off the edge sent nothing before), a
+lift farther away still sends nothing; a contact's up and cancel are
+seen on the window, so a pen that lifted away from the stop leaves no
+press for a later stroke; several contacts on the stop are one press
+that the first to lift near it sends. The window listeners were chosen
+over pointer capture: capturing a pen would deliver its `click` to the
+stop even after a lift far away, which the `click` path would then
+send. The camera settings form's plain-load box belongs to the address
+in the field: a changed address shows that address's own choice
+(normally none), so Save allows exactly the address the user ticked it
+for. The in-place failure box of a part loaded on demand (the edit
+bar's) has the failure states' frame and tint (`--danger-bg`, a
+fault-toned border), as the floating one.
+
+**First-run hint.** A note at the top of the page, in its flow below
+the bar and the banners, until "Got it" (`kiseki.hint` in this
+browser): tabs hold panels arranged with Edit layout, where the stop
+is, `?` for the keys (not on a touch screen).
+
+**Browser checks.** `estop-check.mjs` on a phone (320 to 430 px and
+740x360, touch): the first tap sends one `estop`, also with a bottom
+sheet, with the New tab box and its field focused at the keyboard's
+height, while the page scrolls and with a Camera panel maximised; a
+real touch fling (CDP `Input.dispatchTouchEvent`) at the five sizes,
+the stop tapped 0, 100, 250 and 500 ms after the swipe: every first tap
+sends one (`fling-case.mjs`; 19 of 20 sent nothing on the pre-fix
+build), and taps during the fling lifting 3, 6 and 10 px off an edge
+send one (15 of 15 sent nothing on the fix round's build) while one
+lifting 40 px off sends none; a held Enter or Space sends one (five on the pre-fix build).
+`phone-check.mjs` also: every top bar and banner button's hit area
+44 px, and faulted at each size and scheme the fault banner compact and
+expanded at most a quarter of the window, Recover 44 px.
+`layout-check.mjs`: a phone reorder by the arrows kept after Save and
+a reload, a fold kept after a reload, no tab scrolling sideways at any
+phone size. `camera-check.mjs` with `camera-fixture.mjs` (which logs
+every request): each load rule and state, no request carrying a
+`Cookie` or `Authorization` header in the default modes, also through
+a redirect from another host to the printer's host on another port and
+to the page's own origin (the browser's own request headers) and from
+a layout that says `allow_cookie`, a snapshot that fails and comes
+back, the cookie only after the choice (kept in this browser), nothing fetched while folded, hidden or off
+screen. The page is opened as `localhost:<port>`; the fixture as
+`127.0.0.1` is another host, as `localhost` the printer's host on
+another port.
+
+### Known gaps (the redesign as a whole)
+
+Daemon additions not built (section 9): a UI document store (layouts
+live in each browser), heater history for a freshly opened page,
+pressure advance in force as an object field, file details (time,
+thumbnails, print time), `led.set`, z-tilt detection (K-865), a cap on
+an extrude-only move (K-856), a camera served by the daemon. Not
+verified: a real printer, a real phone or tablet, a real camera,
+Firefox, Safari, a screen reader.

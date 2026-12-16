@@ -712,6 +712,11 @@ again once the page is connected, or stop the printer at the machine
 (its power switch, or `ks estop` on the printer's computer). The stop
 is disabled only while the page must log in (the login form says so)
 and in a recording (below), never because the connection is down.
+On a touch screen the stop acts when your finger lifts off it, also
+for the tap that stops a scrolling page (a browser spends that tap on
+the scroll for every other button, so a first tap on Pause during a
+scroll may do nothing: tap again); a finger that rests on it or slides
+onto it sends nothing. Every tap is one stop request.
 
 Cancelling a job, deleting or replacing a file, excluding an object,
 turning all heaters off, and reconnecting, reloading the config,
@@ -879,6 +884,70 @@ like any console line. Esc leaves the line (a line recalled from the
 history with the Up arrow is dropped by the first Esc). Keys do nothing
 while you type in a field or a menu or question is open; the settings
 can turn them off.
+
+### On a phone
+
+Below 900 px wide the tabs are a bar at the bottom of the screen (the
+first four, then More) and each tab is one column of its panels, top to
+bottom as they stand on a wide screen. The top bar keeps the printer's
+name, its state (tap it for the machine) and the emergency stop; the
+heaters follow on a second row (tap one to set a target). Boxes that
+open from the top bar slide up from the bottom and never cover the bar
+or the stop. Tap a panel's title to fold it to its header (each browser
+remembers it per panel). In Edit layout a phone moves panels up and
+down the column with their arrows and adds or removes them; the grid
+itself (columns, rows, sizes) is arranged on a wider screen. Every
+button that acts on the printer is at least 44 px high on a touch
+screen; sliders are locked until you tap their lock (the setting
+"slider lock"); no swipe acts on the printer and the page does not
+reload when pulled down. A tap on a bed mesh point shows its height;
+a table wider than the screen scrolls inside its panel, with a shade
+at the edge that has more. On the narrowest phones (under 380 px) Edit
+layout is in the settings only.
+
+The first time the pages open, a note at the top says how tabs and
+panels work and where the stop is; "Got it" hides it for good in that
+browser.
+
+### A camera
+
+Add the Camera panel (Edit layout, Panels, Machine) and tap "Set the
+camera's address". Kiseki does not serve a camera: give the address of
+one on your network, for example a stream from mjpg-streamer
+(`http://192.168.1.20:8080/?action=stream`), a snapshot
+(`.../?action=snapshot`, refreshed every 2 s by default) or a video file
+the browser plays. Options: rotate, mirror, upside down, fill or whole
+picture, a label, when a picture counts as stalled. Limits:
+
+- only `http:` and `https:` addresses; on a page opened over https an
+  http camera is blocked by the browser (the panel says so);
+- your printer's login (the cookie a browser keeps after you enter the
+  token) never goes to a camera unless you allow it. Every camera is
+  loaded without cookies, which works only if the camera allows other
+  pages to show it (a CORS header, `Access-Control-Allow-Origin`). If it
+  does not, the panel says so and offers to load it the plain way. Then
+  the browser sends the login cookie if the camera is on the printer's
+  own address (another port included), and also if a camera elsewhere
+  redirects to the printer's address, which a page cannot find out
+  beforehand: tick it only for a camera you trust. A camera behind the
+  same address and port as the page (a path such as `/webcam/` through
+  a proxy) always gets the cookie, so the panel waits for that choice.
+  Without a token (no login) there is no cookie and every camera loads
+  as it is;
+- the address is kept in this browser's layout; the choice to load an
+  address the plain way is kept in this browser only, never in a layout,
+  so a layout file someone gives you cannot make it; exporting a layout
+  drops a user name and password written in the address;
+- a snapshot or video shows the time of its last frame and "Stalled"
+  when none came for the stall time; a snapshot camera that stops
+  answering keeps its last picture with its time, marked stalled, and is
+  tried again (less often the longer it fails, at least every 30 s) until
+  it answers; a stream shows when it started (the browser does not
+  report a stream's frames): if it freezes, Retry; a camera whose first
+  picture does not come within the stall time is shown as failed, with
+  the reason when the panel can tell (no answer, or no CORS header);
+- nothing is fetched while the page is hidden or the panel is off screen
+  or folded.
 
 ## Calibrating the eddy probe
 

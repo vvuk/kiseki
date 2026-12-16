@@ -553,6 +553,22 @@ dialog, sheet):
   modal and set nothing on `<body>`;
 - independently, `.estop` has `pointer-events: auto`, so it takes the
   click even under a `<body>` set to none.
+- a touch or pen press on the stop acts on a `pointerup` and swallows
+  the one `click` that may follow it, because a browser spends a tap
+  that stops a momentum scroll and sends that tap no `click`
+  (`shell/stop-press.ts`, the `stopPress` action, also on the
+  calibration page's Emergency stop; proposal section 3, "The stop's
+  press"). Each contact that went down on the stop is kept by pointer
+  id with the stop's rectangle at that down; its up (seen on the
+  window, wherever it is delivered) sends when it is within 16 px
+  (`SLOP_PX`) of that rectangle or of the stop's rectangle at the up;
+  farther away, on `pointercancel`, or an up without a down on the stop
+  sends nothing. Several contacts on the stop are one press: the first
+  to lift near it sends, the others then send nothing. Mouse and
+  keyboard keep the `click` (a mouse `pointerdown` ends the swallow
+  window); a held Enter or Space does not repeat. Only the stops have
+  this rule: any other control's first tap during a fling may be lost,
+  which is safe.
 
 jsdom cannot see any of this (no hit testing). `scripts/estop-check.mjs`
 checks it in Chromium at 1440 and 390 px: menu open, one click on the
@@ -590,7 +606,17 @@ the slider lock: locked, a tap, a drag and a drag from the lock button
 send nothing; a tap on the thumb that changes nothing, then 6 s:
 locked again. It checks that no panel title is cut on the default
 Dashboard while printing (1440 and 1280 px, both schemes) and for
-every panel type alone at its minimum size; screenshots.
+every panel type alone at its minimum size; screenshots. Stage 5
+added: with touch at 390 px, the questions inside bottom sheets (the
+Machine sheet's Reconnect, the heater sheet's All off, the layout file
+box's two Restore questions) get a double tap, a tap after the guard and
+a held Enter; "Leave edit mode" with unsaved changes (the edit bar's
+Cancel at 1440 and 390 px, and the edit-bar-failed box's button with the
+chunk blocked) is not taken by a double press; the camera's plain-load
+choice (a checkbox, one step: on the page's own origin while the daemon
+asks for logins, which the check answers for the page, and after a
+failed anonymous load from another host) double clicked and double
+tapped is chosen once, and the second press acts on nothing.
 
 (Without `--require-token` and `TOKEN` the log-out section is skipped.
 `layout-check.mjs` does not log in: run it against a daemon without
@@ -894,6 +920,77 @@ record over an open API link (no Recording, one click one `estop`).
 `auth-tabs.test.ts` one `/api/auth` at a time, its time limit, and the
 re-ask from another tab, on showing and by the poll. Under vitest the Tailwind plugin
 is off (the tests need no styles).
+
+### Phone and camera (stage 5)
+
+Below 900 px (`Grid.svelte` one column, `PanelFrame.svelte` with
+`phone`): reading order, a type's phone height (`PanelDef.phone`,
+`PHONE` in `registry.ts`: `fill` px or `cap` px), a tap on the title
+folds a panel (`panels/collapse.svelte.ts`, `localStorage`
+`kiseki.collapsed`), edit mode moves panels with up and down
+(`movePanelInOrder`). `Popout.svelte` is a bottom sheet there. On a
+coarse pointer `--control-h` is 44 px and the panels' buttons, the jog
+pad and the stop are 44 px; a table that scrolls inside a panel sits in
+a `.scroll-cue` region (`styles/app.css`: an edge shade where more lies
+beyond). The Camera panel is `panels/camera/CameraPanel.svelte` with
+its rules in `camera.ts` (addresses, kinds, options, `loadRule`: when
+the printer's login cookie could reach the camera and how it is kept
+from it, `stripCameraSecrets` for exports). Every camera off the page's
+origin loads with `crossorigin="anonymous"` (no cookie, also after a
+redirect); a plain load only by the user's choice, kept in this browser
+(`panels/camera/choice.svelte.ts`, `kiseki.camera-plain`), never in
+the layout; the settings form's box belongs to the address in the field
+(a changed address shows its own choice, so a tick never carries over). A danger button is `--danger-text` on `--danger-bg` with a
+`--fault` border (`styles/theme.css`); only an emergency stop wears
+`--estop` filled. The proposal's section 20 has the details.
+
+Code the first paint does not need is loaded on demand: a panel type
+with `load` in `registry.ts`, and the shell's parts in
+`shell/chunk.ts` shown through `shell/Lazy.svelte` ("Loading …" when
+slow, Retry and Reload on a failed import). Nothing safety- or
+data-relevant lives in such a part: while the edit bar's chunk is
+missing the grid stays locked and its box says Leave edit mode (asked
+with unsaved changes); the leave-page guard is in
+`routes/TabPage.svelte`. Keep the main chunk under
+500 kB (`npm run build` prints it). `cn` (`lib/utils.ts`) joins classes
+without merging them: a `ui/` component's own classes and the ones
+passed to it must not set the same property. The first-run hint is
+`shell/FirstRun.svelte` (`kiseki.hint`).
+
+`node scripts/phone-check.mjs URL OUTDIR [dark|light]` (a daemon without
+`--require-token`; `SIZES=320,390` to narrow): every shown tab at 320,
+360, 390, 430 px and 740x360 with touch emulation: no sideways scroll,
+the stop on screen, at least 44 px and under its own centre; panel
+buttons under 44 px are listed; every top bar and banner button's hit
+area at least 44 px (fails); then faulted (one stop press) at each size:
+the fault banner compact and expanded at most a quarter of the window,
+Recover 44 px, the content height printed; screenshots.
+`node scripts/fling-case.mjs URL` (also run by `estop-check.mjs`): the
+stop tapped during a real touch fling at five sizes and four instants
+at its centre (one each), and lifting 3, 6 and 10 px off an edge (one
+each) and 40 px off it (none).
+`node scripts/camera-fixture.mjs [PORT]` serves a stream
+(`/stream`), snapshots (`/snapshot.png`), one that stalls
+(`/stall/snapshot.png`), one that answers 500 while `/_flaky?down=1`
+(`/flaky/snapshot.png`), a 302 to `?to=` (`/redir`, `/nocors/redir`)
+and both without CORS (`/nocors/...`) on
+127.0.0.1 and ::1, and logs every request (`/_log`, `/_log?clear`).
+`TOKEN=... node scripts/camera-check.mjs http://localhost:PORT/
+http://127.0.0.1:CAMPORT OUTDIR` (a daemon with `--require-token
+--allow-origin http://localhost:PORT`, the fixture running) checks the
+Camera's states and load rules: the page as `localhost`, the camera as
+`127.0.0.1` is another host and as `localhost:CAMPORT` the printer's
+own host on another port; no request to the camera carries a `Cookie`
+or `Authorization` header unless the user's choice allows the cookie,
+also through redirects to the printer's host and to the page's origin
+(the browser's own request headers); a failing snapshot recovers;
+nothing is fetched while folded, hidden or off screen.
+`node scripts/a11y-check.mjs URL` (a daemon without `--require-token`,
+its own data directory: it starts and cancels a job) runs axe-core over
+every tab idle and printing, both schemes, 1440 and 390 px, and each
+box and edit mode, and prints the violations by rule; not part of
+`check-web.sh`. `estop-check.mjs` and `layout-check.mjs` have phone
+cases (see their headers).
 
 `npm run shots -- URL OUTDIR` takes screenshots at desktop, laptop and
 phone sizes in both schemes and reports console errors (needs a Chromium;

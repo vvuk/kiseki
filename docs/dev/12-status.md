@@ -346,6 +346,22 @@ run on hardware.
   densities). Component tests and the browser checks against `--sim`
   daemons and a replay; not viewed on a real printer. The proposal's
   section 19.
+  Stage 5 (K-848) is built on its own branch (`web-ui-s5`, stacked on
+  `web-ui-s4`), not landed: the phone pass of the shell, the grid and
+  every panel (compact top bar, 44 px stop and controls on touch, safe
+  areas, one column with phone heights, fold, up and down in edit mode,
+  bottom sheets, tap readouts, tables scrolling inside), the Camera
+  panel (an address the user gives, loaded without cookies; a plain
+  load only by the user's choice in that browser, never from a layout;
+  a failing snapshot camera retried with a backoff), the main chunk under
+  500 kB (K-852), an accessibility pass (axe-core) and a consistency
+  pass, a first-run hint; its fix round: the stop acts on a touch
+  press's own pointerup (a tap that stops a fling), danger buttons and
+  Recover no longer in the stop's red, 44 px top bar and banner targets,
+  a compact fault banner on small screens, edit mode locked while the
+  edit bar's chunk is missing. Viewed with phone emulation in Chromium
+  against `--sim` daemons; not on a real phone, camera, Firefox or
+  Safari. The proposal's section 20.
 
 * **Driver table**. All four slices are
   built: the `socket-modules` build option from the steppers' socket
