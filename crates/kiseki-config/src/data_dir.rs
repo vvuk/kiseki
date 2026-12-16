@@ -13,8 +13,10 @@
 //! * `fw-target/`: the cargo target directory of a release package's
 //!   firmware builds;
 //! * `files/`: the print files, shared by every printer (`ks-printer`);
-//! * `<printer>/`: one printer's state (API tokens, the emergency-stop
-//!   latch, the job journal, firmware upload staging).
+//! * `state/<printer>/`: one printer's state (API tokens, the
+//!   emergency-stop latch, the job journal, firmware upload staging; user
+//!   decision 2026-12-15, K-861: under `state/`, so no printer name can
+//!   collide with the directories above).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -29,29 +31,29 @@ pub const FIRMWARE_BUILDS: &str = "firmware-builds";
 /// A release package's firmware cargo target directory.
 pub const FW_TARGET: &str = "fw-target";
 
+/// The printers' state directories.
+pub const STATE: &str = "state";
+
 /// The directory of the printer `printer`'s state in the data directory
-/// `root`; refused for a name the data directory uses itself ([`FILES`],
-/// [`FIRMWARE_BUILDS`], [`FW_TARGET`]: its tokens would land among the
-/// print files) or one that is not a plain directory name.
+/// `root`: `root/state/<printer>`; refused for a name that is not a
+/// directory name at all (empty, `.`, `..`, a slash).
 pub fn printer_dir(root: &Path, printer: &str) -> Result<PathBuf, String> {
-    // Case-insensitive: `Files.kdl` on a case-insensitive file system
-    // would share `files/`.
-    if [FILES, FIRMWARE_BUILDS, FW_TARGET]
-        .iter()
-        .any(|r| r.eq_ignore_ascii_case(printer))
-    {
-        return Err(format!(
-            "the printer name `{printer}` (the config file's name) is used by the data \
-             directory {} itself: rename the config file",
-            root.display()
-        ));
-    }
-    if printer.is_empty() || printer.starts_with('.') || printer.contains(['/', '\\']) {
+    if matches!(printer, "" | "." | "..") || printer.contains(['/', '\\']) {
         return Err(format!(
             "the printer name `{printer}` (the config file's name) is not a directory name"
         ));
     }
-    Ok(root.join(printer))
+    Ok(root.join(STATE).join(printer))
+}
+
+/// Where earlier layouts kept the printer `printer`'s state in the data
+/// directory `root`, newest first: `root/<printer>` (K-853, and every
+/// default data directory before it) and `root` itself (`--data` naming
+/// the printer's own directory, before K-853). An emergency-stop latch in
+/// either still counts as set (`ks-printer`).
+pub fn old_printer_dirs(root: &Path, printer: &str) -> Result<[PathBuf; 2], String> {
+    printer_dir(root, printer)?;
+    Ok([root.join(printer), root.to_path_buf()])
 }
 
 /// The data directory of this process's environment.
@@ -176,22 +178,29 @@ mod tests {
     }
 
     #[test]
-    fn a_printer_may_not_take_a_name_of_the_data_directory() {
+    fn a_printer_state_is_under_state_and_any_directory_name_is_taken() {
         let root = Path::new("/d");
-        assert_eq!(printer_dir(root, "ender3"), Ok(PathBuf::from("/d/ender3")));
-        for bad in [
-            FILES,
-            FIRMWARE_BUILDS,
-            FW_TARGET,
-            "Files",
-            "FW-Target",
-            "",
-            ".",
-            "..",
-            "a/b",
-        ] {
-            assert!(printer_dir(root, bad).is_err(), "{bad}");
+        assert_eq!(
+            printer_dir(root, "ender3"),
+            Ok(PathBuf::from("/d/state/ender3"))
+        );
+        // The names of the shared directories are printer names like any
+        // other (K-861): they cannot collide under `state/`.
+        for name in [FILES, FIRMWARE_BUILDS, FW_TARGET, STATE, "Files", ".hidden"] {
+            assert_eq!(
+                printer_dir(root, name),
+                Ok(root.join("state").join(name)),
+                "{name}"
+            );
         }
+        for bad in ["", ".", "..", "a/b", "a\\b"] {
+            assert!(printer_dir(root, bad).is_err(), "{bad}");
+            assert!(old_printer_dirs(root, bad).is_err(), "{bad}");
+        }
+        assert_eq!(
+            old_printer_dirs(root, "ender3"),
+            Ok([PathBuf::from("/d/ender3"), PathBuf::from("/d")])
+        );
     }
 
     #[test]

@@ -105,7 +105,7 @@ commands, `ks-printer serve --help` the daemon's options grouped, and
 | `--static DIR` | the built web pages | `web/dist` |
 | `--no-telemetry` | no telemetry: no sampler, no Monitor page feed | on |
 | `--telemetry-history-mb N` | memory for the Monitor page's history, MB (4 to 1024; not with `--no-listen`, which serves no Monitor page) | 32 |
-| `--data DIR` | the [data directory](01-getting-started.md#the-data-directory): print files in `DIR/files/` (shared by every printer), this printer's tokens, latch and job journal in `DIR/<printer>/` | `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else `~/.local/share/kiseki` |
+| `--data DIR` | the [data directory](01-getting-started.md#the-data-directory): print files in `DIR/files/` (shared by every printer), this printer's tokens, latch and job journal in `DIR/state/<printer>/` | `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else `~/.local/share/kiseki` |
 | `--no-rt` | do not ask for real-time thread priority | asked for |
 
 The simulation options and the remaining G-code options are the same as
@@ -1174,7 +1174,7 @@ ks-printer token list --config printer.kdl          # names only
 ks-printer token remove --config printer.kdl laptop
 ```
 
-The tokens are in `<printer>/tokens` in the data directory (`--data`,
+The tokens are in `state/<printer>/tokens` in the data directory (`--data`,
 default `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else
 `~/.local/share/kiseki`; `<printer>` is the config file's name), one `NAME TOKEN` per line, mode
 0600. The commands work whether or not the daemon runs, and take a lock,

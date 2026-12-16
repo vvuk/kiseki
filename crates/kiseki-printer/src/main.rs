@@ -55,7 +55,7 @@
 //!   opens the port); anyone who can reach the port, or any page a
 //!   browser on the network opens, controls the printer.
 //! * `token add NAME | list | remove NAME`: the token file
-//!   `<data>/<printer>/tokens` (mode 0600), whether or not the daemon runs; `add`
+//!   `<data>/state/<printer>/tokens` (mode 0600), whether or not the daemon runs; `add`
 //!   prints the new token once. A running daemon reads the file again
 //!   within a second (or at SIGHUP) and closes the connections of a
 //!   removed token.
@@ -75,12 +75,13 @@
 //!   `kiseki_config::data_dir`, user decision 2026-12-15). The print files
 //!   are in `DIR/files/`, shared by every printer (uploads: `PUT
 //!   /api/files/NAME` on the TCP port); the printer's state is in
-//!   `DIR/<printer>/`: the tokens, the latch, the firmware upload staging
-//!   and the job journal `job.json` (`job-sim.json` with `--sim`): a job
-//!   the daemon was stopped in is reported `interrupted` at the next
-//!   start, never resumed. A relative `DIR` is made absolute. A latch
-//!   file of the layout before K-853 (`DIR/estop-latched[-sim]`) counts
-//!   as set ([`carry_old_latch`]).
+//!   `DIR/state/<printer>/` (K-861): the tokens, the latch, the firmware
+//!   upload staging and the job journal `job.json` (`job-sim.json` with
+//!   `--sim`): a job the daemon was stopped in is reported `interrupted`
+//!   at the next start, never resumed. A relative `DIR` is made absolute.
+//!   A latch file of an earlier layout (`DIR/<printer>/estop-latched[-sim]`
+//!   or `DIR/estop-latched[-sim]`) counts as set ([`carry_old_latch`]); a
+//!   token file there is reported, not used.
 //! * `--telemetry` (one-shots only, with `--listen`): the monitor's feed
 //!   on the one-shot's port, for `ks monitor` (the daemon has it
 //!   by default).
@@ -577,7 +578,7 @@ fn printer_name(config: &std::path::Path) -> String {
         .to_string()
 }
 
-/// `token add|list|remove`: on `<data>/<printer>/tokens`, the daemon's
+/// `token add|list|remove`: on `<data>/state/<printer>/tokens`, the daemon's
 /// (`--data`, else the default data directory). The config itself is not
 /// loaded.
 fn token_cmd(o: &Opts, verb: &TokenCmd) -> i32 {
@@ -586,8 +587,12 @@ fn token_cmd(o: &Opts, verb: &TokenCmd) -> i32 {
         .data
         .clone()
         .map_or_else(kiseki_config::data_dir, kiseki_config::data_dir::absolute);
-    let path = match state_dir(&root, &printer_name(&o.config)) {
-        Ok(d) => auth::token_file(&d),
+    let printer = printer_name(&o.config);
+    let path = match state_dir(&root, &printer) {
+        Ok(d) => {
+            warn_old_tokens(&root, &printer, &d);
+            auth::token_file(&d)
+        }
         Err(e) => {
             error_line(&format!("ks-printer: {e}"));
             return oneshot::EXIT_FAILED;
@@ -636,7 +641,7 @@ fn token_required(listen: &str, require: bool) -> bool {
 }
 
 /// The directory of one printer's state (tokens, latch, job journal,
-/// firmware staging) in the data directory `root`
+/// firmware staging) in the data directory `root`: `root/state/<printer>`
 /// ([`kiseki_config::data_dir::printer_dir`]).
 fn state_dir(root: &std::path::Path, printer: &str) -> Result<PathBuf, String> {
     kiseki_config::data_dir::printer_dir(root, printer)
@@ -763,12 +768,16 @@ fn run(o: Opts) -> Result<i32, String> {
     // chosen (`$KISEKI_DATA`, `$XDG_DATA_HOME/kiseki`, `$HOME/...`), since
     // a daemon under the systemd user manager may see less of the
     // environment than this shell.
+    // The latch of the earlier layouts in each counts as well
+    // (`<root>/<printer>/`, `<root>/`; [`carry_old_latch`]).
     if private && !o.sim {
         for root in kiseki_config::data_dir::candidates() {
-            let latch = latch_file(&state_dir(&root, &printer)?, false);
-            if let Err(e) = oneshot::check_persisted_latch(&latch) {
-                error_line(&format!("ks-printer: {e}"));
-                return Ok(oneshot::EXIT_NOT_READY);
+            let old = kiseki_config::data_dir::old_printer_dirs(&root, &printer)?;
+            for dir in std::iter::once(state_dir(&root, &printer)?).chain(old) {
+                if let Err(e) = oneshot::check_persisted_latch(&latch_file(&dir, false)) {
+                    error_line(&format!("ks-printer: {e}"));
+                    return Ok(oneshot::EXIT_NOT_READY);
+                }
             }
         }
     }
@@ -781,12 +790,14 @@ fn run(o: Opts) -> Result<i32, String> {
     };
     let data = state_dir(&root, &printer)?;
     if !private {
-        // A latch of the layout before K-853 (`--data` named the printer's
-        // own directory) counts as set.
-        if let Err(e) = carry_old_latch(&root, &data, o.sim) {
+        // A latch of an earlier layout (`<root>/<printer>/`, K-853;
+        // `<root>/`, `--data` naming the printer's own directory before it)
+        // counts as set.
+        if let Err(e) = carry_old_latch(&root, &printer, &data, o.sim) {
             error_line(&format!("ks-printer: {e}"));
             return Ok(oneshot::EXIT_FAILED);
         }
+        warn_old_tokens(&root, &printer, &data);
     }
     let gcode_dir = files_dir(&root);
     for d in [&gcode_dir, &data] {
@@ -1421,55 +1432,87 @@ fn panic_in_thread(name: &str) {
         .map(std::thread::JoinHandle::join);
 }
 
-/// A latch file of the layout before K-853 at `root/estop-latched[-sim]`
-/// (when `--data` named the printer's own directory) counts as set: its
-/// reason, with where it is, is written to the printer's latch file in
-/// `data` when that has none, so the daemon comes up latched. It is never
-/// removed here, so the daemon comes up latched on every start until the
-/// user clears or moves it (told on stderr). `Err` only when the latch
-/// cannot be written (the run must not start unlatched).
+/// A latch file of an earlier layout counts as set
+/// ([`kiseki_config::data_dir::old_printer_dirs`]): `root/<printer>/`
+/// (K-853, and every default data directory before it) and
+/// `root/estop-latched[-sim]` (when `--data` named the printer's own
+/// directory, before K-853). Its reason, with where it is, is written to
+/// the printer's latch file in `data` when that has none, so the daemon
+/// comes up latched. It is never removed here, so the daemon comes up
+/// latched on every start until the user clears or moves it (told on
+/// stderr). `Err` only when the latch cannot be written (the run must not
+/// start unlatched).
 fn carry_old_latch(
     root: &std::path::Path,
+    printer: &str,
     data: &std::path::Path,
     sim: bool,
 ) -> Result<(), String> {
-    let old = latch_file(root, sim);
-    if std::fs::symlink_metadata(&old).is_err() {
-        return Ok(());
-    }
-    let why = match std::fs::read_to_string(&old) {
-        Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
-        Ok(_) => "emergency stop".to_string(),
-        Err(e) => format!("unreadable ({e}), assumed latched"),
-    };
     let new = latch_file(data, sim);
-    warn_line(&format!(
-        "ks-printer: an emergency-stop latch of the old layout is set ({}: {why}): \
-         the printer comes up latched; once the stop is dealt with, remove that file \
-         (or move it to {}) and run `ks recover`",
-        old.display(),
-        new.display()
-    ));
-    if std::fs::symlink_metadata(&new).is_ok() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(data)
-        .and_then(|()| {
-            std::fs::write(
-                &new,
+    for dir in kiseki_config::data_dir::old_printer_dirs(root, printer)? {
+        let old = latch_file(&dir, sim);
+        if std::fs::symlink_metadata(&old).is_err() {
+            continue;
+        }
+        let why = match std::fs::read_to_string(&old) {
+            Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
+            Ok(_) => "emergency stop".to_string(),
+            Err(e) => format!("unreadable ({e}), assumed latched"),
+        };
+        warn_line(&format!(
+            "ks-printer: an emergency-stop latch of the old layout is set ({}: {why}): \
+             the printer comes up latched; once the stop is dealt with, remove that file \
+             (or move it to {}) and run `ks recover`",
+            old.display(),
+            new.display()
+        ));
+        if std::fs::symlink_metadata(&new).is_ok() {
+            continue;
+        }
+        std::fs::create_dir_all(data)
+            .and_then(|()| {
+                std::fs::write(
+                    &new,
+                    format!(
+                        "{why} (old-layout latch file {}: remove it)\n",
+                        old.display()
+                    ),
+                )
+            })
+            .map_err(|e| {
                 format!(
-                    "{why} (old-layout latch file {}: remove it)\n",
+                    "{}: {e}: the old-layout latch {} could not be carried",
+                    new.display(),
                     old.display()
-                ),
-            )
-        })
-        .map_err(|e| {
-            format!(
-                "{}: {e}: the old-layout latch {} could not be carried",
-                new.display(),
-                old.display()
-            )
-        })
+                )
+            })?;
+    }
+    Ok(())
+}
+
+/// A token file of an earlier layout (as [`carry_old_latch`]) while the
+/// printer's own has none: a warning naming both, so a daemon that now
+/// refuses for lack of a token, or a `token list` that shows none, says
+/// why. The file is not moved (it holds secrets; the user moves it).
+fn warn_old_tokens(root: &std::path::Path, printer: &str, data: &std::path::Path) {
+    let new = kiseki_printer::auth::token_file(data);
+    if std::fs::symlink_metadata(&new).is_ok() {
+        return;
+    }
+    let Ok(dirs) = kiseki_config::data_dir::old_printer_dirs(root, printer) else {
+        return;
+    };
+    for dir in dirs {
+        let old = kiseki_printer::auth::token_file(&dir);
+        if std::fs::symlink_metadata(&old).is_ok() {
+            warn_line(&format!(
+                "ks-printer: API tokens of the old layout in {} are not used: \
+                 move the file to {} to keep them",
+                old.display(),
+                new.display()
+            ));
+        }
+    }
 }
 
 /// The latch file in the data directory: the simulator keeps its own, so

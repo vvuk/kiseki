@@ -286,22 +286,22 @@ places.
 | path | contents |
 |---|---|
 | `files/` | the print files, shared by every printer (uploads land here) |
-| `<printer>/` | one printer's state, named after its config file: API tokens, the emergency-stop latch, the job journal, firmware upload staging |
+| `state/<printer>/` | one printer's state, named after its config file: API tokens, the emergency-stop latch, the job journal, firmware upload staging |
 | `firmware-builds/` | made by a release package's `ks-fw`: every image it builds, kept for a later flash, one directory per release |
 | `fw-target/` | a release package's firmware build cache (cargo's target directory); a checkout keeps `fw/target/` |
 
-A printer whose config file is named `files.kdl`, `firmware-builds.kdl`
-or `fw-target.kdl` would share a directory with the data directory's own,
-so `ks-printer` refuses it: rename the config.
-
-Nothing is moved from where older versions kept these (`<printer>/gcode/`,
-a package's `builds/` and `fw/target/`); move print files into `files/`
-by hand if you want them. One exception keeps a stop: before this,
-`--data DIR` named the printer's own directory, so an older daemon run
-with `--data DIR` kept its latch at `DIR/estop-latched` (`-sim` for the
-simulator). A daemon started with `--data DIR` that finds that file comes
-up latched and says so on every start until you delete the old file (or
-move it into `DIR/<printer>/`) and run `ks recover`.
+Nothing is moved from where older versions kept these (`<printer>/` for
+the state, `<printer>/gcode/`, a package's `builds/` and `fw/target/`);
+move print files into `files/`, and a `tokens` file into
+`state/<printer>/`, by hand if you want them (the daemon and `ks-printer
+token` warn when they see an old `tokens` file and the new place has
+none). One exception keeps a stop: an older daemon kept its
+emergency-stop latch at `<printer>/estop-latched` in the data directory,
+or at `DIR/estop-latched` when it ran with `--data DIR` (`-sim` for the
+simulator). A daemon that finds a latch at either place comes up latched
+and says so on every start until you delete the old file (or move it
+into `state/<printer>/`) and run `ks recover`; a one-shot on real devices
+refuses on it as on the current one.
 
 ## Where things are
 

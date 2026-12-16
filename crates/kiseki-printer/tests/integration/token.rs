@@ -659,9 +659,9 @@ fn the_token_verbs_of_the_binary() {
     assert!(t.bytes().all(|c| c.is_ascii_hexdigit()));
     assert!(err.contains("shown only now"), "{err}");
     assert!(!err.contains(t), "the token is on stdout only");
-    // `--data` is the data directory: the printer's state is in a
-    // directory of the config's name, the print files beside it.
-    let file = auth::token_file(&data.join("ender3-skr-mini-test-fixture"));
+    // `--data` is the data directory: the printer's state is in
+    // `state/<config's name>` (K-861), the print files in `files/`.
+    let file = auth::token_file(&data.join("state/ender3-skr-mini-test-fixture"));
     let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "{mode:o}");
     let (code, out, _) = run(&["token", "list"]);
@@ -677,6 +677,18 @@ fn the_token_verbs_of_the_binary() {
     assert_eq!((code, out.as_str()), (0, ""));
     let (code, _, err) = run(&["token", "remove", "phone"]);
     assert_eq!(code, 1, "{err}");
+    // A token file of the layout before K-861 (`<data>/<printer>/`) is
+    // not used, but named (here and by the daemon below) while the new
+    // place has none.
+    let old = auth::token_file(&data.join("ender3-skr-mini-test-fixture"));
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::rename(&file, &old).unwrap();
+    let (code, out, err) = run(&["token", "list"]);
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    assert!(
+        err.contains("old layout") && err.contains(old.to_str().unwrap()),
+        "{err}"
+    );
     // No token: an exposed daemon does not start (nothing is brought up).
     let sock = b.join("d.sock");
     let (code, _, err) = run(&[
@@ -692,6 +704,7 @@ fn the_token_verbs_of_the_binary() {
             && err.contains("token add --config CONFIG NAME"),
         "{err}"
     );
+    assert!(err.contains(old.to_str().unwrap()), "{err}");
     assert!(!sock.exists());
     std::fs::remove_dir_all(&b).unwrap();
 }
@@ -703,9 +716,9 @@ fn the_token_verbs_of_the_binary() {
 fn a_token_file_error_reaches_stderr() {
     let b = base("stderr");
     let data = b.join("data");
-    // `--data` is the data directory: the printer's state is in a
-    // directory of the config's name, the print files beside it.
-    let file = auth::token_file(&data.join("ender3-skr-mini-test-fixture"));
+    // `--data` is the data directory: the printer's state is in
+    // `state/<config's name>` (K-861), the print files in `files/`.
+    let file = auth::token_file(&data.join("state/ender3-skr-mini-test-fixture"));
     auth::add(&file, "phone").unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let sock = b.join("d.sock");

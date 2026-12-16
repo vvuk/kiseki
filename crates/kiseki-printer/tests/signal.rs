@@ -224,7 +224,7 @@ fn a_panic_in_the_daemon_shutdown_halts_and_exits_70() {
     assert_eq!(code.unwrap().code(), Some(70), "{err}");
     assert!(err.contains("thread `main` failed; halting"), "{err}");
     assert!(
-        data.join("ender3-skr-mini-test-fixture/estop-latched-sim")
+        data.join("state/ender3-skr-mini-test-fixture/estop-latched-sim")
             .exists(),
         "no latch\n{err}"
     );

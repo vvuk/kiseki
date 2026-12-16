@@ -910,7 +910,7 @@ fn a_real_one_shot_refuses_on_the_persisted_latch() {
         c.env("HOME", &home.0).env_remove("XDG_DATA_HOME");
         c
     };
-    let dir = xdg.0.join("kiseki/ender3-skr-mini-test-fixture");
+    let dir = xdg.0.join("kiseki/state/ender3-skr-mini-test-fixture");
     std::fs::create_dir_all(&dir).unwrap();
     let latch = dir.join("estop-latched");
     std::fs::write(&latch, "estop from the API\n").unwrap();
@@ -950,7 +950,7 @@ fn a_real_one_shot_refuses_on_the_persisted_latch() {
 
     // `KISEKI_DATA` names the data directory, over `XDG_DATA_HOME` (K-853).
     let kd = Dir::new("latch-k");
-    let kdir = kd.0.join("ender3-skr-mini-test-fixture");
+    let kdir = kd.0.join("state/ender3-skr-mini-test-fixture");
     std::fs::create_dir_all(&kdir).unwrap();
     std::fs::write(kdir.join("estop-latched"), "estop\n").unwrap();
     let o = cmd(&tmp, &rt, &["exec", "M105"])
@@ -969,7 +969,7 @@ fn a_real_one_shot_refuses_on_the_persisted_latch() {
     // `$HOME/.local/share/kiseki`; a shell with either set still refuses.
     let hdir = home
         .0
-        .join(".local/share/kiseki/ender3-skr-mini-test-fixture");
+        .join(".local/share/kiseki/state/ender3-skr-mini-test-fixture");
     std::fs::create_dir_all(&hdir).unwrap();
     std::fs::write(hdir.join("estop-latched"), "estop\n").unwrap();
     for (var, val) in [("KISEKI_DATA", &kd.0), ("XDG_DATA_HOME", &xdg.0)] {
@@ -998,11 +998,63 @@ fn a_real_one_shot_refuses_on_the_persisted_latch() {
     );
 }
 
-/// Review finding 2: before K-853 `--data DIR` named the printer's own
-/// directory, so a daemon kept its latch at `DIR/estop-latched[-sim]`. A
-/// run with `--data DIR` counts that file as set: it comes up latched
-/// (the latch is carried to `DIR/<printer>/`), says where the old file is,
-/// and never removes it.
+/// A one-shot on real devices without `--data` also refuses on a latch
+/// of an earlier layout in every candidate data directory (K-861):
+/// `<root>/<printer>/estop-latched` (K-853, and the defaults before it)
+/// and `<root>/estop-latched` (`--data` naming the printer's own directory
+/// before K-853). It never changes the file.
+#[test]
+fn a_real_one_shot_refuses_on_a_latch_of_an_old_layout() {
+    let (tmp, rt, kd, xdg, home) = (
+        Dir::new("oldl1-t"),
+        Dir::new("oldl1-r"),
+        Dir::new("oldl1-k"),
+        Dir::new("oldl1-x"),
+        Dir::new("oldl1-h"),
+    );
+    let roots = [
+        kd.0.clone(),
+        xdg.0.join("kiseki"),
+        home.0.join(".local/share/kiseki"),
+    ];
+    for root in &roots {
+        for old in [
+            root.join("ender3-skr-mini-test-fixture/estop-latched"),
+            root.join("estop-latched"),
+        ] {
+            std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+            std::fs::write(&old, "old stop\n").unwrap();
+            let o = cmd(&tmp, &rt, &["exec", "M105"])
+                .env("KISEKI_DATA", &kd.0)
+                .env("XDG_DATA_HOME", &xdg.0)
+                .env("HOME", &home.0)
+                .output()
+                .unwrap();
+            let t = text(&o);
+            assert_eq!(o.status.code(), Some(3), "{}: {t}", old.display());
+            assert!(t.contains("emergency-stop latch"), "{t}");
+            assert!(t.contains(old.to_str().unwrap()), "{t}");
+            assert_eq!(std::fs::read_to_string(&old).unwrap(), "old stop\n");
+            std::fs::remove_file(&old).unwrap();
+        }
+    }
+    // None left: past the check.
+    let o = cmd(&tmp, &rt, &["exec", "M105"])
+        .env("KISEKI_DATA", &kd.0)
+        .env("XDG_DATA_HOME", &xdg.0)
+        .env("HOME", &home.0)
+        .output()
+        .unwrap();
+    assert!(!text(&o).contains("emergency-stop latch"), "{}", text(&o));
+    assert_eq!(tmp.entries(), Vec::<String>::new());
+}
+
+/// A latch of an earlier layout counts as set for a run with `--data DIR`
+/// (the daemon's case): `DIR/<printer>/estop-latched[-sim]` (K-853 and the
+/// defaults before it) and `DIR/estop-latched[-sim]` (before K-853
+/// `--data DIR` named the printer's own directory). The run comes up
+/// latched (the latch is carried to `DIR/state/<printer>/`), says where
+/// the old file is, and never removes it.
 #[test]
 fn a_latch_of_the_old_data_layout_counts_as_set() {
     let (tmp, rt, data) = (
@@ -1010,34 +1062,67 @@ fn a_latch_of_the_old_data_layout_counts_as_set() {
         Dir::new("oldlatch-r"),
         Dir::new("oldlatch-d"),
     );
-    let old = data.0.join("estop-latched-sim");
-    std::fs::write(&old, "estop from the API\n").unwrap();
     let d = data.0.to_str().unwrap();
-    let o = cmd(&tmp, &rt, &["--sim", "--data", d, "exec", "M105"])
-        .output()
-        .unwrap();
-    let t = text(&o);
-    assert_eq!(o.status.code(), Some(3), "{t}");
-    assert!(t.contains("faulted at start"), "{t}");
-    assert!(t.contains("old layout"), "{t}");
-    assert!(t.contains(old.to_str().unwrap()), "{t}");
-    assert_eq!(
-        std::fs::read_to_string(&old).unwrap(),
-        "estop from the API\n"
-    );
     let new = data
         .0
-        .join("ender3-skr-mini-test-fixture/estop-latched-sim");
-    let carried = std::fs::read_to_string(&new).unwrap();
-    assert!(carried.contains("estop from the API"), "{carried}");
+        .join("state/ender3-skr-mini-test-fixture/estop-latched-sim");
+    for old in [
+        data.0
+            .join("ender3-skr-mini-test-fixture/estop-latched-sim"),
+        data.0.join("estop-latched-sim"),
+    ] {
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, "estop from the API\n").unwrap();
+        let o = cmd(&tmp, &rt, &["--sim", "--data", d, "exec", "M105"])
+            .output()
+            .unwrap();
+        let t = text(&o);
+        assert_eq!(o.status.code(), Some(3), "{}: {t}", old.display());
+        assert!(t.contains("faulted at start"), "{t}");
+        assert!(t.contains("old layout"), "{t}");
+        assert!(t.contains(old.to_str().unwrap()), "{t}");
+        assert_eq!(
+            std::fs::read_to_string(&old).unwrap(),
+            "estop from the API\n"
+        );
+        let carried = std::fs::read_to_string(&new).unwrap();
+        assert!(carried.contains("estop from the API"), "{carried}");
+        assert!(carried.contains(old.to_str().unwrap()), "{carried}");
+        std::fs::remove_file(&old).unwrap();
+        std::fs::remove_file(&new).unwrap();
+    }
     // No old file: nothing carried, the run is not latched.
-    std::fs::remove_file(&old).unwrap();
-    std::fs::remove_file(&new).unwrap();
     let o = cmd(&tmp, &rt, &["--sim", "--data", d, "exec", "M105"])
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     assert!(!new.exists());
+}
+
+/// An old-layout latch that cannot be carried (here `DIR/state` is a
+/// file) refuses the start: it never runs unlatched, and the old file
+/// stays.
+#[test]
+fn an_old_latch_that_cannot_be_carried_refuses_the_start() {
+    let (tmp, rt, data) = (
+        Dir::new("oldlatch2-t"),
+        Dir::new("oldlatch2-r"),
+        Dir::new("oldlatch2-d"),
+    );
+    let old = data
+        .0
+        .join("ender3-skr-mini-test-fixture/estop-latched-sim");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "estop\n").unwrap();
+    std::fs::write(data.0.join("state"), "not a directory").unwrap();
+    let d = data.0.to_str().unwrap();
+    let o = cmd(&tmp, &rt, &["--sim", "--data", d, "exec", "M105"])
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{t}");
+    assert!(t.contains("could not be carried"), "{t}");
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "estop\n");
 }
 
 /// Delta review finding 2: a panic in a one-shot thread that is neither the
@@ -1091,7 +1176,7 @@ fn a_panic_in_any_oneshot_thread_halts_and_exits_70() {
         );
         assert!(
             data.0
-                .join("ender3-skr-mini-test-fixture/estop-latched-sim")
+                .join("state/ender3-skr-mini-test-fixture/estop-latched-sim")
                 .exists(),
             "{var}: no latch: {:?}\n{t}",
             data.entries()

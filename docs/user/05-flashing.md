@@ -597,7 +597,7 @@ whole, `413` past 128 MiB (counted on the bytes received, whatever the
 time; a second request for the request zip, `GET` or `HEAD`, is `429` too), `504` when `ks-fw` ran longer than 60 s (it is stopped), and `404`
 with code `unavailable` from a daemon that does not run from a release
 package (a checkout). The upload is staged in
-`<printer>/firmware-upload/` in the daemon's data directory and removed once `ks-fw` is done with it, and
+`state/<printer>/firmware-upload/` in the daemon's data directory and removed once `ks-fw` is done with it, and
 anything left there is removed when the daemon starts. The request is made
 from the config file as it is on disk now, not the config the daemon has
 loaded.

@@ -403,8 +403,12 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   `~/.local/share/kiseki`; ks-printer and ks-fw honour `KISEKI_DATA`
   (ks-moonraker: K-854). It holds `firmware-builds/`, a package's firmware cargo
   target `fw-target/`, the print files `files/` shared by all printers, and
-  per-printer state in `<printer>/`. Old locations are not migrated; the
-  installer carries only configs across upgrades.
+  per-printer state in `state/<printer>/` (user, 2026-12-15, K-861: moved
+  from `<printer>/`, so no printer name is refused for colliding with the
+  shared directories). Old locations are not migrated, except that an
+  emergency-stop latch at an earlier place (`<printer>/`, or `--data`'s
+  own directory) still counts as set; the installer carries only configs
+  across upgrades.
 - Firmware built on another machine (user, 2026-12-14, K-PLAN-23): plain
   files (`build-request` zip on the printer, images zip back, `import`) and
   through the daemon (`ks-fw build --printer <url>`). The printer config
