@@ -5162,6 +5162,7 @@ fn accel_cfg(test: &str, extra: &str) -> Result<PrinterConfig, Error> {
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards"), root().join("configs/sim")],
             include_dirs: vec![root().join("configs/sim")],
+            ..Default::default()
         },
     )
 }
@@ -5351,6 +5352,7 @@ fn lis2dw_cfg(test: &str, extra: &str) -> Result<PrinterConfig, Error> {
                 root().join("fw/test-configs/boards"),
             ],
             include_dirs: vec![root().join("configs/sim")],
+            ..Default::default()
         },
     )
 }

@@ -61,6 +61,7 @@ gcode-macro "SPIN" visible=#false group="test" {
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: vec![root().join("configs/printers")],
+            ..Default::default()
         },
     )
     .unwrap();

@@ -26,8 +26,10 @@ After=network.target
 Type=simple
 WorkingDirectory=%h/kiseki
 # A config in configs/printers/ finds its boards through ../boards. A config
-# kept outside the repository needs the board directory (and, for includes
-# not beside it, --include-dir):
+# kept outside the checkout needs the board directory (and, for includes
+# not beside it, --include-dir); programs of a release package search its
+# configs/ and configs/boards/ by themselves, so scripts/install.sh's unit
+# has neither:
 #   ExecStart=... ks-printer serve --config %h/printer/my-printer.kdl --board-dir %h/kiseki/configs/boards
 ExecStart=%h/kiseki/target/release/ks-printer serve --config configs/printers/my-printer.kdl
 # The data directory (print files, latch, tokens, saved firmware): the

@@ -21,6 +21,7 @@ fn opts() -> LoadOptions {
     LoadOptions {
         board_dirs: vec![root().join("configs/boards")],
         include_dirs: vec![root().join("configs/printers")],
+        ..Default::default()
     }
 }
 

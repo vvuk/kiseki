@@ -4,7 +4,8 @@
 
 //! Board and include search: `--board-dir` directories, the config's own
 //! directory, `boards/` beside it and `../boards/`; includes beside the
-//! including file, then `--include-dir`.
+//! including file, then `--include-dir`; a release package's `configs/`
+//! and `configs/boards/` last.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use kiseki_config::*;
@@ -366,4 +367,294 @@ fn a_config_copied_outside_the_repo_needs_board_dir() {
         .map_err(|e| e.to_string())
         .unwrap();
     assert_eq!(c.devices[0].board.id, SKR);
+}
+
+/// A release package laid out as `scripts/build-release-package.sh` makes
+/// it: `bin/ks-printer`, `fw/Cargo.toml`, `configs/boards/<SKR>`,
+/// `configs/printers/axes.kdl`. Returns its root as `package_root` finds it.
+fn package(d: &Path) -> PathBuf {
+    let pkg = d.join("kiseki");
+    std::fs::create_dir_all(pkg.join("bin")).unwrap();
+    std::fs::create_dir_all(pkg.join("fw")).unwrap();
+    std::fs::create_dir_all(pkg.join("configs/printers")).unwrap();
+    std::fs::write(pkg.join("bin/ks-printer"), "").unwrap();
+    std::fs::write(pkg.join("fw/Cargo.toml"), "").unwrap();
+    put_board(&pkg.join("configs/boards"), SKR);
+    std::fs::write(
+        pkg.join("configs/printers/axes.kdl"),
+        format!("format-version 1\n{AXES}"),
+    )
+    .unwrap();
+    let found = search::package_root(Some(&pkg.join("bin/ks-printer")));
+    assert_eq!(found.as_deref(), Some(pkg.as_path()));
+    pkg
+}
+
+fn with_package(pkg: &Path, board_dirs: Vec<PathBuf>, include_dirs: Vec<PathBuf>) -> LoadOptions {
+    LoadOptions {
+        board_dirs,
+        include_dirs,
+        package: Some(pkg.to_path_buf()),
+    }
+}
+
+/// A user's config elsewhere (`~/.config/kiseki/printer.kdl`) includes a
+/// shipped config by `printers/...` and names a shipped board, with no
+/// option: both come from the release package.
+#[test]
+fn a_release_package_supplies_includes_and_boards_with_no_option() {
+    let d = dir("package");
+    let pkg = package(&d);
+    let user = d.join("home/.config/kiseki");
+    std::fs::create_dir_all(&user).unwrap();
+    let cfg = user.join("printer.kdl");
+    std::fs::write(&cfg, config(SKR, "include \"printers/axes.kdl\"")).unwrap();
+    // Without the package nothing is found.
+    let e = first_error(PrinterConfig::load(&cfg, &none()));
+    assert!(e.contains("axes.kdl") && e.contains("not found"), "{e}");
+    let c = PrinterConfig::load(&cfg, &with_package(&pkg, vec![], vec![]))
+        .map_err(|e| e.to_string())
+        .unwrap();
+    let file = pkg.join(format!("configs/boards/{SKR}.board.kdl"));
+    assert_eq!(c.devices[0].board_file, file);
+    assert!(c.devices[0].board_in_package);
+    assert!(
+        c.summary().contains(&format!(
+            "board file: {} (the release package's)",
+            file.display()
+        )),
+        "{}",
+        c.summary()
+    );
+    // The board hash and the image build hash are those of the same board
+    // found anywhere else.
+    let other = load(&cfg, vec![root().join("configs/boards")]).map_err(|e| e.to_string());
+    assert!(other.is_err(), "the include still needs the package");
+    let elsewhere = PrinterConfig::load(
+        &cfg,
+        &with_package(&pkg, vec![root().join("configs/boards")], vec![]),
+    )
+    .map_err(|e| e.to_string())
+    .unwrap();
+    assert!(!elsewhere.devices[0].board_in_package);
+    assert_eq!(elsewhere.devices[0].board.hash(), c.devices[0].board.hash());
+    assert_eq!(elsewhere.expected_build(0), c.expected_build(0));
+    // A board named only in an included file is found there too, and the
+    // firmware view and the merged text search the same places.
+    let shipped = pkg.join("configs/printers/shipped.kdl");
+    std::fs::write(&shipped, config(SKR, "include \"axes.kdl\"")).unwrap();
+    std::fs::write(&cfg, "format-version 1\ninclude \"printers/shipped.kdl\"\n").unwrap();
+    let o = with_package(&pkg, vec![], vec![]);
+    let c = PrinterConfig::load(&cfg, &o)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(c.devices[0].board_file, file);
+    PrinterConfig::load_firmware(&cfg, &o)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    PrinterConfig::effective(&cfg, &o)
+        .map_err(|e| e.to_string())
+        .unwrap();
+}
+
+/// A symlink to the package's binary counts as the package on every
+/// platform (the path is resolved, as macOS's `current_exe` does not);
+/// a copy elsewhere does not.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_binary_is_the_package_and_a_copy_is_not() {
+    let d = dir("package-symlink");
+    let pkg = package(&d);
+    std::fs::create_dir_all(d.join("home/bin")).unwrap();
+    let link = d.join("home/bin/ks-printer");
+    std::os::unix::fs::symlink(pkg.join("bin/ks-printer"), &link).unwrap();
+    assert_eq!(
+        search::package_root(Some(&link)),
+        Some(pkg.canonicalize().unwrap())
+    );
+    let copy = d.join("home/bin/ks-copy");
+    std::fs::copy(pkg.join("bin/ks-printer"), &copy).unwrap();
+    assert_eq!(search::package_root(Some(&copy)), None);
+}
+
+/// A board found in the package by a path that is not the package's
+/// `configs/boards` as written (a config inside the package reaching it
+/// by `../boards`, a symlinked `--board-dir`) is still marked as the
+/// package's.
+#[cfg(unix)]
+#[test]
+fn the_package_mark_compares_resolved_paths() {
+    let d = dir("package-mark");
+    let pkg = package(&d);
+    let cfg = pkg.join("configs/printers/p.kdl");
+    std::fs::write(&cfg, config(SKR, "include \"axes.kdl\"")).unwrap();
+    let c = PrinterConfig::load(&cfg, &with_package(&pkg, vec![], vec![]))
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert!(
+        c.devices[0].board_in_package,
+        "{:?}",
+        c.devices[0].board_file
+    );
+    let user = d.join("user");
+    std::fs::create_dir_all(&user).unwrap();
+    let link = d.join("boards-link");
+    std::os::unix::fs::symlink(pkg.join("configs/boards"), &link).unwrap();
+    let ucfg = user.join("printer.kdl");
+    std::fs::write(&ucfg, config(SKR, "include \"printers/axes.kdl\"")).unwrap();
+    let c = PrinterConfig::load(&ucfg, &with_package(&pkg, vec![link], vec![]))
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert!(
+        c.devices[0].board_in_package,
+        "{:?}",
+        c.devices[0].board_file
+    );
+}
+
+/// The package comes last: beside the config, `boards/`, `--board-dir`
+/// and `--include-dir` copies all win over it.
+#[test]
+fn the_release_package_is_searched_after_everything_else() {
+    let d = dir("package-order");
+    let pkg = package(&d);
+    let user = d.join("user");
+    std::fs::create_dir_all(&user).unwrap();
+    let cfg = user.join("printer.kdl");
+    std::fs::write(&cfg, config(SKR, "include \"printers/axes.kdl\"")).unwrap();
+    let in_pkg = pkg.join(format!("configs/boards/{SKR}.board.kdl"));
+    // `--board-dir` first; the package copy is shadowed (a warning).
+    put_board(&d.join("mine"), SKR);
+    let c = PrinterConfig::load(&cfg, &with_package(&pkg, vec![d.join("mine")], vec![]))
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(
+        c.devices[0].board_file,
+        d.join(format!("mine/{SKR}.board.kdl"))
+    );
+    assert_eq!(c.devices[0].shadowed_boards, vec![in_pkg.clone()]);
+    assert!(!c.devices[0].board_in_package);
+    // `boards/` beside the config beats the package.
+    put_board(&user.join("boards"), SKR);
+    let c = PrinterConfig::load(&cfg, &with_package(&pkg, vec![], vec![]))
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(
+        c.devices[0].board_file,
+        user.join(format!("boards/{SKR}.board.kdl"))
+    );
+    // An include beside the config, then one in `--include-dir`, beats the
+    // package's file of the same name: told apart by an axis limit.
+    let axes = |max: u32| {
+        format!(
+            "format-version 1\n{}",
+            AXES.replace("position-max 200", &format!("position-max {max}"))
+        )
+    };
+    let x_max = |c: &PrinterConfig| c.axes.iter().find(|a| a.axis == Axis::X).unwrap().max;
+    std::fs::create_dir_all(d.join("inc/printers")).unwrap();
+    std::fs::write(d.join("inc/printers/axes.kdl"), axes(150)).unwrap();
+    let o = with_package(&pkg, vec![], vec![d.join("inc")]);
+    let c = PrinterConfig::load(&cfg, &o)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(x_max(&c), 150.0);
+    std::fs::create_dir_all(user.join("printers")).unwrap();
+    std::fs::write(user.join("printers/axes.kdl"), axes(120)).unwrap();
+    let c = PrinterConfig::load(&cfg, &o)
+        .map_err(|e| e.to_string())
+        .unwrap();
+    assert_eq!(x_max(&c), 120.0);
+}
+
+/// Not found: the messages list the package's directories, last.
+#[test]
+fn not_found_lists_the_release_package_directories_last() {
+    let d = dir("package-notfound");
+    let pkg = package(&d);
+    std::fs::create_dir_all(d.join("user")).unwrap();
+    let cfg = d.join("user/printer.kdl");
+    std::fs::write(
+        &cfg,
+        config("no-such-board", "include \"printers/axes.kdl\""),
+    )
+    .unwrap();
+    let e = first_error(PrinterConfig::load(
+        &cfg,
+        &with_package(&pkg, vec![], vec![]),
+    ));
+    let list = &e[e.find("in order:").unwrap()..];
+    let boards = pkg.join("configs").join("boards").display().to_string();
+    assert!(
+        list.trim_end().lines().next().unwrap().ends_with(&boards),
+        "{e}"
+    );
+    std::fs::write(&cfg, config(SKR, "include \"printers/nope.kdl\"")).unwrap();
+    let e = first_error(PrinterConfig::load(
+        &cfg,
+        &with_package(&pkg, vec![], vec![]),
+    ));
+    let inc = pkg
+        .join("configs")
+        .join("printers/nope.kdl")
+        .display()
+        .to_string();
+    assert!(e.contains(&format!(", {inc}")), "{e}");
+}
+
+/// A checkout (the test binary in `target/`, a deploy tree with images in
+/// `fw/`) is no release package: no default is added.
+#[test]
+fn outside_a_release_package_there_is_no_package_default() {
+    let d = dir("no-package");
+    assert_eq!(search::release_package(), None);
+    assert_eq!(LoadOptions::for_program(vec![], vec![]).package, None);
+    assert_eq!(search::package_root(None), None);
+    assert_eq!(
+        search::package_root(Some(&root().join("target/debug/ks-printer"))),
+        None
+    );
+    // configs/ but no fw/Cargo.toml (a deploy tree): not a package.
+    std::fs::create_dir_all(d.join("t/bin")).unwrap();
+    std::fs::create_dir_all(d.join("t/configs/boards")).unwrap();
+    std::fs::create_dir_all(d.join("t/fw")).unwrap();
+    assert_eq!(
+        search::package_root(Some(&d.join("t/bin/ks-printer"))),
+        None
+    );
+    let e = search::board_dirs(&d, &[], None);
+    assert_eq!(e.len(), 3);
+}
+
+/// An empty config (the installer's stub, zero bytes, or only
+/// `format-version` and includes that add nothing) is one error that says
+/// what to do, not a list of everything missing.
+#[test]
+fn an_empty_config_says_no_printer_is_configured() {
+    let d = dir("empty");
+    std::fs::write(d.join("nothing.kdl"), "format-version 1\n").unwrap();
+    for (name, text) in [
+        ("zero", ""),
+        ("comments", "// format-version 1\n"),
+        (
+            "stub",
+            "format-version 1\n\n// include \"printers/sovol-zero.kdl\"\n",
+        ),
+        (
+            "include-nothing",
+            "format-version 1\ninclude \"nothing.kdl\"\n",
+        ),
+    ] {
+        let p = d.join(format!("{name}.kdl"));
+        std::fs::write(&p, text).unwrap();
+        let e = first_error(PrinterConfig::load(&p, &none()));
+        assert!(e.contains("no printer is configured yet"), "{name}: {e}");
+        assert!(e.contains("include \"printers/<name>.kdl\""), "{name}: {e}");
+        assert_eq!(e.matches("error").count(), 1, "{name}: {e}");
+        let e = PrinterConfig::load_firmware(&p, &none())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(e.contains("no printer is configured yet"), "{name}: {e}");
+    }
 }

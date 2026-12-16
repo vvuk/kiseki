@@ -19,6 +19,7 @@ fn opts() -> LoadOptions {
     LoadOptions {
         board_dirs: vec![root().join("configs/boards"), root().join("configs/sim")],
         include_dirs: vec![root(), root().join("configs/sim")],
+        ..Default::default()
     }
 }
 

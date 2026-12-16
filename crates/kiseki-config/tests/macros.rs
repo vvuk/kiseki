@@ -38,6 +38,7 @@ fn load(test: &str, extra: &str, files: &[(&str, &str)]) -> Result<PrinterConfig
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: vec![root().join("configs/printers")],
+            ..Default::default()
         },
     )
 }

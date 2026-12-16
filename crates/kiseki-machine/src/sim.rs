@@ -1911,6 +1911,7 @@ mod tests {
         let o = kiseki_config::LoadOptions {
             board_dirs: vec![root.join("configs/sim"), root.join("configs/boards")],
             include_dirs: Vec::new(),
+            ..Default::default()
         };
         let mut files = Vec::new();
         for dir in ["configs/printers", "configs/machines", "configs/sim"] {
@@ -1982,6 +1983,7 @@ mod tests {
         let o = kiseki_config::LoadOptions {
             board_dirs: vec![root.join("configs/boards")],
             include_dirs: Vec::new(),
+            ..Default::default()
         };
         let text =
             std::fs::read_to_string(root.join("configs/printers/trident-manta-ebb36.kdl")).unwrap();
@@ -2048,6 +2050,7 @@ mod tests {
         let o = kiseki_config::LoadOptions {
             board_dirs: vec![root.join("configs/boards")],
             include_dirs: Vec::new(),
+            ..Default::default()
         };
         let heater = |name: &str, out: &str, sen: &str, max: u32| {
             format!(

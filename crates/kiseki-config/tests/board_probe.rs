@@ -49,6 +49,7 @@ fn dir(test: &str, files: &[(&str, &str)]) -> (PathBuf, LoadOptions) {
     let opts = LoadOptions {
         board_dirs: vec![d.clone(), root().join("configs/boards")],
         include_dirs: vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data")],
+        ..Default::default()
     };
     (d, opts)
 }

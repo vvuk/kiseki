@@ -1193,6 +1193,7 @@ fn config_text_round_trips_through_the_loader() {
     let opts = kiseki_config::LoadOptions {
         board_dirs: vec![root.join("configs/boards")],
         include_dirs: vec![],
+        ..Default::default()
     };
     let cfg = kiseki_config::PrinterConfig::load(&file, &opts);
     let _ = std::fs::remove_dir_all(&dir);

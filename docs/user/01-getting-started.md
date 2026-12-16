@@ -151,8 +151,10 @@ such as a Raspberry Pi) and `kiseki-<tag>-aarch64-apple-darwin.tar.gz`
 not available. There is no Windows package yet.
 
 **The installer.** `scripts/install.sh` picks the package for the machine,
-unpacks it to `~/kiseki` and, if you say yes, installs the systemd user
-unit:
+unpacks it to `~/kiseki`, puts `~/kiseki/bin` on your `PATH`, creates an
+empty printer config if you have none, if you say yes installs the
+systemd user unit, and last offers to install what a firmware build on
+this computer needs:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh | bash
@@ -176,15 +178,83 @@ those at the end, for you to merge. Unchanged files take the release's
 copy. A running `kiseki` service is stopped only after asking (that
 cancels a print) and started again, also when the install fails. A
 `ks-printer serve` you started by hand is not stopped; the installer warns
-about it. The unit sets `KISEKI_CONFIG` to `~/.config/kiseki/printer.kdl`
-(`$XDG_CONFIG_HOME` of the installing shell); without that file the
-service is enabled but not started. If the systemd user manager is not
-reachable (no session bus: `ssh` without a login session, `sudo`), the
-service steps are skipped with a warning. Questions are read from the
-terminal; without one the answer is no. `KISEKI_VERSION`, `KISEKI_DIR`
-(no `.` or `..` components; the unit is written only for a path without
-white space or `% $ \ " '`), `KISEKI_SERVICE=yes|no`, `KISEKI_YES=1`
-and `KISEKI_FORCE=1` (reinstall the same version) answer or override;
+about it.
+
+After the install (and after every upgrade) the package's `bin/` goes on
+your `PATH`, as `rustup` does for `~/.cargo/bin`: one line, marked
+`# kiseki-install`, is appended to each of `~/.profile`,
+`~/.bash_profile` and `~/.bashrc` that exists (`~/.profile` is created
+when none does) and to zsh's `.zshenv` (in `$ZDOTDIR` when set) when
+your login shell is zsh or that file exists. The line adds the directory
+only when `PATH` does not have it yet, so a profile read twice does not
+grow `PATH`. A rerun changes nothing; an install into another
+`KISEKI_DIR` rewrites the marked line; a profile that already names the
+directory is left alone; a symlinked profile is written through. The
+installer names the files it changed: open a new shell (or `. ~/.profile`)
+and `ks-printer`, `ks-fw`, `ks`, `ks-device` and `ks-moonraker` run by
+name, as this guide writes them. `KISEKI_NO_MODIFY_PATH=1` skips this
+step; a `KISEKI_DIR` with characters other than letters, digits and
+`. _ / + @ , -` is not written into a profile (the installer says so).
+
+Your printer config is `~/.config/kiseki/printer.kdl`
+(`$XDG_CONFIG_HOME` of the installing shell), the file every program
+reads when given no `--config`. When there is none, on every platform,
+the installer creates it (and its directory) and says so: a few comment
+lines, `format-version 1` and `// include "printers/<name>.kdl"`, no
+printer. `ks-printer check` then answers "no printer is configured yet"
+and how to fix it: include the shipped config of your printer and set
+what differs on yours ([Printer configuration](03-printer-configuration.md#the-example-configs)).
+The programs of the package look for included files in its `configs/` and
+for boards in its `configs/boards/` by themselves. An existing file (or
+symlink) there is never touched. The unit runs `ks-printer serve` with
+`KISEKI_CONFIG` set to that file and no other option. While the file has
+no printer in it (comment lines and blank lines aside, nothing but a
+`format-version` line, as the installer wrote it), the service is enabled
+but not started, and the installer prints how to start it once
+configured; an enabled service also starts at the next login (or boot,
+with lingering), and then waits, showing the "no printer is configured
+yet" error, until the file is configured. The unit is written only when
+there is none: an existing `~/.config/systemd/user/kiseki.service`,
+whether the installer wrote it or not, is kept as it is on every
+upgrade, like your printer config (the installer says so). A unit of an
+older install that passes `--board-dir` keeps working. Remove the unit
+to have the next install write a new one (after a `KISEKI_DIR` change,
+for one). If the systemd user manager is not reachable (no session bus:
+`ssh` without a login session, `sudo`), the service steps are skipped
+with a warning.
+
+Last, the installer checks what a firmware build on this computer needs
+(below): `rustup`, Rust 1.95 or newer, the three targets and
+`llvm-tools`, all for the toolchain `ks-fw` builds with: the one `cargo`
+picks in the package's `fw/` (`rustup show active-toolchain` there; your
+default toolchain unless an override says otherwise), which the
+installer names. If something is missing it says what and offers to install
+it into your home directory, saying first that this is optional: a small
+computer does not need it when the firmware is built on another Linux or
+macOS machine ([Building on another machine](05-flashing.md#building-on-another-machine)).
+Yes installs `rustup` with its official installer (downloaded from
+`https://sh.rustup.rs`, run with `-y`) when there is none, runs `rustup
+default stable` when no toolchain is active, installs the active
+toolchain when it is named but missing, and runs `rustup update` on it
+only when it is a stable toolchain that is too old; then it adds the
+missing targets and component to that toolchain. An active toolchain
+older than 1.95 that an update does not bring forward (a pinned `1.85.0`,
+an old dated nightly) is only reported, with the commands to switch to
+stable. When `cargo` is in `~/.cargo/bin` but not on this shell's `PATH`
+(a fresh `rustup`, or one installed without changing the profile), the
+installer says so: open a new shell, or `. ~/.cargo/env`. No `sudo`: a
+missing C compiler is only reported, with the command to install it. A
+failure here leaves the installed package as it is (exit status 0) and
+prints the commands to finish by hand. A rerun of the same version stops
+before this step: to get the offer later, run the installer again with
+`KISEKI_FORCE=1 KISEKI_RUST=yes`.
+
+Questions are read from the terminal; without one the answer is no.
+`KISEKI_VERSION`, `KISEKI_DIR` (no `.` or `..` components; the unit is
+written only for a path without white space or `% $ \ " '`),
+`KISEKI_SERVICE=yes|no`, `KISEKI_RUST=yes|no`, `KISEKI_YES=1`,
+`KISEKI_FORCE=1` (reinstall the same version) and
+`KISEKI_NO_MODIFY_PATH=1` answer or override;
 `--help` lists them. The releases carry no checksum of the download: it is
 trusted on HTTPS alone. `scripts/test-install.sh` tests the installer
 against fake packages.
@@ -207,7 +277,7 @@ or newer. The script prints the path of
 ```sh
 tar xzf kiseki-<version>-aarch64-unknown-linux-gnu.2.31.tar.gz
 cd kiseki
-./bin/ks-printer configs/printers/trident-manta-ebb36.kdl
+./bin/ks-printer check --config configs/printers/trident-manta-ebb36.kdl
 ```
 
 The package unpacks to `kiseki/`:
@@ -215,7 +285,7 @@ The package unpacks to `kiseki/`:
 | path | contents |
 |---|---|
 | `bin/` | `ks-printer`, `ks`, `ks-device`, `ks-fw`, `ks-moonraker` |
-| `configs/` | the configs of the tree it was made from |
+| `configs/` | the configs of the tree it was made from; the package's programs search it for included files and `configs/boards/` for boards after every other place (`include "printers/<name>.kdl"` from a config anywhere) |
 | `web/dist/` | the web pages |
 | `fw/`, `crates/`, `Cargo.toml` | the firmware source and the host crates it uses |
 | `.cargo/config.toml` | (vendored packages) tells cargo to take the crates.io dependencies from `fw/vendor/` |
@@ -225,7 +295,9 @@ The package unpacks to `kiseki/`:
 To build firmware on the printer's computer, install Rust with `rustup`
 (stable 1.95 or newer: the vendored `kdl` crate requires it), a C
 toolchain for the host (`apt install build-essential` or `gcc`; rustc
-links the build scripts with `cc`), the targets and the LLVM tools:
+links the build scripts with `cc`), the targets and the LLVM tools. The
+installer offers to do all but the C toolchain (above; `KISEKI_RUST=yes`
+without asking); by hand:
 
 ```sh
 rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi
@@ -255,7 +327,9 @@ older `firmware-builds/` directories, or all of `firmware-builds/`, is
 safe: a missing image is built again.
 
 `ks-fw` finds `fw/` and `configs/` beside its own `bin/` directory (to
-use it from elsewhere, symlink it; a copy does not find them). The
+use it from elsewhere, symlink it; a copy does not find them); every
+program of the package finds the `configs/` it searches for includes and
+boards by the same rule. The
 build writes cargo's output to `fw-target/` and the images to
 `firmware-builds/` in the data directory (an explicit `CARGO_TARGET_DIR`
 or `build.target-dir` still moves cargo's output). By

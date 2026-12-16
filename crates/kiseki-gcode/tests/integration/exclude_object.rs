@@ -1160,6 +1160,7 @@ fn macro_moves_inside_an_excluded_object() {
             &LoadOptions {
                 board_dirs: vec![root().join("configs/boards")],
                 include_dirs: vec![root().join("configs/printers")],
+                ..Default::default()
             },
         )
         .unwrap_or_else(|e| panic!("{e}")),

@@ -11,11 +11,15 @@
 //!
 //! * [`locate_tool`]: `ks-fw` beside `ks-printer` in a release package
 //!   (`<package>/bin/`, the package root holding `fw/Cargo.toml` and
-//!   `configs/`, as `ks-fw`'s own `plan::package_root`). In a checkout
+//!   `configs/`, `kiseki_config::search::package_root`). In a checkout
 //!   there is none and the firmware paths answer `404 unavailable`.
 //! * [`Firmware::request`]: `ks-fw build-request --config FILE
 //!   [--board-dir D].. [--include-dir D].. --out TMP`, the zip read back
-//!   (at most [`MAX_REQUEST_ZIP`]) and the temporary removed.
+//!   (at most [`MAX_REQUEST_ZIP`]) and the temporary removed. The child
+//!   is the same package's `ks-fw`, so it searches the package's
+//!   `configs/` and `configs/boards/` last as the daemon does
+//!   (`kiseki_config::LoadOptions::package`); only the explicit
+//!   directories are passed.
 //! * [`Firmware::begin_upload`] (one at a time), [`Upload::stage`] (the
 //!   body streamed to `<data>/firmware-upload/<name>.zip`, counted on the
 //!   bytes received), [`Upload::import`] (`ks-fw import FILE --origin
@@ -61,11 +65,9 @@ const DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// (the directory above it holds `fw/Cargo.toml` and `configs/`); `None`
 /// in a checkout or when the package has no `ks-fw`.
 pub fn locate_tool(exe: Option<&Path>) -> Option<PathBuf> {
-    let bin = exe?.parent()?;
-    let root = bin.parent()?;
-    let package = root.join("fw/Cargo.toml").is_file() && root.join("configs").is_dir();
-    let tool = bin.join("ks-fw");
-    (package && tool.is_file()).then_some(tool)
+    kiseki_config::search::package_root(exe)?;
+    let tool = exe?.parent()?.join("ks-fw");
+    tool.is_file().then_some(tool)
 }
 
 /// What the daemon needs to run `ks-fw` for its printer.

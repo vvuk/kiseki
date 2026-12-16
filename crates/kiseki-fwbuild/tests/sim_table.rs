@@ -28,6 +28,7 @@ fn compare(file: &Path) -> usize {
     let o = LoadOptions {
         board_dirs: vec![repo().join("configs/sim"), repo().join("configs/boards")],
         include_dirs: Vec::new(),
+        ..Default::default()
     };
     let view = PrinterConfig::load_firmware(file, &o).unwrap();
     let mut n = 0;

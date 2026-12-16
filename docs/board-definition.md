@@ -209,7 +209,8 @@ board's resources as `<device>:<resource>`, or to a sub-part as
 
 Where the board file is: `board=` is a bare id (never a
 path); it is looked for in each `--board-dir`, the config's directory, `boards/`
-beside the config and `../boards/` from it, first match wins. The id is the file
+beside the config, `../boards/` from it and, for a program run from a
+release package, the package's `configs/boards/`, first match wins. The id is the file
 stem, so the board hash is the same wherever the file was found. A board's `based-on`
 id is looked for beside the board file only. Details:
 `docs/config.md`.
@@ -612,7 +613,8 @@ The rule is the printer config's (user decisions 2026-12-14; `docs/config.md`
   fw` and the firmware build script all call that one function on the
   resolved board file, so they cannot disagree. A derived board and its base
   therefore live in one directory; where the derived file itself is found
-  (`--board-dir`, the config's directory, `boards/`, `../boards/`) is the
+  (`--board-dir`, the config's directory, `boards/`, `../boards/`, a
+  release package's `configs/boards/`) is the
   printer config's search rule (`docs/config.md`). The build option `board`
   carries the resolved file's path to the build script; the path is not part
   of the build hash or of the image.

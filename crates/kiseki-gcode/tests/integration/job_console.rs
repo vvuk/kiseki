@@ -30,6 +30,7 @@ fn config() -> PrinterConfig {
             &LoadOptions {
                 board_dirs: vec![root().join("configs/boards")],
                 include_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),
@@ -566,6 +567,7 @@ fn chamber_up(seed: u64) -> (Machine, SimPrinter) {
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: Vec::new(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -684,6 +686,7 @@ fn a_console_macro_yielding_heater_builtins_obeys_the_guard() {
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: vec![root().join("configs/sim")],
+            ..Default::default()
         },
     )
     .unwrap_or_else(|e| panic!("{e}"));
@@ -736,6 +739,7 @@ fn a_console_macro_reads_the_jobs_real_state() {
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: vec![root().join("configs/sim")],
+            ..Default::default()
         },
     )
     .unwrap_or_else(|e| panic!("{e}"));

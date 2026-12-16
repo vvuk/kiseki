@@ -614,6 +614,9 @@ pub struct DeviceConfig {
     /// Files with the same board id further down the search list, hidden
     /// by `board_file` (a `--board-dir` copy shadowing the stock board).
     pub shadowed_boards: Vec<PathBuf>,
+    /// `board_file` is in the release package's `configs/boards/` (the
+    /// last board directory, [`LoadOptions::package`]).
+    pub board_in_package: bool,
     /// Link, bootloader, flash and jumper choices.
     pub choices: DeviceChoices,
     /// The chosen link.
@@ -1194,6 +1197,16 @@ pub struct PrinterConfig {
     pub test_kinematics: Option<kinematics::testing::TestOptions>,
 }
 
+/// Whether `file` lies in directory `dir`, both resolved on disk (a
+/// config inside the package reaching its boards by `../boards`, or a
+/// symlinked `--board-dir`); the paths as written when one cannot be.
+fn in_dir(file: &Path, dir: &Path) -> bool {
+    match (file.canonicalize(), dir.canonicalize()) {
+        (Ok(f), Ok(d)) => f.starts_with(d),
+        _ => file.starts_with(dir),
+    }
+}
+
 /// `p` with each `dir/..` folded away, for a comment (the text only: a
 /// symlinked `dir` is not followed).
 fn fold_dots(p: &Path) -> PathBuf {
@@ -1222,6 +1235,31 @@ pub struct LoadOptions {
     /// The `--include-dir` directories, in the order given: searched when an
     /// `include` is not found beside the including file.
     pub include_dirs: Vec<PathBuf>,
+    /// The release package the program runs from
+    /// ([`search::release_package`]): its `configs/` is searched for
+    /// includes and its `configs/boards/` for boards after every other
+    /// place. `None` (a checkout, tests): no such default.
+    pub package: Option<PathBuf>,
+}
+
+impl LoadOptions {
+    /// The options of a program: the `--board-dir` and `--include-dir`
+    /// directories given, and the release package it runs from.
+    pub fn for_program(board_dirs: Vec<PathBuf>, include_dirs: Vec<PathBuf>) -> Self {
+        LoadOptions {
+            board_dirs,
+            include_dirs,
+            package: search::release_package(),
+        }
+    }
+
+    /// Every directory an `include` is looked for in after the including
+    /// file's: `include_dirs`, then the package's `configs/`.
+    fn all_include_dirs(&self) -> Vec<PathBuf> {
+        let mut v = self.include_dirs.clone();
+        v.extend(self.package.as_deref().map(search::package_include_dir));
+        v
+    }
 }
 
 /// Longest include chain.
@@ -1247,7 +1285,7 @@ impl PrinterConfig {
     pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let (items, warnings) = resolve(path, parse::Mode::Full, &opts.include_dirs)?;
+        let (items, warnings) = resolve(path, parse::Mode::Full, &opts.all_include_dirs())?;
         let mut cfg = build(path, items, opts)?;
         cfg.warnings.splice(0..0, warnings);
         Ok(cfg)
@@ -1266,7 +1304,7 @@ impl PrinterConfig {
     ) -> Result<FirmwareView, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let (items, _warnings) = resolve(path, parse::Mode::Firmware, &opts.include_dirs)?;
+        let (items, _warnings) = resolve(path, parse::Mode::Firmware, &opts.all_include_dirs())?;
         build_firmware(path, items, opts, false)
     }
 
@@ -1346,7 +1384,7 @@ impl PrinterConfig {
         read_files(
             path,
             &mut Vec::new(),
-            &opts.include_dirs,
+            &opts.all_include_dirs(),
             &mut map,
             &mut layers,
         )?;
@@ -1484,7 +1522,16 @@ impl PrinterConfig {
                     d.max_clock_uncertainty_us
                 );
             }
-            let _ = writeln!(s, "    board file: {}", d.board_file.display());
+            let _ = writeln!(
+                s,
+                "    board file: {}{}",
+                d.board_file.display(),
+                if d.board_in_package {
+                    " (the release package's)"
+                } else {
+                    ""
+                }
+            );
         }
         for st in &self.steppers {
             let _ = writeln!(
@@ -1824,6 +1871,9 @@ fn read_files(
     })?;
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut doc = map.parse(path, &src).map_err(Error)?;
+    if stack.is_empty() && doc.nodes().is_empty() {
+        return Err(empty_config(path));
+    }
     let base = map.files().last().map_or(0, |f| f.base);
     let mut ctx = Ctx::with_map(map.clone());
     let (includes, layer) = parse::file_head(&mut ctx, std::mem::take(doc.nodes_mut()), base, true);
@@ -1876,6 +1926,24 @@ fn read_files(
     }
     layers.push(layer);
     Ok(())
+}
+
+/// The error of a printer config with no printer in it: no node at all
+/// (an empty or comment-only file, the one the installer creates), or only
+/// `format-version` and includes that add nothing. One message saying what
+/// to do, in place of a list of everything missing.
+fn empty_config(path: &Path) -> Error {
+    Error(vec![Diagnostic::file(
+        path,
+        "no printer is configured yet: this printer config is empty".into(),
+        Some(
+            "below `format-version 1`, `include` the shipped config of your printer \
+             (`include \"printers/<name>.kdl\"`, from the `configs/printers/` directory of the \
+             release package or the repository) and set what differs on yours, or write a \
+             config of your own; the user guide's \"Printer configuration\" chapter explains it"
+                .into(),
+        ),
+    )])
 }
 
 // ------------------------------------------------------------------ firmware view
@@ -2101,6 +2169,9 @@ fn build_firmware(
     opts: &LoadOptions,
     board_mode: bool,
 ) -> Result<FirmwareView, Error> {
+    if items.is_empty() && !board_mode {
+        return Err(empty_config(path));
+    }
     let mut e = Errs::new(&items);
     let config_dir = search::dir_of(path);
     let file_origin = Origin {
@@ -2967,7 +3038,7 @@ fn build_devices(
     }
     for (d, origin) in raw_devices {
         let (bid, bo) = &d.board;
-        let dirs = search::board_dirs(config_dir, &opts.board_dirs);
+        let dirs = search::board_dirs(config_dir, &opts.board_dirs, opts.package.as_deref());
         if let Some(why) = search::bad_board_id(bid) {
             e.at(
                 bo,
@@ -3212,6 +3283,10 @@ fn build_devices(
         devices.push(DeviceConfig {
             name: d.name.clone(),
             board,
+            board_in_package: opts
+                .package
+                .as_deref()
+                .is_some_and(|p| in_dir(&file, &search::package_board_dir(p))),
             board_file: file,
             shadowed_boards: shadowed,
             choices,
@@ -3289,6 +3364,9 @@ fn build_devices(
 }
 
 fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
+    if items.is_empty() {
+        return Err(empty_config(path));
+    }
     let mut e = Errs::new(&items);
     let mut warnings = Vec::new();
     let config_dir = search::dir_of(path);

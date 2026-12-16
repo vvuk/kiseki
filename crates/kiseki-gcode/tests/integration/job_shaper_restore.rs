@@ -39,6 +39,7 @@ fn config(test: &str, extra: &str) -> PrinterConfig {
             &LoadOptions {
                 board_dirs: vec![root().join("configs/boards")],
                 include_dirs: vec![root().join("configs/printers")],
+                ..Default::default()
             },
         )
         .unwrap_or_else(|e| panic!("{e}")),

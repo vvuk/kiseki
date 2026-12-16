@@ -671,6 +671,7 @@ mod tests {
         let o = kiseki_config::LoadOptions {
             board_dirs: vec![root.join("configs/boards")],
             include_dirs: Vec::new(),
+            ..Default::default()
         };
         let cfg =
             kiseki_config::PrinterConfig::load(root.join("configs/printers/sovol-zero.kdl"), &o)
@@ -711,6 +712,7 @@ mod tests {
         let o = kiseki_config::LoadOptions {
             board_dirs: vec![root.join("configs/boards")],
             include_dirs: Vec::new(),
+            ..Default::default()
         };
         let cfg =
             kiseki_config::PrinterConfig::load(root.join("configs/printers/sovol-zero.kdl"), &o)
@@ -748,6 +750,7 @@ mod tests {
         let o = kiseki_config::LoadOptions {
             board_dirs: vec![root.join("configs/boards")],
             include_dirs: Vec::new(),
+            ..Default::default()
         };
         let cfg =
             kiseki_config::PrinterConfig::load(root.join("configs/printers/sovol-zero.kdl"), &o)

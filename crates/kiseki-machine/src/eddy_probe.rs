@@ -1793,6 +1793,7 @@ mod tests {
         let o = kiseki_config::LoadOptions {
             board_dirs: vec![root.join("configs/boards"), root.join("configs/sim")],
             include_dirs: Vec::new(),
+            ..Default::default()
         };
         let cfg = kiseki_config::PrinterConfig::load(
             root.join("configs/sim/ender3-zero-toolhead.kdl"),

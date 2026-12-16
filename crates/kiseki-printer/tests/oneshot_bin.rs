@@ -1288,3 +1288,59 @@ fn terminal_styles_and_no_color_end_to_end() {
     );
     assert!(!run(true).contains('\x1b'));
 }
+
+/// The binary run from a release package (`<pkg>/bin/ks-printer` beside
+/// `<pkg>/fw/Cargo.toml` and `<pkg>/configs/`): a config in the XDG place
+/// includes a shipped printer config by `printers/...` and gets its boards
+/// from the package with no flag, and `check` says where the board came
+/// from. The installer's empty stub is one clear error.
+#[test]
+fn a_release_package_binary_finds_the_shipped_configs() {
+    let (tmp, rt) = (Dir::new("pkg-tmp"), Dir::new("pkg-rt"));
+    let pkg = tmp.0.join("kiseki");
+    std::fs::create_dir_all(pkg.join("bin")).unwrap();
+    std::fs::create_dir_all(pkg.join("fw")).unwrap();
+    std::fs::write(pkg.join("fw/Cargo.toml"), "").unwrap();
+    std::os::unix::fs::symlink(root().join("configs"), pkg.join("configs")).unwrap();
+    // A hard link keeps the path the program sees as its own (a symlink
+    // would resolve to target/); a copy where linking cannot.
+    let exe = pkg.join("bin/ks-printer");
+    if std::fs::hard_link(env!("CARGO_BIN_EXE_ks-printer"), &exe).is_err() {
+        std::fs::copy(env!("CARGO_BIN_EXE_ks-printer"), &exe).unwrap();
+    }
+    let xk = tmp.0.join("xdg/kiseki");
+    std::fs::create_dir_all(&xk).unwrap();
+    let check = |text: &str| -> Output {
+        std::fs::write(xk.join("printer.kdl"), text).unwrap();
+        let mut x = Command::new(&exe);
+        x.args(["check", "--sim"])
+            .env("TMPDIR", &tmp.0)
+            .env("XDG_RUNTIME_DIR", &rt.0)
+            .env("XDG_CONFIG_HOME", tmp.0.join("xdg"))
+            .env_remove("KISEKI_CONFIG")
+            .env_remove("KISEKI_LOCK_DIR")
+            .env_remove("KISEKI_DATA")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        finish(Proc::new(&mut x), 60)
+    };
+    let o = check("format-version 1\ninclude \"printers/ender3-skr-mini-test-fixture.kdl\"\n");
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let board = pkg.join("configs/boards/btt-skr-mini-e3-v3.0.board.kdl");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains(&format!(
+            "board file: {} (the release package's)",
+            board.display()
+        )),
+        "{}",
+        text(&o)
+    );
+    let o = check("format-version 1\n\n// include \"printers/<name>.kdl\"\n");
+    assert_ne!(o.status.code(), Some(0), "{}", text(&o));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("no printer is configured yet"),
+        "{}",
+        text(&o)
+    );
+}

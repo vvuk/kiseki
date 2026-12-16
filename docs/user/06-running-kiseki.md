@@ -41,8 +41,17 @@ To run Kiseki as a service, adapt the systemd user unit in
 (`scripts/install.sh`, [Getting started](01-getting-started.md#installing-from-a-release-package))
 offers to write one for you, `~/.config/systemd/user/kiseki.service`,
 that runs `ks-printer serve` with `KISEKI_CONFIG` set to
-`~/.config/kiseki/printer.kdl` (see "Which printer config" below; the unit
-is rewritten by an upgrade, so keep changes elsewhere). The Monitor page needs
+`~/.config/kiseki/printer.kdl` (see "Which printer config" below). It
+writes the unit only when there is none: an upgrade keeps an existing
+unit as it is, so your changes to it stay (remove it to have the next
+install write a new one). The installer creates that file empty when it
+is missing and then enables the unit without starting it: configure your
+printer in the file, check it with `ks-printer check`, then `systemctl
+--user start kiseki`. Until then the enabled unit still starts at the
+next login or boot and waits with the "no printer is configured yet"
+error. The unit needs
+no `--board-dir`: a program run from a release package finds the
+package's boards and configs by itself (below). The Monitor page needs
 nothing more (see [The web pages](#the-web-pages)).
 
 **Moving from an older install.** Before the programs were renamed
@@ -84,6 +93,16 @@ $KISEKI_CONFIG)`). With nothing found the error names all three places.
 `ks-printer replay` takes no printer config; `ks-fw --board` and
 `--test-config` take no default.
 
+Inside the file, `include "<file>"` is looked for beside the including
+file, then in each `--include-dir`; a board, in each `--board-dir`, the
+config's directory, `boards/` beside it and `../boards/`. A program run
+from a release package searches the package's `configs/` (includes) and
+`configs/boards/` (boards) after all of those, so the printer config
+`~/.config/kiseki/printer.kdl` can say `include "printers/sovol-zero.kdl"`
+with no option ([Printer configuration](03-printer-configuration.md#the-example-configs)).
+A config with no printer in it yet is one error, "no printer is
+configured yet", that says what to put in it.
+
 ### Options
 
 `serve` runs the daemon and needs the printer config (see above):
@@ -94,7 +113,7 @@ commands, `ks-printer serve --help` the daemon's options grouped, and
 
 | option | meaning | default |
 |---|---|---|
-| `--board-dir DIR`, `--include-dir DIR` | extra directories to search for board files and included files | |
+| `--board-dir DIR`, `--include-dir DIR` | extra directories to search for board files and included files, before the defaults (see "Which printer config") | a release package's `configs/boards/` and `configs/` |
 | `--sim` | use simulated devices | real devices |
 | `--socket PATH` | the Unix socket for clients | `$XDG_RUNTIME_DIR/kiseki.sock` |
 | `--listen ADDR[:PORT]` | the address for the web pages, the WebSocket API and uploads; a bare IP address (`0.0.0.0`, `192.168.1.5`, `::`) uses port 8780 | `127.0.0.1:8780` |

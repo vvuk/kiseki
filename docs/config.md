@@ -13,7 +13,10 @@ definition files are a separate format:
 `ks-printer check FILE` loads, checks and summarises a file. A program
 given no `--config` finds the printer config in `$KISEKI_CONFIG`, then
 `$XDG_CONFIG_HOME/kiseki/printer.kdl` (`docs/user/06-running-kiseki.md`,
-"Which printer config").
+"Which printer config"). A config with no printer in it (no node, only
+comments, or only `format-version` and includes that add nothing; the
+file the installer creates) is one error, "no printer is configured
+yet", whose help says to include a shipped printer config.
 
 Examples:
 
@@ -177,24 +180,42 @@ machine".
 **Boards.** `board="<id>"` is a bare id (a `/`, `..` or `.board.kdl` is an
 error), the stem of `<id>.board.kdl`. First match wins: each `--board-dir
 DIR` in order; the config file's directory; `boards/` beside it;
-`../boards/` from it.
+`../boards/` from it; last, when the program runs from a release package,
+the package's `configs/boards/`.
 
 * Relative to the top config file as given (a symlinked config is
   searched beside the link), never the working directory, also for a
   device declared in an included file. A missing default directory is
-  skipped; a missing `--board-dir`/`--include-dir` is an error. No other
-  built-in directory: a config outside the repository needs `--board-dir
-  <repo>/configs/boards`.
+  skipped; a missing `--board-dir`/`--include-dir` is an error.
+* **Release package.** A program runs from a release package when the
+  directory above its own `bin/` holds `fw/Cargo.toml` and `configs/` (the
+  same rule by which `ks-fw` finds the tree it builds,
+  `kiseki_config::search::package_root`; a symlink to the program
+  counts, a copy does not). Then the package's `configs/` is the last
+  include directory and its `configs/boards/` the last board directory,
+  for every program that reads a printer config (`ks-printer`, `ks-fw`,
+  `ks-device`). So `~/.config/kiseki/printer.kdl` can say
+  `include "printers/sovol-zero.kdl"` and name the shipped boards with no
+  option. The configs in `configs/sim/` name simulator boards that are
+  in `configs/sim/`, not `configs/boards/`: including one needs
+  `--board-dir <package>/configs/sim`. A checkout (`cargo run`, `target/release/`) has no such
+  default: a config outside the repository there needs `--board-dir
+  <repo>/configs/boards` (and `--include-dir <repo>/configs`).
 * A board's `based-on` is looked for beside that board file only. The
-  board hash does not depend on where the file was found.
-* Not found: the directories searched are listed with suggestions.
-  `ks-printer check` prints where each board came from and notes a board
-  shadowed further down the list.
+  board hash does not depend on where the file was found, nor do the
+  image build hash and a saved image's key (they hold the board files'
+  names and contents; the key's `board` option is the id for a board of
+  the tree `ks-fw` builds from, the file's path only for another one).
+* Not found: the directories searched are listed with suggestions, the
+  release package's included. `ks-printer check` prints where each board
+  came from (`(the release package's)` after a package board) and notes
+  a board shadowed further down the list.
 * A simulator-only board (`simulated #true`) is refused on real links and
   by the firmware tool.
 
 **Includes.** `include "<file>"` is a file name relative to the including
-file, then each `--include-dir DIR`; absolute paths are refused. Cycles and a depth above 16 are refused.
+file, then each `--include-dir DIR`, then a release package's `configs/`
+(above); absolute paths are refused. Cycles and a depth above 16 are refused.
 
 **Layering** (user decisions 2026-12-14; the same rule as a board's
 `based-on`, shared code in `crates/kiseki-kdl` module `merge`). Each file

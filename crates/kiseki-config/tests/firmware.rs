@@ -1376,6 +1376,7 @@ fn motor_groups_option_only_on_precise_ring_devices() {
     let o = LoadOptions {
         board_dirs: vec![root().join("configs/sim"), root().join("configs/boards")],
         include_dirs: Vec::new(),
+        ..Default::default()
     };
     let mut with_groups = Vec::new();
     for p in shipped_configs() {

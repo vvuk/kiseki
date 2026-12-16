@@ -169,12 +169,12 @@ pub struct TokenAt {
 #[derive(Args, Debug)]
 #[command(next_help_heading = "Config")]
 pub struct LoadArgs {
-    /// A directory searched for boards before the config's own, ./boards and
-    /// ../boards (repeatable).
+    /// A directory searched for boards before the config's own, ./boards,
+    /// ../boards and a release package's configs/boards (repeatable).
     #[arg(long = "board-dir", value_name = "DIR")]
     pub board_dirs: Vec<PathBuf>,
     /// A directory searched for `include` files not found beside the
-    /// including file (repeatable).
+    /// including file, before a release package's configs/ (repeatable).
     #[arg(long = "include-dir", value_name = "DIR")]
     pub include_dirs: Vec<PathBuf>,
 }

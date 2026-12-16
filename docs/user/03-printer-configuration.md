@@ -82,6 +82,23 @@ beside the top file in its saved data (`deadender.saved-data.kdl`),
 loaded after it and its includes; see [the config reference](../config.md)
 "Saved data".
 
+With a [release package](01-getting-started.md#installing-from-a-release-package)
+installed, your printer's file is `~/.config/kiseki/printer.kdl` (the
+file every program reads when given no `--config`; the installer
+creates it empty). The programs of the package also look for included
+files in the package's `configs/` and for boards in its
+`configs/boards/`, so the file names a shipped config by its path there:
+
+```kdl
+format-version 1
+include "printers/sovol-zero.kdl"
+device "main" { link "usb" id="my-board-id"; }
+```
+
+Your file stays outside the package, so an upgrade never touches it. Until
+it configures a printer, `ks-printer check` says "no printer is
+configured yet".
+
 ## A worked example
 
 The sections below go through
@@ -818,9 +835,13 @@ file name is the board's id, and a config names a board by that id
 [`docs/board-definition.md`](../board-definition.md).
 
 A board file is looked for in each `--board-dir DIR`, then in the config's
-own directory, then in `boards/` and `../boards/` beside it. The examples
-in `configs/printers/` therefore find `configs/boards/` by themselves. A
-config kept elsewhere needs `--board-dir <repo>/configs/boards`.
+own directory, then in `boards/` and `../boards/` beside it, and last,
+for a program run from a release package, in the package's
+`configs/boards/`. The examples in `configs/printers/` therefore find
+`configs/boards/` by themselves, and so does a config anywhere used with
+a release package. A config kept outside a checkout, used with programs
+built in that checkout, needs `--board-dir <repo>/configs/boards`.
+`ks-printer check` prints where each board file was found.
 
 Boards with firmware: `btt-skr-mini-e3-v3.0`, `btt-ebb36-v1.2`,
 `btt-octopus-v1.1-h723`, `btt-manta-m8p-v2.0` and `btt-eddy-usb`. Board

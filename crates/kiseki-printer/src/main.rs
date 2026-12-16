@@ -702,10 +702,7 @@ fn load_config(
 ) -> Result<PrinterConfig, kiseki_config::Error> {
     PrinterConfig::load(
         path,
-        &LoadOptions {
-            board_dirs: board_dirs.to_vec(),
-            include_dirs: include_dirs.to_vec(),
-        },
+        &LoadOptions::for_program(board_dirs.to_vec(), include_dirs.to_vec()),
     )
     .map(|mut cfg| {
         if !sim {
@@ -1736,10 +1733,7 @@ fn check_buildable(cfg: &PrinterConfig, sim: bool) -> i32 {
 /// files do not merge (a syntax error, a stale `remove`) prints nothing but
 /// the errors.
 fn check_effective(o: &Opts) -> i32 {
-    let opts = LoadOptions {
-        board_dirs: o.board_dirs.clone(),
-        include_dirs: o.include_dirs.clone(),
-    };
+    let opts = LoadOptions::for_program(o.board_dirs.clone(), o.include_dirs.clone());
     match PrinterConfig::effective(&o.config, &opts) {
         Ok(text) => out!("{text}"),
         Err(e) => {

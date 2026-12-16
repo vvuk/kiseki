@@ -30,6 +30,7 @@ fn config() -> PrinterConfig {
             &LoadOptions {
                 board_dirs: vec![root().join("configs/boards")],
                 include_dirs: Vec::new(),
+                ..Default::default()
             },
         )
         .unwrap(),

@@ -187,6 +187,7 @@ pub fn plan_board_config(
     let opts = LoadOptions {
         board_dirs: vec![dir],
         include_dirs: Vec::new(),
+        ..Default::default()
     };
     let view = PrinterConfig::load_firmware_layers(
         at.cwd.join(BASE_NAME),

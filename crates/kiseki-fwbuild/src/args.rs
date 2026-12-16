@@ -319,12 +319,14 @@ pub struct InputArgs {
     /// exactly one.
     #[arg(long, value_name = "NAME", value_parser = non_empty(), help_heading = "Printer-config mode")]
     pub device: Option<String>,
-    /// A directory searched for boards before the config's own, ./boards and
-    /// ../boards (repeatable, the order ks-printer uses).
+    /// A directory searched for boards before the config's own, ./boards,
+    /// ../boards and a release package's configs/boards (repeatable, the
+    /// order ks-printer uses).
     #[arg(long = "board-dir", value_name = "DIR", value_parser = non_empty(), help_heading = "Printer-config mode")]
     pub board_dirs: Vec<String>,
     /// A directory searched for `include` files not found beside the
-    /// including file (repeatable, as ks-printer).
+    /// including file, before a release package's configs/ (repeatable, as
+    /// ks-printer).
     #[arg(long = "include-dir", value_name = "DIR", value_parser = non_empty(), help_heading = "Printer-config mode")]
     pub include_dirs: Vec<String>,
 

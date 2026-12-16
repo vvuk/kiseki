@@ -10,7 +10,9 @@
 //! 1. each `--board-dir DIR`, in the order given;
 //! 2. the directory of the config file;
 //! 3. `boards/` beside the config file;
-//! 4. `../boards/` relative to the config file's directory.
+//! 4. `../boards/` relative to the config file's directory;
+//! 5. `configs/boards/` of the release package the program runs from
+//!    ([`release_package`]; none in a checkout).
 //!
 //! The defaults are relative to the config file, never to the working
 //! directory. A board's `based-on` id is looked for beside that board file
@@ -18,10 +20,46 @@
 //! so host, tool and build script resolve a derived board identically.
 //!
 //! **Includes.** `include "<file>"` is a relative file name, resolved
-//! against the including file's directory, then each `--include-dir DIR`.
-//! Absolute paths are refused.
+//! against the including file's directory, then each `--include-dir DIR`,
+//! then `configs/` of the release package the program runs from. Absolute
+//! paths are refused.
 
 use std::path::{Path, PathBuf};
+
+/// The release package the running program comes from
+/// ([`package_root`] of `std::env::current_exe`); `None` in a checkout.
+pub fn release_package() -> Option<PathBuf> {
+    package_root(std::env::current_exe().ok().as_deref())
+}
+
+/// The release package root of the program binary `exe`: the directory
+/// above the binary's own directory when it holds `fw/Cargo.toml` and
+/// `configs/` (`scripts/build-release-package.sh`: `kiseki/bin/ks-printer`
+/// beside `kiseki/fw` and `kiseki/configs`). `None` otherwise: a checkout's
+/// `target/<profile>/` has no `fw/` beside it, and a deploy's `fw/` holds
+/// images, not the workspace. One rule for every program (`ks-fw` builds
+/// from this tree, the others search its `configs/`).
+///
+/// `exe` is canonicalized first, so a symlink to the binary counts on
+/// every platform (on macOS `current_exe` is the path the program was
+/// started by, not resolved); a copy elsewhere does not.
+pub fn package_root(exe: Option<&Path>) -> Option<PathBuf> {
+    let exe = exe.map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))?;
+    exe.parent()
+        .and_then(Path::parent)
+        .filter(|d| d.join("fw/Cargo.toml").is_file() && d.join("configs").is_dir())
+        .map(Path::to_path_buf)
+}
+
+/// The include directory a release package adds (searched last).
+pub fn package_include_dir(package: &Path) -> PathBuf {
+    package.join("configs")
+}
+
+/// The board directory a release package adds (searched last).
+pub fn package_board_dir(package: &Path) -> PathBuf {
+    package.join("configs").join("boards")
+}
 
 /// The directory of a config file (`.` for a bare file name).
 pub fn dir_of(file: &Path) -> PathBuf {
@@ -33,13 +71,19 @@ pub fn dir_of(file: &Path) -> PathBuf {
 
 /// The directories a board id is looked for in, in order: the `--board-dir`
 /// directories, then the config file's directory, `boards/` beside it and
-/// `../boards/` from it. Directories that do not exist are kept (they are
-/// shown in a not-found message and skipped when looking).
-pub fn board_dirs(config_dir: &Path, board_dirs: &[PathBuf]) -> Vec<PathBuf> {
+/// `../boards/` from it, then the release package's `configs/boards/`.
+/// Directories that do not exist are kept (they are shown in a not-found
+/// message and skipped when looking).
+pub fn board_dirs(
+    config_dir: &Path,
+    board_dirs: &[PathBuf],
+    package: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = board_dirs.to_vec();
     v.push(config_dir.to_path_buf());
     v.push(config_dir.join("boards"));
     v.push(config_dir.join("..").join("boards"));
+    v.extend(package.map(package_board_dir));
     v
 }
 
@@ -118,7 +162,8 @@ pub enum NotFound {
 }
 
 /// The file an `include` names: beside the including file (`from_dir`), then
-/// in each of `include_dirs`.
+/// in each of `include_dirs` (the loader appends the release package's
+/// `configs/` to them, [`package_include_dir`]).
 pub fn include_file(
     reference: &str,
     from_dir: &Path,

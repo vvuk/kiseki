@@ -344,10 +344,7 @@ pub fn record(o: &Opts, caps: &Capabilities) -> Res<Recording> {
     use kiseki_machine::{Machine, MachineOptions};
     let cfg = kiseki_machine::sim::with_model_calibration(PrinterConfig::load(
         &o.config,
-        &LoadOptions {
-            board_dirs: o.board_dirs.clone(),
-            include_dirs: o.include_dirs.clone(),
-        },
+        &LoadOptions::for_program(o.board_dirs.clone(), o.include_dirs.clone()),
     )?);
     let text = std::fs::read_to_string(&o.gcode).map_err(|e| format!("{}: {e}", o.gcode))?;
     let lines: Vec<&str> = text.lines().collect();

@@ -284,12 +284,10 @@ pub fn tree_root(exe: Option<&Path>, built_from: &Path) -> PathBuf {
 /// The release package the tool runs from: the directory above its binary
 /// when that holds `fw/Cargo.toml` and `configs/` (see [`tree_root`]);
 /// `None` in a checkout. A package saves the images it builds
-/// ([`crate::saved`]).
+/// ([`crate::saved`]). The one rule every program uses
+/// ([`kiseki_config::search::package_root`]).
 pub fn package_root(exe: Option<&Path>) -> Option<PathBuf> {
-    exe.and_then(Path::parent)
-        .and_then(Path::parent)
-        .filter(|d| d.join("fw/Cargo.toml").is_file() && d.join("configs").is_dir())
-        .map(Path::to_path_buf)
+    kiseki_config::search::package_root(exe)
 }
 
 /// Make `p` a plan of the prebuilt image `elf` (`--elf`, or a saved image):

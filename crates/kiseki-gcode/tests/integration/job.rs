@@ -1117,6 +1117,7 @@ fn chamber_with_check(seed: u64) -> (Machine, SimPrinter) {
         &LoadOptions {
             board_dirs: vec![root().join("configs/boards")],
             include_dirs: vec![root().join("configs/sim")],
+            ..Default::default()
         },
     )
     .unwrap_or_else(|e| panic!("{e}"));

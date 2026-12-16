@@ -1184,6 +1184,7 @@ fn board_mode_probe_hash_is_the_printer_configs() {
     let opts = kiseki_config::LoadOptions {
         board_dirs: vec![repo().join("configs/boards")],
         include_dirs: vec![printers],
+        ..Default::default()
     };
     let cfg = kiseki_config::PrinterConfig::load(&f, &opts).unwrap();
     let p = cfg.eddy_probe.as_ref().unwrap();

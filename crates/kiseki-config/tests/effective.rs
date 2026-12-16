@@ -300,6 +300,7 @@ fn plugin_include_dir_and_tilde_paths_follow() {
     let opts = LoadOptions {
         board_dirs: vec![root().join("configs/boards")],
         include_dirs: vec![lib.clone()],
+        ..Default::default()
     };
     let text = PrinterConfig::effective(top.join("top.kdl"), &opts).unwrap();
     for want in [
