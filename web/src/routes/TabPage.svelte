@@ -19,6 +19,7 @@
   import LayoutFiles from '../lib/panels/LayoutFiles.svelte';
   import { copyPanelTo, duplicatePanel } from '../lib/panels/doc-ops';
   import { provideTab } from '../lib/panels/tab-context';
+  import { theme } from '../lib/theme.svelte';
 
   let { tabId }: { tabId: string } = $props();
   // A page is made per tab (keyed by its id in App.svelte).
@@ -53,7 +54,7 @@
     if (p)
       requestAnimationFrame(() => {
         const el = document.querySelector(`[data-panel="${p.id}"]`);
-        if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', behavior: theme.reduceMotion ? 'auto' : 'smooth' });
       });
   }
 </script>

@@ -14,7 +14,7 @@
   // box under the top bar and the banners (`Popout`): the page and the
   // emergency stop stay usable while it is open.
   import { CONFIRM_LABELS, SLIDER_RELOCK_MS, type Prefs, type SliderLock, type TabsAt } from './prefs.svelte';
-  import { SCHEME_NAMES, type SchemeChoice, type Theme } from '../theme.svelte';
+  import { ACCENTS, ACCENT_NAMES, SCHEME_NAMES, type Density, type Motion, type SchemeChoice, type Theme } from '../theme.svelte';
   import type { LayoutStore } from '../panels/store.svelte';
   import Popout from './Popout.svelte';
   import LayoutFiles from '../panels/LayoutFiles.svelte';
@@ -72,13 +72,49 @@
       <p class="hint now" data-testid="lock-now">Sliders are {prefs.lockSliders ? 'locked' : 'not locked'} here.</p>
     </section>
 
-    <section>
-      <h3>Colour scheme</h3>
+    <section data-testid="appearance">
+      <h3>Appearance</h3>
+      <span class="sub">Colour scheme</span>
       <div class="seg" role="radiogroup" aria-label="Colour scheme">
         {#each [['system', `Follow the system (${SCHEME_NAMES[theme.system]})`], ['light', SCHEME_NAMES.light], ['dark', SCHEME_NAMES.dark]] as [v, label] (v)}
           <button role="radio" aria-checked={theme.choice === v} onclick={() => theme.set(v as SchemeChoice)} data-testid={`set-scheme-${v}`}>{label}</button>
         {/each}
       </div>
+      <span class="sub" id="accent-l">Accent</span>
+      <div class="swatches" role="radiogroup" aria-labelledby="accent-l">
+        {#each ACCENTS as a (a)}
+          <button role="radio" aria-checked={theme.accent === a} data-accent-swatch={a} onclick={() => theme.setAccent(a)} data-testid={`set-accent-${a}`}>
+            <span class="sw" aria-hidden="true"></span>{ACCENT_NAMES[a]}{a === 'blue' ? ' (default)' : ''}
+          </button>
+        {/each}
+      </div>
+      <span class="sub">Density</span>
+      <div class="seg" role="radiogroup" aria-label="Density">
+        {#each [['comfortable', 'Comfortable'], ['compact', 'Compact']] as [v, label] (v)}
+          <button role="radio" aria-checked={theme.density === v} onclick={() => theme.setDensity(v as Density)} data-testid={`set-density-${v}`}>{label}</button>
+        {/each}
+      </div>
+      <span class="sub">Motion</span>
+      <div class="seg" role="radiogroup" aria-label="Motion">
+        {#each [['system', `Follow the system (${theme.systemReduce ? 'reduced' : 'full'})`], ['reduce', 'Reduce'], ['full', 'Full']] as [v, label] (v)}
+          <button role="radio" aria-checked={theme.motion === v} onclick={() => theme.setMotion(v as Motion)} data-testid={`set-motion-${v}`}>{label}</button>
+        {/each}
+      </div>
+      <div class="preview" aria-label="Preview" role="img" data-testid="appearance-preview">
+        <div class="pv-bar">
+          <span class="pv-pill"><i></i>Printing 42%</span>
+          <span class="pv-chip"><b style:background="var(--heater-extruder)"></b>Hotend 215°</span>
+          <span class="pv-chip"><b style:background="var(--heater-bed)"></b>Bed 60°</span>
+          <span class="pv-stop">Stop</span>
+        </div>
+        <div class="pv-body">
+          <span class="pv-tab">Dashboard</span>
+          <span class="pv-link">Open calibration</span>
+          <span class="pv-btn">Save layout</span>
+          <span class="pv-track"><span></span></span>
+        </div>
+      </div>
+      <p class="hint">Changes show at once, on every tab. Heater, state and fault colours and the emergency stop keep their colours whatever the accent. On a touch screen controls stay 40 px high in either density.</p>
     </section>
 
     <section>
@@ -187,6 +223,138 @@
   .seg button[aria-checked='true'] {
     background: var(--accent-soft);
     color: var(--accent-text);
+  }
+  .sub {
+    font-size: var(--f-sm);
+    color: var(--text-2);
+    margin-top: 2px;
+  }
+  .swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .swatches button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px 0 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    background: var(--surface);
+    color: var(--text-2);
+    font: 500 var(--f-sm) var(--font);
+    cursor: pointer;
+  }
+  .swatches button[aria-checked='true'] {
+    border-color: var(--text-2);
+    color: var(--text);
+    box-shadow: 0 0 0 1px var(--text-2);
+  }
+  .sw {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+  }
+  /* Each swatch in its accent of the scheme shown. */
+  [data-accent-swatch='blue'] .sw { background: #1d5fd6; }
+  [data-accent-swatch='violet'] .sw { background: #6741ca; }
+  [data-accent-swatch='teal'] .sw { background: #008074; }
+  [data-accent-swatch='magenta'] .sw { background: #ad2f8d; }
+  [data-accent-swatch='slate'] .sw { background: #546577; }
+  :global([data-theme='dark']) [data-accent-swatch='blue'] .sw { background: #6aa5ff; }
+  :global([data-theme='dark']) [data-accent-swatch='violet'] .sw { background: #b6a8ff; }
+  :global([data-theme='dark']) [data-accent-swatch='teal'] .sw { background: #44d0c1; }
+  :global([data-theme='dark']) [data-accent-swatch='magenta'] .sw { background: #ef89cf; }
+  :global([data-theme='dark']) [data-accent-swatch='slate'] .sw { background: #a1b3c7; }
+  .preview {
+    border: 1px solid var(--border);
+    border-radius: var(--panel-radius);
+    overflow: hidden;
+    background: var(--bg);
+    font-size: var(--f-sm);
+  }
+  .pv-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .pv-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--state-printing) var(--tint), var(--surface));
+    color: color-mix(in srgb, var(--state-printing) var(--tone-ink), var(--text));
+    font-weight: 600;
+  }
+  .pv-pill i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--state-printing);
+  }
+  .pv-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-2);
+  }
+  .pv-chip b {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+  .pv-stop {
+    margin-left: auto;
+    padding: 2px 10px;
+    border-radius: var(--radius-control);
+    background: var(--estop);
+    color: #fff;
+    font-weight: 700;
+  }
+  .pv-body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 10px;
+  }
+  .pv-tab {
+    padding: 4px 10px;
+    border-radius: var(--r);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .pv-link {
+    color: var(--accent-text);
+    text-decoration: underline;
+  }
+  .pv-btn {
+    padding: 4px 12px;
+    border-radius: var(--radius-control);
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  .pv-track {
+    flex: 1 1 80px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--surface-2);
+    position: relative;
+  }
+  .pv-track span {
+    position: absolute;
+    inset: 0 40% 0 0;
+    border-radius: 3px;
+    background: var(--accent);
   }
   .row {
     display: flex;

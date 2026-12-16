@@ -230,7 +230,9 @@
     align-items: center;
     gap: var(--s3);
     min-height: var(--bar-h);
-    padding: 8px var(--s4);
+    /* Fixed insets, not the density's spacing: the stop (the last item)
+       stays where it is in every density. */
+    padding: 8px 16px;
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     position: sticky;
@@ -479,6 +481,13 @@
     flex: none;
     white-space: nowrap;
   }
+  /* A finger needs room: 40 px on a coarse pointer (the controls' height
+     there), in every density. */
+  @media (pointer: coarse) {
+    .estop {
+      height: 40px;
+    }
+  }
   .estop:hover:not(:disabled) {
     background: var(--estop-hover);
     border-color: var(--estop-hover);
@@ -504,7 +513,7 @@
     .bar {
       flex-wrap: wrap;
       gap: var(--s2) var(--s3);
-      padding: 8px var(--s3);
+      padding: 8px 12px;
     }
     .printer {
       display: none;

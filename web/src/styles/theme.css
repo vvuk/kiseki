@@ -20,9 +20,18 @@
    through `cssVar` (theme.svelte.ts) and redraws when `theme.version`
    moves.
 
-   Later (stage 4): an accent choice overrides --accent, --accent-fg,
-   --accent-soft and --accent-text (data-accent="..."), and a density
-   overrides --control-h, --gap and --bar-h (data-density="compact"). */
+   Stage 4: an accent choice overrides --accent, --accent-fg,
+   --accent-soft and --accent-text, per scheme (data-accent="violet",
+   ...; none: the blue default); never a state, heater or fault colour,
+   nor the stop. A density overrides the control height, the bar, the
+   spacing and the type scale (data-density="compact"); on a coarse
+   pointer (a touch screen) controls stay 40 px high whatever the
+   density. Reduced motion (data-motion="reduce", or the system's
+   setting unless data-motion="full") stops transitions and animations.
+   Each accent's pairs are measured in web/src/lib/theme.test.ts: the
+   accent text on every surface it sits on at least 4.5:1, the accent
+   fill's own text at least 4.5:1, the accent against the surface at
+   least 3:1 (a focus ring, a border). */
 
 :root {
   /* Palette: Paper */
@@ -38,6 +47,8 @@
   --accent-fg: #ffffff;
   --accent-soft: #e3ecfc;
   --accent-text: #1a52b8;
+  /* A command running (the state pill): blue whatever the accent. */
+  --busy: #1d5fd6;
   --ok: #15803d;
   --warn: #b45f00;
   --fault: #cf2b2b;
@@ -89,6 +100,7 @@
   --accent-fg: #0b1420;
   --accent-soft: #1b2a44;
   --accent-text: #9cc3ff;
+  --busy: #6aa5ff;
   --ok: #4cc38a;
   --warn: #f0a73a;
   --fault: #f46b6b;
@@ -132,7 +144,7 @@
   --state-idle: var(--ok);
   --state-printing: var(--ok);
   --state-paused: var(--warn);
-  --state-busy: var(--accent);
+  --state-busy: var(--busy);
   --state-warn: var(--warn);
   --state-fault: var(--fault);
   --state-off: var(--text-3);
@@ -166,6 +178,103 @@
   --f-xl: 20px;
   --font: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono: 'JetBrains Mono Variable', ui-monospace, 'SF Mono', 'Cascadia Mono', 'Roboto Mono', Menlo, Consolas, monospace;
+}
+
+/* Accents (stage 4). Light first; each dark rule is more specific, so it
+   wins in the dark scheme. */
+:root[data-accent='violet'] {
+  --accent: #6741ca;
+  --accent-fg: #ffffff;
+  --accent-soft: #eeebff;
+  --accent-text: #5c37b8;
+}
+:root[data-accent='teal'] {
+  --accent: #008074;
+  --accent-fg: #ffffff;
+  --accent-soft: #d6f7f1;
+  --accent-text: #007368;
+}
+:root[data-accent='magenta'] {
+  --accent: #ad2f8d;
+  --accent-fg: #ffffff;
+  --accent-soft: #ffe6f6;
+  --accent-text: #9d2680;
+}
+:root[data-accent='slate'] {
+  --accent: #546577;
+  --accent-fg: #ffffff;
+  --accent-soft: #e9eff6;
+  --accent-text: #4a5a6a;
+}
+:root[data-theme='dark'][data-accent='violet'] {
+  --accent: #b6a8ff;
+  --accent-fg: #0b1014;
+  --accent-soft: #2d2945;
+  --accent-text: #c9c1ff;
+}
+:root[data-theme='dark'][data-accent='teal'] {
+  --accent: #44d0c1;
+  --accent-fg: #0b1014;
+  --accent-soft: #053631;
+  --accent-text: #90dfd4;
+}
+:root[data-theme='dark'][data-accent='magenta'] {
+  --accent: #ef89cf;
+  --accent-fg: #0b1014;
+  --accent-soft: #3e2336;
+  --accent-text: #f7b1df;
+}
+:root[data-theme='dark'][data-accent='slate'] {
+  --accent: #a1b3c7;
+  --accent-fg: #0b1014;
+  --accent-soft: #282f35;
+  --accent-text: #bccdde;
+}
+
+/* Density (stage 4): compact is tighter spacing, lower controls and a
+   smaller type scale. The top bar keeps its height and insets (`--bar-h`
+   is not set here): the emergency stop's place and size are the same in
+   every density and accent (stage 4 review finding 9). */
+:root[data-density='compact'] {
+  --control-h: 28px;
+  --s2: 6px;
+  --s3: 9px;
+  --s4: 12px;
+  --s5: 18px;
+  --s6: 24px;
+  --f-xs: 10.5px;
+  --f-sm: 11.5px;
+  --f-md: 13px;
+  --f-lg: 15px;
+  --f-xl: 18px;
+}
+/* A finger needs room: on a coarse pointer the controls are 40 px high
+   in every density (after the density rule, as specific). */
+@media (pointer: coarse) {
+  :root,
+  :root[data-density='compact'] {
+    --control-h: 40px;
+  }
+}
+
+/* Reduced motion: chosen, or the system's unless "full" was chosen. */
+:root[data-motion='reduce'] *,
+:root[data-motion='reduce'] *::before,
+:root[data-motion='reduce'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion='full']) *,
+  :root:not([data-motion='full']) *::before,
+  :root:not([data-motion='full']) *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Base rules in the `base` layer, so Tailwind's utilities win over them.
