@@ -1,364 +1,630 @@
 # 11. Build system
 
-The host crates build with plain Cargo. This chapter is about the firmware
-build: how one crate becomes an image for a particular board, what the
-options are, and what it takes to add a board or a chip.
+The host crates build with plain Cargo. The firmware does not: one
+firmware crate serves every board, and what an image contains depends on
+the board file and on the printer config that will drive it. This
+chapter explains how those two files become a firmware image, how the
+image is identified so that the host and the flash tool can tell whether
+it is the right one, how the build and flash tool works, and what it
+takes to add a board or a chip.
 
-The normal way to build is `cargo fw` from the repository root,
-described [below](#the-firmware-build-tool). The cargo aliases in `fw/`
-give the same images and are convenient during firmware development.
+Read [chapter 5](05-firmware-architecture.md) first, and know the board
+file and printer config formats ([`docs/board-definition.md`](../board-definition.md),
+[`docs/config.md`](../config.md)). How to build and flash as a user is in
+the user guide, [Building firmware](../user/04-building-firmware.md) and
+[Flashing](../user/05-flashing.md). Every command, option and image is
+documented in full in [`fw/README.md`](../../fw/README.md).
 
-Every command and option is documented in
-[`fw/README.md`](../../fw/README.md) and in the user guide's
-[Building firmware](../user/04-building-firmware.md). This chapter
-explains the mechanism.
+## From files to image
+
+```mermaid
+flowchart TB
+    CFG["printer config<br/>(one device)"]:::host --> DER
+    BF["board file<br/>configs/boards/id.board.kdl"]:::host --> DER
+    DER["ks-fw: derive the options<br/>kiseki_config::firmware_options"]:::host --> OPT
+    OPT["options file<br/>KISEKI_FW_BUILD_OPTIONS"]:::host --> CARGO
+    DER --> CARGO["cargo in fw/:<br/>crate, target, chip feature, profile<br/>from kiseki_board::build_target"]:::host
+    CARGO --> BR["build.rs: load the board,<br/>resolve the device, check"]:::device
+    BR --> GEN["board.rs, memory.x,<br/>cfg flags"]:::device
+    GEN --> ELF["linked ELF"]:::device
+    ELF --> STAMP["ks-fw: stamp the image id,<br/>make the UF2 (RP2040)"]:::host
+    STAMP --> OUT["image: --out, saved,<br/>or flashed"]:::host
+```
+
+The path has two halves. The *build tool*, `ks-fw`, runs on the host. It
+reads the printer config and the board file, derives the firmware's
+*build options*, writes them to an options file, and runs Cargo in `fw/`
+with the right crate, target, chip feature and profile. Cargo runs the
+firmware crate's build script, `build.rs`, which reads the options file,
+loads the same board file, and generates the code and linker scripts that
+make this image fit this board. After the link, the build tool writes the
+image id into the ELF and, for the RP2040, makes a UF2 file.
+
+The rest of this chapter follows that path.
 
 ## Two workspaces
 
 The repository root is the host workspace. `fw/` is a separate workspace
 with its own lock file, target directory and `.cargo/config.toml`. It
-builds for a different target with a size-tuned profile, and must not be
-pulled into `cargo test --workspace`.
+builds for other targets with profiles tuned for size, and must stay out
+of `cargo test --workspace`.
 
-`fw/.cargo/config.toml` sets only the default target
+`fw/.cargo/config.toml` sets only a default target
 (`thumbv6m-none-eabi`), the rustc wrapper and `DEFMT_LOG`, for
 rust-analyzer and `fw/step-time-bench`. It has no aliases and no runners,
-and the firmware crates have no default features (user decision
-2026-12-08): every image is built with `cargo fw` from the top
-directory, which picks the crate, target, chip feature and profile from the
-board's `mcu` (`kiseki_board::build_target`):
+and the firmware crates have no default features. Every image is built
+with `cargo fw` from the repository root.
 
-| family | target | chip feature | profile |
-|---|---|---|---|
-| STM32G0B1 | `thumbv6m-none-eabi` | `stm32g0b1re` (every G0B1 package: one die) | `release`, or `release-small` at 128 KiB flash or less |
-| STM32H723, STM32H750 | `thumbv7em-none-eabihf` | `stm32h723ze`, `stm32h750vb` | `release` |
-| STM32F103 (the Sovol Zero toolhead, an F103xB: 128 KiB, 20 KiB RAM; K-549) | `thumbv7m-none-eabi` | `stm32f103cb` | `release-small` at 128 KiB flash or less, else `release` |
-| RP2040 (the Eddy USB) | `thumbv6m-none-eabi`, crate `kiseki-fw-rp` | `rp2040` | `release`; the UF2 file is made by `ks-uf2` |
+The rustc wrapper, `fw/rustc-remap.sh`, remaps the paths of the tree and
+of the Cargo registry. Panic locations embed source paths, so without it
+the image's size, and its margin under the size budget, would change with
+the checkout path.
 
-The tool (`ks-fw`, `cargo fw` in a checkout) has one subcommand per job,
-each taking only its own flags (clap subcommands sharing the INPUT, mode
-and build flags; user decision 2026-12-14): `build`, `plan` (resolve and
-print, build nothing), `clippy` (clippy on the same image), `flash`,
-`debug-run` (under a debug probe: `probe-rs run`, after the flash step's
-checks) and `options-file PATH`; the help lists `build` and
-`flash` only, the others are hidden developer commands, and the former
-names `print` and `run` are refused with the new one (K-762). `flash` and `debug-run` take `--dry-run`
-(print the build and flash plans), `--elf FILE` and `--force-rebuild`. The F1 target needs
-`rustup target add thumbv7m-none-eabi`.
+A bare `cargo build` in `fw/` fails at once. The HAL is an optional
+dependency switched on by the chip feature, so without one only the build
+script's own dependencies compile, and the build script's first statement
+finds no options file:
 
-The Rust target and the chip feature have to be chosen before `build.rs`
-runs, so Cargo cannot derive them from the board file. `build.rs` checks
-them against the board file and fails naming `cargo fw` when they do
-not fit. A bare `cargo build` in `fw/` fails at once: the HAL is an
-optional dependency switched on by the chip feature, so without one only
-the build script's host dependencies compile, and the build script's first
-statement finds no options file.
-
-## From board file to image
-
-```mermaid
-flowchart TB
-    BF["configs/boards/id.board.kdl"]:::host --> KB["kiseki-board:<br/>load, validate, resolve"]:::host
-    TOOL["cargo fw build:<br/>options file"]:::host --> ENV
-    ENV["KISEKI_FW_BUILD_OPTIONS<br/>(the options file)"]:::host --> KB
-    KB --> T["fw-support tables:<br/>resources to code"]:::host
-    T --> BR["board.rs:<br/>constants, pin macros"]:::device
-    KB --> MX["memory.x, size_budget.x,<br/>RAM-code sections"]:::device
-    KB --> CFG["cfg flags:<br/>chip_family, link_usb, ..."]:::device
-    BR --> IMG["firmware ELF"]:::device
-    MX --> IMG
-    CFG --> IMG
+```text
+no build options: firmware images are built with `cargo fw` (fw/README.md); a bare `cargo build` in fw/ builds nothing
 ```
 
-[`fw/kiseki-fw-stm32/build.rs`](../../fw/kiseki-fw-stm32/build.rs) `main`
-does this, in order:
+## The build tool
 
-1. **Read the options file** (`BuildOptions::from_process_env`, the first
-   statement): no file, or a former `KISEKI_*` option variable set, stops
-   the build naming `cargo fw`.
-2. **Load the board file** named by `board` (required) with `kiseki_board::Board::load`. A board marked `simulated #true`
-   is refused.
-2. **Resolve the device instance** (`Board::resolve` with `DeviceChoices`):
-   one firmware image is built for one link, one bootloader layout and one
-   flash size, taken from the board file unless `link`,
-   `bootloader` or `flash-kib` override them.
-3. **Pick the chip family** from the board's `mcu`
-   (`kiseki_fw_support::chip::Family::of_chip`) and check the Rust target and
-   the chip feature against it.
-4. **Check the optimisation level** against the flash size
-   (`check_opt_level`).
-5. **Generate `board.rs`** into `OUT_DIR`: constants (`BOARD_ID`,
-   `BOARD_HASH`, `MOTOR_COUNT`, `MAX_STEPS_PER_TICK`, `SAFE_LEVELS`, ...) and
-   macros that expand to the pin objects of this board (`motor_pins!`,
-   `inputs!`, `hold_power_outputs!`, `usb_parts!`, ...). The mapping from
-   board resources to code is in `kiseki_fw_support::tables` (feature
-   `build`), which is host-tested.
-6. **Emit `cfg` flags** that select code: `chip_family`, `link_usb` or
-   `link_can`, `eddy_probe_bus`, the driver transports the driver table
-   uses (`drivers`, `driver_uart`, `driver_lines`, `driver_spi`,
-   `driver_spi_hw`), `driver_bus_wiring`,
-   `tick_in_ram`, `small_flash`.
-7. **Generate the linker scripts**: `memory.x` (flash origin after the
-   bootloader, RAM, and for Katapult builds a region for the bootloader
-   request word in the last 8 bytes of RAM), `size_budget.x` (the size
-   assertion), and the section that places the tick's code in RAM.
+Code: [`crates/kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/lib.rs).
 
-`src/main.rs` includes the generated file as `mod board`. Board differences
-are therefore data: no board has its own source file.
+`ks-fw` is the build and flash tool. In a checkout, `cargo fw` runs it;
+the alias in the root `.cargo/config.toml` is `run -q -p kiseki-fwbuild --`,
+so there is nothing to install. A release package ships it as a program.
 
-**The build hash.** The hash that an image reports when it identifies
-itself has two halves (`kiseki_board::build_word`). The upper 32 bits are
-a decoded word: the CPU, the flash size (RP2040: the boot2), the
-bootloader offset, an 8-bit hash of the board id and the link kind, from
-tables. The lower 32 bits hash three things:
+### Modes
 
-* the board file's hash,
-* the name of the chosen link, because the input table and other indices
-  depend on both,
-* the build options that shape the image (`BuildOptions::build_hash`).
+The tool has three ways of saying what to build. All three end in the
+same derivation of options from a printer config.
 
-The host refuses any difference at startup; the flash step refuses a
-change of the word, and a running image whose hash it cannot decode
-(one from before the split), unless a flag allows it (a config-hash
-change is a note). 
-The host computes the same value from the printer config, using the same
-function that the build tool derives its options with. An image built with
-other options than the config asks for is therefore refused at connect.
+* **Printer-config mode**, `--config <printer.kdl> --device <name>`. The
+  options are derived from that device of the config, including its
+  `firmware { }` node, and the link's `id=` is built in as the device id.
+  Only the parts of the config that concern the firmware are read, so a
+  config with placeholders elsewhere still builds. Without `--device`,
+  `build`, `plan`, `clippy` and `flash` cover every device of the config.
+  Without `--config`, the tool looks for the config as `ks-printer` does:
+  `$KISEKI_CONFIG`, then `$XDG_CONFIG_HOME/kiseki/printer.kdl`.
+* **Board mode**, `--board <board> [--config-node KDL]...`. The tool makes
+  a printer config in memory with one device, `main`, on the board's first
+  link, merges each `--config-node` into it as an included file would be
+  merged, and then derives the options exactly as in printer-config mode.
+  `cargo fw plan` shows the config it made.
+* **Test-config mode**, `--test-config <file>`. A *test config* is a file
+  in `fw/test-configs/` that describes one image (see
+  [Test configs](#test-configs)). The tool turns it into the equivalent
+  board-mode or printer-config command and runs that.
 
-The image also stores the hash as the static `IMAGE_BUILD_HASH`.
-`cargo fw flash --elf` reads it from the ELF's symbol table to
-check a prebuilt image against the config before flashing.
+The derivation lives in `kiseki-config`, in the module
+`kiseki_config::firmware_options` (`derive`). The host uses the same
+module at connect (`expected_build`) to compute the build hash it
+expects, so a config and an image built for it cannot disagree without
+the host noticing.
 
-`ks-device board check FILE` prints the board hash and, for each link,
-the build hash before options.
+A board file can declare a probe as part of the board, as the Eddy USB's
+file does (`eddy-probe "LDC" bus="LDC-I2C"`). Board mode builds it in. A
+printer config declares the bus (`i2c-bus "ldc-i2c" from="eddy:LDC-I2C"`)
+and refers to the probe with `eddy-probe ... from="eddy:LDC" bus="ldc-i2c"`.
+
+### Subcommands
+
+Each subcommand takes the mode flags above, `--features` for extra cargo
+features, `--set KEY=VALUE` for the bench options, and only its own flags
+besides. `cargo fw --help` lists the ones a user needs; the others are
+hidden developer commands.
+
+| subcommand | what it does |
+|---|---|
+| `build` | builds the image; `--out DIR` copies it out |
+| `flash` | builds the image (or takes `--elf FILE`, or a saved image), writes it to the board and checks that the board comes back with it ([Flashing](#flashing)) |
+| `build-request`, `import`, `remote-builder` | build on another machine ([below](#images-built-on-another-machine)) |
+| `source-id` | prints the firmware source id |
+| `plan` (hidden) | resolves everything and prints the options, the build hash and the cargo command; builds nothing |
+| `clippy` (hidden) | runs clippy on the same image |
+| `debug-run` (hidden) | runs the flash step's checks, then `probe-rs run`, which writes the image and streams its defmt log |
+| `options-file PATH` (hidden) | writes the options file and prints the cargo flags that build with it, for rust-analyzer |
+
+`flash` and `debug-run` take `--dry-run`, which prints the build and
+flash plans, and `--force-rebuild`, which builds even when a saved image
+matches. The old names `print` and `run` are refused with their new
+names.
+
+### What a build run does
+
+The planning is a pure function, `kiseki_fwbuild::plan::plan`, tested
+without running Cargo. It loads the board, refuses a board file marked
+`simulated #true`, and takes the crate, target, chip feature and profile
+from `kiseki_board::build_target`. Then `kiseki_fwbuild::run`:
+
+1. writes the options file to
+   `<target dir>/kiseki-build/options-<hash of the text>.kdl`, only when
+   the text changed, so that an unchanged build is not rebuilt;
+2. runs Cargo in `fw/` with `KISEKI_FW_BUILD_OPTIONS` naming that file.
+   It first removes from Cargo's environment every variable that shapes a
+   build (`RUSTFLAGS`, `RUSTC_WRAPPER`, `CARGO_PROFILE_*`,
+   `CARGO_TARGET_<triple>_*` and others) and the variables of the outer
+   `cargo run`, so that `fw/.cargo/config.toml` is the only source of
+   flags. It says so in one line when it removed any;
+3. stamps the image id into the ELF (`run::stamp`);
+4. on the STM32F103, runs the stack frame check
+   (`fw/check-stack-frames.sh`), and fails the build if it fails;
+5. for the RP2040, writes the UF2 file beside the ELF with `kiseki-uf2`;
+6. prints the ELF's path and copies the image to `--out`.
+
+The target directory is the one Cargo reports: `fw/target`, or
+`CARGO_TARGET_DIR`, or `build.target-dir`. A release package whose Cargo
+names none builds in `fw-target/` of the data directory
+(`kiseki_config::data_dir`). The rustc wrapper does not remap that
+directory's path, so a package's images can depend on where it is.
+
+Two `cargo fw` runs for the same crate and profile must not run at the
+same time. Cargo serialises the compile, but the ELF is copied after
+Cargo returns, and the other build may have replaced it by then.
+
+**Which tree.** The tool builds the `fw/` and reads the `configs/boards/`
+of one tree (`plan::tree_root`). When the directory above its own binary
+holds `fw/Cargo.toml` and `configs/`, as in a release package, that is the
+tree. Otherwise it is the checkout the tool was compiled in.
 
 ## Build options
 
-`build.rs` reads the options through `kiseki_board::build_options`. They
-come from an options file named by `KISEKI_FW_BUILD_OPTIONS`, which is
-what `cargo fw` writes; the former per-option environment variables are
-not read (K-775). The names below are the options file's nodes.
-`fw/README.md` describes each with its values.
+`build.rs` reads every option through
+`kiseki_board::build_options::BuildOptions`, from the options file that
+`KISEKI_FW_BUILD_OPTIONS` names. The file is KDL, one node per option:
 
-| option | selects |
+```kdl
+board "btt-ebb36-v1.2"
+i2c-bus "I2C.3,I2C.4"
+flash-kib 128
+```
+
+The parser is strict: an unknown option, a duplicate, or a missing or
+extra argument is an error with its line and column. A relative path in
+the variable is resolved against `fw/`. No other environment variable is
+read as an option.
+
+The options fall into four groups. `fw/README.md`, "Build", gives each
+with its config node, default and values.
+
+| group | options |
 |---|---|
-| `board` | the board file (an id or a path) |
-| `link` | `usb` or `can`; one link per image |
-| `bootloader` | `none` or `<kind>@<offset>` |
-| `flash-kib` | total flash size |
-| `can-bitrate` | CAN bit rate; bit timing is derived at build time (`kiseki_fw_support::can_timing`) and must be exact |
-| `device-id` | a fixed device id instead of one derived from the chip's unique id |
-| `status-pin` | status LED pin |
-| `spare-pins` | header pins exposed to the host as toggle pins |
-| `unused-motors` | steppers kept as inert slots. `cargo fw` adds every motor no config stepper uses (not in board mode) |
-| `socket-modules` | the register-bus modules in board sockets, `<socket>=<kind>[@<address>]` in board motor order (`M1=tmc2209,M3=tmc5160,M5=tmc2209@1`). From the steppers' `driver` modules, or board mode's `firmware { socket-modules }`. With the board file it gives the per-motor driver table, `tables::driver_table`, rendered as `board::DRIVER` and `board::DRIVER_ROUTE`; the firmware does not read them yet |
-| `i2c-bus` | the I2C bus (the eddy probe's): a board `i2c-bus` name or `<scl>,<sda>`; unset: no bus. `cargo fw` derives it from the config's `i2c-bus` declaration; the bus clock and pull-ups are set at run time (was `KISEKI_EDDY_PROBE` until 2026-12-08) |
-| `spi-bus` | the SPI bus: any board `spi-bus` name, or `<sck>,<miso>,<mosi>` for the driver bus's wires bit-banged; unset: no bus. From the config's `spi-bus` declaration |
-| `accelerometer` | the board accelerometer to read (EBB36 `ADXL345`, Sovol Zero toolhead `LIS2DW`; STM32G0 and STM32F103 only): builds the task for its chip (the resource's `kind=`: ADXL345 or LIS2DW12); its bus must be in `spi-bus`. From the config's `accelerometer` node |
-| `step-output` | `burst` (default) or `precise-interrupt` (G0, experimental; [chapter 6](06-step-output-and-drivers.md)) |
-| `step-mirror` | analyser mirror pins (marker, STEP and DIR mirrors, per motor on its own STEP or DIR port): from the config's `stepper-mirror` node in any image, or `--set` for a bench image; a bench term of the build hash either way, which the host expects when the config derives it ([config.md](../config.md) "Analyser mirror pins") |
-| `hardware-pwm` | `on` (default: hardware PWM where the pin has a timer channel) or `off` (software PWM on every output) |
-| `neopixel` | the board's addressable-LED chain on or off |
-| `log` | defmt logging `on` or `off`; the default is off with 128 KiB of flash or less and on above. `DEFMT_LOG` must match, which the build checks |
-| `test-pwm-outputs`, `test-neopixel`, `boot-marker` | bench pins: test PWM outputs, a test LED chain, a boot-stage marker |
-| `steps-per-tick-limit` | the advertised steps per tick (1..=25), bench images only, every step output (was `burst-limit`) |
-| `allow-placeholder` | build from a board file with placeholders (test images only) |
-| `watchdog` | independent watchdog on or off |
-| `heat-without-watchdog` | allow heating in an image without a watchdog |
-| `tick-in-ram` | run the motion tick from SRAM or flash |
-| `opt-level` | the optimisation level an experiment expects |
-| `size-budget-pct` | the size budget, for an experiment |
+| the device instance | `board`, `link` (`usb` or `can`; one link per image), `bootloader` (`none` or `<kind>@<offset>`), `flash-kib`, `can-bitrate`, `can-bridge`, `device-id`, `device-id-suffix` |
+| what the image drives | `i2c-bus`, `spi-bus`, `accelerometer`, `socket-modules`, `comm-pin-idle`, `unused-motors`, `motor-groups`, `spare-pins`, `status-pin`, `neopixel`, `hardware-pwm` |
+| how it runs | `step-output` (`burst`, `precise-interrupt`, `precise-ring`, `precise-dma`), `tick-in-ram`, `watchdog`, `heat-without-watchdog`, `log` |
+| bench and test images only, set with `--set` | `test-pwm-outputs`, `test-neopixel`, `boot-marker`, `step-mirror`, `steps-per-tick-limit`, `allow-placeholder`, `opt-level`, `size-budget-pct` |
 
-Cargo features of the firmware crate select a chip (`stm32g0b1re`,
-`stm32g0b1rc`, `stm32g0b1cb`, `stm32h723ze`; exactly one), measurement images
-(`bench-stream`, `bench-lean`, `tick-profile`) and hardware-test images that
-inject one failure each (`panic-test`, `watchdog-test`, `slow-tick-test`,
-`refused-tick-test`, `boot-*-test`, `log-flood-test`, and on the STM32F103
-`stack-overflow-test`, `stack-overflow-large-test`).
+A few rules are worth knowing when you add or change an option:
 
-## Profiles and optimisation level
+* `cargo fw` adds to `unused-motors` every motor that no stepper of the
+  config uses (not in board mode).
+* `can-bitrate` must be met exactly by the CAN bit timing derived at build
+  time (`kiseki_fw_support::can_timing`), or the build fails.
+* `log` defaults to off on boards with 128 KiB of flash or less and on
+  above. `DEFMT_LOG` must match, and the build checks it.
+* `socket-modules` gives, with the board file, the per-motor driver table
+  (`kiseki_fw_support::tables::driver_table`).
+
+Cargo features of the firmware crate select the chip (exactly one of
+`stm32g0b1re`, `stm32g0b1rc`, `stm32g0b1cb`, `stm32h723ze`, `stm32h750vb`,
+`stm32f103cb`; `rp2040` in `kiseki-fw-rp`), measurement images
+(`bench-stream`, `bench-lean`, `bench-precise-interrupt`, `tick-profile`;
+see [chapter 10](10-simulator-and-tests.md)) and hardware-test images
+that each inject one failure (`panic-test`, `watchdog-test`,
+`slow-tick-test`, `refused-tick-test`, the `boot-*-test` features,
+`log-flood-test`, `stack-overflow-test` and others). Any feature beyond
+the chip's changes the build hash, so a printer config never accepts such
+an image as its own.
+
+## What build.rs does
+
+[`fw/kiseki-fw-stm32/build.rs`](../../fw/kiseki-fw-stm32/build.rs) `main`
+works in this order:
+
+1. **Read the options file** (`BuildOptions::from_process_env`, the first
+   statement). With no file, the build stops with the message above.
+2. **Load the board file** named by `board`, with
+   `kiseki_board::Board::load`. A board marked `simulated #true` is
+   refused.
+3. **Resolve the device instance** (`Board::resolve` with the
+   `DeviceChoices` that `kiseki_board::build_options::device_choices`
+   reads from the options). An image is built for one link, one
+   bootloader layout and one flash size. They come from the board file
+   unless `link`, `bootloader` or `flash-kib` override them. The build
+   tool resolves with the same function, so both compute the same build
+   hash.
+4. **Pick the chip family** from the board's `mcu`
+   (`kiseki_fw_support::chip::Family::of_chip`), and check that the Rust
+   target and the enabled chip feature fit it. Both were chosen before the
+   script ran; a mismatch only happens when someone runs Cargo by hand, and
+   the error names `cargo fw`.
+5. **Check the optimisation level** against the flash size
+   (`check_opt_level`).
+6. **Generate the linker scripts**: `memory.x` (flash after the
+   bootloader, RAM, the stack layout, and for Katapult builds a region
+   for the bootloader request word in the last 8 bytes of RAM),
+   `size_budget.x` (the size assertion), and the sections that place the
+   tick's code in RAM.
+7. **Generate `board.rs`** into `OUT_DIR`: constants (`BOARD_ID`,
+   `BOARD_HASH`, which is the image's build hash, `MOTOR_COUNT`,
+   `MAX_STEPS_PER_TICK`, `SAFE_LEVELS`, and many more) and macros that
+   expand to this board's pin objects (`motor_pins!`, `inputs!`,
+   `hold_power_outputs!`, `usb_parts!`, and others). The mapping from
+   board resources to code is in `kiseki_fw_support::tables` (feature
+   `build`), which is tested on the host.
+8. **Emit `cfg` flags** that select code: `chip_family` and `h7_part`,
+   `link_usb` or `link_can`, `can_bxcan`, `can_bridge`, the step output
+   (`step_precise_interrupt`, `step_precise_ring`, `step_precise_dma`),
+   the driver transports (`drivers`, `driver_uart`, `driver_lines`,
+   `driver_spi`, `driver_spi_hw`), `eddy_probe_bus`, `accelerometer`,
+   `neopixel`, `motor_groups`, `tick_in_ram`, `small_flash`,
+   `stack_below_statics`, and others.
+
+`src/main.rs` includes the generated file as `mod board`. Differences
+between boards are therefore data: no board has a source file of its own.
+
+`fw/kiseki-fw-rp/build.rs` does the same for the RP2040, reading the same
+options through the same type.
+
+## Identifying an image
+
+Two numbers identify a firmware image: the build hash says what it was
+built *for*, the image id says *which bytes* it is.
+
+### The build hash
+
+The *build hash* is a 64-bit value that an image reports when it
+identifies itself. The firmware stores it as the static
+`IMAGE_BUILD_HASH`. It has two halves (`kiseki_board::build_word`).
+
+The upper 32 bits are the *must-match word*, decoded from fixed tables:
+
+| bits | field |
+|---|---|
+| 31-26 | reserved, 0 |
+| 25-18 | an 8-bit hash of the board id |
+| 17-10 | the CPU |
+| 9-6 | the flash size (STM32) or the boot2 setup (RP2040) |
+| 5-2 | the bootloader offset |
+| 1-0 | the link kind |
+
+The codes in these tables are never reused, so an image built today
+decodes the same way later.
+
+The lower 32 bits are the *config hash*. It hashes everything else that
+shapes the image: the board file's hash, the name of the chosen link
+(the input table and other indices depend on both), the build options
+that shape the image, the cargo features beyond the chip's, and a term
+for each bench option that changes the image
+(`BuildOptions::image_build_hash`). The device id is not part of it.
+
+The build hash is checked in three places:
+
+* **At connect**, the host computes the hash it expects from the printer
+  config and refuses a device that reports another. An image built with
+  other options than the config asks for is therefore refused.
+  `ks-printer --allow-firmware-mismatch` overrides this, with a warning.
+* **Before flashing a prebuilt image**, `cargo fw flash --elf` reads
+  `IMAGE_BUILD_HASH` from the ELF's symbol table and checks it against
+  the config.
+* **Before writing**, the flash step compares the new image's must-match
+  word with the running image's. A different word means another CPU, flash
+  size, bootloader offset or board, and is refused unless
+  `--force-firmware-change` is given; a change of link kind alone needs
+  `--allow-link-change`. A change of the config hash only is reported.
+
+`ks-device board check FILE` prints a board file's hash and, for each
+link, the build hash before options.
+
+### The image id
+
+The *image id* (`kiseki_proto::ImageId`) is 32 bits of a hash of the
+image's loadable bytes, every `PT_LOAD` segment of the ELF with its
+address, with the id's own four bytes taken as zero. `ks-fw` computes it
+after the link and writes it into the image's `IMAGE_ID` static
+(`kiseki_flash::image::stamp_image_id`), before the UF2 and every copy
+are made. The firmware reports it when it identifies itself, and the
+flash step's come-back check compares it with the ELF's.
+
+Two values mean "not known": 0 (`ImageId::NONE`, firmware too old to
+report it, or a simulated device) and `0xffffffff`
+(`ImageId::UNSTAMPED`, an image linked by Cargo without `ks-fw`).
+
+Because the paths in the image are remapped, two images of the same
+source, toolchain and options built in the same directory are
+byte-identical and have the same id.
+
+## Chips, profiles and memory
+
+### The chip table
+
+`kiseki_board::build_target` maps a board file's `mcu` to what builds it:
+
+| chip | crate | target | chip feature | profile |
+|---|---|---|---|---|
+| STM32G0B1RE, RC | `kiseki-fw-stm32` | `thumbv6m-none-eabi` | `stm32g0b1re` | `release`, or `release-small` at 128 KiB of flash or less |
+| STM32G0B1CB (EBB36) | `kiseki-fw-stm32` | `thumbv6m-none-eabi` | `stm32g0b1re` | `release-small` |
+| STM32H723ZE | `kiseki-fw-stm32` | `thumbv7em-none-eabihf` | `stm32h723ze` | `release` |
+| STM32H750VB (Sovol Zero main board) | `kiseki-fw-stm32` | `thumbv7em-none-eabihf` | `stm32h750vb` | `release`, or `release-small` at 128 KiB or less |
+| STM32F103CB (Sovol Zero toolhead) | `kiseki-fw-stm32` | `thumbv7m-none-eabi` | `stm32f103cb` | `release-small` at 128 KiB or less, else `release` |
+| RP2040 (BTT Eddy USB) | `kiseki-fw-rp` | `thumbv6m-none-eabi` | `rp2040` | `release` |
+
+Every STM32G0B1 package is one die, so `cargo fw` builds all of them with
+`stm32g0b1re` (`BuildTarget::build_feature`). The flash size comes from
+the board file. The Sovol Zero's H750 is built as a 1 MiB part, as its
+board file's `flash-kib` says. The targets need
+`rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi`.
+
+### Profiles and optimisation level
 
 | profile | level | used for |
 |---|---|---|
-| `release` | 2 (speed), fat LTO, one codegen unit | boards with more than 128 KiB flash |
-| `release-small` | `s` (size) for the firmware and its dependencies; `kiseki-motion-eval` stays at 2 | boards with 128 KiB or less (EBB36) |
+| `release` | 2 (speed), fat LTO, one codegen unit | boards with more than 128 KiB of flash |
+| `release-small` | `s` (size) for the firmware and its dependencies; `kiseki-motion-eval` stays at 2 | boards with 128 KiB or less |
 
-`build.rs` reads the level that Cargo built with and fails if it does not
-fit the board's flash size.
+`build.rs` reads the level Cargo built with and fails if it does not fit
+the board's flash size.
 
-Under fat LTO, a per-package level holds only for non-generic code.
-`kiseki-fw-core` is generic over the HAL, so it is compiled at the
-firmware crate's level, the motion tick included. The small profile's tick
-is therefore slower and is measured separately ("Optimisation level per
-board" in `fw/README.md`).
+Under fat LTO a per-package level holds only for code that is not
+generic. `kiseki-fw-core` is generic over the HAL, so it is compiled at
+the firmware crate's level, the motion tick included. The small profile's
+tick is therefore slower, and is measured separately ("Optimisation
+level per board" in `fw/README.md`).
 
-On 128 KiB boards the device state lives in a zero-initialised static
-(`small_flash`), which keeps its initial image out of flash.
+On boards with 128 KiB or less, the device state lives in a
+zero-initialised static (`cfg(small_flash)`), which keeps its initial
+image out of flash.
 
-## Size budget
+### Size budget
 
 The link fails when an image uses more than 85 % of its flash region
 (`SIZE_BUDGET_PCT`, an `ASSERT` in the generated `size_budget.x`). Growth
-is then noticed when it happens, not when the image stops fitting.
+is noticed when it happens, not on the day the image stops fitting.
 
-Exceptions are listed in `SIZE_BUDGET_EXCEPTIONS`, each with a bean that
-tracks it. There is one today: the EBB36 image with the eddy probe has no
-budget.
+Some boards have a budget of their own, listed in
+`SIZE_BUDGET_EXCEPTIONS` with the reason: every EBB36 image may use 95 %
+and every Sovol Zero toolhead image 92 %. `--set size-budget-pct=N`
+changes the budget for an experiment.
 
-## Tick in RAM
+### Tick in RAM
 
 `mcu { tick-in-ram #true|#false }` in the board file, or `tick-in-ram`
-for one build; default on for the STM32G0, off and unsupported for the H723.
+for one build, runs the motion tick's code from SRAM. It is on by default
+for the STM32G0, and the build refuses it on the other families. It
+cannot be combined with the stack below the statics, since both need the
+start of RAM.
 
 `build.rs` (`ramtext_sections`) generates an output section whose run
-address is the start of RAM and whose load image is in flash, right after
-the vector table. The functions are named by their mangled symbol paths
-(`RAMTEXT_FUNCTIONS`). Each has a linker `ASSERT` that it matched, so a
-rename, or a function that the compiler inlined away, fails the link
-instead of silently running from flash. No source attribute is needed.
-`ramtext::init` copies and verifies the code at boot
-([chapter 5](05-firmware-architecture.md)).
+address is the start of RAM and whose load image sits in flash right
+after the vector table. The functions are named by their mangled symbol
+paths (`RAMTEXT_FUNCTIONS`, and a list per step output). Each has a
+linker `ASSERT` that it matched, so a renamed function, or one the
+compiler inlined away, fails the link instead of silently running from
+flash. No source attribute is needed. `ramtext::init` copies and verifies
+the code at boot ([chapter 5](05-firmware-architecture.md)).
 
-## Chip families
+### Chip families
 
-Everything chip-specific sits behind the items listed in
-[`src/chip/mod.rs`](../../fw/kiseki-fw-stm32/src/chip/mod.rs): the clock
-tree and its crystal-free fallback, the GPIO blocks for the early safe
-levels, the watchdog, the reset cause, the USB driver, the thermistor ADC,
-the checks before and after init, and the interrupt priorities.
+Everything chip-specific in `kiseki-fw-stm32` sits behind the items listed
+in [`src/chip/mod.rs`](../../fw/kiseki-fw-stm32/src/chip/mod.rs): the
+clock tree and its fallback without a crystal, the GPIO blocks for the
+early safe levels, the watchdog, the reset cause, the USB driver, the
+thermistor ADC, the checks before and after init, and the interrupt
+priorities.
 
-| family | file | chips | target | notes |
-|---|---|---|---|---|
-| `g0` | `chip/g0.rs` | STM32G0B1 (RE, RC, CB packages are one die) | `thumbv6m-none-eabi` | 64 MHz, device tick 8 MHz, USB from HSI48, FDCAN |
-| `h7` | `chip/h7.rs` | STM32H723 | `thumbv7em-none-eabihf` | 400 MHz, device tick 8 MHz, USB only; no CAN, no probe bus, no LED driver yet; STEP on several GPIO ports |
-| `f1` | `chip/f1.rs` | STM32F103 (built as the CB: 128 KiB, 20 KiB RAM, Katapult's request slot at its end, 0x2000_4FF8) | `thumbv7m-none-eabi` | 72 MHz from the crystal (one is required), device tick 8 MHz from TIM2 cascaded into TIM3 (no 32-bit timer), CAN through the bxCAN or a USB link (CDC-ACM, ksk-pirk; one per image: USB and CAN share the packet SRAM; no USB on the 64 MHz fallback tree), JTAG pins released (SWD kept), hardware SPI on its own pin table (ksk-nadl), software PWM only, no driver bus, probe bus or LED driver yet; never run on hardware (ksk-ve3r) |
-| (own crate) | `fw/kiseki-fw-rp` | RP2040 | `thumbv6m-none-eabi` | device tick 1 MHz, probe-only (no motors), USB; [`docs/rp2040.md`](../rp2040.md) |
+| family | file | chips | notes |
+|---|---|---|---|
+| `g0` | `chip/g0.rs` | STM32G0B1 | 64 MHz, device tick 8 MHz, USB from HSI48, CAN through the FDCAN |
+| `h7` | `chip/h7.rs` | STM32H723, STM32H750 (`cfg(h7_part)` selects the differences) | 400 MHz, device tick 8 MHz, USB link (CAN only as a USB-to-CAN bridge), STEP pins on several GPIO ports, stack and motion statics in the DTCM |
+| `f1` | `chip/f1.rs` | STM32F103, built as the CB (128 KiB flash, 20 KiB RAM) | 72 MHz from a required crystal; device tick 8 MHz from TIM2 cascaded into TIM3 (no 32-bit timer); CAN through the bxCAN or a USB link, one per image, because both share the packet SRAM; software PWM only; stack below the statics |
+| own crate | `fw/kiseki-fw-rp` | RP2040 | device tick 1 MHz, probe only (no motors), USB; [`docs/rp2040.md`](../rp2040.md) |
 
-Board files for the Octopus V1.1 with F407, F429 and F446 chips exist in
-`configs/boards/`, but the firmware has no F4 chip family, so they cannot
-be built.
+Board files for the Octopus V1.1 with STM32F407, F429 and F446 chips
+exist in `configs/boards/`, but there is no F4 chip family, so they
+cannot be built.
 
 ## Adding a board
 
-For a board with a supported chip no code changes:
+A board with a supported chip needs no code:
 
-1. Write `configs/boards/<id>.board.kdl` (format:
-   [`docs/board-definition.md`](../board-definition.md)); `based-on` can
+1. Write `configs/boards/<id>.board.kdl`
+   ([`docs/board-definition.md`](../board-definition.md)). `based-on` can
    derive it from an existing file. Check it with
    `ks-device board check configs/boards/<id>.board.kdl`.
-2. Build with `cargo fw build --board <id>`.
-3. Add a `cargo fw plan` line to `scripts/check-fw-config.sh`, the image to
-   `scripts/check-fw.sh` (normal set if it is the board's most complete
-   image, otherwise the full set), and the board to `fw/README.md`.
-4. Add entries to the hardware test queue for the board's first power-up.
+2. Build it with `cargo fw build --board <id>`.
+3. Add a `cargo fw plan --board <id>` line to
+   `scripts/check-fw-config.sh`, the board's most complete image as a test
+   config in `fw/test-configs/` (variations in `fw/test-configs/full/`),
+   and the board to `fw/README.md`.
+4. Add hwtest issues for the board's first power-up
+   ([`docs/hardware-test-queue.md`](../hardware-test-queue.md)).
 
-The build enforces these constraints today:
+The build refuses, among other things:
 
-* A G0 or F1 board must have all STEP pins on one GPIO port. The H723
-  allows several. The F1 uses the G0's step-slot cost model (unmeasured
-  on the F103).
-* At most four heaters, four PWM outputs and four ADC channels are exposed
-  on the wire (`THERMAL_WIRE_MAX`).
-* A `uart` link fails the build.
+* a G0 or F1 board whose STEP pins span more than one GPIO port. The H7
+  allows several;
+* more than four heaters, four PWM outputs or four ADC channels on the
+  wire (`THERMAL_WIRE_MAX`);
+* a `uart` link;
+* a step output the chip family does not have: `precise-interrupt` is for
+  the G0 only, `precise-ring` for the G0 and H7, `precise-dma` for the H7.
 
 ## Adding a chip family
 
-1. `kiseki_fw_support::chip`: the family, its target, RAM and GPIO ports.
-2. A Cargo feature for the chip and aliases in `fw/.cargo/config.toml`.
-3. `src/chip/<family>.rs` providing the items of `chip/mod.rs`.
-4. A step-slot cost model in `kiseki_fw_support::step` for the step limit.
-5. Verify the interrupt priority scheme on the new core
+1. `kiseki_fw_support::chip`: the family, its target, its RAM and GPIO
+   ports.
+2. A row in `kiseki_board::build_target::BUILD_TARGETS`, a CPU code in
+   `kiseki_board::build_word`, and a Cargo feature for the chip in the
+   firmware crate.
+3. `src/chip/<family>.rs`, providing the items of `chip/mod.rs`.
+4. A step-slot cost model in `kiseki_fw_support::step` for the step
+   limit.
+5. A check of the interrupt priority scheme on the new core
    (`kiseki_fw_support::irq_prio`).
 
 Another vendor's chips get their own firmware crate beside
 `kiseki-fw-stm32`, reusing `kiseki-fw-core` and `kiseki-fw-support`, as
-`kiseki-fw-rp` does for the RP2040. `kiseki_board::build_target` maps each
-chip to its crate, target, feature and profile.
+`kiseki-fw-rp` does for the RP2040.
 
 A dual-core chip must not enable the `single-core` feature of
 `kiseki-fw-support`: `IrqCell` is sound only on one core.
 
-## The firmware build tool
+## Test configs
 
-Code: [`crates/kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs).
+Every image that a check builds is a *test config*: a file in
+`fw/test-configs/` (the normal set) or `fw/test-configs/full/` (every
+variation), one image per file. The first node, `test-build`, names a
+board, or a printer config and device, and the checks to run; the rest of
+the file is board-mode config nodes:
 
-`cargo fw` is an alias for running `ks-fw`. It has two
-modes:
+```kdl
+test-build board="btt-skr-mini-e3-v3.0" {
+    tick-code
+}
+neopixel "led" output="main:Neopixel1" { count 1; }
+```
 
-* **Printer-config mode**, `cargo fw build --config <printer.kdl> --device <name>`.
-  The options are derived from that device in the config, including its
-  `firmware { }` node, and the link's `id=` is built in as the device id.
-  Only the firmware-relevant part of the config is read.
-* **Board mode**, `cargo fw build --board <board> [--config-node KDL]...`.
-  The tool makes a printer config in memory, with one device `main` on the
-  board's first link, adds the `--config-node` layers, and then derives
-  the options exactly as in printer-config mode.
+The header may also give `clippy`, cargo `features` and bench `set`
+options. `cargo fw plan --test-config <file>` prints the checks it asks
+for (`test:`), the ELF path (`elf:`) and the equivalent command line
+(`same as:`). The resolved options, features and build hash of every file
+are pinned in `crates/kiseki-fwbuild/tests/test-configs.pinned`, so a
+change to a test config, a board, or the way a node maps to an option
+fails that test until the pin is rewritten and its diff reviewed.
 
-In both modes the tool writes an options file, passes it as
-`KISEKI_FW_BUILD_OPTIONS`, and runs cargo inside `fw/` with the crate,
-target, chip feature and profile from `kiseki_board::build_target`. For
-the RP2040 it also writes a UF2 file. `plan` resolves and prints
-without building. The images are byte-identical to those of the direct
-commands in `fw/`. Cargo builds in its own target directory (`fw/target`,
-or `CARGO_TARGET_DIR` / `build.target-dir`); a release package's `ks-fw`
-whose cargo names none builds in `fw-target/` of the data directory
-(`$KISEKI_DATA`, `kiseki_config::data_dir`) and saves its images in
-`firmware-builds/` there (`fw/README.md`, "Saved builds"). Outside the
-tree the build output's path is not remapped, so a package's images
-can depend on that path (K-145).
+`scripts/check-fw.sh` builds the normal set and runs each image's guards
+([chapter 10](10-simulator-and-tests.md)); `scripts/check-fw.sh full`
+adds the full set and the refusals that only a raw Cargo build can reach
+(the options files in `fw/test-configs/refusals/`).
+`scripts/check-fw-config.sh` builds nothing: it resolves every board,
+every device of the repository's printer configs and the owner's machines,
+and many options, with `cargo fw plan`, and runs flash plans as dry runs.
+A new board, config, device or option gets a line there.
+[`docs/development.md`](../development.md), "Firmware checks: normal and
+full", says when each runs.
 
-The derivation of options from a config is in `kiseki-config`
-(`firmware_options`). The host uses the same function at connect to
-compute the build hash it expects.
+## Saved images
 
-A board file can declare a probe as part of the board, as the Eddy USB's
-file does (`eddy-probe "LDC" bus="LDC-I2C"`). Board mode compiles it in,
-and a printer config declares the bus (`i2c-bus "ldc-i2c"
-from="eddy:LDC-I2C"`) and refers to the probe with `eddy-probe ...
-from="eddy:LDC" bus="ldc-i2c"`.
+A `ks-fw` running from a release package saves every image it builds,
+under `firmware-builds/<YYYYMMDD>-<release id>/` in the data directory, as
+`<board>-<device>-<build hash>.elf` (and `.uf2`) with a key file beside
+it (`kiseki_fwbuild::saved`). `flash` and `debug-run` without `--elf` use
+a saved image instead of building when its key matches this build
+exactly. A checkout saves nothing.
 
-### Flashing (`flash`)
+The key holds everything that goes into the image, because the build hash
+leaves out the device id and most bench options. It starts with the
+*firmware source id*, a SHA-256 over the root `Cargo.toml`, every file
+under `fw/` except build output and `fw/vendor/`, and the host crates
+`fw/` uses (`kiseki_fwbuild::source`; `ks-fw source-id` prints it). Then
+come the board files of the `based-on` chain, the device, the build hash,
+the target, crate, profile and cargo arguments, `DEFMT_LOG`, and the
+options file's text. Lines starting with `info` (the compiler, the host,
+the release) follow and are not compared; the compiler is deliberately
+not part of the key. Last comes a length and digest for each saved file.
+
+A lookup is a hit only if the key matches line by line up to the first
+`info` line, every file has its length and digest, and the ELF's own
+build hash is the plan's. Anything else is a miss, with the reason, and
+the image is rebuilt. Nothing removes old saved images, and removing any
+`firmware-builds/` directory is safe.
+
+## Images built on another machine
+
+A printer's computer may be too small to build Rust. Three commands move
+the build elsewhere, and all three rely on the firmware source id: the
+other machine must have the same firmware source, or it refuses before
+running Cargo.
+
+* `ks-fw build-request --out FILE` plans every device of the printer
+  config without running Cargo and writes a *request zip*: each device's
+  key and the board files it needs. On a machine with Rust,
+  `ks-fw build <request.zip> --out images.zip` builds every device and
+  writes an *images zip*. Back on the printer, `ks-fw import images.zip`
+  checks each image against its key and stores it as a saved image, and
+  `ks-fw flash` uses it from there (`kiseki_fwbuild::bundle`,
+  `kiseki_fwbuild::remote`).
+* `ks-fw build --printer URL` fetches the request from a running daemon,
+  builds it, and uploads the images, which the daemon imports
+  (`kiseki_fwbuild::daemon`).
+* `ks-fw build --use-remote-builder` on the printer serves the request on
+  the LAN, port 8781, until a `ks-fw remote-builder --printer HOST` on
+  another machine picks it up, builds it and sends the images back
+  (`kiseki_fwbuild::listen`). There is no authentication: the LAN is
+  trusted.
+
+The zip reader never extracts by name and enforces limits on sizes,
+entry counts and names; `fw/README.md`, "The build tool", lists them. The
+user's side of all this is in [Flashing](../user/05-flashing.md),
+"Building on another machine".
+
+## Flashing
 
 Code: [`crates/kiseki-flash`](../../crates/kiseki-flash/src/lib.rs).
-Guide: [`docs/user/05-flashing.md`](../user/05-flashing.md).
 
 `flash` hands the built image to `kiseki-flash`, a library whose only
-contact with the system is its `Env` trait. That is what lets the flows
-run in tests against simulated bootloaders. The flow is the same for every
+contact with the system is its `Env` trait. That is what lets every flow
+run in tests against simulated bootloaders. `kiseki_flash::plan` resolves
+a request to a `FlashPlan` (the method, how the board will be found, what
+is checked, the exact external commands), which `--dry-run` prints.
+`kiseki_flash::flash` then runs it. The flow is the same for every
 method:
 
 1. **Plan.** The method follows from the board's bootloader and link, or
-   from `--flash-method`. The board is found by its device id, then by a
+   from `--flash-method`. A board is found by its device id, then by a
    `previous-id`, or on a port given by hand.
-2. **Check safety before the reset.** The tool holds the device locks for
-   the whole run and only reads from the board. It refuses if another host
-   owns the board, if the board is moving, heating or holding a driver
-   (unless `--force-release`), or if its state cannot be read (unless
-   confirmed).
-3. **Write and verify**, by the method below.
-4. **Check the come-back.** The flash succeeds only when the board answers
-   under its id with the build hash of this run.
+2. **Check before the reset.** The tool holds the device locks for the
+   whole run and only reads from the board. It refuses if another host
+   owns the board or if the board is moving. It refuses a board with a
+   driver enabled unless `--force-release` is given, and a board whose
+   state cannot be read unless that is confirmed. It compares the build
+   hashes as described [above](#the-build-hash).
+3. **Write and verify**, by the method.
+4. **Check the come-back.** The flash succeeds only when the board
+   answers under its id with this image's build hash and image id.
 
-The methods:
+Heaters are not checked before the reset. Entering a bootloader turns
+them off in the firmware; `probe-rs` leaves them as they are.
 
-| method | how it writes |
-|---|---|
-| `probe-rs` | Requires exactly one debug probe. Checks that the probe is wired to the right board by comparing the chip UID read through it with the board's `uid_hash`. Then `download --verify` and `reset`. |
-| `katapult` on USB | Resets the board into Katapult and accepts only the Katapult device on the same USB port path. Kiseki's own Katapult client (`katapult/`) writes each block and reads it back. A board's own USB serial port (`cdc_acm`, `usb::tty_driver`) that answers neither Identify nor as Katapult (other firmware on a `--port`, or a hung Kiseki image found by its id) gets the 1200-baud touch directly, its state unknown and its identity unchecked (`confirm::decide`, `--port` with `--yes`) (`Pre::no_identify`, `katflow.rs`; K-929). |
-| `katapult` on CAN | Finds the board by Kiseki discovery and reads its `uid_hash`, whose low 6 bytes are the Katapult CAN UUID. After the bootloader request it waits for that UUID and runs the same Katapult session over CAN (`canflow.rs`, `katapult/can.rs`). A board named by `--katapult-uuid` that answers the Katapult query as Klipper (assumed, not verified: no Klipper host holds it) is first sent Klipper's reboot request `[0x02, uuid]` (K-925; simulated node `CanOther` in `katapult/cansim.rs`). |
-| `rp2040-rom` | Sends the firmware's reboot request and accepts only the ROM boot device on the same USB port path. Speaks PICOBOOT (`picoboot/`): erase and write per sector, with every page read back, then reboot. |
+| method | chosen when | how it writes |
+|---|---|---|
+| `probe-rs` | `bootloader "none"` on an STM32, or `--flash-method probe-rs` | Requires exactly one debug probe. Reads the chip UID through the probe and compares it with the `uid_hash` the board reported, so that the probe is wired to the right board. Then `download --verify` and `reset`. |
+| `katapult` on USB | `bootloader "katapult"`, USB link | Asks the running image to enter Katapult and accepts only the Katapult device that appears on the same USB port path. Kiseki's own Katapult client (`katapult/`) writes each block and reads it back. |
+| `katapult` on CAN | `bootloader "katapult"`, CAN link | Finds the board by Kiseki discovery and reads its `uid_hash`, whose low 6 bytes are the Katapult CAN UUID. After the bootloader request it waits for that UUID and runs the same Katapult session over CAN (`canflow.rs`, `katapult/can.rs`). |
+| `rp2040-rom` | `bootloader "none"` on an RP2040 on USB | Sends the firmware's reboot request and accepts only the ROM boot device on the same USB port path. Speaks PICOBOOT (`picoboot/`): erase and write per sector, every page read back, then reboot. |
 
-A board whose identity cannot be checked first, such as one already in its
-bootloader, needs an explicit confirmation.
+A board built for its SD-card bootloader is refused with the advice to
+copy the image to the card. Katapult on a UART link is refused.
+
+A board whose identity cannot be checked first, such as one already
+waiting in its bootloader, or a blank one reached only through a debug
+probe (`--dead-board`), needs an explicit confirmation.
+
+On CAN, an image too old to answer the current state reads is still
+reset into Katapult, because the bootloader request is frozen across
+schemas; its Katapult node is then the one node that appears after the
+request. A board named by `--katapult-uuid` that answers the Katapult
+query as another firmware's node, such as Klipper's, is first sent that
+firmware's reboot request. That path assumes that no Klipper host holds
+the board, and cannot verify it.
+
+The parts of Katapult's interface that the client relies on are
+recorded, with sources, in
+[`docs/katapult-interface.md`](../katapult-interface.md); the
+assumptions it could not confirm are in `katapult/assumed.rs`.
 
 ## Invariants
 
 | invariant | why |
 |---|---|
-| a firmware image is built from exactly one board file and one device instance | the device build hash identifies the pin and input numbering both sides use |
-| target, chip feature and optimisation level are checked against the board file | a wrong combination must fail at build time with the right command |
-| the size assertion is part of the link | an image that is too large must not be produced at all |
-| every function placed in RAM is asserted to exist | a silent fall back to flash would hide a regression |
+| an image is built from exactly one board file and one device instance | the build hash identifies the pin and input numbering both sides use |
+| target, chip feature and optimisation level are checked against the board file | a wrong combination must fail at build time, naming the right command |
+| the size assertion is part of the link | an image that is too large must never be produced |
+| every function placed in RAM is asserted to be there | a silent fall back to flash would hide a regression |
 | boards differ only in generated data | no per-board code paths to keep in step |
-| the host's expected build hash and the tool's options come from one function (`firmware_options`) | a config and the image built for it cannot disagree silently |
-| a flash succeeds only when the board comes back with this run's build hash | a write that did not take is never reported as done |
+| the host's expected build hash and the tool's options come from one module (`kiseki_config::firmware_options`) | a config and the image built for it cannot disagree silently |
+| a flash succeeds only when the board comes back with this image | a write that did not take is never reported as done |

@@ -1,24 +1,30 @@
 # 10. Simulator and tests
 
-Almost everything in Kiseki is tested without hardware. Two things make
-that possible. The device logic (`kiseki-fw-core`) is independent of any
-chip and runs unchanged in a simulator, and the host takes time from a
-clock that can be virtual.
+Almost all of Kiseki is tested on an ordinary PC, without a board. Two
+design choices make that possible. The device logic in `kiseki-fw-core`
+depends on no chip, so it runs unchanged inside a simulator. And the host
+takes all of its time from a clock that a test can replace with a virtual
+one, so a whole printer runs in simulated time, deterministically and
+faster than real time.
 
-This chapter describes the simulator, how the tests are built, the checks
-that guard the firmware, and how to run each of them.
+This chapter describes the simulator, how a virtual-time test is put
+together and how to write one, the tests that check the firmware's
+concurrency and memory safety, the guards that watch the firmware image
+without hardware, and how the checks are run. Read
+[chapter 5](05-firmware-architecture.md) (the cores M, H and L) and the
+virtual-time part of [chapter 9](09-host.md) first.
 
-The reference is [`docs/development.md`](../development.md). The check
-commands are the scripts `scripts/check-*.sh` and
-`scripts/landing-gate.sh` (table in `AGENTS.md` "Checks").
+The reference for the checks, the landing gate, the slow tests and the
+lints is [`docs/development.md`](../development.md). The rule every agent
+follows is in `AGENTS.md`, "Checks".
 
-## What is and is not covered
+## What a PC can and cannot show
 
 ```mermaid
 flowchart TB
     subgraph T["Tested on a PC"]
         A["fw-core: all device logic"]:::device
-        B["fw-support: step pulses,<br/>rings, guards, tables"]:::device
+        B["fw-support: step output,<br/>rings, guards, tables"]:::device
         C["host crates, end to end<br/>on the simulator"]:::host
         A ~~~ B ~~~ C
     end
@@ -30,95 +36,135 @@ flowchart TB
     end
 ```
 
-The simulator runs the same fw-core code as the firmware. Protocol
-behaviour, stream rules, faults, stop groups, thermal rules and the driver
-gate are therefore the same code in both.
+The simulator runs the same fw-core code as the firmware. The protocol,
+the stream rules, faults, stop groups, the device's thermal rules and the
+driver gate are therefore one piece of code in both, and a test of one is
+a test of the other.
 
-The simulator cannot show anything about the chip-specific firmware crates
-(`fw/kiseki-fw-stm32`, `fw/kiseki-fw-rp`) or about real time. Those are
-covered by the hardware tests described
-[below](#the-hardware-test-queue).
+What the simulator cannot show is the chip-specific code in
+`fw/kiseki-fw-stm32` and `fw/kiseki-fw-rp`, and anything about real time:
+how long the motion tick takes on a Cortex-M0+, how wide a step pulse is,
+how late the host's relay answers. Those are the business of the hardware
+tests ([below](#hardware-tests)).
 
 ## The simulator
 
-Code: [`crates/kiseki-sim/src/lib.rs`](../../crates/kiseki-sim/src/lib.rs).
+Code: [`crates/kiseki-sim`](../../crates/kiseki-sim/src/lib.rs).
 
-A simulated device is fw-core's split contexts (`MotionCtx` and `LinkCtx`,
-as the firmware runs them) plus simulated hardware behind the HAL traits:
+A *simulated device* is fw-core's split contexts, `MotionCtx` and
+`LinkCtx`, run as the firmware runs them, with simulated hardware behind
+the HAL traits. Each part of the hardware is modelled only as far as the
+device logic can observe it:
 
 | part | what it models | where |
 |---|---|---|
-| clock | a tick counter that deliberately drifts (75 ppm by default) and starts close to the 32-bit wrap | `SimConfig` |
-| step output | counts steps per motor, can record every step with its tick, and enforces a step limit; burst or timed steps | `lib.rs`, `timed.rs` |
-| inputs | digital inputs driven by the test or by the simulated toolhead position | `lib.rs` |
-| TMC2209s | a register file per motor with fault injection (no reply, reset, bad CRC) | `tmc.rs` |
-| thermal | a first-order plant per heater, with sensor fault injection | `thermal.rs` |
-| eddy probe | an LDC1612 with a frequency-against-height model | `eddy_probe.rs` |
-| accelerometer | an ADXL345 or a LIS2DW12 (`SimConfig::accel`, `SimAccelSpec::chip`, the board's kind: id, rates, 14-bit left-justified readings and 3 dropped start samples for the LIS2DW12): its own oscillator with a rate error (+0.7 % by default), the mean acceleration of its attachment over each sample period from a velocity source, mounting rotation, gravity, Gaussian noise (4 mg rms), quantisation at the full-resolution scale, range clamp, a 32-entry FIFO keeping the newest (a poll that finds it full reports the overflow), faults (missing, wrong id, bus error, stuck) and a truth log per sample; the device's accelerometer task polls it every 8 nominal periods and flushes batches in the eddy probe's flush slot. Constants from `kiseki_proto::adxl345` (datasheet Rev. 0) and `kiseki_proto::lis2dw12` (DS11811 Rev 9) | `accel.rs` |
-| transmit queue | the firmware's bounded queue and its drain rate (`SimTx`): datagrams per motion tick (the USB model), or the CAN path at a bit rate (`SimTx::can_bit_rate`, `SimTx::firmware_can`: one frame in flight, 135 bits and two frame times per frame, an idle bus) | `lib.rs` |
-| CAN port | discovery and node id handling as CAN firmware does it | `can.rs` |
+| clock | a tick counter that drifts on purpose (75 ppm by default) and starts near the 32-bit wrap (`0xC000_0000`) | `SimConfig` |
+| step output | steps counted per motor, optionally every step recorded with its tick, a step limit enforced | `lib.rs` |
+| precise step output | the firmware's own `precise-interrupt`, `precise-ring` and `precise-dma` mechanisms from `kiseki-fw-support`, run against a simulated timer, recording a device tick per step | `timed.rs`, `precise_dma.rs` |
+| inputs | digital inputs set by the test, or by the simulated toolhead position | `lib.rs` |
+| TMC2209 | a register file per motor on the UART, with faults: no reply, reset, bad CRC | `tmc.rs` |
+| TMC5160 | the SPI datagrams with their pipelined replies and status byte, with faults | `tmc5160.rs` |
+| thermal | a first-order plant per heater, with sensor faults | `thermal.rs` |
+| eddy probe | an LDC1612 whose frequency follows the height | `eddy_probe.rs` |
+| accelerometer | an ADXL345 or a LIS2DW12 (see below) | `accel.rs` |
+| transmit queue | the firmware's bounded queue and how fast it drains (`SimTx`): datagrams per motion tick for USB, or frames at a CAN bit rate | `lib.rs` |
+| CAN port | discovery and node-id handling as the CAN firmware does it | `can.rs` |
 
 By default a simulated device has a 10 MHz device tick, a 20 kHz motion
-tick, 3 motors and a queue depth of 64. `SimResources::from_board` takes
-the motors, inputs, motion tick and board hash from a board file instead.
-That is how a simulated printer matches its config.
+tick, 3 motors and a transmit queue of 64 entries. `SimResources::from_board`
+takes the motors, inputs, motion tick and board hash from a board file
+instead, which is how a simulated printer comes to match its config.
 
-A simulated device runs in one of two ways:
+The accelerometer model is the most detailed. It runs on its own
+oscillator with a rate error (+0.7 % by default). Each sample is the mean
+acceleration of the point it is attached to over the sample period,
+rotated by the mounting, with gravity, Gaussian noise of 4 mg rms,
+quantisation at the full-resolution scale and the range limit applied. A
+32-entry FIFO keeps the newest samples and reports an overflow. The
+LIS2DW12 variant adds its 14-bit left-justified readings and the three
+samples it drops after a start. Faults cover a missing chip, a wrong id, a
+bus error and a stuck sensor, and a truth log records what each sample
+should have been. The register constants come from `kiseki_proto::adxl345`
+and `kiseki_proto::lis2dw12`, which cite their datasheets.
 
-* **on a thread in real time** (`spawn`, `spawn_can`, `spawn_pty`), behind any link: an
-  in-memory link, a pty with the serial framing, or SocketCAN. The
-  `ks-sim` binary does this. The loop services the device every pass
-  (about every 20 µs); when the thread was starved for more than a motion
-  tick, it first runs each missed motion tick with the device clock held
-  at that tick's scheduled time, as the virtual-time device runs them,
-  then handles the datagram and services at real time (K-793: a late pass
-  hit the catch-up cap and left the steps behind the clock the endstops
-  are read on). At most 4000 missed ticks per pass; not while the clock
-  is frozen (`freeze_clock` models a stalled timer, which jumps).
-  `SimHandle::starve_motion(period, held)` holds the motion tick off for
-  `held` of every `period` device ticks, in either mode, to test late
-  motion ticks.
-* **as events in a virtual-time world** (`spawn_virtual`, `spawn_can_virtual`): each motion tick
-  and each link delivery is a scheduled callback.
+### Running a simulated device
 
-`kiseki_machine::sim::SimPrinter` (feature `sim`) builds every device of a
-printer config, connects simulated toolhead position to the endstop inputs
-and the probe, and optionally models a tilted or uneven bed. This is what
-`ks-printer serve --sim` uses.
+A simulated device runs in one of two ways.
 
-For a config with an `accelerometer`, and in virtual time only,
-`SimPrinter` also runs the **mechanical plant**
-(`kiseki_machine::sim::plant`, `SimOptions::plant`): an event of the
-world every 50 µs reads every device's emitted steps, takes the commanded
-toolhead through the kinematics, and advances a linear system by its exact
-one-step solution (`exp(A h)` in coordinates relative to the command, which
-is linear within a step): one mode per axis (the default, X 48 Hz zeta 0.08,
-Y 37 Hz zeta 0.12), two masses in a chain (true modes from the eigenvalues),
-or either with a CoreXY cross term (a fraction of X at the sensor in Y). The
-accelerometer reads the plant's velocity history. The plant is the
-independent reference for the resonance analysis: it shares no code with
-it and is not built from a frequency response. A config without an
-accelerometer runs no plant and no sensor (the device holds no stream
-state either).
+**On a thread, in real time** (`spawn`, `spawn_can`, `spawn_pty`). The
+device sits behind a real link: an in-memory link, a pty with the serial
+framing, or SocketCAN. The `ks-sim` program uses this, and so does
+`ks-printer` with `--sim-realtime`. The thread services the device
+about every 20 µs. When it was starved for longer than a motion tick, it
+first runs each
+missed tick with the device clock held at that tick's scheduled time, as
+the virtual-time device would, and only then handles the next datagram.
+It catches up at most 4000 ticks per pass (`CATCH_UP_TICKS`).
 
-`SimHandle::reboot` resets a simulated chip: every fw-core context starts
-afresh on the same link at the next run (the tick counter keeps counting
-and the peripheral chips keep their state: a simplification).
+**As events in a virtual-time world** (`spawn_virtual`,
+`spawn_can_virtual`). Each motion tick and each link delivery is a
+callback scheduled on the world's clock. Nothing depends on how fast the
+PC is.
+
+A test can disturb a running device through its `SimHandle`:
+
+* `starve_motion(period, held)` holds the motion tick off for `held` of
+  every `period` device ticks, in either mode, to produce late ticks.
+* `freeze_clock` stops the tick counter, as a stalled timer would; the
+  real-time catch-up does not run while it is frozen.
+* `reboot` resets the simulated chip. Every fw-core context starts afresh
+  on the same link at the next pass. The tick counter keeps counting and
+  the simulated peripheral chips keep their state, which a real reset
+  would not do.
 
 ### Scheduling the cores
 
-`SimConfig::schedule` selects how the simulated device runs its three cores:
+The firmware runs M and H in interrupts and L in thread mode, so on a
+real chip L can be interrupted between any two of its steps.
+`SimConfig::schedule` chooses how faithfully the simulator reproduces
+that:
 
-* `SimSchedule::Firmware` (default): each request is handled on arrival, then
-  one motion tick, with every exchange settled in between.
-* `SimSchedule::Interleaved { seed, max_lag }`: the cores run one at a time
-  in a seeded pseudo-random order that a preemptive firmware could produce.
-  Requests land before M, between M and H, or after H; H's chores and L's
-  transmit work run late by up to `max_lag` ticks.
+* `SimSchedule::Firmware`, the default, handles each request as it
+  arrives, then runs one motion tick, and lets every exchange between the
+  cores settle in between.
+* `SimSchedule::Interleaved { seed, max_lag }` runs the cores one at a
+  time in a seeded pseudo-random order that a preemptive firmware could
+  produce. A request may land before M, between M and H, or after H, and
+  H's chores and L's transmit work may run up to `max_lag` motion ticks
+  late. Nothing settles in between.
+
+### The simulated printer
+
+`kiseki_machine::sim::SimPrinter`, behind the `sim` feature of
+`kiseki-machine`, builds a simulated device for every device of a printer
+config. It connects the simulated toolhead position to the endstop
+inputs and the probe, and can model a tilted or uneven bed. This is what
+`ks-printer serve --sim` runs. `SimOptions` holds the per-test choices:
+the clock, link delays and jitter, drift per device, which steps and
+segments to record, and so on.
+
+For a config with an `accelerometer`, and only in virtual time,
+`SimPrinter` also runs a *mechanical plant* (`kiseki_machine::sim::plant`,
+`SimOptions::plant`). Every 50 µs it reads the steps each device has
+emitted, takes the commanded toolhead position through the kinematics,
+and advances a linear model of the frame by one step. The model is solved
+exactly: relative to the command it moves freely within a step, so one
+step is a multiplication by `exp(A h)`, computed once. The model is either
+one mode per axis (the default is X at 48 Hz with damping ratio 0.08 and
+Y at 37 Hz with 0.12), or two masses in a chain, carriage and toolhead,
+whose modes follow from the eigenvalues. Either can add a CoreXY cross
+term, a fraction of the X motion seen by the sensor in Y. The simulated
+accelerometer reads the plant's velocity history.
+
+The plant exists to judge the resonance analysis. It shares no code with
+the analysis and is not built from any frequency-response formula, so an
+analysis that finds the plant's modes has found something real. A config
+without an accelerometer runs no plant and no sensor.
 
 ## End-to-end tests in virtual time
 
-A test creates its own world and builds everything from it:
+A test that runs the host against simulated devices creates its own
+virtual world and builds everything from its clock:
 
 ```rust
 let clock = kiseki_time::World::new(seed);          // one world per test
@@ -127,80 +173,116 @@ let sim = kiseki_sim::spawn_virtual(dev_end, SimConfig::default());
 let mut client = kiseki_host::Client::new(host_end);
 ```
 
-Machine-level tests use `tests/common` (`sim_opts`, `bring_up`), which
-builds a `SimPrinter` and a `Machine` from one of the example configs.
+Machine-level tests use the helpers in `crates/kiseki-machine/tests/common`:
+`config` loads one of the example printer configs, `sim_opts` gives
+`SimOptions` on a fresh world, and `bring_up` returns a running `Machine`
+with its `SimPrinter`.
 
-Properties that follow from virtual time (chapter 9):
+Because every wait goes through the world's clock, three properties hold.
 
-* Tests are deterministic. `crates/kiseki-machine/tests/integration/determinism.rs` runs
-  one scenario three times, once with random real delays injected at every
-  thread hand-off, and requires bit-identical traces.
-* Bounds are exact. A test derives its bound from the drift, delay and
-  jitter it injected, never from a scheduling margin.
-* A hang is a failure with a message, not a stuck test run.
+* **Tests are deterministic.**
+  `crates/kiseki-machine/tests/integration/determinism.rs` runs one
+  scenario three times, once with random real delays injected at every
+  hand-off between threads (`World::set_perturbation`), and requires the
+  traces to be identical bit for bit.
+* **Bounds are exact.** A test derives each bound from the drift, delay
+  and jitter it injected, never from a margin for the OS scheduler.
+* **A hang is a failure with a message**, not a test run that never ends
+  (below).
 
-Rules for a virtual-time test:
+### Writing one
 
-* machine tests: `SimOptions { clock: Some(World::new(1)), .. }`
-  (`tests/common::sim_opts` does it), optional `delay`, `delay_up`
-  (asymmetric), `jitter` (seeded by `seed`), `record_steps`;
-* host tests: `kiseki_link::vlink::link_pair(&clock, mtu, seed)` or
-  `vlink::can_pair` under `CanLink::with_clock`, devices with
-  `kiseki_sim::spawn_virtual`;
-* waiting in the test: an explicit clock, `clock.sleep`, `clock.now()`,
-  `clock.elapsed(t)` (machine tests use `m.clock()`); extra threads with
-  `clock.spawn(..)` (`clock.spawn_daemon(..)` for a periodic housekeeping
-  loop) or, inside `std::thread::scope`, `clock.spawn_scoped(s, name, ..)`
-  joined before the scope ends. There are no ambient
-  `kiseki_time::{now, sleep, elapsed}`;
-* a custom link wrapper must forward `BlockingLink::clock` (`Hub::attach`
-  refuses a link on another clock with `HostError::ClockMismatch`);
-* no serial execution, no retries for scheduler noise.
+* A machine test passes `SimOptions { clock: Some(World::new(1)), .. }`;
+  `sim_opts` does this. `delay`, `delay_up` (for an asymmetric link) and
+  `jitter` disturb the links, seeded by `seed`. `record_steps` keeps every
+  step for the test to inspect.
+* A host test makes its links with `kiseki_link::vlink::link_pair(&clock,
+  mtu, seed)`, or with `vlink::can_pair` under `CanLink::with_clock`, and
+  its devices with `kiseki_sim::spawn_virtual`.
+* The test waits on an explicit clock: `clock.sleep`, `clock.now()`,
+  `clock.elapsed(t)`, or `m.clock()` in a machine test. There is no
+  ambient `kiseki_time::now` or `sleep`, and clippy refuses the standard
+  library's clocks and sleeps in host code.
+* Extra threads are started with `clock.spawn(name, ..)`, or
+  `clock.spawn_daemon(name, ..)` for a periodic housekeeping loop. Inside
+  `std::thread::scope`, use `clock.spawn_scoped(s, name, ..)` and join
+  before the scope ends.
+* A link wrapper of your own must forward `BlockingLink::clock`.
+  `Hub::attach` refuses a link on another clock with
+  `HostError::ClockMismatch`.
+* A virtual-time test never needs to run serially, and never retries.
 
-A virtual world fails fast instead of hanging (`docs/host-architecture.md`,
-"Time"): a deadlock (every non-daemon participant blocked without a
-deadline: at once when nothing is scheduled, else after the stall limit,
-default 60 s virtual) panics every participant with "virtual world
-deadlocked: ..." listing each thread, its wait kind, source location and
-deadline; a panicking scheduled callback poisons the world; a participant
-holding the run token for 30 s of real time (real sleep, real I/O, `std`
-mutex deadlock) trips the watchdog; `World::set_time_budget` caps virtual
-time. Tests of these run the failing world on a helper thread with a
-real-time timeout (`kiseki-time` `fails_within`).
+### How a broken world fails
 
-**Limitation: zero host processing time.** In virtual time the host is
-infinitely fast: "host too slow to feed a stream", "start lead too short
-because of real processing" and relay latency that depends on OS
-scheduling cannot happen in any virtual test. Only the real-time tests
-below exercise them.
+A virtual world fails fast instead of hanging. The mechanism is described
+in `docs/host-architecture.md`, "Time"; what a test author sees is this.
 
-A few tests deliberately run in real time, because they are about real
+* **Deadlock.** When every participant other than a daemon is blocked
+  without a deadline, the world is deadlocked. If nothing is scheduled it
+  says so at once. If only callbacks and daemons keep running, it says so
+  after the stall limit, 60 s of virtual time by default
+  (`World::set_stall_limit`). Every participant then panics with
+  `virtual world deadlocked: ...`, followed by each thread's name, what it
+  waits for, its source location and its deadline.
+* **A panicking callback** poisons the world, and every participant fails.
+* **Real blocking.** A participant that holds the run token for 30 s of
+  real time trips the watchdog (`World::set_watchdog`). The usual causes
+  are a real sleep, real I/O, or a deadlock on a `std` mutex.
+* **A time budget.** `World::set_time_budget` caps the virtual time a
+  test may use.
+
+The tests of these failures in `kiseki-time` run the broken world on a
+helper thread under a real-time limit.
+
+### What virtual time cannot test
+
+In virtual time the host takes no time to think. A host too slow to feed
+a stream, a start lead too short because processing took real time, and
+relay latency that depends on the OS scheduler cannot happen in any
+virtual test. Only the real-time tests exercise them.
+
+### Real-time tests
+
+Some tests run in real time on purpose, because they are about real
 threads or real file descriptors:
 
 * the serial link and the relay over ptys (`kiseki-host`
-  `tests/serial_pty.rs`, `triggered_links.rs`),
-* two whole-machine runs (`kiseki-machine` `tests/realtime.rs`),
+  `tests/serial_pty.rs`, `tests/triggered_links.rs`);
+* two whole-machine runs (`kiseki-machine` `tests/realtime.rs`);
 * the daemon binary over a pty (`kiseki-printer` `tests/real_device.rs`,
-  `ownership.rs`, `signal.rs`, `oneshot_bin.rs`),
-* the client binary against a daemon (`kiseki-cli` `tests/`),
+  `ownership.rs`, `signal.rs`, `oneshot_bin.rs`);
+* the client binary against a daemon (`kiseki-cli` `tests/client_bin.rs`);
 * the flash tool against simulated bootloaders over ptys (`kiseki-flash`
   `tests/`).
 
-nextest runs these one at a time among themselves (the `realtime` test
-group in `.config/nextest.toml`), except those with absolute latency
-bounds: `realtime.rs`, `real_device.rs` and two of the `triggered_links.rs`
-tests run only in the serial step `cargo test-realtime` (profile
-`realtime`, one test at a time, nothing else of the suite running; a
-per-user machine-wide lock taken by a nextest wrapper keeps two serial
-steps from different workspaces apart too, but not from other load;
-[development](../development.md) "Checks").
+A real-time test file allows the clock lint with
+`#![allow(clippy::disallowed_methods)]`. The real-time machine tests retry
+an operation that the clock policy refused ("try again") at most three
+times, as a real caller would.
 
-Real-time tests mark themselves with `#![allow(clippy::disallowed_methods)]`.
-The real-time machine tests (`tests/realtime.rs`) retry an operation the
-clock policy refused ("try again") at most three times, as a real caller
-would. Five relay tests in `triggered_links.rs` are `#[ignore]`d real-time
-variants of logic covered in virtual time; `pty_relay_latency_distribution`
-among them is the only measurement of the real relay latency distribution:
+nextest runs most of these tests one at a time among themselves: they are
+the `realtime` test group in `.config/nextest.toml`. That does not keep
+them apart from the rest of the parallel suite. The tests that assert an
+absolute wall-clock bound, a few milliseconds of scheduling, do fail
+under that load, so they run in a separate *serial step*: the nextest
+profile `realtime`, run as `cargo test-realtime`, one test at a time with
+nothing else of the suite running. Every test of the serial step runs
+under `scripts/realtime-lock.sh`, a machine-wide lock per user, so two
+serial steps started from different workspaces do not overlap either. The
+serial step holds:
+
+* `kiseki-machine` `tests/realtime.rs`, both tests;
+* `kiseki-printer` `tests/real_device.rs`;
+* two tests of `kiseki-host` `tests/triggered_links.rs`,
+  `pty_to_pty_clean_trigger` and
+  `pty_stalled_motor_link_does_not_delay_the_healthy_one`;
+* the `kiseki-host` unit test
+  `relay::tests::a_blocked_link_does_not_delay_the_stop_to_another`.
+
+`triggered_links.rs` also has `#[ignore]`d real-time variants of logic
+that is covered in virtual time. One of them,
+`pty_relay_latency_distribution`, is the only measurement of the real
+relay's latency distribution:
 
 ```sh
 cargo test --release -p kiseki-host --test triggered_links \
@@ -211,58 +293,77 @@ cargo test --release -p kiseki-host --test triggered_links \
 
 | area | where |
 |---|---|
-| evaluator: loop against closed form, error bounds, frozen reference | `crates/kiseki-motion-eval/src/lib.rs`, `tests/prop.rs`, `src/reference.rs` |
-| protocol: key uniqueness, sizes, hash | `crates/kiseki-proto/src/lib.rs` |
-| framing with loss and duplication | `crates/kiseki-link/src/can.rs`, `cobs.rs`, `tests/` |
-| device logic by subject | `crates/kiseki-fw-core/src/tests*.rs` (streams, groups, drivers, host loss, probe, thermal, prepared enqueue) |
-| host and one or two simulated devices | `crates/kiseki-host/tests/` (`e2e.rs`, `triggered.rs`, `thermal.rs`, `tmc.rs`, `can_discovery.rs`, `host_loss.rs`, `tick_overrun.rs`, ...) |
-| whole simulated printers | `crates/kiseki-machine/tests/` (bring-up, planner, lookahead, continuous motion, extruder, homing, probe, Z tilt, mesh, thermal, telemetry, the accelerometer stream against the plant: `accel.rs`) |
-| G-code and jobs | `crates/kiseki-gcode/tests/` (`gcode.rs`, `print.rs`, `job.rs`, `job_console.rs`, `safety.rs`, `mesh.rs`) |
-| the daemon | `crates/kiseki-printer/tests/` ([chapter 9](09-host.md#tests)) |
+| evaluator: the loop against the closed form, error bounds, a frozen reference | `crates/kiseki-motion-eval/src/lib.rs`, `src/reference.rs`, `tests/prop.rs` |
+| protocol: key uniqueness, sizes, the schema hash | `crates/kiseki-proto/src/lib.rs` |
+| framing with loss and duplication | `crates/kiseki-link/src/can.rs`, `src/cobs.rs`, `tests/` |
+| device logic, by subject | `crates/kiseki-fw-core/src/tests*.rs` |
+| the host with one or two simulated devices | `crates/kiseki-host/tests/` (`e2e.rs`, `triggered.rs`, `thermal.rs`, `tmc.rs`, `can_discovery.rs`, `host_loss.rs`, `tick_overrun.rs`, and others) |
+| whole simulated printers | `crates/kiseki-machine/tests/integration/`, one module per subject (bring-up, planner, lookahead, homing, probing, Z tilt, mesh, thermal, telemetry, the accelerometer against the plant in `accel.rs`, and others) |
+| G-code and print jobs | `crates/kiseki-gcode/tests/` |
+| the daemon | `crates/kiseki-printer/tests/` ([chapter 9](09-host.md)) |
 | the client | `crates/kiseki-cli/src/tests_client.rs`, `crates/kiseki-cli/tests/client_bin.rs` |
-| the firmware build tool | `crates/kiseki-fwbuild/tests/` |
-| config and board loaders | `crates/kiseki-config/tests/config.rs`, `crates/kiseki-board/src/tests.rs` |
-| the flash step: flow, refusals, identity rules, faults at each stage, interrupts | `crates/kiseki-flash/src/tests*.rs` and `picoboot/`, in virtual time against simulated bootloaders; `crates/kiseki-flash/tests/` runs the tool end to end against fakes. No test touches a real device. |
-| UF2 and ELF image handling | `crates/kiseki-uf2/src/lib.rs` (segments, E14 fill and check, hostile input) |
-| firmware support code | `fw/kiseki-fw-support/src/` (unit tests in each module) |
+| the firmware build tool, including every test config's options pinned in `tests/test-configs.pinned` | `crates/kiseki-fwbuild/tests/` |
+| config and board loaders | `crates/kiseki-config/tests/`, `crates/kiseki-board/src/tests.rs` |
+| the flash step: flow, refusals, identity rules, faults at each stage, interruptions | `crates/kiseki-flash/src/tests*.rs` and `src/picoboot/`, in virtual time against simulated bootloaders; `crates/kiseki-flash/tests/` runs the tool end to end against fakes over ptys |
+| UF2 and ELF handling, including hostile input | `crates/kiseki-uf2/src/lib.rs` |
+| firmware support code | `fw/kiseki-fw-support/src/`, unit tests in each module |
 | the virtual-time scheduler: sleeps, interleaving with perturbation, fail-fast worlds | `crates/kiseki-time/src/lib.rs` |
-| the API fixture for the web types (`KISEKI_UPDATE_FIXTURE=1` rewrites it) | `crates/kiseki-api/tests/fixture.rs` |
+| the API fixture the web front end's types are checked against (`KISEKI_UPDATE_FIXTURE=1` rewrites it) | `crates/kiseki-api/tests/fixture.rs` |
+
+In `kiseki-machine`, `kiseki-gcode` and `kiseki-printer` the test files
+are modules of one test binary, `integration`, so a nextest filter names
+them as `binary(integration) & test(/^thermal::/)`.
+
+No test touches a real device.
 
 ### Kinematics golden tests
 
-`crates/kiseki-machine/tests/integration/kin_golden.rs` (K-588). Six
-simulator jobs in virtual time: the Ender 3 (cartesian: homing, `move_to`,
-`force_move`, a shaped print with pressure advance), the Trident (CoreXY,
-three Z: sensorless homing and Z tilt; a bed mesh and a shaped print with
-pressure advance under it; limits made to bind with a homing that backs
-off on both belts and a CoreXY `force_move`), the eddy Trident (eddy Z homing, a guarded
-probe, a probe the travel guard stops) and the four-Z CoreXY with an
-accelerometer (a resonance excitation). They pin, per device and motor,
-every segment request the simulated device received (with each stream's
-start tick; count and FNV-1a digest of the debug text, with a checkpoint
-every 16 entries), the TMC2209 register writes per chip, and the reports
-and final positions (f64 as `to_bits`; the machine's, the status's and the
-telemetry's); a table test pins both
-position maps and the shares bit for bit. Each job runs twice, the second
-time with random real-time yields at every thread hand-off, and the two
-must agree. A failure names fixture, device, motor and the first
-divergence (the exact entry for the short streams, a 16-entry window for
-segment streams), and dumps every stream under
-`target/tmp/kin-golden/` for a diff against the same dump on the base.
-`KISEKI_GOLDEN_PRINT=1` with `--no-capture` prints the constants.
-Re-record them only for an intended change of motion output, with the
-reason in the commit; never to make a kinematics change pass. A change to
-a config the jobs read (`trident-manta-ebb36.kdl`, the Ender 3 fixture,
-`configs/sim/`) moves them too and re-records on `main` in the commit that
+`crates/kiseki-machine/tests/integration/kin_golden.rs` pins the motion
+output of six simulated jobs in virtual time, so that a change to the
+kinematics or the planner cannot alter what the motors do without
+someone noticing:
+
+* the Ender 3, cartesian: homing, `move_to`, `force_move`, and a shaped
+  print with pressure advance;
+* the Trident, CoreXY with three Z motors: sensorless homing and Z tilt;
+* the Trident with a bed mesh and a shaped print with pressure advance
+  under it;
+* the Trident with its limits made to bind, a homing that backs off on
+  both belts, and a CoreXY `force_move`;
+* the eddy Trident: eddy Z homing, a guarded probe, and a probe that the
+  travel guard stops;
+* a four-Z CoreXY with an accelerometer: a resonance excitation.
+
+For each device and motor the test pins every segment request the
+simulated device received, with each stream's start tick, as a count and
+an FNV-1a digest of their debug text with a checkpoint every 16 entries.
+It also pins the TMC2209 register writes per chip, and the reports and
+final positions of the machine, the status and the telemetry (each `f64`
+by `to_bits`). A further test pins both position maps and the motor
+shares bit for bit.
+
+Each job runs twice, the second time with random real yields at every
+hand-off between threads, and the two runs must agree. A failure names
+the fixture, device and motor and the first divergence, and dumps every
+stream under `target/tmp/kin-golden/` so that you can diff it against the
+same dump from `main`. Run with `KISEKI_GOLDEN_PRINT=1` and `--no-capture`
+to print new constants.
+
+Re-record the constants only for an intended change of motion output,
+and give the reason in the commit. Never re-record them to make a
+kinematics change pass. The jobs read `trident-manta-ebb36.kdl`, the
+Ender 3 fixture and configs under `configs/sim/`, so a change to one of
+those configs moves the constants too; re-record them in the commit that
 changes the config.
 
 ### The test-only kinematics
 
-`kiseki_config::kinematics::testing` (K-593; used by the `kin_nonlinear.rs`
-tests of `kiseki-machine`, `kiseki-gcode` and `kiseki-printer`). A test that needs a
-kinematics answering what no cartesian or CoreXY does (a point it cannot
-reach, no toolhead position, no constant share, wider shares, motor-space
-homing, no exact map) installs it on a loaded config:
+Some host code must cope with kinematics that no cartesian or CoreXY
+printer has: a point the machine cannot reach, no toolhead position at
+all, no constant motor share along an axis, homing in motor space, no
+exact map. `kiseki_config::kinematics::testing` provides a kinematics that
+answers in each of these ways on demand. A test installs it on a loaded
+config:
 
 ```rust
 use kiseki_config::kinematics::testing::{Region, Switch, TestOptions, install};
@@ -275,169 +376,201 @@ install(&mut cfg, TestOptions {
 });
 ```
 
-The rows come from the config's steppers (cartesian or CoreXY); every
-option is off by default, and then the variant runs exactly as the linear
-kinematics. `TestOptions` documents each option: `warp` (no exact map:
-bring-up refuses it), `reach` (a disc it reaches, or one it does not),
-`blind` (no position while a motor's travel is in a band: `(i, -inf, 1.0)`
-on every motor of a printer homing to 0 gives none until every axis is
-homed), `no_position` (a `Switch` the test sets at any moment), `varying`
-(no constant share along an axis), `spread` and `worst_extra` (wider
-shares), `motors_homing` (`HomeKind::Motors`), `gate` (a `Switch` that
-turns `varying` and `motors_homing` on after the printer homed). The
-variant keeps the exact map wherever it offers one, so the simulator's
-physics (which runs on `linear()`) agrees with the host. It exists only
-in test builds: the `test-kinematics` feature of `kiseki-config` is
-turned on by the dev-dependencies of `kiseki-config`, `kiseki-machine`,
-`kiseki-gcode` and `kiseki-printer`, never by a normal or release build
-(not by `sim`, which the daemon always builds), and its config names
-(`kinematics "test-warp"`, `"test-varying-x"`) parse only there. Not even
-the `kiseki-printer` binary of a workspace test build has it (another
-member depends on `kiseki-printer` normally): test it in process.
+The motor rows come from the config's steppers. Every option is off by
+default, and with all of them off the variant behaves exactly as the
+linear kinematics. The options, documented on `TestOptions`, are:
+
+| option | effect |
+|---|---|
+| `warp` | no exact map; bring-up refuses it |
+| `reach` | a disc the machine reaches, or one it does not (`keep_out`) |
+| `blind` | no position while a motor's travel is inside a band; `(i, -inf, 1.0)` on every motor of a printer that homes to 0 gives no position until every axis is homed |
+| `no_position` | a `Switch` the test can set at any moment |
+| `varying` | no constant share along an axis |
+| `spread`, `worst_extra` | wider shares |
+| `motors_homing` | homing in motor space (`HomeKind::Motors`) |
+| `gate` | a `Switch` that turns `varying` and `motors_homing` on once the printer has homed |
+
+The variant keeps the exact map wherever it offers one, so the
+simulator's physics, which runs on `linear()`, agrees with the host.
+
+The test kinematics exists only in test builds. The `test-kinematics`
+feature of `kiseki-config` is turned on by the dev-dependencies of
+`kiseki-config`, `kiseki-machine`, `kiseki-gcode` and `kiseki-printer`,
+and never by a normal or release build, nor by the `sim` feature. Its
+config names, such as `kinematics "test-warp"` and
+`kinematics "test-varying-x"`, parse only there. Even the `ks-printer`
+binary of a workspace test build lacks it, because another workspace
+member depends on `kiseki-printer` normally, so test it in process. It
+is used by the `kin_nonlinear.rs` tests of `kiseki-machine`,
+`kiseki-gcode` and `kiseki-printer`.
 
 ## Schedule and interleaving tests
 
-The firmware runs M and H in an interrupt and L in thread mode, so L can be
-interrupted between any two of its steps. Three test layers check that the
-lock-free exchanges of chapter 5 hold under that:
+The lock-free exchanges between the cores ([chapter
+5](05-firmware-architecture.md)) must hold whatever order the cores run
+in. Three layers of tests check them:
 
 | layer | what it does | where |
 |---|---|---|
-| cores one at a time | drives the three cores in hand-written adversarial orders through `Device::run_m`, `run_h`, `run_l_*` (test builds only): ring edges, stop epochs, lock-out re-send, bounded drain, starved link work | `tests_schedule.rs`, `schedule.rs` |
-| preemption inside L | L calls `preempt::point` after each announcement it makes and between the steps of its transmit path; the tests run the interrupt's work exactly at a chosen point. Outside tests the hook is empty | `tests_ctx_schedule.rs`, `preempt.rs` |
-| whole stack, interleaved | end-to-end streaming with `SimSchedule::Interleaved` | `crates/kiseki-host/tests/e2e.rs` |
+| cores one at a time | drives the three cores in hand-written adversarial orders through `Device::run_m`, `run_h` and `run_l_*`, which exist only in test builds: ring edges, stop epochs, the lock-out re-send, bounded drain, starved link work | `crates/kiseki-fw-core/src/tests_schedule.rs`, `schedule.rs` |
+| preemption inside L | L calls `preempt::point` after each announcement it makes and between the steps of its transmit path; a test runs the interrupt's work at exactly the point it chooses. Outside tests the hook is empty | `crates/kiseki-fw-core/src/tests_ctx_schedule.rs`, `preempt.rs` |
+| the whole stack, interleaved | end-to-end streaming with `SimSchedule::Interleaved` | `crates/kiseki-host/tests/e2e.rs` |
 
 ## Miri
 
-The device crates allow `unsafe` where it is necessary
-([chapter 5](05-firmware-architecture.md#every-unsafe)), and in that code
-the compiler no longer rules out undefined behaviour. The modules that
-contain or directly support `unsafe` are therefore run under Miri. This is
-the only check that needs the nightly toolchain.
+The device crates allow `unsafe` where it is necessary (the register is
+in [chapter 5](05-firmware-architecture.md) and `docs/decisions.md`). In
+that code the compiler no longer rules out undefined behaviour, so the
+modules that contain `unsafe` or directly support it run under Miri. Miri
+is the only check that needs the nightly toolchain
+(`rustup +nightly component add miri`).
+
+`scripts/check-miri.sh` runs two commands:
 
 ```sh
-(cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri timeout 600 cargo +nightly miri test \
-    -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu -- log_ring spsc irq_cell mailbox)
-timeout 600 cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule
+(cd fw && CARGO_TARGET_DIR=$HOME/.cache/kiseki-miri cargo +nightly miri test \
+    -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu -- \
+    log_ring spsc irq_cell mailbox step_event_ring::tests::ring_)
+cargo +nightly miri test -p kiseki-fw-core -- ctx_ tests_schedule
 ```
 
-The first command covers the logger ring, the SPSC rings, the motion
-interrupt's `IrqCell` and the statistics mailbox. The second covers the
-code in fw-core that uses them. A new module with `unsafe` must be added
-to the filter.
+The first covers the logger ring, the SPSC rings, the motion interrupt's
+`IrqCell`, the statistics mailbox and the step event ring. The second
+covers the fw-core code that uses them. When you add a module with
+`unsafe`, add it to the filter in the script.
 
-Miri is part of the landing gate only (`scripts/check-miri.sh`, the
-`miri` word of `scripts/landing-gate.sh`).
+Miri runs only at the landing gate, as its `miri` word. The gate refuses
+to land a branch that touches what Miri covers (`MIRI_PATHS` in
+`scripts/landing-gate.sh`) unless `miri` is given, or `skip-miri` on the
+owner's word.
+
+## Guards on the firmware image
+
+Some properties of the firmware can be checked on the built image, with
+no board. `scripts/check-fw.sh` runs these guards on each image it
+builds.
+
+**The tick-code guard.**
+[`fw/check-tick-code.sh`](../../fw/check-tick-code.sh) disassembles an
+image and fails if a function of the motion tick (`motion::run_chore`,
+`start_segment`, `segment_done`, `SysTick`, `BoardHal::emit_pending`,
+`pulse_run_one`, and the step-output variants' own functions) calls a
+wide-arithmetic helper beyond its listed exceptions, or grows beyond its
+instruction bound. Wide arithmetic here means a 64-bit multiply or divide,
+a 32-bit divide (40 cycles or more on the Cortex-M0+) or a 128-bit
+helper. It runs on every test config whose header has `tick-code`: the
+SKR images, some EBB36 images and the Sovol Zero toolhead (STM32F103)
+images, not the H7 or RP2040 images. It sees only the listed functions,
+not what they call. To change a bound, edit the check list in the script
+in the same change that grew the code, and give the reason in the commit.
+
+By hand, build the image and give the guard its ELF, whose path is the
+`elf:` line of `cargo fw plan`:
+
+```sh
+cargo fw build --test-config fw/test-configs/skr.kdl
+fw/check-tick-code.sh fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
+```
+
+**The size budget.** The link fails when an image uses more than its
+share of its flash region ([chapter 11](11-build-system.md)).
+
+**The stack guards.** On the STM32F103 the stack sits below the statics,
+so an overflow faults instead of corrupting data.
+`fw/check-stack-frames.sh` runs inside `cargo fw build` on those images
+and fails the build when a stack frame is over its budget.
+`fw/check-boot-stack.sh` checks the deepest call chain at boot against
+the image's stack.
+
+**The H7 RAM placement guard.** `fw/check-h7-ram.sh` checks that the
+stack and the motion statics, and nothing else, are in the H7's DTCM,
+where no DMA can reach.
 
 ## The bench image
 
-The feature `bench-stream` builds a firmware image for measuring the
-motion tick on a real board, with motors streaming and **nothing able to
-move**. The driver ENABLE pins are never driven active, there is no driver
-bus traffic, and heater and PWM output pins are never written. Everything
-else is the normal image: the evaluator, queues, credit, real STEP and DIR
-writes, the thermal chore and the overrun guard.
+The cargo feature `bench-stream` builds an image for measuring the motion
+tick on a real board, with motors streaming and nothing able to move.
+The driver ENABLE pins are never driven active, there is no traffic on
+the driver bus, and heater and PWM output pins are never written.
+Everything else is the normal image: the evaluator, the queues, credit,
+real STEP and DIR writes, the thermal chore and the overrun guard.
 
-`ks-device tick-bench` drives the image with several load profiles
-and reads the device's own tick statistics. The same command runs against
-a simulated bench device with `--sim`. That checks the tool but
-measures nothing.
+`ks-device tick-bench` drives the image through several load profiles
+and reads the device's own tick statistics. With `--sim` the same command
+runs against a simulated bench device; that checks the tool and measures
+nothing.
 
-Two further features exist: `bench-lean` compiles out most of the per-tick
-statistics, to measure the cost of the instrumentation, and `tick-profile`
-adds per-phase costs to the log. See "Bench image" in `fw/README.md`.
+`bench-lean` compiles out most of the per-tick statistics, to measure
+what the instrumentation costs, and `tick-profile` adds the cost of each
+phase to the log. `fw/README.md`, "Bench image", has the details.
 
-## The tick-code guard
+## Hardware tests
 
-[`fw/check-tick-code.sh`](../../fw/check-tick-code.sh) disassembles the
-default SKR image and fails if any function of the motion tick
-(`motion::run_chore`, `start_segment`, `segment_done`, `SysTick`,
-`BoardHal::emit_pending`, `pulse_run_one`):
+Every test that needs real hardware is a Lific issue titled
+`hwtest NNN: ...` with the label `hwtest`. It names the equipment, the
+commands, the expected results, the recorded results and the
+implementation issue it checks. Nothing has run on hardware unless its
+hwtest issue says so. Whenever the firmware gains something only hardware
+can confirm, a hwtest issue is added.
+[`docs/hardware-test-queue.md`](../hardware-test-queue.md), "How hwtest
+issues work", has the rules and the common setup, and
+[chapter 12](12-status.md) summarises where things stand.
 
-* calls a wide-arithmetic helper (64-bit multiply or divide, 32-bit divide,
-  128-bit helpers) beyond the listed exceptions, or
-* grows beyond its instruction bound.
+## Running the checks
 
-The script guards against regressions in tick cost without needing
-hardware. It sees only the listed functions, not the functions they call,
-and only the SKR image. To change a bound, edit `CHECKS` in the script in
-the same change that grew the code, and give the reason.
+Every check run goes through `scripts/landing-gate.sh`. It runs one check
+run at a time on the machine, under one lock that it waits for, and a
+waiting landing goes first. `scripts/landing-gate.sh --help` lists its
+words, and [`docs/development.md`](../development.md), "Checks", explains
+each part. There are two kinds of run.
 
-```sh
-scripts/check-fw.sh skr            # builds fw/test-configs/skr.kdl, then the tick check on its ELF
-# or by hand: the ELF is the `elf:` line of `cargo fw plan`
-cargo fw build --test-config fw/test-configs/skr.kdl && fw/check-tick-code.sh fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
-```
+A *validation run* is the gate without `land`, run on your own work. By
+default it runs `scripts/check-fw-config.sh`, which resolves every board,
+printer config device and build option with `cargo fw plan`, and
+`scripts/check-host.sh`, which runs fmt, clippy, the device crates'
+no_std build, `cargo test-quick` and the doc-tests. Add the words `fw`
+and `web` when the change touches what they build. `affected` limits the
+host tests to the crates the branch changed and their dependents.
 
-## The firmware size budget
+The *landing gate* is the run with `land`, once, on the result rebased
+onto the current `main`. It runs `cargo test-gate` in place of
+`cargo test-quick`, then the serial step `cargo test-realtime` on its
+own, then the firmware, web and Miri checks its words name. When
+everything has passed it advances `main` while still holding the lock.
 
-The firmware link fails when an image uses more than 85 % of its flash
-region, so growth is noticed when it happens
-([chapter 11](11-build-system.md#size-budget)).
+The three test commands are cargo aliases in `.cargo/config.toml`, each a
+nextest profile in `.config/nextest.toml`:
 
-## The hardware test queue
+| alias | profile | runs |
+|---|---|---|
+| `cargo test-quick` | `default` | every test except the slow ones and the serial step's |
+| `cargo test-gate` | `gate` | every test except the serial step's |
+| `cargo test-realtime` | `realtime` | only the serial step, one test at a time |
 
-Every test that needs real hardware is a Lific issue titled `hwtest NNN:
-...` (label `hwtest`), naming the equipment, the commands, the expected
-results, the recorded results and the implementation issue it checks.
-Nothing has run on hardware unless its hwtest issue says so; whenever the
-firmware gains something only hardware can confirm, an hwtest issue is
-added. [`docs/hardware-test-queue.md`](../hardware-test-queue.md) "How
-hwtest issues work" has the rules and the common setup;
-[chapter 12](12-status.md) summarises the results.
+The slow tests are listed in `.config/nextest.toml` and in
+`docs/development.md`, "Slow tests". A task that touches the area of a
+slow test runs that test itself, with `--profile gate`. A new test that
+takes 10 s or more joins the list.
 
-## How to run each check
-
-From the repository root unless noted.
-
-There are two levels of checking:
-
-Both go through `scripts/landing-gate.sh`, which runs one check run at a
-time per machine under one lock (a waiting landing goes first;
-`docs/development.md` "The gate runner").
-
-* A **validation run** (the gate without `land`) is what you run on your
-  own work: `scripts/check-fw-config.sh` and `scripts/check-host.sh` (fmt,
-  clippy, the no_std build, then `cargo test-quick`, every test except the
-  slow ones listed in `.config/nextest.toml`, and the doc-tests), plus the
-  words `fw` and `web` when the change touches what they build.
-* The **landing gate** (`land`) runs once, on the rebased result, before
-  `main` is advanced. It runs the full test run (`cargo test-gate`)
-  instead, then the serial step (`cargo test-realtime`: the real-time
-  tests with absolute latency bounds that parallel load breaks, one at a
-  time, run once the gate run has finished), and the firmware, web and
-  Miri checks named by its words; it advances `main` before releasing the
-  lock.
-* The firmware checks have a **normal** set (one image per chip family
-  and feature) and a **full** set (`scripts/check-fw.sh full`: every
-  variation), run on demand or daily.
-
-A task that touches the area of a slow test runs that test itself. A new
-test that takes 10 s or more goes on the slow list. See "Slow tests" in
-`docs/development.md`.
+To iterate on one piece before a gate run:
 
 | what | command |
 |---|---|
-| all host tests | `cargo test-gate`, then `cargo test-realtime` (the serial step, run on its own after the gate run); `cargo test-quick` leaves out the slow tests |
-| one crate or test | `cargo test-quick -E 'package(kiseki-host) & binary(e2e)'` (add `--profile gate` for a slow test, `--profile realtime` for a serial-step test; `binary(triggered_links)` without it runs only two of its four tests); not `-p`, which builds a second copy of the dependencies (`docs/development.md` "Checks") |
-| machine tests on the simulator | `cargo test-quick -E 'binary(integration) & package(kiseki-machine) & test(/^machine::/)'`; `cargo test-quick -E 'binary(integration) & package(kiseki-gcode) & test(/^print::/)'` (one `integration` binary per crate, nextest only: `docs/development.md` "Checks") |
-| lints, including the no-OS-clock rule | `cargo clippy --workspace --all-targets` |
-| formatting | `cargo fmt --check` |
-| doc-tests (nextest does not run them) | `cargo test --workspace --doc` |
-| device crates stay `no_std` | `cargo build --release --target thumbv6m-none-eabi -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core` |
-| firmware support tests | `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)` |
-| firmware images | `scripts/check-fw.sh` (normal set), `scripts/check-fw.sh full` (every variation); one image: the build commands of chapter 11 |
-| build tool and flash plan, resolve only | `scripts/check-fw-config.sh`; one: `cargo fw plan --board <board>`, `cargo fw flash --config <config> --device NAME --dry-run` (chapter 11) |
-| tick-code guard | `scripts/check-fw.sh skr` (every test config with `tick-code` in its header, in `scripts/check-fw.sh`) |
-| Miri | `scripts/check-miri.sh` (the two commands above) |
-| web front end | `scripts/check-web.sh` |
-| validation run, landing gate | `scripts/landing-gate.sh [no-host] [no-fw-config] [affected] [fw\|fw-full] [web] [miri\|skip-miri] [land]` (`--help`) |
+| one crate or test binary | `cargo test-quick -E 'package(kiseki-host) & binary(e2e)'`; add `--profile gate` for a slow test, `--profile realtime` for one of the serial step's. Do not use `-p`, which builds a second copy of the dependencies |
+| one module of an `integration` binary | `cargo test-quick -E 'package(kiseki-machine) & binary(integration) & test(/^thermal::/)'` |
+| one test again | `cargo nextest run -E 'test(=name)'` |
+| doc-tests, which nextest does not run | `cargo test --workspace --doc` |
+| the firmware support tests | `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)` |
+| one firmware image | `cargo fw build --test-config fw/test-configs/<name>.kdl` |
+| one build plan | `cargo fw plan --board <board>` or `cargo fw plan --config <config> --device <name>` ([chapter 11](11-build-system.md)) |
 
-Tests that need a virtual CAN interface (`vcan0`) skip themselves when it is
-absent.
+Tests that need a virtual CAN interface (`vcan0`) skip themselves when
+it is absent.
 
-Run each check once. Iterate on a single crate or test until it passes,
-then do the one full run.
+Run each check once. Iterate on one crate or test until it passes, then
+do one gate run. A timeout is a failure to diagnose, not a reason to run
+again.
 
 ## Invariants
 
@@ -445,6 +578,6 @@ then do the one full run.
 |---|---|
 | fw-core has no chip dependency | the simulator and the firmware must run the same logic |
 | every end-to-end test builds from its own `World` | tests run in parallel and must not share time |
-| a test bound is derived from injected parameters | scheduling margins hide regressions |
-| the tick's functions call no unlisted wide-arithmetic helper | tick cost on a Cortex-M0+ |
-| every hardware-dependent claim has a queue entry | so that "tested" always means what it says |
+| a test's bound is derived from what it injected | a margin for the scheduler hides regressions |
+| the tick's functions call no unlisted wide-arithmetic helper | the tick's cost on a Cortex-M0+ |
+| every hardware-dependent claim has a hwtest issue | so that "tested" always means what it says |
