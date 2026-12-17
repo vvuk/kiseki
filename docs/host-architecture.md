@@ -525,6 +525,46 @@ probe X/Y; motor `i` moves by `d_i = h(P_i) - mean_j h(P_j)` (the least
 motion; with more than three motors the bed stays planar). For a planar
 rigid bed one round converges to a microstep; real beds need a few.
 
+Two motors (a gantry lifted at its two ends) carry a line, not a plane:
+they change only the slope along the line between their pivots (`u`, the
+unit direction from the first to the second; `n` across it). The bed's
+own slope across that line stays, and must not leak into the fit: with
+`s = u . p` and `t = n . p`, a line fit of `h` on `s` alone picks up the
+slope across times `cov(s, t) / var(s)`. So the probe points
+(`two_pivot_points`, the same rule at load and at run time) are either
+on one line along `u` (their spread in `t` at most 1 % of that in `s`),
+where `fit_bed` fits `h = a + b s` and the error is at most 1 % of the
+slope across; or they span a plane (three or more, at least 20 mm in
+`t`, squared correlation of `s` and `t` at most 0.75, where the slope
+along `u` is at most twice as noisy as a line fit's), where `fit_bed`
+fits the plane and keeps only its slope along `u`, through its height
+over the pivots' centre. Other points are refused at load. Either way
+`fit_bed` returns the plane form with no slope across the line, the
+corrections are `+d` and `-d`, and everything else in this section (caps,
+divergence, undo, coarse steps, re-homing) works on that plane unchanged;
+`home_shift` with two pivots is the line through their moves. With a
+plane fit the spread the run judges (tolerance, divergence) is that of
+the heights less the fitted slope across (`cross_slope`), which no
+correction changes; a bed whose slope across the line is all there is
+needs no round.
+
+The load-time bounds (`kiseki_config::ztilt`) hold the gradient of a
+correction along the pivot line, and the racking slope is `max-skew` over
+the pivots' distance. The correction move's bound
+(`ZTiltConfig::correction_height`) also holds the slope across the line,
+which is there at the start of the move and at its end: up to
+`cross_slope_pct` (`probing { guard-slope }`, the slope the eddy path
+already assumes for the bed) times the parked nozzle's distance from the
+homing point across the line. With the eddy probe and points that span a
+plane, a pass that measures a steeper slope across stops the run before
+the next correction move (undone if any moved: the undo returns the bed
+to where it started, within the bound). With points on one line the
+slope across is not measured: the bound then rests on that assumption,
+and a steeper bed narrows the clearance by the excess slope times the
+distance (`docs/config.md` "The correction move"). The coarse steps'
+park height over the pivots' centre adds the same allowance times the
+centre's distance from the points' line. A bed mesh covers what stays.
+
 **Moving one motor without losing position.** All Z motors of a round move
 together in one ordinary move (`Inner::execute` with per-motor targets and
 one profile over the largest `|d_i|`): segments, mirror and checks are

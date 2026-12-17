@@ -27,7 +27,7 @@ Examples:
 | `configs/printers/ender3-skr-mini-eddy.kdl` | the Ender 3 that runs on hardware: SKR Mini E3 V3.0 and a BTT Eddy USB, both on USB |
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | simulator test fixture: cartesian, SKR Mini E3 V3.0 on USB, eddy probe on the SKR's EXP1 |
 | `configs/printers/trident-manta-ebb36.kdl` | the Voron Trident: Manta M8P V2.0 (H723, CM5) on USB with TMC2209 socket modules, three Z motors, EBB36 toolhead on CAN with the Z probe, bed on HE0 through an SSR, X and Y homed sensorless. Its header lists what format 1 cannot express yet (the second toolhead, neopixels on the H723, CAN through the Manta) |
-| `configs/printers/sovol-sv06-ace.kdl` | the Sovol SV06 ACE, simulator only (no firmware for its boards yet): cartesian, GD32F425 main board on the host's UART, two Z motors, X/Y sensorless, F103xE toolhead on USB with the probe trigger as the Z endstop |
+| `configs/printers/sovol-sv06-ace.kdl` | the Sovol SV06 ACE, simulator only (no firmware for its boards yet): cartesian, GD32F425 main board on the host's UART, two Z motors with Z tilt (lead-screw positions not measured), X/Y sensorless, F103xE toolhead on USB with the probe trigger as the Z endstop |
 | `configs/machines/deadender.kdl`, `configs/machines/bigfoot.kdl` | the owner's Ender 3 and Trident: each `include`s the representative config above and sets the values specific to that machine (device ids, probe offsets and Z homing position, eddy tuning, probing tolerances). Tuning from hardware tests goes here, so the tested configs stay fixed (saved data beside them is git-ignored); only a load check reads them |
 | `configs/sim/trident-manta-extras.kdl` | test fixture: `include`s the Trident config and adds outputs and sensors that are not on the real printer (bound fans, the `chamber` and `bay` sensors, a case light) for the simulator tests; `configs/sim/trident-chamber-heat.kdl` adds a third heater on top |
 | `configs/sim/trident-eddy.kdl` | test fixture: the Trident config with an eddy probe (LDC1612 on the EBB36's I2C header, 20 mm behind the nozzle) as the Z endstop instead of its switch probe, `probing { scan-height 3 }` and a `z-tilt` sized for the reading window: Z tilt with the eddy probe on the simulator (not a hardware config) |
@@ -774,8 +774,9 @@ or modules needs a new image):
 
 ### Z tilt
 
-Levelling a bed carried by three or more Z lead screws, each on its own
-stepper. Procedure, divergence, undo, coarse steps and the eddy re-homing:
+Levelling a bed carried by three or more Z lead screws, or a gantry
+lifted at its two ends by two, each screw on its own stepper. Procedure,
+divergence, undo, coarse steps and the eddy re-homing:
 [host-architecture.md](host-architecture.md) "Z tilt". Point measurement:
 "Probing" below. Code: `crates/kiseki-config/src/ztilt.rs`.
 
@@ -803,14 +804,41 @@ z-tilt {
 
 Rules (load errors):
 
-* **Pivots**: exactly one per Z stepper, only on Z steppers; at least three
-  Z motors, on any devices. With the eddy probe their coordinates enter
-  the re-homing's predicted shift: measure them to a few mm (an error
+* **Pivots**: exactly one per Z stepper, only on Z steppers; at least two
+  Z motors, on any devices (one is refused). With the eddy probe their
+  coordinates enter the re-homing's predicted shift: measure them to a few
+  mm (an error
   costs up to `max-total-correction x sum |delta w_i|` of the approach
   floor).
-* **Points**: at least max(3, Z motors), none twice, every nozzle point
-  inside the X/Y limits; the pivots and the probe points each span a
-  triangle of at least 100 mm².
+* **Points**: none twice, every nozzle point inside the X/Y limits. With
+  three or more Z motors: at least max(3, Z motors) points, and the
+  pivots and the probe points each span a triangle of at least 100 mm².
+* **Two Z motors** (a gantry lifted at its two ends, as on a dual-Z bed
+  slinger): the pivots at least 20 mm apart, and at least two probe
+  points spread at least 20 mm along the line between the pivots. Only
+  that line matters: give both pivots the same Y on a gantry along X (any
+  Y the nozzle reaches; coarse steps park at their middle). The two
+  motors tilt the gantry along that line only, so a slope of the bed
+  across it (front to back on a gantry along X) stays; a bed mesh covers
+  that. The probe points must keep that slope out of the correction:
+  * on one line along the pivots (spread across it by at most 1 % of
+    their spread along it; with a gantry along X, the same Y): a line
+    fit. The slope across is not measured.
+  * or spanning a plane: at least three points, spread at least 20 mm
+    across the line, and not near one slanted line (the squared
+    correlation of their positions along and across the line at most
+    0.75). A plane fit, of which only the slope along the line corrects
+    the gantry; the slope across it is measured and left out of the
+    spread the run judges.
+
+  Anything else is refused: two points on a diagonal, for example, cannot
+  tell a slope along the line from one across it. The description says
+  which of the two the points are. The corrections are equal and
+  opposite, so the motors differ by twice the correction at either screw:
+  a need over `max-correction` is within `max-skew` only where `max-skew`
+  is more than twice `max-correction` (or earlier runs left the motors
+  racked the other way); otherwise coarse steps cannot act, and the
+  description says so.
 * **Probe**: the Z endstop is a switch input (with `probe-offset`) or the
   eddy probe; Z homes toward `min` at an `xy-position`.
 * `max-correction` at most `max-total-correction` and `max-skew`;
@@ -825,7 +853,8 @@ Rules (load errors):
   case; home Z nearer the pivots' middle or lower `max-correction`).
 * **Coarse steps** need the nozzle able to reach the pivots' centre; else
   they are off and the description says why. With three pivots the
-  largest need at one screw within `max-skew` is two thirds of it.
+  largest need at one screw within `max-skew` is two thirds of it, with
+  two pivots half of it.
 * **`D_cap` note** (not an error): a bed within the caps can lie up to
   `D_cap` (`ZTiltConfig::cap_depth`) from the homing point's bed at a
   probe point; where that exceeds what one pass reads, the description
@@ -870,6 +899,15 @@ probing { scan-height 3; samples 2; sample-tolerance 0.01; }
   point). The same level widens `D` below when larger. The message names
   the `scan-height`, the calibration it needs, the `max-correction` that
   fits, and which point to move. The bound assumes the declared pivots.
+  With two Z motors `H` also holds a slope of the bed across the pivot
+  line, which the motors cannot change, of up to `probing { guard-slope
+  }` (default 2.5 %, the slope the travel guard already assumes): that
+  slope times how far the parked nozzle is from the homing point across
+  the line. With points that span a plane the run measures that slope and
+  refuses, before moving, a bed steeper than `guard-slope`. With points
+  on one line it cannot measure it, and the bound holds only for a bed
+  within it: a steeper bed narrows the clearance by the excess slope
+  times that distance (5 % over 20 mm: 0.5 mm of the 1 mm margin).
 * **Reading window**: `scan-height - D >= 0.5` and `scan-height + D <=
   calibrate { height }`, `D` how far a probe point's bed can lie from the
   homing point's for a first-round tilt within `max-correction`. The

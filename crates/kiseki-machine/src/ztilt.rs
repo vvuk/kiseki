@@ -21,6 +21,17 @@
 //! flat at its mean height (the corrections sum to zero: the least total
 //! motion). Any number of motors from three works (more than three: each
 //! still moves by the plane at its own pivot, so the bed stays planar).
+//! Two motors carry a line (a gantry lifted at its two ends): they can
+//! change only the slope along the line between the pivots. The fit
+//! ([`fit_bed`]) keeps only that slope, in the same plane form with no
+//! slope across the line, and everything else above holds unchanged. Probe
+//! points on one line along the pivots get a line fit and cannot see a
+//! slope across it; points that span a plane get a plane fit, whose slope
+//! across the line ([`cross_slope`]) is taken out of the spread the run
+//! judges (the motors cannot change it) and, with the eddy probe, checked
+//! against what the correction move's clearance allows. Points that cannot
+//! tell the two slopes apart are refused at load. A slope across the line
+//! stays after the run.
 //!
 //! Position tracking. A correction is one ordinary move of only the Z
 //! motors (`Inner::execute`: per-motor targets, one profile, the bit-exact
@@ -64,7 +75,10 @@ pub enum ZTiltEvent {
         coarse_step: Option<usize>,
         /// The points.
         points: Vec<PointProbe>,
-        /// Max - min of the points' heights, mm.
+        /// Max - min of the points' heights, mm. With two Z motors and
+        /// points that span a plane, of the heights less the bed's fitted
+        /// slope across the pivot line ([`cross_slope`]), which the motors
+        /// cannot change.
         spread: f64,
     },
     /// Corrections applied (per stepper, mm, + = away from the nozzle).
@@ -148,6 +162,104 @@ pub fn fit_plane(pts: &[(f64, f64, f64)]) -> Option<[f64; 3]> {
     Some([mz - b * mx - c * my, b, c])
 }
 
+/// Least-squares line `z = a + b s` through `pts` (x, y, z), `s` the
+/// position along the unit direction `u`, returned as the plane
+/// `[a, b u.x, b u.y]` (constant across `u`). `None` when the points do
+/// not spread along `u` (relative to their spread in X/Y: points on one
+/// line across `u`, or at one place).
+pub fn fit_line(pts: &[(f64, f64, f64)], u: (f64, f64)) -> Option<[f64; 3]> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let n = pts.len() as f64;
+    let s = |p: &(f64, f64, f64)| u.0 * p.0 + u.1 * p.1;
+    let ms = pts.iter().map(s).sum::<f64>() / n;
+    let mx = pts.iter().map(|p| p.0).sum::<f64>() / n;
+    let my = pts.iter().map(|p| p.1).sum::<f64>() / n;
+    let mz = pts.iter().map(|p| p.2).sum::<f64>() / n;
+    let (mut sss, mut ssz, mut sxy) = (0.0, 0.0, 0.0);
+    for p in pts {
+        let (d, z) = (s(p) - ms, p.2 - mz);
+        sss += d * d;
+        ssz += d * z;
+        sxy += (p.0 - mx).powi(2) + (p.1 - my).powi(2);
+    }
+    // As in `fit_plane`, relative to the points' own spread.
+    if sss <= 1e-9 * sxy {
+        return None;
+    }
+    let b = ssz / sss;
+    Some([mz - b * ms, b * u.0, b * u.1])
+}
+
+/// The unit direction from the first pivot to the second of two pivots
+/// (a gantry carried at its two ends) and the unit normal; `None` for any
+/// other count or two pivots at one place.
+fn line_axes(pivots: &[(f64, f64)]) -> Option<((f64, f64), (f64, f64))> {
+    let [a, b] = pivots else {
+        return None;
+    };
+    kiseki_config::ztilt::pivot_axes([*a, *b])
+}
+
+/// How two pivots measure the bed from the probed `pts`
+/// ([`kiseki_config::ztilt::two_pivot_points`], the config's rule).
+fn two_kind(
+    pts: &[(f64, f64, f64)],
+    pivots: &[(f64, f64)],
+) -> Option<kiseki_config::ztilt::TwoPivotPoints> {
+    let [a, b] = pivots else {
+        return None;
+    };
+    let xy: Vec<(f64, f64)> = pts.iter().map(|p| (p.0, p.1)).collect();
+    Some(kiseki_config::ztilt::two_pivot_points([*a, *b], &xy))
+}
+
+/// The bed's fitted height `z = a + b x + c y` from the probed `pts` (x, y,
+/// z) for the Z motors at `pivots`, as far as the motors can correct it:
+/// three or more pivots carry a plane ([`fit_plane`]); two carry a line, a
+/// gantry that tilts only along the line between its pivots. With two,
+/// points on one line along the pivots get a line fit ([`fit_line`]);
+/// points that span a plane get a plane fit, of which only the slope along
+/// the pivot line is kept, through the plane's height over the pivots'
+/// centre (the bed's slope across the line, [`cross_slope`], is not the
+/// motors' to correct, and on its own moves nothing). `None` for points
+/// that cannot tell the two slopes apart (the config refuses them).
+pub fn fit_bed(pts: &[(f64, f64, f64)], pivots: &[(f64, f64)]) -> Option<[f64; 3]> {
+    use kiseki_config::ztilt::TwoPivotPoints;
+    let Some(kind) = two_kind(pts, pivots) else {
+        return fit_plane(pts);
+    };
+    let (u, _) = line_axes(pivots)?;
+    match kind {
+        TwoPivotPoints::Line => fit_line(pts, u),
+        TwoPivotPoints::Plane => {
+            let p = fit_plane(pts)?;
+            let k = p[1] * u.0 + p[2] * u.1;
+            let c = (
+                (pivots[0].0 + pivots[1].0) / 2.0,
+                (pivots[0].1 + pivots[1].1) / 2.0,
+            );
+            let hc = p[0] + p[1] * c.0 + p[2] * c.1;
+            Some([hc - k * (u.0 * c.0 + u.1 * c.1), k * u.0, k * u.1])
+        }
+        TwoPivotPoints::Confounded { .. } => None,
+    }
+}
+
+/// With two pivots and probed `pts` that span a plane: the bed's fitted
+/// slope across the line between the pivots, mm per mm along the normal
+/// of [`kiseki_config::ztilt::pivot_axes`]. `None` otherwise (three or
+/// more pivots, or points on one line, which cannot measure it).
+pub fn cross_slope(pts: &[(f64, f64, f64)], pivots: &[(f64, f64)]) -> Option<f64> {
+    if two_kind(pts, pivots)? != kiseki_config::ztilt::TwoPivotPoints::Plane {
+        return None;
+    }
+    let (_, n) = line_axes(pivots)?;
+    let p = fit_plane(pts)?;
+    Some(p[1] * n.0 + p[2] * n.1)
+}
+
 /// Corrections per pivot for `plane`: `h(P_i) - mean`.
 pub fn corrections(plane: [f64; 3], pivots: &[(f64, f64)]) -> Vec<f64> {
     let h: Vec<f64> = pivots
@@ -161,15 +273,16 @@ pub fn corrections(plane: [f64; 3], pivots: &[(f64, f64)]) -> Vec<f64> {
 /// The bed shift at `at` (+ = the gap there grew) after each pivot moved
 /// by `total` (whole microsteps actually moved, + = away from the
 /// nozzle): the plane through the pivots' moves (least squares with more
-/// than three pivots), evaluated at `at`. `None` when the pivots do not
-/// define a plane.
+/// than three pivots; with two the line through both, constant across it:
+/// [`fit_bed`]), evaluated at `at`. `None` when the pivots do not define
+/// a plane (or a line).
 pub fn home_shift(pivots: &[(f64, f64)], total: &[f64], at: (f64, f64)) -> Option<f64> {
     let pts: Vec<(f64, f64, f64)> = pivots
         .iter()
         .zip(total)
         .map(|(&(x, y), &d)| (x, y, d))
         .collect();
-    let p = fit_plane(&pts)?;
+    let p = fit_bed(&pts, pivots)?;
     Some(p[0] + p[1] * at.0 + p[2] * at.1)
 }
 
@@ -790,7 +903,17 @@ impl Inner {
                     }
                 }
             }
-            let s = spread(points.iter().map(|p| p.z));
+            let pts: Vec<(f64, f64, f64)> =
+                points.iter().map(|p| (p.probe.0, p.probe.1, p.z)).collect();
+            // Two motors: the slope across their line is not theirs to
+            // change, so the spread is judged without it.
+            let cross = cross_slope(&pts, g.pivots);
+            let s = match (cross, line_axes(g.pivots)) {
+                (Some(k), Some((_, n))) => {
+                    spread(pts.iter().map(|p| p.2 - k * (n.0 * p.0 + n.1 * p.1)))
+                }
+                _ => spread(points.iter().map(|p| p.z)),
+            };
             let coarse_step = (!run.handed_over && run.coarse > 0).then_some(run.coarse);
             progress(&ZTiltEvent::Probed {
                 round: run.round,
@@ -799,11 +922,19 @@ impl Inner {
                 spread: s,
             });
             run.spreads.push(s);
-            let pts: Vec<(f64, f64, f64)> =
-                points.iter().map(|p| (p.probe.0, p.probe.1, p.z)).collect();
-            let plane = fit_plane(&pts);
+            let plane = fit_bed(&pts, g.pivots);
             if let Some(pl) = plane {
                 run.bed_g = pl[0] + pl[1] * centre.0 + pl[2] * centre.1;
+                // Two motors, points on one line along the pivots: the bed
+                // over the pivots' centre can also stand higher by a slope
+                // across the line that they cannot see, up to the one the
+                // config allows for.
+                if let (None, Some((_, n))) = (cross, line_axes(g.pivots)) {
+                    let k = pts.len() as f64;
+                    let tp = pts.iter().map(|p| n.0 * p.0 + n.1 * p.1).sum::<f64>() / k;
+                    let tc = n.0 * centre.0 + n.1 * centre.1;
+                    run.bed_g += t.cross_slope_pct / 100.0 * (tc - tp).abs();
+                }
             }
             // The prediction check of a coarse step (decision 5).
             if let Some((before, moved)) = stepped.take() {
@@ -835,6 +966,26 @@ impl Inner {
             if s <= t.tolerance {
                 return Ok(());
             }
+            // Two motors with the eddy probe: the correction move's
+            // load-time clearance allows the bed a slope across the pivot
+            // line of up to `cross_slope_pct` (`correction_height`). With
+            // points that measure it, a steeper bed is refused before the
+            // next move (after corrections: undone, which returns the bed
+            // to the start, where it was within it or the run would have
+            // stopped there).
+            if let (BedProbe::Eddy { .. }, Some(k)) = (g.bp, cross)
+                && k.abs() * 100.0 > t.cross_slope_pct + 1e-9
+            {
+                let m = format!(
+                    "the bed slopes {:.2} % across the line between the two Z motors' pivots, more than the {} % (`probing {{ guard-slope }}`) that the clearance of the correction move allows for: the two motors cannot change that slope, and the nozzle parked at scan-height could meet the bed during the move; level the bed across that line by hand (its own screws or mounts), then run again",
+                    k.abs() * 100.0,
+                    t.cross_slope_pct
+                );
+                if run.phase.iter().any(|d| *d != 0.0) {
+                    return Err(self.zt_undo_run(g, run, m));
+                }
+                return Err(self.zt_fail(g, run, m));
+            }
             let best = run.spreads[run.phase_start..run.spreads.len() - 1]
                 .iter()
                 .copied()
@@ -859,7 +1010,9 @@ impl Inner {
                         .map(|v| format!("{v:.4}"))
                         .collect::<Vec<_>>()
                         .join(" -> "),
-                    if run.round >= 2 && s > 0.7 * best {
+                    if run.still {
+                        "the last round moved no Z motor by a whole microstep, so what is left is no tilt the motors can correct: a bed that is not flat between the points, a probe noisier than sample-tolerance, or a tolerance too tight"
+                    } else if run.round >= 2 && s > 0.7 * best {
                         "the spread is not shrinking: the pivot coordinates (position or scale) are probably wrong, besides a bed that is not flat, a probe noisier than sample-tolerance, or a tolerance too tight"
                     } else {
                         "a bed that is not flat, a probe noisier than sample-tolerance, or a tolerance too tight"
@@ -1009,6 +1162,7 @@ impl Inner {
                 Err(e) => return Err(self.zt_fail(g, run, format!("correction refused: {e}"))),
             };
             run.round += 1;
+            run.still = moved.iter().all(|d| *d == 0.0);
             for (k, d) in moved.iter().enumerate() {
                 run.total[k] += d;
                 run.phase[k] += d;
@@ -1151,8 +1305,15 @@ impl Inner {
                     screw_turns(g.names, c)
                 )
             } else {
+                // Two motors: a reversed one turns each correction into a
+                // shift of both ends, which the spread does not show.
+                let reversed = if g.pivots.len() == 2 {
+                    ", a Z motor running the wrong way"
+                } else {
+                    ""
+                };
                 format!(
-                    "the Z motors would differ by {skew:.4} mm in corrections accumulated since they were last released ({}), more than max-skew {}: repeated runs are walking the motors apart (wrong probe-offset or pivots, a bed that is not flat); {RESET}",
+                    "the Z motors would differ by {skew:.4} mm in corrections accumulated since they were last released ({}), more than max-skew {}: repeated runs are walking the motors apart (wrong probe-offset or pivots, a bed that is not flat{reversed}); {RESET}",
                     g.names
                         .iter()
                         .zip(&after)
@@ -1201,6 +1362,8 @@ struct Run {
     /// The bed under the nozzle over the pivots' centre, at most, mm (the
     /// last pass's plane there, plus the rise of a coarse step since).
     bed_g: f64,
+    /// The last normal round moved no Z motor by a whole microstep.
+    still: bool,
 }
 
 impl Run {
@@ -1216,6 +1379,7 @@ impl Run {
             handed_over: false,
             complete: false,
             bed_g: 0.0,
+            still: false,
         }
     }
 }
@@ -1230,18 +1394,28 @@ pub fn coarse_step_cap(max_total_correction: f64, max_correction: f64) -> usize 
 }
 
 /// What to turn by hand, per screw, for the need `c` (+ = the motor would
-/// move away from the nozzle: the bed is too high there).
+/// move away from the nozzle: the bed is too high there). With two Z
+/// motors the screws usually carry the gantry, not the bed, so the turn is
+/// said as the nozzle-to-bed gap at the screw.
 fn screw_turns(names: &[String], c: &[f64]) -> String {
     format!(
         "with the motors released (M84) turn the screws by hand: {}, then home (G28) and run again",
         names
             .iter()
             .zip(c)
-            .map(|(n, d)| format!(
-                "`{n}` {} the bed there by about {:.2} mm",
-                if *d >= 0.0 { "lower" } else { "raise" },
-                d.abs()
-            ))
+            .map(|(n, d)| if names.len() == 2 {
+                format!(
+                    "`{n}` make the nozzle-to-bed gap there about {:.2} mm {}",
+                    d.abs(),
+                    if *d >= 0.0 { "larger" } else { "smaller" }
+                )
+            } else {
+                format!(
+                    "`{n}` {} the bed there by about {:.2} mm",
+                    if *d >= 0.0 { "lower" } else { "raise" },
+                    d.abs()
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ")
     )
@@ -1272,6 +1446,102 @@ mod tests {
             .collect();
         assert!(spread(h.iter().copied()) < 1e-12);
         assert!(fit_plane(&[(0.0, 0.0, 0.0), (1.0, 1.0, 0.0), (2.0, 2.0, 1.0)]).is_none());
+    }
+
+    #[test]
+    fn two_pivots_fit_a_line_along_them() {
+        // A gantry along X at Y 110: the probed heights also carry a tilt
+        // across it (a twisted bed), which the line ignores.
+        let piv = [(-20.0, 110.0), (240.0, 110.0)];
+        let h = |x: f64, y: f64| 0.2 + 0.004 * x + 0.001 * (y - 110.0);
+        let pts: Vec<_> = [(10.0, 100.0), (210.0, 120.0), (10.0, 120.0), (210.0, 100.0)]
+            .iter()
+            .map(|&(x, y)| (x, y, h(x, y)))
+            .collect();
+        let p = fit_bed(&pts, &piv).unwrap();
+        assert!((p[1] - 0.004).abs() < 1e-12 && p[2].abs() < 1e-15, "{p:?}");
+        let c = corrections(p, &piv);
+        assert!(
+            (c[0] + 0.52).abs() < 1e-9 && (c[1] - 0.52).abs() < 1e-9,
+            "{c:?}"
+        );
+        // Two points on one line along the pivots are enough; two at one X
+        // are not, nor two on a slanted line (`two_pivots_keep_only_the_slope_along_their_line`).
+        assert!(fit_bed(&[pts[0], pts[3]], &piv).is_some());
+        assert!(fit_bed(&pts[..2], &piv).is_none());
+        assert!(fit_bed(&[(10.0, 0.0, 0.0), (10.0, 200.0, 1.0)], &piv).is_none());
+        // A slanted pivot line: the fit is along it.
+        let sl = [(0.0, 0.0), (100.0, 100.0)];
+        let p = fit_bed(&[(0.0, 0.0, 0.0), (50.0, 50.0, 1.0)], &sl).unwrap();
+        assert!((p[0] + p[1] * 100.0 + p[2] * 100.0 - 2.0).abs() < 1e-12);
+        assert!((p[0] + p[1] * 100.0 - 1.0).abs() < 1e-12, "{p:?}");
+        // The bed shift between the pivots is the interpolation of their
+        // moves, the same at any Y.
+        for y in [0.0, 110.0, 300.0] {
+            let s = home_shift(&piv, &[1.0, -1.0], (110.0, y)).unwrap();
+            assert!(s.abs() < 1e-12, "{s}");
+            let s = home_shift(&piv, &[1.0, 0.0], (-20.0, y)).unwrap();
+            assert!((s - 1.0).abs() < 1e-12, "{s}");
+        }
+        assert!(home_shift(&[(5.0, 5.0), (5.0, 5.0)], &[1.0, 0.0], (0.0, 0.0)).is_none());
+        // Three or more pivots: the plane fit, unchanged.
+        let tri = [(0.0, 0.0), (100.0, 0.0), (0.0, 100.0)];
+        let q = [(0.0, 0.0, 1.0), (100.0, 0.0, 2.0), (0.0, 100.0, 3.0)];
+        assert_eq!(fit_bed(&q, &tri), fit_plane(&q));
+        assert_eq!(cross_slope(&q, &tri), None);
+    }
+
+    /// Review finding 1 of K-917: points whose positions along and across
+    /// the pivot line correlate. A line fit takes part of a slope across
+    /// the line for one along it; the plane fit keeps only the slope along.
+    #[test]
+    fn two_pivots_keep_only_the_slope_along_their_line() {
+        let piv = [(-20.0, 110.0), (240.0, 110.0)];
+        // A bed sloped only across the gantry (along Y).
+        let h = |x: f64, y: f64| 0.3 + 0.0 * x + 0.004 * y;
+        let pts = |xy: &[(f64, f64)]| -> Vec<(f64, f64, f64)> {
+            xy.iter().map(|&(x, y)| (x, y, h(x, y))).collect()
+        };
+        // Three points that span a plane, positions correlated (r² 0.25).
+        let p3 = pts(&[(10.0, 20.0), (210.0, 200.0), (10.0, 200.0)]);
+        let p = fit_bed(&p3, &piv).unwrap();
+        assert!(p[1].abs() < 1e-12 && p[2].abs() < 1e-15, "{p:?}");
+        let c = corrections(p, &piv);
+        assert!(c.iter().all(|d| d.abs() < 1e-9), "{c:?}");
+        // The plane's height over the pivots' centre, (110, 110).
+        assert!((p[0] - h(110.0, 110.0)).abs() < 1e-9, "{p:?}");
+        // The slope across the line, along the normal (0, 1).
+        let k = cross_slope(&p3, &piv).unwrap();
+        assert!((k - 0.004).abs() < 1e-12, "{k}");
+        // With a tilt along the line too, that tilt alone is kept.
+        let p3: Vec<_> = p3.iter().map(|q| (q.0, q.1, q.2 + 0.002 * q.0)).collect();
+        let p = fit_bed(&p3, &piv).unwrap();
+        assert!((p[1] - 0.002).abs() < 1e-12 && p[2].abs() < 1e-15, "{p:?}");
+        // Two diagonal points cannot tell the slopes apart: refused (the
+        // config refuses them at load).
+        let p2 = pts(&[(10.0, 20.0), (210.0, 200.0)]);
+        assert_eq!(fit_bed(&p2, &piv), None);
+        assert_eq!(cross_slope(&p2, &piv), None);
+        // Points on one line along the pivots: the line fit; the slope
+        // across is not measured.
+        let pl = pts(&[(10.0, 110.0), (210.0, 110.0), (110.0, 110.5)]);
+        assert!(fit_bed(&pl, &piv).is_some());
+        assert_eq!(cross_slope(&pl, &piv), None);
+    }
+
+    /// Review nit 9 of K-917: the line fit's degeneracy is relative to the
+    /// points' own spread, as the plane fit's is.
+    #[test]
+    fn fit_line_degeneracy_is_relative() {
+        let u = (1.0, 0.0);
+        // 10 µm apart along the line, far from the origin: a line.
+        let near = [(1.0e5, 3.0, 0.0), (1.0e5 + 1e-5, 3.0, 1e-6)];
+        let p = fit_line(&near, u).unwrap();
+        assert!((p[1] - 0.1).abs() < 1e-6, "{p:?}");
+        // 100 mm apart across the line, 1 nm along it: no line.
+        assert_eq!(fit_line(&[(0.0, 0.0, 0.0), (1e-6, 100.0, 1.0)], u), None);
+        // One place.
+        assert_eq!(fit_line(&[(5.0, 5.0, 0.0), (5.0, 5.0, 1.0)], u), None);
     }
 
     #[test]

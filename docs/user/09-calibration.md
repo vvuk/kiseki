@@ -16,7 +16,8 @@ skip the ones that do not apply:
    [`heater calibrate`](#heaters) once per heater, with the heater cold.
 2. **The eddy probe**, if Z homes with one. The probe cannot home Z until
    it is [calibrated](#calibrating-the-eddy-probe).
-3. **Z tilt**, if the bed is carried by three or more Z motors. Run
+3. **Z tilt**, if the bed is carried by three or more Z motors, or the
+   gantry by two. Run
    [`Z_TILT_ADJUST`](#z-tilt-and-bed-mesh) at the start of each print.
 4. **Bed mesh**, if the bed is not flat enough to print without one. Run
    [`BED_MESH_CALIBRATE`](#bed-mesh) at the start of a print, after Z

@@ -232,8 +232,9 @@ switch probe makes `samples` triggered descents. The eddy probe takes
 the result is the Z of the bed surface at that X/Y, in the frame the last
 Z homing set.
 
-**Z tilt** (`ztilt.rs`) measures three or more points, fits the bed's
-plane and moves each Z motor alone by the plane's height at its pivot. It
+**Z tilt** (`ztilt.rs`) measures the points, fits the bed's plane (with
+two Z motors a line along the gantry) and moves each Z motor alone by
+its height at the motor's pivot. It
 repeats until the measured heights agree, then homes Z again. A large
 initial tilt is first corrected in coarse steps, each checked against
 the prediction. With the eddy probe Z stays homed during the re-homing;

@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The `z-tilt` node: independent levelling of the several motors of the
-//! Z axis (a bed or gantry carried by three or more lead screws), and the
+//! Z axis (a bed or gantry carried by three or more lead screws, or a
+//! gantry lifted at its two ends by two), and the
 //! Z switch probe's `probe-offset` (`docs/config.md`, "Z tilt"). The Z
 //! probe is a switch-type probe or the eddy probe (`endstop eddy-probe=`,
 //! bed probing slice b, ksk-61mc).
@@ -20,6 +21,23 @@ const ZTILT_CHILDREN: &str = "pivot, point, tolerance, max-iterations, max-corre
 /// Smallest triangle the pivots and the probe points must span, mm²: a
 /// 10 x 20 mm right triangle. Less is collinear for the plane fit.
 pub const MIN_SPAN_AREA: f64 = 100.0;
+/// With two Z motors: least distance between the two pivots, least
+/// spread of the probe points along the line between them, and least
+/// spread across it of points that span a plane, mm. Less cannot tell the
+/// gantry's tilt (or the bed's slope across the line) from probe noise.
+pub const MIN_SPAN_LENGTH: f64 = 20.0;
+/// With two Z motors: probe points count as one line along the pivots
+/// when they spread across the pivot line by at most this share of their
+/// spread along it. A slope across the line then shifts the fitted slope
+/// along it by at most this share of itself.
+pub const LINE_SHARE: f64 = 0.01;
+/// With two Z motors and probe points that span a plane: the largest
+/// squared correlation of the points' positions along and across the
+/// pivot line. At this bound the plane fit's slope along the line is twice
+/// as noisy as a line fit over the same spread (its variance grows by
+/// `1 / (1 - r²)`); points closer to one slanted line cannot tell the two
+/// slopes apart.
+pub const MAX_CROSS_CORRELATION: f64 = 0.75;
 /// Extra depth below the deepest expected trigger, mm: a probe descent
 /// goes at most to `homing position - max-correction - this`. A point
 /// whose bed lies more than `max-correction` below the homing point's
@@ -93,8 +111,93 @@ pub struct ZTiltConfig {
     /// switch descent floor): such a bed is refused at run time. Shown in
     /// the config's description, not refused.
     pub cap_note: Option<String>,
+    /// With two Z motors: the steepest slope of the bed across the line
+    /// between the pivots, percent, that the bound of the correction move
+    /// allows for ([`ZTiltConfig::correction_height`]): `probing {
+    /// guard-slope }`, the slope the eddy path already assumes for the
+    /// bed. The motors cannot change that slope. With the eddy probe and
+    /// points that span a plane, a run measures it and refuses a steeper
+    /// bed before moving; with points on one line it is an assumption.
+    /// Unused with three or more motors.
+    pub cross_slope_pct: f64,
     /// Where it is defined.
     pub origin: Origin,
+}
+
+/// With two Z motors, how the probe points measure the gantry's tilt
+/// ([`two_pivot_points`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TwoPivotPoints {
+    /// On one line along the pivots (within [`LINE_SHARE`]): a line fit;
+    /// the bed's slope across the pivot line is not measured.
+    Line,
+    /// Spread across the pivot line too: a plane fit, whose slope along
+    /// the line is the correction and whose slope across it is measured.
+    Plane,
+    /// Neither: the points cannot tell a slope along the pivot line from
+    /// one across it. `across`: their spread across the line, mm; `r2`:
+    /// the squared correlation of their positions along and across it.
+    Confounded {
+        /// Spread across the pivot line, mm.
+        across: f64,
+        /// Squared correlation, 0..=1.
+        r2: f64,
+    },
+}
+
+/// The unit direction from the first of two pivots to the second, and the
+/// unit normal (the direction turned left by a quarter); `None` when they
+/// are at one place.
+pub fn pivot_axes(pivots: [(f64, f64); 2]) -> Option<((f64, f64), (f64, f64))> {
+    let [a, b] = pivots;
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let l = dx.hypot(dy);
+    (l > 1e-9).then(|| ((dx / l, dy / l), (-dy / l, dx / l)))
+}
+
+/// With two Z motors at `pivots`: whether the probe X/Y `points` lie on one
+/// line along the pivots, span a plane that tells a slope along the pivot
+/// line from one across it (at least three points, spread at least
+/// [`MIN_SPAN_LENGTH`] across, correlation at most
+/// [`MAX_CROSS_CORRELATION`]), or neither. The config refuses `Confounded`
+/// and a spread along the line under [`MIN_SPAN_LENGTH`]; the run fits by
+/// the same rule.
+pub fn two_pivot_points(pivots: [(f64, f64); 2], points: &[(f64, f64)]) -> TwoPivotPoints {
+    let Some((u, n)) = pivot_axes(pivots) else {
+        return TwoPivotPoints::Confounded {
+            across: 0.0,
+            r2: 1.0,
+        };
+    };
+    let s: Vec<f64> = points.iter().map(|p| u.0 * p.0 + u.1 * p.1).collect();
+    let t: Vec<f64> = points.iter().map(|p| n.0 * p.0 + n.1 * p.1).collect();
+    let range = |v: &[f64]| {
+        v.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            - v.iter().copied().fold(f64::INFINITY, f64::min)
+    };
+    let (along, across) = (range(&s), range(&t));
+    if points.is_empty() || across <= LINE_SHARE * along {
+        return TwoPivotPoints::Line;
+    }
+    let k = points.len() as f64;
+    let (ms, mt) = (s.iter().sum::<f64>() / k, t.iter().sum::<f64>() / k);
+    let (mut sss, mut stt, mut sst) = (0.0, 0.0, 0.0);
+    for (a, b) in s.iter().zip(&t) {
+        let (ds, dt) = (a - ms, b - mt);
+        sss += ds * ds;
+        stt += dt * dt;
+        sst += ds * dt;
+    }
+    let r2 = if sss * stt > 0.0 {
+        (sst * sst / (sss * stt)).min(1.0)
+    } else {
+        1.0
+    };
+    if across >= MIN_SPAN_LENGTH - 1e-9 && r2 <= MAX_CROSS_CORRELATION {
+        TwoPivotPoints::Plane
+    } else {
+        TwoPivotPoints::Confounded { across, r2 }
+    }
 }
 
 impl ZTiltConfig {
@@ -183,22 +286,58 @@ impl ZTiltConfig {
     /// `apply_corrections` in kiseki-machine does: moved one at a time, the
     /// bed outside the pivots' triangle would pass above both its start
     /// and its end.
+    ///
+    /// Two pivots: the motors tilt the bed only along the line between
+    /// them, and the bed can also slope across it, which no correction
+    /// changes. Under the nozzle parked at `q` that slope adds up to
+    /// [`ZTiltConfig::cross_slope_pct`] times `q`'s distance from the
+    /// homing point across the pivot line, at the start and the end of
+    /// the move alike.
     pub fn correction_height(
         &self,
         home_probe: (f64, f64),
         offset: (f64, f64),
     ) -> (f64, (f64, f64)) {
-        let pv = self.pivot_xy();
-        let m = self.max_correction;
-        let mut best = (self.corrected_level(home_probe), centre(&pv));
-        let home_nozzle = (home_probe.0 - offset.0, home_probe.1 - offset.1);
-        for &q in self.points.iter().chain(std::iter::once(&home_nozzle)) {
-            let h = max_probe_depth(&pv, home_probe, &[q], m);
-            if h > best.0 + 1e-9 {
-                best = (h, q);
+        let mut best = (f64::NEG_INFINITY, (0.0, 0.0));
+        for (d, x, q) in self.correction_parts(home_probe, offset) {
+            if d + x > best.0 + 1e-9 {
+                best = (d + x, q);
             }
         }
         best
+    }
+
+    /// The terms of [`ZTiltConfig::correction_height`]: per place the
+    /// height from the first-round tilt (linear in `max-correction`), the
+    /// height from the slope across a two-pivot line (independent of it),
+    /// and the place. The first is the level over the pivots' centre.
+    fn correction_parts(
+        &self,
+        home_probe: (f64, f64),
+        offset: (f64, f64),
+    ) -> Vec<(f64, f64, (f64, f64))> {
+        let pv = self.pivot_xy();
+        let m = self.max_correction;
+        let level = self.corrected_level(home_probe);
+        let mut parts = vec![(level, 0.0, centre(&pv))];
+        let home_nozzle = (home_probe.0 - offset.0, home_probe.1 - offset.1);
+        let normal = match pv[..] {
+            [a, b] => pivot_axes([a, b]).map(|(_, n)| n),
+            _ => None,
+        };
+        for &q in self.points.iter().chain(std::iter::once(&home_nozzle)) {
+            let d = max_probe_depth(&pv, home_probe, &[q], m);
+            match normal {
+                Some(n) => {
+                    let x = self.cross_slope_pct / 100.0
+                        * (n.0 * (q.0 - home_probe.0) + n.1 * (q.1 - home_probe.1)).abs();
+                    parts.push((d, x, q));
+                    parts.push((level, x, q));
+                }
+                None => parts.push((d, 0.0, q)),
+            }
+        }
+        parts
     }
 }
 
@@ -297,10 +436,24 @@ pub fn correction_clearance_problem(
     // Where another rule needs a higher scan-height, lowering
     // max-correction alone does not load.
     if h > 0.0 && depth > 0.0 && scan_height >= min_scan - 1e-9 {
-        // Every bound here is linear in max-correction: the largest share
-        // `k` of it that this rule, the reading window and the guard rule
-        // all keep at this scan-height.
-        let k = ((scan_height - LIFT_MARGIN) / h)
+        // Every bound here is linear in max-correction, but for the slope
+        // across a two-pivot line, which stays: the largest share `k` of it
+        // that this rule, the reading window and the guard rule all keep at
+        // this scan-height.
+        let room = scan_height - LIFT_MARGIN;
+        let rule =
+            t.correction_parts(home_probe, offset)
+                .iter()
+                .fold(f64::INFINITY, |k, &(d, x, _)| {
+                    if d > 0.0 {
+                        k.min((room - x) / d)
+                    } else if x > room {
+                        f64::NEG_INFINITY
+                    } else {
+                        k
+                    }
+                });
+        let k = rule
             .min((scan_height - EDDY_MIN_CLEARANCE) / depth)
             .min((cal_height - scan_height) / depth)
             .min(guard_floor.map_or(f64::INFINITY, |f| (scan_height - GUARD_MARGIN - f) / depth));
@@ -310,9 +463,17 @@ pub fn correction_clearance_problem(
         }
     }
     help.push_str(&mv);
+    let across = if t.pivots.len() == 2 {
+        format!(
+            " and a bed sloped up to {} % across the line between the two pivots (`probing {{ guard-slope }}`: the motors cannot change that slope)",
+            t.cross_slope_pct
+        )
+    } else {
+        String::new()
+    };
     Some((
         format!(
-            "probing scan-height {scan_height} does not clear the correction move: the toolhead stays parked at scan-height while the Z motors move together (one move, which the travel guard does not watch), and with a first-round tilt of up to max-correction {} at every screw the bed can stand {h:.2} mm above the bed at the Z homing point: {place}; the nozzle must clear it by {LIFT_MARGIN} mm",
+            "probing scan-height {scan_height} does not clear the correction move: the toolhead stays parked at scan-height while the Z motors move together (one move, which the travel guard does not watch), and with a first-round tilt of up to max-correction {} at every screw{across} the bed can stand {h:.2} mm above the bed at the Z homing point: {place}; the nozzle must clear it by {LIFT_MARGIN} mm",
             t.max_correction
         ),
         help,
@@ -436,14 +597,14 @@ pub(crate) fn resolve(
     };
     let before = e.0.len();
     let skew = r.max_skew.unwrap_or(r.max_total_correction);
-    if zs.len() < 3 {
+    if zs.len() < 2 {
         e.at(
             o,
             format!(
-                "z-tilt needs at least three Z motors, each its own `stepper` mapped in `kinematics` (`z \"z1\" \"z2\" \"z3\"`); this config has {}",
+                "z-tilt needs at least two Z motors, each its own `stepper` mapped in `kinematics` (`z \"z1\" \"z2\"`); this config has {}",
                 zs.len()
             ),
-            Some("two-motor Z (a line, not a plane) is not supported yet (bean ksk-o3tw follow-ups)".into()),
+            Some("with one Z motor there is nothing to level against: level the bed by hand and use a bed mesh".into()),
         );
     }
     let mut pivots: Vec<(usize, f64, f64)> = Vec::new();
@@ -495,6 +656,21 @@ pub(crate) fn resolve(
             );
         }
     }
+    if pivots.len() == 2 {
+        let l = (pivots[1].1 - pivots[0].1).hypot(pivots[1].2 - pivots[0].2);
+        if l < MIN_SPAN_LENGTH {
+            let keys: Vec<String> = r
+                .pivots
+                .iter()
+                .map(|p| kiseki_kdl::Spots::keyed("pivot", &p.0))
+                .collect();
+            e.at(
+                sp.at(&keys.iter().map(String::as_str).collect::<Vec<_>>()),
+                format!("z-tilt: the two pivots are {l:.1} mm apart, at least {MIN_SPAN_LENGTH} needed: they cannot define the gantry's tilt"),
+                Some("check the pivot coordinates (X Y of each lead screw)".into()),
+            );
+        }
+    }
     if pivots.len() >= 3 {
         let pv: Vec<(f64, f64)> = pivots.iter().map(|p| (p.1, p.2)).collect();
         let a = span_area(&pv);
@@ -512,13 +688,20 @@ pub(crate) fn resolve(
             );
         }
     }
-    let need = zs.len().max(3);
+    // Two Z motors carry a line: two points fit it.
+    let line = zs.len() == 2;
+    let need = if line { 2 } else { zs.len().max(3) };
     if r.points.len() < need {
         e.at(
             sp.at(&["point"]),
             format!(
-                "z-tilt: {} probe `point`s; at least {need} needed (at least three and at least one per Z motor)",
-                r.points.len()
+                "z-tilt: {} probe `point`s; at least {need} needed ({})",
+                r.points.len(),
+                if line {
+                    "one per Z motor"
+                } else {
+                    "at least three and at least one per Z motor"
+                }
             ),
             None,
         );
@@ -544,7 +727,43 @@ pub(crate) fn resolve(
     // park over the pivots' centre.
     let mut coarse_off = (!r.coarse).then(|| "`coarse #false`".to_string());
     let mut cap_note = None;
-    if r.points.len() >= 3 {
+    if line && pivots.len() == 2 && r.points.len() >= 2 {
+        let pv = [(pivots[0].1, pivots[0].2), (pivots[1].1, pivots[1].2)];
+        let (dx, dy) = (pv[1].0 - pv[0].0, pv[1].1 - pv[0].1);
+        let l = dx.hypot(dy);
+        if l >= MIN_SPAN_LENGTH {
+            let s = probe_xy.iter().map(|p| (p.0 * dx + p.1 * dy) / l);
+            let w = s.clone().fold(f64::NEG_INFINITY, f64::max) - s.fold(f64::INFINITY, f64::min);
+            if w < MIN_SPAN_LENGTH {
+                e.at(
+                    sp.at(&["point"]),
+                    format!("z-tilt: the {probe_word} points spread {w:.1} mm along the line between the two pivots, at least {MIN_SPAN_LENGTH} needed: the gantry's tilt cannot be fitted"),
+                    Some("put a point near each end of the gantry".into()),
+                );
+            } else if let TwoPivotPoints::Confounded { across, r2 } =
+                two_pivot_points(pv, &probe_xy)
+            {
+                // A slope across the pivot line would leak into the fitted
+                // slope along it: the motors would tilt the gantry for the
+                // bed's own slope.
+                let why = if across < MIN_SPAN_LENGTH {
+                    format!(
+                        "they spread {across:.1} mm across it: more than {} % of their {w:.1} mm along it, so not one line along the pivots, and less than {MIN_SPAN_LENGTH} mm, too little to measure the bed's slope across it",
+                        LINE_SHARE * 100.0
+                    )
+                } else {
+                    format!(
+                        "they lie (nearly) on one line at an angle to it (correlation r² {r2:.2} of their positions along and across it, at most {MAX_CROSS_CORRELATION} allowed)"
+                    )
+                };
+                e.at(
+                    sp.at(&["point"]),
+                    format!("z-tilt: with two Z motors the {probe_word} points must lie on one line along the line between the pivots, or span a plane: {why}; a slope of the bed across the pivot line, which the two motors cannot change, would then be taken for a tilt along it"),
+                    Some("give every point the same position across the pivot line (with a gantry along X: the same Y), or add points at least 20 mm off the line of the others so that they span a plane".into()),
+                );
+            }
+        }
+    } else if r.points.len() >= 3 {
         let a = span_area(&probe_xy);
         if a < MIN_SPAN_AREA {
             e.at(
@@ -602,7 +821,7 @@ pub(crate) fn resolve(
                 );
             }
         }
-        if pivots.len() >= 3 && coarse_off.is_none() {
+        if pivots.len() >= 2 && coarse_off.is_none() {
             let g = centre(&pivots.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>());
             if !inside(g) {
                 coarse_off = Some(format!(
@@ -647,8 +866,7 @@ pub(crate) fn resolve(
                 // its own rule below (`correction_clearance_problem`).
                 let pv: Vec<(f64, f64)> = pivots.iter().map(|p| (p.1, p.2)).collect();
                 let guard = &probing.guard;
-                let rack_slope = (pivots.len() >= 3 && span_area(&pv) >= MIN_SPAN_AREA)
-                    .then(|| racking_slope_pct(&pv, rack));
+                let rack_slope = pivots_span(&pv).then(|| racking_slope_pct(&pv, rack));
                 let covered = is_eddy
                     && !guard.off
                     && rack_slope.is_some_and(|s| s <= guard.slope_pct + 1e-9);
@@ -751,9 +969,7 @@ pub(crate) fn resolve(
                     );
                 }
                 if let Some(home_xy) = h.xy
-                    && pivots.len() >= 3
-                    && span_area(&pivots.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>())
-                        >= MIN_SPAN_AREA
+                    && pivots_span(&pivots.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>())
                 {
                     let pv: Vec<(f64, f64)> = pivots.iter().map(|p| (p.1, p.2)).collect();
                     // Where Z homing measured the bed: the eddy
@@ -815,6 +1031,7 @@ pub(crate) fn resolve(
                                 max_skew: skew,
                                 coarse_off: None,
                                 cap_note: None,
+                                cross_slope_pct: probing.guard.slope_pct,
                                 origin: r.origin.clone(),
                             };
                             // Later rounds read the bed at the level every
@@ -943,16 +1160,32 @@ pub(crate) fn resolve(
         max_skew: skew,
         coarse_off,
         cap_note,
+        cross_slope_pct: probing.guard.slope_pct,
         origin: r.origin,
     })
+}
+
+/// Whether `pivots` define the bed's tilt: three or more spanning at least
+/// [`MIN_SPAN_AREA`], or two at least [`MIN_SPAN_LENGTH`] apart.
+pub fn pivots_span(pivots: &[(f64, f64)]) -> bool {
+    match pivots {
+        [a, b] => (b.0 - a.0).hypot(b.1 - a.1) >= MIN_SPAN_LENGTH,
+        p if p.len() >= 3 => span_area(p) >= MIN_SPAN_AREA,
+        _ => false,
+    }
 }
 
 /// The narrowest width of the pivots, mm: the smallest distance between
 /// two parallel lines that hold every pivot between them (for three
 /// pivots the triangle's smallest altitude). The minimum lies across one
 /// side of the pivots' convex hull, and every pair's normal gives a true
-/// width, so the least width over the normals of every pair is it.
+/// width, so the least width over the normals of every pair is it. Two
+/// pivots (a gantry, tilting only along the line between them): their
+/// distance.
 pub fn pivot_width(pivots: &[(f64, f64)]) -> f64 {
+    if let [a, b] = pivots {
+        return (b.0 - a.0).hypot(b.1 - a.1);
+    }
     let mut best = f64::INFINITY;
     for (i, a) in pivots.iter().enumerate() {
         for b in &pivots[i + 1..] {
@@ -1006,7 +1239,8 @@ fn max_probe_depth(
     max_correction: f64,
 ) -> f64 {
     let a = centred(pivots);
-    let bounds: Vec<((f64, f64), f64)> = a.iter().map(|&v| (v, max_correction)).collect();
+    let mut bounds: Vec<((f64, f64), f64)> = a.iter().map(|&v| (v, max_correction)).collect();
+    bounds.extend(across(pivots));
     max_depth(&bounds, homing, points)
 }
 
@@ -1027,7 +1261,20 @@ pub fn cap_depth(
             bounds.push(((a[i].0 - a[j].0, a[i].1 - a[j].1), skew));
         }
     }
+    bounds.extend(across(pivots));
     max_depth(&bounds, homing, points)
+}
+
+/// Two pivots carry a line: a correction has no slope across it. The
+/// bound `|g . n| <= 0` with `n` the unit normal of the pivot line (none
+/// for any other count).
+fn across(pivots: &[(f64, f64)]) -> Option<((f64, f64), f64)> {
+    let [a, b] = pivots else {
+        return None;
+    };
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let l = dx.hypot(dy);
+    (l > 1e-9).then(|| ((-dy / l, dx / l), 0.0))
 }
 
 /// The pivots relative to their centre: a correction of gradient `g` is

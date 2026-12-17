@@ -3946,10 +3946,164 @@ fn z_tilt_diagnostics() {
         )
     });
     assert!(has(&e, "`probe-offset` is only for Z"));
-    // One Z motor: not a plane.
+    // One Z motor: nothing to level against.
     let t = format!("{MIN}z-tilt {{ pivot \"z\" 0 0; point 0 0; point 100 0; point 0 100; }}\n");
     let e = errors("zt-one-motor", &[("printer.kdl", &t)]);
-    assert!(has(&e, "at least three Z motors"));
+    assert!(has(&e, "at least two Z motors"));
+}
+
+fn sv06_text() -> String {
+    std::fs::read_to_string(root().join("configs/printers/sovol-sv06-ace.kdl")).unwrap()
+}
+
+fn sv06_errors(test: &str, edit: impl Fn(String) -> String) -> Vec<Diagnostic> {
+    let t = sv06_text();
+    let e = edit(t.clone());
+    assert_ne!(e, t, "{test}: the edit changed nothing");
+    errors(test, &[("printer.kdl", &e)])
+}
+
+/// Two Z motors (a gantry lifted at its ends): the SV06 ACE's `z-tilt`.
+#[test]
+fn two_motor_z_tilt_loads_and_its_rules() {
+    let c =
+        PrinterConfig::load(root().join("configs/printers/sovol-sv06-ace.kdl"), &opts()).unwrap();
+    let t = c.z_tilt.as_ref().unwrap();
+    assert_eq!(t.pivots.len(), 2);
+    assert_eq!(t.points, vec![(10.0, 110.0), (210.0, 110.0)]);
+    assert_eq!(t.coarse_off, None);
+    assert_eq!(t.pivot_centre(), (110.0, 110.0));
+    // The racking slope is over the distance between the screws.
+    assert!((t.racking_slope_pct() - 2.0 / 260.0 * 100.0).abs() < 1e-9);
+    // A first-round tilt of max-correction at a screw is 1 mm over the
+    // 130 mm from the centre: the points, 100 mm from the homing point,
+    // lie at most 100/130 mm from it; a tilt across the line is not one
+    // Z tilt corrects, so it adds nothing.
+    let d = t.probe_depth((110.0, 110.0), (0.0, 0.0));
+    assert!((d - 100.0 / 130.0).abs() < 1e-9, "{d}");
+    assert!(t.probe_depth((110.0, 10.0), (0.0, 0.0)) - d < 1e-9);
+    // The caps' bound (max-total-correction 2 at a screw, max-skew 2
+    // between them: a slope of at most 2/260) and the eddy path's bound of
+    // the correction move, with the same line.
+    let cap = t.cap_depth((110.0, 110.0), (0.0, 0.0));
+    assert!((cap - 200.0 / 260.0).abs() < 1e-9, "{cap}");
+    let (h, at) = t.correction_height((110.0, 110.0), (0.0, 0.0));
+    assert!((h - 100.0 / 130.0).abs() < 1e-9, "{h} at {at:?}");
+    // Two points are enough; one is not.
+    let e = sv06_errors("zt2-one-point", |t| t.replace("    point 210 110\n", ""));
+    assert!(has(
+        &e,
+        "1 probe `point`s; at least 2 needed (one per Z motor)"
+    ));
+    // Points on one line are fine for two motors, but not spread across it.
+    let e = sv06_errors("zt2-points-across", |t| {
+        t.replace("point 10 110", "point 110 10")
+            .replace("point 210 110", "point 120 200")
+    });
+    assert!(has(
+        &e,
+        "the probe points spread 10.0 mm along the line between the two pivots"
+    ));
+    // Two pivots at one place.
+    let e = sv06_errors("zt2-pivots-close", |t| {
+        t.replace(
+            "pivot \"stepper-z1\" 240 110",
+            "pivot \"stepper-z1\" -10 110",
+        )
+    });
+    assert!(has(&e, "the two pivots are 10.0 mm apart"));
+    // The descent floor: homing at the gantry's end puts the far point
+    // 200/130 mm below it with max-correction at the screws.
+    let e = sv06_errors("zt2-floor", |t| {
+        t.replace("xy-position 110 110", "xy-position 10 110")
+    });
+    assert!(has(&e, "below the homing point, past the descent floor"));
+    // The lift clears the racking.
+    let e = sv06_errors("zt2-lift", |t| t.replace("lift 5 ", "lift 2.5 "));
+    assert!(has(&e, "less than the largest racking 2"));
+    // The points measure the gantry's tilt on one line; the description
+    // says what is not measured.
+    assert_eq!(t.cross_slope_pct, 2.5);
+    let d = c.summary();
+    assert!(
+        d.contains("z-tilt: two Z motors: the points lie on one line along the pivots"),
+        "{d}"
+    );
+    // Review nit 8 of K-917: with max-skew 2 = twice max-correction 1 the
+    // description says when coarse steps can act.
+    assert!(
+        d.contains("on, but with two Z motors a need over max-correction 1 is past max-skew 2"),
+        "{d}"
+    );
+}
+
+/// Review finding 1 of K-917: with two Z motors the probe points must lie
+/// on one line along the pivots or span a plane that tells a slope along
+/// the pivot line from one across it.
+#[test]
+fn two_motor_z_tilt_points_line_or_plane() {
+    use kiseki_config::ztilt::{TwoPivotPoints, two_pivot_points};
+    let piv = [(-20.0, 110.0), (240.0, 110.0)];
+    assert_eq!(
+        two_pivot_points(piv, &[(10.0, 110.0), (210.0, 110.0)]),
+        TwoPivotPoints::Line
+    );
+    // Within 1 % of the spread along: still one line.
+    assert_eq!(
+        two_pivot_points(piv, &[(10.0, 110.0), (210.0, 112.0)]),
+        TwoPivotPoints::Line
+    );
+    assert_eq!(
+        two_pivot_points(piv, &[(10.0, 20.0), (210.0, 20.0), (110.0, 200.0)]),
+        TwoPivotPoints::Plane
+    );
+    assert_eq!(
+        two_pivot_points(piv, &[(10.0, 20.0), (210.0, 200.0), (10.0, 200.0)]),
+        TwoPivotPoints::Plane
+    );
+    // Two diagonal points: one slanted line.
+    assert!(matches!(
+        two_pivot_points(piv, &[(10.0, 20.0), (210.0, 200.0)]),
+        TwoPivotPoints::Confounded { r2, .. } if (r2 - 1.0).abs() < 1e-12
+    ));
+    // Three points near one slanted line.
+    assert!(matches!(
+        two_pivot_points(piv, &[(10.0, 20.0), (110.0, 115.0), (210.0, 200.0)]),
+        TwoPivotPoints::Confounded { r2, .. } if r2 > 0.75
+    ));
+    // Off one line by more than 1 %, less than 20 mm.
+    assert!(matches!(
+        two_pivot_points(piv, &[(10.0, 110.0), (210.0, 110.0), (110.0, 120.0)]),
+        TwoPivotPoints::Confounded { across, .. } if (across - 10.0).abs() < 1e-9
+    ));
+    // The config: the reviewer's diagonal points load no longer.
+    let e = sv06_errors("zt2-diagonal", |t| {
+        t.replace("point 10 110", "point 10 20")
+            .replace("point 210 110", "point 210 200")
+    });
+    assert!(has(
+        &e,
+        "with two Z motors the probe points must lie on one line along the line between the pivots, or span a plane: they lie (nearly) on one line at an angle to it"
+    ));
+    let e = sv06_errors("zt2-off-line", |t| {
+        t.replace(
+            "    point 210 110\n",
+            "    point 210 110\n    point 110 120\n",
+        )
+    });
+    assert!(has(&e, "they spread 10.0 mm across it"));
+    // Points that span a plane load, and the description says so.
+    let t = sv06_text().replace(
+        "    point 10 110\n    point 210 110\n",
+        "    point 10 20\n    point 210 20\n    point 110 200\n",
+    );
+    let c = load("zt2-plane", &[("printer.kdl", &t)]).unwrap();
+    assert!(
+        c.summary()
+            .contains("z-tilt: two Z motors: the points span a plane"),
+        "{}",
+        c.summary()
+    );
 }
 
 /// The simulated eddy Trident (`configs/sim/trident-eddy.kdl`) with `edit`

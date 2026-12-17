@@ -116,7 +116,7 @@ Image sizes and their budgets are in "Size" in
 | Z homing by the eddy probe | tested | `docs/eddy-probe.md` |
 | eddy travel guard | built | `docs/host-architecture.md` |
 | switch probe, `probe-at` | built | `docs/triggered-stops.md` |
-| Z tilt, with a switch or eddy probe, with coarse steps | built | `docs/host-architecture.md` |
+| Z tilt, with a switch or eddy probe, with coarse steps, with two or more Z motors | built | `docs/host-architecture.md` |
 | bed mesh, whole bed or the print's region | built | `docs/host-architecture.md` |
 | `force-move` | tested | `docs/host-architecture.md` |
 

@@ -1715,10 +1715,51 @@ impl PrinterConfig {
                 s,
                 "z-tilt: coarse steps for a need over max-correction within max-total-correction and max-skew {}: {}",
                 t.max_skew,
-                t.coarse_off
-                    .as_deref()
-                    .map_or("on".to_string(), |r| format!("off ({r})"))
+                t.coarse_off.as_deref().map_or_else(
+                    || if t.pivots.len() == 2 && t.max_skew <= 2.0 * t.max_correction + 1e-9 {
+                        // The two corrections are +d and -d: a need over
+                        // max-correction moves them more than max-skew
+                        // apart, unless earlier runs racked them the other
+                        // way.
+                        format!(
+                            "on, but with two Z motors a need over max-correction {} is past max-skew {} unless earlier runs left the motors racked the other way",
+                            t.max_correction, t.max_skew
+                        )
+                    } else {
+                        "on".to_string()
+                    },
+                    |r| format!("off ({r})")
+                )
             );
+            if let [a, b] = t.pivots[..] {
+                let pv = [(a.1, a.2), (b.1, b.2)];
+                // The probe X/Y as `ztilt::resolve` takes it.
+                let z = self.axis(Axis::Z);
+                let off = if z.eddy_probe.is_some() {
+                    self.eddy_probe.as_ref().map_or((0.0, 0.0), |p| p.offset)
+                } else {
+                    z.probe_offset.unwrap_or((0.0, 0.0))
+                };
+                let pts: Vec<(f64, f64)> = t
+                    .points
+                    .iter()
+                    .map(|p| (p.0 + off.0, p.1 + off.1))
+                    .collect();
+                let _ = writeln!(
+                    s,
+                    "z-tilt: two Z motors: {}",
+                    match ztilt::two_pivot_points(pv, &pts) {
+                        ztilt::TwoPivotPoints::Plane => format!(
+                            "the points span a plane: its slope along the line between the pivots is corrected; with the eddy probe a slope across it over {} % (guard-slope) is refused",
+                            t.cross_slope_pct
+                        ),
+                        _ => format!(
+                            "the points lie on one line along the pivots: the bed's slope across that line is not measured (the eddy correction move's clearance assumes at most {} %, guard-slope)",
+                            t.cross_slope_pct
+                        ),
+                    }
+                );
+            }
             if let Some(n) = &t.cap_note {
                 let _ = writeln!(s, "z-tilt: note: {n}");
             }

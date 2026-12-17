@@ -778,7 +778,8 @@ impl Phys {
 }
 
 /// The bed: with `z-tilt` a plane carried by the Z motors at their
-/// pivots (else at the toolhead's Z), plus a surface error (tilt and
+/// pivots (two pivots: a gantry line, level across it; else at the
+/// toolhead's Z), plus a surface error (tilt and
 /// [`BedSurface`]).
 #[derive(Debug, Clone)]
 struct Bed {
@@ -809,7 +810,8 @@ impl Bed {
             .iter()
             .map(|&(i, px, py)| (px, py, mm.get(i).copied().unwrap_or(0.0)))
             .collect();
-        let pl = crate::ztilt::fit_plane(&pts).unwrap_or([p[2], 0.0, 0.0]);
+        let pv: Vec<(f64, f64)> = pts.iter().map(|q| (q.0, q.1)).collect();
+        let pl = crate::ztilt::fit_bed(&pts, &pv).unwrap_or([p[2], 0.0, 0.0]);
         let t = self.tilt.lock().map_or([0.0; 3], |t| *t);
         pl[0] + pl[1] * x + pl[2] * y + t[0] + t[1] * x + t[2] * y + self.surface.gap(x, y)
     }

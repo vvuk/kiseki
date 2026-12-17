@@ -249,7 +249,9 @@ zero at that point. How to run it:
 ## Z tilt
 
 A printer whose bed rides on three or more Z lead screws, each with its
-own motor, can level the bed by turning the motors separately. The
+own motor, can level the bed by turning the motors separately. A printer
+whose X gantry is lifted at its two ends by two Z motors, each on its own
+driver, can make the gantry parallel to the bed the same way. The
 `z-tilt` node gives the position of each screw, its *pivot*, and the
 points to probe:
 
@@ -269,9 +271,20 @@ z-tilt {
 
 There is one `pivot` for each Z stepper, by the stepper's name, and at
 least as many `point` lines as Z motors. This example is from
-`trident-manta-ebb36.kdl`, with a switch probe, and
-`configs/sim/trident-eddy.kdl` has one with an eddy probe. How to
-run it: [Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh).
+`trident-manta-ebb36.kdl`, with a switch probe, `sovol-sv06-ace.kdl` one
+with two Z motors, and `configs/sim/trident-eddy.kdl` one with an eddy
+probe.
+
+With two Z motors only the gantry's tilt along its length is corrected.
+If the bed itself slopes from front to back, or is twisted, that stays;
+a bed mesh covers it. Give both pivots the same Y, and put the probe
+points on one line along the gantry, at that Y or any other, with one
+near each end. Points at different Y are refused unless there are three
+or more that span the bed front to back as well (at least 20 mm). Z tilt
+then also measures the bed's front-to-back slope, leaves it out of the
+correction, and with an eddy probe refuses a slope steeper than
+`guard-slope` (2.5 % by default). How to run it:
+[Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh).
 
 With a switch probe, the probe touches the bed at each point. With an
 eddy probe, it reads each point without touching, at `scan-height`, and
@@ -290,9 +303,12 @@ default is under "Z tilt" in [`docs/config.md`](../config.md).
 A bed that needs more than `max-correction` at one screw is levelled in
 *coarse steps*, as long as its whole need stays within
 `max-total-correction` and `max-skew`. With three pivots that is at most
-two thirds of `max-skew` at one screw. The coarse steps park the nozzle
-over the middle of the pivots, which must lie inside the X and Y limits;
-otherwise coarse steps are off, and the check's summary says why.
+two thirds of `max-skew` at one screw, and with two pivots half of it:
+with `max-skew` at twice `max-correction` or less, as in
+`sovol-sv06-ace.kdl`, two motors take no coarse steps, and the summary
+says so. The coarse steps park the nozzle over the middle of the pivots,
+which must lie inside the X and Y limits; otherwise coarse steps are
+off, and the check's summary says why.
 `coarse #false` in `z-tilt` turns them off. If your limits allow a bed
 that one probing pass cannot read, the summary says so as well; such a
 bed is refused when you run Z tilt.
@@ -318,7 +334,11 @@ rules are listed under "Z tilt" and "Probing" in
 * While Z tilt turns its motors, the toolhead waits at `scan-height`
   over a probe point, and the guard does not watch that move. The
   config checks that the bed cannot rise to within 1 mm of the nozzle
-  there.
+  there. With two Z motors that check also allows for the bed sloping
+  across the gantry by up to `guard-slope`. With probe points at more
+  than one Y, Z tilt measures that slope and refuses a steeper bed before
+  turning the motors. With every point at one Y it cannot, so level the
+  bed itself front to back to within that slope.
 
 The real Trident's limits fit a 5 mm calibration at `scan-height 3`
 with the guard on. With the guard off they need `scan-height 5` and a

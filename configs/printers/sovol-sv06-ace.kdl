@@ -165,6 +165,44 @@ axis "z" {
     }
 }
 
+// Probing for Z tilt: the probe is the nozzle's load-cell trigger that homes
+// Z, so a descent is no faster than Z homing's 3 mm/s. Kiseki choices.
+probing {
+    speed 100                       // travel between points, mm/s
+    lift 5                          // Z for travel and each descent start
+    probe-speed 3
+    samples 2
+    sample-retract 2
+    sample-tolerance 0.02           // UNVERIFIED: the trigger's repeatability
+}
+
+// Z tilt: the two Z lead screws lift the two ends of the X gantry; Z tilt
+// drives them apart until the gantry is parallel to the bed (a tilt along X
+// only: a bed twisted against its Y motion is left to a bed mesh). Pivots
+// are where each screw carries the gantry, in the toolhead's X/Y frame;
+// only the line between them matters, so both sit at the probe points' Y.
+// UNVERIFIED: the screws' X are guessed at the gantry ends, the left one
+// taken to be `stepper-z`. Swapped, the first correction doubles the tilt
+// and the run undoes it and says so. Probe points as stock, near each end,
+// on one line along the gantry (one Y), so a bed sloped front to back does
+// not reach the correction. The corrections are equal and opposite, so
+// with max-skew at twice max-correction coarse steps cannot act: a gantry
+// off by more than max-correction at a screw is refused with the turns to
+// make by hand.
+z-tilt {
+    pivot "stepper-z" -20 110       // UNVERIFIED: left lead screw
+    pivot "stepper-z1" 240 110      // UNVERIFIED: right lead screw
+    point 10 110
+    point 210 110
+    tolerance 0.02
+    max-iterations 5
+    // A descent goes at most max-correction + 0.5 mm below the homing
+    // trigger height: a dead probe presses the bed by at most 1.5 mm.
+    max-correction 1                // per motor per round, mm
+    max-total-correction 2          // per motor over the run, mm
+    max-skew 2                      // UNVERIFIED: how far the gantry may rack
+}
+
 // Heaters and fans: thermal runaway protection at the defaults
 // (docs/thermal.md).
 //
@@ -245,9 +283,6 @@ gcode-macro "END_PRINT" {
 }
 
 // Not expressible yet, or out of scope here:
-//   * Z tilt: Kiseki's needs three or more Z motors (docs/config.md "Z
-//     tilt"); with two, the stock setup's two-point levelling has no Kiseki
-//     equivalent.
 //   * the bed mesh and input shaper values (stock has both; out of scope);
 //   * the filament switch (main:FIL-DET): no runout handling;
 //   * fan tachometers; the HX711 readout (the probe uses only its trigger
