@@ -1,0 +1,845 @@
+# RP2040 main board that drives motors: BTT SKR Pico V1.0 (proposal)
+
+Status: designed, not built. The user decided the stage order, the
+PIO mode, the 125 MHz clock and bench-only hardware, and the eight
+decisions of section 14 (all 2026-12-16); those choices are marked
+DECIDED. Every other choice is PROPOSED or OPEN. Plan: Lific K-PLAN-29
+(anchor K-139).
+
+This proposal makes `fw/kiseki-fw-rp` drive a main board: the BTT SKR
+Pico V1.0, an RP2040 with four soldered TMC2209s, two heaters, three
+fans, two thermistors, four endstop inputs and an RGB LED. Today the
+crate builds only the probe-only Eddy USB image ([rp2040.md](../rp2040.md)):
+fw-core with zero motors, no step output, drivers, heaters, PWM, inputs
+or LEDs.
+
+Read first: [rp2040.md](../rp2040.md), [dev/06](../dev/06-step-output-and-drivers.md),
+[dev/06a](../dev/06a-dma-step-output.md), [thermal.md](../thermal.md)
+"Safety argument", `fw/README.md` "Tick from SRAM", "Execution contexts",
+"Interrupt priorities".
+
+## Contents
+
+1. What it is and is not
+2. Sources
+3. Board facts
+4. Stage (a): parity with the SKR Mini on one core, `burst` output
+5. Stage (b): the motion tick on core 1
+6. Stage (c): a PIO step output (`precise-pio`)
+7. Wire, evaluator, schema
+8. Simulator and tests
+9. Costs
+10. Build plan
+11. Hardware tests
+12. Where this disagrees with older design text
+13. Open points
+14. Decisions (user, 2026-12-16)
+
+## 1. What it is and is not
+
+| in scope | not in scope |
+|---|---|
+| a board file for the SKR Pico V1.0 from the vendor schematic | a printer with this board: none exists (user, 2026-12-16) |
+| motors, TMC2209s on one UART, heaters, thermistors, fans on hardware PWM, endstops and probe input, the RGB LED | homing and print tests on hardware (bench tests only until a printer exists) |
+| a simulated cartesian printer on the board, pinned by tests | the UART host link on the Pi header (GPIO0/1; after K-904) |
+| stage (a) in buildable detail; stages (b) and (c) designed far enough that (a) leaves them open | a faster boot2 (K-623), a bootloader other than the ROM (K-828) |
+| an RP2040 safety argument equal to the STM32 one | a system clock other than 125 MHz (DECIDED) |
+| | the servo output (GPIO29), the laser header, the proximity-switch input beyond a plain input |
+
+**Stages.** DECIDED (user, 2026-12-16): (a) parity with the SKR Mini
+E3 V3.0 on one core with `burst` step output; (b) the motion tick moved to
+core 1; (c) a new PIO step output, the RP2040 counterpart of
+`precise-dma` (no CPU at step time), not a port of `precise-ring`. Each
+stage lands on its own. The system clock stays 125 MHz.
+
+## 2. Sources
+
+| source | what | where |
+|---|---|---|
+| RP2040 Datasheet, release 13, build 4c5ccacb2c2f, build date 2026-11-19 | every chip fact below, cited "DS section, printed page" (PDF page = printed + 1) | `~/proj/kiseki-docs/rp2040_datasheet_build-4c5ccacb2c2f.pdf` (the build `docs/rp2040.md` cites; downloaded again 2026-12-16) |
+| BTT SKR Pico schematic V1.0 (Altium, 2021-12-13) | every board fact, read from the net labels (text layer) and rendered crops | `~/proj/kiseki-docs/btt-skr-pico_schematic_v1.0.pdf` |
+| BTT SKR Pico pin sheet V1.0 | connector placement only (its PDF holds designators; the drawing is graphics) | `~/proj/kiseki-docs/btt-skr-pico_pinout_v1.0.pdf` |
+| embassy-rp 0.10.0, cortex-m 0.7.10, cortex-m-rt 0.7.7 source (MIT/Apache) | HAL behaviour (watchdog, multicore, critical section, PIO programs) | `~/.cargo/registry` |
+| `cargo fw build` of today's images (2026-12-16, this workspace) | the size numbers of section 9 | `llvm-size -A` |
+
+Nothing from another printer firmware or its configs was read.
+
+## 3. Board facts
+
+Read from the schematic nets (section 2). Everything here goes into
+`configs/boards/btt-skr-pico-v1.0.board.kdl`. UNVERIFIED: not readable
+from the schematic; settled by hwtest 427 (inspection) or a later test.
+
+### MCU, clock, flash, power
+
+| fact | value | source |
+|---|---|---|
+| MCU | RP2040 (U2) | schematic |
+| crystal | X1 12 MHz, 10 pF load caps | schematic |
+| flash | U1 W25Q16 (2 MB), QSPI, boot2 `generic-03h` as on the Eddy USB | schematic; part marking UNVERIFIED |
+| SWD | header P9: SWCLK, SWDIO, GND, 3.3 V, RUN | schematic |
+| reset / BOOTSEL | K2 button on RUN; BOOTSEL button UNVERIFIED (the QSPI_SS net has R4 1 kOhm to a footprint "JP1"/button, not legible) | schematic |
+| power | VIN 12/24 V -> TPS5450 -> 5 V -> AMS1117 -> 3.3 V. USB VBUS reaches the 5 V rail only through F1, D16 and the jumper **JP3** | schematic |
+| ADC reference | ADC_VREF = AVDD through R5 0 Ohm (R3 to 3.3 V not fitted): the thermistor pull-ups and the ADC share AVDD, so readings are ratiometric | schematic |
+
+**The bare board on USB needs JP3 fitted** (or VIN): without it the
+RP2040 is unpowered. Every hwtest in section 11 says which supply it
+needs.
+
+### Steppers (TMC2209, soldered)
+
+| motor | STEP | DIR | EN (active low) | UART address (MS1_AD0, MS2_AD1) | DIAG jumper | connectors |
+|---|---|---|---|---|---|---|
+| X | GPIO11 | GPIO10 | GPIO12 | 0 (GND, GND) | X-DIAG (P2) to X-STOP | XM |
+| Y | GPIO6 | GPIO5 | GPIO7 | 2 (GND, 3.3 V) | Y-DIAG (P10) to Y-STOP | YM |
+| Z | GPIO19 | GPIO28 | GPIO2 | 1 (3.3 V, GND) | Z-DIAG (P18) to Z-STOP | ZAM, ZBM in parallel |
+| E | GPIO14 | GPIO13 | GPIO15 | 3 (3.3 V, 3.3 V) | E0-DIAG (P26) to E0-STOP | EM |
+
+Common to all four (schematic): STEP, DIR, EN through 100 Ohm networks
+RN1-RN4; ENN pulled up to 3.3 V by 20 kOhm (R6, R32, R41, R70), so a
+floating EN disables the driver; CLK to GND through 20 kOhm (internal
+clock); VREF not connected; SPREAD, STDBY, INDEX not connected; sense
+resistors 0.11 Ohm on BRA and BRB; PDN_UART to the shared net `UART`
+with a 20 kOhm pull-down.
+
+**Driver UART.** GPIO8 (TX4) -> R81 100 Ohm -> R82 1 kOhm -> `UART`;
+GPIO9 (RX4) -> R83 100 Ohm -> `UART`. The SKR Mini's wiring exactly
+(`single-wire-resistor`: the MCU reads its own echo). GPIO8 is UART1 TX
+and GPIO9 UART1 RX, function F2 (DS 2.19.2, Table 280, printed p. 231).
+
+### Power outputs
+
+All five gate signals pass through U7, a 74HCT365 hex buffer on 5 V:
+inputs FAN3_PWM, FAN2_PWM, FAN1_PWM, HB_PWM, HE_PWM and RGB, each with
+a 10 kOhm pull-down (R68, R71, R73, R63, R69, R72); **OE1 and OE2 tied
+to GND**, so the buffer always drives. Each MOSFET gate has a 10 Ohm
+series resistor and a 20 kOhm pull-down; a high MCU pin turns the load
+on (non-inverting buffer, low-side N-MOSFET).
+
+| output | GPIO | PWM slice/channel (Table 280) | MOSFET | note |
+|---|---|---|---|---|
+| HE (extruder heater) | GPIO23 | PWM3 B | Q7 HY1904C2 | software PWM, as every heater |
+| HB (bed heater) | GPIO21 | PWM2 B | Q6 APG120N04NF | software PWM |
+| FAN1 | GPIO17 | PWM0 B | Q3 | hardware PWM |
+| FAN2 | GPIO18 | PWM1 A | Q4 | hardware PWM |
+| FAN3 | GPIO20 | PWM2 A | Q5 | hardware PWM; slice 2 also carries HB's pin, which stays a SIO pin |
+
+**GPIO20 is both FAN3 and the laser header.** The pin sheet prints
+GPIO20 twice; the schematic resolves it: the MCU pin's net carries both
+labels FAN3_PWM and Laser_PWM. Laser_PWM goes to header P12 pin 1
+through R38 100 Ohm, **unbuffered at 3.3 V**; FAN3_PWM goes through the
+74HCT365. So FAN3 and the laser header are one signal. The board file
+declares FAN3 and a header "LASER" whose pin 1 is GPIO20 with that note;
+nothing drives the laser on its own.
+
+### Analog inputs
+
+| thermistor | GPIO | ADC input | divider |
+|---|---|---|---|
+| TH0 | GPIO27 | AIN1 | 4.7 kOhm (R25) to ADC_VREF; 2 x 2.37 kOhm in series to the pin; 0.1 uF; BAV99 clamp |
+| THB | GPIO26 | AIN0 | 4.7 kOhm (R11), the same network |
+
+Board order puts TH0 first (ADC channel 0 = TH0 on AIN1), as on the SKR
+Mini. GPIO26..29 are AIN0..3 (DS 4.9.1).
+
+### Digital inputs
+
+| input | GPIO | wiring |
+|---|---|---|
+| X-STOP | GPIO4 | connector P1 pin 1, 10 kOhm pull-up to 3.3 V, 100 Ohm, 0.1 uF, then a 74LVC2G34 buffer (U11) to the pin |
+| Y-STOP | GPIO3 | P4, same, U11 |
+| Z-STOP | GPIO25 | P6, same, U12 |
+| E0-STOP | GPIO16 | P8, same, U12 |
+| PROBE | GPIO22 | net P_2 on the 3-pin jumper P21: pin 1 P_S (the proximity-switch input P14 "WD-DET" through optocoupler U6, 10 kOhm pull-down R42), pin 2 P_2 (the MCU), pin 3 PROBE (header P13, no pull-up seen). The jumper picks the source |
+
+The endstops reach the MCU through buffers, so the MCU pull has no
+effect on them (the board file says `external-pull="up"`, buffered).
+PROBE: UNVERIFIED whether a pull-up sits on the PROBE net; the board file
+defaults the MCU pull-up, as the SKR Mini's Z-PROBE.
+
+### Other pins
+
+| what | GPIO | note |
+|---|---|---|
+| RGB | GPIO24 | through the 74HCT365 (5 V) to net RGB_1, which feeds **both** the on-board LED7 (RGB-2020, DI; DO not connected) and header P24 pin 2. The on-board LED and the first LED of an external strip receive the same data |
+| SERVOS | GPIO29 | header P11 pin 3 (also ADC3 through R1, not fitted) |
+| Pi header P5 | GPIO0 (TXD0), GPIO1 (RXD0) | pins 1, 2 5 V; 3 GND; 4 RXD0; 5 TXD0. UART0 (F2) |
+| status LED | none | LED1-LED6 are supply and output indicators, none on a GPIO. LED1-LED5 light from VIN |
+
+No free GPIO is left except GPIO0/GPIO1 (Pi header), GPIO29 (servo
+header) and GPIO22 when no probe is used.
+
+## 4. Stage (a): parity with the SKR Mini on one core, `burst` output
+
+### 4.1 Structure
+
+Same contexts as today's RP image and the STM32 burst images: the
+motion interrupt is SysTick on core 0 at the highest priority, owning
+fw-core's `MotionCtx` (M and its housekeeping chores) through an
+`IrqCell`; thread mode runs the Embassy executor (USB link, driver task,
+ADC task, LED task, supervisor). Core 1 stays in the boot ROM's wait
+loop (DS 2.8.2), so the `single-core` feature of fw-support stays sound.
+
+| piece | stage (a) |
+|---|---|
+| device tick | the system timer's TIMERAWL, 1 MHz (unchanged; 4.2) |
+| motion tick | SysTick, **10 kHz** (100 device ticks), level 0 |
+| step output | `burst`: `kiseki_fw_support::step::emit` with an RP2040 `StepIo` (SIO stores, cycle-counted waits) |
+| code placement | the whole image runs from SRAM (4.3; decision 1) |
+| driver bus | UART1, GPIO8/GPIO9, 115 200 Bd, the shared `single-wire-resistor` transaction |
+| heaters | SIO outputs, fw-core's software PWM |
+| fans | PWM slices 0, 1, 2 (hardware PWM) |
+| thermistors | the shared ADC task (`adc.rs`), one-shot reads, 1 ms per channel |
+| inputs | SIO inputs, pull set at run time |
+| LED | PIO1 SM0 (WS2812 timing) on GPIO24; PIO0 is reserved for stage (c) |
+
+### 4.2 Pulse timing (question 1)
+
+The device tick stays the 1 MHz system timer. The wire carries the rate
+(`Capabilities::tick_rate_hz`), the host's clock model and the simulator
+already run a 1 MHz device beside 8 MHz ones (`kiseki_sim::firmware_rp_ticks`),
+and the Eddy USB shares the crate. Step placement in stage (c) needs no
+finer tick either: `step_interval::Entry` carries a 16-bit fraction of
+a device tick.
+
+Only the STEP and DIR pulse widths need a finer clock than 1 µs. The
+burst output times them by **cycle-counted waits on the core clock**
+(DECIDED, decision 2), not by counter reads:
+
+* A STEP edge is one store to SIO `GPIO_OUT_SET` or `GPIO_OUT_CLR`
+  (DS 2.3.1.2, printed p. 29; SIO is on each core's single-cycle IOPORT,
+  DS 2.3.1, printed p. 27). All four STEP pins (6, 11, 14, 19) are in
+  one 30-bit bank: every edge of a slot is one store, whatever pins step.
+* A wait of N cycles is a loop of `subs` (1 cycle) and a taken `bne`
+  (2 cycles) (DS 2.4.3, Table 82, printed pp. 72-73). Executed from SRAM
+  it takes exactly 3 cycles per iteration with no other master on the
+  bank; bus contention and an interrupt can only lengthen it (nothing
+  preempts SysTick at level 0). So the wait is a lower bound, which is
+  all the pulse rules need. 250 ns = 31.25 cycles at 125 MHz: 11
+  iterations = 33 cycles = 264 ns.
+* `StepTiming` is computed for the core clock (125 MHz): high, low and
+  DIR setup 33 cycles each (`wait_ticks` adds one unit for phase, which
+  a cycle loop does not have; harmless).
+
+Rejected: SysTick's current value as the counter (it reloads every motion
+tick, so a wait across the reload reads as elapsed: too short a pulse);
+a PWM slice as a free-running 125 MHz counter (16-bit wrap every 524 µs
+needs masked arithmetic in the wait, and an APB read per poll); PIO pulses
+in stage (a) (that is stage (c)'s machinery).
+
+**fw-support change.** `StepIo` gets a `wait(&self, units)` method
+whose default is today's counter loop (`now()`, spin), so the STM32
+code is the same; the RP2040 `StepIo` overrides it with the cycle loop.
+`step::PortWords` is an STM32 BSRR word (16 set bits, 16 reset bits per
+port); the RP2040 needs one 32-bit set mask and one clear mask for its
+single bank. PROPOSED: `emit` becomes generic over an edge-word type
+(`PortWords<P>` for the STM32, a new `SioWords` with `set`/`clr` for the
+RP2040), with the STM32 instantiation unchanged; checked by the
+existing `step.rs` tests and identical `check-tick-code.sh` counts on
+the SKR and EBB36 images.
+
+### 4.3 Code placement and XIP (question 2)
+
+The XIP cache is 16 kB, two-way, 8-byte lines, 1-cycle hit (DS 2.6.3.1,
+printed p. 124). A miss is a serial read through the SSI. With
+embassy-rp's `boot2-generic-03h` (03h command, one data line, CLKDIV 2:
+K-623) a miss costs 8 + 24 + 64 = 96 SCK cycles at 62.5 MHz, about
+1.5 µs plus overhead (ESTIMATE from the command format, not measured).
+The Eddy and SKR Mini images are 6 to 8 times the cache, and thread-mode
+code (USB, the executor) evicts the tick's lines between ticks. A tick
+that misses a dozen lines loses 20 µs of its 100 µs.
+
+What `tick-in-ram` offers (`fw/kiseki-fw-stm32/build.rs`
+`ramtext_sections`): a list of mangled function names placed in an
+output section `.kiseki_ramtext` (VMA in RAM, load image in flash), an
+ASSERT per entry, a boot copy with read-back (`ramtext.rs`, boot check
+`RAM_CODE`), and `check-tick-code.sh` counting calls out of it. On the
+G0 a function left in flash only costs wait states. On the RP2040 it can
+cost a miss, and so can every `.rodata` load (jump tables, constant
+tables) and every compiler intrinsic called from the tick (the M0+ has
+no divide instruction: `__aeabi_uidiv` and friends live in `.text`).
+The list does not cover `.rodata` or intrinsics.
+
+DECIDED (decision 1): **the whole image runs from SRAM.** The same
+`INSERT BEFORE .text` mechanism with patterns `*(.text .text.*)` and
+`*(.rodata .rodata.*)` instead of a list, except the reset path and the
+copy itself. The copy runs in a `__pre_init` hook, in flash, after the
+safe levels are driven (4.6) and before `.data`/`.bss` initialisation,
+with the read-back check (`RAM_CODE` on a mismatch). After that nothing
+executes or reads from XIP, on either core, so stage (b) inherits it
+without a per-core analysis.
+
+Sizes (2026-12-16, `llvm-size -A`, release; bytes):
+
+| image | .text | .rodata | .data | .bss |
+|---|---|---|---|---|
+| Eddy USB (RP2040), `--board btt-eddy-usb` | 97 676 | 7 992 | 252 | 9 276 |
+| SKR Mini E3 V3.0 (G0), `--board`, tick in SRAM | 110 456 + 9 248 RAM code | 10 092 | 192 | 23 292 |
+
+ESTIMATE for the SKR Pico board image: code and rodata 140 to 160 KB
+(the Eddy's USB and executor plus the SKR Mini's motion, driver, thermal
+and PWM paths), `.data` + `.bss` 25 to 30 KB, stack 16 KB. Total 180 to
+205 KB of the 256 KB striped SRAM (DS 2.6.2: four 64 KB banks striped
+at 0x2000_0000, plus two 4 KB banks). A new link-time ASSERT caps the
+RAM use (PROPOSED 240 KB, leaving SRAM4 and SRAM5 for core 1's stack and
+the stage (c) ring). The 512 KiB flash budget stays.
+
+Runtime check: the XIP block counts every access (`CTR_ACC`, 32-bit,
+saturating, write to clear; DS 2.6.3, printed p. 128). On one core
+during the tick body nothing else reads XIP, so the tick clears it on
+entry and reads it on exit: any non-zero count is logged and counted in
+the tick statistics. Kept in stage (a) (two register accesses); it
+proves the placement on hardware (hwtest 428). In stage (b) core 0's
+accesses would mix in, so it becomes a bench-image check only.
+
+Boot copy time: about 150 KB from XIP at the 03h rate, some 30 ms
+(ESTIMATE). The pins are already safe (4.6) during it.
+
+### 4.4 Motion tick rate and the step limit (question 3)
+
+**Rate: 10 kHz** (100 device ticks), as the Eddy image and the G0 burst
+build. 20 kHz does not fit four motors (below).
+
+**Cost model.** `step::BurstCost` with an `RP2040_BURST_COST` constant.
+Its units must resolve a 0.75 µs slot, finer than the 1 µs device tick,
+so the RP2040 model is kept in 125 ns units like the G0 one (period 800
+at 10 kHz); the build converts the advertised limit, and the overrun
+guard works in device ticks as everywhere. Every term is an ESTIMATE:
+the G0's measured cycle counts (same Thumb-1 instruction set, both from
+SRAM) scaled by 64/125 for the clock, then +25 % on every term because
+nothing is measured on this chip yet.
+
+| term | G0 (125 ns, measured or estimated) | RP2040 estimate (125 ns units) | µs |
+|---|---|---|---|
+| `other` | 110 | 72 | 9.0 |
+| `motor` | 33 | 22 | 2.75 |
+| `emit` | 80 | 52 | 6.5 |
+| `plan` | 9 | 6 | 0.75 |
+| `run` | 27 | 18 | 2.25 |
+| `dir` | 10 | 8 | 1.0 |
+| `slot` | 8 | 8 (2 x 264 ns waits + 2 edges) | 1.0 |
+| `segment` | 37 | 24 | 3.0 |
+
+Four motors, steps per tick `n` >= 4 (with the struct's own 25 % margin
+on `plan`, `run`, `dir` on top): typical tick 320 + 8n, catch-up
+408 + 16n, reversal catch-up 664 + 16n (units of 125 ns). Against 600
+(3/4 of the period) and 1200 (3/2): **25 steps per tick per motor** (the
+cap of `MAX_STEPS_PER_TICK`; the reversal tick alone would allow 33),
+250 000 steps/s. At 20 kHz (period 400, budget 300) not even one step
+fits four motors. Modelled idle tick (four motors, no steps) 160 units =
+20 µs, 20 % of the core; four motors at 12 steps 52 µs.
+
+DECIDED (decision 3): advertise `min(model, 16)` until hwtest 431 has
+measured the terms, then the model's value. The H7 precedent ("limits
+may only go down until measured") supports a cap; 16 x 10 kHz = 160 000
+steps/s is above any printer this board will drive.
+
+**Measurement** (hwtest 431): the bench image's tick statistics and
+`ks-device tick-bench` profiles a and b (the SKR's #73 procedure) at
+1..4 motors and 1..25 steps, drivers unpowered; pulse widths on the
+logic analyser.
+
+### 4.5 Peripherals (question 5)
+
+| peripheral | use | detail | source |
+|---|---|---|---|
+| UART1 | TMC2209 bus | GPIO8 TX, GPIO9 RX (F2), embassy-rp `BufferedUart`, 8N1 115 200 Bd, full duplex reading the echo. UART1_IRQ at the HAL level (2) | DS 2.19.2 Table 280; 4.2 |
+| PWM slices 0, 1, 2 | FAN1 (0 B), FAN2 (1 A), FAN3 (2 A) | one frequency per slice, so three independent fans. 16-bit counter, divider 1 to 255 15/16: 125 MHz / (256 x 65 536) = 7.5 Hz up to MHz. Compare 0 = output low | DS 4.5 |
+| PWM slices 2 B, 3 B | none | HB and HE stay SIO pins (heaters are on software PWM on every board) | |
+| ADC | TH0 (AIN1), THB (AIN0) | the shared one-shot ADC task, 2 µs per conversion at 48 MHz. Round-robin and the FIFO are not needed for two channels. Known erratum RP2040-E11: DNL peaks at codes 512, 1536, 2560, 3584 (ENOB 8.7 bits); a thermistor near those codes reads up to a few codes off, inside the jump and range rules | DS 4.9.2; Appendix B RP2040-E11, printed p. 605 |
+| PIO1 SM0 | RGB LED, GPIO24 (F7) | 800 kHz WS2812 waveform; embassy-rp's `pio_programs::ws2812` (MIT/Apache, may be read) or a small program of our own; frames from fw-support's LED encoding, pushed by DMA | DS 3 |
+| PIO0 | reserved | stage (c) | |
+| DMA | one channel for the LED | stage (c) takes two more (PROPOSED: the board macro hands channels 10 and 11 to nobody else) | |
+| TIMER | device tick (TIMERAWL), alarm 0 = embassy's time driver | unchanged | DS 4.6 |
+| SysTick | motion tick | core 0 in stage (a) | |
+| watchdog | 500 ms | as today; 4.6 | DS 4.7 |
+
+### 4.6 Safe states (question 4)
+
+**Two ways to force a pin.** SIO `GPIO_OUT_SET/CLR` for pins the SIO
+drives, PWM compare 0 for the fans: these are the *recoverable* forces
+(stall layer 2, overrun guard, lock-outs), after which the outputs can
+run again. The *terminal* force writes `IO_BANK0 GPIOn_CTRL.OUTOVER` =
+LOW or HIGH and `OEOVER` = ENABLE for every safe pin (DS 2.19.6.1,
+printed pp. 240-241): the pad then drives that level whatever FUNCSEL
+selects (SIO, PWM, PIO) and whatever either core later writes to SIO.
+It is one store per pin, needs no lock, and replaces the STM32's
+`hw_pwm_safe` plus `hw_pwm_park` with one mechanism. Terminal paths:
+panic, HardFault, DefaultHandler, bootloader entry.
+
+`SAFE_LEVELS` (from `tables::safe_levels`, extended to GPIO numbers):
+EN X/Y/Z/E high (inactive), STEP low, HE, HB, FAN1-3 low, RGB low.
+
+| state | STEP / DIR | EN (active low) | HE, HB, FAN1-3 gates | basis |
+|---|---|---|---|---|
+| power-on, reset to `__pre_init` | input, pad pull-down (50-80 kOhm): low | input with pad pull-down against the board's 20 kOhm pull-up: 3.3 V x R/(R + 20k) = 2.36 to 2.64 V (UNVERIFIED that this is above the TMC2209's input-high threshold; hwtest 429 measures it) | MCU pin pulled down; buffer input has 10 kOhm to GND; buffer always enabled: gate low | DS 2.19.6.3 Table 346 (PDE reset 1, printed p. 292); IO_BANK0 FUNCSEL reset 0x1f = null (Table 286, printed p. 241); DS 5.5.3.4 (pull 50-80 kOhm, printed p. 592); schematic |
+| `__pre_init`, before the image copy | SIO outputs, low | SIO output, high | SIO outputs, low | first instructions; register writes, no HAL |
+| running | as driven | inactive until `kiseki/motor/enable` on a configured driver | off until a configured, armed, commanded heater | fw-core, unchanged |
+| ROM bootloader entered by the host (`kiseki/bootloader/enter`) | driven low by fw-core's `all_off`, then the terminal force, then `reset_to_usb_boot(0, 0)` | driven high | driven low | as on the Eddy; the ROM's own handling of the pads after its watchdog reboot is UNVERIFIED: either the drive stays or the pads reset to pull-down; both are inactive (hwtest 429) |
+| BOOTSEL held at power-on or reset | pad reset state (row 1) | row 1 | row 1 | the ROM drives only the QSPI pins and, if asked, an activity LED (DS 2.8.3.1.5); UNVERIFIED that it touches no other pad (hwtest 429) |
+| watchdog reset | reset state (row 1) | row 1 | row 1 | embassy-rp's `Watchdog::start` writes PSM WDSEL = every block except ROSC and XOSC (embassy-rp 0.10.0 `watchdog.rs`), which includes RESETS; resetting RESETS puts every peripheral it controls back in reset, IO_BANK0 and PADS_BANK0 included (DS 2.13.4, Table 200, printed p. 168; RESETS RESET reset value all 1, Table 203). The firmware reads PSM WDSEL back after `start` and latches a boot lock-out if RESETS is not set |
+| panic, HardFault, DefaultHandler | terminal force: low | terminal force: high | terminal force: low | `force_safe_terminal`, then `udf` / halt; the watchdog resets 0.5 s later |
+| lock-out (`TickOverrun`, boot checks, refused tick) | recoverable force; the tick then only re-forces each period | high | low, heaters disarmed | as the STM32 images |
+
+The PSM WDSEL reset value is 0 (DS 2.13.5, Table 200), so a watchdog
+armed by other code than embassy's `start` would reset only the cores,
+leaving pads and peripherals as they were. The read-back check above
+guards against a future HAL change.
+
+**Thermal safety argument restated for the RP2040.** Every row of
+[thermal.md](../thermal.md) "Safety argument" that is fw-core holds
+unchanged (command deadline 2 s, host-loss 5 s, `host_link_lost` on USB
+disconnect, range, jump, stale, stuck, runaway window, `OverTemp`,
+faults disarm heaters, no heating without a watchdog). The firmware rows
+become:
+
+| hazard | RP2040 mechanism | bound |
+|---|---|---|
+| host loss, link loss | fw-core, unchanged | as thermal.md |
+| panic | `force_safe_terminal` (OUTOVER), then the watchdog | at once; reset in 0.5 s |
+| HardFault, unhandled exception | `HardFault` and `DefaultHandler` handlers (new in this crate, `unsafe` by signature, as the STM32's) force the same | at once |
+| motion interrupt dead | layer 1: watchdog not fed (the supervisor feeds only while `MOTION_TICKS` moves); layer 2: `kiseki_fw_support::stall`, recoverable force + `MotionStalled` | 0.5 s; 100-150 ms |
+| executor dead | the motion interrupt sees the supervisor beat frozen: `SupervisorLost`; watchdog | 350 ms; 0.5 s |
+| tick over budget | `TickGuard`, as today | 8 ticks or a 64-tick window |
+| flash stall delaying the tick | none possible: the image runs from SRAM (4.3) | - |
+| reset hi-Z window | pad pull-downs and the board's buffer-input and gate pull-downs hold every gate low; EN at 2.4-2.6 V (hwtest 429) | reset to `__pre_init`: boot2 plus a few µs |
+| watchdog reset leaves pins driven | PSM WDSEL read back (above) | boot lock-out |
+| bootloader entry | fw-core `all_off`, terminal force, ROM call | at once |
+
+### 4.7 What moves to fw-support (question 6)
+
+The Eddy port copied `usb_link.rs`, `motion.rs`, `status.rs` and
+`panic.rs`. For motors the copy would grow by the driver bus and the
+step path. PROPOSED, each with the STM32 image's behaviour unchanged
+(same `check-tick-code.sh` counts, same image sizes within a few
+bytes, the same tests):
+
+| moves to fw-support | from | how the STM32 image keeps it |
+|---|---|---|
+| the TMC2209 shared-UART transaction (`driver_bus::transact`), generic over `embedded-io-async` `Read + ReadReady + Write` | `kiseki-fw-stm32/src/driver_bus.rs` | a one-line call; embassy-stm32 and embassy-rp `BufferedUart` both implement the traits |
+| `StepIo::wait` with today's loop as the default; the edge-word abstraction of `emit` | `step.rs` (already shared) | default method, `PortWords` instantiation |
+| `tables::safe_levels` and the motor tables for `GPIOn` pins (port 0, pin n, a 32-bit bank) | `tables.rs` (already shared) | STM32 rows unchanged |
+| RP2040 pin-function tables: UART (`rp2040_uart_pin`), PWM slice (`rp2040_pwm`) next to `rp2040_i2c_pin` | new in `chip.rs` | - |
+| `RP2040_BURST_COST` | new in `step.rs` | - |
+
+Stays duplicated, with a reason: `usb_link.rs` (HAL types, Katapult
+touch), `motion.rs` (the RP file grows motors; the STM32 one carries
+four step outputs and the CAN link), `status.rs` (watchdog and LED
+HALs differ; the stall logic is already shared), `panic.rs` (the forcing
+is chip-specific; the handlers are ten lines). Shared by `#[path]` as
+today: `outbox.rs`, `logger.rs`, `adc.rs`.
+
+### 4.8 Board file and config surface (question 7)
+
+**Board file** `configs/boards/btt-skr-pico-v1.0.board.kdl`, modelled
+on the SKR Mini's, with the facts of section 3:
+
+```kdl
+mcu "RP2040" { hse-hz 12_000_000; bootloader "none"; flash-kib 2048 }   // swd: OPEN 1
+link "usb" { usb dp="USB_DP" dm="USB_DM" }
+link "pi-uart" { uart "UART0" tx="GPIO0" rx="GPIO1"; connector "P5" }   // not built (K-904)
+uart-bus "TMC" { uart "UART1" tx="GPIO8" rx="GPIO9"; mode "single-wire-resistor" }
+stepper "X" connector="XM" { step "GPIO11"; dir "GPIO10"; enable "GPIO12" active-low=#true
+    driver "tmc2209" { uart-bus "TMC" address=0; sense-ohm 0.11; diag "GPIO4" jumper="X-DIAG" } }
+// Y (6/5/7, address 2), Z (19/28/2, address 1, also-connector "ZBM"), E (14/13/15, address 3)
+heater "HB" pin="GPIO21" active-low=#false connector="HB"
+heater "HE" pin="GPIO23" active-low=#false connector="HE"
+pwm-output "FAN1" pin="GPIO17" active-low=#false pwm="PWM0_B"
+pwm-output "FAN2" pin="GPIO18" active-low=#false pwm="PWM1_A"
+pwm-output "FAN3" pin="GPIO20" active-low=#false pwm="PWM2_A"
+thermistor "TH0" pin="GPIO27" pullup-ohm=4700
+thermistor "THB" pin="GPIO26" pullup-ohm=4700
+input "X-STOP" pin="GPIO4" external-pull="up" filter="rc"   // buffered (74LVC2G34)
+// Y-STOP GPIO3, Z-STOP GPIO25, E0-STOP GPIO16
+neopixel "RGB" pin="GPIO24"          // on-board LED7 and header P24 in parallel
+header "PROBE" { pin 1 gnd=#true; pin 2 "GPIO22" label="PROBE" pull="up" }   // via jumper P21
+header "SERVOS" { pin 1 gnd=#true; pin 2 power="5V"; pin 3 "GPIO29" label="SERVOS" }
+header "LASER" { pin 1 "GPIO20" label="Laser_PWM"; pin 2 gnd=#true; pin 3 power="VIN" }   // = FAN3
+jumper "X-DIAG" connects="X.diag" to="X-STOP"   // and Y, Z, E0
+```
+
+The SWD pins are dedicated on the RP2040 (not GPIOs). The Eddy USB's
+file has no `swd` node; adding one needs pin names `SWDIO`/`SWCLK` in
+`kiseki-board`'s pin set (OPEN 1).
+
+**Board model changes** (`kiseki-board`):
+
+| change | rule |
+|---|---|
+| `pwm="PWM<s>_<A\|B>"` on an RP2040 | checked by formula: slice = (n / 2) mod 8, channel A for even n (DS 2.19.2 Table 280); one frequency per slice |
+| `neopixel` on an RP2040 | no `timer=`; every GPIO can be driven by PIO, so the line is usable without it (the STM32 rule "without `timer=` only held low" does not apply). The PIO block is the firmware's choice, not a board fact |
+| `uart "UART0\|UART1"` | pins checked in the firmware build against Table 280 (`rp2040_uart_pin`), as the I2C pins are |
+
+**Firmware options of an RP2040 device** (`kiseki-config`
+`firmware_options.rs`; today it takes `watchdog` and `log` only):
+
+| option | stage (a) |
+|---|---|
+| `watchdog`, `log` | as today |
+| `step-output` | `"burst"` only; the precise outputs are refused naming the STM32; stage (c) adds `"precise-pio"` |
+| `unused-motors`, `hardware-pwm`, `spare-pins`, `status-pin` | allowed, as on the STM32 |
+| `neopixel` (derived), `heat-without-watchdog` | allowed |
+| `tick-in-ram` | refused: the RP2040 image always runs from SRAM |
+| `stepper-mirror` | allowed with mirror pins GPIO0, GPIO1, GPIO29 only (DECIDED, decision 5; built in A3) |
+| `spi-bus`, `accelerometer`, `can-bridge` | refused, as today |
+
+**Build hash.** The must-match word is unchanged for an RP2040 (CPU,
+boot2 variant, offset 0, board-name hash, link kind). New options enter
+the config hash exactly as on the STM32: an RP2040 device derives its
+options the same way, `neopixel "off"` included (DECIDED, decision 4).
+This changes the Eddy USB image's build hash once: **after A1 lands the
+Eddy USB must be reflashed once** with an image built from its config
+(hwtest 438), or bring-up refuses it.
+
+**Checks and images.**
+
+| file | line |
+|---|---|
+| `scripts/check-fw-config.sh` | `cargo fw plan --board btt-skr-pico-v1.0`; `cargo fw plan --config configs/sim/cartesian-skr-pico.kdl --device main`; a flash dry run with `rp2040-rom` for the board |
+| `fw/test-configs/skr-pico.kdl` | board mode, every motor, the LED, log on: the most complete image |
+| `fw/test-configs/full/skr-pico-*.kdl` | log off; `unused-motors "E"`; software PWM fans (`hardware-pwm #false`) |
+| `fw/README.md` "Size" | flash budget 512 KiB (unchanged); new RAM budget (4.3) |
+
+### 4.9 Behaviour on fault, stop, host loss and restart
+
+All of it is fw-core's and unchanged; the board's part is the forcing
+in 4.6. An ordinary stop (halt, triggered stop, session end) lets a
+burst already handed over finish (a burst is inside one tick, so there
+is nothing to drop). A lock-out forces the pins and latches. Host loss:
+fw-core's 5 s timer releases drivers and disarms heaters; a USB
+disconnect ends the session at once. Restart: every boot starts with
+drivers released and unconfigured (the configuration gate), heaters
+unconfigured.
+
+## 5. Stage (b): the motion tick on core 1
+
+Designed far enough to show stage (a) closes nothing off. Its own
+proposal round may refine it (OPEN 6-9).
+
+| core | runs |
+|---|---|
+| core 1 | SysTick (core 1's own; each M0+ has its own SysTick and NVIC, DS 2.3, printed p. 26) at level 0: fw-core's whole `MotionCtx` tick (fast path and chores), nothing else but embassy's SIO FIFO interrupt at level 2 |
+| core 0 | the Embassy executor and every HAL interrupt (USB, UART1, timer alarm, DMA, PIO1) |
+
+**Start.** `embassy_rp::multicore::spawn_core1` (embassy-rp 0.10.0
+`multicore.rs`): resets core 1 through PSM FRCE_OFF, sets its stack,
+launches through the SIO FIFO handshake of DS 2.8.2, installs an MPU
+stack guard on core 1 (a stack overflow becomes a HardFault) and enables
+`SIO_IRQ_PROC1` on core 1 for embassy's flash-write pause. Core 1's
+stack: SRAM4 (4 KB, its own bank, DS 2.6.2) or a static in main SRAM,
+PROPOSED 4 KB, measured by the stack-paint check the STM32 images use.
+The vector table is shared (core 1 gets core 0's VTOR); core 0 never
+enables its SysTick once core 1 runs, and the handler checks
+`SIO.CPUID == 1` (one single-cycle read) and trips the guard otherwise.
+`MotionCtx` is installed on core 0 before the launch.
+
+**`IrqCell` soundness.** The `single-core` argument (preemption nests)
+does not hold across cores. Stage (b) replaces it by *pinning*: the cell
+records an owner core at install; `with` refuses (`None`, counted) on
+any other core, one SIO CPUID read per access. Within the owner core the
+existing protocol holds unchanged. The install's Release store and core
+1's Acquire load order the value across cores. The `Sync` impl moves
+from feature `single-core` to a feature `pinned-core` whose argument is
+"one core touches the value after install". Thread mode on core 0 never
+calls `with` once core 1 runs (today it does only before SysTick starts).
+
+**No critical section in the motion context.** embassy-rp's
+`critical-section-impl` masks interrupts on the calling core and spins
+on hardware spinlock 31 (embassy-rp `critical_section_impl.rs`), so one
+held on core 0 stalls core 1. Today's tick takes one: `LINK_WORK`
+is an `embassy_sync::Signal<CriticalSectionRawMutex>` signalled from
+SysTick. Stage (b) replaces it with a single-writer atomic flag plus a
+doorbell: core 1 writes the SIO FIFO (one store; a full FIFO drops the
+word, the flag still carries the event) and core 0's `SIO_IRQ_PROC0`
+signals the executor. The defmt logger's gate (`logger.rs`) is
+per-core; core 1 must not log unless the gate becomes a spinlock
+*try*-claim that drops the line when taken (OPEN 7).
+
+**Memory ordering.** Two cores need Release/Acquire on every published
+word, not `Relaxed` plus `compiler_fence` (fw-core has 54 such sites to
+audit). Every cross-context ring and word gets a host test with real
+threads under Miri, whose weak-memory emulation catches a missing
+Acquire.
+
+**Watchdog.** Fed by the supervisor on core 0 only while `MOTION_TICKS`
+(core 1) moves, so it covers both cores. A watchdog reset resets both
+cores (PSM WDSEL PROC0, PROC1).
+
+**Panic or HardFault on one core.** The handler forces the pins
+(terminal force, OUTOVER: holds against the other core's SIO writes),
+then stops the other core: from core 0, PSM FRCE_OFF.PROC1 (as
+`spawn_core1` uses it); from core 1, set a `PANICKED` word that core
+0's supervisor and every executor wake check, and stop feeding the
+watchdog. Either way the watchdog resets the chip within 0.5 s.
+
+**Expected `unsafe` register entries.** The `Sync` impl of `IrqCell`
+under `pinned-core` (`irq_cell.rs`, already in the Miri filter; new
+Miri tests with threads); core 1's stack (`static mut` borrowed once
+for `spawn_core1`); core 1's SysTick and NVIC priority writes (per core,
+as today's). PAC writes in embassy-rp (PSM, SIO, IO_BANK0) are safe
+calls.
+
+## 6. Stage (c): a PIO step output (`precise-pio`)
+
+### 6.1 Pin mapping (question 10)
+
+An OUT instruction writes up to 32 bits; bit 0 goes to `OUT_BASE`, the
+mapping continues for `OUT_COUNT` pins and wraps after GPIO31 (DS 3.5.6,
+printed p. 329). A pin follows the PIO only if its FUNCSEL selects that
+PIO block (Table 280: F6 = PIO0). So with `OUT_BASE = 0`, `OUT_COUNT =
+32`, one `out pins, 32` sets every GPIO muxed to PIO0 from the matching
+bit, and the scattered STEP pins 11/6/19/14 and DIR pins 10/5/28/13
+need no contiguous range: they are simply the only pins muxed to PIO0.
+Bit n of a word is GPIO n. Side-set and SET (at most 5 contiguous pins)
+are not needed.
+
+### 6.2 Words, slots, DMA
+
+DECIDED (decision 6): **slot words**. One 32-bit word per 1 µs slot,
+the levels of every STEP and DIR pin in that microsecond, as
+precise-dma's 1 µs slots. SM0 of PIO0 runs `wait 0 irq 0` and
+`out pins, 32` (the gate of 6.3 and the slot), with autopull at 32 bits,
+delays making 25 cycles per loop and an integer clock divider of 5:
+25 x 5 = 125 cycles = exactly 1 µs per word (an integer divider has no
+jitter, DS 3.5.5). A DMA channel copies words from a ring
+in SRAM to SM0's TX FIFO (TX joined, 8 deep: DS 3.5.3, printed p. 323),
+paced by DREQ PIO0_TX0 (DS 2.5.3, Table 125, printed p. 113). The ring:
+512 words, 2 KB, aligned to 2 KB, `RING_SEL` read, `RING_SIZE` 11 (DS
+2.5.1, Table 125: 2 to 32 768 bytes). `TRANS_COUNT` reloads on every
+trigger (DS Table 124); two channels chained to each other (A to B, B
+to A, `CHAIN_TO`, DS 2.5.2.2) each of 512 transfers run for ever with
+no CPU.
+
+The renderer is `step_ring`'s: it already places steps on a 1 µs slot
+line with the pulse rules (STEP high one slot, least period two, DIR
+hold and setup), counts what was not played (`Renderer::pending`), and
+has a decoder for tests. Two changes: its rings hold set/reset words, so
+the RP2040 renders into two virtual 16-pin "ports" (GPIO0-15,
+GPIO16-31) in BSRR layout and a *resolve* pass turns the coming slots
+into level words (`level[s] = (level[s-1] | set[s]) & !reset[s]`, about
+5 cycles per slot); and the cross-port `SKEW` is 0 (both halves are one
+word). `step_interval::Filler::entry` is reused as is.
+
+Alternative (event words: a delay word and a level word per change, a
+merger as precise-ring's): fewer DMA words, a new renderer and timeline
+slip on any underrun. Not recommended.
+
+**Read-ahead.** The DMA keeps the 8-deep FIFO full, so a word leaves
+RAM up to 9 slots before it reaches the pins (`AHEAD` >= 10, against
+precise-dma's 2).
+
+**Time alignment.** Slots and the device tick come from the same 12 MHz
+crystal (clk_sys = PLL x 125/12; the timer tick = clk_ref / 12), so they
+never drift. Arming reads TIMERAWL and the DMA's `TRANS_COUNT` back to
+back and biases the slot origin up to one slot early, as `arm_tick`
+does. An underrun (FIFO empty when SM0 pulls) stalls SM0 and shifts the
+timeline for good: SM0's `FDEBUG.TXSTALL` (sticky, DS 3.7, printed
+p. 357) and the per-tick position check (expected vs the DMA read
+address) both catch it, latching `StepStreamStopped` with the count of
+steps not played.
+
+### 6.3 Dead-man gate
+
+precise-dma's gate is a one-pulse timer the tick retriggers; if the tick
+stops, the pacing stops. Here the ring would replay stale steps every
+512 µs if nothing stopped it. DECIDED (decision 7): **a PIO countdown
+on SM1 of PIO0.** Each motion tick pushes a permit (a count worth about
+300 µs) into SM1's TX FIFO if it has room. SM1 loops `pull noblock`
+(takes a new permit; on an empty FIFO it copies X into the OSR, DS
+3.4.7.2, printed p. 317), `mov x, osr`, `jmp x-- loop`; at zero it sets
+PIO IRQ flag 0 and halts. SM0's slot loop is `wait 0 irq 0` then
+`out pins, 32`, so once the flag is set SM0 stalls before its next
+`out`, with no CPU involved. Seven instructions of the 32-word
+instruction memory (INSTR_MEM0..31, DS 3.7, printed p. 355). Re-arming clears the flag and restarts SM1, only from the
+tick, only with nothing pending (as precise-dma's silent re-arm).
+
+Alternative: re-point the playing DMA channel's `CHAIN_TO` each tick so
+an un-refreshed chain ends. Rests on writing `CTRL` of a busy channel
+through a non-triggering alias taking effect at completion, which the
+datasheet does not state (Table 125); it would need a bench test first.
+
+### 6.4 Stops
+
+| stop | action |
+|---|---|
+| ordinary (halt, triggered stop, host loss) | nothing: placed steps play out, as precise-dma |
+| `Shutdown` fault | disable SM0 and SM1, abort both DMA channels (CHAN_ABORT), wait one slot, force STEP low through SIO (FUNCSEL back to SIO with OUT low), count `pending`, re-arm on the next idle tick with a zeroed ring |
+| lock-out | the same, then stays stopped until reset |
+| panic, HardFault, bootloader | terminal force (OUTOVER) first, then disable the SMs; no wait |
+
+**One writer of DIR**: in a `precise-pio` image DIR pins are muxed to
+PIO0 while armed; the burst path is not built.
+
+### 6.5 Limits and cost
+
+Pulse rule: 100 slots per 100 µs tick, least period 2: 50 steps per
+tick. The CPU decides: `step_ring` placement on the M0+ has no measured
+cost; the H750 measured 45 cycles per step and 500 per sample on an M7.
+ESTIMATE for the M0+ 2 to 3 times that, plus the resolve pass (500
+cycles per tick) and the divisions in `Filler::entry` (no divide
+instruction; the SIO hardware divider, 8 cycles, DS 2.3.1.5, is the
+remedy). With the whole core 1 for the tick (stage (b)), about 15 steps
+per tick per motor for four motors (150 000 steps/s), ESTIMATE. The
+build computes it from an `RP2040_PIO_COST` model fitted by a bench
+hwtest, as `H7_DMA_COST` was.
+
+## 7. Wire, evaluator, schema
+
+**No wire or evaluator change in any stage; `SCHEMA_HASH` does not
+change.** The RP2040 reports its tick rate, motion tick and step limit
+through the existing `Capabilities`; the precise output's `step_lead`
+and `step_timed` are device-internal. The XIP access count is a log and
+statistics value inside the image (no new `TickTiming` field).
+
+## 8. Simulator and tests
+
+| what | stage (a) |
+|---|---|
+| tick rates | `kiseki_sim::firmware_rp_ticks` unchanged: 1 MHz, 100 ticks per motion tick |
+| step limit | `firmware_step_limit` gets an RP2040 arm: `RP2040_BURST_COST.advertised(driven)` (capped at 16, decision 3); `kiseki-machine` `sim.rs` stops forcing 0 for every RP2040 device (0 stays for one with no stepper, the Eddy) |
+| step output | `SimStepOutput::Burst`, unchanged |
+| printer config | `configs/sim/cartesian-skr-pico.kdl`: a plain cartesian, 220 x 220 x 250, X/Y/Z endstop homing, extruder E, hotend on HE/TH0, bed on HB/THB, part fan FAN1, hotend fan FAN2 bound to the heater, FAN3 a controller fan bound to the motors, the RGB LED (1 LED). Under `configs/sim/` because no such printer exists |
+| pinned by | a `kiseki-gcode` integration test in virtual time: bring-up, driver setup on all four UART addresses, home, heat both heaters, run `data/test-data/` G-code, bit-exact mirror on the 1 MHz device, the advertised limit not exceeded |
+| `ks-printer check` | the config passes; `--sim` runs |
+| bench machine config | `configs/machines/skr-pico-bench.kdl`, including the sim config, replacing the device id: the hwtests that run `ks-printer` use it (DECIDED, decision 8) |
+
+Stage (b) adds nothing to the simulator (the cores are an
+implementation detail; fw-core's contexts already run as separate
+events). Stage (c) adds `SimStepOutput::PrecisePio`, a copy of the
+precise-dma simulation with the 9-slot read-ahead, the PIO gate (a
+switch for a missed permit) and a stalled-FIFO switch, plus an
+end-to-end test on the sim config.
+
+## 9. Costs
+
+| cost | stage (a) | stage (b) | stage (c) |
+|---|---|---|---|
+| flash | image ~150-170 KB of 512 KiB budget (ESTIMATE; Eddy 106 KB measured) | +2 KB | +6-8 KB (renderer, PIO programs, setup) |
+| RAM | whole image copied: 180-205 KB of 256 KB (ESTIMATE, 4.3) | +4 KB core 1 stack | +2 KB ring, +1 KB renderer state |
+| wire | none | none | none |
+| CPU | idle tick ~20 µs per 100 µs (20 %); four motors at 12 steps ~52 µs (model with margins, ESTIMATE) | core 0 freed of the tick | resolve pass ~4 µs per tick, placement ~100-150 cycles per step (ESTIMATE) |
+| boot | +~30 ms image copy (ESTIMATE) | - | - |
+
+## 10. Build plan
+
+Stage (a) in five slices, landed in order (each its own branch, review,
+landing). Sizes are rough line counts including tests.
+
+| slice | Lific step | what | crates | size |
+|---|---|---|---|---|
+| A1 board, config, simulator | #637 | board file; `PWMs_X` and RP2040 neopixel rules in `kiseki-board`; RP2040 options in `firmware_options.rs` (4.8), derived as on the STM32 (the Eddy USB's hash changes once: reflash it, hwtest 438); `RP2040_BURST_COST` and the sim limit; `configs/sim/cartesian-skr-pico.kdl` and its integration test; `check-fw-config.sh` plan lines | kiseki-board, kiseki-config, kiseki-sim, kiseki-machine, kiseki-gcode (tests), fw-support (`step.rs` const), configs, scripts | ~1 000 |
+| A2 fw-support shared pieces | new step under #638 | UART transaction generic (4.7); `StepIo::wait`; edge-word abstraction with `SioWords`; GPIO-number safe-level and motor tables; RP2040 UART/PWM pin tables. STM32 behaviour unchanged (tick-code counts, sizes) | fw-support, fw-stm32 (call sites) | ~400 |
+| A3 motors and drivers | #639 | RAM image (link, `__pre_init` copy, RAM budget, `RAM_CODE`); early safe levels; terminal force (OUTOVER); HardFault/DefaultHandler; motor tables and `StepOutput`; RP2040 `StepIo`; driver task on UART1; stall layer 2 and supervisor beat; PSM WDSEL read-back; XIP access statistic; `stepper-mirror` on GPIO0, GPIO1, GPIO29 (decision 5); limit capped at 16 (decision 3); `MAX_STEPS_PER_TICK`. Safety-critical: opus build, review and delta review | fw-rp | ~1 600 |
+| A4 heaters, thermistors, fans, inputs | #640 | heater SIO outputs; PWM slices for fans (`pwm=`), compare-0 recoverable force; thermistor channels; inputs with run-time pull; thermal doc section for the RP2040. Safety-critical: opus, delta review | fw-rp, docs | ~900 |
+| A5 LED, test configs, docs | #641 | PIO1 WS2812 driver; `fw/test-configs/skr-pico.kdl` and `full/` variants; size table; `docs/rp2040.md` (main board), `fw/README.md`, user guide hardware status and flashing, `docs/board-definition.md` RP2040 rules, status rows, `docs/hardware-test-queue.md` board note | fw-rp, fw, docs | ~500 + docs |
+
+Stage (b): one slice after A5 (#643), ~800 lines: `pinned-core`
+`IrqCell`, the doorbell, the ordering audit with Miri thread tests,
+`spawn_core1`, panic cross-stop, logger gate. Stage (c): two slices after
+(b) (#644): (c1) the PIO programs, DMA ring and gate with the renderer
+and resolve pass, host tests and the simulator back end (~1 500); (c2)
+cost model from the bench and the build option (~300).
+
+A1 and A2 touch `step.rs` both: A2 first, then A1 (or one branch).
+
+## 11. Hardware tests
+
+Bench tests on the bare board on `garage` (plugged in by USB; user,
+2026-12-16). No homing or print test until a printer exists. Images are
+flashed through the ROM bootloader on `garage` (deploy, then `ks-fw
+flash`, or UF2 copy). Each test names what must be connected.
+
+| hwtest | checks | needs connected |
+|---|---|---|
+| 427 | board facts by inspection: chip, crystal, flash part marking, TMC2209 markings, sense resistors, jumper positions (JP3, DIAG, P21), BOOTSEL button, silkscreen revision | nothing (eyes, magnifier) |
+| 428 | first boot: identify, USB, reset cause, ROM flash and reboot to the ROM, tick statistics with the XIP access count 0, RAM use | USB with JP3 fitted |
+| 429 | safe levels: EN voltage at reset and in BOOTSEL (the 20 k / pad pull-down divider), gate levels of HE/HB/FAN1-3 at power-on, in BOOTSEL, after a watchdog reset (`watchdog-test` image), a panic (`panic-test`), a lock-out; PSM WDSEL read-back logged | USB with JP3; multimeter or logic analyser on the gates (buffer outputs) and an EN pad |
+| 430 | driver UART: read IOIN and GCONF of all four drivers at addresses 0-3, the echo check, a full `tmc2209::setup` without enabling | motor supply 12/24 V on VIN (the drivers answer only with VS); no motor |
+| 431 | step timing: STEP high/low and DIR setup >= 250 ns, slots of four motors in parallel; tick-bench sweep fitting `RP2040_BURST_COST`; the advertised limit | logic analyser on the driver-side pads of RN1-RN4 (or the mirror pins GPIO0, GPIO1, GPIO29, decision 5); USB only (drivers unpowered) |
+| 432 | one motor moves: enable, `ks-device move` both ways, step count on the analyser equals the commanded steps, release on host loss | one stepper motor on XM, motor supply |
+| 433 | thermistors: TH0 and THB at room temperature within 3 °C of a reference; open and short give `SensorRange` | a 100 k NTC (or a 100 kOhm resistor = 25 °C) on each input; USB with JP3 |
+| 434 | power outputs: HE, HB, FAN1-3 switched by the host, indicator LEDs, fan PWM frequency and duty on the analyser, compare-0 force on a lock-out | motor supply on VIN (LEDs light from VIN); analyser on the FAN gate side |
+| 435 | a controlled heat: hotend block to 60 °C under host control and back, runaway monitor armed, then a provoked `HeatingStalled` (thermistor pulled out of the block) | heater cartridge and thermistor in a block, VIN supply |
+| 436 | inputs: X/Y/Z/E0-STOP and PROBE (both P21 positions) read by `ks-device`, the DIAG jumper path with a stall | a switch or a wire to GND per input; for DIAG one motor and supply |
+| 437 | the RGB LED: colours on the on-board LED7; a strip on P24 shows the same first LED | nothing (5 V from VIN or JP3) |
+| 438 | the Eddy USB reflashed once after A1 (its build hash changes, decision 4): the Ender 3 config's image flashed through the ROM, bring-up accepts it, an eddy probe sample | the Eddy USB on the Ender 3 (deadender) by USB |
+
+Stages (b) and (c) file their own hwtests with their slices (core 1
+tick timing and the cross-core panic; PIO pulse placement on the
+analyser, the gate on a stalled tick, the limit sweep).
+
+## 12. Where this disagrees with older design text
+
+`docs/proposals/firmware-contexts-proposal.md` section 9 ("Dual-core
+specifics for RP2040, outline, unverified"):
+
+| section 9 says | this proposal |
+|---|---|
+| the 1 MHz timer is too coarse; a PWM slice or the system tick counter would be needed as the device clock | the device tick stays 1 MHz (it already works for the Eddy and on the wire); only pulse widths need a finer clock: cycle-counted waits in (a), PIO slots in (c) |
+| M's code and data run from RAM by per-function placement | the whole image runs from SRAM: per-function placement misses `.rodata` and intrinsics, and a miss costs microseconds here |
+| core 1 start, stack, vector table and the multicore critical section come from the HAL | start and stack do (`spawn_core1`, verified in embassy-rp 0.10.0); the multicore critical section must not be used by the motion context at all, and today's tick uses one (`LINK_WORK`); the shared vector table needs the CPUID check |
+| section 4, panic row: "GPIO output is shared, so the forcing core's writes already hold the pins (assumed)" | SIO output is shared (DS 2.3.1.2), but the other core can write it again; the terminal force uses IO_BANK0 OUTOVER, which no SIO write overrides |
+| section 2: core 1 "its own timer interrupt (or a tight loop on a timer alarm)" | agreed: core 1's own SysTick |
+
+A pointer to this proposal is added at the top of section 9.
+
+## 13. Open points
+
+1. OPEN: the `swd` node for the RP2040's dedicated SWD pins (pin names
+   in `kiseki-board`, or no node).
+2. OPEN: whether the RP2040's TMC2209 EN level at reset (2.36-2.64 V,
+   section 4.6) is a clean high; hwtest 429. If not, a board note and
+   nothing else (the drivers are unconfigured and STEP is low).
+3. DECIDED (decision 8): the bench machine config is
+   `configs/machines/skr-pico-bench.kdl`.
+4. OPEN: the advertised limit after hwtest 431 (decision 3 caps it at
+   16 until then).
+5. OPEN: whether `reset_to_usb_boot` resets the pads (hwtest 429; safe
+   either way).
+6. OPEN (b): core 1 stack size; measured by the stack paint.
+7. OPEN (b): logging from core 1: a spinlock try-claim gate or none.
+8. OPEN (b): the fw-core ordering audit's result (54 sites).
+9. OPEN (b): H (housekeeping) stays in core 1's tick as today, or
+   moves to core 0 (firmware-contexts step 4); PROPOSED: stays.
+10. OPEN (c): the M0+ cost of `step_ring` placement and of
+    `Filler::entry`'s divisions; whether the SIO divider is needed.
+11. OPEN (c): DMA channel numbers and PIO0 SM numbers fixed in the
+    board macro.
+
+## 14. Decisions (user, 2026-12-16: every recommendation accepted except decision 4)
+
+1. **Where the code runs.** (a) The whole image from SRAM; (b) the
+   tick's functions from SRAM by the `tick-in-ram` list, the XIP access
+   counter proving it on hardware; (c) everything from flash.
+   **DECIDED (a):** a cache miss costs about 1.5 µs, the list cannot
+   cover `.rodata` or intrinsics, and with two cores the counter can no
+   longer prove the placement per core. RAM use stays near 200 of 256 KB.
+2. **Pulse timing in stage (a).** (a) Cycle-counted waits from SRAM;
+   (b) a PWM slice as a 125 MHz counter; (c) PIO pulses already in
+   stage (a). **DECIDED (a):** a lower bound from the datasheet's cycle
+   counts, no peripheral, a few lines in `StepIo`.
+3. **Step limit before measurement.** (a) The model's value capped at
+   16 steps per tick until hwtest 431; (b) the model's 25 at once; (c)
+   the SKR Mini's 12. **DECIDED (a):** the terms are estimates, and
+   160 000 steps/s is more than a bench needs.
+4. **The Eddy USB image's build hash.** (a) Unchanged: an RP2040 device
+   derives new options only when not at their default; (b) the options
+   enter the hash as on the STM32, and the Eddy is reflashed once. The
+   draft recommended (a). **DECIDED (b), by the user:** one rule for
+   every chip; the Eddy USB is reflashed once after slice A1 (hwtest
+   438).
+5. **Analyser access for the step tests.** (a) Clip onto the
+   driver-side pads of RN1-RN4; (b) `stepper-mirror` on the RP2040 with
+   mirror pins GPIO0, GPIO1, GPIO29. **DECIDED (b), in slice A3:** three
+   header pins make hwtests 431 and 432 repeatable.
+6. **Stage (c) word format.** (a) One level word per 1 µs slot through
+   `out pins, 32`; (b) event words (delay plus levels). **DECIDED (a):**
+   it reuses the `step_ring` renderer, its rules and its tests, and a
+   late tick cannot shift the timeline silently.
+7. **Stage (c) dead-man gate.** (a) A PIO countdown state machine that
+   stalls the step machine when the tick stops renewing it; (b)
+   re-pointed DMA chaining. **DECIDED (a):** it works without the CPU and
+   the DMA, on documented PIO behaviour only.
+8. **Bench machine config.** (a) `configs/machines/skr-pico-bench.kdl`
+   for the bare board on `garage`; (b) none. **DECIDED (a):** the
+   hwtests run like every other machine's.

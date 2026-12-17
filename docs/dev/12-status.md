@@ -189,6 +189,7 @@ Image sizes and their budgets are in "Size" in
 | the remaining `ks-tui` tab: Monitor | `docs/proposals/tui-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
+| an RP2040 main board that drives motors (BTT SKR Pico V1.0): `burst` on one core, the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 

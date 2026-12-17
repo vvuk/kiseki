@@ -417,6 +417,11 @@ do not change; only who holds the queue changes.
 
 ## 9. Dual-core specifics for RP2040 (outline, unverified)
 
+Superseded where they differ by
+[rp2040-motion-proposal.md](rp2040-motion-proposal.md) (section 12 there
+lists the differences: the device tick, code placement, the critical
+section in the tick, the panic force).
+
 Not a supported chip. What it would need, none of it checked against
 source (embassy-rp and rp2040-hal are not vendored here):
 

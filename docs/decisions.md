@@ -160,6 +160,11 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - Motion tick: G0 burst 10 kHz (four motors cannot step every tick at
   20 kHz, hwtest 73), H723 20 kHz. The advertised step limit comes from
   the cost model fitted to hwtest 73 (user, 2026-11-30 and 2026-12-01).
+- RP2040 main boards (user, 2026-12-16): the whole image runs from
+  SRAM; `burst` on one core first, then the motion tick on core 1, then a
+  PIO step output (one word per 1 us slot, a PIO countdown as the
+  dead-man gate), not a `precise-ring` port; system clock 125 MHz.
+  `docs/proposals/rp2040-motion-proposal.md`.
 - Step outputs (user, 2026-11-29/30, 2026-12-11, 2026-12-14):
   - `burst` is the default; `precise-interrupt` (G0 only) is experimental.
   - `precise-ring` (STM32G0 at a 5 kHz motion tick, K-736; STM32H7 at
