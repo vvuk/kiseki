@@ -7,7 +7,7 @@ import { ApiClient, ApiFailure, type SocketLike } from '../lib/api/client';
 import { fileLabel, kindOf, SetupError, validateTarget, WsSetupApi } from './api';
 import { parseRoute, hrefFor } from './nav.svelte';
 import { applyEndsSession, statePill } from './words';
-import { basedOnBoard, blankPrinter, boardIdProblem, copiedBoard, includingTemplate } from './start';
+import { basedOnBoard, boardIdProblem, builtPrinter, copiedBoard, includingTemplate } from './start';
 import { lineDiff } from './diff';
 import { Offsets } from './text';
 import { parseKdl } from './mock/kdl';
@@ -156,10 +156,12 @@ describe('new files', () => {
     expect(boardIdProblem('a.b-1', files)).toBeNull();
   });
   it('writes texts that parse', () => {
-    for (const t of [blankPrinter('main', 'btt-skr-mini-e3-v3.0'), includingTemplate('sovol-zero'), basedOnBoard('btt-ebb36-v1.2'), copiedBoard('x', 'format-version 1\n')]) {
+    for (const t of [builtPrinter({ device: 'main', board: 'btt-skr-mini-e3-v3.0', link: { name: 'usb', how: 'sim' }, kinematics: 'corexy' }), includingTemplate('sovol-zero'), basedOnBoard('btt-ebb36-v1.2'), copiedBoard('x', 'format-version 1\n')]) {
       expect('nodes' in parseKdl(t)).toBe(true);
     }
-    expect(blankPrinter('main', 'b')).toContain('device "main" board="b" {');
+    const b = builtPrinter({ device: 'main', board: 'b', link: { name: 'can', how: 'can', id: 'tool' }, kinematics: null });
+    expect(b).toContain('device "main" board="b" {\n    link "can" interface="can0" id="tool"\n}');
+    expect(b).not.toContain('kinematics');
   });
 });
 

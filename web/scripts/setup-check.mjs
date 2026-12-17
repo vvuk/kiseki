@@ -4,7 +4,9 @@
 
 // The Setup page in a browser, end to end: define a printer from an empty
 // daemon (blank, then the tree, form and raw view), save and apply; the
-// unsaved-draft guard; a conflict; a new board. Runs against the mock
+// unsaved-draft guard; a conflict; a new board; the printer builder (a
+// new printer from its board to a config that loads, through the
+// Components view only). Runs against the mock
 // daemon of a dev server (`npm run dev`), or a real daemon with MOCK=0
 // (then BASE_URL is the daemon's `/setup/`, whose config must be empty).
 // Needs a Chromium: CHROMIUM=/path/to/chrome (default: playwright's own,
@@ -35,9 +37,12 @@ await page.getByTestId('home').waitFor();
 check((await page.getByTestId('state-pill').textContent()).includes('No printer defined'), 'home: no printer defined');
 check(await page.getByTestId('writes-notice').isVisible(), 'the "writes your config files" notice');
 await page.getByTestId('start-new').click();
+await page.getByTestId('np-kin-none').check();
 await page.getByTestId('new-printer-create').click();
 await page.getByTestId('editor').waitFor();
 await page.waitForTimeout(800);
+check(await page.getByTestId('components').isVisible(), 'a printer config opens in the Components view');
+await page.getByTestId('view-tree').click();
 check(await page.getByTestId('dirty').isVisible(), 'new printer opens as an unsaved draft');
 const rows = () => page.getByTestId('tree-row').allTextContents();
 check((await rows()).some((t) => t.includes('device') && t.includes('"main"')), 'the tree shows the device');
@@ -145,6 +150,76 @@ await page.locator('[data-testid=tree-row]').first().focus();
 await page.keyboard.press('ArrowDown');
 await page.keyboard.press('Enter');
 check((await page.getByTestId('node-form').count()) > 0, 'tree: arrows and Enter select a node');
+
+// 12. The printer builder: a new printer from its board, to a config
+// that loads, through the Components view only.
+if (mock) {
+  await page.goto(url('#/'));
+  await page.getByTestId('home').waitFor();
+  await page.getByTestId('start-new').click();
+  await page.waitForTimeout(300);
+  await page.getByTestId('np-how-sim').check();
+  await page.getByTestId('np-kin-cartesian').check();
+  await page.getByTestId('new-printer-create').click();
+  await page.getByTestId('components').waitFor();
+  await page.waitForTimeout(900);
+  const itemStates = () => page.locator('[data-testid=check-item]').evaluateAll((els) => Object.fromEntries(els.map((e) => [e.dataset.id, e.dataset.state])));
+  let s = await itemStates();
+  check(s.device === 'ok' && s.link === 'ok' && s.kinematics === 'ok' && s.roles === 'todo', `builder: the new draft has its device, link and kinematics; roles open (${JSON.stringify(s)})`);
+  let clicks = 0;
+  for (; clicks < 15; clicks++) {
+    if (await page.getByTestId('component-page').count()) await page.getByTestId('comp-back').click();
+    const act = page.locator('[data-testid=check-item][data-state=todo] [data-testid=check-action], [data-testid=check-item][data-state=error] [data-testid=check-action]');
+    if (!(await act.count())) break;
+    await act.first().click();
+    await page.waitForTimeout(900);
+  }
+  s = await itemStates();
+  check(Object.entries(s).every(([k, v]) => v === 'ok' || ['bed', 'part-fan'].includes(k)), `builder: the checklist's actions complete it (${clicks} clicks): ${JSON.stringify(s)}`);
+  check((await page.locator('[data-testid=comp][data-key="stepper:stepper-z"]').count()) === 1, 'builder: the steppers the roles need are cards');
+
+  // The catalogue: search, add a bed heater; its page opens.
+  await page.getByTestId('cat-search').fill('bed heat');
+  await page.locator('[data-testid=cat-item][data-id="heater:bed"]').click();
+  await page.getByTestId('component-page').waitFor();
+  check((await page.getByTestId('component-page').getAttribute('data-key')) === 'heater:bed', 'catalogue: a bed heater added and opened');
+  check(((await page.getByTestId('comp-kdl').textContent()) ?? '').includes('output="main:HB"'), 'catalogue: placed on the free bed output of the board');
+
+  // Pickers: the stepper page picks a socket from the board; used ones marked.
+  await page.getByTestId('comp-back').click();
+  await page.locator('[data-testid=comp][data-key="stepper:stepper-x"]').click();
+  await page.getByTestId('component-page').waitFor();
+  check((await page.locator('[data-testid=pick][data-value="main:Y"]').textContent()).includes('used'), 'picker: a socket used by another stepper is marked');
+  check((await page.getByTestId('facts').count()) > 0 && (await page.getByTestId('facts').first().textContent()).includes('tmc2209'), 'the board’s driver facts are shown');
+  await page.locator('[data-testid=pick][data-value="main:E"]').click();
+  await page.waitForTimeout(900);
+  check(((await page.getByTestId('comp-kdl').textContent()) ?? '').includes('motor="main:E"'), 'picker: picking a socket writes it');
+  await page.locator('[data-testid=pick][data-value="main:X"]').click();
+  await page.waitForTimeout(900);
+
+  // Doc references open the bundled docs.
+  await page.getByTestId('doc-link').click();
+  await page.getByTestId('doc-dialog').waitFor();
+  await page.waitForTimeout(300);
+  check(((await page.getByTestId('doc-dialog').textContent()) ?? '').includes('Kinematics and steppers'), 'a doc reference opens its section');
+  await page.keyboard.press('Escape');
+
+  // Keyboard: a card opens with Enter.
+  await page.getByTestId('comp-back').click();
+  await page.locator('[data-testid=comp][data-key="axis:x"]').focus();
+  await page.keyboard.press('Enter');
+  await page.getByTestId('component-page').waitFor();
+  check((await page.getByTestId('part').count()) >= 2, 'keyboard: a card opens its page, with its parts (endstop, homing)');
+  await page.getByTestId('comp-back').click();
+
+  // Save and apply: the mock daemon loads it.
+  await page.waitForTimeout(600);
+  check(await page.getByTestId('valid').isVisible(), 'the built config loads (no errors from the check)');
+  await page.getByTestId('save-apply').click();
+  await page.waitForTimeout(900);
+  const msg2 = (await page.getByTestId('save-message').textContent()) ?? '';
+  check(msg2.includes('applied'), `builder: save and apply: "${msg2.trim()}"`);
+}
 
 check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 await browser.close();

@@ -9,8 +9,9 @@
      (`Draft`). The toolbar: the file, its state and the daemon's verdict,
      the view, Backups, Revert, Save, Save and apply. Wide screens show the
      raw text beside the tree and form; narrower ones switch between them.
-     A later "Components" view (the printer builder) is another view of
-     the same draft. -->
+     A printer config also has the Components view (the printer builder,
+     its default): the same draft as components, a checklist and a
+     catalogue. -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -34,6 +35,15 @@
   import AddMenu from './AddMenu.svelte';
   import ConflictDialog from './ConflictDialog.svelte';
   import BackupsDialog from './BackupsDialog.svelte';
+  import Components from './Components.svelte';
+  import ComponentPage from './ComponentPage.svelte';
+  import DocDialog from './DocDialog.svelte';
+  import { componentKey, components, devicesOf, GUIDED, mergeLayers, newComponentText, propOf, str, type CatalogueEntry, type Component } from '../builder';
+  import { BuilderData, layersOf } from '../builder.svelte';
+  import { checklist, type Action, type Marks as CheckMarks } from '../checklist';
+  import { pickerFor, socketFacts, type PickContext } from '../pickers';
+  import type { FormField } from '../form';
+  import type { BoardResources } from '../types';
 
   let { session, nav, id }: { session: Session; nav: Nav; id: string } = $props();
 
@@ -49,7 +59,14 @@
     (e) => (schemaError = asSetupError(e).message),
   );
 
-  let view = $state<'tree' | 'raw'>('tree');
+  // svelte-ignore state_referenced_locally
+  const builderOn = kindOf(id) === 'printer';
+  let view = $state<'components' | 'tree' | 'raw'>(builderOn ? 'components' : 'tree');
+  /** The component whose page is open in the Components view. */
+  let compKey = $state<string | null>(null);
+  let docRef = $state<string | null>(null);
+  // svelte-ignore state_referenced_locally
+  const bdata = builderOn ? new BuilderData(session) : null;
   let selected = $state<NodePath | null>(null);
   let expanded = $state(new Set<string>());
   let focusField = $state<{ id: string } | null>(null);
@@ -80,6 +97,120 @@
     if (!selNode || view !== 'tree' || !draft.current) return null;
     return { index: new Offsets(draft.outlineText).index(selNode.span.start) };
   });
+  // The printer builder: the config merged with its includes, its
+  // components, the boards of its devices, the checklist.
+  const includeNames = $derived((draft.nodes ?? []).filter((n) => n.name === 'include' && typeof n.args[0]?.value === 'string').map((n) => n.args[0].value as string));
+  const merged = $derived(bdata && draft.nodes ? mergeLayers(schema, layersOf(draft.nodes, bdata.includes)) : []);
+  const deviceBoards = $derived.by(() => {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- built and returned in one go
+    const m = new Map<string, BoardResources | null>();
+    for (const d of devicesOf(merged)) m.set(d.name, d.board ? (bdata?.boards.get(d.board) ?? null) : null);
+    return m;
+  });
+  $effect(() => {
+    if (!bdata) return;
+    bdata.sync(
+      includeNames,
+      devicesOf(merged)
+        .map((d) => d.board)
+        .filter((b): b is string => !!b),
+    );
+  });
+  const topMarks = $derived.by(() => {
+    // eslint-disable-next-line svelte/prefer-svelte-reactivity -- built and returned in one go
+    const m = new Map<number, CheckMarks>();
+    for (const p of placed) {
+      if (!p.path) continue;
+      const cur = m.get(p.path[0]) ?? { errors: 0, warnings: 0, message: null };
+      if (p.diag.severity === 'error') {
+        if (!cur.errors) cur.message = p.diag.message;
+        cur.errors++;
+      } else {
+        cur.warnings++;
+        cur.message ??= p.diag.message;
+      }
+      m.set(p.path[0], cur);
+    }
+    return m;
+  });
+  const comps = $derived(components(merged, topMarks));
+  const bctx = $derived({ merged, boards: deviceBoards });
+  const items = $derived(bdata ? checklist(bctx, topMarks, { formatVersion: merged.some((m) => m.name === 'format-version') }) : []);
+  const includeErrors = $derived(bdata ? [...bdata.includes].filter(([, v]) => 'error' in v).map(([k, v]) => `${k}: ${'error' in v ? v.error : ''}`) : []);
+  const boardFiles = $derived(session.files.filter((f) => f.kind === 'board').map((f) => ({ id: f.id.slice('board:'.length), title: f.title ?? null })));
+  function pickIn(self: string | null) {
+    const ctx: PickContext = { merged, boards: deviceBoards, boardFiles, self };
+    return (chain: string[]) => (f: FormField) => pickerFor(f.field, chain, ctx);
+  }
+  const openComp = $derived(compKey ? (comps.find((c) => componentKey(c.name, c.arg) === compKey) ?? null) : null);
+  const openEntry = $derived(openComp ? (merged.find((m) => componentKey(m.name, m.arg) === compKey) ?? null) : null);
+  const openFacts = $derived.by(() => {
+    if (!openEntry) return [];
+    const n = openEntry.node;
+    const vals = [...['motor', 'output', 'sensor', 'from'].map((k) => str(propOf(n, k))), str(n.children?.find((c) => c.name === 'endstop')?.args[0]?.value)];
+    return vals.filter((v): v is string => !!v).map((v) => socketFacts({ merged, boards: deviceBoards }, v)).filter((f): f is { title: string; lines: string[] } => !!f);
+  });
+  // A component that went away (removed, renamed) closes its page.
+  $effect(() => {
+    if (compKey && draft.nodes && !openComp && !draft.busy) compKey = null;
+  });
+
+  function openComponent(c: Component) {
+    if (c.guided || (c.from && !c.path)) {
+      compKey = componentKey(c.name, c.arg);
+      scrollTo({ top: 0 });
+    } else if (c.path) {
+      view = 'tree';
+      selected = c.path;
+    }
+  }
+
+  async function runAction(a: Action) {
+    if (a.kind === 'open') {
+      const c = comps.find((x) => componentKey(x.name, x.arg) === a.key);
+      if (c) openComponent(c);
+      return;
+    }
+    const err = await run(a.edits);
+    if (!err && a.open) {
+      const c = comps.find((x) => componentKey(x.name, x.arg) === a.open);
+      if (c) openComponent(c);
+    }
+  }
+
+  async function addComponent(e: CatalogueEntry) {
+    const at = (draft.nodes ?? []).length;
+    const err = await run([{ op: 'add-node', parent: [], index: null, text: newComponentText(schema, e, bctx) }]);
+    if (err) return;
+    const n = draft.nodes?.[at];
+    if (!n) return;
+    const key = componentKey(n.name, typeof n.args[0]?.value === 'string' ? n.args[0].value : null);
+    if (GUIDED.has(n.name)) {
+      compKey = key;
+      scrollTo({ top: 0 });
+    } else {
+      view = 'tree';
+      selected = [at];
+    }
+  }
+
+  async function removeComponent() {
+    if (!openComp?.path) return;
+    const a = await ask({
+      title: `Remove ${openComp.title}?`,
+      body: 'It goes from the draft with its parts. Revert brings it back until you save.',
+      choices: [
+        { label: 'Cancel', value: 'no' },
+        { label: 'Remove', value: 'yes', tone: 'danger' },
+      ],
+      cancel: 'no',
+    });
+    if (a !== 'yes') return;
+    const p = openComp.path;
+    compKey = null;
+    void run([{ op: 'remove-node', node: p }]);
+  }
+
   const otherFileErrors = $derived(draft.diagnostics.filter((d) => d.file !== id && d.severity === 'error').length);
 
   // Keep a selection that no longer exists from pointing at nothing.
@@ -282,6 +413,7 @@
     </div>
     <span class="sp"></span>
     <div class="seg" role="group" aria-label="View">
+      {#if builderOn}<button aria-pressed={view === 'components'} onclick={() => (view = 'components')} data-testid="view-components">Components</button>{/if}
       <button aria-pressed={view === 'tree'} onclick={() => (view = 'tree')} data-testid="view-tree">Tree</button>
       <button aria-pressed={view === 'raw'} onclick={() => (view = 'raw')} data-testid="view-raw">Raw KDL</button>
     </div>
@@ -310,6 +442,59 @@
 
   {#if !draft.loaded && !draft.loadError}
     <p class="dim">Reading…</p>
+  {:else if draft.loaded && view === 'components'}
+    {#if draft.parseError}
+      <div class="diag" role="alert" data-testid="parse-error">
+        <b>The draft is not valid KDL</b>
+        {#if draft.parseError.line}<span class="loc"> line {draft.parseError.line}:{draft.parseError.col ?? 1}</span>{/if}
+        <div>{draft.parseError.message}</div>
+        <div class="help">The components are off until it parses. Fix it in the raw view.</div>
+        <button class="btn sm" onclick={() => {
+          view = 'raw';
+          if (draft.parseError?.line) reveal = { line: draft.parseError.line, col: draft.parseError.col ?? 1 };
+        }}>Go to the raw view</button>
+      </div>
+    {:else if !draft.nodes}
+      <p class="dim">Reading…</p>
+    {:else if openComp && openEntry}
+      <ComponentPage
+        comp={openComp}
+        entry={openEntry}
+        own={openComp.path ? nodeAt(draft.nodes, openComp.path) : null}
+        nodes={draft.nodes}
+        text={draft.outlineText}
+        includeText={openComp.from ? (() => {
+          const v = bdata?.includes.get(openComp.from);
+          return v && 'text' in v ? v.text : null;
+        })() : null}
+        {schema}
+        {placed}
+        facts={openFacts}
+        readOnly={readOnly || draft.busy || !draft.current}
+        pick={pickIn(`${openComp.name}${openComp.arg !== null ? ` ${openComp.arg}` : ''}`)}
+        onedit={(e) => run(e)}
+        onback={() => (compKey = null)}
+        onremove={removeComponent}
+        ondoc={(r) => (docRef = r)}
+        ontree={(p) => {
+          compKey = null;
+          view = 'tree';
+          selected = p;
+          expandTo(p);
+        }}
+      />
+    {:else}
+      <Components {comps} {items} {schema} {merged} {readOnly} busy={draft.busy || !draft.current} {includeErrors} onopen={openComponent} onaction={runAction} onadd={addComponent} />
+    {/if}
+    {#if draft.diagnostics.length}
+      <section class="card">
+        <h3 class="dh">From the daemon's check</h3>
+        <DiagList diagnostics={draft.diagnostics} file={id} onpick={(d) => {
+          view = 'tree';
+          pickDiag(d);
+        }} />
+      </section>
+    {/if}
   {:else if draft.loaded}
     <div class="panes" class:raw-only={view === 'raw'}>
       {#if view === 'tree'}
@@ -348,7 +533,7 @@
           {:else if selected && selNode}
             <div class="node-head">
               <h3 class="mono">{selNode.name}{#if selNode.args[0] && typeof selNode.args[0].value === 'string'}&nbsp;"{selNode.args[0].value}"{/if}</h3>
-              {#if selSchema?.doc}<span class="small dim">see <span class="mono">docs/{selSchema.doc}</span></span>{/if}
+              {#if selSchema?.doc}<button class="btn link sm" onclick={() => (docRef = selSchema!.doc)} data-testid="doc-link">docs: {selSchema.doc}</button>{/if}
             </div>
             {#if !readOnly}
               <div class="node-tools">
@@ -360,7 +545,7 @@
               </div>
             {/if}
             {#key pathKey(selected)}
-              <NodeForm node={selNode} path={selected} schema={selSchema} placed={selPlaced} text={draft.outlineText} readOnly={readOnly || draft.busy || !draft.current} {focusField} onedit={(e) => run(e)} />
+              <NodeForm node={selNode} path={selected} schema={selSchema} placed={selPlaced} text={draft.outlineText} readOnly={readOnly || draft.busy || !draft.current} {focusField} pick={builderOn ? pickIn(selected.length && draft.nodes?.[selected[0]] ? `${draft.nodes[selected[0]].name}${typeof draft.nodes[selected[0]].args[0]?.value === 'string' ? ` ${draft.nodes[selected[0]].args[0].value}` : ''}` : null)(selChain) : null} onedit={(e) => run(e)} />
             {/key}
           {:else}
             <p class="dim">Pick a node in the tree to see its form.</p>
@@ -399,6 +584,9 @@
       r(c);
     }}
   />
+{/if}
+{#if docRef}
+  <DocDialog ref={docRef} onclose={() => (docRef = null)} />
 {/if}
 {#if backups}
   <BackupsDialog

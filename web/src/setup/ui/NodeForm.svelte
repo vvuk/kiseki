@@ -14,6 +14,8 @@
   import { Offsets } from '../text';
   import { pathKey, type Placed } from '../tree';
   import type { Edit, NodePath, OutlineNode, SchemaNode } from '../types';
+  import type { Picker as PickerSpec } from '../pickers';
+  import Picker from './Picker.svelte';
 
   let {
     node,
@@ -23,6 +25,8 @@
     text,
     readOnly,
     focusField = null,
+    pick = null,
+    hide = [],
     onedit,
   }: {
     node: OutlineNode;
@@ -34,11 +38,15 @@
     text: string;
     readOnly: boolean;
     focusField?: { id: string } | null;
+    /** The picker of a field (socket, pin, reference), or null. */
+    pick?: ((f: FormField) => PickerSpec | null) | null;
+    /** Fields not shown (`value:homing` when its part is shown apart). */
+    hide?: string[];
     /** Send the edits of one field; resolves to an error message or null. */
     onedit: (e: Edit[]) => Promise<string | null>;
   } = $props();
 
-  const fields = $derived(formFields(schema, node, path, text));
+  const fields = $derived(formFields(schema, node, path, text).filter((f) => !hide.includes(f.id)));
   const o = $derived(new Offsets(text));
   let errors = $state<Record<string, string>>({});
   let host: HTMLDivElement;
@@ -141,6 +149,10 @@
           {#if f.field.unit}<span class="unit">{f.field.unit}</span>{/if}
         {/if}
       </div>
+      {#if pick && f.input !== 'multiline'}
+        {@const p = pick(f)}
+        {#if p}<Picker picker={p} value={f.text} disabled={readOnly} onpick={(v) => commit(f, v)} />{/if}
+      {/if}
       {#if errors[f.id]}<div class="h err" role="alert">{errors[f.id]}</div>{/if}
       {#each diags as p, i (i)}
         <div class={`h ${p.diag.severity === 'error' ? 'err' : 'warn'}`}>{p.diag.message}{p.diag.help ? ` (help: ${p.diag.help})` : ''}</div>

@@ -1,0 +1,132 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import { describe, expect, it } from 'vitest';
+import { parseKdl } from './mock/kdl';
+import { catalogue, components, freeSocket, groupOf, mergeLayers, newComponentText, socketUses, summaryOf, type BuildContext } from './builder';
+import { layersOf } from './builder.svelte';
+import printerSchema from './mock/fixtures/schema-printer.json';
+import skrMini from './mock/fixtures/board-resources-skr-mini.json';
+import type { BoardResources, OutlineNode, Schema } from './types';
+
+const schema = printerSchema as Schema;
+const skr = skrMini as BoardResources;
+
+function outline(t: string): OutlineNode[] {
+  const r = parseKdl(t);
+  if ('error' in r) throw r.error;
+  return r.nodes;
+}
+
+const CONFIG = `format-version 1
+include "printers/base.kdl"
+device "main" board="btt-skr-mini-e3-v3.0" { link "usb" id="abc"; }
+stepper "stepper-x" motor="main:X" { rotation-distance 40; run-current 0.5; }
+heater "hotend" output="main:HE0" sensor="main:TH0" { max-temp 285; }
+fan "part" output="main:FAN0"
+gcode-macro "PARK" { gcode "G28" }
+mystery 1
+`;
+
+const BASE = `stepper "stepper-x" motor="main:Y" { rotation-distance 20; microsteps 32; }
+stepper "stepper-y" motor="main:Y" { rotation-distance 40; }
+axis "x" { position-min 0; position-max 200; endstop "main:X-STOP" trigger="low"; homing { direction "min"; speed 50; } }
+`;
+
+describe('components', () => {
+  const nodes = outline(CONFIG);
+  const merged = mergeLayers(schema, layersOf(nodes, new Map([['printers/base.kdl', { nodes: outline(BASE), text: BASE }]])));
+
+  it('groups every top-level node, unknown ones too', () => {
+    const cs = components(merged, new Map());
+    const by = Object.fromEntries(cs.map((c) => [c.key, c.group]));
+    expect(by['device:main']).toBe('machine');
+    expect(by['stepper:stepper-x']).toBe('motion');
+    expect(by['axis:x']).toBe('motion');
+    expect(by['heater:hotend']).toBe('thermal');
+    expect(by['gcode-macro:PARK']).toBe('macros');
+    expect(by['mystery']).toBe('extras');
+    expect(by['format-version']).toBe('file');
+    expect(cs.some((c) => c.name === 'include')).toBe(true);
+    expect(groupOf('eddy-probe')).toBe('probing');
+  });
+
+  it('merges includes: overrides, include-only components', () => {
+    const cs = components(merged, new Map());
+    const x = cs.find((c) => c.key === 'stepper:stepper-x')!;
+    expect(x.path).toEqual([3]);
+    expect(x.overrides).toBe('printers/base.kdl');
+    // This file's motor and travel win; the include's microsteps stay.
+    const mx = merged.find((m) => m.name === 'stepper' && m.arg === 'stepper-x')!;
+    expect(summaryOf(mx.node)).toBe('main:X · 40 mm/rev · 0.5 A');
+    expect(mx.node.children!.some((c) => c.name === 'microsteps')).toBe(true);
+    const y = cs.find((c) => c.key === 'stepper:stepper-y')!;
+    expect(y).toMatchObject({ path: null, from: 'printers/base.kdl' });
+    expect(cs.find((c) => c.key === 'axis:x')!.summary).toBe('0 to 200 · main:X-STOP · home min');
+  });
+
+  it('a remove takes an included node out', () => {
+    const own = outline('include "printers/base.kdl"\nremove stepper "stepper-y"\n');
+    const m = mergeLayers(schema, layersOf(own, new Map([['printers/base.kdl', { nodes: outline(BASE), text: BASE }]])));
+    expect(m.some((x) => x.name === 'stepper' && x.arg === 'stepper-y')).toBe(false);
+  });
+
+  it('marks come from this file’s diagnostics', () => {
+    const cs = components(merged, new Map([[4, { errors: 2, warnings: 0, message: 'unknown socket' }]]));
+    expect(cs.find((c) => c.key === 'heater:hotend')).toMatchObject({ errors: 2, message: 'unknown socket' });
+    expect(cs.find((c) => c.key === 'device:main')!.errors).toBe(0);
+  });
+
+  it('summaries say what each is', () => {
+    expect(summaryOf(outline('device "m" board="b"')[0])).toBe('b · no link');
+    expect(summaryOf(outline('kinematics "corexy" { a "p"; b "q"; max-velocity 300; max-accel 3000; }')[0])).toBe('a p, b q · 300 mm/s, 3000 mm/s²');
+    expect(summaryOf(outline('fan "f" output="main:FAN1" { heater "hotend"; on-above 50; }')[0])).toBe('main:FAN1 · follows hotend above 50 °C');
+    expect(summaryOf(outline('fan "part" output="main:FAN0"')[0])).toBe('main:FAN0 · part cooling (M106)');
+  });
+});
+
+describe('catalogue', () => {
+  const merged = mergeLayers(schema, [{ from: null, nodes: outline('format-version 1\nkinematics "cartesian" { max-velocity 1; max-accel 1; }\n') }]);
+
+  it('lists the key components first, singles already there left out', () => {
+    const c = catalogue(schema, merged);
+    expect(c.slice(0, 4).map((e) => e.id)).toEqual(['device', 'stepper', 'axis', 'extruder']);
+    expect(c.some((e) => e.id === 'kinematics')).toBe(false);
+    expect(c.some((e) => e.id === 'heater:bed') && c.some((e) => e.id === 'heater:hotend')).toBe(true);
+    // The rest of the schema's top-level nodes follow, not the format line.
+    expect(c.some((e) => e.id === 'neopixel' && !e.key)).toBe(true);
+    expect(c.some((e) => e.id === 'format-version')).toBe(false);
+  });
+
+  it('searches every word in the name, label and help', () => {
+    expect(catalogue(schema, merged, 'bed').map((e) => e.id)).toEqual(expect.arrayContaining(['heater:bed', 'bed-mesh']));
+    expect(catalogue(schema, merged, 'probe eddy').map((e) => e.id)).toContain('eddy-probe');
+    expect(catalogue(schema, merged, 'zzz')).toEqual([]);
+  });
+});
+
+describe('new component text', () => {
+  const nodes = outline('device "main" board="btt-skr-mini-e3-v3.0" { link "usb" id="a"; }\nstepper "stepper" motor="main:X" { rotation-distance 40; }\nheater "hotend" output="main:HE0" sensor="main:TH0" { max-temp 1; }\n');
+  const ctx: BuildContext = { merged: mergeLayers(schema, [{ from: null, nodes }]), boards: new Map([['main', skr]]) };
+  const entry = (id: string) => catalogue(schema, ctx.merged).find((e) => e.id === id)!;
+
+  it('puts a new component on a free socket of the board', () => {
+    expect(socketUses(ctx.merged).get('main:X')).toBe('stepper stepper');
+    expect(freeSocket(ctx, 'stepper')).toBe('main:Y');
+    const t = newComponentText(schema, entry('stepper'), ctx);
+    expect(t).toContain('stepper "stepper-2" motor="main:Y"');
+    expect(t).toContain('run-current'); // a TMC2209 on the board's UART
+    expect(newComponentText(schema, entry('heater:bed'), ctx)).toContain('heater "bed" output="main:HB" sensor="main:THB"');
+    expect(newComponentText(schema, entry('fan'), ctx)).toBe('fan "part" output="main:FAN0"');
+    expect(newComponentText(schema, entry('axis'), ctx)).toContain('endstop "main:X-STOP"');
+  });
+
+  it('else the schema example, its name unique and its sockets on this device', () => {
+    const t = newComponentText(schema, entry('neopixel'), { merged: mergeLayers(schema, [{ from: null, nodes: outline('device "tool" board="x"') }]), boards: new Map() });
+    expect(t.startsWith('neopixel')).toBe(true);
+    expect(t).not.toContain('"main:');
+    // The text parses as one node.
+    expect(outline(t)).toHaveLength(1);
+  });
+});

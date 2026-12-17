@@ -120,7 +120,7 @@
       <div class="choices">
         <div class="choice">
           <h2>Start a new printer</h2>
-          <p class="small muted">Pick a board, then add steppers, heaters and the rest from the tree. Every change is checked by the daemon as you go.</p>
+          <p class="small muted">Pick the main board, its link and the kinematics; then add steppers, axes, heaters and the rest as components, with a checklist of what is still missing. Every change is checked by the daemon as you go.</p>
           <button class="btn primary sm" onclick={() => (dialog = { kind: 'printer', from: 'blank' })} data-testid="start-new">New printer</button>
         </div>
         <div class="choice">

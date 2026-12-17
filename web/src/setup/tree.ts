@@ -319,3 +319,9 @@ export function parentKeys(nodes: OutlineNode[] | null): string[] {
   walk(nodes ?? [], []);
   return out;
 }
+
+/** The diagnostics a node's form shows: its own and its plain value
+ *  children's. */
+export function placedOn(placed: Placed[], nodes: OutlineNode[] | null, schema: Schema | null, path: NodePath): Placed[] {
+  return placed.filter((p) => p.path && p.path.length >= path.length && samePath(p.path.slice(0, path.length), path) && (p.path.length === path.length || (p.path.length === path.length + 1 && isValueChild(schema, chainOf(nodes, p.path)))));
+}

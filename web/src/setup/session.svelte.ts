@@ -7,7 +7,7 @@
 // printer page's `App` is not loaded here), or the mock in a dev build.
 import { ApiClient, apiProblem, type Link } from '../lib/api/client';
 import { asSetupError, WsSetupApi, type SetupApi } from './api';
-import type { FileId, FileInfo, Schema, SetupState } from './types';
+import type { BoardResources, FileId, FileInfo, Schema, SetupState } from './types';
 
 export class Session {
   api: SetupApi;
@@ -25,6 +25,8 @@ export class Session {
   readonly mock: boolean;
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not shown
   private schemas = new Map<string, Promise<Schema>>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not shown
+  private boards = new Map<string, Promise<BoardResources>>();
   /** Text to open a file's editor with (a new printer, a copied board). */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- read once, not shown
   private seeds = new Map<FileId, string>();
@@ -41,6 +43,7 @@ export class Session {
       hello: (h) => {
         this.problem = apiProblem(h);
         this.schemas.clear();
+        this.boards.clear();
         this.epoch++;
         void this.refresh();
       },
@@ -86,6 +89,23 @@ export class Session {
       this.schemas.set(kind, p);
     }
     return p;
+  }
+
+  /** A board's resources (`setup.board_resources`), cached for the
+   *  connection. */
+  boardResources(board: string): Promise<BoardResources> {
+    let p = this.boards.get(board);
+    if (!p) {
+      p = this.api.boardResources(board);
+      p.catch(() => this.boards.delete(board));
+      this.boards.set(board, p);
+    }
+    return p;
+  }
+
+  /** Forget the cached resources of a board (its file was saved). */
+  forgetBoard(board: string): void {
+    this.boards.delete(board);
   }
 
   info(id: FileId): FileInfo | null {

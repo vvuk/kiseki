@@ -25,7 +25,7 @@ describe('mock daemon', () => {
     expect((await mock('empty').state()).config.kind).toBe('empty');
     const err = await mock('errors').state();
     expect(err.config.kind).toBe('errors');
-    expect(err.config.diagnostics.map((d) => d.message)).toEqual(expect.arrayContaining(['unknown socket `main:Z2`', 'axis `z` is not defined']));
+    expect(err.config.diagnostics.map((d) => d.message)).toEqual(expect.arrayContaining(['unknown socket `main:Z2`', 'no `axis "z"`']));
     const ok = await mock('ok').state();
     expect(ok.config).toMatchObject({ kind: 'ok', diagnostics: [] });
     expect(ok.summary).toBe('idle');

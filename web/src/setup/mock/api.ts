@@ -17,7 +17,7 @@ import skrMini from './fixtures/board-resources-skr-mini.json';
 import { validateBoard, validatePrinter, type Lookup, type Source } from './validate';
 import { Offsets } from '../text';
 import { MAX_FILE } from '../limits';
-import type { Backup, BoardResources, Edit, FileId, FileInfo, FileKind, OutlineResult, ReadResult, Reload, Resource, Schema, SetupState, ValidateResult, WriteResult } from '../types';
+import type { Backup, BoardResources, Edit, OutlineNode, FileId, FileInfo, FileKind, OutlineResult, ReadResult, Reload, Resource, Schema, SetupState, ValidateResult, WriteResult } from '../types';
 import type { Summary } from '../../lib/api/types';
 
 export const CONFIG_DIR = '~/.config/kiseki';
@@ -120,6 +120,12 @@ export class MockSetupApi implements SetupApi {
   private file(id: FileId): MockFile {
     const f = this.store.get(id);
     if (f) return f;
+    // An include is found through the include search (the shipped printers).
+    if (id.startsWith('include:')) {
+      const name = id.slice('include:'.length);
+      const t = this.store.get(`template:${name.replace(/^printers\//, '').replace(/\.kdl$/, '')}`);
+      if (t?.text != null) return { id, kind: 'include', path: `${PACKAGE_DIR}/${name}`, writable: false, text: t.text };
+    }
     // A new user board or include may be written; reading one is `not-found`.
     if (/^board:[a-z0-9][a-z0-9.-]*$/.test(id)) return { id, kind: 'board', path: `${CONFIG_DIR}/boards/${id.slice(6)}.board.kdl`, writable: true, text: null };
     throw new SetupError('not-found', `no file \`${id}\``);
@@ -277,7 +283,7 @@ export class MockSetupApi implements SetupApi {
       const t = drafts[`board:${board}`] ?? this.store.get(`board:${board}`)?.text;
       if (t == null) throw new SetupError('not-found', `no board \`${board}\``);
       if (board === skrMini.id && !drafts[`board:${board}`]) return skrMini as BoardResources;
-      return resources(board, t, this.store.get(`board:${board}`)?.path ?? '');
+      return resources(board, t, this.store.get(`board:${board}`)?.path ?? '', (b) => drafts[`board:${b}`] ?? this.store.get(`board:${b}`)?.text ?? null);
     });
   }
 
@@ -308,34 +314,85 @@ function stripComments(t: string): string {
   return t.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
 }
 
-/** A board's resources read from its own nodes (not its `based-on`
- *  base): enough for the mock. */
-function resources(id: string, text: string, path: string): BoardResources {
-  const r = parseKdl(text);
-  const nodes = 'nodes' in r ? r.nodes : [];
+/** A board's resources read from its file, its `based-on` chain merged
+ *  (a node of the same type and name replaces the base's; `remove`
+ *  takes one out): the fields the daemon's `BoardResources` has, enough
+ *  for the mock. */
+function resources(id: string, text: string, path: string, boardText: (id: string) => string | null): BoardResources {
+  const read = (t: string, depth: number): OutlineNode[] => {
+    const r = parseKdl(t);
+    const own = 'nodes' in r ? r.nodes : [];
+    const base = own.find((n) => n.name === 'based-on');
+    const bt = base && typeof base.args[0]?.value === 'string' && depth < 4 ? boardText(base.args[0].value) : null;
+    const out = bt ? read(bt, depth + 1) : [];
+    for (const n of own) {
+      if (n.name === 'based-on' || n.name === 'format-version') continue;
+      const key = (x: OutlineNode) => `${x.name}:${String(x.args[0]?.value ?? '')}`;
+      if (n.name === 'remove') {
+        const k = out.findIndex((x) => x.name === n.args[0]?.value && (n.args.length < 2 || x.args[0]?.value === n.args[1]?.value));
+        if (k >= 0) out.splice(k, 1);
+        continue;
+      }
+      const k = out.findIndex((x) => key(x) === key(n));
+      if (k >= 0) out[k] = n;
+      else out.push(n);
+    }
+    return out;
+  };
+  const nodes = read(text, 0);
   const str = (v: unknown) => (v === undefined || v === null ? null : String(v));
+  const prop = (n: OutlineNode | undefined, k: string) => n?.props.find((p) => p.key === k)?.value;
+  const kid = (n: OutlineNode | undefined, k: string) => n?.children?.find((c) => c.name === k);
   const of = (k: string): Resource[] =>
     nodes
       .filter((n) => n.name === k)
-      .map((n) => ({ name: String(n.args[0]?.value ?? ''), kind: k, connector: str(n.props.find((p) => p.key === 'connector')?.value), pin: str(n.props.find((p) => p.key === 'pin')?.value) }));
+      .map((n) => ({ name: String(n.args[0]?.value ?? ''), kind: k, connector: str(prop(n, 'connector')), pin: str(prop(n, 'pin') ?? n.children?.find((c) => c.name === 'pin')?.args[0]?.value) }));
   const mcu = nodes.find((n) => n.name === 'mcu');
   const board = nodes.find((n) => n.name === 'board')?.children ?? [];
   const val = (k: string) => str(board.find((c) => c.name === k)?.args[0]?.value) ?? '';
+  const steppers: Resource[] = nodes
+    .filter((n) => n.name === 'stepper')
+    .map((n) => {
+      const drv = kid(n, 'driver');
+      const kind = str(drv?.args[0]?.value);
+      const uart = kid(drv, 'uart-bus');
+      const diag = kid(drv, 'diag');
+      const sense = kid(drv, 'sense-ohm')?.args[0]?.value;
+      return {
+        name: String(n.args[0]?.value ?? ''),
+        connector: str(prop(n, 'connector')),
+        also_connectors: (n.children ?? []).filter((c) => c.name === 'also-connector').map((c) => String(c.args[0]?.value)),
+        driver: kind,
+        uart_bus: str(uart?.args[0]?.value),
+        spi_bus: str(kid(drv, 'spi-bus')?.args[0]?.value),
+        address: typeof prop(uart, 'address') === 'number' ? prop(uart, 'address') : null,
+        sense_ohm: typeof sense === 'number' ? sense : null,
+        diag: str(diag?.args[0]?.value),
+        diag_jumper: str(prop(diag, 'jumper')),
+      };
+    });
+  const inputs: Resource[] = nodes
+    .filter((n) => n.name === 'input')
+    .map((n) => ({ name: String(n.args[0]?.value ?? ''), connector: str(prop(n, 'connector')), pin: str(prop(n, 'pin')), external_pull: str(prop(n, 'external-pull')) ?? 'none', pull: str(prop(n, 'pull')) ?? 'none' }));
+  const thermistors: Resource[] = nodes
+    .filter((n) => n.name === 'thermistor')
+    .map((n) => ({ name: String(n.args[0]?.value ?? ''), pin: str(prop(n, 'pin')), pullup_ohm: typeof prop(n, 'pullup-ohm') === 'number' ? prop(n, 'pullup-ohm') : null }));
+  const bl = kid(mcu, 'bootloader');
   return {
     id,
     path,
     name: val('name') || id,
     vendor: val('vendor'),
     revision: val('revision'),
-    simulated: false,
-    mcu: { chip: String(mcu?.args[0]?.value ?? ''), target: null, family: null, bootloader: String(mcu?.children?.find((c) => c.name === 'bootloader')?.args[0]?.value ?? 'none'), bootloader_offset: 0, flash_kib: Number(mcu?.children?.find((c) => c.name === 'flash-kib')?.args[0]?.value ?? 0) },
-    links: nodes.filter((n) => n.name === 'link').map((n) => ({ name: String(n.args[0]?.value), kind: String(n.children?.[0]?.name ?? ''), connector: null })),
-    steppers: of('stepper'),
+    simulated: nodes.some((n) => n.name === 'simulated' && n.args[0]?.value === true),
+    mcu: { chip: String(mcu?.args[0]?.value ?? ''), target: null, family: null, bootloader: String(bl?.args[0]?.value ?? 'none'), bootloader_offset: Number(prop(bl, 'offset') ?? 0), flash_kib: Number(kid(mcu, 'flash-kib')?.args[0]?.value ?? 0) },
+    links: nodes.filter((n) => n.name === 'link').map((n) => ({ name: String(n.args[0]?.value), kind: String(n.children?.find((c) => ['usb', 'uart', 'can'].includes(c.name))?.name ?? n.args[0]?.value ?? ''), connector: str(kid(n, 'connector')?.args[0]?.value) })),
+    steppers,
     heaters: of('heater'),
     pwm_outputs: of('pwm-output'),
-    thermistors: of('thermistor'),
+    thermistors,
     rtds: of('rtd'),
-    inputs: of('input'),
+    inputs,
     outputs: of('output'),
     leds: of('led'),
     neopixels: of('neopixel'),
@@ -343,8 +400,20 @@ function resources(id: string, text: string, path: string): BoardResources {
     storage: [...of('eeprom'), ...of('sd-card')],
     buses: nodes.filter((n) => n.name.endsWith('-bus')).map((n) => ({ name: String(n.args[0]?.value), kind: n.name })),
     eddy_probes: of('eddy-probe'),
-    jumpers: nodes.filter((n) => n.name === 'jumper').map((n) => ({ name: String(n.args[0]?.value), connects: String(n.props.find((p) => p.key === 'connects')?.value ?? ''), to: String(n.props.find((p) => p.key === 'to')?.value ?? '') })),
-    headers: nodes.filter((n) => n.name === 'header').map((n) => ({ name: String(n.args[0]?.value), label: null, pins: [] })),
+    jumpers: nodes.filter((n) => n.name === 'jumper').map((n) => ({ name: String(n.args[0]?.value), connects: String(prop(n, 'connects') ?? ''), to: String(prop(n, 'to') ?? '') })),
+    headers: nodes
+      .filter((n) => n.name === 'header')
+      .map((n) => ({
+        name: String(n.args[0]?.value),
+        label: str(prop(n, 'label')),
+        pins: (n.children ?? [])
+          .filter((c) => c.name === 'pin')
+          .map((c) => {
+            const pin = typeof c.args[1]?.value === 'string' ? c.args[1].value : null;
+            const kind = pin ? 'signal' : c.props.some((p) => p.key === 'gnd') ? 'gnd' : c.props.some((p) => p.key === 'power') ? 'power' : 'other';
+            return { number: Number(c.args[0]?.value), kind, label: str(prop(c, 'label') ?? prop(c, 'power')), pin };
+          }),
+      })),
   };
 }
 

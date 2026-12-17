@@ -8,19 +8,46 @@
 import { BOARD_ID } from './api';
 import type { FileInfo } from './types';
 
-/** A printer config with one device on a board. */
-export function blankPrinter(device: string, board: string): string {
+/** How a new printer's device is reached: a board link by device id,
+ *  serial path or CAN interface, or simulated. */
+export interface LinkChoice {
+  /** The board's link name (`usb`, `can`, `tft-uart`). */
+  name: string;
+  how: 'id' | 'path' | 'can' | 'sim';
+  id?: string;
+  path?: string;
+  iface?: string;
+}
+
+export function linkLine(l: LinkChoice): string {
+  const q = JSON.stringify;
+  switch (l.how) {
+    case 'sim':
+      return `link ${q(l.name)} sim=#true`;
+    case 'path':
+      return `link ${q(l.name)} path=${q(l.path ?? '')}${l.id ? ` id=${q(l.id)}` : ''}`;
+    case 'can':
+      return `link ${q(l.name)} interface=${q(l.iface || 'can0')} id=${q(l.id ?? '')}`;
+    default:
+      return `link ${q(l.name)} id=${q(l.id ?? '')}`;
+  }
+}
+
+/** A new printer from the builder's first questions: its main board, the
+ *  link and the kinematics. The rest is added from the Components view
+ *  (its checklist lists what is left). */
+export function builtPrinter(o: { device: string; board: string; boardTitle?: string | null; link: LinkChoice; kinematics: 'cartesian' | 'corexy' | null }): string {
+  const q = JSON.stringify;
   return [
-    '// A new printer. Add kinematics, steppers, axes, heaters and fans:',
-    '// the tree\'s "Add" lists what may go here.',
+    `// A new printer on ${o.boardTitle ?? o.board}. The Setup page's`,
+    '// Components view lists what it still needs before it can print.',
     'format-version 1',
     '',
-    '// The board the host drives, and how it reaches it (`usb` by the',
-    '// serial id the board reports, or `can`).',
-    `device ${JSON.stringify(device)} board=${JSON.stringify(board)} {`,
-    '    link "usb"',
+    `device ${q(o.device)} board=${q(o.board)} {`,
+    `    ${linkLine(o.link)}`,
     '}',
     '',
+    ...(o.kinematics ? [`kinematics ${q(o.kinematics)} {`, '    max-velocity 300', '    max-accel 3000', '}', ''] : []),
   ].join('\n');
 }
 

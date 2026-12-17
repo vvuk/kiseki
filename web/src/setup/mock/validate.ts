@@ -196,8 +196,22 @@ function semantic(own: OutlineNode[], merged: OutlineNode[], look: Lookup, d: Di
     if (n.name === 'device') {
       const b = n.props.find((p) => p.key === 'board');
       if (b && typeof b.value === 'string' && !look.board(b.value)) d.at(b.span.start, 'error', `unknown board \`${b.value}\``, 'a board file `<id>.board.kdl` in the board search path');
-      if (!(n.children ?? []).some((c) => c.name === 'link') && !merged.find((m) => m.name === 'device' && argStr(m) === argStr(n))?.children?.some((c) => c.name === 'link')) {
-        d.at(n.name_span.start, 'warning', `device \`${argStr(n)}\` has no link: the board's first link is used`);
+      const mergedDev = merged.find((m) => m.name === 'device' && argStr(m) === argStr(n));
+      const link = (n.children ?? []).find((c) => c.name === 'link') ?? mergedDev?.children?.find((c) => c.name === 'link');
+      const bnodes = b && typeof b.value === 'string' ? boardNodes(b.value, look) : null;
+      if (!link) {
+        const names = (bnodes ?? []).filter((x) => x.name === 'link').map((x) => argStr(x));
+        d.at(n.name_span.start, 'error', `device \`${argStr(n)}\` needs a \`link\` child (the board's links: ${names.join(', ') || 'none'})`);
+      } else {
+        const has = (k: string) => link.props.some((p) => p.key === k && p.value !== '' && p.value !== false);
+        const bl = (bnodes ?? []).find((x) => x.name === 'link' && argStr(x) === argStr(link));
+        const kind = bl?.children?.find((c) => ['usb', 'uart', 'can'].includes(c.name))?.name ?? null;
+        if (bnodes && !bl) d.at(link.args[0]?.span.start ?? link.span.start, 'error', `board \`${String(b?.value)}\` has no link \`${argStr(link)}\``);
+        else if (!has('sim')) {
+          if (kind === 'can' && !(has('interface') && has('id'))) d.at(link.span.start, 'error', `link \`${argStr(link)}\` needs \`interface=\` and \`id=\` (the device id)`);
+          if (kind === 'usb' && !has('id') && !has('path')) d.at(link.span.start, 'error', `link \`${argStr(link)}\` needs \`path=\` (the serial device) or \`id=\` (the device id)`, 'e.g. `link "usb" id="q0eysk1s87ex"`, or `sim=#true`');
+          if (kind === 'uart' && !has('path')) d.at(link.span.start, 'error', `link \`${argStr(link)}\` needs \`path=\` (the serial device)`);
+        }
       }
     }
     const refs: { key: string; value: unknown; at: number }[] = [
@@ -240,9 +254,25 @@ function semantic(own: OutlineNode[], merged: OutlineNode[], look: Lookup, d: Di
       const s = argStr(c);
       const at = ownKin?.children?.find((k) => k.name === c.name);
       if (s && !merged.some((x) => x.name === 'stepper' && argStr(x) === s) && at) d.at(at.args[0].span.start, 'error', `kinematics ${c.name}: no stepper \`${s}\``);
-      if (['x', 'y', 'z'].includes(c.name) && !merged.some((x) => x.name === 'axis' && argStr(x) === c.name) && ownKin) d.at(ownKin.name_span.start, 'error', `axis \`${c.name}\` is not defined`, `add \`axis "${c.name}"\` with its limits and an endstop or probe`);
     }
-  } else if (merged.some((x) => x.name === 'device')) d.at(null, 'warning', 'no kinematics: nothing can move');
+    const mapped = new Set((kin.children ?? []).filter((c) => ['x', 'y', 'z', 'e', 'a', 'b'].includes(c.name)).flatMap((c) => c.args.map((a) => a.value)));
+    for (const n of own) if (n.name === 'stepper' && !mapped.has(argStr(n))) d.at(n.name_span.start, 'error', `stepper \`${argStr(n)}\` drives no role`, 'name it in `kinematics`');
+    const ext = own.find((x) => x.name === 'extruder');
+    if (ext && !(kin.children ?? []).some((c) => c.name === 'e')) d.at(ext.name_span.start, 'error', '`extruder` but no extruder stepper', 'map the stepper that drives the filament in `kinematics`: `e "<stepper>"`');
+  } else if (merged.some((x) => x.name === 'device')) d.at(null, 'error', 'no `kinematics`', 'add `kinematics "cartesian" { max-velocity 300; max-accel 3000 }` (or "corexy")');
+  if (merged.some((x) => x.name === 'device')) {
+    for (const a of ['x', 'y', 'z']) {
+      const ax = merged.find((x) => x.name === 'axis' && argStr(x) === a);
+      if (!ax) {
+        d.at(null, 'error', `no \`axis "${a}"\``, `add \`axis "${a}" { position-min 0; position-max 200 }\``);
+        continue;
+      }
+      const at = own.find((x) => x.name === 'axis' && argStr(x) === a);
+      const kids = ax.children ?? [];
+      if (kids.some((c) => c.name === 'homing') && !kids.some((c) => c.name === 'endstop')) d.at(at?.name_span.start ?? null, 'error', `axis ${a} has \`homing\` but no \`endstop\``, `add \`endstop "<device>:<input>" trigger="low"\` to \`axis "${a}"\``);
+      if (kids.some((c) => c.name === 'endstop') && !kids.some((c) => c.name === 'homing')) d.at(at?.name_span.start ?? null, 'warning', `axis ${a} has an endstop but no \`homing\``);
+    }
+  }
 }
 
 function summary(nodes: OutlineNode[]): ValidateSummary {

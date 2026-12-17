@@ -31,6 +31,7 @@ const scenes = [
     q: 'mock=errors',
     hash: '#/file/printer',
     act: async (p) => {
+      await p.getByTestId('view-tree').click();
       await p.locator('[data-testid=tree-row]', { hasText: 'stepper-z' }).first().click();
     },
   },
@@ -65,10 +66,57 @@ const scenes = [
     q: 'mock=ok',
     hash: '#/file/printer',
     act: async (p) => {
+      await p.getByTestId('view-tree').click();
       await p.locator('[data-testid=tree-row]', { hasText: 'eddy-probe' }).first().click();
       const f = p.locator('[data-field="value:calibration-xy"], [data-field="prop:from"]').first();
       if (await f.count()) await f.focus();
       await p.getByTestId('save-apply').click();
+    },
+  },
+  // The printer builder.
+  { name: '8-components', q: 'mock=errors', hash: '#/file/printer' },
+  {
+    name: '9-component-stepper',
+    q: 'mock=errors',
+    hash: '#/file/printer',
+    act: async (p) => {
+      await p.locator('[data-testid=comp][data-key="stepper:stepper-z"]').click();
+    },
+  },
+  {
+    name: '10-new-printer',
+    q: 'mock=missing',
+    hash: '#/',
+    act: async (p) => {
+      await p.getByTestId('start-new').click();
+    },
+  },
+  {
+    name: '11-components-new',
+    q: 'mock=missing',
+    hash: '#/',
+    act: async (p) => {
+      await p.getByTestId('start-new').click();
+      await p.getByTestId('np-how-sim').check();
+      await p.getByTestId('new-printer-create').click();
+      await p.getByTestId('components').waitFor();
+    },
+  },
+  {
+    name: '12-component-axis',
+    q: 'mock=ok',
+    hash: '#/file/printer',
+    act: async (p) => {
+      await p.locator('[data-testid=comp][data-key="axis:x"]').click();
+    },
+  },
+  {
+    name: '13-docs',
+    q: 'mock=ok',
+    hash: '#/file/printer',
+    act: async (p) => {
+      await p.locator('[data-testid=comp][data-key="heater:hotend"]').click();
+      await p.getByTestId('doc-link').click();
     },
   },
 ];

@@ -832,8 +832,27 @@ config-error banner.
   `RawEditor` (CodeMirror 6, `kdl-lang.ts` highlighting) and the
   dialogs (native `<dialog>`). Routes are hash routes (`nav.svelte.ts`):
   `#/`, `#/boards`, `#/firmware`, `#/file/<id>`, `#/board/<id>`. Leaving
-  a changed draft asks first (`ask.svelte.ts`). Further editor views go
-  beside Tree and Raw KDL in the editor's toolbar.
+  a changed draft asks first (`ask.svelte.ts`).
+- **The printer builder** (the printer config's Components view, its
+  default): `builder.ts` (pure) merges the config with the files it
+  includes as the loader does (a node of the same type and name merges,
+  `remove` takes one out), groups the top-level nodes into components
+  with their summary and diagnostic marks, lists the catalogue (key
+  components first, then the schema's other top-level nodes) and writes
+  a new component's text on free sockets of the config's boards;
+  `builder.svelte.ts` reads the includes (`setup.read` +
+  `setup.outline`) and the boards' resources (`setup.board_resources`,
+  cached in the session); `checklist.ts` (pure) computes "Before it can
+  print" from the merged config and the diagnostics per top-level node,
+  each open item with the `setup.edit` operations that add what it
+  needs or the component to open; `pickers.ts` (pure) the options of a
+  socket, pin, reference or board field and a socket's board facts. UI:
+  `Components.svelte` (cards, checklist, catalogue),
+  `ComponentPage.svelte` (the node's form and its parts' forms, the
+  component's KDL, the facts), `Picker.svelte` (the tiles, in both the
+  component page and the tree's form), `DocDialog.svelte` with
+  `docs.ts` (the repository's `docs/*.md`, bundled as lazy chunks; a
+  schema `doc` reference opens its section).
 - **The mock daemon** (`mock/`, dev builds only, never in `dist`):
   `npm run dev`, then `http://localhost:5173/setup/?mock=ok`. The
   scenarios are `?mock=missing`, `empty`, `errors` (the Ender 3 config
@@ -843,17 +862,25 @@ config-error banner.
   from `configs/` (`virtual:setup-mock-files` in `vite.config.ts`), and
   answers `setup.*` in TypeScript: its own KDL reader and editor
   (`mock/kdl.ts`), a checker with a few of the daemon's rules
-  (`mock/validate.ts`), and the daemon's schema and one board's
-  resources saved as JSON (`mock/fixtures/`). It is a stand-in for
+  (`mock/validate.ts`: vocabulary, required fields, sockets, links,
+  kinematics roles, axes, homing, the extruder's stepper), and the
+  daemon's schema and the SKR Mini's resources saved as JSON
+  (`mock/fixtures/`); other boards' resources are read from their
+  files. It is a stand-in for
   working on the page, not a reference for the daemon's behaviour.
   `globalThis.kisekiSetupMock.touch(id)` changes a file behind the page
   (a conflict).
 - **Tests**: `npm test` runs `src/setup/**/*.test.ts` (the client, the
-  draft, the save flow, tree and form, the mock). With the dev server
-  running, `node scripts/setup-check.mjs http://localhost:5173/setup/`
-  drives the page in Chromium against the mock (new printer, add and
-  edit, errors, a draft that does not parse, the leave guard, save and
-  apply, a conflict, backups, a new board, the keyboard), and
+  draft, the save flow, tree and form, the builder's components,
+  checklist, pickers and doc sections, a new printer from its board
+  through every checklist action to a config the mock loads, the mock).
+  With the dev server running,
+  `node scripts/setup-check.mjs http://localhost:5173/setup/` drives the
+  page in Chromium against the mock (new printer, add and edit, errors,
+  a draft that does not parse, the leave guard, save and apply, a
+  conflict, backups, a new board, the keyboard, and the builder: a new
+  printer from its board to a config that loads and is applied through
+  the Components view, the catalogue, the pickers, a doc section), and
   `node scripts/setup-shots.mjs URL DIR` takes screenshots of the main
   screens in both schemes at three widths.
 - **Against the daemon**: with `web/dist` built and
