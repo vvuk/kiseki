@@ -4288,7 +4288,16 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
                         if let Some(dg) = st.driver.as_ref().and_then(|d| d.diag.as_ref())
                             && dg.pin == pin
                         {
-                            let j = dg.jumper.clone().unwrap_or_default();
+                            let Some(j) = dg.jumper.clone() else {
+                                // Wired on the board, no jumper to take off:
+                                // a switch here works against the driver's
+                                // DIAG output.
+                                warnings.push(es.input.origin.diag(
+                                    format!("endstop `{}` shares {} with the DIAG output of stepper {}, wired together on the board", es.input.resource, pin.as_str(), sr.name),
+                                    Some(format!("a switch on this input works against the driver's output; for sensorless homing on stepper {} write `endstop stall=\"<stepper>\" threshold=<n>`", sr.name)),
+                                ));
+                                continue;
+                            };
                             match dev.choices.jumpers.get(&j) {
                                 Some(true) => e.at(
                                     &es.input.origin,

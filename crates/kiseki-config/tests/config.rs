@@ -4010,6 +4010,28 @@ fn sv06_errors(test: &str, edit: impl Fn(String) -> String) -> Vec<Diagnostic> {
     errors(test, &[("printer.kdl", &e)])
 }
 
+/// A switch endstop on an input the board wires to a driver's DIAG
+/// output with no jumper (the SV06 ACE's `X-DIAG`): a warning that says
+/// so, with no jumper to state.
+#[test]
+fn a_switch_on_a_wired_diag_input_warns_without_a_jumper() {
+    let t = sv06_text().replace(
+        "endstop stall=\"stepper-x\" threshold=95",
+        "endstop \"main:X-DIAG\" trigger=\"low\"",
+    );
+    assert_ne!(t, sv06_text());
+    let c = load("wired-diag", &[("printer.kdl", &t)]).unwrap();
+    let w = c
+        .warnings
+        .iter()
+        .find(|w| w.message.contains("DIAG output of stepper X"))
+        .expect("a warning on the shared DIAG");
+    assert!(w.message.contains("wired together on the board"), "{w:?}");
+    let help = w.help.as_deref().unwrap_or_default();
+    assert!(!help.contains("jumper"), "{help}");
+    assert!(help.contains("endstop stall="), "{help}");
+}
+
 /// Two Z motors (a gantry lifted at its ends): the SV06 ACE's `z-tilt`.
 #[test]
 fn two_motor_z_tilt_loads_and_its_rules() {
