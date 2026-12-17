@@ -1,103 +1,119 @@
 # 9. Host
 
-The host side is a set of library crates with one front end for a whole
-printer, `ks-printer`. It runs either as a long-lived daemon or as a
-one-shot command (`check`, `run`, `exec`), through the same core.
-`ks` is the daemon's client. `ks-device` is the device-level
-debug tool, which talks to one device without a printer config.
+This chapter explains the host side of Kiseki: the layers of library
+code between the device links and G-code, the machine and its states, the
+print-time queue, the clock model, print jobs, the daemon `ks-printer`
+with its API, and the front ends that talk to it. It ends with virtual
+time, which every host test runs in. Read
+[chapter 3](03-wire-protocol.md) for the wire protocol and
+[chapter 4](04-motion.md) for segments and the mirror first.
 
-Extensions are designed but not built
-([`docs/proposals/extensions-proposal.md`](../proposals/extensions-proposal.md)). The API
-tokens and the password of the TCP port are built
-(`crates/kiseki-printer/src/auth.rs`; [Access](../user/06-running-kiseki.md#access)). The object
-model is built ("State and sessions" below), except extensions
-publishing into it.
-
-The reference is [`docs/host-architecture.md`](../host-architecture.md).
+The reference for the machine layer is
+[`docs/host-architecture.md`](../host-architecture.md). How to run the
+programs is in the user guide, in
+[Running Kiseki](../user/06-running-kiseki.md).
+[Chapter 12](12-status.md) says which parts have run on a printer.
 
 ## Layers
 
+The host is a stack of library crates under one daemon, `ks-printer`.
+Every front end is a separate program and a client of the daemon's API.
+
 ```mermaid
 flowchart TB
-    CLI["ks-printer (daemon, one-shot),<br/>ks-device"]:::host
+    FE["ks, ks-tui, web app,<br/>ks-moonraker, ks monitor"]:::host
+    PR["kiseki-printer<br/>ks-printer: daemon, one-shot modes"]:::host
     GC["kiseki-gcode<br/>Interpreter, Job"]:::host
     MA["kiseki-machine<br/>Machine"]:::host
     HO["kiseki-host<br/>Client, Hub, ClockModel"]:::host
     LK["kiseki-link<br/>serial, CAN, in-memory"]:::wire
-    CF["kiseki-config<br/>PrinterConfig"]:::host
-    BD["kiseki-board<br/>Board"]:::host
-    CLI --> GC --> MA --> HO --> LK
-    CLI --> MA
+    CF["kiseki-config, kiseki-board"]:::host
+    FE -- "kiseki-api over a Unix socket or WebSocket" --> PR
+    PR --> GC --> MA --> HO --> LK
+    PR --> MA
     CF --> MA
-    BD --> CF
 ```
 
 | layer | responsibility | does not know about |
 |---|---|---|
-| `kiseki-link` | carrying datagrams over one transport | messages |
+| `kiseki-link` | carrying datagrams over one transport; one owner per device | messages |
 | `kiseki-host` | one device: requests and replies, events, its clock model, streaming, the mirror; the relay hub across devices; driver configuration | printers, axes, G-code |
-| `kiseki-board`, `kiseki-config` | files in, typed and validated configuration out; no device I/O | devices at run time |
-| `kiseki-machine` | the printer: bring-up, state, faults, kinematics, planning, homing, thermal control | G-code syntax |
-| `kiseki-gcode` | G-code words and modal state; print jobs | anything below `Machine` |
-| `kiseki-printer`, `kiseki-device`, `kiseki-cli` | argument parsing, printing, signals; the daemon's API, command queue, files and journal; the client of the API | |
+| `kiseki-board`, `kiseki-config` | files in, typed and validated configuration out | devices at run time |
+| `kiseki-machine` | the printer: bring-up, state, faults, kinematics, planning, homing, probing, thermal control | G-code syntax |
+| `kiseki-gcode` | G-code words and modal state; macros; print jobs | anything below `Machine` |
+| `kiseki-printer` | the daemon: the API, the command queue, files, the job journal, access control; the one-shot modes | how a client shows things |
+| `kiseki-api` | the API's wire types and their text rendering; no I/O | sockets |
+| front ends | showing state and sending requests | the machine |
+
+`kiseki-time` sits under all of them: every timestamp, sleep and
+blocking wait of host code goes through it ("Virtual time" below).
+`ks-device`, the device-level debug tool, uses `kiseki-host` directly
+and needs no printer config.
 
 Every G-code command maps to one or a few `Machine` calls. G-code is one
-front end of the core API, not a special path.
+front end of the machine's API, with no special path into it.
+
+### The G-code layer
 
 Modal state stays in the `Interpreter`: `G90`/`G91`, `M82`/`M83`, the
 G-code E position, the `G92` offsets and the firmware retraction state.
-The speed and flow factors and the live G-code offset are shared cells
-(`MotionFactors`, `GcodeOffset`) that the daemon session gives to the
-console interpreter and every job's; the interpreter reads them when it
-plans a move. The machine sees only ordinary moves. This
-state describes what has been queued, so the interpreter resets the parts
-that depend on queued motion whenever the machine drops its queue, which
-it detects through `Machine::motion_drops`.
+This state describes what has been queued. When the machine drops its
+queue, the interpreter resets the parts that depend on queued motion. It
+detects the drop through `Machine::motion_drops`.
 
-**Arcs.** `G2` and `G3` never reach the machine as arcs. The G-code layer
-(`crates/kiseki-gcode/src/arc.rs`) cuts each arc into chords of equal
-angle: as few as keep every chord within 0.01 mm of the true arc, and at
-most 1024. The last chord ends exactly on the commanded point.
+Two values are shared across every G-code stream of a daemon session:
+the speed and flow factors (`MotionFactors`) and the live G-code offset
+(`GcodeOffset`). Each is a cell that the session gives to the console's
+interpreter and to every job's. The interpreter reads the cells when it
+plans a move, so a change applies from the next move; moves already
+queued keep their values. The machine sees only ordinary moves. A job
+resets the factors to 100 % at its start and at its end. The live offset
+(`SET_GCODE_OFFSET`) is separate from `G92`; the interpreter adds it to
+every move target before bed-mesh compensation.
+
+**Arcs.** `G2` and `G3` never reach the machine as arcs. The G-code
+layer (`crates/kiseki-gcode/src/arc.rs`) cuts each arc into chords of
+equal angle: as few as keep every chord within 0.01 mm of the true arc,
+and at most 1024. The last chord ends exactly on the commanded point.
 
 * `Interpreter::arc_begin` checks everything it can before anything
-  moves: that X and Y are homed, the geometry, and that every chord end is
-  inside the axis limits. A malformed arc therefore queues nothing and
+  moves: that X and Y are homed, the geometry, and that every chord's end
+  is inside the axis limits. A malformed arc therefore queues nothing and
   changes no modal state.
 * `Interpreter::arc_step` queues one chord through the same code path as
-  a `G1`, so `G92`, `M220`/`M221`, the limits and the cold-extrusion guard
-  apply unchanged. E is shared out by chord length, and Z changes linearly
-  along the arc.
+  a `G1`, so `G92`, `M220`/`M221`, the limits and the cold-extrusion
+  guard apply unchanged. E is shared out by chord length, and Z changes
+  linearly along the arc.
 * The job runner steps an arc itself and serves cancel, pause and console
-  lines between chords. A long arc therefore does not hold up job control.
+  lines between chords, so a long arc does not hold up job control.
 
 ## Configuration
 
-A printer config (KDL, `kiseki-config`) names devices, each with a board file
-and a link, and describes steppers, kinematics, axes with endstops and
-homing, the extruder, heaters, fans, the probe, Z tilt and bed mesh. Resources
-are named as `device:resource` (`main:X-STOP`, `tool:Probe.1`); the loader
-resolves each against the board file and reports errors with file, line,
-column and a did-you-mean suggestion (`kiseki-kdl`).
+A printer config (KDL, `kiseki-config`) names devices, each with a board
+file and a link, and describes the steppers, the kinematics, the axes with
+their endstops and homing, the extruder, heaters, fans, the probe, Z tilt
+and the bed mesh. Resources are named `device:resource` (`main:X-STOP`,
+`tool:Probe.1`). The loader resolves each name against the board file and
+reports errors with file, line, column and a did-you-mean suggestion
+(`kiseki-kdl`).
 
-A board file (`kiseki-board`) describes one board: MCU, flash, bootloader,
-links, steppers and their drivers, heaters, fans, thermistors, inputs,
-headers and jumpers. It is used twice: by the firmware build, which
-generates the pin tables from it, and by the host, which resolves config
-names against it.
+A board file (`kiseki-board`) describes one board: the MCU, flash,
+bootloader, links, steppers and their drivers, heaters, fans,
+thermistors, inputs, headers and jumpers. It is used twice. The firmware
+build generates its pin tables from it, and the host resolves config names
+against it.
 
-A hash ties the two uses together. The device reports the *build hash* it
-was built with: the board file's hash, the name of the chosen link and the
-image's firmware options. The host computes the same hash from the config
-and refuses a mismatch.
+A hash ties the two uses together. The device reports the *build hash*
+it was built with: the hash of the board file, the name of the chosen
+link and the image's firmware options. The host computes the same hash
+from the config and refuses a mismatch.
 
-Formats: [`docs/config.md`](../config.md),
-[`docs/board-definition.md`](../board-definition.md). The user guide has a
-worked example.
+The formats are in [`docs/config.md`](../config.md) and
+[`docs/board-definition.md`](../board-definition.md).
 
 ## The machine state machine
 
-Code: [`crates/kiseki-machine/src/machine.rs`](../../crates/kiseki-machine/src/machine.rs)
-`State`, `Machine`.
+Code: `crates/kiseki-machine/src/machine.rs` (`State`, `Machine`).
 
 ```mermaid
 stateDiagram-v2
@@ -112,70 +128,85 @@ stateDiagram-v2
     Shutdown --> [*]
 ```
 
-The diagram shows the main path. A fault can also occur in `Connected` and
-`Configured`; `recover` returns to `Ready`, `Configured` or `Connected`
-depending on what the devices still hold; `shutdown` is possible from any
-state.
+The diagram shows the main path. A fault can also occur in `Connected`
+and `Configured`. `recover` returns to `Ready`, `Configured` or
+`Connected`, depending on what the devices still hold. `shutdown` is
+possible from any state.
 
 | transition | what happens |
 |---|---|
-| open links (`open_links`) | every device of the config claimed first (one exclusive lock per device, below); serial ports opened by path or by USB device id; on each CAN interface the discovery procedure assigns node ids and matches the configured device ids |
-| `connect` | every link goes behind one relay hub; identify and describe; checks against the config: device id, **device build hash**, link kind, every used motor and input exists, queue depth, each stepper's driver; clocks synchronised |
-| `configure` | any motor left enabled by an earlier session is released; every TMC2209 is configured and verified from the config, then marked configured on its device |
-| `enable` | every configured motor energised; wait for the settle time |
-| `disable` | all released; homing is lost, because released motors can be moved by hand |
-| any fault | halt every reachable device, heaters to 0, homing lost, state `Faulted(reason)`. Drivers keep their enable state |
-| `recover` | clear every device's fault, re-read every motor's position, and return to `Ready` (motors still enabled), `Configured` (released) or `Connected` (a driver lost its configuration); homing stays lost |
-| `shutdown` | halt and release everything; final (`Shutdown` can be entered from any state) |
+| open links (`open_links`) | every device of the config is claimed first (one lock per device, below); serial ports are opened by path or by USB device id; on each CAN interface, discovery assigns node ids and matches the configured device ids |
+| `connect` | every link goes behind one relay hub; each device is identified and described and checked against the config: device id, build hash, link kind, every used motor and input, queue depth, each stepper's driver; clocks are synchronised and the background clock service starts |
+| `configure` | any motor left enabled by an earlier session is released; every driver with a register bus (TMC2209 on UART, TMC5160 on SPI) is configured and verified from the config, then marked configured on its device |
+| `enable` | every configured motor is energised; the machine waits the settle time |
+| `disable` | every motor is released; homing is lost, because released motors can be moved by hand |
+| any fault | every reachable device is halted, heaters go to 0, homing is lost; the state becomes `Faulted(reason)`; drivers keep their enable state |
+| `recover` | every device's fault is cleared and every motor's position re-read; the state returns to `Ready` (motors still enabled), `Configured` (released) or `Connected` (a driver lost its configuration); homing stays lost |
+| `shutdown` | everything is halted and released; final |
 
-If a bring-up fails after the first device has answered, every device
-that was started is made safe before the error is returned: halted,
-heaters off, motors released.
+Inputs, heaters, fans and the probe are also configured on the devices
+during bring-up. If a bring-up fails after the first device has answered,
+every device that was started is made safe before the error is returned:
+halted, heaters off, motors released.
 
 **One owner per device.** Every host open of a device first takes an
 exclusive lock (`kiseki_link::owner`): a non-blocking `flock` on a lock
 file per device node, USB identity, CAN interface and CAN id. The lock
 files are in `$KISEKI_LOCK_DIR`, or `/run/lock/kiseki` for root, or
-`$XDG_RUNTIME_DIR/kiseki`. All devices of a config are claimed before any
-is opened. A second daemon or `ks-device` is refused before it sends a
-byte. The kernel drops the lock when the owner exits, so there are no
-stale locks to clean up.
+`$XDG_RUNTIME_DIR/kiseki`. All devices of a config are claimed before
+any is opened. A second daemon or `ks-device` is refused before it sends
+a byte. The kernel drops the lock when its owner exits, so no stale lock
+is ever left behind.
 
-**Liveness.** Each device halts and releases its drivers when its
-host-loss timer runs out ([chapter 3](03-wire-protocol.md)). The machine
-keeps the timer running with the lifeline `kiseki/host/alive`, which its
-background clock exchanges use, and sends one at least every 250 ms during
-long waits. Reads never restart the timer, so a monitoring tool cannot
-keep a dead host's motors energised.
+**Liveness.** Each device halts when its host-loss timer runs out
+([chapter 3](03-wire-protocol.md)). The machine keeps the timer running
+with the lifeline `kiseki/host/alive`, which its background clock
+exchanges carry, and sends one at least every 250 ms during long waits.
+Reads never restart the timer, so a monitoring tool cannot keep a dead
+host's motors energised.
 
-Input pulls, heaters, fans and the probe are also configured on the devices
-during bring-up. Moves and homing need `Ready`. A move refuses unhomed axes and targets
-outside the axis limits.
-
-The exception is a force-move (`Machine::force_move`, G-code
-`FORCE_MOVE`): a relative X/Y/Z move, homed or not, with no limit check,
-which unhomes every axis it moves. It is how Z is brought down to the bed
-for eddy calibration.
+**Moves.** Moves and homing need `Ready`. A move refuses an unhomed axis
+and a target outside the axis limits. The exception is a *force-move*
+(`Machine::force_move`, G-code `FORCE_MOVE`): a relative X/Y/Z move,
+homed or not, with no limit check, which unhomes every axis it moves. It
+is how Z is brought down to the bed for the eddy calibration.
 
 Toolhead velocity and acceleration can be lowered at run time for later
-moves (`Machine::set_toolhead_limits`, G-code `SET_VELOCITY_LIMIT`), up to
-the config's values. Homing, probing and other moves that the machine
-makes by itself always use the config's values.
+moves (`Machine::set_toolhead_limits`, G-code `SET_VELOCITY_LIMIT`), up
+to the config's values. Homing, probing and every other move that the
+machine makes by itself use the config's values.
 
-**Refused versus faulted.** Anything that can be decided before the first
+**Refused or faulted.** Anything that can be decided before the first
 segment is sent is a *refusal* (`MachineError::Refused`, `OutOfLimits`,
-`NotHomed`, ...): nothing was sent and state is unchanged. Anything that goes
-wrong after that is a *fault*: a device fault event, a failed link, a device
-that stops answering, a position that does not match the mirror. The policy
-is the simplest safe one: halt everything.
+`NotHomed` and others): nothing was sent and the state is unchanged.
+Anything that goes wrong after that is a *fault*: a device fault event, a
+failed link, a device that stops answering, a position that does not
+match the mirror. The policy is the simplest safe one: halt everything.
 
 While `Faulted`, a timer releases the drivers after
-`faulted-release-timeout` (10 minutes by default), so a machine left faulted
-does not hold current forever.
+`faulted-release-timeout` (10 minutes by default), so a machine left
+faulted does not hold current forever.
+
+### The machine's threads
+
+A `Machine` runs these threads of its own:
+
+| thread | does |
+|---|---|
+| `machine-motion` | the motion side of the print-time queue: planning, committing, streaming segments |
+| `machine-service` | every 20 ms while no operation holds the machine: keeps the clock models fresh, notices device faults and lost links |
+| `kiseki-rxN`, `kiseki-txN` | the relay hub's reader and priority writer for link N ([chapter 8](08-triggered-stops.md)) |
+| `kiseki-telemetry` | the telemetry sampler, unless telemetry is off ("Telemetry and the monitor" below) |
+
+The machine's state is behind a `kiseki_time::Lock`. A long operation,
+such as a homing, holds it and services the devices itself. Code that
+must not wait for it (the daemon's publisher, the service thread) uses
+`try_lock`. Heater duty is sent only while the motion and service
+threads are alive ([chapter 7](07-thermal.md)).
 
 ## The print-time queue
 
-Code: [`crates/kiseki-machine/src/queue.rs`](../../crates/kiseki-machine/src/queue.rs).
+Code: `crates/kiseki-machine/src/queue.rs`.
 
 Two threads split the work at the planner.
 
@@ -190,52 +221,56 @@ flowchart TB
     Q1 --> P --> W --> C --> S --> D
 ```
 
-* The **command thread** reads G-code and calls `queue_move`, `queue_dwell`
-  and `queue_action`. Those return at once unless too much is pending (64
-  items or 250 ms of motion, `PENDING_AHEAD`).
-* The **motion thread** keeps a **window** of moves (at most 1024 moves or
-  2 s of planned motion, `MAX_PLANNED_AHEAD`) that it re-plans as moves
-  arrive. A move is **committed**, meaning its segments are generated and
-  queued for sending, once it starts less than the **horizon** (250 ms) ahead
-  of print time. Later moves stay re-plannable.
-* A **run** is one stream per motor on every device, from rest to rest,
-  started at one host instant with a lead of 100 ms or more. Motors that do
-  not move get hold segments so every device stays in step.
+* The *command thread* (the caller: the daemon's command thread, a job)
+  reads G-code and calls `queue_move`, `queue_dwell` and `queue_action`.
+  These return at once unless too much is pending: 64 items or 250 ms of
+  motion (`PENDING_AHEAD`).
+* The *motion thread* keeps a *window* of moves, at most 1024 moves or
+  2 s of planned motion (`MAX_PLANNED_AHEAD`), which it re-plans as moves
+  arrive. A move is *committed* once it starts less than the *horizon*
+  (250 ms) ahead of print time: its segments are generated and queued for
+  sending. Later moves stay re-plannable.
+* A *run* is one stream per motor on every device, from rest to rest,
+  started at one host instant with a lead of 100 ms or more. Motors that
+  do not move get hold segments, so every device stays in step.
 
-**The no-underrun invariant.** The window always ends at rest, and appending
-moves only raises speed limits, so every committed prefix leads to rest. A
-healthy host therefore only has to keep each device queue fed. If input
-pauses, the queued path runs out at rest and the streams end cleanly; the
-next move starts a new run.
+**No underrun.** The window always ends at rest, and appending moves
+only raises speed limits, so every committed prefix leads to rest. A
+healthy host therefore only has to keep each device's queue fed. If
+input pauses, the queued path runs out at rest and the streams end
+cleanly; the next move starts a new run.
 
-**Queue-time guarantee.** The margin that matters is how much motion each
-device still holds. The planner merges segments, emits them ahead of time,
-and where a device's queue could not hold 100 ms of motion
-(`QueueOptions::min_queue_time`) at the current segment density it lowers the
-path speed. `MotionStats` records the least queued motion per device; `ks-printer exec --file --stats` and
-`ks batch --stats` print it after a run.
+**Queued time.** The margin that matters is how much motion each device
+still holds. The planner merges segments and sends them ahead of time.
+Where a device's queue could not hold 100 ms of motion
+(`QueueOptions::min_queue_time`) at the current segment density, it
+lowers the path speed. `MotionStats` records the least queued motion per
+device; `ks-printer exec --file --stats` and `ks batch --stats` print it
+after a run.
 
 **Flush points.** `wait_idle` (G-code `M400`), `home`, `move_to` and
 `disable` wait for the queue to run out first.
 
-**Print-time actions.** `queue_action(lead, f)` runs a closure on the motion
-thread at the print time of its place in the queue. Heater and fan commands
-in G-code (`M104`, `M140`, `M106`, `M107`) use it, so they take effect at
-their point in the print and not when the line was read.
+**Print-time actions.** `queue_action(lead, f)` runs a closure on the
+motion thread at the print time of its place in the queue. Heater and fan
+commands in G-code (`M104`, `M140`, `M106`, `M107`) use it, so they take
+effect at their point in the print, not when the line was read.
 
 **Stops.** A fault drops everything queued. A requested stop
-(`Machine::stop_motion`, used by job cancel) is not a fault: the window is
-cut to the shortest stop along the path and the machine stays `Ready` and
-homed.
+(`Machine::stop_motion`, used by job cancel) is not a fault. The motion
+already committed still runs, the window is replaced by the shortest stop
+along the queued path, and the machine stays `Ready` and homed. Actions
+not yet fired are dropped with the motion. Because committed moves run
+whole, a stop during a long, slow move can take a while. The emergency
+stop, `Machine::halt`, is the one that halts at once.
 
-**Cold extrusion.** A real machine refuses to extrude unless the tool heater
-is above its minimum extrusion temperature (`ExtrusionGuard`); simulated
-printers allow it.
+**Cold extrusion.** A real machine refuses to extrude while the tool
+heater is below its minimum extrusion temperature (`ExtrusionGuard`).
+Simulated printers allow it.
 
 ## The clock model
 
-Code: [`crates/kiseki-host/src/clock.rs`](../../crates/kiseki-host/src/clock.rs)
-`ClockModel`, `TickExtender`.
+Code: `crates/kiseki-host/src/clock.rs` (`ClockModel`, `TickExtender`).
 
 Each `kiseki/clock` exchange gives a send time, the device's tick and a
 receive time. The midpoint is taken as the host time of the reading.
@@ -246,27 +281,27 @@ shortest round trips. A reply that waited for a USB poll frame has a late
 midpoint, so slow samples are left out.
 
 `uncertainty(at)` is a high-confidence bound on the model's error at a
-given instant. It grows with the distance from the sampled interval, which
-is why a triggered move takes extra samples after the trigger. When the
-samples stop following one line, for example after a step in the rate, the
-model restarts the fit from the recent samples.
+given instant. It grows with the distance from the sampled interval,
+which is why a triggered move takes extra samples after the trigger.
+When the samples stop following one line, for example after a step in
+the rate, the model restarts the fit from the recent samples.
 
-The model cannot see a constant asymmetry between the two directions of a
-link. "Clock maintenance" in `docs/host-architecture.md` lists everything
-the model rests on.
+The model cannot see a constant asymmetry between the two directions of
+a link. "Clock maintenance" in `docs/host-architecture.md` lists
+everything the model rests on.
 
 Device ticks are 32 bits on the wire and wrap, every 537 s at 8 MHz.
 `TickExtender` widens them to 64 bits. After a long gap without samples
 the model drops its old samples and starts over.
 
 The machine samples every device's clock in the background. The queue
-takes its samples asynchronously, so a slow link never delays the feeding
-of another device.
+takes its samples asynchronously, so a slow link never delays feeding
+another device.
 
 ## Print jobs
 
-Code: [`crates/kiseki-gcode/src/job.rs`](../../crates/kiseki-gcode/src/job.rs)
-`Job`, `JobHandle`, `JobState`, `JobStatus`.
+Code: `crates/kiseki-gcode/src/job.rs` (`Job`, `JobHandle`, `JobState`,
+`JobStatus`).
 
 A job is a loop over the `Interpreter` with a state machine around it.
 
@@ -290,333 +325,566 @@ stateDiagram-v2
 signal handler can use it. The runner looks at the flags between lines,
 between the steps of a macro and between the chords of an arc.
 
-* **Pause** stops reading lines; queued motion runs to its end at rest;
-  heaters keep their targets. There is no park move or retract.
-* **Cancel** stops motion along the path (`stop_motion`), turns heaters and
-  free fans off, leaves the machine `Ready` and homed.
-* **Progress** distinguishes what has been *read* from what has *executed*:
-  markers queued as print-time actions report execution.
+* **Pause** stops reading lines. Queued motion runs to its end at rest,
+  and heaters keep their targets. There is no park move or retract.
+* **Cancel** stops motion along the path (`stop_motion`), turns heaters
+  and unbound fans off, and leaves the machine `Ready` and homed.
+* **Progress** distinguishes what has been read from what has executed.
+  Markers queued as print-time actions report execution.
 
-## Telemetry and the monitor
-
-Code: [`crates/kiseki-machine/src/telemetry.rs`](../../crates/kiseki-machine/src/telemetry.rs)
-(the tap), [`crates/kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs)
-(record types), [`crates/kiseki-monitor`](../../crates/kiseki-monitor/src/lib.rs)
-(history, feed, recordings), [`crates/kiseki-printer/src/monitor.rs`](../../crates/kiseki-printer/src/monitor.rs)
-(the feed in the daemon), [`crates/kiseki-cli/src/monitor_cmd.rs`](../../crates/kiseki-cli/src/monitor_cmd.rs).
-
-The **tap** is a sampler thread inside the host that hands newline-delimited
-JSON lines to an in-process sink: a `hello` record, then a `snap` 20 times a
-second and derived `event`s. Without telemetry (`--no-telemetry`, a one-shot
-without `--telemetry`) nothing is constructed, and with no sink attached
-nothing is sampled. It is a diagnostic stream, not the host's public API.
-
-The sink's reader is the **feed** inside the daemon process: a thread keeps
-the history (a byte budget) and the daemon's TCP port serves it at
-`/monitor/ws` and `/monitor/history`, with its panics contained. The
-crate `kiseki-monitor` is the library of it; it shares only the record types
-with the host. `ks monitor` is the terminal UI and recorder
-(a WebSocket client of that port), and `ks-printer replay` serves a
-recording with the same feed code and the built `web/` front end.
-
-Reference: [`docs/monitor.md`](../monitor.md).
+A job also takes console lines while it runs (`JobHandle::inject`; see
+"Console lines during a print" below).
 
 ## The daemon
 
-Code: [`crates/kiseki-printer`](../../crates/kiseki-printer/src/core.rs),
-[`crates/kiseki-api`](../../crates/kiseki-api/src/lib.rs),
-[`crates/kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs).
+Code: `crates/kiseki-printer` (the core in `core.rs`, the sockets in
+`server.rs`), `crates/kiseki-api` (the wire types),
+`crates/kiseki-httpd` (HTTP and the WebSocket upgrade).
 
-`ks-printer` wraps the layers above in a long-running process. It owns
-one `Machine`, the console's `Interpreter` and the running `Job`, and
-serves a JSON API to several clients. It adds no motion, thermal or
-protocol behaviour of its own.
+`ks-printer serve` wraps the layers above in a long-running process. It
+owns one `Machine`, the console's `Interpreter` and the running `Job`,
+and serves a JSON API to any number of clients. It adds no motion,
+thermal or protocol behaviour of its own.
 
-```mermaid
-flowchart LR
-    cli["ks<br>(client, console)"] -- "Unix socket, JSON lines" --> srv
-    oneshot["one-shot run / exec<br>(oneshot.rs)"] -- "LocalClient" --> intake
-    web["web #/control"] -- "WebSocket /api/ws" --> srv
-    srv["server threads<br>(real time)"] -- "inbox" --> intake
-    intake["intake<br>reads, estop,<br>job pause/resume/cancel"] -- "queue (64)" --> command
-    command["command thread<br>console, typed calls, Job::run"] --> machine["Machine"]
-    intake -- "halt" --> machine
-    publisher["publisher<br>state document, events"] --> machine
-    publisher -- "topics" --> srv
-    intake -- "files queue (64)" --> files["files thread<br>list, delete"]
-    command -- "newest record" --> journal["journal writer<br>job.json"]
-    intake -- "console line<br>(job running)" --> command
+### The API
+
+The API is one JSON message per line on a Unix socket (by default
+`$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600), and one message per text
+frame on a WebSocket at `/api/ws` on the TCP port (by default
+`127.0.0.1:8780`). The same port serves the web app's files, uploads and
+the monitor feed.
+
+```text
+server, on connect:  {"type":"hello","api":0,"daemon":"0.1.0","printer":"trident",...}
+request:             {"id":7,"method":"gcode.run","params":{"line":"G28 X"}}
+response:            {"id":7,"result":{"output":["..."]}}
+                     {"id":7,"error":{"code":"state","message":"printing","summary":"printing"}}
+notification:        {"topic":"event","data":{...}}
 ```
+
+`kiseki_api::METHODS` lists every method with its *class*, which says
+how the daemon serves it (`kiseki_api::Class`):
+
+| class | served by | examples |
+|---|---|---|
+| `read` | the intake, from the published state | `state.get`, `objects.get`, `files.list`, `log.get` |
+| `queued` | the command thread, one at a time, in order for all clients | `gcode.run`, `machine.home`, `job.start`, `config.reload`, `heater.off_all` |
+| `immediate` | the intake, at once, never behind the queue | `estop`, `job.pause`, `job.resume`, `job.cancel`, `machine.abort`, `queue.clear`, `files.delete` |
+| `action` | the intake and the actions thread, apart from every G-code stream | `heater.set_target`, `fan.set`, `factors.set`, `gcode_offset.set` |
+
+Notifications come on four topics: `event`, `console`, `job` and
+`objects`. A new subscriber to `event` or `console` first receives the
+kept log of that topic. Error codes are a closed set
+(`kiseki_api::ErrorCode`) that clients branch on.
 
 ### Threads
 
-The core (`core.rs`) takes time and blocks only through `kiseki-time`, so
-it runs in virtual time in the tests. It has five threads:
+```mermaid
+flowchart LR
+    C["clients"]:::host
+    SRV["server threads<br/>(real time)"]:::host
+    IN["intake"]:::host
+    CMD["command"]:::host
+    ACT["actions"]:::host
+    FIL["files"]:::host
+    J["journal writer"]:::host
+    PUB["publisher"]:::host
+    M["Machine"]:::host
+    FEED["monitor feed"]:::host
+    C -- "Unix socket,<br/>WebSocket" --> SRV
+    SRV -- "inbox" --> IN
+    IN -- "queue (64)" --> CMD
+    IN -- "output actions" --> ACT
+    IN -- "list, delete" --> FIL
+    IN -- "estop: halt" --> M
+    CMD --> M
+    ACT --> M
+    CMD -- "job record" --> J
+    PUB -.->|try_status| M
+    PUB -- "objects, events" --> SRV
+    M -- "telemetry" --> FEED
+    FEED --> SRV
+```
+
+The core (`core.rs`) takes time and blocks only through `kiseki-time`,
+so the tests run it in virtual time. Its threads are:
 
 | thread | does |
 |---|---|
-| command | Everything that changes the machine: console lines, typed calls and the print job, one at a time. |
-| intake | Takes requests from the server. Answers reads and the immediate commands itself and queues the rest for the command thread. |
-| publisher | Rebuilds the object model and the state document (a view of the model) and pushes them, as deltas and as the document, and the events to subscribers. |
-| files | Lists and deletes files, so that directory I/O never sits in front of an emergency stop. |
-| journal writer | Writes the job journal to disk. |
+| `daemon-command` | Brings the session up, then runs everything that changes the machine, one command at a time: console lines, typed calls and the print job. Every blocking machine call happens here. |
+| `daemon-intake` | Takes requests from the inbox. Answers reads, runs the immediate methods, hands actions to the actions thread, and puts the rest on the command queue. |
+| `daemon-actions` | Applies output actions (`heater.set_target`, `fan.set`) one at a time. |
+| `daemon-publisher` | Every 250 ms and after every command: one look at the machine if its lock is free, the object model and the state document rebuilt, events derived, each subscriber's delta sent. |
+| `daemon-files` | Lists and deletes files, so that directory I/O never sits in front of an emergency stop. |
+| `daemon-journal` | Writes the job journal to disk. |
 
-The server (`server.rs`) is the one module that uses real sockets. Its
-threads never touch the machine. They push requests into an inbox that the
-intake reads.
+The rest of the process runs in real time, outside any virtual world:
 
-### Commands
+| thread | does |
+|---|---|
+| `api-unix`, `api-http` | accept connections on the Unix socket and the TCP port |
+| `api-unix-conn`, `api-unix-write` | read and write one Unix-socket connection |
+| `api-http-conn` | one HTTP request or WebSocket connection, uploads included |
+| `api-tokens` | watches the token file ("Access control" below) |
+| `monitor-feed` | keeps the telemetry history and fans records out to monitor clients |
+| `signals` | turns signals into requests |
+| `fatal-watch` | halts the machine and exits when any thread of the process fails |
 
-**One queue.** Everything that changes the machine runs on the command
-thread, one command at a time, so all clients share one modal G-code
-state. A print job occupies the command thread, and other queued commands
-are refused meanwhile.
+The server's threads never touch the machine. They push requests into the
+intake's inbox, and the core hands them messages through each
+connection's bounded outbox, which never blocks the core. A newer
+`objects` delta is merged into one still queued, and a client more than
+1 MiB behind is disconnected. At most 64 connections are served at once.
 
-**Immediate commands.** The emergency stop and job pause, resume and
-cancel are handled by the intake and never wait for the queue.
+### Commands and the queue
 
-**The emergency stop is a latch.** The stop is `Machine::halt`: heaters
-off, every device halted, the machine `Faulted`, motors kept enabled. It
-always halts, cancels every queued command, and stays set until a
-`machine.recover` that was requested after it has succeeded. The latch is
-kept on disk and spans sessions and restarts. A machine that appears while
-the latch is set is halted at once. A recover that was already on its way,
-or an `M999` in a job file, cannot undo a stop.
+Everything that changes the machine runs on the command thread, one
+command at a time, so all clients share one modal G-code state. The queue
+holds 64 commands; one more is refused `busy`. A print job occupies the
+command thread until it ends, and other queued commands are refused
+meanwhile.
 
-**Console lines during a job.** While a job runs, the command thread is
-inside `Job::run`, so a `gcode.run` request cannot use the queue. The
-intake hands the line to the job's console inbox (`JobHandle::inject`).
-The runner executes waiting lines whenever it checks its flags, under an
-allow-list: heater and fan changes, reports, the speed and flow factors,
-the live offset and a few others. Anything that moves, changes modal state
-or waits is refused.
+`machine.abort` ends the running console command without setting the
+emergency-stop latch, and is refused during a job. `queue.clear` drops
+the commands that are waiting. `machine.skip_dwell` ends a dwell being
+waited out and touches nothing else.
 
-**Abort and clear.** `machine.abort` ends the running console command
-without setting the latch and is refused during a job. `queue.clear` drops
-the commands that are waiting.
+### The emergency stop
 
-### State and sessions
+`estop` is served on the intake and never waits for the queue. In order,
+it:
 
-**State.** Everything published is an **object model**: one object per
-configured thing (`heaters.bed`, `fans.part`, `toolheads.t0`, ...) plus
-singletons (`daemon`, `machine`, `motion`, `toolhead`, `job`, ...), each
-of a kind with a fixed set of fields
-([`docs/proposals/api-object-model-proposal.md`](../proposals/api-object-model-proposal.md)).
-The kinds are structs in `kiseki-api` (`objects.rs`); the model is built
-from the publisher's look by one builder per kind (`model.rs`) at least
-every 250 ms and after every command. The typed state document is a view
-of the model (`Model::state_doc`), answered by `state.get`; there is no
-`state` topic any more (subscribing to it is refused like an unknown
-topic). `objects.get` reads any subset by id and field
-path; `objects.subscribe` sends the full values once and then per
-connection only what changed (topic `objects`), never for diagnostic
-fields alone, and queued before the answer to the command that caused it. The
-web pages (`web/src/lib/api/objects.ts`) and `ks`
+1. sets the *latch* before anything that can wait;
+2. closes an open eddy calibration session;
+3. refuses every queued command, each with its own answer;
+4. calls `Machine::halt`: heaters off, every device halted, the machine
+   `Faulted`, motors kept enabled.
+
+The latch stays set until a `machine.recover` requested after the stop
+has succeeded. While it is set, nothing but `machine.recover` is queued,
+the machine refuses every other recover (an `M999` in a job file, say),
+and a machine that appears at bring-up is halted at once. The latch is
+kept on disk (`estop-latched` in the printer's state directory), so it
+spans restarts. SIGUSR1 is an emergency stop too.
+
+### Console lines during a print
+
+While a job runs, the command thread is inside `Job::run`, so a
+`gcode.run` request cannot use the queue. The intake hands the line to the
+job's console inbox (`JobHandle::inject`). The runner executes waiting
+lines whenever it looks at its flags: between file lines, macro steps and
+arc chords, and while pausing, paused or waiting for a heater.
+
+An allow-list decides what such a line may do (`console_command` in
+`job.rs`): heater and fan changes, which take effect at once instead of
+at their print time; reports; the speed and flow factors; LEDs; the live
+G-code offset; and excluding an object. A heater target below the
+extrusion minimum is refused while the job prints. Anything that moves,
+changes modal state or waits is refused.
+
+### Control page methods
+
+A few methods exist for the web app's control page and act outside
+every G-code stream. The design is in
+[`docs/proposals/explicit-actions-proposal.md`](../proposals/explicit-actions-proposal.md).
+
+**Output actions.** `heater.set_target` and `fan.set` are refused at the
+intake by state, from the published state alone, never the machine lock:
+when the stop latch is set, when the machine is faulted, and in any state
+but idle, printing or paused. The intake then checks the name and the
+range against the config and hands the action to the actions thread,
+together with the stop and recover counters as they are now. The actions
+thread calls `Machine::set_temperature_action` or `set_fan_action`.
+Under one hold of the machine lock, these check the limits, then whether
+a stop or recover has come since the intake took the action, then the
+machine's thermal state, then that no calibration drives the heater, and
+only then set the output. An action overtaken by an emergency stop is
+answered as dropped. While something runs, a target may not be taken
+from at or above the heater's extrusion minimum to below it.
+
+Each action writes a `console` entry (`fan.set part 0.50`) and, when it
+changed something, an `info` event.
+
+**Cells.** `factors.set` (speed and flow, percent, 1 to 1000) and
+`gcode_offset.set` and `gcode_offset.adjust` write the session's shared
+cells directly on the intake, in every state. The interpreter of the
+console or the job reads them at its next planned move.
+
+**`machine.jog`** is queued. On the command thread it adds the distances
+to the queued pose and makes one `Machine::queue_move`, which refuses an
+unhomed axis, a target outside the limits and a cold extrusion. It then
+waits for the move to finish. It bypasses the console interpreter, so the
+console's `G90`/`G91`, its E position and its offsets are untouched, and
+no G-code offset applies.
+
+**`heater.off_all`** is a convenience, not a safety stop; `estop` is the
+safety stop. It is queued, so heater changes queued before it run first.
+The intake accepts it only while the printer is idle: a machine in
+`Connected`, `Configured` or `Ready`, no job, no latch, no eddy session,
+and nothing running on the command thread. The command thread checks
+again, since a command queued before it may have changed things. If the
+printer is still idle, it turns every heater off
+(`Machine::turn_off_heaters`). If not, it faults the machine with the
+reason, which turns every heater off as every fault does.
+
+### The object model
+
+Everything the daemon publishes is an *object model*: one object per
+configured thing (`heaters.bed`, `fans.part`, `toolheads.t0`, ...) and
+singletons (`daemon`, `machine`, `motion`, `toolhead`, `job`, `factors`,
+...). Each object is of a *kind* with a fixed set of fields. The kinds are
+structs in `kiseki_api::objects`; the publisher builds the model from its
+look at the machine with one builder per kind (`kiseki-printer`,
+`model.rs`). The design is in
+[`docs/proposals/api-object-model-proposal.md`](../proposals/api-object-model-proposal.md).
+
+* `objects.get` reads any subset by id and field path.
+* `objects.subscribe` sends the full values once, then per connection
+  only what changed, on the topic `objects`. A delta caused by a command
+  is queued before the answer to that command.
+* `objects.schema` describes every field with its type, unit and class,
+  derived from the Rust types with `schemars`.
+* `state.get` answers the typed *state document*, a view of the model
+  (`Model::state_doc`).
+
+Each field has a class (`FieldClass`). A `diagnostic` field never causes
+a delta by itself; it travels when something else changed.
+
+The web app (`web/src/lib/api/objects.ts`) and `ks`
 (`kiseki_api::objects::Mirror`) keep a copy from the subscribe answer and
-the deltas; `ks` prints the state document built from its copy.
-`objects.schema` describes every field with type, unit and class, derived
-from the Rust types with `schemars`. Events, the shared console and job
-progress are further topics. The publisher never waits for the machine
-lock (`Machine::try_status`, which also returns the limits in force and
-the input shapers). During a long operation such as a homing approach the
-model still advances, and `machine.age_s` (the document's
-`machine_age_s`) gives the age of its machine part.
+the deltas. `ks status` prints the state document built from its copy.
 
-**Sessions.** The command thread brings the machine up through a *link
-source*, either simulated or real. With no session it tries again every
-2 s. After a fault or a lost link it waits for an explicit
-`session.reconnect`, which shuts the machine down, with motors released,
-and brings up a new one.
+The publisher never waits for the machine lock (`Machine::try_status`).
+During a long operation such as a homing approach the model still
+advances, and `machine.age_s` gives the age of its machine part.
 
-**Reload.** `config.reload`, or SIGHUP, runs on the command thread. An
-unchanged file does nothing, a broken file changes nothing, and a changed
-file ends the session through the reconnect path and starts a new one with
-the new config.
+### Diagnostics
 
-**Eddy calibration** (`eddy.rs`). `eddy.start`, `eddy.status`,
-`eddy.accept` and `eddy.abort` run a calibration session. During a session
-the machine layer refuses X/Y motion, and Z is brought to the bed with
-`machine.force_move`.
+The `diagnostics` object (`kiseki_api::Diagnostics`) carries per-device
+link and clock figures, per-heater and per-motor figures, background
+clock samples, the toolhead in the motor frame, the mesh correction
+where the toolhead stands, and under `--sim` the simulator's own
+figures. Its fields are all of the class `diagnostic`, so they are
+refreshed with every look at the machine but never send a delta on their
+own.
 
-**The live G-code offset.** `SET_GCODE_OFFSET` and the immediate
-`gcode_offset.set` and `gcode_offset.adjust` requests keep one user offset
-per daemon session, separate from `G92`. The G-code layer adds it to every
-move target, before bed-mesh compensation.
+The event log (`log.get`, and the `event` topic) keeps the last 500
+events. Deeper figures, at 20 samples a second, come from the telemetry
+tap and the monitor feed ("Telemetry and the monitor" below).
 
-**Speed and flow factors** (K-685,
-[`docs/proposals/explicit-actions-proposal.md`](../proposals/explicit-actions-proposal.md)
-"As built: slice 2"). `kiseki_gcode::MotionFactors` is a second session
-cell built like the offset: `M220 S`/`M221 S` lines of any stream write
-it when they are read, `factors.set {speed?, flow?}` (percent, 1 to 1000)
-writes it on the intake in every state (`core.rs`, the `FactorsSet` arm:
-no machine lock, published with `refresh(false, ..)`).
-`Interpreter::linear` reads it once per call, so a change applies from
-the next `G1` and the next chord of an arc; moves already queued keep
-theirs. `Job::run` resets it to 100 % at the start and at every end.
-The `factors` object of the model shows it.
+### Sessions
 
-**Control page methods** (`core.rs`, `jog`, `action_intake`,
-`actions_loop`, `off_all_not_idle`, `Command::off_all`). `machine.jog` is queued and runs on the
-command thread: the queued pose plus the distances, one
-`Machine::queue_move` (which refuses an unhomed axis, a target outside the
-limits and a cold extrusion, queueing nothing), then `wait_idle`. It goes
-around the console interpreter, so the console's `G90`/`G91`, its G-code
-E and its offset bookkeeping are untouched and no G-code offset applies.
-`heater.set_target` and `fan.set` are output actions (K-683,
-[`docs/proposals/explicit-actions-proposal.md`](../proposals/explicit-actions-proposal.md)
-"As built: slice 1"): the intake refuses them by state from the published
-snapshot and `live` (never the machine lock), checks the name and range
-against the config, and hands them to the `daemon-actions` thread with
-`estop_seq`, the stop epoch and the recover counter (`recover_gen`,
-bumped by `machine.recover`, `session.reconnect` and `config.reload`) as
-they are; the thread calls
-`Machine::set_temperature_action` / `set_fan_action`, which check and set
-under one machine-lock hold. Each makes a `console` entry
-(`fan.set part 0.50`) and, when it changed something, an `info` event.
-`heater.off_all` is a convenience, not a safety stop (`estop` is; user
-decision 2026-12-07): queued, so heater changes queued before it run first,
-and taken at intake only while the printer is idle (`off_all_not_idle`,
-reading daemon state only, never the machine lock): summary `idle` (a
-machine as last seen Connected, Configured or Ready, no job printing,
-paused, starting or cancelling), no emergency stop latched, no eddy
-calibration session, and nothing running on the command thread. A command
-counts as ended once the command thread has answered it (`Shared::respond`
-clears `running_req` for that thread's answer only, not for another
-request that reuses the id), so a call sent right after an answer is not refused for the
-instant before the command thread clears `running`. Refused otherwise
-(`state`, with the reason; faulted and latched included: the fault turned
-every heater off). On the command thread (`Command::off_all`) the printer
-is checked again: no job, a machine Connected, Configured or Ready, no
-latch, no eddy session (a command queued before it may have opened one);
-not idle, the machine is faulted with the reason through `Machine::halt`,
-which turns every heater off as every fault does; already faulted, answered
-`fault`. Idle: `Machine::turn_off_heaters`. Test hook
-`DaemonHandle::hold_commands` (feature `test-hooks`) lines commands up in
-the queue with nothing running, `hold_after_command` holds the command
-thread between an answer and the command's end.
+The command thread brings the machine up through a *link source*, either
+a simulated printer or the config's real devices. With no session, it
+tries again every 2 s; the daemon's summary is then `no-device`. After a
+fault or a lost link it waits for an explicit `session.reconnect`, which
+shuts the machine down with motors released and brings up a new one.
 
-### Files and the job journal
+If the config does not load at start, the daemon stays up in the state
+`config-error` with the API alone.
 
-Uploads (`PUT /api/files/NAME` on the TCP port) run on the server's
-connection threads. A file is written under a temporary name, synced and
-renamed. Uploads and deletes are refused for the file of the running job.
-`GET /api/files/NAME` (and `HEAD`) answers a listed G-code file as an
-attachment, streamed from the opened handle (`files::open_download`:
-regular file, not a symbolic link, the same inode as looked at), with the
-upload's `Origin` rule.
+### Reloading the config
 
-The command thread records the job at its start, on state and layer
-changes and at its end. It hands the record to the journal writer and
-never waits for the disk. The writer stores it in `job.json`. If the
-daemon starts and finds an unfinished journal, it shows that job as
-`interrupted`. It never resumes it.
+`config.reload`, or SIGHUP, runs on the command thread. It is refused
+while a job prints or is paused.
+
+* An unchanged file does nothing.
+* A file that does not load changes nothing; the errors are answered.
+* A changed file ends the session through the reconnect path and starts
+  a new one with the new config.
+
+SIGHUP also makes the server read the token file again.
+
+### Eddy calibration sessions
+
+Code: `crates/kiseki-printer/src/eddy.rs`.
+
+`eddy.start`, `eddy.status`, `eddy.accept` and `eddy.abort` run a
+calibration session ([chapter 8](08-triggered-stops.md)). The machine
+layer owns the session; the daemon adds the session id that
+`eddy.accept` names. During a session the machine refuses X/Y motion, and
+Z is brought to the bed with `machine.force_move`. An emergency stop
+closes the session.
+
+### Access control
+
+Code: `crates/kiseki-printer/src/auth.rs` (`Tokens`), `server.rs`.
+
+The Unix socket is protected by its file mode and never asks for a
+credential. The TCP port binds loopback unless `--listen` says otherwise.
+
+On a port bound to an address that is not loopback, or with
+`--require-token`, every request under `/api/` and `/monitor/` needs a
+credential: `Authorization: Bearer TOKEN`, or the cookie a browser gets
+from `POST /api/login`. The web app's files and the paths `/api/auth`,
+`/api/login` and `/api/logout` are open. Anything else is answered `401`
+after the request head, before any WebSocket upgrade or upload body. The
+check runs once per connection, so the messages of an open WebSocket,
+an `estop` among them, are not checked again. `--disable-web-auth` turns
+both the credential and the `Origin` rule off.
+
+A credential is one of two things:
+
+* An *API token*: 32 random bytes, hex-encoded, in the token file
+  `tokens` in the printer's state directory, one `NAME TOKEN` per line,
+  mode 0600. `ks-printer token add|list|remove` edits the file under a
+  lock, whether or not the daemon runs. A file that the group or others
+  may read is refused whole.
+* The *password*, set by `machine { password "..." }` in the printer
+  config, `kiseki` by default, off with `password #false`. Clients never
+  send it as typed. They send `kiseki_api::password_credential`, the
+  SHA-256 of a fixed prefix and the password, which has a token's shape;
+  the daemon checks it as one more token named `(password)`. While the
+  config has not loaded, the default password is in force.
+
+`Tokens::check` compares in constant time against every token and the
+password's credential. The `api-tokens` thread reads the file again when
+it changes (it looks once a second) or at SIGHUP, and closes every
+connection opened with a token that is gone. A changed password closes
+the connections opened with the old one. Wrong credentials are slowed by
+a daemon-wide throttle; a right one never is. With the password off and
+no token, the daemon refuses to start on an address that needs a
+credential.
+
+Independently of credentials, the WebSocket handshake and uploads refuse
+an `Origin` other than the address the connection reached, unless it was
+allowed with `--allow-origin`. Without that rule any web page open in a
+browser on the same machine could drive the printer through the loopback
+port.
+
+How a user sets this up is in "Access" in
+[Running Kiseki](../user/06-running-kiseki.md#access).
+
+### Files, uploads and the job journal
+
+Code: `crates/kiseki-printer/src/files.rs`, `journal.rs`, `firmware.rs`.
+
+Print files live in one flat directory, `files/` in the data directory,
+shared by every printer. A name is a single path component, and nothing
+outside the directory is ever opened.
+
+**Uploads** (`PUT /api/files/NAME` on the TCP port) run on the server's
+connection threads, never on a core thread, under the same `Origin` rule
+as the WebSocket. A file is written under a temporary name, synced and
+renamed into place. Uploads and deletes are refused for the file of the
+running job. `GET /api/files/NAME` (and `HEAD`) answers a listed G-code
+file as an attachment, streamed from the opened handle; the daemon checks
+that it is a regular file, not a symbolic link, and the same inode it
+listed.
+
+**Firmware.** A daemon that runs from a release package also serves
+`GET /api/firmware/request` and `PUT /api/firmware/images`, for images
+built on another machine. It runs the package's own `ks-fw` as a child
+process for both, and links no zip reader of its own. In a checkout
+these paths answer `404`.
+
+**The job journal.** The command thread records the job at its start, on
+every state and layer change and at its end. It hands the record to the
+journal writer and never waits for the disk. The writer stores it as
+`job.json` in the printer's state directory, written whole through a
+temporary file. If the daemon starts and finds an unfinished journal, it
+shows that job as `interrupted`. It never resumes it.
+
+### Telemetry and the monitor
+
+Code: `crates/kiseki-machine/src/telemetry.rs` (the tap),
+`crates/kiseki-telemetry` (the record types),
+`crates/kiseki-monitor` (history, feed, recordings),
+`crates/kiseki-printer/src/monitor.rs` (the feed in the daemon).
+
+The *tap* is a sampler thread inside the machine. It hands
+newline-delimited JSON records to an in-process sink: a `hello` record,
+then a `snap` 20 times a second, and derived `event`s. With
+`--no-telemetry`, or in a one-shot run without `--telemetry`, nothing is
+constructed; with no sink attached, nothing is sampled. The tap is a
+diagnostic stream, not the host's public API.
+
+The sink's reader is the *feed*, the `monitor-feed` thread. It keeps the
+history within a byte budget (`--telemetry-history-mb`, 32 MB by
+default), and the TCP port serves it at `/monitor/ws` and
+`/monitor/history`. The feed handles untrusted clients, so a panic in it
+must not end a print. All feed code runs inside `monitor::contain`: a
+panic there turns the feed off for good, its paths answer `503`, and the
+machine is untouched.
+
+`ks-printer replay` serves a recording with the same feed code and the
+built web app, with no machine. The format and the record fields are in
+[`docs/monitor.md`](../monitor.md).
 
 ### One-shot commands
 
-`check`, `run FILE`, `exec LINE...` and `exec --file FILE` bring up the
-same core, by default without a listener and in a temporary data
-directory. They run one command through an in-process client
-(`LocalClient`, `oneshot.rs`) and end through the daemon's shutdown. Under
-`--sim` they run virtual time as fast as possible.
+`ks-printer check`, `run FILE`, `exec LINE...` and `exec --file FILE`
+bring up the same core. By default they have no listener and use a
+private temporary data directory. `run` and `exec` send one command
+through an in-process client (`LocalClient`, `oneshot.rs`) and end
+through the daemon's shutdown. Under `--sim` they run virtual time as
+fast as the CPU allows, unless `--sim-pace` or `--sim-realtime` says
+otherwise. `check` opens nothing: it loads the config and prints its
+summary or its errors.
+
+### Signals and failures
+
+The `signals` thread turns signals into requests:
+
+| signal | in the daemon |
+|---|---|
+| SIGHUP | `config.reload`, and the token file read again |
+| SIGUSR1 | an emergency stop |
+| SIGINT, SIGTERM | shut down; a second one exits at once |
+
+When any thread of the process fails, the `fatal-watch` thread halts the
+machine and the process exits with code 70. The feed is the one
+exception, as described above.
 
 ### Shutdown order
 
-`Daemon::stop` works in an order that keeps the machine safe even if the
-disk hangs:
+`Daemon::shutdown` works in an order that keeps the machine safe even if
+the disk hangs:
 
-1. Cancel the job or abort the console command. If that takes longer than
-   1 s, halt the machine.
-2. Stop the intake and the publisher.
+1. Close the queue. Cancel the job or abort the console command; if that
+   takes longer than 1 s, halt the machine.
+2. Stop the intake, the actions thread and the publisher, waiting at most
+   2 s for each. If one does not end, halt the machine.
 3. The command thread closes the session (`Machine::shutdown`): heaters
    off, devices halted, motors released.
-4. Only then stop the journal writer and the files thread, which never
-   touch the machine.
+4. Only then stop the journal writer, after at most 5 s for its last
+   record, and the files thread. Neither touches the machine.
 
-### The client
+## Front ends
 
-`ks` puts one command on a connection (`client.rs`) and renders
-the answer with `kiseki_api::text`. The console (`console.rs`) keeps one
-connection open. While a line waits for its answer, the console still
-sends immediate commands such as `estop` and `abort` on the same
-connection, and the intake answers them without the queue. The console has
-three front ends behind one trait: plain lines for a pipe, a line editor
-for a terminal (`editor.rs`, `term.rs`) and the full-screen TUI
-(`tui.rs`).
+Every front end is a client of the API and holds no machine state of its
+own.
 
-### Tests
+**`ks`** (`crates/kiseki-cli`). Each command opens a connection on the
+Unix socket, sends one request (`client.rs`) and renders the answer with
+`kiseki_api::text`. `upload` and `monitor` use the TCP port. The library
+target `kiseki_cli` holds the client, the console runner
+(`console.rs`), the line editor (`editor.rs`) and the terminal pieces
+(`term.rs`), which `ks-tui` shares.
 
-The tests drive the core in virtual time through `LocalClient`, without
-sockets. They are in `crates/kiseki-printer/tests/`:
+`ks console` keeps one connection open. While a line waits for its
+answer, a typed immediate word (`estop`, `abort`, `pause`, `cancel` and a
+few others) is sent at once on the same connection, and the intake
+answers it without the queue. Ctrl-C sends `machine.abort`. The console
+runner drives a front end through the `Front` trait: plain lines for a
+pipe, the line editor for a terminal, or `ks-tui`'s screen.
 
-| file | covers |
-|---|---|
-| `daemon.rs` | the command queue, the stop latch, state |
-| `devices.rs` | a device that is absent, lost or returns |
-| `control.rs` | reload, abort, clear, the event log |
-| `files.rs`, `upload.rs` | files and the journal; uploads on real sockets |
-| `batch.rs`, `eddy.rs`, `gaps.rs` | `gcode.batch`, eddy sessions, the calibration and probing methods |
-| `oneshot.rs`, `oneshot_bin.rs` | the one-shot commands |
-| `real_device.rs` | the binary in real time against a simulated printer on a pty |
+**`ks-tui`** (`crates/kiseki-tui`) is the full-screen terminal front end;
+`ks tui` starts it. Its main thread runs the console runner with the
+TUI's `App` as the front end and reconnects every second when the daemon
+is gone (`session.rs`). Its input thread reads the terminal. Ctrl-\
+pressed twice sends an `estop` from the input thread on a connection of
+its own (`stop.rs`), so nothing the main thread does can delay it. The
+design and the tabs still to come are in
+[`docs/proposals/tui-proposal.md`](../proposals/tui-proposal.md).
 
-The client's tests are in `crates/kiseki-cli/src/tests_client.rs` and
-`crates/kiseki-cli/tests/client_bin.rs`.
+**The web app** (`web/`, Svelte and TypeScript) is served by the daemon
+on its TCP port. It talks to `/api/ws`, keeps a copy of the object model
+and reads the monitor feed. Its TypeScript types are checked against the
+Rust types through a fixture (`crates/kiseki-api/tests/fixture.rs`
+writes `web/src/lib/api/fixture.json`). See
+[`web/README.md`](../../web/README.md).
 
-The TypeScript types of the web pages are checked against the Rust types
-through a fixture (`crates/kiseki-api/tests/fixture.rs`,
-`web/src/lib/api/schema-check.ts`).
+**`ks-moonraker`** (`crates/kiseki-moonraker`) puts a Moonraker-compatible
+API in front of the daemon, for the Fluidd and Mainsail web front ends.
+It is a separate process with one connection to the daemon's Unix socket
+(`link.rs`), uploads through the daemon's TCP port, and its own listener
+(by default `127.0.0.1:7125`) with Moonraker's HTTP routes and a JSON-RPC
+WebSocket. It builds Klipper-shaped printer objects from the daemon's
+object model (`view.rs`). A client thread never waits for the daemon; a
+method that needs a daemon call is answered later from the reader
+thread. The daemon knows nothing of it.
 
-Reference: the user
-guide's [Running Kiseki](../user/06-running-kiseki.md).
+**`ks monitor`** (`monitor_cmd.rs`, `monitor_tui.rs`) is a terminal view
+and recorder of the monitor feed, a WebSocket client of `/monitor/ws`.
 
 ## Virtual time
 
-Code: [`crates/kiseki-time/src/lib.rs`](../../crates/kiseki-time/src/lib.rs).
+Code: `crates/kiseki-time/src/lib.rs`.
 
 Host code never calls the OS clock, never sleeps and never blocks on a
 standard-library primitive directly. Every timestamp, sleep, timeout and
-blocking wait goes through a `kiseki_time::Clock`, which is either **real**
-or a handle to a virtual **`World`**.
+blocking wait goes through a `kiseki_time::Clock`, which is either real
+or a handle to a virtual `World`.
 
-A `World` is a deterministic discrete-event scheduler. Host threads remain
-OS threads but hold a run token: only one runs at a time, and it gives the
-token up only when it blocks through the clock. Simulated devices and link
-deliveries are scheduled callbacks. When every thread is blocked, virtual
-time jumps to the next event.
+A `World` is a deterministic discrete-event scheduler. Host threads stay
+OS threads but share a run token: only one runs at a time, and it gives
+the token up only when it blocks through the clock (`Clock::sleep`,
+`Monitor::wait_until`, `Joiner::join`). Simulated devices and link
+deliveries are scheduled callbacks, not threads. When every thread is
+blocked, virtual time jumps to the next event.
 
 This gives three things:
 
-* **Determinism.** The same inputs give the same interleaving and the same
-  timestamps on every run, whatever the OS scheduler does. End-to-end tests
-  with several devices, drifting clocks and link jitter are repeatable to the
-  bit.
+* **Determinism.** The same inputs give the same interleaving and the
+  same timestamps on every run, whatever the OS scheduler does.
+  End-to-end tests with several devices, drifting clocks and link jitter
+  repeat to the bit.
 * **Exact bounds.** A test can assert a latency bound derived from the
   injected delays, with no margin for scheduling noise.
 * **Speed.** A simulated print runs tens to hundreds of times faster than
   real time.
 
-The rule is enforced by `clippy.toml` (`disallowed-methods`: `Instant::now`,
-`thread::sleep`, `thread::spawn`, condition-variable waits, channel receives
-and more), which is part of `cargo clippy --workspace --all-targets`. Code
-that is real-time by nature (real transports, `kiseki-time` itself) opts out
-explicitly.
+Threads are spawned through the clock. `Clock::spawn_daemon` starts a
+*daemon participant* for periodic housekeeping, such as the machine's
+service thread or the hub's pollers; it does not count when the world
+decides whether everyone is blocked.
 
-A virtual world fails fast instead of hanging: a deadlock, a panicking
-callback or a thread holding the run token across a real sleep each panic
-every participant with a message naming the threads involved.
+The rule is enforced by `clippy.toml` (`disallowed-methods`:
+`Instant::now`, `thread::sleep`, `thread::spawn`, condition-variable
+waits, channel receives and more), as part of
+`cargo clippy --workspace --all-targets`. Code that is real-time by
+nature (real transports, the daemon's sockets, `kiseki-time` itself) opts
+out explicitly.
 
-**Limitation.** In virtual time the host is infinitely fast. "The host was
-too slow to feed a stream" cannot happen in a virtual test. Only the few
-real-time tests cover it ([chapter 10](10-simulator-and-tests.md)).
+A virtual world fails fast instead of hanging. A deadlock, a panicking
+callback or a thread holding the run token too long in real time each
+make every participant panic, with a message naming the threads involved
+and what each waits for.
+
+`ks-printer serve --sim` runs a virtual world paced to real time by
+default; a one-shot runs it as fast as it can.
+
+In virtual time the host is infinitely fast, so "the host was too slow
+to feed a stream" cannot happen in a virtual test. Only the few real-time
+tests cover it ([chapter 10](10-simulator-and-tests.md)).
+
+## Tests
+
+The daemon's tests drive the core in virtual time through `LocalClient`,
+without sockets, except where a file says otherwise. They are in
+`crates/kiseki-printer/tests/`:
+
+| file | covers |
+|---|---|
+| `integration/daemon.rs`, `control.rs`, `fatal.rs` | the command queue, the stop latch, abort, clear, reload, the event log, failed threads |
+| `integration/actions.rs`, `control_page.rs` | output actions, factors, offsets, jog, the all-off |
+| `integration/objects.rs`, `diagnostics.rs`, `macro_objects.rs` | the object model and its deltas |
+| `integration/files.rs`, `upload.rs`, `firmware.rs` | files and the journal; uploads and firmware on real sockets |
+| `integration/token.rs` | tokens and the password |
+| `integration/batch.rs`, `eddy.rs`, `gaps.rs`, `resonance.rs` | `gcode.batch`, eddy sessions, the calibration and probing methods |
+| `integration/monitor_feed.rs`, `replay.rs` | the monitor feed and its containment, replay |
+| `integration/oneshot.rs`, `oneshot_bin.rs` | the one-shot commands |
+| `devices.rs`, `ownership.rs` | a device that is absent, lost or returns; device locks |
+| `server.rs`, `signal.rs` | the sockets and signals of the binary |
+| `real_device.rs` | the binary in real time against a simulated printer on a pty |
+
+The client's tests are in `crates/kiseki-cli/src/tests_client.rs` and
+`crates/kiseki-cli/tests/client_bin.rs`; `ks-tui`'s are in
+`crates/kiseki-tui/src/tests_*.rs`; `ks-moonraker`'s in
+`crates/kiseki-moonraker/tests/`.
 
 ## Invariants
 
 | invariant | why |
 |---|---|
-| the firmware's device build hash equals the one computed from the board file and link the config names | pin and input numbering on both sides come from that file and link |
+| the device's build hash equals the one computed from the board file and link the config names | pin and input numbering on both sides come from that file and link |
 | a move is refused before anything is sent, or the machine faults | no half-sent motion in an unknown state |
 | the planned window always ends at rest | no underrun from missing input |
-| host code takes time only from `kiseki-time` | determinism of every simulated test |
-| the machine's shared state is locked with `kiseki_time::Lock`, never a std mutex held across a wait | a blocked std mutex would stall a virtual world |
+| host code takes time only from `kiseki-time` | every simulated test is deterministic |
+| the machine's state is locked with `kiseki_time::Lock`, never a std mutex held across a wait | a blocked std mutex would stall a virtual world |
 | any machine fault sends duty 0 to every heater first | heaters must not outlive a faulted machine |
 | a device is opened only by the process holding its lock | two hosts on one board would kill a print or drop an unbraked Z |
 | reads never restart a device's host-loss timer | only a live host may keep motors energised |
+| the emergency stop never waits behind the command queue | a stop must act at once whatever is running |
+| server threads never touch the machine | a slow or hostile client cannot hold the machine |
