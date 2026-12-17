@@ -965,6 +965,9 @@ fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: b
         match c.name().value() {
             "chip" => {
                 shape(ctx, c, 1, &["address", "channel"], false);
+                if let Some(e) = c.entries().iter().find(|e| e.name().is_none()) {
+                    recorder::enumeration(ctx, e, vec!["ldc1612".into()]);
+                }
                 let kind = str_arg(ctx, c, 0, "the chip (\"ldc1612\")")?;
                 if kind != "ldc1612" {
                     ctx.err(
@@ -1011,7 +1014,8 @@ fn apply_child(ctx: &mut Ctx<'_>, c: &KdlNode, p: &mut RawEddyProbe, bus_only: b
             "far-flags" => {
                 shape(ctx, c, usize::MAX, &[], false);
                 let mut m = 0u16;
-                for (i, _) in c.entries().iter().enumerate() {
+                for (i, e) in c.entries().iter().enumerate() {
+                    recorder::enumeration(ctx, e, vec!["amplitude-high".into()]);
                     let name = str_arg(ctx, c, i, "a chip flag name")?;
                     match name.as_str() {
                         "amplitude-high" => m |= kiseki_proto::EDDY_PROBE_STATUS_AHE,

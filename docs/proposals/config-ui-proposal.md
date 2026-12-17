@@ -610,6 +610,42 @@ Parallel work:
 - `web/README.md` expects a configuration front end "as a further
   route"; this proposal makes it a further entry instead (§2).
 
+## As built
+
+**S1b (schema, board resources).**
+
+- Schema files: the printer config's are one per topic
+  (`crates/kiseki-config/schema/printer.schema.kdl`, `-thermal`,
+  `-probing`, `-extras`), the board file's is
+  `crates/kiseki-board/schema/board.schema.kdl`; the format is in
+  `crates/kiseki-kdl/src/schema.rs`. A value child is written `value`
+  (not `child`). Fields also carry `count` (arguments of a value child),
+  `many` (variadic) and `repeat` (a repeated value child); nodes carry
+  `open` (children from a plugin manifest) and `fixture=#false` (left out
+  of the test document: `include`, `based-on`, `remove`, `plugin`).
+  Kind-dependent nodes (`sensor-type`, `control`, `endstop`) list the
+  union of every kind's fields; which kind a field belongs to is in its
+  help.
+- Drift checks built: 1 (recorder, equal at every recorded path), 2
+  (coverage both ways), 3 (cardinality), 5 (doc links). Not built: 4
+  (defaults): comparing the typed configs with a default written out and
+  left out fails for most fields because the typed config keeps whether
+  a value was written; it needs a per-field comparison. Enums checked by
+  hand after the parse (a link's `id-suffix`, an axis name, `speed-khz`,
+  `sample-rate`) are not recorded, so their schema words are unchecked.
+- `setup.schema` as in §10; `Field` also has `count`, `many`, `repeat`;
+  `SchemaNode` also has `open`.
+- `setup.board_resources {board}`: no `drafts` yet (needs S1a's loader
+  overrides). The result has the fields of `kiseki_api::setup_schema::
+  BoardResources`: `path`, `vendor`, `revision`, `simulated`, `mcu {chip,
+  target, family, bootloader, bootloader_offset, flash_kib}`, links with
+  their kind, steppers with driver, UART bus and address, SPI bus, sense
+  resistor and DIAG pin, thermistors with their pull-up, inputs with
+  their pulls, `storage` (EEPROM, SD card), headers with their pins. A
+  board file that does not load answers `refused`.
+- `setup.chip_pins` is left to S4; no separate board list method (S1a's
+  `setup.files` lists boards).
+
 ## Decisions needed from the user
 
 1. **Where Setup lives.** (a) a second Vite entry at `/setup/` sharing

@@ -40,6 +40,8 @@ pub mod edit;
 pub mod effective;
 mod merge;
 mod overrides;
+pub mod recorder;
+pub mod schema;
 pub use merge::{ChildKind, DEPENDS_ON, MergeRules, merge_layer};
 pub use overrides::{Overrides, normalize as normalize_path};
 
@@ -707,6 +709,7 @@ pub fn did_you_mean<'a>(word: &str, candidates: impl IntoIterator<Item = &'a str
 /// property is in `props` and appears once, and whether children are allowed.
 /// Type annotations are refused.
 pub fn shape(ctx: &mut Ctx<'_>, node: &KdlNode, max_args: usize, props: &[&str], children: bool) {
+    recorder::shape(ctx, node, max_args, props, children);
     let what = node.name().value();
     let mut seen: Vec<&str> = Vec::new();
     let mut nargs = 0usize;
@@ -766,6 +769,7 @@ pub fn children(node: &KdlNode) -> &[KdlNode] {
 /// Report an unknown child node, with a suggestion from `allowed`
 /// (comma-separated names).
 pub fn unknown_child(ctx: &mut Ctx<'_>, parent: &str, child: &KdlNode, allowed: &str) {
+    recorder::unknown_child(ctx, child, allowed);
     let name = child.name().value();
     ctx.err_help(
         child.name().span().offset(),
@@ -1017,6 +1021,11 @@ pub fn name_arg(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<String> {
 
 /// Parses the enum value of `e` from `options`.
 pub fn v_enum<T: Copy>(ctx: &mut Ctx<'_>, e: &KdlEntry, options: &[(&str, T)]) -> Option<T> {
+    recorder::enumeration(
+        ctx,
+        e,
+        options.iter().map(|(k, _)| (*k).to_string()).collect(),
+    );
     let s = v_str(ctx, e)?;
     let found = options.iter().find(|(k, _)| *k == s).map(|(_, v)| *v);
     if found.is_none() {

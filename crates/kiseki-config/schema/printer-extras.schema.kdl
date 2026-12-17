@@ -1,0 +1,144 @@
+// Printer config schema: see printer.schema.kdl.
+schema "printer" version="1"
+
+node "accelerometer" parent="" repeat="keyed" {
+    help "A board's accelerometer (ADXL345 or LIS2DW12, on SPI) for the resonance test. At most one per device."
+    doc "config.md#accelerometer-and-resonance-test"
+    arg "name" type="name" required=#true help="Name the resonance test's `accel` refers to"
+    prop "from" type="socket" kind="accelerometer" required=#true help="The board's accelerometer resource, `<device>:<resource>`"
+    prop "bus" type="ref" kind="spi-bus" required=#true help="The declared spi-bus of the board bus the sensor is on (not the bus of the board's SPI drivers)"
+    example #"""
+        accelerometer "toolhead" from="main:ADXL345" bus="accel"
+        """#
+}
+
+node "resonance-test" parent="" {
+    help "Settings of the resonance measurement: which accelerometer measures which axis, the sweep's limits and the sample rate."
+    doc "config.md#accelerometer-and-resonance-test"
+    value "max-accel" type="f64" unit="mm/s^2" range="0..50000" help="The sweep's acceleration cap, above 0 (default: the kinematics max-accel)"
+    value "frequency-range" type="f64" unit="Hz" count=2 help="Sweep band, min max: 5 <= min < max <= min(150, sample-rate / 4) (default 5 130)"
+    value "sample-rate" type="u32" unit="Hz" enum="800 1600 3200" default=1600 help="Accelerometer sample rate: 800, 1600 or 3200 (a LIS2DW12: 800 or 1600)"
+    example #"""
+        resonance-test {
+            accel "toolhead" axes="x y"
+            max-accel 6000
+            frequency-range 5 130
+            sample-rate 1600
+        }
+        """#
+}
+
+node "accel" parent="resonance-test" repeat="keyed" {
+    help "Which accelerometer measures which axis. Repeatable, one sensor per axis."
+    doc "config.md#accelerometer-and-resonance-test"
+    arg "accelerometer" type="ref" kind="accelerometer" required=#true help="The accelerometer's name"
+    prop "axes" type="string" required=#true help="The axes it measures: \"x\", \"y\" or \"x y\""
+    example #"""
+        accel "toolhead" axes="x y"
+        """#
+}
+
+node "stepper-mirror" parent="" {
+    help "Free pins that copy steppers' STEP and DIR lines, and a marker toggling at each motion tick, for a logic analyser. STM32 only."
+    doc "config.md#analyser-mirror-pins-stepper-mirror"
+    value "motion-tick" type="pin" help="Pin toggled at each motion tick, `<device>:<pin>` (optional)"
+    example #"""
+        stepper-mirror {
+            motion-tick "main:EXP1.3"
+            stepper "x" step="main:EXP1.4" dir="main:EXP1.5"
+        }
+        """#
+}
+
+node "stepper" parent="stepper-mirror" repeat="keyed" {
+    help "One stepper's mirror pins: STEP, DIR or both, on the port of the pin they copy and on the steppers' device."
+    doc "config.md#analyser-mirror-pins-stepper-mirror"
+    arg "stepper" type="ref" kind="stepper" required=#true help="The stepper whose lines are copied (in board mode, a board motor)"
+    prop "step" type="pin" help="Pin copying STEP, `<device>:<pin>` (a header signal pin or an MCU pin)"
+    prop "dir" type="pin" help="Pin copying DIR, `<device>:<pin>`"
+    example #"""
+        stepper "x" step="main:EXP1.4" dir="main:EXP1.5"
+        """#
+}
+
+node "gcode-offset" parent="" {
+    help "Limits of SET_GCODE_OFFSET and the gcode_offset API. No bound on the total offset."
+    doc "config.md#live-g-code-offset"
+    value "max-change" type="f64" unit="mm" default=0.5 range="0..1000" help="Largest change one command may make to one axis, above 0, at most 1000"
+    example #"""
+        gcode-offset {
+            max-change 0.5
+        }
+        """#
+}
+
+node "exclude-object" parent="" {
+    help "How a print rejoins after a skipped (excluded) object."
+    doc "config.md#exclude-object"
+    value "retraction-correction" type="bool" default=#true help="Replay the change in the file's retraction depth as one E-only move at the rejoin"
+    example #"""
+        exclude-object {
+            retraction-correction #true
+        }
+        """#
+}
+
+node "gcode-macro" parent="" repeat="keyed" {
+    help "A G-code macro: a named command whose body is extended G-code, compiled against the whole config at load."
+    doc "config.md#macros"
+    arg "name" type="name" required=#true help="Upper case (letters, digits, `_`), not a G/M/T number, a built-in command or a control word"
+    prop "restore-modes" type="bool" default=#true help="Restore G90/G91 and M82/M83 when the body ends; #false keeps the modes it sets"
+    prop "visible" type="bool" default=#true help="Hint for front ends: list the macro (no effect on calling)"
+    prop "group" type="string" help="Hint for front ends: a non-empty group name (no effect on calling)"
+    value "description" type="string" help="One line saying what the macro does"
+    example #"""
+        gcode-macro "PURGE_LINE" group="print" {
+            description "Draw a purge line at the front left"
+            param "LENGTH" type="number" default=80 min=10 max=200 description="Line length, mm"
+            gcode """
+                G90
+                G1 X5 Y5 Z0.3 F6000
+                G1 X{5 + LENGTH} E{LENGTH * 0.05} F1200
+                """
+        }
+        """#
+}
+
+node "param" parent="gcode-macro" repeat="keyed" {
+    help "A parameter of the macro, given in a call as `NAME=value`. Without a default it is required."
+    doc "config.md#macros"
+    arg "name" type="name" required=#true help="Upper case: letters, digits and `_`"
+    prop "type" type="enum" enum="number bool string" required=#true help="The parameter's type"
+    prop "default" type="f64|bool|string" help="A value of the type, or a `\"{expr}\"` (a template for a string parameter)"
+    prop "min" type="f64" help="Lowest value (number parameters)"
+    prop "max" type="f64" help="Highest value (number parameters)"
+    prop "required" type="bool" help="#true states it is required (not with a default); #false needs a default"
+    prop "description" type="string" help="Hint for front ends"
+    example #"""
+        param "LENGTH" type="number" default=80 min=10 max=200 description="Line length, mm"
+        """#
+}
+
+node "gcode" parent="gcode-macro" required=#true {
+    help "The macro's body: a (multi-line, raw) string, common indentation removed, or `file=`. Exactly once."
+    doc "config.md#macros"
+    arg "body" type="gcode" help="The body's extended G-code (not with `file=`)"
+    prop "file" type="path" help="A file holding the body, relative to this config file (not with a body string)"
+    example #"""
+        gcode """
+            G28
+            """
+        """#
+}
+
+node "plugin" parent="" repeat="keyed" open=#true fixture=#false {
+    help "A plugin, read from the manifest `plugin.kdl` in its directory. Its children set the options the manifest declares (`<option> <value>`)."
+    doc "config.md#plugins"
+    arg "name" type="name" required=#true help="The manifest's `plugin` name (lower-case letters, digits, `_`)"
+    prop "path" type="path" required=#true help="The plugin's directory: relative to this file, `~/` for the home directory, or absolute"
+    example #"""
+        plugin "example" path="plugin-example" {
+            sweeps-to-keep 3
+        }
+        """#
+}

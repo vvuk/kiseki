@@ -701,6 +701,19 @@ The rule is the printer config's (user decisions 2026-12-14; `docs/config.md`
 * Nesting deeper than 32 `{` levels is rejected before parsing (the KDL parser
   is recursive).
 
+## The schema file
+
+The board file vocabulary is also kept as data, in
+`crates/kiseki-board/schema/board.schema.kdl` (format:
+`crates/kiseki-kdl/src/schema.rs`): every node type with its arguments,
+properties and value children, their types, units, defaults, allowed
+words, help, a link to this document and an example. The Setup web page
+builds its board editor from it (API method `setup.schema` with `kind
+"board"`). Tests in `kiseki-board` hold it against the parser, as for
+the printer config ([config.md](config.md), "The schema"): every node
+and property of the boards in `configs/` is in the schema, and the
+vocabulary the parser checks at each node path equals the schema's.
+
 ## Choosing a link
 
 * **The board lists every link it can offer.** Links may share pins with each

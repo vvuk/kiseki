@@ -1,0 +1,558 @@
+// The board file's vocabulary as data: the guidance of the Setup editor
+// (help, types, units, defaults, examples). The parser (`src/parse.rs`)
+// is the authority; the tests in `src/schema_tests.rs` hold this file
+// against it. Format: `kiseki_kdl::schema`.
+schema "board" version="1"
+
+// ------------------------------------------------------------ file head
+
+node "format-version" parent="" {
+    help "Version of the board file format. Required, the first line."
+    doc "board-definition.md"
+    arg "version" type="u32" enum="1" required=#true help="The format version: 1"
+    example "format-version 1"
+}
+
+node "based-on" parent="" fixture=#false {
+    help "Start from another board file: this file's nodes merge into the base's. At most once, before every node but format-version."
+    doc "board-definition.md#basing-one-board-on-another"
+    arg "id" type="string" required=#true help="The base board's id (its file stem, no path), found beside this file"
+    example #"""
+        based-on "btt-octopus-v1.1"
+        """#
+}
+
+node "remove" parent="" fixture=#false {
+    help "Deletes a node of the result so far (from the base, or written above). Allowed at the top level and inside any block."
+    doc "board-definition.md#basing-one-board-on-another"
+    arg "type" type="string" required=#true help="The type of the node to remove (bare or quoted)"
+    arg "name" type="string|i64" help="Its name, for named and keyed nodes only (a header pin by number)"
+    example #"""
+        remove pwm-output "FAN2"
+        """#
+}
+
+// ------------------------------------------------------------ board
+
+node "board" parent="" required=#true {
+    help "What the board is: name, vendor and revision. No arguments: the board id is the file stem."
+    doc "board-definition.md#schema"
+    value "name" type="string" required=#true help="Board name as the vendor sells it"
+    value "vendor" type="string" required=#true help="The vendor"
+    value "revision" type="string" required=#true help="Board revision as printed by the vendor"
+    value "constrained" type="bool" default=#false help="The board is short of flash or RAM"
+    value "simulated" type="bool" default=#false help="A simulator-only board: the firmware build and real host links refuse it"
+    value "placeholder" type="string" help="The file still holds placeholder facts (says which); the firmware build refuses it unless asked"
+    example #"""
+        board {
+            name "BigTreeTech SKR Mini E3 V3.0"
+            vendor "BigTreeTech"
+            revision "3.0"
+        }
+        """#
+}
+
+// ------------------------------------------------------------ mcu
+
+node "mcu" parent="" required=#true {
+    help "The microcontroller: chip, clock, bootloader and flash. A file without one is an abstract base for chip variants."
+    doc "board-definition.md#schema"
+    arg "chip" type="string" required=#true help="Chip name as in the chip database, e.g. \"STM32G0B1RE\""
+    value "hse-hz" type="u32" unit="Hz" range="1.." help="External crystal frequency; absent means the internal oscillator"
+    value "flash-kib" type="u32" unit="KiB" range="1..16384" required=#true help="Total flash, bootloader included"
+    value "tick-in-ram" type="bool" help="Build option: run the motion tick's code from SRAM; absent means the family's default"
+    example #"""
+        mcu "STM32G0B1RE" {
+            hse-hz 8_000_000
+            bootloader "katapult" offset=0x2000
+            flash-kib 512
+            swd swdio="PA13" swclk="PA14"
+        }
+        """#
+}
+
+node "bootloader" parent="mcu" required=#true {
+    help "The bootloader the board ships with: \"none\", or its kind with the application offset. A printer config's device can override it."
+    doc "board-definition.md#rules-and-why"
+    arg "kind" type="string" required=#true help="\"none\" or the bootloader kind, e.g. \"katapult\""
+    prop "offset" type="u32" unit="B" help="Where the application starts: a multiple of 2 KiB below the flash size. Required unless \"none\""
+    example #"""
+        bootloader "katapult" offset=0x2000
+        """#
+}
+
+node "swd" parent="mcu" {
+    help "The SWD debug pins; claimed like any other used pin."
+    doc "board-definition.md#schema"
+    prop "swdio" type="pin" required=#true help="SWDIO pin"
+    prop "swclk" type="pin" required=#true help="SWCLK pin"
+    example #"""
+        swd swdio="PA13" swclk="PA14"
+        """#
+}
+
+// ------------------------------------------------------------ links
+
+node "link" parent="" repeat="keyed" {
+    help "A way the host can talk to the board: exactly one of usb, can, uart. The first listed is the default."
+    doc "board-definition.md#choosing-a-link"
+    arg "name" type="name" required=#true help="Link name: \"usb\", \"can\", \"uart\" or any name"
+    value "connector" type="string" help="Connector label of the link"
+    example #"""
+        link "usb" {
+            usb dp="PA12" dm="PA11"
+        }
+        """#
+}
+
+node "usb" parent="link" {
+    help "A USB link on the chip's USB pins."
+    doc "board-definition.md#schema"
+    prop "dp" type="pin" required=#true help="USB D+ pin"
+    prop "dm" type="pin" required=#true help="USB D- pin"
+    example #"""
+        usb dp="PA12" dm="PA11"
+        """#
+}
+
+node "can" parent="link" {
+    help "A CAN link on one of the chip's CAN peripherals."
+    doc "board-definition.md#schema"
+    arg "peripheral" type="string" required=#true help="The CAN peripheral instance, e.g. \"FDCAN2\""
+    prop "rx" type="pin" required=#true help="CAN RX pin"
+    prop "tx" type="pin" required=#true help="CAN TX pin"
+    example #"""
+        can "FDCAN2" rx="PB0" tx="PB1"
+        """#
+}
+
+node "uart" parent="link" {
+    help "A serial link on one of the chip's UARTs. Give tx=, rx= or both."
+    doc "board-definition.md#schema"
+    arg "peripheral" type="string" required=#true help="The UART peripheral instance, e.g. \"USART2\""
+    prop "tx" type="pin" help="TX pin"
+    prop "rx" type="pin" help="RX pin"
+    example #"""
+        uart "USART2" tx="PA2" rx="PA3"
+        """#
+}
+
+node "termination" parent="link" {
+    help "The CAN termination resistor is on a jumper: declares that jumper (its position is set in the printer config)."
+    doc "board-definition.md#notes-on-nodes"
+    prop "jumper" type="string" required=#true help="Name of the termination jumper"
+    example #"""
+        termination jumper="120R"
+        """#
+}
+
+// ------------------------------------------------------------ buses
+
+node "uart-bus" parent="" repeat="keyed" {
+    help "A UART the board wiring dedicates to something, such as the TMC drivers' shared line. Give tx=, rx= or both."
+    doc "board-definition.md#notes-on-nodes"
+    arg "name" type="name" required=#true help="Bus name, <X>-BUS by convention"
+    prop "peripheral" type="string" required=#true help="The chip's UART peripheral instance, e.g. \"USART4\""
+    prop "tx" type="pin" help="TX pin"
+    prop "rx" type="pin" help="RX pin"
+    value "mode" type="enum" enum="single-wire single-wire-resistor" help="single-wire: half duplex on one pin; single-wire-resistor: TX through a resistor, RX tapped directly"
+    example #"""
+        uart-bus "TMC-UART-BUS" peripheral="USART4" tx="PC10" rx="PC11" {
+            mode "single-wire-resistor"
+        }
+        """#
+}
+
+node "spi-bus" parent="" repeat="keyed" {
+    help "An SPI bus the board wiring dedicates to something; peripheral=\"none\" is bit-banged on its pins. Takes no children."
+    doc "board-definition.md#notes-on-nodes"
+    arg "name" type="name" required=#true help="Bus name, <X>-BUS by convention"
+    prop "peripheral" type="string" required=#true help="The chip's SPI peripheral instance, e.g. \"SPI1\", or \"none\" for a bit-banged bus"
+    prop "sck" type="pin" required=#true help="SCK pin"
+    prop "miso" type="pin" required=#true help="MISO pin"
+    prop "mosi" type="pin" required=#true help="MOSI pin"
+    example #"""
+        spi-bus "SPI1-BUS" peripheral="SPI1" sck="PA5" miso="PA6" mosi="PA7"
+        """#
+}
+
+node "i2c-bus" parent="" repeat="keyed" {
+    help "An I2C bus the board wiring dedicates to something, with the clock and pull-ups the board needs."
+    doc "board-definition.md#notes-on-nodes"
+    arg "name" type="name" required=#true help="Bus name, <X>-BUS by convention"
+    prop "peripheral" type="string" required=#true help="The chip's I2C peripheral instance, e.g. \"I2C1\""
+    prop "scl" type="pin" required=#true help="SCL pin"
+    prop "sda" type="pin" required=#true help="SDA pin"
+    value "speed-khz" type="u32" unit="kHz" enum="100 400" default=400 help="Bus clock: 100 (standard mode) or 400 (fast mode)"
+    value "internal-pull-ups" type="bool" default=#false help="Turn on the MCU's pull-ups on SCL and SDA"
+    example #"""
+        i2c-bus "I2C1-BUS" peripheral="I2C1" scl="PB6" sda="PB7"
+        """#
+}
+
+// ------------------------------------------------------------ steppers
+
+node "stepper" parent="" repeat="keyed" {
+    help "A motor port: its step, dir and enable pins and the driver behind it."
+    doc "board-definition.md#schema"
+    arg "name" type="name" required=#true help="Port name (silkscreen label), e.g. \"X\""
+    prop "connector" type="string" required=#true help="Connector label of the motor port"
+    value "also-connector" type="string" repeat="keyed" help="Another connector wired to the same driver (repeatable)"
+    example #"""
+        stepper "X" connector="XM" {
+            step "PB13"
+            dir "PB12"
+            enable "PB14" active-low=#true
+            driver "tmc2209" {
+                uart-bus "TMC-UART-BUS" address=0
+                sense-ohm 0.11
+                diag "PC0" jumper="X-DIAG"
+            }
+        }
+        """#
+}
+
+node "step" parent="stepper" required=#true {
+    help "The step signal's pin."
+    doc "board-definition.md#schema"
+    arg "pin" type="pin" required=#true help="MCU pin"
+    prop "active-low" type="bool" default=#false help="The signal is active low"
+    example #"""
+        step "PB13"
+        """#
+}
+
+node "dir" parent="stepper" required=#true {
+    help "The direction signal's pin."
+    doc "board-definition.md#schema"
+    arg "pin" type="pin" required=#true help="MCU pin"
+    prop "active-low" type="bool" default=#false help="The signal is active low"
+    example #"""
+        dir "PB12"
+        """#
+}
+
+node "enable" parent="stepper" required=#true {
+    help "The driver enable signal's pin."
+    doc "board-definition.md#schema"
+    arg "pin" type="pin" required=#true help="MCU pin"
+    prop "active-low" type="bool" default=#false help="The signal is active low"
+    example #"""
+        enable "PB14" active-low=#true
+        """#
+}
+
+node "driver" parent="stepper" {
+    help "The driver on this port: a soldered tmc2209 or tmc5160, or a socket for a module the printer config names."
+    doc "board-definition.md#socketed-drivers"
+    arg "kind" type="enum" enum="tmc2209 tmc5160 socket" required=#true help="Driver kind"
+    value "sense-ohm" type="f64" unit="ohm" range="0.." help="Sense resistor, positive; not on a socket (a module fact)"
+    example #"""
+        driver "tmc2209" {
+            uart-bus "TMC-UART-BUS" address=0
+            sense-ohm 0.11
+        }
+        """#
+}
+
+node "uart-bus" parent="stepper/driver" {
+    help "A tmc2209 on a shared UART bus, at its address. Not with comm-pin, not on a socket."
+    doc "board-definition.md#schema"
+    arg "bus" type="ref" kind="uart-bus" required=#true help="The board uart-bus"
+    prop "address" type="u32" range="0..3" required=#true help="UART address from the MS1/MS2 wiring; unique per bus"
+    example #"""
+        uart-bus "TMC-UART-BUS" address=0
+        """#
+}
+
+node "spi-bus" parent="stepper/driver" {
+    help "The SPI bus of a tmc5160 (with its chip select) or of a socket that takes SPI modules (no cs=: its comm-pin is the chip select)."
+    doc "board-definition.md#socketed-drivers"
+    arg "bus" type="ref" kind="spi-bus" required=#true help="The board spi-bus"
+    prop "cs" type="pin" help="Chip select pin: required on a tmc5160, refused on a socket"
+    example #"""
+        spi-bus "DRV-SPI-BUS" cs="PD4"
+        """#
+}
+
+node "comm-pin" parent="stepper/driver" {
+    help "The driver's own single-wire UART line (or a socket module's SPI chip select). Not with uart-bus."
+    doc "board-definition.md#socketed-drivers"
+    arg "pin" type="pin" required=#true help="MCU pin of the line"
+    prop "address" type="u32" range="0..3" help="UART address: required on a tmc2209, refused on a socket"
+    prop "pull-up-ohm" type="u32" unit="ohm" help="A pull-up resistor the board puts on the line on the MCU side"
+    example #"""
+        comm-pin "PC4"
+        """#
+}
+
+node "diag" parent="stepper/driver" {
+    help "The driver's DIAG output pin, and the jumper it passes through if any."
+    doc "board-definition.md#notes-on-nodes"
+    arg "pin" type="pin" required=#true help="MCU pin"
+    prop "jumper" type="ref" kind="jumper" help="A top-level jumper on the line"
+    example #"""
+        diag "PC0" jumper="X-DIAG"
+        """#
+}
+
+// ------------------------------------------------------------ power outputs and sensors
+
+node "heater" parent="" repeat="keyed" {
+    help "A switched power output for a heater; heaters stay on the device's software PWM."
+    doc "board-definition.md#schema"
+    arg "name" type="name" required=#true help="Output name (silkscreen label), e.g. \"HE0\""
+    prop "pin" type="pin" required=#true help="MCU pin"
+    prop "connector" type="string" help="Connector label"
+    prop "active-low" type="bool" required=#true help="Polarity from the schematic: #false when a high pin turns the load on"
+    prop "pwm" type="string" help="Refused on a heater (pwm-output only)"
+    prop "pwm-hz" type="u32" unit="Hz" help="Refused on a heater (pwm-output only)"
+    example #"""
+        heater "HE0" pin="PC8" active-low=#false connector="E0"
+        """#
+}
+
+node "pwm-output" parent="" repeat="keyed" {
+    help "A PWM-capable switched power output; a fan or a light is a printer-config role placed on one."
+    doc "board-definition.md#notes-on-nodes"
+    arg "name" type="name" required=#true help="Output name (silkscreen label), e.g. \"FAN0\""
+    prop "pin" type="pin" required=#true help="MCU pin"
+    prop "connector" type="string" help="Connector label"
+    prop "active-low" type="bool" required=#true help="Polarity from the schematic: #false when a high pin turns the load on"
+    prop "pwm" type="string" help="Timer channel for hardware PWM, e.g. \"TIM3_CH1\" (no CHyN); absent: software PWM"
+    prop "pwm-hz" type="u32" unit="Hz" range="10..50000" default=100 help="Hardware PWM frequency; only with pwm="
+    example #"""
+        pwm-output "FAN0" pin="PC6" active-low=#false pwm="TIM3_CH1"
+        """#
+}
+
+node "thermistor" parent="" repeat="keyed" {
+    help "A thermistor input and its divider; the sensor type belongs to the printer config."
+    doc "board-definition.md#notes-on-nodes"
+    arg "name" type="name" required=#true help="Input name (silkscreen label), e.g. \"TH0\""
+    prop "pin" type="pin" required=#true help="MCU (ADC) pin"
+    prop "pullup-ohm" type="u32" unit="ohm" range="1.." required=#true help="Pull-up resistor of the divider"
+    prop "series-ohm" type="u32" unit="ohm" range="1.." help="A resistance in the sensor leg inside the divider; absent: none"
+    example #"""
+        thermistor "TH0" pin="PA0" pullup-ohm=4700
+        """#
+}
+
+node "jumper" parent="thermistor" repeat="keyed" {
+    help "Declares a jumper that changes this thermistor's pull-up when fitted."
+    doc "board-definition.md#notes-on-nodes"
+    arg "name" type="string" required=#true help="Jumper name"
+    prop "pullup-ohm" type="u32" unit="ohm" range="1.." required=#true help="The pull-up with the jumper fitted"
+    example #"""
+        jumper "PT1000" pullup-ohm=2188
+        """#
+}
+
+node "rtd" parent="" repeat="keyed" {
+    help "An on-board RTD converter on an SPI or I2C bus."
+    doc "board-definition.md#schema"
+    arg "name" type="name" required=#true help="Device name"
+    prop "kind" type="string" required=#true help="The chip, e.g. \"max31865\""
+    prop "spi-bus" type="ref" kind="spi-bus" help="The board spi-bus it is on (with cs=); or i2c-bus="
+    prop "i2c-bus" type="ref" kind="i2c-bus" help="The board i2c-bus it is on (with address=); or spi-bus="
+    prop "cs" type="pin" help="Chip select pin, on an SPI bus"
+    prop "address" type="u32" help="I2C address, on an I2C bus"
+    prop "connector" type="string" help="Connector label"
+    value "reference-ohm" type="u32" unit="ohm" help="The converter's reference resistor"
+    example #"""
+        rtd "PT100" kind="max31865" spi-bus="SPI1-BUS" cs="PA4" {
+            reference-ohm 430
+        }
+        """#
+}
+
+// ------------------------------------------------------------ signals
+
+node "input" parent="" repeat="keyed" {
+    help "A digital input: an endstop or detect line."
+    doc "board-definition.md#pulls-and-the-input-table"
+    arg "name" type="name" required=#true help="Input name (silkscreen label), e.g. \"X-STOP\""
+    prop "pin" type="pin" required=#true help="MCU pin"
+    prop "external-pull" type="enum" enum="none up down" required=#true help="Pull resistor fitted on the board"
+    prop "pull" type="enum" enum="none up down" default="none" help="Default MCU pull; may not work against external-pull"
+    prop "filter" type="enum" enum="rc" help="An RC filter on the line"
+    prop "connector" type="string" help="Connector label"
+    example #"""
+        input "X-STOP" pin="PC0" external-pull="up" filter="rc"
+        """#
+}
+
+node "output" parent="" repeat="keyed" {
+    help "A plain digital output, such as a PSU's PS-ON; left hi-Z until used."
+    doc "board-definition.md#schema"
+    arg "name" type="name" required=#true help="Output name, e.g. \"PS-ON\""
+    prop "pin" type="pin" required=#true help="MCU pin"
+    prop "active-low" type="bool" default=#false help="The output is active low"
+    example #"""
+        output "PS-ON" pin="PC13"
+        """#
+}
+
+node "led" parent="" repeat="keyed" {
+    help "An LED the firmware drives: the one named STATUS (else the first) is the status LED."
+    doc "board-definition.md#how-the-firmware-build-uses-it"
+    arg "name" type="name" required=#true help="LED name, e.g. \"STATUS\""
+    prop "pin" type="pin" required=#true help="MCU pin"
+    prop "active-low" type="bool" default=#false help="The LED is on when the pin is low"
+    prop "normal" type="enum" enum="blink steady" default="blink" help="The status LED while connected: blink, or steady (a light). Status LED only"
+    example #"""
+        led "STATUS" pin="PD8"
+        """#
+}
+
+node "neopixel" parent="" repeat="keyed" {
+    help "An addressable LED data line."
+    doc "board-definition.md#notes-on-nodes"
+    arg "name" type="name" required=#true help="Output name, e.g. \"Neopixel1\""
+    prop "pin" type="pin" required=#true help="MCU pin"
+    prop "timer" type="string" help="Timer output that makes the waveform, e.g. \"TIM1_CH1\" or \"TIM1_CH2N\"; without it a config cannot use the line"
+    example #"""
+        neopixel "Neopixel1" pin="PA8" timer="TIM1_CH1"
+        """#
+}
+
+// ------------------------------------------------------------ on-board devices
+
+node "eeprom" parent="" repeat="keyed" {
+    help "An on-board EEPROM on an SPI or I2C bus."
+    doc "board-definition.md#schema"
+    arg "name" type="name" required=#true help="Device name"
+    prop "kind" type="string" required=#true help="The chip, e.g. \"at24c32\""
+    prop "spi-bus" type="ref" kind="spi-bus" help="The board spi-bus it is on (with cs=); or i2c-bus="
+    prop "i2c-bus" type="ref" kind="i2c-bus" help="The board i2c-bus it is on (with address=); or spi-bus="
+    prop "cs" type="pin" help="Chip select pin, on an SPI bus"
+    prop "address" type="u32" help="I2C address, on an I2C bus"
+    prop "connector" type="string" help="Connector label"
+    example #"""
+        eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1-BUS" address=0x50
+        """#
+}
+
+node "sd-card" parent="" repeat="keyed" {
+    help "An SD card slot on an SPI or I2C bus."
+    doc "board-definition.md#schema"
+    arg "name" type="name" required=#true help="Device name"
+    prop "kind" type="string" help="The card's kind (optional on an sd-card)"
+    prop "spi-bus" type="ref" kind="spi-bus" help="The board spi-bus it is on (with cs=); or i2c-bus="
+    prop "i2c-bus" type="ref" kind="i2c-bus" help="The board i2c-bus it is on (with address=); or spi-bus="
+    prop "cs" type="pin" help="Chip select pin, on an SPI bus"
+    prop "address" type="u32" help="I2C address, on an I2C bus"
+    prop "connector" type="string" help="Connector label"
+    prop "detect" type="ref" kind="input" help="The input that detects a card"
+    example #"""
+        sd-card "SD" spi-bus="SPI1-BUS" cs="PA4" detect="SD-DET"
+        """#
+}
+
+node "accelerometer" parent="" repeat="keyed" {
+    help "An on-board accelerometer; the kind picks the firmware driver."
+    doc "board-definition.md#schema"
+    arg "name" type="name" required=#true help="Device name"
+    prop "kind" type="string" required=#true help="The chip, e.g. \"adxl345\" or \"lis2dw12\""
+    prop "spi-bus" type="ref" kind="spi-bus" help="The board spi-bus it is on (with cs=); or i2c-bus="
+    prop "i2c-bus" type="ref" kind="i2c-bus" help="The board i2c-bus it is on (with address=); or spi-bus="
+    prop "cs" type="pin" help="Chip select pin, on an SPI bus"
+    prop "address" type="u32" help="I2C address, on an I2C bus"
+    prop "connector" type="string" help="Connector label"
+    example #"""
+        accelerometer "ADXL345" kind="adxl345" spi-bus="SPI2-BUS" cs="PB12"
+        """#
+}
+
+node "eddy-probe" parent="" repeat="keyed" {
+    help "An eddy-current probe fitted to the board, at most one. Board facts only: the printer config sets the rest."
+    doc "board-definition.md#notes-on-nodes"
+    arg "name" type="name" required=#true help="Probe name"
+    prop "bus" type="ref" kind="i2c-bus" required=#true help="The board i2c-bus the chip is on"
+    example #"""
+        eddy-probe "LDC" bus="LDC-I2C-BUS" {
+            chip "ldc1612" address=0x2a channel=0
+            reference-clock "external" hz=12_000_000
+        }
+        """#
+}
+
+// `chip` and `reference-clock` are read by the printer config's eddy-probe
+// parser (kiseki-config), not when a board file loads: the board parser
+// checks their names only, so the board fixture cannot exercise them.
+node "chip" parent="eddy-probe" fixture=#false {
+    help "The probe chip and where it answers. Once."
+    doc "config.md#eddy-current-probe"
+    arg "chip" type="enum" enum="ldc1612" required=#true help="The chip: \"ldc1612\""
+    prop "address" type="u32" enum="42 43" default=42 help="I2C address: 0x2a (ADDR low) or 0x2b (ADDR high)"
+    prop "channel" type="u32" range="0..1" default=0 help="The chip channel the coil is on"
+    example #"""
+        chip "ldc1612" address=0x2a channel=0
+        """#
+}
+
+node "reference-clock" parent="eddy-probe" fixture=#false {
+    help "The chip's reference clock. Once; the printer config requires it."
+    doc "config.md#eddy-current-probe"
+    arg "source" type="enum" enum="external internal" required=#true help="external (needs hz=) or internal (43.4 MHz nominal)"
+    prop "hz" type="f64" unit="Hz" range="2000000..40000000" help="Frequency of an external clock"
+    example #"""
+        reference-clock "external" hz=12_000_000
+        """#
+}
+
+// ------------------------------------------------------------ connectors and wiring
+
+node "header" parent="" repeat="keyed" {
+    help "A generic connector: its pins by number, each an MCU pin, power, ground or reset."
+    doc "board-definition.md#schema"
+    arg "name" type="name" required=#true help="Header name (silkscreen label), e.g. \"EXP1\""
+    value "label" type="string" help="A label for the header (informational)"
+    example #"""
+        header "Z-PROBE" {
+            pin 1 gnd=#true
+            pin 2 "PC14" label="PROBE" pull="up"
+            pin 3 "PA1" label="SERVOS"
+            pin 4 power="5V"
+            pin 5 gnd=#true
+        }
+        """#
+}
+
+node "pin" parent="header" repeat="keyed" {
+    help "One header pin: exactly one of an MCU pin, power=, gnd=#true, reset=#true. Referred to as <header>.<n>."
+    doc "board-definition.md#pulls-and-the-input-table"
+    arg "number" type="u32" required=#true help="Pin number on the header"
+    arg "pin" type="pin" help="The MCU pin, for a signal pin"
+    prop "label" type="string" help="Signal pins: a label (informational)"
+    prop "power" type="string" help="A power pin: its rail, e.g. \"5V\""
+    prop "gnd" type="bool" help="A ground pin (#true)"
+    prop "reset" type="bool" help="The MCU reset pin (#true)"
+    prop "external-pull" type="enum" enum="none up down" default="none" help="Signal pins: pull resistor fitted on the board"
+    prop "pull" type="enum" enum="none up down" default="none" help="Signal pins: default MCU pull; may not work against external-pull"
+    example #"""
+        pin 2 "PC14" label="PROBE" pull="up"
+        """#
+}
+
+node "jumper" parent="" repeat="keyed" {
+    help "A user-selectable shared path between two references; the printer config sets its position."
+    doc "board-definition.md#pins-aliases-sharing-alternate-functions"
+    arg "name" type="name" required=#true help="Jumper name"
+    prop "connects" type="ref" required=#true help="One end, e.g. \"X.diag\""
+    prop "to" type="ref" required=#true help="The other end, e.g. \"X-STOP\""
+    example #"""
+        jumper "X-DIAG" connects="X.diag" to="X-STOP"
+        """#
+}
+
+node "shared" parent="" repeat="keyed" {
+    help "A fixed shared path (no jumper) between two references on the same pin, such as a status LED on SWDIO."
+    doc "board-definition.md#pins-aliases-sharing-alternate-functions"
+    arg "name" type="name" required=#true help="Name of the path"
+    prop "connects" type="ref" required=#true help="One end, e.g. \"STATUS\""
+    prop "to" type="ref" required=#true help="The other end, e.g. \"@PA13\""
+    example #"""
+        shared "STATUS-SWDIO" connects="STATUS" to="@PA13"
+        """#
+}

@@ -1,0 +1,244 @@
+// Printer config schema: see printer.schema.kdl.
+schema "printer" version="1"
+
+// ---------------------------------------------------------------- Buses
+
+node "i2c-bus" parent="" repeat="keyed" {
+    help "An I2C bus the device's firmware opens (an eddy probe's): two pins, or a board bus by `from=`. One per device."
+    doc "config.md#i2c-buses"
+    arg "name" type="name" required=#true help="Name an eddy-probe's `bus=` refers to"
+    prop "from" type="socket" kind="i2c-bus" help="A board `i2c-bus` as `<device>:<bus>`: its wiring; not with `scl=`/`sda=`"
+    prop "scl" type="socket" kind="pin" help="SCL pin as `<device>:<pin>`; with `sda=`, instead of `from=`"
+    prop "sda" type="socket" kind="pin" help="SDA pin as `<device>:<pin>`; with `scl=`, instead of `from=`"
+    value "speed-khz" type="u32" unit="kHz" default=400 enum="100 400" help="Bus clock: 100 or 400 kHz, set by the device at run time. On a board bus it replaces the board file's"
+    value "internal-pull-ups" type="bool" default=#false help="The MCU's internal pull-ups on SCL and SDA. On a board bus it replaces the board file's"
+    example #"""
+        i2c-bus "probe" from="main:I2C1-BUS" {
+            speed-khz 400
+            internal-pull-ups #false
+        }
+        """#
+}
+
+node "spi-bus" parent="" repeat="keyed" {
+    help "An SPI bus the device's firmware opens, for TMC5160 drivers or an accelerometer: a board bus by `from=`, or the driver bus's three pins bit-banged. One per device; no children."
+    doc "config.md#spi-buses"
+    arg "name" type="name" required=#true help="Name a driver's or accelerometer's `bus=` refers to"
+    prop "from" type="socket" kind="spi-bus" help="A board `spi-bus` as `<device>:<bus>`: its wiring; not with the pins"
+    prop "sck" type="socket" kind="pin" help="SCK pin as `<device>:<pin>` (bit-banged; only the board driver bus's wires)"
+    prop "miso" type="socket" kind="pin" help="MISO pin as `<device>:<pin>` (bit-banged)"
+    prop "mosi" type="socket" kind="pin" help="MOSI pin as `<device>:<pin>` (bit-banged)"
+    example #"""
+        spi-bus "drivers" from="main:SPI1-BUS"
+        """#
+}
+
+// ---------------------------------------------------------------- Eddy probe
+
+node "eddy-probe" parent="" repeat="keyed" {
+    help "The LDC1612 eddy-current Z probe: chip, coil settings, homing and calibration settings. At most one; Z uses it by `endstop eddy-probe=`."
+    doc "config.md#eddy-current-probe"
+    arg "name" type="name" required=#true help="Name the Z axis's `endstop eddy-probe=` refers to"
+    prop "bus" type="ref" kind="i2c-bus" help="The printer `i2c-bus` the chip is on (always needed; for `from=`, the bus declared on the board probe's bus)"
+    prop "from" type="socket" kind="eddy-probe" help="A probe the board declares, as `<device>:<probe>`: its children are taken, each one written here replaces the board's"
+    prop "sensor" type="string" help="Refused: the bus moved to an `i2c-bus` node named by `bus=`"
+    prop "scl" type="string" help="Refused: the pins moved to an `i2c-bus` node named by `bus=`"
+    prop "sda" type="string" help="Refused: the pins moved to an `i2c-bus` node named by `bus=`"
+    value "fin-divider" type="u32" default=2 range="1..15" help="FIN divider: f_IN = coil frequency / FIN, below f_REF / 4"
+    value "fref-divider" type="u32" default=1 range="1..1023" help="FREF divider: f_REF = clock / FREF, at most 35 MHz"
+    value "drive-current" type="u32" default=15 range="0..31" help="Sensor drive current (IDRIVE code)"
+    value "sample-rate" type="f64" unit="1/s" default=250 range="10..2000" help="Conversions per second"
+    value "settle-us" type="f64" unit="us" default=1000 range="1..100000" help="Sensor settle time"
+    value "deglitch" type="enum" enum="1mhz 3.3mhz 10mhz 33mhz" default="10mhz" help="The chip's input deglitch filter"
+    value "trigger-samples" type="u32" default=1 range="1..16" help="Consecutive samples past the threshold that trigger homing"
+    value "home-trigger-height" type="f64" unit="mm" default=2 range="1..10" help="Height at which the device trigger stops Z homing"
+    value "safe-start-offset" type="f64" unit="mm" default=1 range="0.1..10" help="Homing lifts first when the coil reads below trigger height + this"
+    value "home-max-approach" type="f64" unit="mm" range="1..1000" help="Optional tighter bound on the homing approach with Z unhomed; above home-trigger-height"
+    value "calibration-xy" type="f64" unit="mm" count=2 help="COIL X Y of the calibration (default: the Z homing xy-position)"
+    value "far-flags" type="enum" enum="amplitude-high" many=#true default="amplitude-high" help="Chip error flags read as \"far\" instead of fatal; only amplitude-high may be named"
+    example #"""
+        eddy-probe "probe" bus="probe" {
+            chip "ldc1612" address=0x2a channel=0
+            reference-clock "external" hz=12_000_000
+            fin-divider 2
+            fref-divider 1
+            drive-current 15
+            sample-rate 250
+            settle-us 1000
+            deglitch "10mhz"
+            trigger-samples 1
+            offset x=-40 y=-10
+            home-trigger-height 2
+            safe-start-offset 1
+            home-max-approach 50
+            calibration-xy 117.5 117.5
+            far-flags "amplitude-high"
+        }
+        """#
+}
+
+node "chip" parent="eddy-probe" {
+    help "The sensor chip and where it answers. Required unless the probe comes from the board (`from=`)."
+    doc "config.md#eddy-current-probe"
+    arg "kind" type="enum" enum="ldc1612" required=#true help="The chip: only \"ldc1612\""
+    prop "address" type="u32" default=42 range="42..43" help="I2C address: 0x2a (ADDR low) or 0x2b (ADDR high)"
+    prop "channel" type="u32" default=0 range="0..1" help="The chip's sensor channel: 0 or 1"
+    example #"""
+        chip "ldc1612" address=0x2a channel=0
+        """#
+}
+
+node "reference-clock" parent="eddy-probe" {
+    help "The chip's reference clock. Required (a board probe may give it)."
+    doc "eddy-probe.md#reference-clock-and-dividers"
+    arg "source" type="enum" enum="external internal" required=#true help="\"external\" (needs `hz=`) or \"internal\" (43.4 MHz nominal)"
+    prop "hz" type="f64" unit="Hz" help="Clock frequency: required with \"external\" (2..40 MHz)"
+    example #"""
+        reference-clock "external" hz=12_000_000
+        """#
+}
+
+node "offset" parent="eddy-probe" {
+    help "Coil position minus nozzle position."
+    doc "config.md#eddy-current-probe"
+    prop "x" type="f64" unit="mm" default=0 help="Coil X minus nozzle X"
+    prop "y" type="f64" unit="mm" default=0 help="Coil Y minus nozzle Y"
+    example #"""
+        offset x=-40 y=-10
+        """#
+}
+
+node "calibrate" parent="eddy-probe" {
+    help "How the calibration run (`ks eddy start`) samples: from `height` down to 0 in `step`s."
+    doc "eddy-probe.md#calibration"
+    value "height" type="f64" unit="mm" default=5 range="2.5..20" help="Top of the calibrated range"
+    value "step" type="f64" unit="mm" default=0.1 range="0.01..1" help="Height step between samples"
+    value "settle-ms" type="f64" unit="ms" default=50 range="0..5000" help="Wait at each height before reading"
+    value "dwell-ms" type="f64" unit="ms" default=100 range="20..5000" help="Length of the averaged reading at each height"
+    value "speed" type="f64" unit="mm/s" default=2 range="0.1..5" help="Z speed between heights"
+    example #"""
+        calibrate {
+            height 5
+            step 0.1
+            settle-ms 50
+            dwell-ms 100
+            speed 2
+        }
+        """#
+}
+
+node "calibration" parent="eddy-probe" {
+    help "The saved calibration map: written by the calibration run into the saved data (`<stem>.saved-data.kdl`), never by hand."
+    doc "config.md#calibration"
+    value "settings" type="string" required=#true help="Every chip setting the map was measured with; a map whose settings differ is not used"
+    value "frequency-range" type="f64" unit="Hz" count=2 many=#true required=#true help="Lowest and highest calibrated frequency (two numbers)"
+    value "height-range" type="f64" unit="mm" count=2 many=#true required=#true help="Lowest and highest calibrated height (two numbers)"
+    value "coefficients" type="f64" many=#true required=#true help="Chebyshev coefficients of the fit, degree 9 (ten numbers)"
+    value "rms" type="f64" unit="mm" many=#true required=#true help="RMS of the fit residuals (one number)"
+    value "max-residual" type="f64" unit="mm" many=#true required=#true help="Largest fit residual (one number)"
+    value "point" type="f64" count=2 many=#true repeat="list" help="One calibration point: height in mm, frequency in Hz"
+    example #"""
+        calibration {
+            settings "ldc1612 address=0x2a channel=0 clock=external hz=12000000 fin-divider=2 fref-divider=1 drive-current=15 rcount=3000"
+            frequency-range 3004980.1 3062101.7
+            height-range 0.0 5.0
+            coefficients 2.5 2.5 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0
+            rms 0.0009
+            max-residual 0.0025
+            point 0.0 3062101.7
+            point 5.0 3004980.1
+        }
+        """#
+}
+
+// ---------------------------------------------------------------- Probing
+
+node "probing" parent="" {
+    help "How the bed is measured at a point, for Z tilt, the bed mesh and probe-at. Set `lift` for a switch probe or `scan-height` for an eddy probe, not both."
+    doc "config.md#probing"
+    value "speed" type="f64" unit="mm/s" default=100 range="0..10000" help="X/Y travel speed between points (not 0)"
+    value "lift" type="f64" unit="mm" default=5 range="0..100" help="Switch probe: Z of travel; each descent starts here (not 0)"
+    value "scan-height" type="f64" unit="mm" default=3 range="0..100" help="Eddy probe: the coil's Z for travel and readings (not 0)"
+    value "probe-speed" type="f64" unit="mm/s" default=5 range="0..50" help="Switch probe: descent speed; at most the Z homing speed and Z max-velocity (not 0)"
+    value "samples" type="u32" default=1 range="1..20" help="Descents or readings per point"
+    value "sample-retract" type="f64" unit="mm" default=2 range="0..20" help="Switch probe: lift between samples (not 0)"
+    value "sample-tolerance" type="f64" unit="mm" default=0.01 range="0..1" help="Largest spread of one point's samples (not 0)"
+    value "settle-ms" type="f64" unit="ms" default=50 range="0..5000" help="Eddy probe: wait after arriving at a point before reading (not 0)"
+    value "dwell-ms" type="f64" unit="ms" default=100 range="0..5000" help="Eddy probe: length of one averaged reading (not 0)"
+    value "guard-height" type="f64|enum" unit="mm" enum="off" range="0..10" help="Eddy travel guard distance (default per procedure, at most 1), or \"off\": nothing then protects the nozzle"
+    value "guard-slope" type="f64" unit="%" default=2.5 range="0..20" help="Eddy probe: bed slope the travel guard covers (not 0)"
+    example #"""
+        probing {
+            speed 50
+            scan-height 2.5
+            samples 2
+            sample-tolerance 0.01
+            guard-height 1
+        }
+        """#
+}
+
+// ---------------------------------------------------------------- Z tilt
+
+node "z-tilt" parent="" {
+    help "Levels a bed or gantry carried by two or more Z lead screws, each on its own stepper, by probing points and moving the Z motors apart."
+    doc "config.md#z-tilt"
+    value "point" type="f64" unit="mm" count=2 repeat="list" help="NOZZLE X Y of one probe point; none twice, inside the X/Y limits"
+    value "tolerance" type="f64" unit="mm" default=0.01 range="0..1" help="Done when the point heights agree within this (not 0; at least sample-tolerance)"
+    value "max-iterations" type="u32" default=5 range="1..20" help="Most correction rounds"
+    value "max-correction" type="f64" unit="mm" default=1 range="0..20" help="Largest correction per motor per round (not 0)"
+    value "max-total-correction" type="f64" unit="mm" default=2 range="0..50" help="Largest correction per motor over one run (not 0)"
+    value "max-skew" type="f64" unit="mm" range="0..50" help="How far apart all runs together may drive the Z motors (default max-total-correction; not 0)"
+    value "coarse" type="bool" default=#true help="Coarse steps for a need over max-correction"
+    example #"""
+        z-tilt {
+            point 30 5
+            point 150 200
+            point 270 5
+            tolerance 0.01
+            max-iterations 5
+            max-correction 1
+            max-total-correction 2
+            max-skew 2
+            coarse #true
+        }
+        """#
+}
+
+node "pivot" parent="z-tilt" repeat="keyed" {
+    help "Where one Z stepper's screw is: exactly one per Z stepper."
+    doc "config.md#z-tilt"
+    arg "stepper" type="ref" kind="stepper" required=#true help="The Z stepper's name"
+    arg "x" type="f64" unit="mm" required=#true help="Screw X in the toolhead frame (may be outside the limits)"
+    arg "y" type="f64" unit="mm" required=#true help="Screw Y in the toolhead frame (may be outside the limits)"
+    example #"""
+        pivot "z" -5 25
+        """#
+}
+
+// ---------------------------------------------------------------- Bed mesh
+
+node "bed-mesh" parent="" {
+    help "A grid of bed heights measured with the Z probe and applied as Z compensation."
+    doc "config.md#bed-mesh"
+    value "min" type="f64" unit="mm" count=2 required=#true help="BED X Y of the first corner, where the probe measures"
+    value "max" type="f64" unit="mm" count=2 required=#true help="BED X Y of the opposite corner"
+    value "count" type="u32" count=2 default=5 range="2..20" help="Points along X and Y"
+    value "max-range" type="f64" unit="mm" default=1 range="0..10" help="Refuse a mesh with more than this between its high and low points; also the probing depth (not 0)"
+    value "fade-start" type="f64" unit="mm" default=1 range="0..100" help="Full compensation at and below this logical Z"
+    value "fade-end" type="f64" unit="mm" default=10 range="0..200" help="No compensation at and above this logical Z (not 0)"
+    value "tolerance" type="f64" unit="mm" default=0.005 range="0..0.1" help="Long moves follow the mesh within this (not 0)"
+    value "below-min" type="f64" unit="mm" range="0..10" help="How far the Z motors may go below Z position-min over a low spot (default max-range)"
+    example #"""
+        bed-mesh {
+            min 30 30
+            max 200 200
+            count 5 5
+            max-range 1
+            fade-start 1
+            fade-end 10
+            tolerance 0.005
+            below-min 1
+        }
+        """#
+}

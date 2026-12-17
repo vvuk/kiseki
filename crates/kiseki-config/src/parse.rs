@@ -395,7 +395,9 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             )
         }
         "accelerometer" => {
-            shape(ctx, node, 1, &["from", "bus"], true);
+            // Children are refused one by one (`accelerometer.rs`); with
+            // none, `shape` records that it takes none.
+            shape(ctx, node, 1, &["from", "bus"], !children(node).is_empty());
             let name = name_arg(ctx, node)?;
             let a = crate::accelerometer::accelerometer(ctx, node, name.clone())?;
             ("accelerometer", Some(name), Top::Accelerometer(a))
@@ -472,6 +474,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             return None;
         }
         t => {
+            kiseki_kdl::recorder::unknown_child(ctx, node, TOP_TYPES);
             ctx.err_help(
                 node.name().span().offset(),
                 format!("unknown node `{t}`"),
@@ -691,6 +694,12 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                 }
             }
             "jumper" => {
+                // `kiseki_board::parse_jumper_setting` checks the line
+                // itself: `jumper "<name>" on|off` or `fitted=`.
+                kiseki_kdl::recorder::shape(ctx, c, 2, &["fitted"], false);
+                if let Some(e) = c.entries().iter().filter(|e| e.name().is_none()).nth(1) {
+                    kiseki_kdl::recorder::enumeration(ctx, e, vec!["on".into(), "off".into()]);
+                }
                 let text = c.to_string();
                 match kiseki_board::parse_jumper_setting(text.trim()) {
                     Ok((j, fitted)) => {
@@ -858,6 +867,11 @@ fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
         let one_of = |ctx: &mut Ctx<'_>, c: &KdlNode, words: &[&str]| -> Option<Setting<String>> {
             shape(ctx, c, 1, &[], false);
             let e = arg(ctx, c, 0, &format!("one of {}", words.join(", ")))?;
+            kiseki_kdl::recorder::enumeration(
+                ctx,
+                e,
+                words.iter().map(|w| w.to_string()).collect(),
+            );
             let v = v_str(ctx, e)?;
             if !words.contains(&v.as_str()) {
                 ctx.err_help(
@@ -948,7 +962,22 @@ fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
             "motor-groups" => list(ctx, c).map(|s| f.motor_groups = Some(s)),
             "comm-pin-idle" => list(ctx, c).map(|s| f.comm_pin_idle = Some(s)),
             _ => {
-                unknown_child(ctx, "firmware", c, FIRMWARE_CHILDREN);
+                // The list's "(board mode only)" notes are not names: the
+                // recorder gets the bare names, the message stays.
+                kiseki_kdl::recorder::unknown_child(
+                    ctx,
+                    c,
+                    &FIRMWARE_CHILDREN.replace(" (board mode only)", ""),
+                );
+                let name = c.name().value();
+                ctx.err_help(
+                    c.name().span().offset(),
+                    format!("unknown node `{name}` in `firmware`"),
+                    Some(format!(
+                        "{}`firmware` children are: {FIRMWARE_CHILDREN}",
+                        did_you_mean(name, FIRMWARE_CHILDREN.split(", "))
+                    )),
+                );
                 None
             }
         };
@@ -963,6 +992,7 @@ fn host_loss_timeout(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<HostLossTimeout>
     let help = Some(
         "write seconds, e.g. `host-loss-timeout 5`, or `host-loss-timeout \"off\"` to never release",
     );
+    kiseki_kdl::recorder::enumeration(ctx, e, vec!["off".into()]);
     if let KdlValue::String(s) = e.value() {
         if s == "off" {
             return Some(HostLossTimeout::Off);
@@ -1045,6 +1075,7 @@ fn timeout_or_off(
     shape(ctx, c, 1, &[], false);
     let help = Some(help);
     let e = arg(ctx, c, 0, "seconds or \"off\"")?;
+    kiseki_kdl::recorder::enumeration(ctx, e, vec!["off".into()]);
     if let KdlValue::String(s) = e.value() {
         if s == "off" {
             return Some(None);
@@ -1482,7 +1513,22 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
                 });
             }
             _ => {
-                unknown_child(ctx, "kinematics", c, KIN_CHILDREN);
+                // KIN_CHILDREN words the roles in prose: the recorder gets
+                // the names, the message stays.
+                kiseki_kdl::recorder::unknown_child(
+                    ctx,
+                    c,
+                    "max-velocity, max-accel, square-corner-velocity, x, y, z, a, b, e",
+                );
+                let name = c.name().value();
+                ctx.err_help(
+                    c.name().span().offset(),
+                    format!("unknown node `{name}` in `kinematics`"),
+                    Some(format!(
+                        "{}`kinematics` children are: {KIN_CHILDREN}",
+                        did_you_mean(name, KIN_CHILDREN.split(", "))
+                    )),
+                );
                 ok = false;
             }
         }
@@ -1504,6 +1550,9 @@ fn kinematics(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawKinematics> {
 /// `input-shaper "<type>" frequency=<Hz> [damping=<ratio>]` in an axis.
 fn input_shaper(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<(crate::ShaperConfig, Origin)> {
     shape(ctx, c, 1, &["frequency", "damping"], false);
+    if let Some(e) = c.entries().iter().find(|e| e.name().is_none()) {
+        kiseki_kdl::recorder::enumeration(ctx, e, vec!["zv".into(), "mzv".into(), "zvd".into()]);
+    }
     let off = c.span().offset();
     let name = str_arg(ctx, c, 0, "the shaper type (zv, mzv, zvd)")?;
     let Some(kind) = crate::ShaperKind::from_name(&name) else {
@@ -1736,6 +1785,25 @@ fn axis(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawAxis> {
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
             continue;
+        }
+        if c.name().value() == "endstop" {
+            // Three forms, each checked with its own shape below: the
+            // recorder gets their union.
+            kiseki_kdl::recorder::shape(
+                ctx,
+                c,
+                1,
+                &[
+                    "trigger",
+                    "pull",
+                    "min-duration-us",
+                    "eddy-probe",
+                    "stall",
+                    "threshold",
+                    "current",
+                ],
+                false,
+            );
         }
         match c.name().value() {
             "position-min" => {

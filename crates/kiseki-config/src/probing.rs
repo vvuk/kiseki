@@ -524,6 +524,7 @@ pub(crate) fn probing(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawProbing> {
                 "guard-height" => {
                     shape(ctx, c, 1, &[], false);
                     let v = arg(ctx, c, 0, "a height in mm or \"off\"")?;
+                    recorder::enumeration(ctx, v, vec!["off".into()]);
                     if let Some(s) = v.value().as_string() {
                         if s != "off" {
                             ctx.err_help(

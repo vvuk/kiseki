@@ -188,14 +188,17 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
     let raw_ty = node.name().value();
     let (ty, name, top) = match raw_ty {
         "board" => {
-            if node.entries().iter().any(|e| e.name().is_none()) {
+            let has_args = node.entries().iter().any(|e| e.name().is_none());
+            if has_args {
                 ctx.err_help(
                     off,
                     "`board` takes no arguments",
                     Some("the board id is the file stem (`<id>.board.kdl`)"),
                 );
             }
-            shape(ctx, node, usize::MAX, &[], true);
+            // Arguments are refused above; `0` when there are none (the same
+            // check) tells the vocabulary recorder that `board` takes none.
+            shape(ctx, node, if has_args { usize::MAX } else { 0 }, &[], true);
             ("board", None, Top::Board(board(ctx, node)?))
         }
         "mcu" => {
@@ -205,6 +208,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
         _ => {
             let ty = NAMED_TYPES.iter().copied().find(|t| *t == raw_ty);
             let Some(ty) = ty else {
+                kiseki_kdl::recorder::unknown_child(ctx, node, TOP_TYPES);
                 ctx.err_help(
                     node.name().span().offset(),
                     format!("unknown node `{raw_ty}`"),
@@ -640,7 +644,16 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
         }
         return None;
     }
-    shape(ctx, node, 1, props, true);
+    // An spi-bus's children are refused in the loop below with its own
+    // message; telling `shape` so only when there are none (the same
+    // result) lets the vocabulary recorder see that it takes none.
+    shape(
+        ctx,
+        node,
+        1,
+        props,
+        want != "spi" || !children(node).is_empty(),
+    );
     let kind = match want {
         "uart" => {
             let periph = bus_periph(ctx, node, want).flatten();
@@ -1376,6 +1389,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<Device> {
 /// A `"none"` / `"up"` / `"down"` value; points the old `"up-external"`
 /// spelling at `external-pull=`.
 fn v_pull(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<Pull> {
+    kiseki_kdl::recorder::enumeration(ctx, e, vec!["none".into(), "up".into(), "down".into()]);
     let s = v_str(ctx, e)?;
     if let Some(p) = Pull::parse(&s) {
         return Some(p);

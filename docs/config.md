@@ -1717,6 +1717,28 @@ for KDL text written as it is. A number arrives as JSON gives it, so
 text must parse before the edits and after each one, or the edits are
 refused as a whole (`bad-request`).
 
+## The schema
+
+The vocabulary of this format is also kept as data, in the schema files
+`crates/kiseki-config/schema/*.schema.kdl` (one per topic; the format
+is described in `crates/kiseki-kdl/src/schema.rs`). Each node type has
+its parent, how often it may appear, one line of help, a link to its
+section here, its arguments, properties and value children with type,
+unit, default, allowed words and range, and an example. The Setup web
+page builds its forms, tree and catalogue from it (API method
+`setup.schema`).
+
+The parser stays the authority; the schema is the guidance. Tests in
+`kiseki-config` hold the two together: every node, property and argument
+of the configs in `configs/` is in the schema; while those configs and a
+document built from every example load, the parser's checks record the
+properties, argument counts, children and enum words they allow at each
+node path, and these must equal the schema's; every example reaches the
+parser without a vocabulary error; `repeat` equals the merge rules; and
+every doc link names a heading that exists. Help text and units are not
+machine-checked. A change to the vocabulary changes the schema in the
+same commit, or these tests fail.
+
 ## Not built
 
 Conditionals and configuring through the API are design only

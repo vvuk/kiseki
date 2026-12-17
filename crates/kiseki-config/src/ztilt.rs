@@ -15,8 +15,9 @@ use crate::{AxisConfig, Errs, Origin, Role, StepperConfig};
 use kiseki_kdl::kdl::KdlNode;
 use kiseki_kdl::*;
 
-const ZTILT_CHILDREN: &str = "pivot, point, tolerance, max-iterations, max-correction, max-total-correction, max-skew, coarse \
-     (travel, lift or scan-height, speeds and samples are in `probing`)";
+const ZTILT_CHILDREN: &str = "pivot, point, tolerance, max-iterations, max-correction, max-total-correction, max-skew, coarse";
+/// Added to the unknown-child help after [`ZTILT_CHILDREN`].
+const ZTILT_NOTE: &str = " (travel, lift or scan-height, speeds and samples are in `probing`)";
 
 /// Smallest triangle the pivots and the probe points must span, mm²: a
 /// 10 x 20 mm right triangle. Less is collinear for the plane fit.
@@ -544,7 +545,18 @@ pub(crate) fn z_tilt(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawZTilt> {
                     z.coarse = v_bool(ctx, e)?;
                 }
                 _ => {
-                    unknown_child(ctx, "z-tilt", c, ZTILT_CHILDREN);
+                    // `unknown_child` worded by hand: the note is not a
+                    // child name, so the recorder gets the names alone.
+                    recorder::unknown_child(ctx, c, ZTILT_CHILDREN);
+                    let name = c.name().value();
+                    ctx.err_help(
+                        c.name().span().offset(),
+                        format!("unknown node `{name}` in `z-tilt`"),
+                        Some(format!(
+                            "{}`z-tilt` children are: {ZTILT_CHILDREN}{ZTILT_NOTE}",
+                            did_you_mean(name, ZTILT_CHILDREN.split(", "))
+                        )),
+                    );
                     return None;
                 }
             }

@@ -1,0 +1,386 @@
+// The printer config's vocabulary as data: the guidance of the Setup
+// editor (help, types, units, defaults, examples). The parser
+// (`src/parse.rs` and the modules it calls) is the authority; the tests in
+// `src/schema_tests.rs` hold this file against it. Format:
+// `kiseki_kdl::schema`.
+schema "printer" version="1"
+
+node "format-version" parent="" {
+    help "Version of the config format. Required, the first line of the top-level file."
+    doc "config.md#format-1"
+    arg "version" type="u32" enum="1" required=#true help="The format version: 1"
+    example "format-version 1"
+}
+
+// ------------------------------------------------------------ file head
+
+node "include" parent="" repeat="list" fixture=#false {
+    help "Another config file this one builds on: its nodes come first, this file's merge into them. Before every node but `format-version`; repeatable."
+    doc "config.md#board-and-include-search"
+    arg "file" type="path" required=#true help="File name relative to this file, then each --include-dir, then a release package's configs/ (no absolute path)"
+    example #"""
+        include "printers/ender3-skr-mini-eddy.kdl"
+        """#
+}
+
+node "remove" parent="" repeat="list" fixture=#false {
+    help "Removes a node an earlier layer (an include, or this file above) defined. Allowed at the top level and inside any block (`axis \"z\" { remove probe-offset }`)."
+    doc "config.md#board-and-include-search"
+    arg "type" type="string" required=#true help="The node type to remove (`stepper`, `probe-offset`, `jumper`, ...)"
+    arg "name" type="string" help="Its name, for a named or keyed node; left out otherwise (for a list, removes the whole set)"
+    example #"""
+        remove stepper "z3"
+        """#
+}
+
+// ------------------------------------------------------------ machine
+
+node "machine" parent="" {
+    help "Machine-level settings: timeouts, thread priority and the API password. Optional."
+    doc "config.md#the-machine-node"
+    value "faulted-release-timeout" type="f64|enum" enum="off" unit="s" default=600.0 range="1..86400" help="Release every driver after the machine has been Faulted this long; \"off\" keeps them enabled"
+    value "idle-timeout" type="f64|enum" enum="off" unit="s" default="off" range="1..86400" help="Release the motors and turn heaters and free fans off once nothing has acted on the machine this long; \"off\": never"
+    value "realtime-priority" type="bool" default=#true help="Relay threads ask for SCHED_FIFO (never in the simulator; --no-rt also turns it off)"
+    value "password" type="string|bool" default="kiseki" help="Password of the daemon's TCP port; #false: no password, API tokens only. Not empty, no space at either end, not 64 hex characters"
+    example #"""
+        machine {
+            faulted-release-timeout 600
+            idle-timeout 1800
+        }
+        """#
+}
+
+// ------------------------------------------------------------ device
+
+node "device" parent="" repeat="keyed" {
+    help "One board the host talks to: its board file and how it is connected."
+    doc "config.md#devices-and-links"
+    arg "name" type="name" required=#true help="Name references use, `<device>:<resource>` (`main:X`)"
+    prop "board" type="ref" kind="board" required=#true help="Board file id, the stem of `<id>.board.kdl` (a bare id, no `/`)"
+    value "flash-kib" type="u32" unit="KiB" range="1.." help="Overrides the board file's total flash size"
+    value "host-loss-timeout" type="f64|enum" enum="off" unit="s" default=5.0 range="1..86400" help="Without a host message this long the device stops motion and releases every driver; \"off\": never"
+    value "heat-without-watchdog" type="bool" default=#false help="Accept an image built without the independent watchdog"
+    value "merge-tolerance" type="f64" unit="µstep" range="0..1" help="How far a merged step segment may deviate from the ideal trajectory; 0: exact merging only (default 0.25 on CAN, 0.1 on USB/UART)"
+    value "max-clock-uncertainty-us" type="u32" unit="µs" default=350 range="50..5000" help="Largest clock-model uncertainty to start a move; raise it for a noisy link"
+    example #"""
+        device "main" board="btt-skr-mini-e3-v3.0" {
+            link "usb" id="q0eysk1s87ex"
+        }
+        """#
+}
+
+node "link" parent="device" {
+    help "How the host reaches the device: USB by device id, a serial path, CAN by device id, or simulated."
+    doc "config.md#devices-and-links"
+    arg "name" type="string" required=#true help="The board's link name (\"usb\", \"can\", a UART link)"
+    prop "id" type="string" help="Device id: finds the USB device, names a CAN device, and is checked at bring-up (baked into the image)"
+    prop "path" type="path" help="Any serial path (USB or UART), e.g. /dev/serial/by-id/...; `id=` then checks the device"
+    prop "interface" type="string" help="CAN interface on the host (`can0`); required with `link \"can\"`"
+    prop "id-suffix" type="enum" enum="chip" help="\"chip\": `id=` is `<prefix>-xxxx`, xxxx the board's Katapult CAN UUID digits, so identical boards share one image"
+    prop "previous-id" type="string" help="The id before a rename: a device found under it is reported as running old firmware (needs `id=`)"
+    prop "bitrate" type="u32" unit="bit/s" help="CAN bit rate of the device's link (a firmware build option)"
+    prop "baud" type="u32" unit="baud" help="UART link only: the serial rate, 57600..12000000, default 250000 (a firmware build option)"
+    prop "node-id" type="u32" help="Refused: CAN node ids are assigned by discovery; name the device by `id=`"
+    prop "sim" type="bool" default=#false help="A simulated device (reports `id=` or the device name)"
+    example #"""
+        link "usb" id="q0eysk1s87ex"
+        """#
+}
+
+node "jumper" parent="device" repeat="keyed" {
+    help "The state of one of the board's jumpers: `on` (fitted) or `off`. A DIAG jumper on a sensorless-homing path must be stated `on`."
+    doc "config.md#devices-and-links"
+    arg "jumper" type="string" required=#true help="The board's jumper name (`X-DIAG`)"
+    arg "state" type="enum" enum="on off" help="on: fitted, off: not fitted (or write `fitted=` instead)"
+    prop "fitted" type="bool" help="The same as the state argument: #true is on, #false off (not both)"
+    example #"""
+        jumper "X-DIAG" off
+        """#
+}
+
+node "bridge" parent="device" {
+    help "The image forwards a board CAN link to the host as a gs_usb interface on this device's USB. At most one; STM32H723 and STM32H750 only."
+    doc "config.md#devices-and-links"
+    arg "link" type="string" required=#true help="The board's CAN link to bridge (\"can\")"
+    prop "interface" type="string" required=#true help="The host's name of the bridged bus (1 to 15 characters, no `/`, `:` or space); CAN devices whose link names it go through it"
+    prop "bitrate" type="u32" help="Refused: the OS sets the bridge's bit rate"
+    example #"""
+        bridge "can" interface="can0"
+        """#
+}
+
+node "bootloader" parent="device" {
+    help "Overrides the board file's bootloader: the image is built for it."
+    doc "config.md#devices-and-links"
+    arg "kind" type="string" required=#true help="Bootloader kind (\"katapult\", \"sd-card\"), or \"none\" (then no offset)"
+    prop "offset" type="u32" help="Flash offset of the image after the bootloader, e.g. 0x2000; required unless \"none\""
+    example #"""
+        bootloader "katapult" offset=0x2000
+        """#
+}
+
+node "firmware" parent="device" {
+    help "Image properties nothing else in the config says, for `cargo fw`; each optional, once. The host ignores it at run time."
+    doc "config.md#device-ids-previous-id-and-the-firmware-node"
+    value "watchdog" type="bool" default=#true help="The independent watchdog (on in every image by default)"
+    value "tick-in-ram" type="bool" help="Motion tick code in RAM (default: the board file's, then on for STM32G0, off for H7)"
+    value "step-output" type="enum" enum="burst precise-interrupt precise-dma precise-ring" default="burst" help="How steps are put out; the precise outputs are chip-specific (precise-interrupt: STM32G0; precise-ring: G0 and H7; precise-dma: H7)"
+    value "status-pin" type="pin" help="Status LED pin (default: the board's `led`; or to free SWD)"
+    value "spare-pins" type="pin" many=#true help="Header pins as host toggle pins 0, 1, ... (`\"IO.1\" \"EXP1.3\"`)"
+    value "unused-motors" type="string" many=#true help="Board motors kept inert besides those no stepper uses (always inert)"
+    value "hardware-pwm" type="bool" default=#true help="Hardware PWM where a pwm-output names a timer channel; #false: all software"
+    value "log" type="bool" help="defmt logging over RTT (default: off with 128 KiB or less of flash after the bootloader, on above)"
+    value "socket-modules" type="string" many=#true help="Board mode only (an error in a printer config, whose `driver` lines say it): socket modules, `\"M1=tmc2209\" \"M5=tmc2209@1\"`"
+    value "motor-groups" type="string" many=#true help="Board mode only (a printer config's groups are its kinematics roles): groups of a precise-ring image, `\"M3+M4+M5\"`"
+    value "comm-pin-idle" type="string" many=#true help="State from boot of the comm pin of a socket with no module, `\"<socket>=<state>\"`: pull-up (default), pull-down, float, untouched, low, high"
+    example #"""
+        firmware {
+            step-output "burst"
+            hardware-pwm #true
+        }
+        """#
+}
+
+// ------------------------------------------------------------ kinematics
+
+node "kinematics" parent="" {
+    help "The machine's kinematics, its toolhead limits, and which steppers drive each role. Required."
+    doc "config.md#kinematics-and-steppers"
+    arg "kind" type="enum" enum="cartesian corexy test-warp test-varying-x" required=#true help="\"cartesian\" (roles x, y, z) or \"corexy\" (a, b, z); the test- kinds exist only in test builds"
+    value "max-velocity" type="f64" unit="mm/s" required=#true range="0..10000" help="Toolhead velocity limit"
+    value "max-accel" type="f64" unit="mm/s^2" required=#true range="0..10000000" help="Toolhead acceleration limit"
+    value "square-corner-velocity" type="f64" unit="mm/s" default=5.0 range="0..1000" help="Speed of a 90° corner at max-accel; 0 stops at corners"
+    example #"""
+        kinematics "cartesian" {
+            max-velocity 300
+            max-accel 3000
+            x "stepper-x"
+            y "stepper-y"
+            z "stepper-z"
+            e "extruder"
+        }
+        """#
+}
+
+node "x" parent="kinematics" {
+    help "Cartesian role X: the steppers moving X. Two or more form a motor group."
+    doc "config.md#kinematics-and-steppers"
+    arg "stepper" type="ref" kind="stepper" required=#true many=#true help="The stepper names (several run in parallel)"
+    prop "group" type="bool" default=#true help="#false: several steppers run as independent motors, not a motor group (not on a role of one)"
+    example #"""
+        x "stepper-x"
+        """#
+}
+
+node "y" parent="kinematics" {
+    help "Cartesian role Y: the steppers moving Y. Two or more form a motor group."
+    doc "config.md#kinematics-and-steppers"
+    arg "stepper" type="ref" kind="stepper" required=#true many=#true help="The stepper names (several run in parallel)"
+    prop "group" type="bool" default=#true help="#false: several steppers run as independent motors, not a motor group (not on a role of one)"
+    example #"""
+        y "stepper-y"
+        """#
+}
+
+node "z" parent="kinematics" {
+    help "Role Z (cartesian and CoreXY): the steppers moving Z. Two or more form a motor group."
+    doc "config.md#kinematics-and-steppers"
+    arg "stepper" type="ref" kind="stepper" required=#true many=#true help="The stepper names (several run in parallel, `z \"z-left\" \"z-right\"`)"
+    prop "group" type="bool" default=#true help="#false: several steppers run as independent motors, not a motor group (not on a role of one)"
+    example #"""
+        z "stepper-z"
+        """#
+}
+
+node "a" parent="kinematics" {
+    help "CoreXY role A (a = x + y, mm of belt): the steppers of belt A."
+    doc "config.md#kinematics-and-steppers"
+    arg "stepper" type="ref" kind="stepper" required=#true many=#true help="The stepper names (several run in parallel)"
+    prop "group" type="bool" default=#true help="#false: several steppers run as independent motors, not a motor group (not on a role of one)"
+    example #"""
+        a "belt-a"
+        """#
+}
+
+node "b" parent="kinematics" {
+    help "CoreXY role B (b = x - y, mm of belt): the steppers of belt B."
+    doc "config.md#kinematics-and-steppers"
+    arg "stepper" type="ref" kind="stepper" required=#true many=#true help="The stepper names (several run in parallel)"
+    prop "group" type="bool" default=#true help="#false: several steppers run as independent motors, not a motor group (not on a role of one)"
+    example #"""
+        b "belt-b"
+        """#
+}
+
+node "e" parent="kinematics" {
+    help "The extruder role (optional): its stepper; the `extruder` node holds its limits."
+    doc "config.md#kinematics-and-steppers"
+    arg "stepper" type="ref" kind="stepper" required=#true many=#true help="The extruder stepper names (two in parallel share one stream)"
+    prop "group" type="bool" default=#true help="#false: several steppers run as independent motors (a dual-motor extruder with different gearing)"
+    example #"""
+        e "extruder"
+        """#
+}
+
+// ------------------------------------------------------------ stepper
+
+node "stepper" parent="" repeat="keyed" {
+    help "One motor: the board stepper socket it is on, its travel per rotation and its driver settings."
+    doc "config.md#kinematics-and-steppers"
+    arg "name" type="name" required=#true help="Name the kinematics roles refer to (axes take the letters: `stepper-x`)"
+    prop "motor" type="socket" kind="stepper" required=#true help="The board motor port, `<device>:<motor>` (`main:X`)"
+    value "rotation-distance" type="f64" unit="mm" required=#true range="0.001..10000" help="Travel per motor rotation (40 for a GT2 belt on a 20-tooth pulley)"
+    value "full-steps-per-rotation" type="u32" default=200 range="1..100000" help="Full steps per motor rotation (200 for a 1.8° motor)"
+    value "microsteps" type="u32" default=16 range="1..256" help="Microsteps per full step: a power of 2 up to 256"
+    value "invert-direction" type="bool" default=#false help="Reverse the motor's direction (host side)"
+    value "run-current" type="f64" unit="A" range="0..10" help="RMS current while moving; required on a TMC with a register interface; at most max-current and the chip's full scale"
+    value "hold-fraction" type="f64" default=0.5 range="0..1" help="Hold current as a fraction of run-current"
+    value "max-current" type="f64" unit="A" range="0..10" help="The motor's rating: run-current must not exceed it"
+    value "driver-mode" type="enum" enum="stealthchop spreadcycle" default="stealthchop" help="TMC chopper mode"
+    value "interpolate" type="bool" default=#true help="TMC microstep interpolation"
+    value "max-accel" type="f64" unit="mm/s^2" range="0..10000000" help="Limit of the motor's own travel (a CoreXY belt moves up to √2 x the toolhead)"
+    example #"""
+        stepper "stepper-x" motor="main:X" {
+            rotation-distance 40
+            microsteps 16
+            run-current 0.58
+        }
+        """#
+}
+
+node "driver" parent="stepper" {
+    help "The driver module plugged into a board socket (`tmc2209`, `tmc5160`, `plain`), or `driver bus=` for a soldered TMC5160's SPI bus."
+    doc "config.md#kinematics-and-steppers"
+    arg "kind" type="enum" enum="tmc2209 tmc5160 plain" help="The module kind; left out only in `driver bus=\"<spi-bus>\"` for a soldered TMC5160"
+    prop "sense-ohm" type="f64" unit="ohm" range="0.01..1" help="The module's sense resistor; required for tmc2209 and tmc5160"
+    prop "address" type="u32" default=0 range="0..3" help="TMC2209 UART address (its MS1/MS2 pins; 0 with the socket's MS jumpers open)"
+    prop "bus" type="ref" kind="spi-bus" help="The declared spi-bus of a TMC5160 (module or soldered)"
+    example #"""
+        driver "tmc2209" sense-ohm=0.11
+        """#
+}
+
+// ------------------------------------------------------------ extruder
+
+node "extruder" parent="" {
+    help "The extruder's limits, filament, pressure advance and firmware retraction; its stepper is role `e` in kinematics. Optional."
+    doc "config.md#extruder"
+    value "max-velocity" type="f64" unit="mm/s" default=50.0 range="0..10000" help="Filament speed limit in moves with X/Y/Z"
+    value "max-accel" type="f64" unit="mm/s^2" default=5000.0 range="0..10000000" help="Filament acceleration limit in moves with X/Y/Z"
+    value "max-extrude-only-velocity" type="f64" unit="mm/s" range="0..10000" help="Limit of retract, unretract and priming moves (default max-velocity)"
+    value "max-extrude-only-accel" type="f64" unit="mm/s^2" range="0..10000000" help="Acceleration of extrude-only moves (default max-accel)"
+    value "instantaneous-velocity" type="f64" unit="mm/s" default=1.0 range="0..1000" help="Filament speed step allowed at a junction"
+    value "pressure-advance" type="f64" unit="s" default=0.0 range="0..2" help="mm of filament ahead per mm/s of filament speed; 0: off"
+    value "pressure-advance-smooth-time" type="f64" unit="s" default=0.04 range="0.005..0.2" help="Averaging window of pressure advance"
+    value "filament-diameter" type="f64" unit="mm" default=1.75 range="0.01..10" help="Filament diameter"
+    value "nozzle-diameter" type="f64" unit="mm" default=0.4 range="0.01..10" help="Nozzle diameter"
+    value "max-extrude-cross-section" type="f64" unit="mm^2" range="0..100" help="A move extruding more per mm of path is refused (default 4 x nozzle-diameter^2)"
+    value "allow-cold-extrusion" type="bool" default=#false help="Bypass the cold-extrusion guard (filament unloaded only)"
+    value "heater" type="ref" kind="heater" help="The heater melting its filament (default: the one named `hotend`)"
+    value "min-extrude-temp" type="f64" unit="C" range="0..500" help="E moves are refused below this (default: the heater's min-extrude-temp, else 170)"
+    example #"""
+        extruder {
+            max-velocity 50
+            max-accel 5000
+            pressure-advance 0.04
+            nozzle-diameter 0.4
+        }
+        """#
+}
+
+node "retraction" parent="extruder" {
+    help "Firmware retraction: how G10 retracts and G11 unretracts. Without it G10/G11 stop the job."
+    doc "config.md#firmware-retraction"
+    value "length" type="f64" unit="mm" required=#true range="0..50" help="Filament retracted, above 0"
+    value "speed" type="f64" unit="mm/s" required=#true range="0..10000" help="Retraction speed, above 0, at most max-extrude-only-velocity"
+    value "unretract-speed" type="f64" unit="mm/s" range="0..10000" help="Unretraction speed (default: speed), at most max-extrude-only-velocity"
+    value "unretract-extra-length" type="f64" unit="mm" default=0.0 range="0..10" help="Filament pushed on top of length at unretraction"
+    value "z-hop" type="f64" unit="mm" default=0.0 range="0..10" help="Z lift after retracting (0: no hop); needs Z homed"
+    example #"""
+        retraction {
+            length 0.8
+            speed 35
+        }
+        """#
+}
+
+// ------------------------------------------------------------ axis
+
+node "axis" parent="" repeat="keyed" {
+    help "One toolhead axis (x, y or z): its limits, endstop and homing."
+    doc "config.md#axes-endstops-and-homing"
+    arg "name" type="enum" enum="x y z" required=#true help="The axis: x, y or z"
+    value "position-min" type="f64" unit="mm" required=#true range="-100000..100000" help="Lower soft limit"
+    value "position-max" type="f64" unit="mm" required=#true range="-100000..100000" help="Upper soft limit"
+    value "max-velocity" type="f64" unit="mm/s" range="0..10000" help="Per-axis velocity limit (default: the kinematics')"
+    value "max-accel" type="f64" unit="mm/s^2" range="0..10000000" help="Per-axis acceleration limit (default: the kinematics')"
+    example #"""
+        axis "x" {
+            position-min 0
+            position-max 220
+            endstop "main:X-STOP" trigger="low" pull="up"
+            homing {
+                direction "min"
+                speed 50
+            }
+        }
+        """#
+}
+
+node "endstop" parent="axis" {
+    help "What the axis homes against: a switch input (`\"main:X-STOP\" trigger=`), a stepper's StallGuard (`stall= threshold=`) or, on Z, an eddy probe (`eddy-probe=`). One per axis."
+    doc "config.md#axes-endstops-and-homing"
+    arg "input" type="pin" help="Switch form: the input, `<device>:<input or header pin>` (`main:X-STOP`, `tool:Probe.1`, `main:@PC14`)"
+    prop "trigger" type="enum" enum="low high" help="Switch form, required: the level when triggered"
+    prop "pull" type="enum" enum="up down none" help="Switch form: overrides the board's MCU pull for the pin"
+    prop "min-duration-us" type="f64" unit="µs" default=0.0 range="0..100000" help="Switch form: how long the input must read triggered"
+    prop "stall" type="ref" kind="stepper" help="Sensorless form: the stepper whose TMC2209 DIAG output stops the axis"
+    prop "threshold" type="u32" range="1..255" help="Sensorless form, required: SGTHRS (higher = more sensitive), tuned with STALLGUARD_TUNE"
+    prop "current" type="f64" unit="A" range="0..10" help="Sensorless form: run current of the axis motors while homing (tune threshold at it)"
+    prop "eddy-probe" type="ref" kind="eddy-probe" help="Probe form, Z only: home against this eddy probe"
+    example #"""
+        endstop "main:X-STOP" trigger="low" pull="up"
+        """#
+}
+
+node "homing" parent="axis" {
+    help "How the axis homes: which end its endstop is at and the approach speeds. Needs an endstop."
+    doc "config.md#axes-endstops-and-homing"
+    value "direction" type="enum" enum="min max" required=#true help="Which end the endstop is at"
+    value "position" type="f64" unit="mm" range="-100000..100000" help="Axis position at the endstop (default: that end)"
+    value "speed" type="f64" unit="mm/s" required=#true range="0..10000" help="First approach speed"
+    value "second-speed" type="f64" unit="mm/s" range="0..10000" help="Slow second approach (default speed / 5)"
+    value "second-approach" type="bool" default=#true help="#false: single approach, the fast trigger is the reference"
+    value "retract" type="f64" unit="mm" default=5.0 range="0..1000" help="Back-off after a trigger (back-offs are 2 x this)"
+    value "accel" type="f64" unit="mm/s^2" range="0..10000000" help="Homing acceleration (default: the axis limit)"
+    value "xy-position" type="f64" unit="mm" count=2 help="Z only: the X Y position to home Z at (needs X/Y homed)"
+    example #"""
+        homing {
+            direction "min"
+            speed 50
+            second-speed 10
+            retract 5
+        }
+        """#
+}
+
+node "probe-offset" parent="axis" {
+    help "Z only: the switch probe's X/Y position minus the nozzle's, for probing at a point."
+    doc "config.md#axes-endstops-and-homing"
+    prop "x" type="f64" unit="mm" default=0.0 help="Probe X minus nozzle X"
+    prop "y" type="f64" unit="mm" default=0.0 help="Probe Y minus nozzle Y"
+    example #"""
+        probe-offset x=-38 y=-8
+        """#
+}
+
+node "input-shaper" parent="axis" {
+    help "Input shaping on the X or Y toolhead axis, cancelling one resonance (on CoreXY both belts get both shapers)."
+    doc "config.md#input-shaping"
+    arg "type" type="enum" enum="zv mzv zvd" required=#true help="Shaper type"
+    prop "frequency" type="f64" unit="Hz" required=#true range="5..500" help="The resonance to cancel (ringing tower or accelerometer)"
+    prop "damping" type="f64" default=0.1 range="0..0.5" help="Damping ratio of that resonance"
+    example #"""
+        input-shaper "mzv" frequency=40
+        """#
+}

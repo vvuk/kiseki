@@ -27,6 +27,8 @@ const COOL_CHILDREN: &str =
     "target, min-temp, min-duty, max-duty, hysteresis, kick, fault-duty, max-temp";
 const SENSOR_CHILDREN: &str = "sensor-type, min-temp, max-temp";
 const LED_CHILDREN: &str = "default, max-power";
+const BANG_BANG_CHILDREN: &str = "hysteresis, lead";
+const MODEL_CHILDREN: &str = "gain, time-constant, dead-time, fan-loss, fan, response, ambient";
 const WITH_MOTORS_CHILDREN: &str = "steppers, duty, idle-duty, off-delay";
 /// Shortest `stuck-grace` accepted, s: it is also the rate rule's window,
 /// and a window of a few samples never sees a rise (review of ksk-mxbp).
@@ -822,6 +824,19 @@ fn monotonic(
 
 fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<SensorType> {
     let kind = str_arg(ctx, c, 0, "the sensor type")?;
+    if let Some(e) = c.entry(0) {
+        let mut words: Vec<String> = Curve::BUILTIN.iter().map(|w| w.to_string()).collect();
+        words.extend(["beta", "steinhart-hart", "points"].map(String::from));
+        kiseki_kdl::recorder::enumeration(ctx, e, words);
+    }
+    // For the vocabulary recorder: each kind is checked with its own shape
+    // below; the path takes every kind's properties and `point`s.
+    kiseki_kdl::recorder::shape(ctx, c, 1, &["r25", "beta", "a", "b", "c"], true);
+    if kind != "points" {
+        for p in children(c) {
+            kiseki_kdl::recorder::unknown_child(ctx, p, "point");
+        }
+    }
     let off = c.span().offset();
     let mut pts3 = None;
     let num = |ctx: &mut Ctx<'_>, key: &str| -> Option<f64> {
@@ -907,6 +922,9 @@ fn sensor_type(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<SensorType> {
 fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
     shape(ctx, c, 1, &[], true);
     let kind = str_arg(ctx, c, 0, "the control kind (\"bang-bang\" or \"model\")")?;
+    if let Some(e) = c.entry(0) {
+        kiseki_kdl::recorder::enumeration(ctx, e, vec!["bang-bang".into(), "model".into()]);
+    }
     let mut seen = Vec::new();
     match kind.as_str() {
         "bang-bang" => {
@@ -919,7 +937,12 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                 match k.name().value() {
                     "hysteresis" => h = ranged(ctx, k, 0.1, 20.0)?,
                     "lead" => lead = Some(ranged(ctx, k, 0.0, 120.0)?),
-                    _ => unknown_child(ctx, "control \"bang-bang\"", k, "hysteresis, lead"),
+                    _ => {
+                        unknown_child(ctx, "control \"bang-bang\"", k, BANG_BANG_CHILDREN);
+                        // For the vocabulary recorder: the path also takes
+                        // the model's children.
+                        kiseki_kdl::recorder::unknown_child(ctx, k, MODEL_CHILDREN);
+                    }
                 }
             }
             Some(ControlConfig::BangBang {
@@ -946,12 +969,11 @@ fn control(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<ControlConfig> {
                         shape(ctx, k, 1, &[], false);
                         fan = Some(str_arg(ctx, k, 0, "the fan name")?);
                     }
-                    _ => unknown_child(
-                        ctx,
-                        "control \"model\"",
-                        k,
-                        "gain, time-constant, dead-time, fan-loss, fan, response, ambient",
-                    ),
+                    _ => {
+                        unknown_child(ctx, "control \"model\"", k, MODEL_CHILDREN);
+                        // For the vocabulary recorder, as above.
+                        kiseki_kdl::recorder::unknown_child(ctx, k, BANG_BANG_CHILDREN);
+                    }
                 }
             }
             let (Some(gain), Some(time_constant), Some(dead_time)) = (g, tau, dead) else {
@@ -1013,6 +1035,13 @@ pub(crate) fn heater(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<
             "kind" => {
                 shape(ctx, c, 1, &[], false);
                 let s = str_arg(ctx, c, 0, "what the heater heats");
+                if let Some(e) = c.entry(0) {
+                    let words = HeaterKind::ALL
+                        .iter()
+                        .map(|k| k.as_str().to_string())
+                        .collect();
+                    kiseki_kdl::recorder::enumeration(ctx, e, words);
+                }
                 h.kind = s.as_deref().and_then(HeaterKind::parse);
                 if let (Some(s), None) = (&s, h.kind) {
                     ctx.err_help(

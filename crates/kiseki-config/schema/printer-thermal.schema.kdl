@@ -1,0 +1,173 @@
+// Printer config schema: see printer.schema.kdl.
+schema "printer" version="1"
+
+// ------------------------------------------------------------------ heater
+
+node "heater" parent="" repeat="keyed" {
+    help "A heater: a board heater output with its thermistor, the limits the device enforces and how the host controls it."
+    doc "config.md#heaters-and-fans"
+    arg "name" type="name" required=#true help="Its name (`bed`, `hotend` and `chamber` also set the kind; M104/M109 address `hotend`)"
+    prop "output" type="socket" kind="heater" required=#true help="The board `heater` it switches, `<device>:<heater>`"
+    prop "sensor" type="socket" kind="thermistor" required=#true help="The board `thermistor` on the same device, `<device>:<thermistor>`"
+    value "kind" type="enum" enum="bed hotend chamber other" help="What it heats: `hotend` takes the hotend's safety defaults, the others the bed's. Default from the name, else `other`"
+    value "min-temp" type="f64" unit="C" default=0 range="-100..100" help="Colder reads as an open sensor"
+    value "max-temp" type="f64" unit="C" range="30..500" required=#true help="Hard limit: the device shuts the heater down at it. At least 10 °C above `min-temp`"
+    value "max-target" type="f64" unit="C" range="0..500" required=#true help="Highest target the host accepts, strictly below `max-temp` (5 to 10 °C below it)"
+    value "max-power" type="f64" default=1.0 range="0..1" help="Duty cap, above 0 up to 1 (0 is refused: remove the node instead)"
+    value "pwm-period-ms" type="f64" unit="ms" default=100 range="10..10000" help="Time-proportioning period (an SSR on mains: 1000)"
+    value "min-extrude-temp" type="f64" unit="C" range="0..500" help="Cold-extrusion minimum of an extruder using this heater (the extruder's own wins)"
+    example #"""
+        heater "hotend" output="main:HE0" sensor="main:TH0" {
+            kind "hotend"
+            sensor-type "epcos-b57560g104f"
+            max-temp 285
+            max-target 270
+            min-extrude-temp 170
+            control "bang-bang" { hysteresis 2; }
+        }
+        """#
+}
+
+node "sensor-type" parent="heater" required=#true {
+    help "The thermistor's curve: a built-in part, or \"beta\", \"steinhart-hart\" or \"points\" with your own numbers."
+    doc "thermal.md#sensor-models"
+    arg "type" type="enum" enum="epcos-b57560g104f semitec-104nt-4-r025h42g semitec-104nt-4-r025h43g ntc-100k-3950 pt1000 beta steinhart-hart points" required=#true help="A built-in curve, or `beta` (r25=, beta=), `steinhart-hart` (a=, b=, c=), `points` (three `point` children)"
+    prop "r25" type="f64" unit="ohm" range="0.." help="`beta` only: resistance at 25 °C, above 0"
+    prop "beta" type="f64" unit="K" range="0.." help="`beta` only: the beta coefficient, above 0"
+    prop "a" type="f64" range="0.." help="`steinhart-hart` only: coefficient a, above 0"
+    prop "b" type="f64" range="0.." help="`steinhart-hart` only: coefficient b, above 0"
+    prop "c" type="f64" help="`steinhart-hart` only: coefficient c (a negative c turns over and is refused where it does)"
+    value "point" type="f64" count=2 repeat="list" help="`points` only, exactly three: temperature (°C) and resistance (Ω), spread over the range you use"
+    example #"sensor-type "epcos-b57560g104f""#
+}
+
+node "control" parent="heater" {
+    help "How the host drives the heater: \"bang-bang\" (the default) or \"model\" with the calibration's result."
+    doc "thermal.md#controllers"
+    arg "kind" type="enum" enum="bang-bang model" required=#true help="`bang-bang`: full power below target - hysteresis, off above target + hysteresis; `model`: model-based control from `calibrate <heater> <°C>`"
+    value "hysteresis" type="f64" unit="C" default=2.0 range="0.1..20" help="`bang-bang`: the band around the target"
+    value "lead" type="f64" unit="s" range="0..120" help="`bang-bang`: predictive switch-off. Default 5 s for a hotend, 0 for the other kinds"
+    value "gain" type="f64" unit="C" range="1..5000" help="`model`, required: the rise above ambient at full power (from calibration)"
+    value "time-constant" type="f64" unit="s" range="1..100000" help="`model`, required: the heater's time constant (from calibration)"
+    value "dead-time" type="f64" unit="s" range="0..600" help="`model`, required: the sensor's lag (from calibration)"
+    value "fan-loss" type="f64" default=0.0 range="0..10" help="`model`: extra heat loss with `fan` at full speed, as a fraction of the still-air loss"
+    value "fan" type="ref" kind="fan" help="`model`: the fan whose speed the model compensates (it must exist)"
+    value "response" type="f64" unit="s" range="1..10000" help="`model`: closed-loop response time. Default max(time-constant / 20, 3 x dead-time)"
+    value "ambient" type="f64" unit="C" default=22.0 range="-20..100" help="`model`: the ambient temperature the model assumes"
+    example #"control "bang-bang" { hysteresis 2; }"#
+}
+
+node "runaway" parent="heater" {
+    help "Runaway rule settings, all optional; defaults are the hotend's for kind `hotend`, the bed's for every other kind. A value outside its range is refused."
+    doc "config.md#heaters-and-fans"
+    value "heating-window" type="f64" unit="s" range="12.5..600" help="Host \"not heating\" rule: the window the rise must happen in. Default 20 (bed 60)"
+    value "heating-rise" type="f64" unit="C" range="0.5..50" help="The rise \"not heating\" needs per window. Default 2"
+    value "hold-band" type="f64" unit="C" range="2..30" help="How far below a reached target \"temperature lost\" starts counting. Default 15 (bed 10)"
+    value "hold-time" type="f64" unit="s" range="5..600" help="How long below the band before \"temperature lost\" fires. Default 30 (bed 60)"
+    value "stuck-rise" type="f64" unit="C" range="10..50" help="The rise with the heater off that the \"stuck on\" rules fault on. Default 10"
+    value "stuck-grace" type="f64" unit="s" range="10..300" help="Time after switching off before the \"stuck on\" rules run, also their rate window. Default 20 (bed 60)"
+    value "passive-ceiling" type="f64" unit="C" range="60..500" help="The hottest the surroundings make the heater while off; at most max-temp - stuck-rise. Default 75"
+    value "device-window" type="f64" unit="s" range="12.5..120" help="The device's own runaway window. Default 30 (bed 90)"
+    value "device-rise" type="f64" unit="C" range="0.5..12" help="The rise the device's runaway rule needs per window. Default 2"
+    value "jump" type="f64" unit="C" range="5..100" help="The largest change between two 250 ms reports before it is a sensor fault. Default 20"
+    value "stuck-time" type="f64" unit="s" range="10..600" help="How long a bit-identical reading with the heater on is a frozen ADC; cannot be off. Default 60"
+    example #"runaway { heating-window 60; heating-rise 1; }"#
+}
+
+// ------------------------------------------------------- temperature-sensor
+
+node "temperature-sensor" parent="" repeat="keyed" {
+    help "A board thermistor without a heater (a chamber, a coil, a drive bay): read and shown, and usable by a `cool` fan."
+    doc "thermal.md#temperature-sensors-without-a-heater-temperature-sensor"
+    arg "name" type="name" required=#true help="Its name"
+    prop "sensor" type="socket" kind="thermistor" required=#true help="The board `thermistor`, `<device>:<thermistor>`"
+    value "min-temp" type="f64" unit="C" default=-20 range="-100..100" help="Lowest plausible reading (outside: a warning, never a fault)"
+    value "max-temp" type="f64" unit="C" default=150 range="30..500" help="Highest plausible reading, at least 10 °C above `min-temp` (outside: a warning, never a fault)"
+    example #"""
+        temperature-sensor "chamber" sensor="main:THB" {
+            sensor-type "ntc-100k-3950"
+        }
+        """#
+}
+
+node "sensor-type" parent="temperature-sensor" required=#true {
+    help "The thermistor's curve: a built-in part, or \"beta\", \"steinhart-hart\" or \"points\" with your own numbers."
+    doc "thermal.md#sensor-models"
+    arg "type" type="enum" enum="epcos-b57560g104f semitec-104nt-4-r025h42g semitec-104nt-4-r025h43g ntc-100k-3950 pt1000 beta steinhart-hart points" required=#true help="A built-in curve, or `beta` (r25=, beta=), `steinhart-hart` (a=, b=, c=), `points` (three `point` children)"
+    prop "r25" type="f64" unit="ohm" range="0.." help="`beta` only: resistance at 25 °C, above 0"
+    prop "beta" type="f64" unit="K" range="0.." help="`beta` only: the beta coefficient, above 0"
+    prop "a" type="f64" range="0.." help="`steinhart-hart` only: coefficient a, above 0"
+    prop "b" type="f64" range="0.." help="`steinhart-hart` only: coefficient b, above 0"
+    prop "c" type="f64" help="`steinhart-hart` only: coefficient c (a negative c turns over and is refused where it does)"
+    value "point" type="f64" count=2 repeat="list" help="`points` only, exactly three: temperature (°C) and resistance (Ω), spread over the range you use"
+    example #"sensor-type "ntc-100k-3950""#
+}
+
+// --------------------------------------------------------------------- fan
+
+node "fan" parent="" repeat="keyed" {
+    help "A fan on a board PWM output: manual (M106), or bound by one of `heater`, `with-motors` or `cool`."
+    doc "config.md#heaters-and-fans"
+    arg "name" type="name" required=#true help="Its name (`part` is the part-cooling fan M106 drives)"
+    prop "output" type="socket" kind="pwm-output" required=#true help="The board `pwm-output`, `<device>:<output>` (index 0 to 3)"
+    value "max-power" type="f64" default=1.0 range="0..1" help="Hard duty limit on every path, above 0 up to 1; every duty is a fraction of it"
+    value "heater" type="ref" kind="heater" help="Heater-linked: held at `on-duty` while this heater is at or above `on-above` (needs `on-above`)"
+    value "on-above" type="f64" unit="C" range="0..500" help="Heater-linked: the heater temperature from which the fan runs (goes with `heater`)"
+    value "on-duty" type="f64" default=1.0 range="0..1" help="Heater-linked: the duty held, above 0 up to 1 (goes with `heater`)"
+    example #"fan "part" output="main:FAN0""#
+}
+
+node "with-motors" parent="fan" {
+    help "Motor-linked: the fan runs while any of the steppers is enabled and for `off-delay` after. Not settable by M106."
+    doc "thermal.md#fans-that-follow-the-motors-with-motors"
+    value "steppers" type="ref" kind="stepper" many=#true help="The steppers it watches (default every stepper)"
+    value "duty" type="f64" default=1.0 range="0..1" help="Duty while a stepper is enabled"
+    value "idle-duty" type="f64" default=0.0 range="0..1" help="Duty otherwise"
+    value "off-delay" type="f64" unit="s" default=30 range="0..3600" help="How long it keeps `duty` after the last stepper is disabled"
+    example #"with-motors { steppers "x" "y"; off-delay 30; }"#
+}
+
+node "cool" parent="fan" {
+    help "Temperature-controlled: the fan keeps a sensor at or below `target`, rising from `min-duty` at `min-temp` to `max-duty` at `target`. Not settable by M106."
+    doc "thermal.md#fans-that-keep-a-sensor-cool-cool"
+    arg "sensor" type="ref" kind="temperature-sensor" required=#true help="The `temperature-sensor` (or heater) to keep cool"
+    value "target" type="f64" unit="C" range="-50..300" required=#true help="The temperature to keep at or below: the fan runs at `max-duty` from there up"
+    value "min-temp" type="f64" unit="C" range="-50..300" help="Off below it, `min-duty` from it; below `target`. Default target - 10"
+    value "min-duty" type="f64" default=0.2 range="0..1" help="Duty at `min-temp`, at most `max-duty`"
+    value "max-duty" type="f64" default=1.0 range="0..1" help="Duty at `target` and above, above 0"
+    value "hysteresis" type="f64" unit="C" default=2.0 range="0.1..50" help="Stops below `min-temp` - hysteresis"
+    value "kick" type="f64" unit="s" default=0.0 range="0..10" help="Time at full duty when it starts"
+    value "fault-duty" type="f64" default=1.0 range="0..1" help="Duty without a reading"
+    value "max-temp" type="f64" unit="C" range="-50..300" help="Optional, above `target`: a machine fault after 1 s at or above it"
+    example #"cool "chamber" { target 45; }"#
+}
+
+// --------------------------------------------------------------------- led
+
+node "led" parent="" repeat="keyed" {
+    help "A single-colour LED (strip) on its own board PWM output, set with SET_LED. The board's status `led`s cannot be used."
+    doc "thermal.md#leds-on-pwm-outputs-led"
+    arg "name" type="name" required=#true help="Its name (SET_LED LED=<name>)"
+    prop "output" type="socket" kind="pwm-output" required=#true help="The board `pwm-output`, `<device>:<output>` (index 0 to 3)"
+    value "default" type="f64" default=0.0 range="0..1" help="Brightness set when the host connects"
+    value "max-power" type="f64" default=1.0 range="0..1" help="Duty at brightness 1, above 0 up to 1"
+    example #"led "case" output="main:FAN2" { default 0.5; }"#
+}
+
+// ---------------------------------------------------------------- neopixel
+
+node "neopixel" parent="" repeat="keyed" {
+    help "An addressable LED chain (WS2812B / SK6812) on a board `neopixel` pin with a timer, set with SET_LED."
+    doc "thermal.md#addressable-leds-neopixel"
+    arg "name" type="name" required=#true help="Its name (SET_LED LED=<name>)"
+    prop "output" type="socket" kind="neopixel" required=#true help="The board `neopixel`, `<device>:<neopixel>`; one chain per pin"
+    value "count" type="u32" range="1..1024" required=#true help="LEDs in the chain; the device's frame buffer must hold count x 3 (or 4) bytes"
+    value "color-order" type="enum" enum="GRB RGB GRBW RGBW" default="GRB" help="The order the LEDs take their colour bytes; a W order has a white channel"
+    value "max-brightness" type="f64" default=1.0 range="0..1" help="Every channel is scaled by it, above 0 up to 1"
+    value "default" type="f64" count=4 help="Colour at connect: red green blue [white], each 0..1 (white needs a W order). Default off"
+    example #"""
+        neopixel "strip" output="main:Neopixel1" {
+            count 30
+        }
+        """#
+}

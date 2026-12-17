@@ -39,6 +39,17 @@ pub mod model;
 mod parse;
 pub mod timers;
 
+/// The board file's schema files (`schema/board.schema.kdl`), name and
+/// text: the
+/// vocabulary as data for the Setup editor (`kiseki_kdl::schema`), held
+/// against the parser by the tests in `schema_tests`.
+pub const SCHEMA: &[(&str, &str)] = &[(
+    "board.schema.kdl",
+    include_str!("../schema/board.schema.kdl"),
+)];
+#[cfg(test)]
+mod schema_tests;
+
 pub use device::{Device, DeviceChoices, parse_jumper_setting};
 pub use inputs::{InputSlot, MAX_INPUTS};
 pub use parse::i2c_speed_khz;

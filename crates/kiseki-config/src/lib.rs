@@ -52,6 +52,31 @@ mod stall;
 pub mod stepper_mirror;
 pub mod thermal;
 pub mod ztilt;
+
+/// The printer config's schema files (`schema/*.schema.kdl`, by topic),
+/// name and text: the
+/// vocabulary as data for the Setup editor (`kiseki_kdl::schema`), held
+/// against the parser by the tests in `schema_tests`.
+pub const SCHEMA: &[(&str, &str)] = &[
+    (
+        "printer.schema.kdl",
+        include_str!("../schema/printer.schema.kdl"),
+    ),
+    (
+        "printer-thermal.schema.kdl",
+        include_str!("../schema/printer-thermal.schema.kdl"),
+    ),
+    (
+        "printer-probing.schema.kdl",
+        include_str!("../schema/printer-probing.schema.kdl"),
+    ),
+    (
+        "printer-extras.schema.kdl",
+        include_str!("../schema/printer-extras.schema.kdl"),
+    ),
+];
+#[cfg(test)]
+mod schema_tests;
 use stall::resolve_stall;
 pub use stall::{STALL_ENABLE_FRACTION, STALL_MIN_RPS, StallConfig};
 pub use thermal::{
