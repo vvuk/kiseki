@@ -107,7 +107,7 @@ temperatures.
 | hazard | mechanism | where | bound |
 |---|---|---|---|
 | host crashes, hangs, is killed; control loop stops | every command expires: duty 0 at its deadline (2 s after the report; device cap 3 s) | device | off ≤ 2.25 s after the last report answered (test: 2.15 s); +≤ 2 s × 2.7 °C/s ≈ 5 °C |
-| link lost / USB unplugged / DTR drop / CAN node id dropped or replaced (ASSIGN of another id) | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::tick` (thermal slot every 4th motion tick, host watch every 8th: +400/+800 µs in a G0 burst image at 10 kHz, +200/+400 µs at 20 kHz on the H723, +800 µs/+1.6 ms in a 5 kHz timed image), fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
+| link lost / USB unplugged / DTR drop / CAN node id dropped or replaced (ASSIGN of another id) | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (so on the RP2040's USB for a pulled cable, "RP2040 firmware" below; always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::tick` (thermal slot every 4th motion tick, host watch every 8th: +400/+800 µs in a G0 burst image at 10 kHz, +200/+400 µs at 20 kHz on the H723, +800 µs/+1.6 ms in a 5 kHz timed image), fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
 | host never configured the heater / wrong channel | heater refuses commands until `HeaterConfig` binds a channel and limits | device | never on |
 | control bug or wrong target drives too hot | `raw_hot` (= `max-temp`): `OverTemp` fault, all heaters off, power cut-off hook | device | ≤ 250 ms after the reading reaches `max-temp`; the host refuses targets above the heater's own `max-target` (config, strictly below `max-temp`) |
 | sensor open (wire broken, connector out) | range check: reading colder than `min-temp` → `SensorRange` (or `SensorJump` mid-report) | device | ≤ 250 ms (test 190 ms) |
@@ -137,6 +137,7 @@ temperatures.
 | weakening limits (host bug) | while a heater is on (duty > 0), a new configuration may not loosen any limit (`WouldWeaken`); a tighter one applies with the duty kept; while it is off (duty 0, also after a session ended with the configuration kept), a new configuration replaces the old one outright: the heater state is reset as if never configured, so its sensor checks restart (fresh runaway window, jump, stuck and stale checks; the pin level is reconciled to off at the next PWM step), then the new limits apply and arm it (K-628; there is no separate release request); device caps: runaway window ≤ 120 s, stuck rule on, jump ≤ ¼ of full scale, command hold ≤ 3 s, ADC ≤ 12 bit | device | – |
 | hotend heat creep | heater-linked fan held at least at its `on-duty` of `max-power` (default: `max-power`) by the device while the sensor is above `on-above`, with or without the host (also the host rule); an `on-duty` x `max-power` that rounds to 0 is refused at load and a link duty of 0 by the device, so the link always drives the fan at a nonzero duty (whether that duty spins the fan is the user's choice of `on-duty`) | device + host | per report |
 | hardware-PWM output in any of the forced-safe rows above (panic, HardFault, stall layer 2, tick overrun, bootloader entry, reset) | the same `force_safe_levels` / `all_off` call also sets every hardware-PWM output's compare to 0 and issues an update event: the timer output is inactive at once (the pin follows the timer, so the BSRR write alone would not reach it); after a reset the timer is reset with the chip and the pin is a GPIO output again (`safe_outputs_early`) | firmware | at once |
+| the same rows on the RP2040 | "RP2040 firmware" below: the pad override (terminal) and compare 0 on the PWM slices (recoverable) | firmware | at once; a hardware-PWM fan forced recoverably from its slice's next wrap |
 
 **Not covered:**
 
@@ -213,7 +214,7 @@ longer, so it cannot starve the IWDG supervisor.
 | single failure | stops the heater | bound |
 |---|---|---|
 | host process dies / hangs | device deadline | ≤ 2.25 s |
-| link dies (USB unplug) | device disconnect handling | at once (CAN: no event; heater deadline, ≤ 2 s) |
+| link dies (USB unplug) | device disconnect handling | at once (CAN, and a pulled USB cable on the RP2040: no event; heater deadline, ≤ 2.25 s) |
 | link dies silently | device deadline; host-loss timeout | ≤ 2.25 s; 5 s |
 | control or target bug | device hot limit; host target check | ≤ 250 ms at max-temp |
 | sensor open/short/glitch/ADC stall | device range/jump/stale rules | ≤ 0.5 s |
@@ -1061,3 +1062,32 @@ old and the stale rule above reports `SensorStale` and turns the heaters
 off; it is never turned into a plausible temperature. An open or shorted
 thermistor is a valid conversion (full scale or zero) and is caught by
 the range check (`SensorRange`). ADC1 on the Manta: hwtest 272.
+
+## RP2040 firmware
+
+`kiseki-fw-rp` (the SKR Pico, [rp2040.md](rp2040.md) "Heaters, fans,
+thermistors, inputs") runs the same fw-core thermal code, so every
+device row of the safety argument above holds unchanged but one: a
+pulled USB cable is no session change on the RP2040 (row below), so
+there the heater deadline acts, not `host_link_lost`. The ADC task is
+the STM32's `adc.rs` (one-shot conversions on the RP2040's ADC, a
+failed conversion gives no value and becomes `SensorStale`). The
+firmware rows become:
+
+| hazard | RP2040 mechanism | bound |
+|---|---|---|
+| boot, reset | heater and fan gates are SIO outputs driven low by the boot code's first instructions (`__pre_init`), before the image copy; held by the pad pull-downs and the board's gate pull-downs from reset to there and again during `embassy_rp::init` (milliseconds) | reset to `__pre_init`: the second stage plus a few µs (hwtest 429) |
+| panic, HardFault, unhandled exception, bootloader entry | the terminal force: every gate's pad override (OUTOVER low, OEOVER enable) holds it low whatever its function select (SIO or PWM) until a reset; then the watchdog resets (or the ROM's reset) | at once |
+| lock-outs, stall layer 2, tick overrun | the recoverable force: SIO clears for the heaters and software-PWM fans, compare 0 on every hardware-PWM fan's slice (SIO does not reach a pin on the PWM function); repeated every motion tick after a trip, every supervisor period while stalled | heaters at once; hardware-PWM fans from the slice's next wrap (one PWM period: 10 ms at 100 Hz, 100 ms at 10 Hz) |
+| motion interrupt dead, executor dead | the watchdog (fed only while the motion tick and the supervisor beat move) and the two stall layers, as on the STM32 | 0.5 s; 100-150 ms, ≤ 350 ms |
+| watchdog reset leaves pins driven | PSM WDSEL read back at boot; a watchdog that would not reset the pads is a boot lock-out | – |
+| no watchdog (`watchdog "off"`) | fw-core refuses `heater/cfg` unless `heat-without-watchdog "1"` and the printer config agree; build warnings | never heats |
+| USB cable pulled, board on VIN | embassy-rp has no VBUS detection (it forces VBUS present), so the idle bus reads as a USB suspend, which the link does not act on: no `host_link_lost`. The heater's command deadline turns it off, the host-loss timeout (5 s) halts and releases the rest; the session ends at the next plug-in's bus reset. A DTR drop (port closed, host process gone) still ends the session at once | ≤ 2.25 s after the heater's last command |
+
+Heaters are on software PWM through SIO, every write one store to
+`GPIO_OUT_SET`/`GPIO_OUT_CLR`; the HAL's link half drives them only off.
+Fans on a PWM slice keep their duty while the chip hangs with the motion
+interrupt dead (the slice runs on its own) until the watchdog resets the
+chip, which resets the PWM block; as on the STM32 timers, faults and
+host loss turn heaters off, not fans. Not measured on the board yet:
+hwtests 433 to 436.

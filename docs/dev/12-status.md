@@ -48,7 +48,7 @@ the next target. Its config runs on the simulator and its images build.
 | BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
 | Sovol SV06 ACE toolhead | STM32F103xE | USB | built |
-| BTT SKR Pico V1.0 | RP2040 | USB | built: a motors-only bench image |
+| BTT SKR Pico V1.0 | RP2040 | USB | built: everything but the RGB LED chain |
 
 The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. The main board's image builds from that config: its
@@ -59,9 +59,10 @@ not known, so its board file builds for a debug probe. The SKR Pico has a
 board file, its
 RP2040 build options and a simulated printer
 (`configs/sim/cartesian-skr-pico.kdl`); its image drives the four motors
-and their TMC2209s, and builds only as the `motors-only` bench image
-until the heaters, fans, inputs and LED are built
-([`docs/rp2040.md`](../rp2040.md) "Motors only").
+and their TMC2209s, the heaters, the fans on PWM slices, the thermistors
+and the inputs, not yet the RGB LED chain, so a config that uses the
+chain is refused; a `motors-only` bench image drives the motors only
+([`docs/rp2040.md`](../rp2040.md) "What the image drives").
 
 Image sizes and their budgets are in "Size" in
 [`fw/README.md`](../../fw/README.md).

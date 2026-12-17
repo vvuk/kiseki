@@ -40,7 +40,7 @@ fw/
     src/sites.rs         lateness attribution: which thread-mode site held the motion interrupt off
     src/socket_bus.rs    H7 single-wire driver line transaction (Octopus, Manta sockets; Sovol Zero Z): TMC2209 per line by timer-paced DMA
     src/driver_spi.rs    SPI driver transaction (TMC5160): hardware or bit-banged bus, two 40-bit datagrams per job
-  kiseki-fw-rp/          RP2040 firmware crate (BTT Eddy USB; the SKR Pico's motors; docs/rp2040.md)
+  kiseki-fw-rp/          RP2040 firmware crate (BTT Eddy USB; the SKR Pico; docs/rp2040.md)
     build.rs             board file -> memory.x (boot2 + flash + RAM), board.rs; refuses placeholder boards
     src/main.rs          clocks, flash unique id, priorities, task wiring
     src/motion.rs        fw-core contexts with no motors: MotionCtx on SysTick (10 kHz), LinkCtx in thread mode
@@ -1476,6 +1476,21 @@ software. Design, safety paths and the per-board pin table: `docs/thermal.md`
   25 kHz = 2 560; 50 kHz = 1 280. 0 % and 100 % are exact (compare 0;
   compare = period, above ARR).
 * Not run on hardware: hwtest 174 and 175.
+* **RP2040** (`kiseki-fw-rp`, `pwm="PWM<s>_<A|B>"`, the pin's own slice
+  channel): `kiseki_fw_support::tables::rp2040_power` builds the table
+  (one frequency per slice, the channel the pin's), `pwm::Rp2040Slice`
+  the divider (integer 1..=255) and TOP from `clk_sys` (125 MHz: 100 Hz
+  = divider 20, 62 500 counts; 25 kHz = 5 000; 10 Hz = divider 191);
+  `power.rs` resets the PWM block and starts each slice at compare 0
+  (an active-low channel inverted; the reset's latched compare until
+  the first wrap, the written one after) before the pin selects the PWM
+  function, writes one CC per
+  duty change from the motion interrupt, and `power::force_off` (compare
+  0 on every slice, inactive from the next wrap) is part of the
+  recoverable force; the terminal force's pad override needs no park
+  step. `hardware-pwm "off"` puts every fan on software PWM through SIO.
+  A `motors-only` image refuses `hardware-pwm`. Not run on hardware:
+  hwtest 434.
 
 ### Bench test PWM outputs (`test-pwm-outputs`)
 
@@ -3486,25 +3501,31 @@ file with `placeholder` is refused unless `--set allow-placeholder=1`
 (test image, never flash it).
 
 **SKR Pico V1.0** (`docs/rp2040.md` "A main board"): the image drives
-the four motors (burst output, cycle-counted pulse waits from SRAM) and the
-TMC2209s on UART1, and nothing else yet. It builds only as the
-`motors-only` bench image, which holds the heater, fan and LED gates at
-their safe levels, reads no input, reports `<version>-motors` in identify
-and has its own build hash term; without the option the build is refused
-with the list of what would be ignored:
+the four motors (burst output, cycle-counted pulse waits from SRAM), the
+TMC2209s on UART1, the heaters (software PWM through SIO), the fans
+(hardware PWM on PWM slices 0, 1, 2, or software PWM with
+`hardware-pwm #false`), the thermistors and the inputs; not yet the RGB
+LED chain. A config that uses the chain is refused with the list of what
+would be ignored; board mode and a config without a `neopixel` node
+derive `neopixel "off"` and build. The `motors-only` bench image
+(`--set motors-only=1`) drives only the motors and drivers, holds the
+heater, fan and LED gates at their safe levels, reads no input, reports
+`<version>-motors` in identify and has its own build hash term:
 
 ```sh
-cargo fw build --test-config fw/test-configs/skr-pico.kdl               # the checked bench image, with clippy
-cargo fw build --config configs/machines/skr-pico-bench.kdl --device main --set motors-only=1
-cargo fw build --test-config fw/test-configs/full/skr-pico-mirror.kdl   # analyser mirrors on GPIO29 (marker), GPIO0 (X STEP), GPIO1 (X DIR)
+cargo fw build --test-config fw/test-configs/skr-pico.kdl               # the checked image, with clippy
+cargo fw build --board btt-skr-pico-v1.0 --set motors-only=1            # the motors-only bench image
+cargo fw build --test-config fw/test-configs/full/skr-pico-mirror.kdl   # motors-only, analyser mirrors on GPIO29 (marker), GPIO0 (X STEP), GPIO1 (X DIR)
+cargo fw build --test-config fw/test-configs/full/skr-pico-software-pwm.kdl  # fans on software PWM, no watchdog, marker on GPIO29
 ```
 
-Sizes (`skr-pico.kdl`, log on): 116 636 bytes of code and read-only data
-in SRAM, 252 of `.data`, 22 608 of `.bss` (139 792 bytes of static RAM
-with the vector table copy), 122 112 bytes of stack; the flash image ends
-at 0x1001_cc00 (117 760 bytes). The proposal's estimate was 180 to 205 KB
-with a 16 KiB stack; the image is the Eddy's plus 9.4 KB of code and
-13 KB of statics (the segment queues). `fw/check-rp-ram.sh` also checks
+Sizes (`skr-pico.kdl`, log on): 122 828 bytes of code and read-only data
+in SRAM, 252 of `.data`, 22 608 of `.bss` (145 936 bytes of static RAM
+with the vector table copy), 115 968 bytes of stack; the flash image ends
+at 0x1001_e400 (123 904 bytes). The proposal's estimate was 180 to 205 KB
+with a 16 KiB stack; the image is the Eddy's plus 15.8 KB of code and
+13 KB of statics (the segment queues). The heaters, fans and inputs
+added 6.4 KB of code to the motors-only image. `fw/check-rp-ram.sh` also checks
 the step pulse wait's instructions (`docs/rp2040.md` "Step pulse
 timing"). Step limit 16 per motor per tick (the cost model's 25, capped
 until hardware test 431).

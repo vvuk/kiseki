@@ -55,11 +55,10 @@ Six notes on these boards:
   `cargo fw build` and `cargo fw flash` from its printer config, the
   printer refuses it as "not built for this config".
 * The SKR Pico has a board file and a printer config for the simulator.
-  Its firmware drives the four motors and their drivers, not yet the
-  heaters, fans, endstops and LED. So `cargo fw build` makes only a bench
-  image for it, with `--set motors-only=1`: that image keeps the heaters,
-  fans and LED off, and a printer refuses it. Without the option the
-  build is refused.
+  Its firmware drives the four motors and their drivers, the heaters,
+  fans, thermistors and endstops, not yet the RGB LED. So `cargo fw
+  build` refuses a config that uses the LED (the simulator config does),
+  and builds one that does not. None of it has run on the board yet.
 * The SV06 ACE has board files and a printer config for the simulator.
   Both images build; neither has run on hardware. The toolhead's
   bootloader is not known yet, so for now its image is flashed with a

@@ -495,6 +495,40 @@ become:
 | watchdog reset leaves pins driven | PSM WDSEL read back (above) | boot lock-out |
 | bootloader entry | fw-core `all_off`, terminal force, ROM call | at once |
 
+*As built (A4).* Heaters, fans, thermistors and inputs as in 4.5 and the
+table above (`power.rs`, `inputs.rs`; `docs/rp2040.md` "Heaters, fans,
+thermistors, inputs", `docs/thermal.md` "RP2040 firmware"). Differences
+and details:
+
+* The "running" row: fans on their PWM slice from `power::init`, which
+  resets the PWM block and starts each slice at compare 0 (an
+  active-low channel inverted) before the pin selects F4: the first
+  period on the compare the reset latched, the written one from the
+  first wrap (CC double-buffered); inputs released (no pull) until
+  configured.
+* A pulled USB cable is not a session change on the RP2040 (embassy-rp
+  has no VBUS detection; the idle bus reads as a suspend, which the link
+  ignores): heaters go off at their command deadline (≤ 2.25 s), not at
+  once by `host_link_lost` as the "host loss, link loss" row assumed.
+  Whether a suspend should end the session is open.
+* At a bootloader request fw-core turns only the heaters off; fans follow
+  at the terminal force, 100 to 150 ms later.
+* The recoverable force's compare 0 acts at the slice's next wrap (CC is
+  double-buffered, DS 4.5.2.3): within one PWM period (10 ms at the
+  board's 100 Hz), not at once as the STM32's update event. Only fans
+  are affected; heaters stay on SIO.
+* The build refusal is narrowed to `output`s and an LED chain the config
+  uses (`neopixel` not `"off"`); the `motors-only` image stays and
+  refuses `hardware-pwm` and `heat-without-watchdog`. Both options are
+  built for a normal image (K-1015).
+* The ADC hand-over moved to `kiseki_fw_support::adc_latest` (host
+  tests of a failed and a stalled conversion); the Eddy USB's
+  instructions are unchanged.
+* SERVOS (GPIO29) stays an input slot: the board model has no plain
+  output object for it.
+* The DIAG-or-switch rule and the PROBE pull with P21 on P_S are board
+  file comments and doc text; the config does not check them.
+
 ### 4.7 What moves to fw-support (question 6)
 
 The Eddy port copied `usb_link.rs`, `motion.rs`, `status.rs` and
@@ -626,8 +660,8 @@ build is the bench image `--set motors-only=1` (a new bench option with
 its own build hash term): it holds those gates at the boot code's safe
 levels, reads no input, reports `<version>-motors` in identify and logs
 what it holds off. `unused-motors` is built (K-1015); `hardware-pwm` and
-`heat-without-watchdog` wait for A4 and only the `motors-only` image can
-carry them. `step-mirror` is built (GPIO0, GPIO1, GPIO29). Refused until
+`heat-without-watchdog` came with A4 (the refusal narrowed then: "As
+built (A4)" in 4.6). `step-mirror` is built (GPIO0, GPIO1, GPIO29). Refused until
 built: `status-pin`, `spare-pins`, `motor-groups`, `socket-modules`,
 `comm-pin-idle`, `steps-per-tick-limit`, `test-pwm-outputs`,
 `test-neopixel`, `boot-marker`. Test configs: `fw/test-configs/skr-pico.kdl`
