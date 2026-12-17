@@ -1593,7 +1593,9 @@ cargo fw build --board btt-skr-mini-e3-v3.0 --set test-pwm-outputs=PB9:TIM17_CH1
 A build for measuring the motion tick on the bench with motors
 streaming, unattended, with the motor supply on and motors wired, and
 nothing able to move (user decision 2026-11-28: build it, with the real
-pin writes included).
+pin writes included). This section is the STM32 images'; the RP2040's
+(the SKR Pico, on the `motors-only` image) is in `docs/rp2040.md`, "Tick
+statistics and the bench image".
 
 ```sh
 CARGO_TARGET_DIR=target-bench cargo fw build --board btt-skr-mini-e3-v3.0 --features bench-stream   # SKR Mini E3 V3.0, opt-level 2
@@ -2181,7 +2183,8 @@ push-pull output): EXP1 carries the Zero's display and knob, so unplug
 the display cable; PRESSURE is the pressure sensor connector, so unplug
 the sensor. The firmware drives nothing else on those pins.
 
-**Steps-per-tick limit by hand** (bench images only, every step output;
+**Steps-per-tick limit by hand** (bench images only, every step output,
+the RP2040's burst output too;
 named `burst-limit` before K-697, which is now refused with this name):
 `--set steps-per-tick-limit=N` (1..=25) advertises N steps per motor per tick
 instead of the build's own (25 on the G0), with a build
@@ -3532,7 +3535,12 @@ the RP2040 is listed in `docs/rp2040.md` "What the image drives". The
 `motors-only` bench image
 (`--set motors-only=1`) drives only the motors and drivers, holds the
 heater, fan and LED gates at their safe levels, reads no input, reports
-`<version>-motors` in identify and has its own build hash term:
+`<version>-motors` in identify and has its own build hash term. On it,
+`--features bench-stream` builds the bench measurement image (driver
+enables held inactive, no driver register traffic, the motion tick's
+statistics on `kiseki/system/timing` for `ks-device tick-bench`, and
+`steps-per-tick-limit`; `docs/rp2040.md` "Tick statistics and the bench
+image"):
 
 ```sh
 cargo fw build --test-config fw/test-configs/skr-pico.kdl               # the most complete image (the LED chain, log on), with clippy
@@ -3541,6 +3549,7 @@ cargo fw build --board btt-skr-pico-v1.0 --set motors-only=1            # the mo
 cargo fw build --test-config fw/test-configs/full/skr-pico-log-off.kdl  # the most complete image with logging off
 cargo fw build --test-config fw/test-configs/full/skr-pico-mirror.kdl   # motors-only, analyser mirrors on GPIO29 (marker), GPIO0 (X STEP), GPIO1 (X DIR)
 cargo fw build --test-config fw/test-configs/full/skr-pico-software-pwm.kdl  # fans on software PWM, no watchdog, marker on GPIO29
+cargo fw build --test-config fw/test-configs/skr-pico-bench.kdl         # bench-stream on motors-only, steps-per-tick-limit 25 (the tick-bench sweep image), with clippy
 ```
 
 Sizes (`skr-pico.kdl`, log on, the LED chain): 129 016 bytes of code and

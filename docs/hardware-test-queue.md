@@ -63,6 +63,13 @@ jumper JP1 fitted at reset for BOOTSEL). The RP2040 runs from USB power
 only with the jumper JP3 fitted; the TMC2209s answer only with the motor
 supply on VIN. TH0 and THB need a thermistor or a 100 kOhm resistor each
 before a daemon bring-up (an open input faults it with `SensorRange`).
+The bench measurement image (the motion tick's statistics for `ks-device
+tick-bench`; driver enables held inactive, nothing sent to the drivers,
+so USB alone is enough): `cargo fw build --config
+configs/machines/skr-pico-bench.kdl --device main --set motors-only=1
+--features bench-stream`, with `--set steps-per-tick-limit=25` for a
+sweep past the cap of 16 (`docs/rp2040.md`, "Tick statistics and the
+bench image").
 
 ## Common setup
 

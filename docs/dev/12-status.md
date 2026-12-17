@@ -96,7 +96,7 @@ Image sizes and their budgets are in "Size" in
 | driver current changed on an enabled motor | built | `docs/tmc2209.md` |
 | hardware watchdog | tested | [chapter 5](05-firmware-architecture.md) |
 | RP2040 image run from SRAM, stack below it; safe pin levels from the first microseconds of the boot and on every fault path; watchdog reset scope checked | built | `docs/rp2040.md` "Image in SRAM", "Safe states" |
-| RP2040 motors (SKR Pico): burst output with cycle-counted pulse waits, TMC2209s on UART1, step limit 16, analyser mirrors on GPIO0, GPIO1, GPIO29 | built | `docs/rp2040.md` "Motors", "Step pulse timing" |
+| RP2040 motors (SKR Pico): burst output with cycle-counted pulse waits, TMC2209s on UART1, step limit 16, analyser mirrors on GPIO0, GPIO1, GPIO29; the `bench-stream` image with core 1's tick statistics (`ks-device tick-bench`) and `steps-per-tick-limit` | built | `docs/rp2040.md` "Motors", "Step pulse timing", "Tick statistics and the bench image" |
 | RP2040 motion tick on core 1 (every RP2040 image): the motion state pinned to core 1, no critical section or log on core 1 and its stack use bounded (both checked on the code), the doorbell to core 0, faults on either core force the pins and stop or tell the other, watchdog fed only while core 1 ticks | built | `docs/rp2040.md` "Two cores" |
 | motors released when the host is lost | tested | `docs/protocol.md` "Host liveness" |
 | overrun guard, lock-outs, panic handling | built | [chapter 5](05-firmware-architecture.md) |

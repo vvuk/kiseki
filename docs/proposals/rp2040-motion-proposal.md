@@ -352,8 +352,8 @@ differences:
   faster copy is built.
 * The XIP access count is logged by the supervisor at most once a second
   when it changes, and readable as `motion::XIP_TICKS`/`XIP_MAX` with a
-  debug probe. It is not in the tick statistics: the RP2040 image has no
-  tick statistics report yet.
+  debug probe. It is not in the tick statistics (built since, in the
+  bench image; the wire has no field for it).
 * `fw/check-rp-ram.sh` checks every RP2040 image: only the boot path in
   flash.
 
@@ -405,11 +405,11 @@ logic analyser.
 `step::rp2040_max_steps_per_tick(driven motors)`, 16 for four, as the
 simulator does. A sample above it latches `Late` (`StopMotion`), and so
 do three overrunning ticks in a row while moving (`OverrunMonitor`), as
-on the STM32 burst images; the `TickGuard` is unchanged. Not built: tick
-statistics and `kiseki/system/timing` on the RP2040 (no `bench-stream`
-image), so `ks-device tick-bench` cannot run on it yet, and
-`steps-per-tick-limit` is refused. Hardware test 431 measures the widths
-and the tick cost with the analyser and the marker pin instead.
+on the STM32 burst images; the `TickGuard` is unchanged. Built since:
+the tick statistics, `kiseki/system/timing` and the `bench-stream`
+image with `steps-per-tick-limit` (`docs/rp2040.md`, "Tick statistics
+and the bench image"), so hardware test 431 part B runs `ks-device
+tick-bench` on the bare board.
 
 ### 4.5 Peripherals (question 5)
 
@@ -725,14 +725,14 @@ for its hwtest (427 to 438, section 11; bench only). What is not built
 | plain `output` objects | K-1049 |
 | `status-pin`, `spare-pins` | K-1050 |
 | bench options `test-pwm-outputs`, `test-neopixel`, `boot-marker` | K-1051 |
-| `steps-per-tick-limit`, tick statistics, the `bench-stream` image | K-1035 |
+| `steps-per-tick-limit`, tick statistics, the `bench-stream` image | K-1035 (built: `docs/rp2040.md` "Tick statistics and the bench image") |
 | a precise step output (`precise-pio`) | K-963 |
 | the motion tick on core 1 | K-962 (built: "As built (b)" in section 5) |
 
 Stage (b) is built since ("As built (b)" in section 5). Stage (c) still needs: the `precise-pio` step output
 on PIO0 (slot words fed by two chained DMA channels, the countdown gate
 on SM1, the renderer's resolve pass, a simulator back end) and its cost
-model from the bench, which also wants the RP2040 tick statistics.
+model from the bench, measured with the RP2040 tick statistics (built).
 
 ## 5. Stage (b): the motion tick on core 1
 
@@ -862,8 +862,8 @@ stays in core 1's tick. Differences from the design above:
   transfers (the compiler's jump tables excepted, walked whole).
 * The XIP counter stays in the tick; it now counts both cores' accesses
   during the tick (both run from SRAM, so it still proves the placement).
-* Tick statistics are not part of this stage (K-1035): hardware test 431
-  part B still waits for them.
+* Tick statistics are not part of this stage (K-1035, built since:
+  `docs/rp2040.md`, "Tick statistics and the bench image").
 
 ## 6. Stage (c): a PIO step output (`precise-pio`)
 
