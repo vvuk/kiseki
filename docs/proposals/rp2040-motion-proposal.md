@@ -534,8 +534,9 @@ and details:
   resets the PWM block and starts each slice at compare 0 (an
   active-low channel inverted) before the pin selects F4: the first
   period on the compare the reset latched, the written one from the
-  first wrap (CC double-buffered); inputs released (no pull) until
-  configured.
+  first wrap (CC double-buffered); inputs at rest until configured:
+  the pad pull-down on a line the board does not pull (the header
+  pins), no pull on one it does (the endstops).
 * A pulled USB cable reads as a USB suspend on the RP2040 (embassy-rp
   has no VBUS detection), not as a disconnect as the "host loss, link
   loss" row assumed; the link ends the session on the suspend, so

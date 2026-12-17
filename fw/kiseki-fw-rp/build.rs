@@ -913,7 +913,9 @@ fn power_tables(
 
 /// The input slots (`inputs.rs`): the device's input table
 /// (`kiseki_fw_support::tables::rp2040_inputs`, host-tested); a slot on a
-/// pin in `driven` is unavailable. Emits `cfg(inputs)` when there is any.
+/// pin in `driven` is unavailable; the rest pull-down mask
+/// (`rp2040_input_rest_down`, host-tested). Emits `cfg(inputs)` when there
+/// is any.
 fn input_tables(device: &kiseki_board::Device<'_>, driven: u32, rs: &mut String) {
     let v = kiseki_fw_support::tables::rp2040_inputs(device, driven)
         .unwrap_or_else(|e| fail(format!("board {}: {e}", device.board.id)));
@@ -935,10 +937,12 @@ fn input_tables(device: &kiseki_board::Device<'_>, driven: u32, rs: &mut String)
         rs,
         "/// Input slots (the device's input table): (GPIO, available).\npub const INPUTS: [(u8, bool); {}] = [{}];\n\
          /// Their names.\n#[allow(dead_code)]\npub const INPUT_NAMES: [&str; {}] = {names:?};\n\
+         /// Available slots that rest on the pad pull-down (bit n = GPIOn): no external pull on the board.\npub const INPUT_REST_DOWN: u32 = {:#010x};\n\
          /// Take the available input pins from the peripherals (never handed to anything else).\nmacro_rules! input_pins {{ ($p:ident) => {{ let _ = ({}); }}; }}\npub(crate) use input_pins;",
         rows.len(),
         rows.join(", "),
         rows.len(),
+        kiseki_fw_support::tables::rp2040_input_rest_down(&v),
         pins.iter().map(|p| format!("{p},")).collect::<String>()
     );
 }

@@ -1280,8 +1280,9 @@ pub enum InputPull {
 }
 
 /// Request of [`InputConfigEp`]: make input `input` usable with `pull`
-/// (`Some`), or release it (`None`: back to input without pull, reads and
-/// arming refused). Every input boots released. RAM only.
+/// (`Some`), or release it (`None`: back to the device's rest state, reads
+/// and arming refused: no MCU pull, or on the RP2040 the pad pull-down on a
+/// line the board does not pull). Every input boots released. RAM only.
 #[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InputConfig {
     /// Input index (< `Capabilities::inputs`).

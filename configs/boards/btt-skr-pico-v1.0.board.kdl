@@ -230,6 +230,12 @@ header "LASER" {
 
 // Pi header P5: pins 1 and 2 are 5 V through fuse F4 (3.5 A), with TVS D17
 // to GND; pin 3 GND, pin 4 RXD0 (GPIO1), pin 5 TXD0 (GPIO0) [SCH].
+// No pull is fitted on pins 4 and 5, so an input on them rests on the
+// RP2040 pad pull-down (50 to 80 kOhm, RP2040 datasheet 5.5.3.4) until the
+// host configures it. With a Raspberry Pi wired here, GPIO0 (the Pi's RX)
+// then sits on that pull-down against the Pi's own pull, possibly at an
+// intermediate level; configure the input with pull "none" or "up" to
+// remove it. The UART host link on this header is not built.
 header "PI" {
     pin 1 power="5V"
     pin 2 power="5V"

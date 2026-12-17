@@ -374,6 +374,8 @@ representative and machine configs, `PROTOCOL_VERSION`).
   cable reads as a suspend, and a host that suspends the device has
   stopped driving it. The STM32 USB images are unchanged until their
   unplug behaviour is checked on the bench (K-1046) (user, 2026-12-17).
+- On the RP2040 an input slot whose line has no external pull rests on
+  the pad pull-down until the host configures it (user, 2026-12-17).
 
 ## Boards, firmware build, flashing
 

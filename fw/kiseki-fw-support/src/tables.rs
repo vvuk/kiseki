@@ -803,6 +803,12 @@ pub struct Rp2040Input {
     /// `false`: the image drives the pin itself (a mirror pin, a safe
     /// output); the slot keeps its index and cannot be configured.
     pub available: bool,
+    /// The board fits no pull on the line (`external-pull` "none", or
+    /// silent on a header pin): the slot rests on the pad pull-down, the
+    /// chip's reset state, until the host configures it and again once
+    /// released. `false` for a slot with an external pull: no MCU pull
+    /// at rest, never one against the board's.
+    pub rest_pull_down: bool,
 }
 
 /// The input slots of an RP2040 device ([`Rp2040Input`]): every slot of
@@ -823,11 +829,21 @@ pub fn rp2040_inputs(
                 .ok_or_else(|| format!("input `{}`: {} is not GPIO0..GPIO29", s.name, s.pin))?;
             Ok(Rp2040Input {
                 available: driven & 1 << pin == 0,
+                rest_pull_down: s.external_pull == Pull::None,
                 name: s.name,
                 pin,
             })
         })
         .collect()
+}
+
+/// The pins (bit n = `GPIOn`) of the available slots that rest on the
+/// pad pull-down ([`Rp2040Input::rest_pull_down`]): `board::INPUT_REST_DOWN`.
+pub fn rp2040_input_rest_down(inputs: &[Rp2040Input]) -> u32 {
+    inputs
+        .iter()
+        .filter(|i| i.available && i.rest_pull_down)
+        .fold(0, |w, i| w | 1 << i.pin)
 }
 
 /// Pins the panic handler forces to their safe level: (port, pin, high).
@@ -4638,23 +4654,26 @@ mod tests {
         let b = rp_board("btt-skr-pico-v1.0");
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let v = rp2040_inputs(&d, 0).unwrap();
-        let got: Vec<(&str, u8, bool)> = v
+        let got: Vec<(&str, u8, bool, bool)> = v
             .iter()
-            .map(|i| (i.name.as_str(), i.pin, i.available))
+            .map(|i| (i.name.as_str(), i.pin, i.available, i.rest_pull_down))
             .collect();
+        // The endstops have 10 kOhm to 3.3 V on the board (buffered): no
+        // MCU pull at rest. The header pins have none: the pad pull-down.
         assert_eq!(
             got,
             [
-                ("X-STOP", 4, true),
-                ("Y-STOP", 3, true),
-                ("Z-STOP", 25, true),
-                ("E0-STOP", 16, true),
-                ("PROBE.2", 22, true),
-                ("SERVOS.3", 29, true),
-                ("PI.4", 1, true),
-                ("PI.5", 0, true),
+                ("X-STOP", 4, true, false),
+                ("Y-STOP", 3, true, false),
+                ("Z-STOP", 25, true, false),
+                ("E0-STOP", 16, true, false),
+                ("PROBE.2", 22, true, true),
+                ("SERVOS.3", 29, true, true),
+                ("PI.4", 1, true, true),
+                ("PI.5", 0, true, true),
             ]
         );
+        assert_eq!(rp2040_input_rest_down(&v), bits(&[22, 29, 1, 0]));
         // The name lookup the host uses (`Device::input_slot`) finds each
         // slot at its index. Both sides read `Device::input_table`, so
         // this checks the lookup; the literal list above is the real check.
@@ -4666,6 +4685,8 @@ mod tests {
         let v = rp2040_inputs(&d, bits(&[0, 29])).unwrap();
         let avail: Vec<bool> = v.iter().map(|i| i.available).collect();
         assert_eq!(avail, [true, true, true, true, true, false, true, false]);
+        // A driven pin is never touched by the input code: not in the mask.
+        assert_eq!(rp2040_input_rest_down(&v), bits(&[22, 1]));
         // The Eddy USB has none.
         let e = rp_board("btt-eddy-usb");
         let d = e.resolve(&DeviceChoices::default()).unwrap();

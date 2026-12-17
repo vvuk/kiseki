@@ -402,6 +402,10 @@ from the board file.
   allowed with a warning (see config.md). The old
   `pull="up-external"` spelling is refused with a pointer to
   `external-pull=`.
+* **RP2040 rest pull.** An input the host has not configured rests on
+  the pad pull-down when `external-pull` is `none` (also when a header pin
+  leaves it out), and with no MCU pull otherwise. The default `pull=` is
+  not the rest pull: it applies only once the host configures the input.
 * Defaults recorded in the shipped files: SKR `PWR-DET` and `Z-PROBE.2`
   (PC14, no resistor on the schematic) default to `pull="up"`; every other
   pin defaults to `none`. These are UNVERIFIED like the facts they rest on
