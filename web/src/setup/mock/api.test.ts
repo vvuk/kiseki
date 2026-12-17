@@ -66,7 +66,10 @@ describe('mock daemon', () => {
     expect(bad.code).toBe('bad-request');
     expect(bad.diagnostics.length).toBeGreaterThan(0);
     await m.write('printer', t2 + '\nbogus 1\n', w.hash, true);
-    expect((await m.state()).config.kind).toBe('errors');
+    // As the daemon: the state is the last load's until a reload.
+    expect((await m.state()).config).toMatchObject({ kind: 'ok', changed: true });
+    await m.reload();
+    expect((await m.state()).config).toMatchObject({ kind: 'errors', changed: false });
   });
 
   it('creates a new board and refuses a new file over an existing one', async () => {

@@ -4,7 +4,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { parseKdl } from './mock/kdl';
-import { addable, chainOf, duplicateText, marksOf, nodeLabel, placeDiagnostics, renameFirstArg, rows, schemaNodeFor } from './tree';
+import { addable, chainOf, duplicateText, marksOf, nodeLabel, placeDiagnostics, renameFirstArg, rows, schemaNodeFor, tidySchema } from './tree';
+import printerSchema from './mock/fixtures/schema-printer.json';
 import type { Diagnostic, OutlineNode, Schema, SchemaNode } from './types';
 
 function outline(t: string): OutlineNode[] {
@@ -131,5 +132,22 @@ describe('what may be added', () => {
     expect(nested).toBe('homing {\n    speed 10\n}');
     expect(renameFirstArg('a "n-2"', outline('a "n-2"\na "n-3"'), 'a')).toBe('a "n-4"');
     expect(chainOf(nodes, [2, 1, 0])).toEqual(['axis', 'homing', 'speed']);
+  });
+});
+
+describe('tidySchema', () => {
+  const s = tidySchema(printerSchema as Schema);
+  const node = (path: string) => s.nodes.find((n) => (n.parent ? `${n.parent}/${n.name}` : n.name) === path)!;
+  it('hides refused fields, test kinds and saved data', () => {
+    expect(node('eddy-probe').props.find((p) => p.name === 'sensor')?.hidden).toBe(true);
+    expect(node('eddy-probe').props.find((p) => p.name === 'bus')?.hidden).toBeUndefined();
+    expect(node('kinematics').args[0].enum).toEqual(['cartesian', 'corexy']);
+    expect(node('eddy-probe/calibration').hidden).toBe(true);
+  });
+  it('does not offer them to add', () => {
+    const nodes = parseKdl('eddy-probe "probe" bus="b" {\n}\n');
+    if ('error' in nodes) throw nodes.error;
+    expect(addable(s, nodes.nodes, [0]).map((a) => a.name)).not.toContain('calibration');
+    expect(addable(printerSchema as Schema, nodes.nodes, [0]).map((a) => a.name)).toContain('calibration');
   });
 });

@@ -136,7 +136,7 @@
           {#each boards as b (b.id)}<option value={b.id.slice(6)}>{b.title ? `${b.title} (${b.id.slice(6)})` : b.id.slice(6)}</option>{/each}
         </select>
         {#if res}<span class="small dim">{res.mcu.chip}{res.mcu.bootloader !== 'none' ? `, ${res.mcu.bootloader} bootloader` : ''} · {res.steppers.length} stepper sockets, {res.heaters.length} heater outputs, {res.pwm_outputs.length} PWM outputs{res.simulated ? ' · simulator only' : ''}</span>{/if}
-        {#if resError}<span class="small err">Cannot read the board: {resError}</span>{/if}
+        {#if resError}<span class="small err pre" data-testid="np-board-error">Cannot build on this board: {resError.replace(/^setup\.board_resources: /, '')}</span>{/if}
       </label>
       <label>Device name <input bind:value={device} autocomplete="off" data-testid="np-device" /><span class="small dim">How the config names this board: sockets are written <span class="mono">{device || 'main'}:X</span>.</span></label>
       <fieldset class="link">
@@ -188,7 +188,7 @@
     <p class="small dim">Opens in the editor as a draft. Nothing is written until you save.</p>
     <div class="row">
       <button type="button" class="btn" onclick={onclose}>Cancel</button>
-      <button type="submit" class="btn primary" data-testid="new-printer-create">{mode === 'blank' ? 'Start building' : 'Open in the editor'}</button>
+      <button type="submit" class="btn primary" data-testid="new-printer-create" disabled={mode === 'blank' && !res} title={mode === 'blank' && resError ? 'The board file does not load: pick another board' : undefined}>{mode === 'blank' ? 'Start building' : 'Open in the editor'}</button>
     </div>
   </form>
 </Modal>
@@ -254,6 +254,10 @@
   .err {
     color: var(--danger-text);
     margin: 0;
+  }
+  .pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   p {
     margin: 0;

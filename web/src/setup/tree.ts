@@ -7,7 +7,7 @@
 // where, where a diagnostic belongs, and the KDL text of a new or
 // duplicated node.
 import { Offsets } from './text';
-import type { Diagnostic, FileId, KdlValue, NodePath, OutlineNode, Schema, SchemaNode } from './types';
+import type { Diagnostic, Field, FileId, KdlValue, NodePath, OutlineNode, Schema, SchemaNode } from './types';
 
 /** The schema entry of a node, by the names from the top level down to
  *  it. A `parent` of `"a/b"` matches the whole chain, `"b"` the parent
@@ -226,6 +226,30 @@ export interface Addable {
   text: string;
 }
 
+/** Nodes the page does not offer to add: saved data a run writes. */
+const NOT_OFFERED = new Set(['eddy-probe/calibration']);
+
+/** The schema as the page offers it: a field whose help starts with
+ *  "Refused" (the parser knows it only to refuse it with a clear message)
+ *  is hidden, test-build values (`test-*`, the kinematics' test kinds)
+ *  leave the enums, saved-data nodes are not offered to add. */
+export function tidySchema(s: Schema): Schema {
+  const field = (f: Field): Field => {
+    const en = f.enum?.filter((e) => !e.startsWith('test-'));
+    return { ...f, ...(f.enum ? { enum: en } : {}), ...(/^Refused\b/.test(f.help) ? { hidden: true } : {}) };
+  };
+  return {
+    ...s,
+    nodes: s.nodes.map((n) => ({
+      ...n,
+      args: n.args.map(field),
+      props: n.props.map(field),
+      values: n.values.map(field),
+      ...(NOT_OFFERED.has(n.parent ? `${n.parent}/${n.name}` : n.name) ? { hidden: true } : {}),
+    })),
+  };
+}
+
 /** What the schema allows under a node (`path` empty: the top level), less
  *  what is there already and may be there only once. */
 export function addable(schema: Schema | null, nodes: OutlineNode[] | null, path: NodePath): Addable[] {
@@ -240,10 +264,11 @@ export function addable(schema: Schema | null, nodes: OutlineNode[] | null, path
     ? parent!.children.map((c) => schemaNodeFor(schema, [...chain, c])).filter((x): x is SchemaNode => !!x)
     : schema.nodes.filter((n) => n.parent === '');
   for (const s of kinds) {
-    if (s.repeat === 'single' && present.has(s.name)) continue;
+    if (s.hidden || (s.repeat === 'single' && present.has(s.name))) continue;
     out.push({ name: s.name, help: s.help, kind: 'node', text: uniqueExample(s, here) });
   }
   for (const v of parent?.values ?? []) {
+    if (v.hidden) continue;
     if (present.has(v.name) && v.repeat !== 'keyed' && v.repeat !== 'list') continue;
     const one = placeholder(v.type, v.default, v.enum);
     out.push({ name: v.name, help: v.help, kind: 'value', text: `${v.name} ${Array.from({ length: Math.max(1, v.count ?? 1) }, () => one).join(' ')}` });

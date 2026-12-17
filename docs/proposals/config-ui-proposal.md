@@ -664,6 +664,30 @@ Parallel work:
 - `web/scripts/setup-daemon-check.mjs` drives the built page against
   `ks-printer serve --sim` on an empty config.
 
+**S3 against the daemon.**
+
+- The daemon's `setup.board_resources` matches what the builder reads
+  for every shipped board (compared field by field with the mock's
+  reading of the board files): a socket driver is `null` (the mock wrote
+  `"socket"`), a reset header pin is `reset`. Nothing was added to it.
+  An abstract base board (`btt-octopus-v1.1`) answers `refused`; New
+  printer shows the message and does not start on it.
+- The simulated link is `sim=#true` on the shipped board: no board from
+  `configs/sim/` is needed.
+- Two presets changed after a bring-up on the simulator: Z gets its own
+  speed limits (the kinematics' 300 mm/s asked more steps per second than
+  a device emits), and a stepper whose board puts its driver on an SPI
+  bus gets the `spi-bus` declared and named. With no free socket the
+  preset leaves the socket out instead of naming a used or absent one.
+- `setup.state`'s `config.changed` (files changed since the last load)
+  drives the pill's "Saved, not applied"; the page polls `setup.state`
+  every 2 s and reads `state.get`'s `last_error` when the config loads
+  but the printer is not up.
+- The page hides schema fields whose help starts "Refused", the
+  kinematics' `test-*` kinds and `eddy-probe/calibration` (`tidySchema`);
+  `SchemaNode.open` is not used (a plugin's settings show as plain nodes
+  in the tree).
+
 ## Decisions needed from the user
 
 1. **Where Setup lives.** (a) a second Vite entry at `/setup/` sharing

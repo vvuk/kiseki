@@ -3,9 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The Setup page in a browser against a real daemon (`ks-printer serve
-// --sim` on an empty config, serving the built page): define a printer
-// from a template, edit it through the form and the raw view, see a
-// diagnostic, save, save and apply until the simulated printer is idle,
+// --sim` on an empty config, serving the built page): build a printer
+// from its main board through the Components view and its checklist (the
+// link simulated: `sim=#true` on the shipped board), save, see it not
+// applied, save and apply until the simulated printer is idle; a board
+// that does not load refused in New printer; then a printer from a
+// template: its components without errors, a stepper edited through the
+// guided form with the comment on its line kept, edits through the tree
+// form and the raw view, a diagnostic, save, save and apply until idle;
 // open a shipped board read-only, and save a user board made as a copy.
 // The daemon's config directory must start empty (an empty printer.kdl or
 // none); CONFIG_DIR, when given, is checked for the written files.
@@ -49,6 +54,11 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 const pill = async () => (await page.getByTestId('state-pill').textContent()) ?? '';
 const rawText = async () => (await page.getByTestId('raw-editor').innerText()).replace(/\u00a0/g, ' ');
+const itemStates = () => page.locator('[data-testid=check-item]').evaluateAll((els) => Object.fromEntries(els.map((e) => [e.dataset.id, e.dataset.state])));
+/** Answers the "replace the config in the editor?" question, if asked. */
+async function confirmReplace() {
+  if (await until(() => page.getByTestId('ask').isVisible(), 1500)) await page.locator('[data-testid=ask] button.primary').first().click();
+}
 const message = async () => ((await page.getByTestId('save-message').count()) ? ((await page.getByTestId('save-message').textContent()) ?? '') : '');
 
 // 1. Home on an empty config.
@@ -58,19 +68,103 @@ check(await until(async () => (await pill()).includes('No printer defined')), `h
 check(await page.getByTestId('state-banner').isVisible(), 'home: the banner offers a start');
 await shot('1-home-empty');
 
+// B1. A new printer built from its board: device, simulated link,
+// kinematics; then the checklist's own actions until nothing required is
+// left. The real loader decides when it loads.
+await page.getByTestId('start-new').click();
+await page.getByTestId('new-printer').waitFor();
+await page.getByTestId('np-build').check();
+await page.getByTestId('np-board').selectOption('btt-skr-mini-e3-v3.0');
+await until(async () => (await page.getByTestId('np-how-sim').count()) > 0);
+await page.getByTestId('np-how-sim').check();
+await page.getByTestId('np-kin-cartesian').check();
+await until(() => page.getByTestId('new-printer-create').isEnabled());
+await page.getByTestId('new-printer-create').click();
+await page.getByTestId('components').waitFor();
+let states = await until(async () => {
+  const s = await itemStates();
+  return s.roles ? s : null;
+});
+check(states?.device === 'ok' && states?.link === 'ok' && states?.kinematics === 'ok' && states?.roles === 'todo', `builder: device, link and kinematics done, roles open (${JSON.stringify(states)})`);
+let clicks = 0;
+const labels = [];
+for (; clicks < 15; clicks++) {
+  if (await page.getByTestId('component-page').count()) await page.getByTestId('comp-back').click();
+  const act = page.locator('[data-testid=check-item][data-state=todo] [data-testid=check-action], [data-testid=check-item][data-state=error] [data-testid=check-action]');
+  if (!(await until(async () => (await act.count()) > 0 || (await page.getByTestId('valid').isVisible()), 5000)) || !(await act.count())) break;
+  const label = ((await act.first().textContent()) ?? '').trim();
+  labels.push(label);
+  await act.first().click();
+  // The next state: the edit made and the daemon's check of it back.
+  await until(async () => !(await act.first().count()) || ((await act.first().textContent()) ?? '').trim() !== label, 5000);
+  await until(async () => (await page.getByTestId('checking').count()) === 0 && ((await page.getByTestId('valid').count()) > 0 || (await page.getByTestId('error-count').count()) > 0), 10000);
+}
+states = await itemStates();
+check(
+  Object.entries(states).every(([k, v]) => v === 'ok' || ['bed', 'part-fan'].includes(k)),
+  `builder: the checklist completes in ${clicks} actions (${labels.join('; ')}): ${JSON.stringify(states)}`,
+);
+check(await until(() => page.getByTestId('valid').isVisible(), 15000), 'builder: the real loader accepts the built config');
+check((await page.locator('[data-testid=comp][data-key="stepper:stepper-z"]').count()) === 1, 'builder: the steppers are cards');
+await shot('b1-built');
+await page.getByTestId('save').click();
+check(await until(async () => (await message()).includes('Saved')), `builder: save: "${(await message()).trim()}"`);
+check(await until(async () => (await pill()).includes('Saved, not applied')), `builder: saved, not applied: "${(await pill()).trim()}"`);
+const built = read('printer.kdl');
+if (cfgDir) check(!!built && built.includes('device "main" board="btt-skr-mini-e3-v3.0"') && built.includes('sim=#true') && built.includes('axis "z"'), 'builder: printer.kdl on disk is the built config');
+await page.getByTestId('save-apply').click();
+await confirmReplace();
+check(await until(async () => (await message()).toLowerCase().includes('applied'), 15000), `builder: save and apply: "${(await message()).trim()}"`);
+check(await until(async () => (await pill()).includes('Idle'), 60000), `builder: the built printer comes up: "${(await pill()).trim()}"`);
+check((await page.getByTestId('not-up').count()) === 0, 'builder: no "not up" banner');
+await shot('b1-applied');
+
+// B2. A board file that does not load (an abstract base) cannot be built on.
+await page.goto(`${base}#/`);
+await page.getByTestId('home').waitFor();
+await page.getByTestId('again-new').click();
+await page.getByTestId('new-printer').waitFor();
+await page.getByTestId('np-build').check();
+await page.getByTestId('np-board').selectOption('btt-octopus-v1.1');
+const boardErr = await until(async () => ((await page.getByTestId('np-board-error').count()) ? await page.getByTestId('np-board-error').textContent() : null), 5000);
+check(!!boardErr && boardErr.includes('btt-octopus-v1.1-f446'), `builder: an abstract board is refused with its variants named: "${(boardErr ?? '').slice(0, 100)}"`);
+check(await page.getByTestId('new-printer-create').isDisabled(), 'builder: Start building is disabled for it');
+await page.locator('[data-testid=new-printer] button', { hasText: 'Cancel' }).click();
+
 // 2. A new printer from a template (copied).
-await page.getByTestId('start-template').click();
+// The config is defined now: Home offers a new printer below its files.
+await page.goto(`${base}#/`);
+await page.getByTestId('home').waitFor();
+await page.getByTestId('again-template').click();
 const dlg = page.getByTestId('new-printer');
+await dlg.waitFor();
 await dlg.waitFor();
 const tplSelect = dlg.locator('select').first();
 const tpls = await tplSelect.locator('option').evaluateAll((os) => os.map((o) => o.value));
 check(tpls.includes('ender3-skr-mini-eddy'), `templates listed (${tpls.length})`);
 await tplSelect.selectOption('ender3-skr-mini-eddy');
 await page.getByTestId('new-printer-create').click();
+await confirmReplace();
 await page.getByTestId('editor').waitFor();
 check(await until(() => page.getByTestId('dirty').isVisible()), 'the template opens as an unsaved draft');
 check(await until(() => page.getByTestId('valid').isVisible(), 15000), 'the daemon checks the draft: it loads');
 await shot('2-template-draft');
+
+// 2b. Its components, without errors; a stepper edited through its
+// guided form keeps the comment on the edited line.
+await page.getByTestId('components').waitFor();
+await until(async () => (await page.locator('[data-testid=comp]').count()) > 5);
+check((await page.locator('[data-testid=comp].err').count()) === 0, `template: no component marked with an error (${await page.locator('[data-testid=comp]').count()} cards)`);
+states = await itemStates();
+check(!Object.values(states).includes('error'), `template: no checklist item in error: ${JSON.stringify(states)}`);
+await page.locator('[data-testid=comp][data-key="stepper:stepper-x"]').click();
+await page.getByTestId('component-page').waitFor();
+await page.locator('[data-testid=component-page] [data-field="value:invert-direction"]').first().selectOption('false');
+check(await until(async () => ((await page.getByTestId('comp-kdl').textContent()) ?? '').includes('invert-direction #false')), 'template: the stepper form writes invert-direction #false');
+const compKdl = (await page.getByTestId('comp-kdl').textContent()) ?? '';
+check(compKdl.includes('invert-direction #false  // measured'), `template: the comment on the edited line stays: "${compKdl.split('\n').find((l) => l.includes('invert-direction'))?.trim()}"`);
+await page.getByTestId('comp-back').click();
+check(await until(() => page.getByTestId('valid').isVisible(), 15000), 'template: still loads after the edit');
 
 // 3. Edit a value through the form.
 await page.getByTestId('view-tree').click();
@@ -113,7 +207,8 @@ await page.getByTestId('save').click();
 check(await until(async () => (await message()).includes('Saved')), `save: "${(await message()).trim()}"`);
 const saved = read('printer.kdl');
 if (cfgDir) check(saved !== null && saved.includes('max-velocity 77') && saved.includes('// written in the raw view'), 'printer.kdl on disk has both edits');
-check(await until(async () => (await pill()).includes('Config error') || (await pill()).includes('No printer')), `not applied yet: "${(await pill()).trim()}"`);
+check(await until(async () => (await pill()).includes('Saved, not applied')), `not applied yet: "${(await pill()).trim()}"`);
+if (cfgDir) check((read('printer.kdl') ?? '').includes('invert-direction #false  // measured'), 'printer.kdl on disk has the stepper edit with its comment');
 
 // 7. Save and apply: the simulated printer comes up.
 await vel.isVisible();

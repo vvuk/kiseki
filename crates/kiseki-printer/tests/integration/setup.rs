@@ -209,6 +209,8 @@ fn a_printer_written_through_the_api_comes_up_on_the_simulator() {
     let r = Rig::new(4, Some(""));
     let c = r.client();
     assert_eq!(c.state().unwrap().config.kind, ConfigKind::Empty);
+    let st: SetupState = call(&c, SetupCall::State).unwrap();
+    assert!(!st.config.changed, "nothing saved since the load");
     let cur: ReadResult = call(
         &c,
         SetupCall::Read(ReadParams {
@@ -247,6 +249,13 @@ fn a_printer_written_through_the_api_comes_up_on_the_simulator() {
         std::fs::read_to_string(r.dir.join("printer.kdl")).unwrap(),
         text
     );
+    // Saved, not applied: the state is still the last load's, and says
+    // the file changed since.
+    let st: SetupState = call(&c, SetupCall::State).unwrap();
+    assert_eq!(
+        (st.config.kind, st.config.changed),
+        (ConfigKind::Empty, true)
+    );
 
     let x: ReloadResult = serde_json::from_value(c.call(Call::ConfigReload).unwrap()).unwrap();
     assert_eq!(x.outcome, ReloadOutcome::Reloaded, "{x:?}");
@@ -261,8 +270,8 @@ fn a_printer_written_through_the_api_comes_up_on_the_simulator() {
     );
     let st: SetupState = call(&c, SetupCall::State).unwrap();
     assert_eq!(
-        (st.config.kind, st.summary),
-        (ConfigKind::Ok, Summary::Idle)
+        (st.config.kind, st.summary, st.config.changed),
+        (ConfigKind::Ok, Summary::Idle, false)
     );
 }
 

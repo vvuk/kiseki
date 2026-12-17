@@ -133,6 +133,7 @@ export function formFields(schema: SchemaNode | null, node: OutlineNode, path: N
   }
   for (const f of schema?.props ?? []) {
     const p = node.props.find((x) => x.key === f.name);
+    if (f.hidden && !p) continue;
     const kind = inputKind(f);
     out.push({ id: `prop:${f.name}`, label: `${f.name}=`, where: 'prop', index: 0, key: f.name, field: f, input: kind, multi: false, present: !!p, text: p ? valueText(p.value, p.raw, kind) : '', childPath: null, span: p?.span ?? null, unknown: false });
   }
@@ -142,6 +143,7 @@ export function formFields(schema: SchemaNode | null, node: OutlineNode, path: N
   }
   for (const f of schema?.values ?? []) {
     const at = kids.map((c, k) => [c, k] as const).filter(([c]) => c.name === f.name);
+    if (f.hidden && !at.length) continue;
     const repeats = f.repeat === 'keyed' || f.repeat === 'list';
     const multi = isMulti(f);
     const one = (c: OutlineNode | null, k: number, n: number): FormField => {
@@ -252,7 +254,9 @@ function replaceNode(path: NodePath, text: string): { edits: Edit[] } {
 
 /** The default a field shows as its placeholder. */
 export function placeholderOf(f: Field): string {
-  if (f.default === undefined || f.default === null) return f.required ? 'required' : isMulti(f) ? `${f.count ?? 1}${f.many ? ' or more' : ''} values` : '';
+  // Required only with some kinds or settings: the schema cannot mark
+  // it, its help says when.
+  if (f.default === undefined || f.default === null) return f.required ? 'required' : f.name !== 'required' && /\brequired\b/i.test(f.help) ? 'required in some cases: see its help' : isMulti(f) ? `${f.count ?? 1}${f.many ? ' or more' : ''} values` : '';
   return `default ${typeof f.default === 'boolean' ? (f.default ? 'true' : 'false') : String(f.default)}`;
 }
 

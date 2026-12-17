@@ -889,9 +889,14 @@ config-error banner.
   --include-dir configs` from a checkout),
   `CONFIG_DIR=DIR node scripts/setup-daemon-check.mjs
   http://127.0.0.1:8780/setup/` drives the built page against the real
-  daemon: a printer from a template, a form edit and a raw edit, a
-  diagnostic, save, save and apply until the simulated printer is idle,
-  a shipped board read only, a user board copied and saved. It writes
+  daemon: a printer built from its board through the Components view
+  and its checklist (the link simulated), saved (the pill says it is not
+  applied) and applied until the simulated printer is idle; a board file
+  that does not load refused in New printer; a printer from a template,
+  its components without errors, a stepper edited in its guided form
+  with the comment on the line kept, a form edit and a raw edit, a
+  diagnostic, save, save and apply until idle, a shipped board read
+  only, a user board copied and saved. It writes
   into DIR; start each run from an empty one.
 
 ## Build (what `ks-printer` and its `replay` serve)

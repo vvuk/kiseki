@@ -140,6 +140,13 @@ describe('words', () => {
     expect(statePill({ link: 'open', state: st('missing'), error: null })).toMatchObject({ text: 'No printer defined', tone: 'warn' });
     expect(statePill({ link: 'open', state: st('errors'), error: null })).toMatchObject({ text: 'Config has errors', tone: 'fault' });
     expect(statePill({ link: 'open', state: st('ok', 'idle'), error: null })).toMatchObject({ text: 'Idle', tone: 'ok' });
+  });
+  it('says when the saved file is not applied yet', () => {
+    const changed = (s: SetupState): SetupState => ({ ...s, config: { ...s.config, changed: true } });
+    const p = statePill({ link: 'open', state: changed(st('empty')), error: null });
+    expect(p).toMatchObject({ text: 'Saved, not applied', tone: 'warn' });
+    expect(p.title).toContain('no printer defined');
+    expect(statePill({ link: 'open', state: changed(st('ok', 'idle')), error: null }).title).toContain('running: idle');
     expect(applyEndsSession('config-error')).toBe(false);
     expect(applyEndsSession('idle')).toBe(true);
     expect(applyEndsSession(undefined)).toBe(false);

@@ -9,7 +9,7 @@
 // extruder with its hotend) is `print`; a bed heater and a part fan are
 // `optional`. The loader's diagnostics stay the authority: the list is
 // guidance, and an item whose components carry an error shows it.
-import { argOf, axisText, childOf, componentKey, devicesOf, heaterText, propOf, rolesOf, stepperText, str, uniqueName, valueOf, type BuildContext, type Merged } from './builder';
+import { argOf, axisText, childOf, componentKey, devicesOf, heaterText, propOf, rolesOf, stepperNodes, str, uniqueName, valueOf, type BuildContext, type Merged } from './builder';
 import type { Edit } from './types';
 
 export type ItemState = 'ok' | 'todo' | 'error' | 'optional';
@@ -142,7 +142,7 @@ export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { 
         const free = all('stepper').find((s) => s.arg && !roleOf.has(s.arg) && (s.arg === `stepper-${r}` || s.arg.endsWith(`-${r}`) || s.arg === r));
         const name = free?.arg ?? uniqueName(merged, 'stepper', `stepper-${r}`);
         if (!free) {
-          edits.push({ op: 'add-node', parent: [], index: null, text: stepperText(ctx, name, r, taken) });
+          for (const text of stepperNodes(ctx, name, r, taken)) edits.push({ op: 'add-node', parent: [], index: null, text });
           created.push(name);
         }
         edits.push({ op: 'add-node', parent: kin.path, index: null, text: `${r} ${q(name)}` });
@@ -158,7 +158,7 @@ export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { 
     let sAction: Action | null = null;
     if (absent.length) {
       const taken = new Set<string>();
-      sAction = { kind: 'edit', label: `Add stepper ${absent.join(', ')}`, edits: absent.map((n) => ({ op: 'add-node', parent: [], index: null, text: stepperText(ctx, n, roleOf.get(n) ?? null, taken) })), open: componentKey('stepper', absent[0]) };
+      sAction = { kind: 'edit', label: `Add stepper ${absent.join(', ')}`, edits: absent.flatMap((n) => stepperNodes(ctx, n, roleOf.get(n) ?? null, taken).map((text): Edit => ({ op: 'add-node', parent: [], index: null, text }))), open: componentKey('stepper', absent[0]) };
     } else if (incomplete) sAction = open(`Open stepper ${incomplete.arg}`, incomplete);
     const covered = all('stepper').filter((s) => named.includes(s.arg!));
     if (named.length)
@@ -208,7 +208,7 @@ export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { 
       const have = all('stepper').find((s) => s.arg && !roleOf.has(s.arg) && /extru|^e$/.test(s.arg));
       const name = have?.arg ?? uniqueName(merged, 'stepper', 'extruder');
       const edits: Edit[] = [];
-      if (!have) edits.push({ op: 'add-node', parent: [], index: null, text: stepperText(ctx, name, 'e') });
+      if (!have) for (const text of stepperNodes(ctx, name, 'e')) edits.push({ op: 'add-node', parent: [], index: null, text });
       edits.push({ op: 'add-node', parent: kin.path, index: null, text: `e ${q(name)}` });
       action = { kind: 'edit', label: `Add the extruder stepper`, edits, open: null };
     }

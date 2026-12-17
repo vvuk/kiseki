@@ -86,6 +86,9 @@
     {/if}
     {#if auth.problem}<p class="banner fault" role="status">{auth.problem}</p>{/if}
     {#if session.problem}<p class="banner fault" role="alert">{session.problem}</p>{/if}
+    {#if session.lastError && !auth.needed}
+      <p class="banner warn" role="status" data-testid="not-up">The printer is not up: {session.lastError}</p>
+    {/if}
     {#if auth.needed}
       <Login />
     {:else if route.page === 'home'}

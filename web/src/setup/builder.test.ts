@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { parseKdl } from './mock/kdl';
-import { catalogue, components, freeSocket, groupOf, mergeLayers, newComponentText, socketUses, summaryOf, type BuildContext } from './builder';
+import { axisText, catalogue, components, freeSocket, groupOf, mergeLayers, newComponentText, socketUses, stepperNodes, summaryOf, type BuildContext } from './builder';
 import { layersOf } from './builder.svelte';
 import printerSchema from './mock/fixtures/schema-printer.json';
 import skrMini from './mock/fixtures/board-resources-skr-mini.json';
@@ -128,5 +128,49 @@ describe('new component text', () => {
     expect(t).not.toContain('"main:');
     // The text parses as one node.
     expect(outline(t)).toHaveLength(1);
+  });
+});
+
+describe('stepper presets on real board resources', () => {
+  // The daemon's `setup.board_resources` of a board whose drivers are on
+  // an SPI bus (the Sovol Zero main board), cut to what the preset reads.
+  const zero = {
+    ...skr,
+    id: 'sovol-zero-main',
+    steppers: ['X', 'Y', 'Z'].map((n) => ({ name: n, connector: null, also_connectors: [], driver: 'tmc5160', uart_bus: null, address: null, spi_bus: 'DRV-SPI-BUS', sense_ohm: 0.075, diag: null, diag_jumper: null })),
+  } as BoardResources;
+  const ctxOf = (t: string): BuildContext => ({ merged: mergeLayers(schema, layersOf(outline(t), new Map())), boards: new Map([['main', zero]]) });
+  const DEV = 'format-version 1\ndevice "main" board="sovol-zero-main" { link "usb" sim=#true; }\n';
+
+  it('declares the SPI bus the drivers talk on, once', () => {
+    const taken = new Set<string>();
+    const ctx = ctxOf(DEV);
+    const x = stepperNodes(ctx, 'stepper-x', 'x', taken);
+    expect(x).toHaveLength(2);
+    expect(x[0]).toBe('spi-bus "drivers" from="main:DRV-SPI-BUS"');
+    expect(x[1]).toContain('driver bus="drivers"');
+    expect(x[1]).toContain('run-current 0.5');
+    const y = stepperNodes(ctx, 'stepper-y', 'y', taken);
+    expect(y).toHaveLength(1);
+    expect(y[0]).toContain('motor="main:Y"');
+    expect(y[0]).toContain('driver bus="drivers"');
+  });
+
+  it('uses a bus the config declares already', () => {
+    const ctx = ctxOf(DEV + 'spi-bus "drv" from="main:DRV-SPI-BUS"\n');
+    const x = stepperNodes(ctx, 'stepper-x', 'x');
+    expect(x).toHaveLength(1);
+    expect(x[0]).toContain('driver bus="drv"');
+  });
+
+  it('leaves motor= out when no socket is free', () => {
+    const ctx = ctxOf(DEV + 'stepper "a" motor="main:X"\nstepper "b" motor="main:Y"\nstepper "c" motor="main:Z"\n');
+    const e = stepperNodes(ctx, 'extruder', 'e');
+    expect(e.at(-1)).toMatch(/^stepper "extruder" \{/);
+  });
+
+  it('gives Z its own speed limits', () => {
+    expect(axisText(ctxOf(DEV), 'z')).toContain('max-velocity 10');
+    expect(axisText(ctxOf(DEV), 'x')).not.toContain('max-velocity');
   });
 });

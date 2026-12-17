@@ -7,7 +7,10 @@
 // printer page's `App` is not loaded here), or the mock in a dev build.
 import { ApiClient, apiProblem, type Link } from '../lib/api/client';
 import { asSetupError, WsSetupApi, type SetupApi } from './api';
+import { tidySchema } from './tree';
 import type { BoardResources, FileId, FileInfo, Schema, SetupState } from './types';
+
+const POLL_MS = 2000;
 
 export class Session {
   api: SetupApi;
@@ -20,6 +23,10 @@ export class Session {
   files = $state.raw<FileInfo[]>([]);
   /** The last failure to read the state or the files. */
   error = $state<string | null>(null);
+  /** Why the printer is not up (the daemon's `last_error`), while its
+   *  config loads and it is not idle; else null. */
+  lastError = $state<string | null>(null);
+  private poll: ReturnType<typeof setInterval> | null = null;
   /** Bumped on every (re)connection: open editors read again. */
   epoch = $state(0);
   readonly mock: boolean;
@@ -62,10 +69,42 @@ export class Session {
       this.epoch++;
       void this.refresh();
     }
+    // The daemon has no topic for its config state: ask again every few
+    // seconds (a printer coming up, a file changed in a terminal).
+    this.poll ??= setInterval(() => {
+      if (this.link === 'open' && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) void this.refreshState();
+    }, POLL_MS);
   }
 
   stop(): void {
+    if (this.poll) clearInterval(this.poll);
+    this.poll = null;
     this.client?.stop();
+  }
+
+  /** The config state alone (the poll), with why the printer is not up. */
+  async refreshState(): Promise<void> {
+    try {
+      const s = await this.api.state();
+      this.state = s;
+      this.error = null;
+      await this.readLastError(s);
+    } catch {
+      // The next poll or refresh tries again; a lost link shows in the pill.
+    }
+  }
+
+  private async readLastError(s: SetupState): Promise<void> {
+    const down = s.config.kind === 'ok' && ['no-device', 'faulted', 'shutdown'].includes(s.summary);
+    if (!down || !this.client) {
+      this.lastError = null;
+      return;
+    }
+    try {
+      this.lastError = (await this.client.call('state.get', {})).last_error ?? null;
+    } catch {
+      this.lastError = null;
+    }
   }
 
   async refresh(): Promise<void> {
@@ -74,6 +113,7 @@ export class Session {
       this.state = s;
       this.files = f;
       this.error = null;
+      await this.readLastError(s);
     } catch (e) {
       const err = asSetupError(e);
       // A daemon older than Setup does not know its methods.
@@ -84,7 +124,7 @@ export class Session {
   schema(kind: 'printer' | 'board'): Promise<Schema> {
     let p = this.schemas.get(kind);
     if (!p) {
-      p = this.api.schema(kind);
+      p = this.api.schema(kind).then(tidySchema);
       p.catch(() => this.schemas.delete(kind));
       this.schemas.set(kind, p);
     }

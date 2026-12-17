@@ -61,6 +61,9 @@ export class MockSetupApi implements SetupApi {
   private schemas: Record<'printer' | 'board', Schema>;
   private latency: number;
   private clock = Date.parse('2026-12-16T21:00:00Z');
+  /** The printer text of the last load (start or reload): the state is
+   *  that load's, as the daemon's. */
+  private loaded: string | null = null;
 
   constructor(shipped: Record<string, string>, opts: MockOptions = {}) {
     this.latency = opts.latency ?? 40;
@@ -90,6 +93,7 @@ export class MockSetupApi implements SetupApi {
       this.put({ id: 'board:my-skr-mini-e3', kind: 'board', path: `${CONFIG_DIR}/boards/my-skr-mini-e3.board.kdl`, writable: true, text: USER_BOARD, title: 'SKR Mini E3 V3.0, BLTouch on PROBE' });
     }
     this.put({ id: 'printer', kind: 'printer', path: `${CONFIG_DIR}/printer.kdl`, writable: true, text: printer });
+    this.loaded = printer;
     this.summary = opts.summary ?? (scenario === 'ok' ? 'idle' : 'config-error');
     if (scenario === 'ok' || scenario === 'errors') this.backup('printer', printer!);
   }
@@ -152,11 +156,12 @@ export class MockSetupApi implements SetupApi {
   state(): Promise<SetupState> {
     return this.wait(() => {
       const p = this.store.get('printer')!;
-      const v = p.text === null ? null : validatePrinter({ id: 'printer', path: p.path, text: p.text }, this.lookup({}));
-      const kind = p.text === null ? 'missing' : !p.text.trim() || /^\s*(format-version\s+\d+\s*)?$/.test(stripComments(p.text)) ? 'empty' : v!.loads ? 'ok' : 'errors';
+      const t = this.loaded;
+      const v = t === null ? null : validatePrinter({ id: 'printer', path: p.path, text: t }, this.lookup({}));
+      const kind = t === null ? 'missing' : !t.trim() || /^\s*(format-version\s+\d+\s*)?$/.test(stripComments(t)) ? 'empty' : v!.loads ? 'ok' : 'errors';
       if (kind !== 'ok' && this.summary !== 'printing' && this.summary !== 'paused') this.summary = 'config-error';
       return {
-        config: { kind, file: 'printer', path: p.path, diagnostics: kind === 'errors' ? v!.diagnostics : [] },
+        config: { kind, file: 'printer', path: p.path, diagnostics: kind === 'errors' ? v!.diagnostics : [], changed: p.text !== t },
         summary: this.summary,
         writable: !['printing', 'paused'].includes(this.summary),
         why_not: ['printing', 'paused'].includes(this.summary) ? `the printer is ${this.summary}` : null,
@@ -291,6 +296,7 @@ export class MockSetupApi implements SetupApi {
     return this.wait(() => {
       if (['printing', 'paused'].includes(this.summary)) throw new SetupError('state', `refused while ${this.summary}`);
       const p = this.store.get('printer')!;
+      this.loaded = p.text;
       if (p.text === null) return { outcome: 'invalid', errors: ['no config file'], output: [], machine: null, diagnostics: [] };
       const v = validatePrinter({ id: 'printer', path: p.path, text: p.text }, this.lookup({}));
       if (!v.loads) return { outcome: 'invalid', errors: v.diagnostics.map(fmt), output: [], machine: null, diagnostics: v.diagnostics };

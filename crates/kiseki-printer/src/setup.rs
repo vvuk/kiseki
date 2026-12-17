@@ -79,6 +79,9 @@ pub struct Setup {
     dir: PathBuf,
     finish: Finish,
     status: Mutex<Status>,
+    /// The files the last load read, each with its hash then (`None`:
+    /// not there): [`Setup::changed`] compares them with the disk.
+    loaded: Mutex<Vec<(PathBuf, Option<String>)>>,
     /// The printer's data directory ([`Setup::set_data`]).
     data: Mutex<PathBuf>,
     /// One write or delete at a time.
@@ -163,6 +166,7 @@ impl Setup {
                 diagnostics: Vec::new(),
             }),
             writing: Mutex::new(()),
+            loaded: Mutex::new(Vec::new()),
         }
     }
 
@@ -187,6 +191,26 @@ impl Setup {
         lock(&self.status).clone()
     }
 
+    /// The files a load reads now, each with its hash.
+    fn fingerprint(&self) -> Vec<(PathBuf, Option<String>)> {
+        if !self.config.is_file() {
+            return Vec::new();
+        }
+        PrinterConfig::files(&self.config, &self.options(Default::default()))
+            .into_iter()
+            .map(|p| {
+                let h = std::fs::read(&p).ok().map(|b| hash(&b));
+                (p, h)
+            })
+            .collect()
+    }
+
+    /// Whether the config or a file it includes changed on disk since the
+    /// last load.
+    pub fn changed(&self) -> bool {
+        *lock(&self.loaded) != self.fingerprint()
+    }
+
     fn options(&self, overrides: kiseki_kdl::Overrides) -> LoadOptions {
         LoadOptions {
             board_dirs: self.o.board_dirs.clone(),
@@ -202,6 +226,7 @@ impl Setup {
     pub fn load(&self) -> Result<PrinterConfig, kiseki_config::Error> {
         let (r, status) = self.load_with(&kiseki_kdl::Overrides::default());
         *lock(&self.status) = status;
+        *lock(&self.loaded) = self.fingerprint();
         r.map(|c| (self.finish)(c))
     }
 
@@ -488,6 +513,7 @@ impl Setup {
                 file: "printer".into(),
                 path: self.config.display().to_string(),
                 diagnostics: st.diagnostics,
+                changed: self.changed(),
             },
             summary,
             writable: why_not.is_none(),

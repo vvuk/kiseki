@@ -58,6 +58,7 @@ describe('form fields from the schema', () => {
     expect(inputKind(f('a', 'socket'))).toBe('text');
     expect(placeholderOf(f('a', 'u32', { default: 16 }))).toBe('default 16');
     expect(placeholderOf(f('a', 'u32', { required: true }))).toBe('required');
+    expect(placeholderOf(f('offset', 'u32', { help: 'Flash offset; required unless "none"' }))).toBe('required in some cases: see its help');
   });
 });
 

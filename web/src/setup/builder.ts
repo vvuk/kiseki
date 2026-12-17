@@ -350,7 +350,7 @@ export function catalogue(schema: Schema | null, merged: Merged[], query = ''): 
   const present = new Set(merged.map((m) => m.name));
   const ok = (name: string) => {
     const s = top.find((n) => n.name === name);
-    return !!s && !(s.repeat === 'single' && present.has(name));
+    return !!s && !s.hidden && !(s.repeat === 'single' && present.has(name));
   };
   const out: CatalogueEntry[] = [];
   for (const k of KEY) {
@@ -464,15 +464,51 @@ const q = (s: string) => JSON.stringify(s);
 
 /** A stepper for a role: its socket chosen by the role's letter. */
 export function stepperText(ctx: BuildContext, name: string, role: string | null, taken: Set<string> = new Set()): string {
+  return stepperNodes(ctx, name, role, taken).at(-1)!;
+}
+
+/** A stepper for a role, after the nodes it needs first: the `spi-bus`
+ *  its driver talks on when the board's driver is on an SPI bus the
+ *  config does not declare yet (a device opens a bus only when the config
+ *  declares it). `taken` carries sockets and buses already handed out by
+ *  the same change. */
+export function stepperNodes(ctx: BuildContext, name: string, role: string | null, taken: Set<string> = new Set()): string[] {
   const R = role ? role.toUpperCase() : '';
   const prefer = role === 'e' ? [/^E0?$/, /^E/] : role ? [new RegExp(`^${R}$`), new RegExp(`^${R}`), new RegExp(R)] : [];
-  const motor = freeSocket(ctx, 'stepper', prefer, taken) ?? `${devicesOf(ctx.merged)[0]?.name ?? 'main'}:X`;
-  taken.add(motor);
-  const dev = motor.slice(0, motor.indexOf(':'));
-  const res = ctx.boards.get(dev)?.steppers.find((s) => s.name === motor.slice(dev.length + 1));
+  // No free socket left (a toolhead board not added yet): no `motor=`,
+  // the checklist then asks for one.
+  const motor = freeSocket(ctx, 'stepper', prefer, taken);
+  if (motor) taken.add(motor);
+  const dev = motor ? motor.slice(0, motor.indexOf(':')) : '';
+  const res = motor ? ctx.boards.get(dev)?.steppers.find((s) => s.name === motor.slice(dev.length + 1)) : undefined;
   const tmc = typeof res?.driver === 'string' && res.driver.startsWith('tmc');
   const rd = role === 'z' ? 8 : role === 'e' ? 33.5 : 40;
-  return [`stepper ${q(name)} motor=${q(motor)} {`, `    rotation-distance ${rd}`, '    microsteps 16', ...(tmc ? ['    run-current 0.5'] : []), '}'].join('\n');
+  const out: string[] = [];
+  let bus: string | null = null;
+  if (typeof res?.spi_bus === 'string' && res.spi_bus) {
+    const from = `${dev}:${res.spi_bus}`;
+    const declared = ctx.merged.find((m) => m.name === 'spi-bus' && str(propOf(m.node, 'from')) === from)?.arg;
+    const handed = [...taken].find((t) => t.startsWith(`spi:${from}=`))?.slice(`spi:${from}=`.length);
+    bus = declared ?? handed ?? null;
+    if (!bus) {
+      const used = new Set([...ctx.merged.filter((m) => m.name === 'spi-bus').map((m) => m.arg), ...[...taken].filter((t) => t.startsWith('spi:')).map((t) => t.slice(t.indexOf('=') + 1))]);
+      bus = 'drivers';
+      for (let k = 2; used.has(bus); k++) bus = `drivers-${k}`;
+      taken.add(`spi:${from}=${bus}`);
+      out.push(`spi-bus ${q(bus)} from=${q(from)}`);
+    }
+  }
+  out.push(
+    [
+      `stepper ${q(name)}${motor ? ` motor=${q(motor)}` : ''} {`,
+      `    rotation-distance ${rd}`,
+      '    microsteps 16',
+      ...(tmc ? ['    run-current 0.5'] : []),
+      ...(bus ? [`    driver bus=${q(bus)}`] : []),
+      '}',
+    ].join('\n'),
+  );
+  return out;
 }
 
 /** An axis with limits, an endstop on a free input and homing. */
@@ -483,6 +519,9 @@ export function axisText(ctx: BuildContext, name: string): string {
     `axis ${q(name)} {`,
     '    position-min 0',
     `    position-max ${name === 'z' ? 200 : 220}`,
+    // A leadscrew Z: the kinematics' max-velocity would ask more steps
+    // per second of it than a device emits.
+    ...(name === 'z' ? ['    max-velocity 10', '    max-accel 100'] : []),
     ...(input ? [`    endstop ${q(input)} trigger="low" pull="up"`] : []),
     '    homing {',
     '        direction "min"',
@@ -495,10 +534,11 @@ export function axisText(ctx: BuildContext, name: string): string {
 export function heaterText(ctx: BuildContext, kind: 'hotend' | 'bed', name?: string): string {
   const n = name ?? uniqueName(ctx.merged, 'heater', kind);
   const hot = kind === 'hotend';
-  const output = freeSocket(ctx, 'heater', hot ? [/^HE?0$/, /^HE/, /^E/] : [/^H?B(ED)?$/, /BED/]) ?? `${devicesOf(ctx.merged)[0]?.name ?? 'main'}:${hot ? 'HE0' : 'HB'}`;
-  const sensor = freeSocket(ctx, 'thermistor', hot ? [/^T(H)?0$/, /^TH?E?0/, /^T0/] : [/^THB$/, /^TB$/, /B/]) ?? `${output.slice(0, output.indexOf(':'))}:${hot ? 'TH0' : 'THB'}`;
+  // No free output or sensor input: left out, the checklist asks for it.
+  const output = freeSocket(ctx, 'heater', hot ? [/^HE?0$/, /^HE/, /^E/] : [/^H?B(ED)?$/, /BED/]);
+  const sensor = freeSocket(ctx, 'thermistor', hot ? [/^T(H)?0$/, /^TH?E?0/, /^T0/] : [/^THB$/, /^TB$/, /B/]);
   return [
-    `heater ${q(n)} output=${q(output)} sensor=${q(sensor)} {`,
+    `heater ${q(n)}${output ? ` output=${q(output)}` : ''}${sensor ? ` sensor=${q(sensor)}` : ''} {`,
     `    kind ${q(kind)}`,
     '    sensor-type "epcos-b57560g104f"',
     `    max-temp ${hot ? 285 : 130}`,

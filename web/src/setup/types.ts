@@ -86,7 +86,10 @@ export type Edit =
 export type ConfigKind = 'missing' | 'empty' | 'errors' | 'ok';
 
 export interface SetupState {
-  config: { kind: ConfigKind; file: FileId; path: string; diagnostics: Diagnostic[] };
+  /** `kind` and `diagnostics` are of the daemon's last load; `changed`:
+   *  the config or a file it includes changed on disk since (a save not
+   *  applied yet; absent from a daemon before it). */
+  config: { kind: ConfigKind; file: FileId; path: string; diagnostics: Diagnostic[]; changed?: boolean };
   summary: Summary;
   writable: boolean;
   why_not: string | null;
@@ -148,6 +151,9 @@ export interface Field {
   many?: boolean;
   /** A value child that may repeat (`also-connector`). */
   repeat?: Repeat;
+  /** Page-side (`tidySchema`): a field the parser knows only to refuse
+   *  it; shown only when the file has it. */
+  hidden?: boolean;
 }
 
 export interface SchemaNode {
@@ -167,6 +173,9 @@ export interface SchemaNode {
   required: boolean;
   /** Takes children the schema does not list (a plugin's settings). */
   open?: boolean;
+  /** Page-side (`tidySchema`): not offered to add (saved data a run
+   *  writes, as `eddy-probe/calibration`). */
+  hidden?: boolean;
 }
 
 export interface Schema {

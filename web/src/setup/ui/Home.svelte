@@ -162,8 +162,8 @@
       {#if defined}
         <div class="again">
           <span class="small dim">Start over:</span>
-          <button class="btn link sm" onclick={() => (dialog = { kind: 'printer', from: 'blank' })}>New printer</button>
-          <button class="btn link sm" onclick={() => (dialog = { kind: 'printer', from: 'template' })}>From a template</button>
+          <button class="btn link sm" onclick={() => (dialog = { kind: 'printer', from: 'blank' })} data-testid="again-new">New printer</button>
+          <button class="btn link sm" onclick={() => (dialog = { kind: 'printer', from: 'template' })} data-testid="again-template">From a template</button>
           <button class="btn link sm" onclick={() => fileInput.click()}>Import a file</button>
         </div>
       {/if}

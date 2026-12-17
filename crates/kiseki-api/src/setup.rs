@@ -230,6 +230,11 @@ pub struct SetupConfig {
     pub path: String,
     /// Errors when it did not load, warnings when it did.
     pub diagnostics: Vec<Diagnostic>,
+    /// The config file or a file it includes changed on disk since the
+    /// daemon last loaded it (`kind` and `diagnostics` are of that load):
+    /// a save not applied yet.
+    #[serde(default)]
+    pub changed: bool,
 }
 
 /// `setup.state`'s result.

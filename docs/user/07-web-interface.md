@@ -501,7 +501,10 @@ interface and device id; or simulated, for a daemon run with `--sim`),
 and the kinematics (cartesian, CoreXY, or later). The device is named
 `main` unless you change it; sockets are then written `main:X`. The
 draft has the device and the kinematics with speed limits of 300 mm/s
-and 3000 mm/s²; the Components view's checklist shows the rest.
+and 3000 mm/s²; the Components view's checklist shows the rest. A board
+file that does not load on its own (an abstract base such as
+`btt-octopus-v1.1`, whose message names the MCU variants to pick
+instead) cannot be built on.
 
 ### Components: the printer builder
 
@@ -530,7 +533,13 @@ A printer config opens in **Components**, the editor's first view
   hotend heater with its sensor. A bed heater and the part-cooling fan
   `part` are optional. An item with an error turns red with the
   message. Each open item has a button that adds what it needs (on free
-  sockets of the board) or opens the component to fix. The check stays
+  sockets of the board) or opens the component to fix. A stepper whose
+  driver the board puts on an SPI bus gets that bus declared
+  (`spi-bus "drivers" from="main:..."`) and named on its driver; the Z
+  axis gets its own speed limits (10 mm/s, 100 mm/s²), as a leadscrew
+  cannot follow the kinematics' 300 mm/s. When the board has no free
+  socket left (a toolhead board not added yet) the new stepper or heater
+  is written without it and the checklist asks for it. The check stays
   the judge of whether the config loads; the list is the minimum for a
   print.
 * **Add component** lists what may be added, the usual parts first
@@ -548,7 +557,10 @@ inputs, then the header pins), the current one highlighted and those
 used elsewhere in the config marked with their user; a field naming
 another component (the steppers of a kinematics role, the heater of a
 fan or of the extruder) offers the names in the config; a device's board
-offers the board files. Beside the form are the component's KDL and what
+offers the board files. Settings the format knows only to refuse them,
+and saved data a calibration writes (an eddy probe's `calibration`), are
+not offered; a setting required only with some kinds or settings says
+so in its placeholder, and its help says when. Beside the form are the component's KDL and what
 the board file states about the sockets it uses (connector, driver and
 its address, sense resistor, DIAG pin, pull-up): change those in the
 board file. The tree's form has the same pickers. The **docs** link
@@ -601,6 +613,13 @@ place in the raw view. Fix the text and they come back.
 * **Save and apply** writes it and has the printer load it. If a job is
   running, the page first asks: applying ends the session and stops the
   job. A file with errors is saved but not applied.
+
+Until the printer loads it, a saved file is not in use: the pill in the
+header then says **Saved, not applied** (also when the file was changed
+in a terminal), and its tooltip what still runs. When the config loads
+but the printer does not come up (no device, a fault), a banner under
+the header gives the daemon's reason, as `stepper ... needs 120000
+microsteps/s, the device emits at most 119566`.
 * **Revert** drops the draft and reads the file again.
 * **Backups** lists the earlier versions, shows how each differs from
   the draft, and loads one into the draft.

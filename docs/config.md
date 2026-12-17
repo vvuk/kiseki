@@ -578,7 +578,11 @@ pin; the board's `external-pull=` resistor is a fact. An MCU pull against
 the external one is a warning (they only form a divider). No pull at all
 is a warning at load and bring-up, `endstops` marks the reading
 meaningless, and homing refuses while such an input reads triggered.
-Bring-up sends and verifies the effective pull.
+Bring-up sends and verifies the effective pull. A switch on an input
+that a driver's DIAG output also reaches is a warning: through a jumper
+whose position is not stated (state it with `jumper "<name>" off`; fitted
+is an error), or wired together on the board with no jumper (the switch
+works against the driver's output; home sensorless instead).
 
 **Sensorless homing** (`endstop stall="<stepper>" threshold=N`): homes on
 that stepper's TMC2209 StallGuard DIAG output ([tmc2209.md](tmc2209.md)
@@ -1671,7 +1675,7 @@ it; `setup.files` lists the hidden file as `shadows`.
 
 | method | does |
 |---|---|
-| `setup.state` | the config's kind and diagnostics, the summary, whether files may be written now (`writable`, `why_not`), the user board directory, whether `ks-fw` is available |
+| `setup.state` | the config's kind and diagnostics as of the last load, `changed` (the config or a file it includes changed on disk since that load: saved, not applied), the summary, whether files may be written now (`writable`, `why_not`), the user board directory, whether `ks-fw` is available |
 | `setup.files` | the config, the includes it reads, every board the search finds and the templates, each with id, kind, path, whether it is written, whether it exists, size and SHA-256 |
 | `setup.read` | a file's text and hash, or one of its backups (`backup`) |
 | `setup.validate` | loads the config (target `printer` or an include) or a board (`board:<id>`) with *drafts*, texts by file id read in place of the files, and answers whether it loads, the diagnostics, and for a config the devices with their derived firmware options, the axes and the heaters. A draft of a file that is not there yet counts as there. Nothing is written or driven. |

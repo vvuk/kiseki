@@ -40,8 +40,15 @@ export function statePill(s: { link: Link; state: SetupState | null; error: stri
   if (s.link !== 'open') return { text: 'Disconnected', tone: 'fault', title: 'No connection to the daemon: reconnecting' };
   if (!s.state) return s.error ? { text: 'State unknown', tone: 'fault', title: s.error } : { text: 'Updating', tone: '', title: 'Asking the daemon' };
   const k = KIND_WORDS[s.state.config.kind];
-  if (s.state.config.kind !== 'ok') return { text: k.text, tone: k.tone, title: s.state.config.path };
   const sum = s.state.summary;
+  const now = s.state.config.kind !== 'ok' ? k.text : (SUMMARY_WORDS[sum] ?? sum);
+  if (s.state.config.changed)
+    return {
+      text: 'Saved, not applied',
+      tone: 'warn',
+      title: `The config file changed since the daemon loaded it (running: ${now.toLowerCase()}). Save and apply to use it.`,
+    };
+  if (s.state.config.kind !== 'ok') return { text: k.text, tone: k.tone, title: s.state.config.path };
   const tone: Tone = sum === 'faulted' || sum === 'shutdown' ? 'fault' : sum === 'idle' || sum === 'printing' ? 'ok' : 'warn';
   return { text: SUMMARY_WORDS[sum] ?? sum, tone, title: `The config loads; the printer is ${SUMMARY_WORDS[sum]?.toLowerCase() ?? sum}` };
 }
