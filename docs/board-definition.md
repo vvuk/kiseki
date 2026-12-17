@@ -48,7 +48,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `board` R | none (the board id is the file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below), `simulated` O (`#true`: simulator-only board; the firmware build and real host links refuse it; not in the hash when absent) | |
 | `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=`, `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O, `tick-in-ram #true\|#false` O (a firmware build option) | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
 | `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
-| `uart-bus`/`spi-bus`/`i2c-bus` | name | `uart "<periph>" tx= rx=` (as above), `spi "<periph>" sck= miso= mosi=` or (`spi-bus` only) `gpio sck= miso= mosi=` (plain pins the firmware bit-bangs; driver buses only), `i2c "<periph>" scl= sda=`; `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O | only buses that the board wiring dedicates to something; "I2C bus settings" below |
+| `uart-bus`/`spi-bus`/`i2c-bus` | name (`<X>-BUS` by convention, "One namespace per board" below), `peripheral=` R (the chip's peripheral instance; on an `spi-bus` `"none"` means plain pins the firmware bit-bangs, driver buses only), the pins: `uart-bus` `tx= rx=` (each O, at least one), `spi-bus` `sck= miso= mosi=` R, `i2c-bus` `scl= sda=` R | `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O; an `spi-bus` takes none | only buses that the board wiring dedicates to something; "Buses" and "I2C bus settings" below |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
 | `driver` (in `stepper`) | `"tmc2209"`\|`"tmc5160"`\|`"socket"` | `uart-bus "<bus>" address=` O, `spi-bus "<bus>" cs=` O (`tmc5160`: required, with its chip select; `socket`: without `cs=`, the socket's SPI bus, its `comm-pin` being an SPI module's chip select), `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`; `address=` required on a `tmc2209`, refused on a `socket`), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); a soldered `tmc2209` on its own line is `comm-pin "<pin>" address=<0..3>` (see "Socketed drivers"); more kinds are added as boards need them |
 | `heater`, `pwm-output` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `pwm-output` only: `pwm="TIMx_CHy"` O, `pwm-hz=` O | | PWM-capable switched power output; a `pwm-output` is generic (a fan or a light is a printer-config role placed on one; the old keyword `fan` is an error); "Hardware PWM" below |
@@ -73,7 +73,7 @@ caught. A newer `format-version` is how the vocabulary grows.
 stepper "X" connector="XM" {
     step "PB13"; dir "PB12"; enable "PB14" active-low=#true
     driver "tmc2209" {
-        uart-bus "TMC" address=0
+        uart-bus "TMC-UART-BUS" address=0
         sense-ohm 0.11
         diag "PC0" jumper="X-DIAG"
     }
@@ -87,6 +87,31 @@ thermistor "TH0" pin="PA0" pullup-ohm=4700
 **Jumpers.** The jumper named by `diag jumper=` must be a top-level
 `jumper` node. A `termination jumper=` and a thermistor's `jumper` child
 *declare* their jumper; there is no top-level node for those.
+
+**Buses.** A bus is one line: its name, the chip peripheral and the pins.
+Settings are children:
+
+```kdl
+uart-bus "TMC-UART-BUS" peripheral="USART4" tx="PC10" rx="PC11" {
+    mode "single-wire-resistor"
+}
+spi-bus "SPI1-BUS" peripheral="SPI1" sck="PA5" miso="PA6" mosi="PA7"
+spi-bus "DRV-SPI-BUS" peripheral="none" sck="PB4" miso="PB5" mosi="PB6"   // bit-banged
+i2c-bus "I2C1-BUS" peripheral="I2C1" scl="PB6" sda="PB7"
+```
+
+`peripheral=` is required on every bus. `peripheral="none"` is a bus
+bit-banged on its pins; only an `spi-bus` has that mode, so a `uart-bus` or
+`i2c-bus` refuses it. An empty `peripheral=""` is refused.
+
+The earlier form, with the peripheral and pins in an inner node
+(`spi-bus "SPI1-BUS" { spi "SPI1" sck= ... }`, `gpio sck= ...`), is refused
+with the line it becomes:
+
+```text
+error: `spi` inside `spi-bus` is no longer read: the peripheral and pins go on the bus line
+  help: write `spi-bus "SPI1-BUS" peripheral="SPI1" sck="PA5" miso="PA6" mosi="PA7"`
+```
 
 **I2C bus settings**. `speed-khz` (100 or 400;
 unset: 400) and `internal-pull-ups` (`#true`/`#false`; unset: `#false`)
@@ -165,7 +190,7 @@ share a name, whatever their types. A clash is refused at the later node,
 naming both nodes with their file and line:
 
 ```text
-error: name `S` is used twice: spi-bus "S" at base.board.kdl:7:1 and i2c-bus "S" here
+error: name `S-BUS` is used twice: spi-bus "S-BUS" at base.board.kdl:7:1 and i2c-bus "S-BUS" here
   help: every named node of a board shares one namespace; rename one of them
 ```
 
@@ -184,8 +209,8 @@ What is in the namespace (the inventory, from `crates/kiseki-board/src/parse.rs`
 Not names of the namespace: `board` and `mcu` (singletons); a header's
 pins, which are numbered inside the header (`EXP1.8`: pin 8 of the object
 `EXP1`; named header pins `EXP1.foo` would live inside the header too);
-the parts of a stepper (`X.diag`); the chip peripheral named inside a bus
-(`spi "SPI1"`), which is a fact about the chip, not an object; jumper
+the parts of a stepper (`X.diag`); the chip peripheral a bus names
+(`peripheral="SPI1"`), which is a fact about the chip, not an object; jumper
 positions. A reference resolves by name alone and still checks the kind:
 `sd-card ... spi-bus="SD"` where `SD` is the card says ``"`SD` is an
 sd-card on board <id>, not a spi-bus"``, and a printer reference to a pin
@@ -193,10 +218,15 @@ without `@` says it is an MCU pin. The check is `kiseki_kdl::check_namespace`,
 shared with the printer config (`docs/config.md` "One namespace per
 config").
 
-Names the shipped files chose because of this rule: the SKR
-Mini E3 V3.0's `spi-bus` is `"SPI1-BUS"` (the header `SPI1` keeps its
-silkscreen name), the Eddy USB's `i2c-bus` is `"LDC-I2C"` (the probe keeps
-`LDC`), and the EBB36's inputs on PB6, PB5 and PB7 are `ENDSTOP-PB6`,
+Every bus of a board file is named `<X>-BUS` (`SPI1-BUS`, `I2C1-BUS`,
+`TMC-UART-BUS` for the drivers' shared UART, `MOT-SPI-BUS`,
+`LDC-I2C-BUS`), so a bus never clashes with a header, a device or a
+peripheral that carries the silkscreen or datasheet name: the SKR Mini E3
+V3.0's header `SPI1` and its bus on SPI1 are `SPI1` and `SPI1-BUS`, the
+Eddy USB's probe and its bus `LDC` and `LDC-I2C-BUS`. This is a
+convention: the parser takes any name. A printer config names its own
+buses as it likes (`spi-bus "accel" from="tool:SPI2-BUS"`). Other names
+this rule chose: the EBB36's inputs on PB6, PB5 and PB7 are `ENDSTOP-PB6`,
 `ENDSTOP-PB5` and `ENDSTOP-PB7`.
 
 
@@ -226,7 +256,7 @@ device "tool" board="btt-ebb36-v1.2" {
 
 stepper "stepper-x" motor="main:X" {
     rotation-distance 40
-    run-current 0.8                // amps, sent to the TMC2209 over main:TMC
+    run-current 0.8                // amps, sent to the TMC2209 over main:TMC-UART-BUS
 }
 axis "x" {
     position-min 0; position-max 235
@@ -482,13 +512,13 @@ and bring-up configures it. `address=` (0..3) is required on a
 left out of the board hash.
 
 A socket that also takes SPI modules names its SPI bus: `driver "socket" {
-comm-pin "PC4"; spi-bus "SPI1" }`. A `tmc5160` module there talks SPI on
+comm-pin "PC4"; spi-bus "SPI1-BUS" }`. A `tmc5160` module there talks SPI on
 that bus with the `comm-pin` as its chip select (the Octopus sockets on
-SPI1, the Manta's on the bit-banged `gpio` bus `MOT-SPI`). A soldered SPI
+SPI1, the Manta's on the bit-banged bus `MOT-SPI-BUS`). A soldered SPI
 driver is `driver "tmc5160" { spi-bus "<bus>" cs="<pin>"; sense-ohm ... }`.
 The firmware build takes one SPI bus for all SPI drivers; a hardware bus's
-pins must be its peripheral's pins on the chip, other pins are written
-`gpio` ([tmc5160.md](tmc5160.md)). The board file only describes the
+pins must be its peripheral's pins on the chip; a bus on other pins has
+`peripheral="none"` and is bit-banged ([tmc5160.md](tmc5160.md)). The board file only describes the
 wiring: an image opens that bus only when the printer config declares it
 (`spi-bus "<name>" from="<device>:<board spi-bus>"`, [config.md](config.md)
 "SPI buses").
@@ -563,7 +593,7 @@ board {
 thermistor "TH0" pullup-ohm=2200
 
 // New name: added.
-accelerometer "ADXL345" spi-bus="SPI2" cs="PB12"
+accelerometer "ADXL345" spi-bus="SPI2-BUS" cs="PB12"
 
 // Deletes a node of the base, or a child of one.
 remove pwm-output "FAN2"
@@ -592,6 +622,10 @@ The rule is the printer config's (user decisions 2026-12-14; `docs/config.md`
   after the same file's own definition removes it with a warning. A
   property cannot be removed on its own: remove the node and write it again
   (`remove thermistor "TH0"` then `thermistor "TH0" ...` defines it anew).
+  A bus's `peripheral=` merges like any property: a derived board turns a
+  base's hardware `spi-bus` into a bit-banged one by writing
+  `peripheral="none"` (with the new pins), and back by naming a peripheral.
+  Pins given without `peripheral=` keep the base's peripheral.
 * The same node may be written more than once in one file: the later one
   merges into the earlier as a later layer would, so a child without a
   block (a header's `pin` line) replaces the earlier one whole. A property

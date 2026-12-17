@@ -6,4 +6,4 @@
 test-build board="sovol-zero-main" {
     clippy
 }
-spi-bus "d" from="main:DRV-SPI"
+spi-bus "d" from="main:DRV-SPI-BUS"

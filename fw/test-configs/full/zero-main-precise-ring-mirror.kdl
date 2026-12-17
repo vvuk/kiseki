@@ -14,7 +14,7 @@ test-build board="sovol-zero-main" {
     features "bench-stream"
 }
 firmware { step-output "precise-ring"; }
-spi-bus "d" from="main:DRV-SPI"
+spi-bus "d" from="main:DRV-SPI-BUS"
 stepper-mirror {
     motion-tick "main:EXP1.2"                              // PC9
     stepper "Y" step="main:EXP1.7" dir="main:PRESSURE.6"   // PD8, PD9

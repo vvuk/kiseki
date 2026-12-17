@@ -8,5 +8,5 @@ test-build board="sovol-zero-toolhead" {
     clippy
     tick-code
 }
-spi-bus "s" from="main:SPI2"
+spi-bus "s" from="main:SPI2-BUS"
 accelerometer "a" from="main:LIS2DW" bus="s"

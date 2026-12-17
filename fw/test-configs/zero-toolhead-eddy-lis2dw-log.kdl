@@ -15,6 +15,6 @@ firmware {
     unused-motors "E"
     log #true
 }
-i2c-bus "probe" from="main:I2C2"
-spi-bus "s" from="main:SPI2"
+i2c-bus "probe" from="main:I2C2-BUS"
+spi-bus "s" from="main:SPI2-BUS"
 accelerometer "a" from="main:LIS2DW" bus="s"

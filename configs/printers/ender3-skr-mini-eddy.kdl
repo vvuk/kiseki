@@ -165,7 +165,7 @@ axis "z" {
 // The Eddy USB's I2C bus to its LDC1612: declared, so the `eddy` image
 // opens it (a device opens a bus only when the config declares it); the
 // board's 400 kHz with its external pull-ups (test 217).
-i2c-bus "ldc-i2c" from="eddy:LDC-I2C"
+i2c-bus "ldc-i2c" from="eddy:LDC-I2C-BUS"
 
 // Eddy-current probe: the BTT Eddy USB's LDC1612, taken from the board
 // file (`from="eddy:LDC"`: chip and reference clock) on the bus above.

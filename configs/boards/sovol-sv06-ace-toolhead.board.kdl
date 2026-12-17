@@ -61,8 +61,7 @@ link "usb" {
 // USART3_TX ([DS] Table 5), so the line can be the USART's own half-duplex TX. The
 // sense resistor is not in [STOCK]: 0.110 ohm is UNVERIFIED (read the resistor).
 // UNVERIFIED: the driver answering (hardware test).
-uart-bus "TMC-E" {
-    uart "USART3" tx="PB10"
+uart-bus "TMC-E-UART-BUS" peripheral="USART3" tx="PB10" {
     mode "single-wire"
 }
 
@@ -71,7 +70,7 @@ stepper "E" connector="extruder motor" {
     dir "PA9"
     enable "PB11" active-low=#true
     driver "tmc2209" {
-        uart-bus "TMC-E" address=3
+        uart-bus "TMC-E-UART-BUS" address=3
         sense-ohm 0.110
     }
 }
@@ -98,13 +97,11 @@ thermistor "TH" pin="PA5" pullup-ohm=11500
 // A LIS2DW on chip select PB8, SCLK PB9, MOSI PB12, MISO PA10 [STOCK, run by software SPI].
 // No SPI peripheral of the F103 has those pins: SPI1 is PA5/PA6/PA7 (remapped PB3/PB4/PB5),
 // SPI2 PB13/PB14/PB15 ([DS] Table 5; [RM] section 9.3, "SPI1 alternate function remapping"),
-// so the bus is bit-banged (`gpio`). The firmware reads an accelerometer on a hardware SPI
-// only (docs/board-definition.md), so no image can read this one yet, and the printer config
-// does not declare it.
-spi-bus "ACCEL-SPI" {
-    gpio sck="PB9" miso="PA10" mosi="PB12"
-}
-accelerometer "LIS2DW" kind="lis2dw12" spi-bus="ACCEL-SPI" cs="PB8"
+// so the bus is bit-banged (`peripheral="none"`). The firmware reads an accelerometer on a
+// hardware SPI only (docs/board-definition.md), so no image can read this one yet, and the
+// printer config does not declare it.
+spi-bus "ACCEL-SPI-BUS" peripheral="none" sck="PB9" miso="PA10" mosi="PB12"
+accelerometer "LIS2DW" kind="lis2dw12" spi-bus="ACCEL-SPI-BUS" cs="PB8"
 
 // ---------------------------------------------------------------- Load cell and probe
 

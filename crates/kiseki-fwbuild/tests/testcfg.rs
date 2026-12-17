@@ -116,7 +116,7 @@ fn a_board_mode_test_config_is_its_same_as_command() {
         "// EBB36 with the probe bus and the accelerometer\n\
          test-build board=\"btt-ebb36-v1.2\" {\n    tick-code\n    clippy\n}\n\
          i2c-bus \"probe\" scl=\"main:I2C.3\" sda=\"main:I2C.4\"\n\
-         spi-bus \"accel\" from=\"main:SPI2\"\n\
+         spi-bus \"accel\" from=\"main:SPI2-BUS\"\n\
          accelerometer \"a\" from=\"main:ADXL345\" bus=\"accel\"\n",
     );
     let p = plan_file(&f, "").unwrap();

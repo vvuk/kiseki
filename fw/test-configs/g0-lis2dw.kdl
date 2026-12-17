@@ -7,5 +7,5 @@
 test-build board="boards/stm32g0b1-lis2dw-check.board.kdl" {
     clippy
 }
-spi-bus "accel" from="main:SPI2"
+spi-bus "accel" from="main:SPI2-BUS"
 accelerometer "a" from="main:LIS2DW" bus="accel"

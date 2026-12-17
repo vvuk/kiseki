@@ -2104,7 +2104,7 @@ format-version 1
 device "main" board="btt-octopus-v1.1-h723" {
     link "usb" id="image-drivers"
 }
-spi-bus "drivers" from="main:SPI1"
+spi-bus "drivers" from="main:SPI1-BUS"
 kinematics "corexy" {
     max-velocity 300
     max-accel 3000

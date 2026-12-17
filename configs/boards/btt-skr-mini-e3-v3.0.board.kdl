@@ -65,20 +65,15 @@ link "tft-uart" {
 
 // The four TMC2209s share one single-wire UART. TX4 (PC10) goes through 100R + 1K,
 // RX4 (PC11) through 100R, and both join the PDN_UART net of every driver [SCH sheet 3].
-uart-bus "TMC" {
-    uart "USART4" tx="PC10" rx="PC11"
+uart-bus "TMC-UART-BUS" peripheral="USART4" tx="PC10" rx="PC11" {
     mode "single-wire-resistor"     // TX via 1K, RX tapped directly. Half-duplex at the protocol level.
 }
 
 // SD card and the "SPI1" header share SPI1 (SCK PA5, MISO PA6, MOSI PA7) [SCH sheet 1].
-spi-bus "SPI1-BUS" {
-    spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
-}
+spi-bus "SPI1-BUS" peripheral="SPI1" sck="PA5" miso="PA6" mosi="PA7"
 
 // I2C1 carries the on-board EEPROM. 4.7K pull-ups to 3.3V (R75, R76) [SCH].
-i2c-bus "I2C1" {
-    i2c "I2C1" scl="PB6" sda="PB7"
-}
+i2c-bus "I2C1-BUS" peripheral="I2C1" scl="PB6" sda="PB7"
 
 // ---------------------------------------------------------------- Stepper ports
 
@@ -94,7 +89,7 @@ stepper "X" connector="XM" {
     dir "PB12"
     enable "PB14" active-low=#true
     driver "tmc2209" {
-        uart-bus "TMC" address=0                // MS1_AD0 = GND, MS2_AD1 = GND
+        uart-bus "TMC-UART-BUS" address=0       // MS1_AD0 = GND, MS2_AD1 = GND
         sense-ohm 0.11
         diag "PC0" jumper="X-DIAG"              // shares PC0 with endstop X-STOP
     }
@@ -105,7 +100,7 @@ stepper "Y" connector="YM" {
     dir "PB2"
     enable "PB11" active-low=#true
     driver "tmc2209" {
-        uart-bus "TMC" address=2                // MS1_AD0 = GND, MS2_AD1 = 3.3V
+        uart-bus "TMC-UART-BUS" address=2       // MS1_AD0 = GND, MS2_AD1 = 3.3V
         sense-ohm 0.11
         diag "PC1" jumper="Y-DIAG"
     }
@@ -118,7 +113,7 @@ stepper "Z" connector="ZAM" {
     dir "PC5"
     enable "PB1" active-low=#true
     driver "tmc2209" {
-        uart-bus "TMC" address=1                // MS1_AD0 = 3.3V, MS2_AD1 = GND
+        uart-bus "TMC-UART-BUS" address=1       // MS1_AD0 = 3.3V, MS2_AD1 = GND
         sense-ohm 0.11
         diag "PC2" jumper="Z-DIAG"
     }
@@ -130,7 +125,7 @@ stepper "E" connector="EM" {
     dir "PB4"
     enable "PD1" active-low=#true
     driver "tmc2209" {
-        uart-bus "TMC" address=3                // MS1_AD0 = 3.3V, MS2_AD1 = 3.3V
+        uart-bus "TMC-UART-BUS" address=3       // MS1_AD0 = 3.3V, MS2_AD1 = 3.3V
         sense-ohm 0.11
         diag "PC15" jumper="E0-DIAG"
     }
@@ -202,7 +197,7 @@ neopixel "Neopixel1" pin="PA8" timer="TIM1_CH1"
 // ---------------------------------------------------------------- On-board devices
 
 // U12 AT24C32: A0-A2 and WP tied to GND, so the address is 0x50 and writes are allowed [SCH].
-eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1" address=0x50
+eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1-BUS" address=0x50
 
 // Micro-SD socket U11 on SPI1. CS on PA4 (net CD-CS), detect on PC3 [SCH][PIN].
 sd-card "SD" spi-bus="SPI1-BUS" cs="PA4" detect="SD-DET"

@@ -40,7 +40,7 @@ mcu "STM32G0B1RE" {
     flash-kib 512
 }
 link "usb" { usb dp="PA12" dm="PA11"; }
-uart-bus "TMC" { uart "USART4" tx="PC10" rx="PC11"; }
+uart-bus "TMC" peripheral="USART4" tx="PC10" rx="PC11"
 stepper "X" connector="XM" {
     step "PB13"; dir "PB12"; enable "PB14" active-low=#true
     driver "tmc2209" {
@@ -466,7 +466,7 @@ fn references_resolve() {
         "is not a single pin"
     ));
     let sd = format!(
-        "{MINI}spi-bus \"SPI1\" {{ spi \"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"; }}\nsd-card \"SD\" spi-bus=\"SPI1\" cs=\"PA4\" detect=\"HE0\"\n"
+        "{MINI}spi-bus \"SPI1\" peripheral=\"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"\nsd-card \"SD\" spi-bus=\"SPI1\" cs=\"PA4\" detect=\"HE0\"\n"
     );
     assert!(has(&errors(&sd), "detect=`HE0` is not an `input`"));
     assert!(has(
@@ -1220,7 +1220,7 @@ fn soldered_tmc2209_line_rules() {
     );
 }
 
-/// SPI drivers (ksk-fu66, ksk-4jik): a bit-banged `gpio` spi-bus, a
+/// SPI drivers (ksk-fu66, ksk-4jik): a bit-banged spi-bus, a
 /// soldered TMC5160 with its chip select, a socket's SPI bus, and the
 /// refusals.
 #[test]
@@ -1232,7 +1232,7 @@ fn spi_driver_rules() {
         )
         .replace("format-version 1\n", &format!("format-version 1\n{bus}\n"))
     };
-    let gpio = "spi-bus \"DRV\" {\n    gpio sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"\n}";
+    let gpio = "spi-bus \"DRV\" peripheral=\"none\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"";
     let b = load_text(&drv(
         gpio,
         "\"tmc5160\" {\nspi-bus \"DRV\" cs=\"PA3\"\nsense-ohm 0.075",
@@ -1261,7 +1261,7 @@ fn spi_driver_rules() {
     // A gpio bus's pins are claimed too, and must be pins.
     assert!(has(
         &errors(&drv(
-            "spi-bus \"DRV\" {\n    gpio sck=\"PB3\" miso=\"PB4\" mosi=\"PZ99\"\n}",
+            "spi-bus \"DRV\" peripheral=\"none\" sck=\"PB3\" miso=\"PB4\" mosi=\"PZ99\"",
             "\"tmc5160\" {\nspi-bus \"DRV\" cs=\"PA3\"\nsense-ohm 0.075"
         )),
         "PZ99"
@@ -1298,19 +1298,182 @@ fn spi_driver_rules() {
         panic!()
     };
     assert_eq!(s.driver.as_ref().unwrap().spi.as_ref().unwrap().cs, None);
-    // Both forms on one bus: refused.
+    // An spi-bus takes no children.
     assert!(has(
         &errors(&drv(
-            "spi-bus \"DRV\" {\n    gpio sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"\n    spi \"SPI1\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"\n}",
+            "spi-bus \"DRV\" peripheral=\"none\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\" { speed-khz 400; }",
             "\"tmc5160\" {\nspi-bus \"DRV\" cs=\"PA3\"\nsense-ohm 0.075"
         )),
-        "not both"
+        "takes no children"
     ));
     // Older boards keep their hash: a hardware bus serialises its
     // peripheral as before, and no driver serialises an absent `spi`.
     let skr = Board::load(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
     let j = serde_json::to_string(&skr).unwrap();
     assert!(j.contains("\"periph\":\"SPI1\"") && !j.contains("\"spi\":"));
+}
+
+/// User decision 2026-12-16 (K-987): a bus's peripheral and pins are on
+/// its own line. The earlier inner node (`uart`, `spi`, `gpio`, `i2c`) is
+/// refused with the line it becomes, and nothing else is reported on that
+/// bus. `peripheral=` is required on every bus; `peripheral="none"` is a
+/// bit-banged spi-bus (user decision 2026-12-16) and refused elsewhere.
+#[test]
+fn bus_peripheral_on_the_bus_line() {
+    let uart = "uart-bus \"TMC\" peripheral=\"USART4\" tx=\"PC10\" rx=\"PC11\"";
+    for (old, line) in [
+        (
+            "uart-bus \"TMC\" {\n    uart \"USART4\" tx=\"PC10\" rx=\"PC11\"\n    mode \"single-wire\"\n}",
+            "write `uart-bus \"TMC\" peripheral=\"USART4\" tx=\"PC10\" rx=\"PC11\"`",
+        ),
+        (
+            "uart-bus \"TMC\" peripheral=\"USART4\" tx=\"PC10\" rx=\"PC11\"\nspi-bus \"S\" { spi \"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"; }",
+            "write `spi-bus \"S\" peripheral=\"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"`",
+        ),
+        (
+            "uart-bus \"TMC\" peripheral=\"USART4\" tx=\"PC10\" rx=\"PC11\"\nspi-bus \"S\" { gpio sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"; }",
+            "write `spi-bus \"S\" peripheral=\"none\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"`",
+        ),
+        (
+            "uart-bus \"TMC\" peripheral=\"USART4\" tx=\"PC10\" rx=\"PC11\"\ni2c-bus \"I\" { i2c \"I2C1\" scl=\"PB6\" sda=\"PB7\"; speed-khz 400; }",
+            "write `i2c-bus \"I\" peripheral=\"I2C1\" scl=\"PB6\" sda=\"PB7\"`",
+        ),
+    ] {
+        let d = errors(&MINI.replace(uart, old));
+        assert_eq!(d.len(), 1, "{old}: {d:?}");
+        assert!(
+            d[0].message
+                .contains("is no longer read: the peripheral and pins go on the bus line"),
+            "{}",
+            d[0].message
+        );
+        assert_eq!(d[0].help.as_deref(), Some(line), "{old}");
+    }
+    // The new form with a child.
+    let b = load_text(&MINI.replace(uart, &format!("{uart} {{ mode \"single-wire\"; }}"))).unwrap();
+    assert!(matches!(
+        &b.buses[0].kind,
+        BusKind::Uart { pins, mode: Some(UartMode::SingleWire) } if pins.periph == "USART4"
+    ));
+    // `peripheral=` is required on a uart-bus and an i2c-bus.
+    let e = errors(&MINI.replace(uart, "uart-bus \"TMC\" tx=\"PC10\" rx=\"PC11\""));
+    assert!(has(&e, "peripheral"), "{e:?}");
+    let e = errors(&MINI.replace(
+        uart,
+        &format!("{uart}\ni2c-bus \"I\" scl=\"PB6\" sda=\"PB7\""),
+    ));
+    assert!(has(&e, "peripheral"), "{e:?}");
+    let e = errors(&MINI.replace(uart, "uart-bus \"TMC\" peripheral=\"USART4\""));
+    assert!(has(&e, "needs `tx=`, `rx=` or both"), "{e:?}");
+    let with = |extra: &str| MINI.replace(uart, &format!("{uart}\n{extra}"));
+    // And on an spi-bus: the help names both forms.
+    let d = errors(&with("spi-bus \"S\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\""));
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].message, "`spi-bus` needs the property `peripheral=`");
+    let help = d[0].help.as_deref().unwrap_or("");
+    assert!(
+        help.contains("`peripheral=\"SPI1\"`") && help.contains("`peripheral=\"none\"`"),
+        "{help}"
+    );
+    // "none" is bit-banged on an spi-bus, refused on the others.
+    let b = load_text(&with(
+        "spi-bus \"S\" peripheral=\"none\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"",
+    ))
+    .unwrap();
+    let bus = b.buses.iter().find(|x| x.name == "S").unwrap();
+    assert!(matches!(&bus.kind, BusKind::Spi { periph: None, .. }));
+    let e = errors(&MINI.replace(
+        uart,
+        "uart-bus \"TMC\" peripheral=\"none\" tx=\"PC10\" rx=\"PC11\"",
+    ));
+    assert!(has(&e, "is for an spi-bus only"), "{e:?}");
+    let e = errors(&with(
+        "i2c-bus \"I\" peripheral=\"none\" scl=\"PB6\" sda=\"PB7\"",
+    ));
+    assert!(has(&e, "is for an spi-bus only"), "{e:?}");
+    // An empty value is refused, not read as bit-banged.
+    for extra in [
+        "spi-bus \"S\" peripheral=\"\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"",
+        "i2c-bus \"I\" peripheral=\"\" scl=\"PB6\" sda=\"PB7\"",
+    ] {
+        let e = errors(&with(extra));
+        assert!(has(&e, "`peripheral=` is empty"), "{extra}: {e:?}");
+    }
+    // The help line of an old node: the bus line's own entries kept (its
+    // `peripheral=` first), only the first argument, KDL quoting.
+    for (extra, line) in [
+        (
+            "spi-bus \"B\" peripheral=\"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\" { spi \"SPI2\"; }",
+            "write `spi-bus \"B\" peripheral=\"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"`",
+        ),
+        (
+            "i2c-bus \"I\" scl=\"PB6\" { i2c \"I2C1\" \"x\" sda=\"PB7\"; }",
+            "write `i2c-bus \"I\" peripheral=\"I2C1\" scl=\"PB6\" sda=\"PB7\"`",
+        ),
+        (
+            "i2c-bus \"I\" { i2c \"I2C\\\"1\" scl=\"PB6\" sda=\"PB7\"; }",
+            "write `i2c-bus \"I\" peripheral=\"I2C\\\"1\" scl=\"PB6\" sda=\"PB7\"`",
+        ),
+    ] {
+        let d = errors(&with(extra));
+        assert_eq!(d.len(), 1, "{extra}: {d:?}");
+        assert_eq!(d[0].help.as_deref(), Some(line), "{extra}");
+    }
+}
+
+/// User decision 2026-12-16 (K-987): a board based on another switches a
+/// base's hardware spi-bus to bit-banged with `peripheral="none"`, and
+/// back by naming a peripheral. Pins given alone keep the base's
+/// `peripheral=`, as any property merges.
+#[test]
+fn based_on_switches_an_spi_bus_between_hardware_and_bit_banged() {
+    let uart = "uart-bus \"TMC\" peripheral=\"USART4\" tx=\"PC10\" rx=\"PC11\"";
+    let base = |bus: &str| MINI.replace(uart, &format!("{uart}\n{bus}"));
+    let derived = |bus: &str| format!("format-version 1\nbased-on \"base\"\n{bus}\n");
+    let hw = "spi-bus \"S-BUS\" peripheral=\"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"";
+    let bb = "spi-bus \"S-BUS\" peripheral=\"none\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"";
+    let load = |b: &str, t: &str| {
+        let d = dir_with(&[("base.board.kdl", &base(b)), ("t.board.kdl", &derived(t))]);
+        let b = Board::load(d.join("t.board.kdl")).unwrap();
+        b.buses
+            .into_iter()
+            .find(|x| x.name == "S-BUS")
+            .unwrap()
+            .kind
+    };
+    // Hardware to bit-banged.
+    let k = load(
+        hw,
+        "spi-bus \"S-BUS\" peripheral=\"none\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"",
+    );
+    assert!(
+        matches!(&k, BusKind::Spi { periph: None, sck, .. } if sck.as_str() == "PB3"),
+        "{k:?}"
+    );
+    // Bit-banged to hardware.
+    let k = load(
+        bb,
+        "spi-bus \"S-BUS\" peripheral=\"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"",
+    );
+    assert!(
+        matches!(&k, BusKind::Spi { periph: Some(p), sck, .. } if p == "SPI1" && sck.as_str() == "PA5"),
+        "{k:?}"
+    );
+    // `peripheral=` alone switches, the pins stay.
+    let k = load(bb, "spi-bus \"S-BUS\" peripheral=\"SPI1\"");
+    assert!(
+        matches!(&k, BusKind::Spi { periph: Some(p), sck, .. } if p == "SPI1" && sck.as_str() == "PB3"),
+        "{k:?}"
+    );
+    // Pins alone keep the base's peripheral.
+    let k = load(
+        hw,
+        "spi-bus \"S-BUS\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"",
+    );
+    assert!(
+        matches!(&k, BusKind::Spi { periph: Some(p), .. } if p == "SPI1"),
+        "{k:?}"
+    );
 }
 
 /// The hashes of the boards that existed before the Octopus, as computed on
@@ -1336,6 +1499,9 @@ fn spi_driver_rules() {
 /// `MOT-SPI`; a Manta or Octopus flashed before must be flashed again.
 /// Added (2026-12-14, K-806, `based-on` by merging): every other board of
 /// `configs/boards` and `configs/sim`, at its hash before that change.
+/// Bumped on purpose (2026-12-16, K-987, user decision "every bus named
+/// `<X>-BUS`"): every board's buses are renamed (`TMC` -> `TMC-UART-BUS`,
+/// `SPI1` -> `SPI1-BUS`, ...); every board must be flashed again.
 #[test]
 fn existing_board_hashes_are_pinned() {
     let sim = boards_dir().join("../sim");
@@ -1343,20 +1509,20 @@ fn existing_board_hashes_are_pinned() {
         (
             boards_dir(),
             "btt-skr-mini-e3-v3.0",
-            0xfbf2_727d_8f33_1277_u64,
+            0x5177_c789_2f5d_cbef_u64,
         ),
-        (boards_dir(), "btt-ebb36-v1.2", 0x95d5_6063_b7af_b060),
-        (boards_dir(), "btt-octopus-v1.1-f446", 0x181f_5148_59a6_8d16),
-        (boards_dir(), "btt-octopus-v1.1-f407", 0xfb01_16b1_1e96_0387),
-        (boards_dir(), "btt-octopus-v1.1-f429", 0x7c92_54aa_27a0_3bce),
-        (boards_dir(), "btt-octopus-v1.1-h723", 0x1bbc_e1e1_d0ae_967d),
-        (boards_dir(), "btt-manta-m8p-v2.0", 0x76f7_e7d2_ff7d_2143),
-        (boards_dir(), "btt-eddy-usb", 0x63f6_a905_3f39_d6dd),
-        (boards_dir(), "sovol-zero-main", 0xa353_5066_d9a7_fb88),
-        (boards_dir(), "sovol-zero-toolhead", 0x2d86_db79_8b55_7beb),
-        (sim.clone(), "kiseki-sim-mainboard", 0x64cf_cd0c_676b_f06c),
-        (sim.clone(), "sovol-zero-sim-main", 0xa3cc_ca4a_b130_90c5),
-        (sim, "sovol-zero-sim-tool", 0x8990_4088_d438_710b),
+        (boards_dir(), "btt-ebb36-v1.2", 0xecc9_7a3c_f096_be87),
+        (boards_dir(), "btt-octopus-v1.1-f446", 0x436d_a2eb_5542_57df),
+        (boards_dir(), "btt-octopus-v1.1-f407", 0x34c9_3701_8c18_4252),
+        (boards_dir(), "btt-octopus-v1.1-f429", 0x0d80_e88b_1ed9_87df),
+        (boards_dir(), "btt-octopus-v1.1-h723", 0xd9c6_6a12_2434_e986),
+        (boards_dir(), "btt-manta-m8p-v2.0", 0x0942_d67e_f2dd_5c06),
+        (boards_dir(), "btt-eddy-usb", 0x0078_a7bd_5489_a25a),
+        (boards_dir(), "sovol-zero-main", 0x105c_184d_8492_e7b2),
+        (boards_dir(), "sovol-zero-toolhead", 0x1994_8b46_0f9c_1a99),
+        (sim.clone(), "kiseki-sim-mainboard", 0x1b36_ae7f_fdcc_c3b4),
+        (sim.clone(), "sovol-zero-sim-main", 0xef67_c0d4_851d_da3d),
+        (sim, "sovol-zero-sim-tool", 0x0f78_59cd_0a0a_cc55),
     ] {
         let b = Board::load(dir.join(format!("{id}.board.kdl"))).unwrap();
         assert_eq!(b.hash(), hash, "{id}: {:#018x}", b.hash());
@@ -1619,10 +1785,7 @@ fn rp2040_board_pins_and_placeholder() {
         ))
         .is_empty()
     );
-    let e = errors(&MINI.replace(
-        "{ uart \"USART4\"",
-        "{ internal-pull-up #true; uart \"USART4\"",
-    ));
+    let e = errors(&MINI.replace("rx=\"PC11\"\n", "rx=\"PC11\" { internal-pull-up #true; }\n"));
     assert!(has(&e, "internal-pull-up"), "{e:?}");
 }
 
@@ -1633,8 +1796,8 @@ format-version 1
 board { name "P"; vendor "T"; revision "1"; }
 mcu "RP2040" { hse-hz 12_000_000; bootloader "none"; flash-kib 2048; }
 link "usb" { usb dp="USB_DP" dm="USB_DM"; }
-i2c-bus "LDC-I2C" { i2c "I2C0" scl="GPIO21" sda="GPIO20"; }
-spi-bus "S" { spi "SPI0" sck="GPIO2" miso="GPIO4" mosi="GPIO3"; }
+i2c-bus "LDC-I2C" peripheral="I2C0" scl="GPIO21" sda="GPIO20"
+spi-bus "S" peripheral="SPI0" sck="GPIO2" miso="GPIO4" mosi="GPIO3"
 "#;
 
 #[test]
@@ -1767,8 +1930,10 @@ fn board_eddy_probe_based_on_merge_and_remove() {
 fn i2c_bus_settings() {
     let with = |c: &str| {
         PROBE_BOARD.replace(
-            "i2c-bus \"LDC-I2C\" { i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; }",
-            &format!("i2c-bus \"LDC-I2C\" {{ i2c \"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"; {c} }}"),
+            "i2c-bus \"LDC-I2C\" peripheral=\"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\"",
+            &format!(
+                "i2c-bus \"LDC-I2C\" peripheral=\"I2C0\" scl=\"GPIO21\" sda=\"GPIO20\" {{ {c} }}"
+            ),
         )
     };
     let plain = load_text(PROBE_BOARD).unwrap();
@@ -1796,10 +1961,7 @@ fn i2c_bus_settings() {
         let e = errors(&with(c));
         assert!(has(&e, needle), "{c}: {e:?}");
     }
-    let e = errors(&PROBE_BOARD.replace(
-        "spi \"SPI0\" sck=\"GPIO2\" miso=\"GPIO4\" mosi=\"GPIO3\";",
-        "spi \"SPI0\" sck=\"GPIO2\" miso=\"GPIO4\" mosi=\"GPIO3\"; speed-khz 400;",
-    ));
+    let e = errors(&PROBE_BOARD.replace("mosi=\"GPIO3\"", "mosi=\"GPIO3\" { speed-khz 400; }"));
     assert!(has(&e, "speed-khz"), "{e:?}");
     // the shipped Eddy USB board states 400 kHz, external pull-ups
     let eddy = Board::load(boards_dir().join("btt-eddy-usb.board.kdl")).unwrap();
@@ -1831,7 +1993,7 @@ fn namespace_refuses_mcu_pin_names() {
     let e = errors(&MINI.replace("pwm-output \"FAN0\"", "pwm-output \"PA9\""));
     assert!(has(&e, "pwm-output name `PA9` is an MCU pin name"));
     let e = errors(&format!(
-        "{PROBE_BOARD}i2c-bus \"GPIO5\" {{ i2c \"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"; }}\n"
+        "{PROBE_BOARD}i2c-bus \"GPIO5\" peripheral=\"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"\n"
     ));
     assert!(has(&e, "i2c-bus name `GPIO5` is an MCU pin name"));
 }
@@ -1843,17 +2005,17 @@ fn namespace_survives_based_on_layering() {
         // Same type and name: a replace, not a duplicate.
         (
             "repl.board.kdl",
-            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\nspi-bus \"S\" { spi \"SPI1\" sck=\"GPIO10\" miso=\"GPIO12\" mosi=\"GPIO11\"; }\n",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\nspi-bus \"S\" peripheral=\"SPI1\" sck=\"GPIO10\" miso=\"GPIO12\" mosi=\"GPIO11\"\n",
         ),
         // Another type under a name the base already uses: a clash across files.
         (
             "clash.board.kdl",
-            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\ni2c-bus \"S\" { i2c \"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"; }\n",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\ni2c-bus \"S\" peripheral=\"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"\n",
         ),
         // Removed first, then reused under another type: no clash.
         (
             "reuse.board.kdl",
-            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\nremove \"spi-bus\" \"S\"\ni2c-bus \"S\" { i2c \"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"; }\n",
+            "format-version 1\nbased-on \"base\"\nboard { name \"R\"; vendor \"T\"; revision \"1\"; }\nremove \"spi-bus\" \"S\"\ni2c-bus \"S\" peripheral=\"I2C1\" scl=\"GPIO7\" sda=\"GPIO6\"\n",
         ),
     ]);
     Board::load(d.join("repl.board.kdl")).unwrap();

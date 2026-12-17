@@ -104,28 +104,28 @@ tx=`.
 ## Buses on the board
 
 ```kdl
-uart-bus "TMC" {
-    uart "USART4" tx="PC10" rx="PC11"
+uart-bus "TMC-UART-BUS" peripheral="USART4" tx="PC10" rx="PC11" {
     mode "single-wire-resistor"
 }
 
-spi-bus "SPI1-BUS" {
-    spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
-}
+spi-bus "SPI1-BUS" peripheral="SPI1" sck="PA5" miso="PA6" mosi="PA7"
 
-i2c-bus "I2C1" {
-    i2c "I2C1" scl="PB6" sda="PB7"
-}
+i2c-bus "I2C1-BUS" peripheral="I2C1" scl="PB6" sda="PB7"
 ```
 
 These are the buses that the board's own wiring dedicates to something.
-The four stepper drivers share one serial line, `TMC`, over which the
-firmware sets their current. `SPI1-BUS` goes to the SD card socket and
-to the `SPI1` header. `I2C1` carries a small memory chip.
+The four stepper drivers share one serial line, `TMC-UART-BUS`, over
+which the firmware sets their current. `SPI1-BUS` goes to the SD card
+socket and to the `SPI1` header. `I2C1-BUS` carries a small memory chip.
 
-The SPI bus is called `SPI1-BUS`, not `SPI1`, because the header beside
-it already has that label. All the named nodes of a board file share one
-set of names, so that a name alone says which thing is meant.
+Each bus line names the chip's peripheral that runs it (`peripheral=`,
+from the chip's datasheet) and its pins. A setting, such as the serial
+line's `mode`, goes inside the braces.
+
+Every bus name ends in `-BUS`. All the named nodes of a board file share
+one set of names, so that a name alone says which thing is meant, and
+the suffix keeps a bus apart from the header beside it, which is
+labelled `SPI1` on the board.
 
 ## Stepper drivers
 
@@ -135,7 +135,7 @@ stepper "X" connector="XM" {
     dir "PB12"
     enable "PB14" active-low=#true
     driver "tmc2209" {
-        uart-bus "TMC" address=0
+        uart-bus "TMC-UART-BUS" address=0
         sense-ohm 0.11
         diag "PC0" jumper="X-DIAG"
     }
@@ -151,7 +151,7 @@ has. `active-low=#true` says that the driver is enabled when the pin is
 low.
 
 The `driver` block says that the driver is a TMC2209 soldered to the
-board. It answers on the bus `TMC` at address 0. Its sense resistors are
+board. It answers on the bus `TMC-UART-BUS` at address 0. Its sense resistors are
 0.11 Ω, which fixes the largest current the driver can be set to. Its
 stall output, `diag`, reaches the chip's pin PC0 only when the jumper
 `X-DIAG` is fitted.
@@ -242,7 +242,7 @@ use the output only when the board file gives one.
 ## Devices soldered to the board
 
 ```kdl
-eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1" address=0x50
+eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1-BUS" address=0x50
 sd-card "SD" spi-bus="SPI1-BUS" cs="PA4" detect="SD-DET"
 ```
 
@@ -320,10 +320,10 @@ ks-device board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
 
 ```text
 btt-skr-mini-e3-v3.0: BigTreeTech SKR Mini E3 V3.0 (BigTreeTech 3.0)
-  hash      fbf2727d8f331277
+  hash      5177c7892f5dcbef
   mcu       STM32G0B1RE, 512 KiB flash, app at +0x2000, HSE 8000000 Hz
   links     usb, tft-uart (default usb)
-  buses     TMC, SPI1-BUS, I2C1
+  buses     TMC-UART-BUS, SPI1-BUS, I2C1-BUS
   stepper       X
   stepper       Y
   stepper       Z

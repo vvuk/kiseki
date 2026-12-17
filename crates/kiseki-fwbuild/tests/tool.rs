@@ -248,7 +248,7 @@ fn removed_flags_name_their_config_node() {
     ok2(
         "btt-skr-mini-e3-v3.0",
         &[
-            r#"i2c-bus "b" from="main:I2C1" { speed-khz 100; internal-pull-ups #true }"#,
+            r#"i2c-bus "b" from="main:I2C1-BUS" { speed-khz 100; internal-pull-ups #true }"#,
             r#"eddy-probe "p" bus="b" {}"#,
         ],
     );
@@ -741,7 +741,7 @@ fn config_nodes_are_placed_replaced_and_removed() {
     assert_eq!(p.flash.id.as_deref(), Some("second"));
     // top-level: same type and name merges, so a bus on other wiring is a
     // remove and a new node; remove takes out
-    let bus = r#"i2c-bus "b" from="main:I2C1""#;
+    let bus = r#"i2c-bus "b" from="main:I2C1-BUS""#;
     let probe = r#"eddy-probe "p" bus="b" {}"#;
     let e = plan_nodes(
         "btt-skr-mini-e3-v3.0",
@@ -777,7 +777,7 @@ fn config_nodes_are_placed_replaced_and_removed() {
     )
     .unwrap();
     assert!(
-        p.options_text.contains("i2c-bus \"I2C1\""),
+        p.options_text.contains("i2c-bus \"I2C1-BUS\""),
         "{}",
         p.options_text
     );
@@ -800,12 +800,12 @@ fn config_nodes_are_placed_replaced_and_removed() {
     // a device child and a top-level node in one value, `;`-separated
     let p = plan_nodes(
         "btt-skr-mini-e3-v3.0",
-        &[r#"link "usb" id="x1"; i2c-bus "b" from="main:I2C1"; eddy-probe "p" bus="b" {}"#],
+        &[r#"link "usb" id="x1"; i2c-bus "b" from="main:I2C1-BUS"; eddy-probe "p" bus="b" {}"#],
         &[],
     )
     .unwrap();
     assert!(p.options_text.contains("device-id \"x1\""));
-    assert!(p.options_text.contains("i2c-bus \"I2C1\""));
+    assert!(p.options_text.contains("i2c-bus \"I2C1-BUS\""));
     // refused nodes
     for n in [
         r#"device "x" board="btt-skr-mini-e3-v3.0" {}"#,
@@ -894,7 +894,7 @@ fn config_node_diagnostics_and_files() {
     // a bad value in a top-level node: the loader's own diagnostic
     let e = plan_nodes(
         "btt-skr-mini-e3-v3.0",
-        &[r#"i2c-bus "b" from="main:I2C1" { speed-khz 300 }"#],
+        &[r#"i2c-bus "b" from="main:I2C1-BUS" { speed-khz 300 }"#],
         &[],
     )
     .unwrap_err();
@@ -1088,16 +1088,16 @@ fn board_mode_compiles_the_boards_probe_in() {
     let p = plan_of("btt-eddy-usb --board").unwrap();
     let c = p.config.as_deref().unwrap();
     assert!(
-        c.contains(r#"eddy-probe "LDC" from="main:LDC" bus="LDC-I2C" { }"#),
+        c.contains(r#"eddy-probe "LDC" from="main:LDC" bus="LDC-I2C-BUS" { }"#),
         "{c}"
     );
     // its bus declared (a device opens a bus only when declared)
     assert!(
-        c.contains(r#"i2c-bus "LDC-I2C" from="main:LDC-I2C""#),
+        c.contains(r#"i2c-bus "LDC-I2C-BUS" from="main:LDC-I2C-BUS""#),
         "{c}"
     );
     assert!(
-        p.options_text.contains("i2c-bus \"LDC-I2C\"\n"),
+        p.options_text.contains("i2c-bus \"LDC-I2C-BUS\"\n"),
         "{}",
         p.options_text
     );
@@ -1110,7 +1110,7 @@ fn board_mode_compiles_the_boards_probe_in() {
     let hand = plan_nodes(
         "btt-eddy-usb",
         &[
-            r#"i2c-bus "b" from="main:LDC-I2C""#,
+            r#"i2c-bus "b" from="main:LDC-I2C-BUS""#,
             r#"eddy-probe "x" bus="b" { chip "ldc1612"; reference-clock "external" hz=12_000_000; }"#,
         ],
         &[],
@@ -1122,7 +1122,7 @@ fn board_mode_compiles_the_boards_probe_in() {
     // image (the device applies them at run time)
     let o = plan_nodes(
         "btt-eddy-usb",
-        &[r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { speed-khz 100; internal-pull-ups #true }"#],
+        &[r#"i2c-bus "LDC-I2C-BUS" from="main:LDC-I2C-BUS" { speed-khz 100; internal-pull-ups #true }"#],
         &[],
     )
     .unwrap();
@@ -1132,8 +1132,8 @@ fn board_mode_compiles_the_boards_probe_in() {
     plan_nodes(
         "btt-eddy-usb",
         &[
-            r#"i2c-bus "LDC-I2C" from="main:LDC-I2C""#,
-            r#"eddy-probe "LDC" from="main:LDC" bus="LDC-I2C" { drive-current 12 }"#,
+            r#"i2c-bus "LDC-I2C-BUS" from="main:LDC-I2C-BUS""#,
+            r#"eddy-probe "LDC" from="main:LDC" bus="LDC-I2C-BUS" { drive-current 12 }"#,
         ],
         &[],
     )
@@ -1145,7 +1145,7 @@ fn board_mode_compiles_the_boards_probe_in() {
     assert!(r.options_text.contains("i2c-bus"), "{}", r.options_text);
     let r = plan_nodes(
         "btt-eddy-usb",
-        &[r#"remove "eddy-probe" "LDC"; remove "i2c-bus" "LDC-I2C""#],
+        &[r#"remove "eddy-probe" "LDC"; remove "i2c-bus" "LDC-I2C-BUS""#],
         &[],
     )
     .unwrap();
@@ -1179,8 +1179,8 @@ fn board_mode_probe_hash_is_the_printer_configs() {
     let printers = repo().join("configs/printers");
     let orig = std::fs::read_to_string(repo().join(file)).unwrap();
     let text = orig.replace(
-        "i2c-bus \"ldc-i2c\" from=\"eddy:LDC-I2C\"\n",
-        "i2c-bus \"ldc-i2c\" from=\"eddy:LDC-I2C\" { speed-khz 100; internal-pull-ups #true; }\n",
+        "i2c-bus \"ldc-i2c\" from=\"eddy:LDC-I2C-BUS\"\n",
+        "i2c-bus \"ldc-i2c\" from=\"eddy:LDC-I2C-BUS\" { speed-khz 100; internal-pull-ups #true; }\n",
     );
     assert_ne!(text, orig, "the config's i2c-bus line is not found");
     let f = dir.join("p.kdl");
@@ -1205,10 +1205,10 @@ fn bus_settings_give_one_image_and_one_hash() {
     let base = r#"link "usb" id="eddy""#;
     let hashes: Vec<u64> = [
         "",
-        r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { internal-pull-ups #false }"#,
-        r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { speed-khz 400; internal-pull-ups #false }"#,
-        r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { internal-pull-ups #true }"#,
-        r#"i2c-bus "LDC-I2C" from="main:LDC-I2C" { speed-khz 100 }"#,
+        r#"i2c-bus "LDC-I2C-BUS" from="main:LDC-I2C-BUS" { internal-pull-ups #false }"#,
+        r#"i2c-bus "LDC-I2C-BUS" from="main:LDC-I2C-BUS" { speed-khz 400; internal-pull-ups #false }"#,
+        r#"i2c-bus "LDC-I2C-BUS" from="main:LDC-I2C-BUS" { internal-pull-ups #true }"#,
+        r#"i2c-bus "LDC-I2C-BUS" from="main:LDC-I2C-BUS" { speed-khz 100 }"#,
     ]
     .iter()
     .map(|n| {
@@ -1304,7 +1304,7 @@ fn socket_modules_reach_the_options() {
     let b = plan_nodes(
         "btt-manta-m8p-v2.0",
         &[
-            r#"spi-bus "drivers" from="main:MOT-SPI""#,
+            r#"spi-bus "drivers" from="main:MOT-SPI-BUS""#,
             r#"firmware { socket-modules "M4=tmc5160" "M1=tmc2209@2"; }"#,
         ],
         &[],
@@ -1360,7 +1360,7 @@ fn comm_pin_idle_reaches_the_options() {
     // (the Octopus has no pull-up on its comm lines; the bus by its board
     // name and by the same wires declared by pins)
     for spi in [
-        r#"spi-bus "s" from="main:SPI1""#,
+        r#"spi-bus "s" from="main:SPI1-BUS""#,
         r#"spi-bus "s" sck="main:@PA5" miso="main:@PA6" mosi="main:@PA7""#,
     ] {
         let e = plan_nodes(
@@ -1379,7 +1379,7 @@ fn comm_pin_idle_reaches_the_options() {
     plan_nodes(
         "btt-octopus-v1.1-h723",
         &[
-            r#"spi-bus "s" from="main:SPI1""#,
+            r#"spi-bus "s" from="main:SPI1-BUS""#,
             r#"firmware { comm-pin-idle "MOTOR3=float" "MOTOR4=high"; }"#,
         ],
         &[],

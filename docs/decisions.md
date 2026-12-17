@@ -378,7 +378,10 @@ How-to and flags: `docs/user/04-building-firmware.md`,
 - Board files (`<id>.board.kdl`) drive both host resource names and the
   firmware build. A board sold with several MCUs is an abstract base plus
   one thin variant per chip (user, 2026-11-27). One namespace per board
-  file and per printer config (user, 2026-12-02).
+  file and per printer config (user, 2026-12-02). Every bus of a board
+  file is named `<X>-BUS` (a convention, not checked) and carries its chip
+  peripheral and pins on its own line (`peripheral=`, required on every
+  bus; a bit-banged `spi-bus` says `peripheral="none"`) (user, 2026-12-16).
 - One KDL layering rule for printer configs (`include`) and board files
   (`based-on`), by merging, replacing whole-node replacement (user,
   2026-12-14, K-PLAN-24): a node with the identity of one below merges

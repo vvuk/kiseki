@@ -39,7 +39,7 @@ device "tool" board="sovol-zero-sim-tool" {
 
 // The X/Y TMC5160s' SPI bus (bit-banged on the board): declared, so the
 // main device's image opens it; each driver names it.
-spi-bus "drivers" from="main:DRV-SPI"
+spi-bus "drivers" from="main:DRV-SPI-BUS"
 
 kinematics "corexy" {
     max-velocity 1200

@@ -2,23 +2,23 @@
 # kiseki-fwbuild's test_config_options_are_pinned: review a diff here as a
 # change of what check-fw.sh builds. Paths relative to the repository.
 
-[ebb36] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885c5b08bd5
+[ebb36] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885cecca3da
     board "btt-ebb36-v1.2"
     link "can"
     can-bitrate "1000000"
     neopixel "off"
     log "off"
 
-[ebb36-adxl345] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885f291ed9f
+[ebb36-adxl345] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885e4ed3690
     board "btt-ebb36-v1.2"
     link "can"
     can-bitrate "1000000"
-    spi-bus "SPI2"
+    spi-bus "SPI2-BUS"
     accelerometer "ADXL345"
     neopixel "off"
     log "off"
 
-[ebb36-i2c] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x007808858633e58e
+[ebb36-i2c] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x0078088549725fa6
     board "btt-ebb36-v1.2"
     link "can"
     can-bitrate "1000000"
@@ -26,17 +26,17 @@
     neopixel "off"
     log "off"
 
-[ebb36-i2c-spi-adxl] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x007808858bc330b0
+[ebb36-i2c-spi-adxl] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885f0bb5343
     board "btt-ebb36-v1.2"
     link "can"
     can-bitrate "1000000"
     i2c-bus "@PB3,@PB4"
-    spi-bus "SPI2"
+    spi-bus "SPI2-BUS"
     accelerometer "ADXL345"
     neopixel "off"
     log "off"
 
-[ebb36-precise-ring] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885d4c97a4d
+[ebb36-precise-ring] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885b37a3161
     board "btt-ebb36-v1.2"
     link "can"
     can-bitrate "1000000"
@@ -44,15 +44,15 @@
     neopixel "off"
     log "off"
 
-[ebb36-spi1] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x007808855775fbd4
+[ebb36-spi1] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885cc459611
     board "btt-ebb36-v1.2"
     link "can"
     can-bitrate "1000000"
-    spi-bus "SPI1"
+    spi-bus "SPI1-BUS"
     neopixel "off"
     log "off"
 
-[ebb36-unused-e] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885ce56716f
+[ebb36-unused-e] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885fb434eb5
     board "btt-ebb36-v1.2"
     link "can"
     can-bitrate "1000000"
@@ -60,19 +60,19 @@
     neopixel "off"
     log "off"
 
-[ebb36-usb] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780884318eed01
+[ebb36-usb] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780884b8622a86
     board "btt-ebb36-v1.2"
     link "usb"
     neopixel "off"
     log "off"
 
-[eddy-usb] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01a41440c2ef6c62
+[eddy-usb] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01a4144012d1698e
     board "btt-eddy-usb"
     link "usb"
-    i2c-bus "LDC-I2C"
+    i2c-bus "LDC-I2C-BUS"
     log "on"
 
-[eddy-usb-no-probe] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01a414406be4fc96
+[eddy-usb-no-probe] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01a414402c704a84
     board "btt-eddy-usb"
     link "usb"
     log "on"
@@ -84,16 +84,16 @@
     neopixel "off"
     log "off"
 
-[g0-lis2dw] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x03b80885c7fce7fe
+[g0-lis2dw] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x03b808851ba1dc89
     board "fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl"
     link "can"
     can-bitrate "1000000"
-    spi-bus "SPI2"
+    spi-bus "SPI2-BUS"
     accelerometer "LIS2DW"
     neopixel "off"
     log "off"
 
-[g0-uart-spi] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x03900944d1953aef
+[g0-uart-spi] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x0390094452984ccd
     board "fw/test-configs/boards/stm32g0b1-uart-spi-check.board.kdl"
     link "usb"
     spi-bus "SPI1-BUS"
@@ -107,20 +107,20 @@
     neopixel "off"
     log "on"
 
-[manta] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d5839645f8c
+[manta] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d58c8df989f
     board "btt-manta-m8p-v2.0"
     link "usb"
     neopixel "off"
     log "on"
 
-[manta-can-bridge] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d58663d165d
+[manta-can-bridge] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d58201cdff0
     board "btt-manta-m8p-v2.0"
     link "usb"
     can-bridge "can"
     neopixel "off"
     log "on"
 
-[manta-comm-pin-idle] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d58d1a8bf3c
+[manta-comm-pin-idle] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d58eeaab3fe
     board "btt-manta-m8p-v2.0"
     link "usb"
     socket-modules "M1=tmc2209"
@@ -128,14 +128,14 @@
     neopixel "off"
     log "on"
 
-[manta-mot-spi] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d5846db9d99
+[manta-mot-spi] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d5874d14c1b
     board "btt-manta-m8p-v2.0"
     link "usb"
-    spi-bus "MOT-SPI"
+    spi-bus "MOT-SPI-BUS"
     neopixel "off"
     log "on"
 
-[manta-precise-ring-groups] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d5859688822
+[manta-precise-ring-groups] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d58b020809c
     board "btt-manta-m8p-v2.0"
     link "usb"
     step-output "precise-ring"
@@ -145,68 +145,68 @@
     neopixel "off"
     log "on"
 
-[manta-sockets] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d5846ad1017
+[manta-sockets] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d587d06e353
     board "btt-manta-m8p-v2.0"
     link "usb"
-    spi-bus "MOT-SPI"
+    spi-bus "MOT-SPI-BUS"
     socket-modules "M1=tmc2209,M2=tmc5160"
     neopixel "off"
     log "on"
 
-[manta-spi3] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d58efcc0f60
+[manta-spi3] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d583f12f4eb
     board "btt-manta-m8p-v2.0"
     link "usb"
-    spi-bus "SPI3"
+    spi-bus "SPI3-BUS"
     neopixel "off"
     log "on"
 
-[octopus] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d585321036b
+[octopus] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d583ab2384b
     board "btt-octopus-v1.1-h723"
     link "usb"
     neopixel "off"
     log "on"
 
-[octopus-f407] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f407ze hash=0x02101d503aec1933
+[octopus-f407] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f407ze hash=0x02101d50cf9fbcfb
     board "btt-octopus-v1.1-f407"
     link "usb"
     neopixel "off"
     log "on"
 
-[octopus-f429] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f429zg hash=0x00cc21d0413116ce
+[octopus-f429] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f429zg hash=0x00cc21d0aaf41f9c
     board "btt-octopus-v1.1-f429"
     link "usb"
     neopixel "off"
     log "on"
 
-[octopus-f446] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f446ze hash=0x037c2550e5f8a356
+[octopus-f446] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f446ze hash=0x037c25505cd75178
     board "btt-octopus-v1.1-f446"
     link "usb"
     neopixel "off"
     log "on"
 
-[octopus-mixed-modules] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d5883ba2200
+[octopus-mixed-modules] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d588b11c17c
     board "btt-octopus-v1.1-h723"
     link "usb"
-    spi-bus "SPI1"
+    spi-bus "SPI1-BUS"
     socket-modules "MOTOR0=tmc2209,MOTOR1=tmc5160,MOTOR2=tmc2209@1"
     neopixel "off"
     log "on"
 
-[octopus-precise-dma] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d588b757c61
+[octopus-precise-dma] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d581b93983e
     board "btt-octopus-v1.1-h723"
     link "usb"
     step-output "precise-dma"
     neopixel "off"
     log "on"
 
-[octopus-precise-ring] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d58d3404fd4
+[octopus-precise-ring] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d5860a152e6
     board "btt-octopus-v1.1-h723"
     link "usb"
     step-output "precise-ring"
     neopixel "off"
     log "on"
 
-[octopus-precise-ring-groups] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d58bac24b32
+[octopus-precise-ring-groups] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d58f1fa5e97
     board "btt-octopus-v1.1-h723"
     link "usb"
     step-output "precise-ring"
@@ -214,20 +214,20 @@
     neopixel "off"
     log "on"
 
-[octopus-spi1] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d586aaa0140
+[octopus-spi1] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d587e41b578
     board "btt-octopus-v1.1-h723"
     link "usb"
-    spi-bus "SPI1"
+    spi-bus "SPI1-BUS"
     neopixel "off"
     log "on"
 
-[skr] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09448c011f09
+[skr] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09440cbf0acc
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     neopixel "board"
     log "on"
 
-[skr-bench-precise-interrupt-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x015c09444408958d
+[skr-bench-precise-interrupt-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x015c0944b783428a
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     step-output "precise-interrupt"
@@ -235,7 +235,7 @@
     log "on"
     step-mirror "PB5,PB8,PB9"
 
-[skr-bench-precise-ring-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x015c0944d520cbc3
+[skr-bench-precise-ring-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re,bench-stream hash=0x015c0944badaa707
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     step-output "precise-ring"
@@ -243,35 +243,35 @@
     log "on"
     step-mirror "PB5,PB8,PB9"
 
-[skr-i2c-exp1-4] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c094438d244a6
+[skr-i2c-exp1-4] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c094417ce0e64
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     i2c-bus "@PB8,@PB9"
     neopixel "board"
     log "on"
 
-[skr-i2c-exp1-8] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09442a9bab89
+[skr-i2c-exp1-8] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944636e7424
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     i2c-bus "@PA9,@PA10"
     neopixel "board"
     log "on"
 
-[skr-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09444a551b70
+[skr-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944423d9190
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     neopixel "board"
     log "on"
     step-mirror "PD6,PB8/PB9,PB5"
 
-[skr-precise-interrupt] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944d0d0e2a0
+[skr-precise-interrupt] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09443ad93ca3
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     step-output "precise-interrupt"
     neopixel "board"
     log "on"
 
-[skr-precise-interrupt-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944b0fdb0aa
+[skr-precise-interrupt-mirror] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944d430fa31
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     step-output "precise-interrupt"
@@ -279,14 +279,14 @@
     log "on"
     step-mirror "PD6,PB8/PB9,-/PB5"
 
-[skr-precise-ring] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c0944ed5ae4b6
+[skr-precise-ring] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09441ee2a04f
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     step-output "precise-ring"
     neopixel "board"
     log "on"
 
-[skr-precise-ring-groups] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09448d1b4df7
+[skr-precise-ring-groups] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09443ea2522c
     board "btt-skr-mini-e3-v3.0"
     link "usb"
     step-output "precise-ring"
@@ -294,7 +294,7 @@
     neopixel "board"
     log "on"
 
-[trident-tool] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885c5b08bd5
+[trident-tool] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885cecca3da
     board "btt-ebb36-v1.2"
     link "can"
     device-id "trident-ebb36"
@@ -303,155 +303,155 @@
     neopixel "off"
     log "off"
 
-[zero-main] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8a2182076
+[zero-main] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8bf6e0cf9
     board "sovol-zero-main"
     link "usb"
     neopixel "off"
     log "on"
 
-[zero-main-can-bridge] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8bcb28822
+[zero-main-can-bridge] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d85564e2d4
     board "sovol-zero-main"
     link "usb"
     can-bridge "can"
     neopixel "off"
     log "on"
 
-[zero-main-drv-spi] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d801b3b32b
+[zero-main-drv-spi] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8a3a6c691
     board "sovol-zero-main"
     link "usb"
-    spi-bus "DRV-SPI"
+    spi-bus "DRV-SPI-BUS"
     neopixel "off"
     log "on"
 
-[zero-main-mirror] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8793a32fb
+[zero-main-mirror] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8aaa82e1f
     board "sovol-zero-main"
     link "usb"
-    spi-bus "DRV-SPI"
+    spi-bus "DRV-SPI-BUS"
     neopixel "off"
     log "on"
     step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"
 
-[zero-main-precise-dma] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8851382d4
+[zero-main-precise-dma] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d83b32c946
     board "sovol-zero-main"
     link "usb"
     can-bridge "can"
-    spi-bus "DRV-SPI"
+    spi-bus "DRV-SPI-BUS"
     step-output "precise-dma"
     neopixel "off"
     log "on"
 
-[zero-main-precise-dma-limit] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d88eefb7d2
+[zero-main-precise-dma-limit] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d89374c0fe
     board "sovol-zero-main"
     link "usb"
-    spi-bus "DRV-SPI"
+    spi-bus "DRV-SPI-BUS"
     step-output "precise-dma"
     neopixel "off"
     log "on"
     steps-per-tick-limit "25"
 
-[zero-main-precise-dma-mirror] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d8c4fffabd
+[zero-main-precise-dma-mirror] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d83a6b6618
     board "sovol-zero-main"
     link "usb"
-    spi-bus "DRV-SPI"
+    spi-bus "DRV-SPI-BUS"
     step-output "precise-dma"
     neopixel "off"
     log "on"
     step-mirror "PC9,-/PD10,PD8/PD9,PA8/PA9"
 
-[zero-main-precise-ring] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8e5e6dc88
+[zero-main-precise-ring] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb hash=0x02ec11d8edecc62d
     board "sovol-zero-main"
     link "usb"
     can-bridge "can"
-    spi-bus "DRV-SPI"
+    spi-bus "DRV-SPI-BUS"
     step-output "precise-ring"
     neopixel "off"
     log "on"
 
-[zero-main-precise-ring-limit] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d8809fe4da
+[zero-main-precise-ring-limit] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d888c23c69
     board "sovol-zero-main"
     link "usb"
-    spi-bus "DRV-SPI"
+    spi-bus "DRV-SPI-BUS"
     step-output "precise-ring"
     neopixel "off"
     log "on"
     steps-per-tick-limit "25"
 
-[zero-main-precise-ring-mirror] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d86044dc99
+[zero-main-precise-ring-mirror] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,bench-stream hash=0x02ec11d8a4408aef
     board "sovol-zero-main"
     link "usb"
-    spi-bus "DRV-SPI"
+    spi-bus "DRV-SPI-BUS"
     step-output "precise-ring"
     neopixel "off"
     log "on"
     step-mirror "PC9,PA10/PD10,PD8/PD9,PA8/PA9"
 
-[zero-main-stack-overflow] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,stack-overflow-test hash=0x02ec11d80cd561dc
+[zero-main-stack-overflow] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h750vb,stack-overflow-test hash=0x02ec11d80ae7efe8
     board "sovol-zero-main"
     link "usb"
     neopixel "off"
     log "on"
 
-[zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485d4a377e6
+[zero-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004852c1032e4
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
     neopixel "off"
     log "off"
 
-[zero-toolhead-eddy] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485bf4edefa
+[zero-toolhead-eddy] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485c3f30ca4
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
-    i2c-bus "I2C2"
+    i2c-bus "I2C2-BUS"
     neopixel "off"
     log "off"
 
-[zero-toolhead-eddy-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485b514ce47
+[zero-toolhead-eddy-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485432650e8
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
-    i2c-bus "I2C2"
-    spi-bus "SPI2"
+    i2c-bus "I2C2-BUS"
+    spi-bus "SPI2-BUS"
     accelerometer "LIS2DW"
     neopixel "off"
     log "off"
 
-[zero-toolhead-eddy-lis2dw-log] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004859224257f
+[zero-toolhead-eddy-lis2dw-log] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004857abcd8c3
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
-    i2c-bus "I2C2"
-    spi-bus "SPI2"
+    i2c-bus "I2C2-BUS"
+    spi-bus "SPI2-BUS"
     accelerometer "LIS2DW"
     unused-motors "E"
     neopixel "off"
     log "on"
 
-[zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x0180048572c7e585
+[zero-toolhead-lis2dw] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485f769cd29
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
-    spi-bus "SPI2"
+    spi-bus "SPI2-BUS"
     accelerometer "LIS2DW"
     neopixel "off"
     log "off"
 
-[zero-toolhead-spi2] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x01800485a825a8c4
+[zero-toolhead-spi2] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x018004850304f8f2
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
-    spi-bus "SPI2"
+    spi-bus "SPI2-BUS"
     neopixel "off"
     log "off"
 
-[zero-toolhead-stack-overflow] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-test hash=0x01800485ea1a1da5
+[zero-toolhead-stack-overflow] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-test hash=0x018004850f467676
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"
     neopixel "off"
     log "on"
 
-[zero-toolhead-stack-overflow-large] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-large-test hash=0x01800485b365d888
+[zero-toolhead-stack-overflow-large] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,stack-overflow-large-test hash=0x01800485c808e1c9
     board "sovol-zero-toolhead"
     link "can"
     can-bitrate "1000000"

@@ -7,5 +7,5 @@
 test-build board="btt-manta-m8p-v2.0" {
     clippy
 }
-spi-bus "d" from="main:MOT-SPI"
+spi-bus "d" from="main:MOT-SPI-BUS"
 firmware { socket-modules "M1=tmc2209" "M2=tmc5160"; }

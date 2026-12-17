@@ -63,7 +63,7 @@ An accelerometer on the toolhead lets Kiseki measure the frequencies
 that input shaping needs. Three nodes declare it:
 
 ```kdl
-spi-bus "accel" from="tool:SPI2"
+spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "toolhead" from="tool:ADXL345" bus="accel"
 resonance-test {
     accel "toolhead" axes="x y"

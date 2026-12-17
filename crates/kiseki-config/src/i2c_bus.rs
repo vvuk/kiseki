@@ -9,7 +9,7 @@
 //! * a bus on two MCU pins: `i2c-bus "probe" scl="main:EXP1.8"
 //!   sda="main:EXP1.6" { speed-khz 100; internal-pull-ups #true }`;
 //! * a board `i2c-bus` with its settings overridden child by child:
-//!   `i2c-bus "eddy" from="eddy:LDC-I2C" { speed-khz 100 }` (the wiring is the
+//!   `i2c-bus "eddy" from="eddy:LDC-I2C-BUS" { speed-khz 100 }` (the wiring is the
 //!   board's and is not overridable; a child not written keeps the board
 //!   file's value, then the default).
 //!

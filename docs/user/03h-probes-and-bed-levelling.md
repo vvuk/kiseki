@@ -98,7 +98,7 @@ axis "z" {
     ...
 }
 
-i2c-bus "ldc-i2c" from="eddy:LDC-I2C"
+i2c-bus "ldc-i2c" from="eddy:LDC-I2C-BUS"
 
 eddy-probe "probe" from="eddy:LDC" bus="ldc-i2c" {
     fin-divider 2
@@ -117,14 +117,14 @@ temperature-sensor "coil" sensor="eddy:TH0" { sensor-type "ntc-100k-3950"; }
 ```
 
 The board file already describes the probe, `LDC`, and its I2C bus,
-`LDC-I2C`. `from="eddy:LDC"` takes the probe's settings from there, and
+`LDC-I2C-BUS`. `from="eddy:LDC"` takes the probe's settings from there, and
 each child you write replaces the board's value. The bus must still be
 declared and named with `bus=`, because the device opens only a bus the
 config declares. To change the bus speed or the pull-ups, put them on
 that same `i2c-bus` node; do not add a second one:
 
 ```kdl
-i2c-bus "ldc-i2c" from="eddy:LDC-I2C" { speed-khz 100; internal-pull-ups #true; }
+i2c-bus "ldc-i2c" from="eddy:LDC-I2C-BUS" { speed-khz 100; internal-pull-ups #true; }
 ```
 
 Keep both dividers as shown. With this board's 12 MHz clock and a coil

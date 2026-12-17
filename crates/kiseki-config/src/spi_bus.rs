@@ -7,7 +7,7 @@
 //! when the printer config declares it, and each declared bus is its own
 //! build option). It mirrors the printer `i2c-bus`. Two forms:
 //!
-//! * a board `spi-bus` by name: `spi-bus "drivers" from="main:SPI1"` (the
+//! * a board `spi-bus` by name: `spi-bus "drivers" from="main:SPI1-BUS"` (the
 //!   wiring is the board's, hardware SPI or bit-banged as the board file
 //!   says);
 //! * three MCU pins, bit-banged: `spi-bus "drivers" sck="main:@PA5"
@@ -62,7 +62,7 @@ pub(crate) fn spi_bus(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option
         ctx.err_help(
             off,
             format!("spi-bus `{name}` needs its wiring: `sck=`, `miso=` and `mosi=` pins (bit-banged), or a board bus by `from=\"<device>:<board spi-bus>\"`"),
-            Some("e.g. `spi-bus \"drivers\" from=\"main:SPI1\"`"),
+            Some("e.g. `spi-bus \"drivers\" from=\"main:SPI1-BUS\"`"),
         );
         return None;
     }

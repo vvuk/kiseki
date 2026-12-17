@@ -137,19 +137,19 @@ fn the_probe_and_the_led_driver_are_built_only_when_used() {
     assert!(!p.options_text.contains("khz") && !p.options_text.contains("pullups"));
     assert_eq!(opt(&p, OptionKey::Neopixel), Some("board"));
     // a board bus named by a printer bus
-    let probe = "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"e\" bus=\"b\" {\n}\n";
+    let probe = "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"e\" bus=\"b\" {\n}\n";
     let f = skr("bus", "    link \"usb\" id=\"a\"", probe);
     let p = plan_file(&f, "").unwrap();
-    assert_eq!(opt(&p, OptionKey::I2cBus), Some("I2C1"));
+    assert_eq!(opt(&p, OptionKey::I2cBus), Some("I2C1-BUS"));
     assert_eq!(opt(&p, OptionKey::Neopixel), Some("off"));
     // A declared bus with no probe on it is built in all the same.
     let f = skr(
         "bus-unused",
         "    link \"usb\" id=\"a\"",
-        "i2c-bus \"b\" from=\"main:I2C1\"\n",
+        "i2c-bus \"b\" from=\"main:I2C1-BUS\"\n",
     );
     let p = plan_file(&f, "").unwrap();
-    assert_eq!(opt(&p, OptionKey::I2cBus), Some("I2C1"));
+    assert_eq!(opt(&p, OptionKey::I2cBus), Some("I2C1-BUS"));
     // No declaration: no bus (no default bus, no `off`).
     let f = skr("bus-none", "    link \"usb\" id=\"a\"", "");
     let p = plan_file(&f, "").unwrap();
@@ -166,22 +166,22 @@ fn the_accelerometer_is_built_only_into_the_device_that_carries_it() {
     let cfg = "format-version 1\n\
         device \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"m\"\n}\n\
         device \"tool\" board=\"btt-ebb36-v1.2\" {\n    link \"can\" interface=\"can0\" id=\"t\"\n}\n\
-        spi-bus \"accel\" from=\"tool:SPI2\"\n\
+        spi-bus \"accel\" from=\"tool:SPI2-BUS\"\n\
         accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"\n";
     let f = write("accel", cfg);
     let p = plan_file(&f, "--device tool").unwrap();
-    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
-    assert!(text_has(&p, "spi-bus \"SPI2\"\n"), "{}", text(&p));
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2-BUS"));
+    assert!(text_has(&p, "spi-bus \"SPI2-BUS\"\n"), "{}", text(&p));
     assert!(text_has(&p, "accelerometer \"ADXL345\"\n"), "{}", text(&p));
     // The bus alone: opened, no accelerometer option; the EBB36's other
     // SPI bus too.
-    for (name, bus) in [("accel-bus-only", "SPI2"), ("spi-unused", "SPI1")] {
+    for (name, bus) in [("accel-bus-only", "SPI2-BUS"), ("spi-unused", "SPI1-BUS")] {
         let t = cfg
             .replace(
                 "accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"\n",
                 "",
             )
-            .replace("tool:SPI2", &format!("tool:{bus}"));
+            .replace("tool:SPI2-BUS", &format!("tool:{bus}"));
         let p = plan_file(&write(name, &t), "--device tool").unwrap();
         assert_eq!(opt(&p, OptionKey::SpiBus), Some(bus), "{name}");
         assert_eq!(opt(&p, OptionKey::Accelerometer), None, "{name}");
@@ -199,7 +199,7 @@ fn the_accelerometer_is_built_only_into_the_device_that_carries_it() {
     let e = plan_file(
         &write(
             "accel-nobus",
-            &cfg.replace("spi-bus \"accel\" from=\"tool:SPI2\"\n", ""),
+            &cfg.replace("spi-bus \"accel\" from=\"tool:SPI2-BUS\"\n", ""),
         ),
         "--device tool",
     )
@@ -216,7 +216,7 @@ fn the_accelerometer_is_built_only_into_the_device_that_carries_it() {
         "btt-ebb36-v1.2",
         "--board",
         "--config-node",
-        "spi-bus \"accel\" from=\"main:SPI2\"",
+        "spi-bus \"accel\" from=\"main:SPI2-BUS\"",
         "--config-node",
         "accelerometer \"a\" from=\"main:ADXL345\" bus=\"accel\"",
     ]
@@ -224,7 +224,7 @@ fn the_accelerometer_is_built_only_into_the_device_that_carries_it() {
     .map(|s| s.to_string())
     .collect();
     let p = plan::plan(&parse(&v).unwrap(), &at()).unwrap();
-    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2-BUS"));
 }
 
 /// The SPI bus is built only into the image of a device the config
@@ -264,7 +264,7 @@ fn the_spi_bus_is_built_only_when_declared() {
     )
     .unwrap_err();
     assert!(
-        e.contains("stepper `x`: its TMC5160 is on board spi-bus `SPI1`")
+        e.contains("stepper `x`: its TMC5160 is on board spi-bus `SPI1-BUS`")
             && e.contains("declare the bus"),
         "{e}"
     );
@@ -272,7 +272,7 @@ fn the_spi_bus_is_built_only_when_declared() {
     let e = plan_file(
         &write(
             "spi-unnamed",
-            &octopus("spi-bus \"drivers\" from=\"main:SPI1\"\nstepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance 40\n    driver \"tmc5160\" sense-ohm=0.075\n}\n"),
+            &octopus("spi-bus \"drivers\" from=\"main:SPI1-BUS\"\nstepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance 40\n    driver \"tmc5160\" sense-ohm=0.075\n}\n"),
         ),
         "",
     )
@@ -281,7 +281,7 @@ fn the_spi_bus_is_built_only_when_declared() {
     let e = plan_file(
         &write(
             "spi-misnamed",
-            &octopus("spi-bus \"drivers\" from=\"main:SPI1\"\nstepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance PLACEHOLDER\n    driver \"tmc5160\" sense-ohm=0.075 bus=\"drvers\"\n}\n"),
+            &octopus("spi-bus \"drivers\" from=\"main:SPI1-BUS\"\nstepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance PLACEHOLDER\n    driver \"tmc5160\" sense-ohm=0.075 bus=\"drvers\"\n}\n"),
         ),
         "",
     )
@@ -291,23 +291,23 @@ fn the_spi_bus_is_built_only_when_declared() {
     let p = plan_file(
         &write(
             "spi-named",
-            &octopus("spi-bus \"drivers\" from=\"main:SPI1\"\nstepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance PLACEHOLDER\n    driver \"tmc5160\" sense-ohm=0.075 bus=\"drivers\"\n}\n"),
+            &octopus("spi-bus \"drivers\" from=\"main:SPI1-BUS\"\nstepper \"x\" motor=\"main:MOTOR0\" {\n    rotation-distance PLACEHOLDER\n    driver \"tmc5160\" sense-ohm=0.075 bus=\"drivers\"\n}\n"),
         ),
         "",
     )
     .unwrap();
-    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI1"));
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI1-BUS"));
     // Declared: the option, and where it came from.
     let p = plan_file(
         &write(
             "spi-decl",
-            &octopus("spi-bus \"drivers\" from=\"main:SPI1\"\n"),
+            &octopus("spi-bus \"drivers\" from=\"main:SPI1-BUS\"\n"),
         ),
         "",
     )
     .unwrap();
-    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI1"));
-    assert!(text_has(&p, "spi-bus \"SPI1\"\n"), "{}", text(&p));
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI1-BUS"));
+    assert!(text_has(&p, "spi-bus \"SPI1-BUS\"\n"), "{}", text(&p));
     assert!(
         p.sources
             .iter()
@@ -354,8 +354,8 @@ fn the_spi_bus_is_built_only_when_declared() {
         plan::plan(&parse(&v).unwrap(), &at()).unwrap()
     };
     assert_eq!(opt(&board(&[]), OptionKey::SpiBus), None);
-    let p = board(&["spi-bus \"drivers\" from=\"main:MOT-SPI\""]);
-    assert_eq!(opt(&p, OptionKey::SpiBus), Some("MOT-SPI"));
+    let p = board(&["spi-bus \"drivers\" from=\"main:MOT-SPI-BUS\""]);
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("MOT-SPI-BUS"));
 }
 
 /// ksk-nadl: the Sovol Zero toolhead (STM32F103) opens its board SPI2 when
@@ -366,13 +366,13 @@ fn the_f1_toolhead_opens_a_declared_spi_bus() {
         "sovol-zero-toolhead",
         "--board",
         "--config-node",
-        "spi-bus \"accel\" from=\"main:SPI2\"",
+        "spi-bus \"accel\" from=\"main:SPI2-BUS\"",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
     let p = plan::plan(&parse(&v).unwrap(), &at()).unwrap();
-    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2-BUS"));
 }
 
 fn toolhead_plan(nodes: &[&str]) -> Result<Plan, String> {
@@ -397,9 +397,9 @@ fn the_f1_toolhead_builds_its_extruder_line_and_buses() {
     assert_eq!(opt(&p, OptionKey::UnusedMotors), Some("E"));
     // Its I2C2 is built (K-553), without internal pull-ups (the F103's
     // GPIO has none on an open-drain pin).
-    let p = toolhead_plan(&["i2c-bus \"b\" from=\"main:I2C2\""]).unwrap();
-    assert_eq!(opt(&p, OptionKey::I2cBus), Some("I2C2"));
-    let e = toolhead_plan(&["i2c-bus \"b\" from=\"main:I2C2\" { internal-pull-ups #true; }"])
+    let p = toolhead_plan(&["i2c-bus \"b\" from=\"main:I2C2-BUS\""]).unwrap();
+    assert_eq!(opt(&p, OptionKey::I2cBus), Some("I2C2-BUS"));
+    let e = toolhead_plan(&["i2c-bus \"b\" from=\"main:I2C2-BUS\" { internal-pull-ups #true; }"])
         .unwrap_err();
     assert!(
         e.contains("internal-pull-ups") && e.contains("STM32F103"),
@@ -408,12 +408,12 @@ fn the_f1_toolhead_builds_its_extruder_line_and_buses() {
     // The LIS2DW12 on SPI2 is read (ksk-iwoq): the plan names it and its
     // bus (the build script's own checks run in the F1 image build).
     let p = toolhead_plan(&[
-        "spi-bus \"s\" from=\"main:SPI2\"",
+        "spi-bus \"s\" from=\"main:SPI2-BUS\"",
         "accelerometer \"a\" from=\"main:LIS2DW\" bus=\"s\"",
     ])
     .unwrap();
     assert_eq!(opt(&p, OptionKey::Accelerometer), Some("LIS2DW"));
-    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2"));
+    assert_eq!(opt(&p, OptionKey::SpiBus), Some("SPI2-BUS"));
 }
 
 /// A board with no `led` and no `status-pin` builds an image with no

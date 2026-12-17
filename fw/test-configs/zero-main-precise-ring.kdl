@@ -12,5 +12,5 @@ test-build board="sovol-zero-main" {
     clippy
 }
 firmware { step-output "precise-ring"; }
-spi-bus "d" from="main:DRV-SPI"
+spi-bus "d" from="main:DRV-SPI-BUS"
 bridge "can" interface="can0"

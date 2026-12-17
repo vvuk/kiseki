@@ -395,7 +395,7 @@ pub struct InputArgs {
     ///   --config-node 'firmware { step-output "precise-interrupt"; watchdog #false }'
     ///   --config-node 'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'
     ///   --config-node 'eddy-probe "p" bus="b" {}'
-    ///   --config-node 'spi-bus "s" from="main:SPI2"'
+    ///   --config-node 'spi-bus "s" from="main:SPI2-BUS"'
     ///   --config-node 'accelerometer "a" from="main:ADXL345" bus="s"'
     #[arg(long = "config-node", value_name = "KDL", value_parser = non_empty(), help_heading = "Board mode", verbatim_doc_comment)]
     pub config_nodes: Vec<String>,

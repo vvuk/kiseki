@@ -2657,8 +2657,8 @@ refused with this name); unset no longer means the board's first `i2c-bus`.
 | `<scl>,<sda>` | header pins (`EXP1.4,EXP1.5`) or `@PB8,@PB9`; must be free and have a hardware I2C function (build error otherwise); `cargo fw` writes the MCU pins (`@PB8,@PB9`) of `i2c-bus "x" scl= sda=` |
 
 The RP2040 image (Eddy USB) takes a board bus by name only
-(`i2c-bus "LDC-I2C"`); without it, it has no probe either. STM32F103
-(Sovol Zero toolhead, K-553): I2C2 only (`i2c-bus "I2C2"` or
+(`i2c-bus "LDC-I2C-BUS"`); without it, it has no probe either. STM32F103
+(Sovol Zero toolhead, K-553): I2C2 only (`i2c-bus "I2C2-BUS"` or
 `@PB10,@PB11`), DMA1 CH4 (TX) / CH5 (RX), interrupts I2C2_EV/I2C2_ER, no
 internal pull-ups (the F1's GPIO has none on an I2C pin: the config
 refuses `internal-pull-ups` there); with the LIS2DW12 in the same image the
@@ -2740,7 +2740,7 @@ modules (`driver "socket" { comm-pin; spi-bus }`, from the config's
 **Only with the build option** `spi-bus "<value>"` (`spi-bus`),
 which `cargo fw` derives from the printer config's `spi-bus`
 declaration on the device (user decision 2026-12-08; docs/config.md "SPI
-buses"): the board bus name (`SPI1`, `MOT-SPI`), or `@<sck>,@<miso>,@<mosi>`
+buses"): the board bus name (`SPI1-BUS`, `MOT-SPI-BUS`), or `@<sck>,@<miso>,@<mosi>`
 for the same wires bit-banged. Without it the image never clocks,
 configures or takes the pins of the bus: no socket takes SPI modules
 (a `tmc5160` module is refused by the build), and soldered SPI
@@ -2755,19 +2755,19 @@ is selected, the chip selects of soldered SPI drivers the image leaves
 unused are held high (`parked_cs!`). The drivers' task opens the bus
 only when the driver table routes a driver to it (a soldered driver in
 use, or a `tmc5160` socket module); a selected bus with no such driver
-(e.g. the Manta's `MOT-SPI` with only TMC2209 modules) is opened by
+(e.g. the Manta's `MOT-SPI-BUS` with only TMC2209 modules) is opened by
 `src/spi_open.rs` instead.
 `cargo fw build --board <board>` declares nothing, so a board-mode image
-has no bus; `--config-node 'spi-bus "drivers" from="main:MOT-SPI"'` builds
+has no bus; `--config-node 'spi-bus "drivers" from="main:MOT-SPI-BUS"'` builds
 it in. `src/driver_spi.rs`:
 
-- the bus is a hardware SPI (`spi-bus { spi "SPI1" ... }`; embassy's
+- the bus is a hardware SPI (`spi-bus "..." peripheral="SPI1" ...`; embassy's
   blocking `Spi`, mode 3, no DMA, no interrupt, MISO pulled up;
   `cfg(driver_spi_hw)`; SCK exactly 1 MHz from a 64 MHz kernel clock:
   on the H723 `pll1_tree` sets SPI123SEL to per_ck = HSI, whose reset
   value pll1_q_ck is not running and would make embassy panic at boot,
   RM0468 Rev 3 §8.7.19 p. 393; the build asserts embassy's divider gives
-  at most 1 MHz and start-up checks it again) or bit-banged (`spi-bus { gpio ... }`;
+  at most 1 MHz and start-up checks it again) or bit-banged (`peripheral="none"`;
   `kiseki_fw_support::soft_spi::SoftSpi`, mode 3, half period at least
   500 ns by a core-clock cycle wait, so at most 1 MHz); a hardware bus's
   pins are checked against the chip's SPI pin sets (G0B1, H723 SPI1 and SPI3);
@@ -2785,8 +2785,8 @@ it in. `src/driver_spi.rs`:
 
 Boards with a driver SPI bus: Octopus V1.1 H723 (SPI1, PA5/PA6/PA7),
 Manta M8P V2.0 (bit-banged on PG8/PG7/PG6) and the Sovol Zero main board
-(`DRV-SPI`, bit-banged); their images contain it only with
-`spi-bus "SPI1"` / `=MOT-SPI` / `=DRV-SPI` (`scripts/check-fw.sh` builds
+(`DRV-SPI-BUS`, bit-banged); their images contain it only with
+`spi-bus "SPI1-BUS"` / `=MOT-SPI-BUS` / `=DRV-SPI-BUS` (`scripts/check-fw.sh` builds
 the Manta (with and without socket modules) and Sovol images with their
 bus in the normal set, the Octopus ones in the full set). No G0 board has
 SPI drivers; the G0 fixture board (UART bus plus a TMC5160) is a normal
@@ -2796,7 +2796,7 @@ test config. Hardware tests 329 to 332, and 341 for the Sovol Zero.
 
 Resonance measurement slice 5. `accelerometer "<board resource>"` (EBB36: `ADXL345`)
 builds the accelerometer task for the resource's chip (`kind=`) into the image; its bus must be opened too,
-`spi-bus "<the resource's board spi-bus>"` (EBB36: `SPI2`), else the
+`spi-bus "<the resource's board spi-bus>"` (EBB36: `SPI2-BUS`), else the
 build fails. `cargo fw` sets the first from the printer config's
 `accelerometer` node (the resource only) and the second from its `spi-bus`
 declaration; the bus alone builds no task (user decision 2026-12-08).
@@ -2914,7 +2914,7 @@ of `main.rs`.
   = 116 736 bytes of text + data; both columns built in the same directory,
   another checkout path moves them by tens of bytes, ksk-05n5):
 
-  | image | without | with `spi-bus "SPI2" accelerometer "ADXL345"` | flash cost | left of 116 736 |
+  | image | without | with `spi-bus "SPI2-BUS" accelerometer "ADXL345"` | flash cost | left of 116 736 |
   |---|---|---|---|---|
   | EBB36 CAN | 88 572 / 168 / 13 232 | 99 516 / 168 / 14 160 | +10 944 | 17 052 |
   | EBB36 USB | 85 652 / 80 / 12 128 | 97 300 / 80 / 13 056 | +11 648 | 19 356 |
@@ -3274,14 +3274,14 @@ cargo fw build --board sovol-zero-toolhead
   embassy-stm32 writes the remap when it takes the pins (its F1 pin traits
   carry it as a type parameter, `spi_open.rs`). The board file has SPI2
   (the LIS2DW's bus); a printer config that declares it
-  (`spi-bus "accel" from="tool:SPI2"`) only opens it, unless its
+  (`spi-bus "accel" from="tool:SPI2-BUS"`) only opens it, unless its
   `accelerometer` node asks for the LIS2DW12 on it (ksk-iwoq,
   "Accelerometer"). SPI drivers (TMC5160, socket modules) on a hardware SPI
   bus are refused on the F1 (no F1 board has them; their SPI1 and
-  SPI2/SPI3 run from different bus clocks); a `gpio` bus builds.
+  SPI2/SPI3 run from different bus clocks); a bit-banged bus builds.
 
   ```sh
-  cargo fw build --board sovol-zero-toolhead --config-node 'spi-bus "s" from="main:SPI2"'
+  cargo fw build --board sovol-zero-toolhead --config-node 'spi-bus "s" from="main:SPI2-BUS"'
   ```
 * **Device tick.** The F103 has no 32-bit timer: TIM2 counts the low 16
   bits at 8 MHz, TIM3 the high 16 bits, clocked by TIM2's update through
@@ -3377,7 +3377,7 @@ cargo fw build --board sovol-zero-toolhead
 ## RP2040 (`kiseki-fw-rp`, BTT Eddy USB) -- not run on hardware
 
 Design, board facts and latency: `docs/rp2040.md`. Build (board mode
-declares the board probe's bus, `i2c-bus "LDC-I2C"`):
+declares the board probe's bus, `i2c-bus "LDC-I2C-BUS"`):
 
 ```sh
 cargo fw build --board btt-eddy-usb --out /tmp/images   # the ELF and the UF2
@@ -3736,7 +3736,7 @@ an H7 image, and where it lives.**
 | CAN bridge (FDCAN1) | the FDCAN message RAM (a peripheral, 0x4000_AC00), copied by the CPU (`can_bridge.rs`); its rings are CPU-only statics | peripheral / AXI SRAM |
 | thermistors (ADC1, or ADC3 on the Octopus) | none: DR read by the CPU (CFGR.DMNGT = 00) | - |
 | driver UART (`BufferedUart`) | none: interrupt-driven, CPU copies | - |
-| driver SPI (TMC5160, hardware or `gpio`) | none: `Spi::new_blocking`, no DMA channel | - |
+| driver SPI (TMC5160, hardware or bit-banged) | none: `Spi::new_blocking`, no DMA channel | - |
 | eddy probe I2C, accelerometer SPI, addressable LEDs | not built for the H7 (`build.rs` refuses them; neopixel is G0 only) | - |
 
 No DMA buffer is a local: the ones above are statics, and the embassy
@@ -3837,9 +3837,9 @@ Rev 8); it shares `src/chip/h7.rs` with the H723, and `build.rs` sets
   124 p. 697), in the driver table with the board's address, so gated from
   boot until the host has configured it at bring-up (before driver-table
   slice 3 it was ungated until attached). The X/Y TMC5160s on
-  the bit-banged `DRV-SPI` are in the image only when the printer config
+  the bit-banged `DRV-SPI-BUS` are in the image only when the printer config
   declares the bus (`--config-node 'spi-bus "drivers"
-  from="main:DRV-SPI"'`); without it X and Y are unused motors and do not
+  from="main:DRV-SPI-BUS"'`); without it X and Y are unused motors and do not
   run at all (a TMC5160 keeps its driver off, CHOPCONF.TOFF = 0, until
   configured). Their jobs and the Z line's run in the one driver task
   (`drivers.rs`). Hardware tests 339 to 341.
@@ -3995,7 +3995,7 @@ cargo fw build --board sovol-zero-main --config-node 'bridge "can" interface="ca
   `can-bridge` and `spi-bus`; no shared pins). Sovol Zero
   main board `--board` with the bridge 146 908 / 364 / 32 568, 16.1 % of
   the 896 KiB window (+12.1 KiB flash, +3.7 KiB RAM against 134 492 /
-  364 / 28 792; 2026-12-09); with the bridge and DRV-SPI 148 148 / 364 / 32 592.
+  364 / 28 792; 2026-12-09); with the bridge and DRV-SPI-BUS 148 148 / 364 / 32 592.
 * H750 (ksk-px0s): the same driver; FDCAN, CCU, message RAM, timestamp
   source and OTG_FS checked against RM0433 Rev 9 and DS12556 Rev 8
  .

@@ -6,5 +6,5 @@
 test-build board="btt-ebb36-v1.2" {
     clippy
 }
-spi-bus "accel" from="main:SPI2"
+spi-bus "accel" from="main:SPI2-BUS"
 accelerometer "a" from="main:ADXL345" bus="accel"

@@ -114,7 +114,7 @@ pub use crate::driver_route::Route;
 /// The single-wire UART shared by the motors' drivers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DriverBus {
-    /// Bus name (`"TMC"`).
+    /// Bus name (`"TMC-UART-BUS"`).
     pub name: String,
     /// Peripheral (`"USART4"`).
     pub periph: String,
@@ -191,7 +191,7 @@ pub struct Resources {
 pub struct DriverSpiBus {
     /// Bus name.
     pub name: String,
-    /// Hardware SPI peripheral; `None`: bit-banged on the pins (`gpio`).
+    /// Hardware SPI peripheral; `None`: bit-banged on the pins (`peripheral="none"`).
     pub periph: Option<String>,
     /// SCK pin.
     pub sck: String,
@@ -1489,7 +1489,7 @@ pub struct EddyProbeBus {
     pub scl: String,
     /// SDA pin.
     pub sda: String,
-    /// Where it came from (`board i2c-bus "I2C1"`, `EXP1.4/EXP1.5`).
+    /// Where it came from (`board i2c-bus "I2C1-BUS"`, `EXP1.4/EXP1.5`).
     pub source: String,
     /// Its number among the board's `i2c-bus` nodes (file order) when it
     /// is one of them (what the printer config's `EddyProbeBus::Board` names).
@@ -1802,7 +1802,7 @@ pub fn spi_table(family: crate::chip::Family) -> (&'static [SpiPins], &'static s
         Family::F1 => (&STM32F103_SPI, "STM32F103_SPI"),
         // No hardware SPI is built for the F4 yet: every hardware bus is
         // refused before the table is looked at (`take_spi_pins`; a
-        // bit-banged `gpio` bus needs no table).
+        // bit-banged bus needs no table).
         Family::F4 => (&[], "STM32F4_SPI"),
     }
 }
@@ -2020,7 +2020,7 @@ fn take_spi_pins(
     if let Some(periph) = &b.periph {
         if family == crate::chip::Family::F4 {
             return Err(format!(
-                "{what} `{}` ({periph}): no hardware SPI bus is built for the STM32F4 yet; a bus written `gpio sck= miso= mosi=` is bit-banged",
+                "{what} `{}` ({periph}): no hardware SPI bus is built for the STM32F4 yet; a bus written `peripheral=\"none\"` is bit-banged",
                 b.name,
             ));
         }
@@ -2030,7 +2030,7 @@ fn take_spi_pins(
         });
         if !fits {
             return Err(format!(
-                "{what} `{}` ({periph} on SCK {sck}, MISO {miso}, MOSI {mosi}) is not a hardware SPI this build serves (kiseki_fw_support::tables::{table_name}); a bus on other pins is written `gpio sck= miso= mosi=` (bit-banged)",
+                "{what} `{}` ({periph} on SCK {sck}, MISO {miso}, MOSI {mosi}) is not a hardware SPI this build serves (kiseki_fw_support::tables::{table_name}); a bus on other pins is bit-banged: `spi-bus \"<name>\" peripheral=\"none\" sck= miso= mosi=`",
                 b.name,
             ));
         }
@@ -2263,7 +2263,7 @@ pub fn driver_table(
                 if res.driver_spi.as_ref().is_some_and(|b| b.periph.is_some()) =>
             {
                 Some(
-                    "SPI drivers on a hardware SPI bus are not built for the STM32F103; write the bus `gpio sck= miso= mosi=` (bit-banged)",
+                    "SPI drivers on a hardware SPI bus are not built for the STM32F103; write the bus with `peripheral=\"none\"`, bit-banged",
                 )
             }
             _ => None,
@@ -2739,7 +2739,7 @@ pub fn accelerometer(
     };
     let Some(periph) = periph else {
         return Err(format!(
-            "accelerometer `{name}`: spi-bus `{bus}` is bit-banged (`gpio`); the accelerometer needs a hardware SPI"
+            "accelerometer `{name}`: spi-bus `{bus}` is bit-banged (`peripheral=\"none\"`); the accelerometer needs a hardware SPI"
         ));
     };
     let (sck, miso, mosi, cs) = (sck.as_str(), miso.as_str(), mosi.as_str(), cs.as_str());
@@ -3779,14 +3779,14 @@ mod tests {
         assert!(
             driver_spi(&mut bad, crate::chip::Family::H7)
                 .unwrap_err()
-                .contains("gpio")
+                .contains("peripheral=\"none\"")
         );
         // The F4 builds no hardware SPI bus: refused by name, before the
         // (empty) table.
         let e = driver_spi(&mut r.clone(), crate::chip::Family::F4).unwrap_err();
         assert_eq!(
             e,
-            "driver spi-bus `SPI1` (SPI1): no hardware SPI bus is built for the STM32F4 yet; a bus written `gpio sck= miso= mosi=` is bit-banged"
+            "driver spi-bus `SPI1-BUS` (SPI1): no hardware SPI bus is built for the STM32F4 yet; a bus written `peripheral=\"none\"` is bit-banged"
         );
 
         let p = concat!(
@@ -3820,7 +3820,7 @@ mod tests {
         ))
         .unwrap()
         .replacen(
-            "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=0",
+            "driver \"tmc2209\" {\n        uart-bus \"TMC-UART-BUS\" address=0",
             "driver \"tmc5160\" {\n        spi-bus \"SPI1-BUS\" cs=\"PC2\"",
             1,
         );
@@ -3870,7 +3870,7 @@ mod tests {
         // is taken and held high, never left floating, and nothing
         // addresses it.
         let text2 = std::fs::read_to_string(&f).unwrap().replacen(
-            "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=2",
+            "driver \"tmc2209\" {\n        uart-bus \"TMC-UART-BUS\" address=2",
             "driver \"tmc5160\" {\n        spi-bus \"SPI1-BUS\" cs=\"PA15\"",
             1,
         );
@@ -3945,11 +3945,11 @@ mod tests {
         // A name the board does not have is refused (another board bus
         // leaves the drivers without one: the SKR below).
         assert!(
-            select_driver_spi(&b, &mut r.clone(), Some("SPI9"))
+            select_driver_spi(&b, &mut r.clone(), Some("SPI9-BUS"))
                 .unwrap_err()
-                .contains("`SPI1`")
+                .contains("`SPI1-BUS`")
         );
-        assert_eq!(select_driver_spi(&b, &mut r, Some("SPI1")), Ok(vec![]));
+        assert_eq!(select_driver_spi(&b, &mut r, Some("SPI1-BUS")), Ok(vec![]));
         assert!(r.driver_spi.is_some() && r.motors.iter().all(|m| m.socket_spi));
         let skr = Board::load(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -4695,7 +4695,7 @@ mod tests {
         assert_eq!(
             r.driver_bus,
             Some(DriverBus {
-                name: "TMC".into(),
+                name: "TMC-UART-BUS".into(),
                 periph: "USART4".into(),
                 wiring: BusWiring::Resistor {
                     tx: "PC10".into(),
@@ -4727,7 +4727,7 @@ mod tests {
         let b = sovol_toolhead_with("f1-i2c", &[], "");
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
-        let bus = eddy_probe_bus(&d, Some("I2C2"), &mut r, Family::F1)
+        let bus = eddy_probe_bus(&d, Some("I2C2-BUS"), &mut r, Family::F1)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -4740,7 +4740,7 @@ mod tests {
             Some(("I2C2_EV", "I2C2_ER", "DMA1_CH4", "DMA1_CH5"))
         );
         assert_eq!(stm32f1_i2c_parts("I2C1"), None);
-        assert!(eddy_probe_bus(&d, Some("I2C1"), &mut r, Family::F1).is_err());
+        assert!(eddy_probe_bus(&d, Some("I2C1-BUS"), &mut r, Family::F1).is_err());
         // By pins (a board without the bus node; here the pins are the
         // board bus's, so used on-board).
         assert_eq!(i2c_for_pins(Family::F1, "PB10", "PB11"), Some("I2C2"));
@@ -4759,7 +4759,7 @@ mod tests {
         assert_eq!(eddy_probe_bus_g0(&d, None, &mut r).unwrap(), None);
         assert_eq!(eddy_probe_bus_g0(&d, Some(""), &mut r).unwrap(), None);
         assert_eq!(eddy_probe_bus_g0(&d, Some("off"), &mut r).unwrap(), None);
-        let def = eddy_probe_bus_g0(&d, Some("I2C1"), &mut r)
+        let def = eddy_probe_bus_g0(&d, Some("I2C1-BUS"), &mut r)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -4767,7 +4767,7 @@ mod tests {
             ("I2C1", "PB6", "PB7")
         );
         assert_eq!(def.board_index, Some(0));
-        assert!(eddy_probe_bus_g0(&d, Some("I2C9"), &mut r).is_err());
+        assert!(eddy_probe_bus_g0(&d, Some("I2C9-BUS"), &mut r).is_err());
         // EXP1 pins 4/5 (PB8/PB9): I2C1 AF6.
         let exp = eddy_probe_bus_g0(&d, Some("EXP1.4,EXP1.5"), &mut r)
             .unwrap()
@@ -4822,7 +4822,7 @@ mod tests {
         let s = accelerometer_render(&a, false);
         assert!(s.contains("spi: $p.SPI2, sck: $p.PB10, miso: $p.PB2, mosi: $p.PB11, cs: $p.PB12, tx: $p.DMA1_CH4, rx: $p.DMA1_CH5"), "{s}");
         assert!(s.contains("DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR =>"), "{s}");
-        assert!(s.contains("pub const ACCEL_BUS: (&str, &str, &str, &str, &str) = (\"SPI2\", \"PB10\", \"PB2\", \"PB11\", \"PB12\");"), "{s}");
+        assert!(s.contains("pub const ACCEL_BUS: (&str, &str, &str, &str, &str) = (\"SPI2-BUS\", \"PB10\", \"PB2\", \"PB11\", \"PB12\");"), "{s}");
         assert_eq!(a.kind, kiseki_proto::AccelKind::Adxl345);
         assert!(
             s.contains("pub type AccelChip = kiseki_fw_support::adxl345::Adxl345;"),
@@ -4862,7 +4862,7 @@ mod tests {
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         let mut r = resources(&d, &[], None).unwrap();
         assert_eq!(
-            spi_bus_accelerometer(&b, &r, Some("SPI2"), Some("LIS2DW")),
+            spi_bus_accelerometer(&b, &r, Some("SPI2-BUS"), Some("LIS2DW")),
             Ok(Some("LIS2DW".to_string()))
         );
         let a = accelerometer(&d, "LIS2DW", &mut r, Family::F1).unwrap();
@@ -4910,8 +4910,8 @@ mod tests {
         let b = sovol_toolhead_with(
             "accel-spi1",
             &[(
-                "spi \"SPI2\" sck=\"PB13\" miso=\"PB14\" mosi=\"PB15\"",
-                "spi \"SPI1\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"",
+                "peripheral=\"SPI2\" sck=\"PB13\" miso=\"PB14\" mosi=\"PB15\"",
+                "peripheral=\"SPI1\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"",
             )],
             "",
         );
@@ -4968,30 +4968,36 @@ mod tests {
         let r = resources(&d, &[], None).unwrap();
         let a = Some("ADXL345");
         assert_eq!(
-            spi_bus_accelerometer(&b, &r, Some("SPI2"), a),
+            spi_bus_accelerometer(&b, &r, Some("SPI2-BUS"), a),
             Ok(Some("ADXL345".into()))
         );
         // The bus alone builds no accelerometer.
-        assert_eq!(spi_bus_accelerometer(&b, &r, Some("SPI2"), None), Ok(None));
         assert_eq!(
-            spi_bus_accelerometer(&b, &r, Some("SPI2"), Some("off")),
+            spi_bus_accelerometer(&b, &r, Some("SPI2-BUS"), None),
+            Ok(None)
+        );
+        assert_eq!(
+            spi_bus_accelerometer(&b, &r, Some("SPI2-BUS"), Some("off")),
             Ok(None)
         );
         // The sensor without its bus, on another, or on its wires as pins.
-        for spi in [None, Some("SPI1"), Some("@PB10,@PB2,@PB11")] {
+        for spi in [None, Some("SPI1-BUS"), Some("@PB10,@PB2,@PB11")] {
             let e = spi_bus_accelerometer(&b, &r, spi, a).unwrap_err();
-            assert!(e.contains("hardware SPI") && e.contains("`SPI2`"), "{e}");
+            assert!(
+                e.contains("hardware SPI") && e.contains("`SPI2-BUS`"),
+                "{e}"
+            );
         }
         // The same bus as the board's SPI drivers.
         let mut shared = r.clone();
         shared.driver_spi = Some(DriverSpiBus {
-            name: "SPI2".into(),
+            name: "SPI2-BUS".into(),
             periph: Some("SPI2".into()),
             sck: "PB10".into(),
             miso: "PB2".into(),
             mosi: "PB11".into(),
         });
-        let e = spi_bus_accelerometer(&b, &shared, Some("SPI2"), a).unwrap_err();
+        let e = spi_bus_accelerometer(&b, &shared, Some("SPI2-BUS"), a).unwrap_err();
         assert!(e.contains("not shared"), "{e}");
     }
 
@@ -5000,8 +5006,8 @@ mod tests {
         let b = ebb36();
         let d = b.resolve(&DeviceChoices::default()).unwrap();
         for (name, open) in [
-            ("SPI1", "hardware($p.SPI1, $p.PA5, $p.PA6, $p.PA7)"),
-            ("SPI2", "hardware($p.SPI2, $p.PB10, $p.PB2, $p.PB11)"),
+            ("SPI1-BUS", "hardware($p.SPI1, $p.PA5, $p.PA6, $p.PA7)"),
+            ("SPI2-BUS", "hardware($p.SPI2, $p.PB10, $p.PB2, $p.PB11)"),
         ] {
             let mut r = resources(&d, &[], None).unwrap();
             assert_eq!(select_driver_spi(&b, &mut r, Some(name)), Ok(vec![]));
@@ -5012,13 +5018,19 @@ mod tests {
         }
         let mut r = resources(&d, &[], None).unwrap();
         // With the accelerometer's task, unset or `off`: nothing extra.
-        for (spi, accel) in [(Some("SPI2"), true), (None, false), (Some("off"), false)] {
+        for (spi, accel) in [
+            (Some("SPI2-BUS"), true),
+            (None, false),
+            (Some("off"), false),
+        ] {
             assert_eq!(
                 spi_bus_open(&b, &mut r, spi, accel, crate::chip::Family::G0),
                 Ok(None)
             );
         }
-        assert!(spi_bus_open(&b, &mut r, Some("SPI9"), false, crate::chip::Family::G0).is_err());
+        assert!(
+            spi_bus_open(&b, &mut r, Some("SPI9-BUS"), false, crate::chip::Family::G0).is_err()
+        );
         // A driver bus the driver table routes a driver to is the driver
         // task's; without an SPI entry it is opened here.
         let b = octopus_h723();
@@ -5028,7 +5040,7 @@ mod tests {
             spi_bus_open(
                 &b,
                 &mut r.clone(),
-                Some("SPI1"),
+                Some("SPI1-BUS"),
                 false,
                 crate::chip::Family::H7
             )
@@ -5038,7 +5050,7 @@ mod tests {
         let m = kiseki_board::build_options::parse_socket_modules("MOTOR3=tmc5160").unwrap();
         driver_table(&b, &mut r, &m, crate::chip::Family::H7).unwrap();
         assert_eq!(
-            spi_bus_open(&b, &mut r, Some("SPI1"), false, crate::chip::Family::H7),
+            spi_bus_open(&b, &mut r, Some("SPI1-BUS"), false, crate::chip::Family::H7),
             Ok(None)
         );
     }
@@ -5550,7 +5562,7 @@ mod tests {
     }
 
     /// ksk-nadl: a board spi-bus on the F1, opened by the `spi-bus` option:
-    /// accepted on the F1's pin sets (hardware or `gpio`), refused on pins
+    /// accepted on the F1's pin sets (hardware or bit-banged), refused on pins
     /// no F1 SPI serves (with the table named) and on the SWD pins.
     #[test]
     fn f1_spi_bus_accepted_and_refused() {
@@ -5576,15 +5588,15 @@ mod tests {
         };
         for (extra, render) in [
             (
-                "spi-bus \"S1\" { spi \"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"; }\n",
+                "spi-bus \"S1\" peripheral=\"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"\n",
                 "hardware($p.SPI1, $p.PA5, $p.PA6, $p.PA7)",
             ),
             (
-                "spi-bus \"S1\" { spi \"SPI1\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"; }\n",
+                "spi-bus \"S1\" peripheral=\"SPI1\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"\n",
                 "hardware($p.SPI1, $p.PB3, $p.PB4, $p.PB5)",
             ),
             (
-                "spi-bus \"S1\" { gpio sck=\"PC0\" miso=\"PC1\" mosi=\"PC2\"; }\n",
+                "spi-bus \"S1\" peripheral=\"none\" sck=\"PC0\" miso=\"PC1\" mosi=\"PC2\"\n",
                 "gpio($p.PC0, $p.PC1, $p.PC2)",
             ),
         ] {
@@ -5592,21 +5604,24 @@ mod tests {
             assert!(spi_bus_open_render(&bus).contains(render), "{extra}");
         }
         // The board's own SPI2.
-        let bus = open("", "SPI2").unwrap().unwrap();
+        let bus = open("", "SPI2-BUS").unwrap().unwrap();
         assert!(spi_bus_open_render(&bus).contains("hardware($p.SPI2, $p.PB13, $p.PB14, $p.PB15)"));
         // Mixed SPI1 remap settings, the high-density parts' SPI3 and the
         // H7/G0-only SPI3 pins.
         for extra in [
-            "spi-bus \"S1\" { spi \"SPI1\" sck=\"PA5\" miso=\"PB4\" mosi=\"PA7\"; }\n",
-            "spi-bus \"S1\" { spi \"SPI3\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"; }\n",
-            "spi-bus \"S1\" { spi \"SPI3\" sck=\"PC10\" miso=\"PC11\" mosi=\"PC12\"; }\n",
+            "spi-bus \"S1\" peripheral=\"SPI1\" sck=\"PA5\" miso=\"PB4\" mosi=\"PA7\"\n",
+            "spi-bus \"S1\" peripheral=\"SPI3\" sck=\"PB3\" miso=\"PB4\" mosi=\"PB5\"\n",
+            "spi-bus \"S1\" peripheral=\"SPI3\" sck=\"PC10\" miso=\"PC11\" mosi=\"PC12\"\n",
         ] {
             let e = open(extra, "S1").unwrap_err();
-            assert!(e.contains("STM32F103_SPI") && e.contains("gpio"), "{e}");
+            assert!(
+                e.contains("STM32F103_SPI") && e.contains("peripheral=\"none\""),
+                "{e}"
+            );
         }
         // A bit-banged bus on SWCLK: refused on the F1 only. The board file
         // has no `swd` here, so its own pin check lets the bus through.
-        let swd_bus = "spi-bus \"S1\" { gpio sck=\"PA14\" miso=\"PC1\" mosi=\"PC2\"; }\n";
+        let swd_bus = "spi-bus \"S1\" peripheral=\"none\" sck=\"PA14\" miso=\"PC1\" mosi=\"PC2\"\n";
         let b = sovol_toolhead_with(
             "f1-spi-swd",
             &[("    swd swdio=\"PA13\" swclk=\"PA14\"\n", "")],
@@ -5630,11 +5645,11 @@ mod tests {
             "",
         );
         assert_eq!(
-            bus_option_pins(&b, "spi-bus", Some("SPI2")).unwrap(),
+            bus_option_pins(&b, "spi-bus", Some("SPI2-BUS")).unwrap(),
             ["PB13", "PB14", "PB15"]
         );
         assert_eq!(
-            bus_option_pins(&b, "i2c-bus", Some("I2C2")).unwrap(),
+            bus_option_pins(&b, "i2c-bus", Some("I2C2-BUS")).unwrap(),
             ["PB10", "PB11"]
         );
         let pins = bus_option_pins(&b, "i2c-bus", Some("@PA13,@PA14")).unwrap();
@@ -5643,8 +5658,8 @@ mod tests {
         assert!(e.contains("PA13") && e.contains("SWD"), "{e}");
         assert!(
             f1_swd_bus_pins(
-                "spi-bus `SPI2`",
-                &bus_option_pins(&b, "spi-bus", Some("SPI2")).unwrap()
+                "spi-bus `SPI2-BUS`",
+                &bus_option_pins(&b, "spi-bus", Some("SPI2-BUS")).unwrap()
             )
             .is_ok()
         );
@@ -5747,7 +5762,7 @@ mod tests {
         let r = table(
             &b,
             &["M8"],
-            Some("MOT-SPI"),
+            Some("MOT-SPI-BUS"),
             "M1=tmc2209,M2=tmc5160,M5=tmc2209@1",
             H7,
         )
@@ -5772,9 +5787,9 @@ mod tests {
         let r = table(&b, &[], None, "M1=tmc2209,M2=tmc2209", H7).unwrap();
         assert_eq!(entries(&r)[1], Some((T2209, 0, Route::Line)));
         // no modules: no entry at all
-        let r = table(&b, &[], Some("MOT-SPI"), "", H7).unwrap();
+        let r = table(&b, &[], Some("MOT-SPI-BUS"), "", H7).unwrap();
         assert!(entries(&r).iter().all(Option::is_none));
-        let r = table(&octopus_h723(), &[], Some("SPI1"), "MOTOR3=tmc5160", H7).unwrap();
+        let r = table(&octopus_h723(), &[], Some("SPI1-BUS"), "MOTOR3=tmc5160", H7).unwrap();
         assert_eq!(entries(&r)[3], Some((T5160, 0, Route::Spi)));
     }
 
@@ -5845,7 +5860,7 @@ mod tests {
         // module would be selected; float and untouched warn. The bus is
         // named by the board bus or by the same wires declared by pins
         // (bit-banged): both open it.
-        for spi in ["MOT-SPI", "@PG8,@PG7,@PG6"] {
+        for spi in ["MOT-SPI-BUS", "@PG8,@PG7,@PG6"] {
             for v in ["M3=low", "M3=pull-down"] {
                 assert!(
                     err(&b, "", Some(spi), v).contains("chip select asserted"),
@@ -5868,7 +5883,7 @@ mod tests {
         }
         // Another bus (SPI3) is not the sockets': `low` is fine there.
         let mut r = table(&b, &[], None, "", H7).unwrap();
-        idle(&b, &mut r, Some("SPI3"), "M3=low").unwrap();
+        idle(&b, &mut r, Some("SPI3-BUS"), "M3=low").unwrap();
         // A soldered driver is no socket.
         let skr = board_file("btt-skr-mini-e3-v3.0");
         let d = skr.resolve(&DeviceChoices::default()).unwrap();
@@ -5884,7 +5899,7 @@ mod tests {
     #[test]
     fn driver_table_sovol_main() {
         let b = board_file("sovol-zero-main");
-        let r = table(&b, &[], Some("DRV-SPI"), "", H7).unwrap();
+        let r = table(&b, &[], Some("DRV-SPI-BUS"), "", H7).unwrap();
         assert_eq!(
             entries(&r),
             vec![
@@ -5907,7 +5922,7 @@ mod tests {
         let r = table(
             &b,
             &["M8"],
-            Some("MOT-SPI"),
+            Some("MOT-SPI-BUS"),
             "M1=tmc2209,M2=tmc5160,M5=tmc2209@1",
             H7,
         )
@@ -5928,25 +5943,25 @@ mod tests {
         );
         // The bus selected, no SPI module: the drivers do not open it (the
         // declared bus is then `spi_bus_open`'s), every comm pin idles.
-        let mut r = table(&b, &[], Some("MOT-SPI"), "M1=tmc2209", H7).unwrap();
+        let mut r = table(&b, &[], Some("MOT-SPI-BUS"), "M1=tmc2209", H7).unwrap();
         assert_eq!(driver_spi_render(&r), "");
         let s = driver_table_render(&r);
         assert!(
             !s.contains("driver_cs") && s.contains("; 7] = [crate::drivers::idle($p.PE3)"),
             "{s}"
         );
-        let open = spi_bus_open(&b, &mut r, Some("MOT-SPI"), false, H7).unwrap();
-        assert_eq!(open.map(|o| o.name), Some("MOT-SPI".to_string()));
+        let open = spi_bus_open(&b, &mut r, Some("MOT-SPI-BUS"), false, H7).unwrap();
+        assert_eq!(open.map(|o| o.name), Some("MOT-SPI-BUS".to_string()));
         // An SPI module: the bus is the drivers', not opened twice.
-        let mut r = table(&b, &[], Some("MOT-SPI"), "M2=tmc5160", H7).unwrap();
+        let mut r = table(&b, &[], Some("MOT-SPI-BUS"), "M2=tmc5160", H7).unwrap();
         assert_eq!(
-            spi_bus_open(&b, &mut r, Some("MOT-SPI"), false, H7).unwrap(),
+            spi_bus_open(&b, &mut r, Some("MOT-SPI-BUS"), false, H7).unwrap(),
             None
         );
 
         // The Sovol Zero main board: X/Y chip selects and Z's line.
         let b = board_file("sovol-zero-main");
-        let r = table(&b, &[], Some("DRV-SPI"), "", H7).unwrap();
+        let r = table(&b, &[], Some("DRV-SPI-BUS"), "", H7).unwrap();
         let s = driver_table_render(&r);
         assert!(
             s.contains(
@@ -5964,7 +5979,7 @@ mod tests {
         );
         assert!(s.contains("; 0] = []; pins"), "{s}");
         // X unused while the bus runs for Y: X's chip select parked high.
-        let r = table(&b, &["X"], Some("DRV-SPI"), "", H7).unwrap();
+        let r = table(&b, &["X"], Some("DRV-SPI-BUS"), "", H7).unwrap();
         let s = driver_table_render(&r);
         assert!(s.contains("[crate::drivers::cs($p.PE0)]; cs"), "{s}");
         assert!(
@@ -5972,7 +5987,7 @@ mod tests {
             "{s}"
         );
         // Z unused: its line idles with pull-up, no line macro.
-        let r = table(&b, &["Z"], Some("DRV-SPI"), "", H7).unwrap();
+        let r = table(&b, &["Z"], Some("DRV-SPI-BUS"), "", H7).unwrap();
         let s = driver_table_render(&r);
         assert!(!s.contains("driver_lines"), "{s}");
         assert!(s.contains("[crate::drivers::idle($p.PA6)]; pins"), "{s}");
@@ -5993,7 +6008,7 @@ mod tests {
             "btt-skr-mini-e3-v3.0",
             "g0-mix",
             &[(
-                "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=0",
+                "driver \"tmc2209\" {\n        uart-bus \"TMC-UART-BUS\" address=0",
                 "driver \"tmc5160\" {\n        spi-bus \"SPI1-BUS\" cs=\"PC2\"",
             )],
         );
@@ -6030,7 +6045,7 @@ mod tests {
             ),
             (
                 err(&manta, &[], None, "M2=tmc5160", H7),
-                "on spi-bus `MOT-SPI`, which this image does not open",
+                "on spi-bus `MOT-SPI-BUS`, which this image does not open",
             ),
             (
                 err(&manta, &[], None, "M3=tmc2209,M1=tmc2209", H7),
@@ -6047,7 +6062,7 @@ mod tests {
             ),
             (err(&skr(), &[], None, "", H7), "STM32G0 only"),
             (
-                err(&octopus_h723(), &[], Some("SPI1"), "MOTOR0=tmc5160", F1),
+                err(&octopus_h723(), &[], Some("SPI1-BUS"), "MOTOR0=tmc5160", F1),
                 "not built for the STM32F103",
             ),
         ] {
@@ -6058,17 +6073,19 @@ mod tests {
             "btt-manta-m8p-v2.0",
             "no-spi",
             &[(
-                "        spi-bus \"MOT-SPI\"                    // SPI modules: comm-pin is their CS\n        diag \"PF4\"",
+                "        spi-bus \"MOT-SPI-BUS\"                // SPI modules: comm-pin is their CS\n        diag \"PF4\"",
                 "        diag \"PF4\"",
             )],
         );
-        assert!(err(&no_spi, &[], Some("MOT-SPI"), "M1=tmc5160", H7).contains("names no SPI bus"),);
+        assert!(
+            err(&no_spi, &[], Some("MOT-SPI-BUS"), "M1=tmc5160", H7).contains("names no SPI bus"),
+        );
         // a socket without a line
         let no_line = board_edited(
             "btt-manta-m8p-v2.0",
             "no-line",
             &[(
-                "        comm-pin \"PC13\" pull-up-ohm=470                      // net M1-CS\n        spi-bus \"MOT-SPI\"                    // SPI modules: comm-pin is their CS\n",
+                "        comm-pin \"PC13\" pull-up-ohm=470                      // net M1-CS\n        spi-bus \"MOT-SPI-BUS\"                // SPI modules: comm-pin is their CS\n",
                 "",
             )],
         );

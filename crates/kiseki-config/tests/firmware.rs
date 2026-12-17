@@ -210,7 +210,7 @@ fn typos_in_skipped_names_are_refused() {
     for (name, tail, needle, line) in [
         (
             "eddyprob",
-            "eddy-prob \"e\" sensor=\"main:I2C1\"\n",
+            "eddy-prob \"e\" sensor=\"main:I2C1-BUS\"\n",
             "unknown node `eddy-prob`",
             "p.kdl:5",
         ),
@@ -471,7 +471,7 @@ fn the_accelerometer_is_built_into_its_device_only() {
             "accel-with",
             &[(
                 "p.kdl",
-                &two("spi-bus \"accel\" from=\"tool:SPI2\"\naccelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"\n"),
+                &two("spi-bus \"accel\" from=\"tool:SPI2-BUS\"\naccelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"\n"),
             )],
         ),
         &opts(),
@@ -490,7 +490,7 @@ fn the_accelerometer_is_built_into_its_device_only() {
             .find(|(k, _, _)| *k == OptionKey::SpiBus)
     };
     let (_, val, from) = opt(&with, 1).unwrap();
-    assert_eq!(val, "SPI2");
+    assert_eq!(val, "SPI2-BUS");
     assert!(
         from.starts_with("spi-bus \"accel\" (") && from.ends_with("p.kdl:8)"),
         "{from}"
@@ -509,7 +509,7 @@ fn the_accelerometer_is_built_into_its_device_only() {
     assert!(
         expected_build(&with, 1)
             .options
-            .contains("spi-bus \"SPI2\""),
+            .contains("spi-bus \"SPI2-BUS\""),
         "{}",
         expected_build(&with, 1).options
     );
@@ -527,12 +527,12 @@ fn the_accelerometer_is_built_into_its_device_only() {
     let bus_only = PrinterConfig::load_firmware(
         write(
             "accel-bus-only",
-            &[("p.kdl", &two("spi-bus \"accel\" from=\"tool:SPI2\"\n"))],
+            &[("p.kdl", &two("spi-bus \"accel\" from=\"tool:SPI2-BUS\"\n"))],
         ),
         &opts(),
     )
     .unwrap();
-    assert_eq!(opt(&bus_only, 1).unwrap().1, "SPI2");
+    assert_eq!(opt(&bus_only, 1).unwrap().1, "SPI2-BUS");
     assert_eq!(accel(&bus_only), None);
     assert_ne!(
         expected_build(&bus_only, 1).hash,
@@ -544,7 +544,7 @@ fn the_accelerometer_is_built_into_its_device_only() {
     let view = PrinterConfig::load_firmware(&p, &opts()).unwrap();
     let t = view.devices.iter().position(|d| d.name == "tool").unwrap();
     assert_eq!(derive(&full.firmware_view(), t), derive(&view, t));
-    assert_eq!(opt(&view, t).unwrap().1, "SPI2");
+    assert_eq!(opt(&view, t).unwrap().1, "SPI2-BUS");
 }
 
 /// An accelerometer on a chip family whose firmware cannot read one yet
@@ -560,18 +560,22 @@ fn an_accelerometer_on_an_h723_or_rp2040_device_is_refused() {
     for (id, extra, link, chip) in [
         (
             "btt-manta-m8p-v2.0",
-            "accelerometer \"A\" kind=\"adxl345\" spi-bus=\"SPI3\" cs=\"PA15\"",
+            "accelerometer \"A\" kind=\"adxl345\" spi-bus=\"SPI3-BUS\" cs=\"PA15\"",
             "link \"usb\" id=\"m\"",
             "STM32H7",
         ),
         (
             "btt-eddy-usb",
-            "spi-bus \"S\" {\n    spi \"SPI0\" sck=\"GPIO2\" miso=\"GPIO4\" mosi=\"GPIO3\"\n}\naccelerometer \"A\" kind=\"adxl345\" spi-bus=\"S\" cs=\"GPIO5\"",
+            "spi-bus \"S\" peripheral=\"SPI0\" sck=\"GPIO2\" miso=\"GPIO4\" mosi=\"GPIO3\"\naccelerometer \"A\" kind=\"adxl345\" spi-bus=\"S\" cs=\"GPIO5\"",
             "link \"usb\" id=\"m\"",
             "RP2040",
         ),
     ] {
-        let bus = if id == "btt-eddy-usb" { "S" } else { "SPI3" };
+        let bus = if id == "btt-eddy-usb" {
+            "S"
+        } else {
+            "SPI3-BUS"
+        };
         let text = format!(
             "format-version 1\ndevice \"main\" board=\"accel-{id}\" {{\n    {link}\n}}\nspi-bus \"accel\" from=\"main:{bus}\"\naccelerometer \"a\" from=\"main:A\" bus=\"accel\"\n"
         );
@@ -676,7 +680,7 @@ fn socket_modules_list_only_register_bus_modules() {
     use kiseki_board::build_options::OptionKey::{SocketModules, UnusedMotors};
     let v = manta(
         "sm-kinds",
-        r#"spi-bus "drivers" from="main:MOT-SPI"
+        r#"spi-bus "drivers" from="main:MOT-SPI-BUS"
 stepper "a" motor="main:M5" { driver "tmc2209" sense-ohm=0.11 address=2; }
 stepper "b" motor="main:M2" { driver "tmc5160" sense-ohm=0.075 bus="drivers"; }
 stepper "c" motor="main:M3" { driver "plain"; }

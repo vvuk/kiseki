@@ -30,14 +30,11 @@ link "usb" {
     usb dp="PA12" dm="PA11"
 }
 
-uart-bus "TMC" {
-    uart "USART4" tx="PC10" rx="PC11"
+uart-bus "TMC-UART-BUS" peripheral="USART4" tx="PC10" rx="PC11" {
     mode "single-wire-resistor"
 }
 
-spi-bus "SPI1-BUS" {
-    spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
-}
+spi-bus "SPI1-BUS" peripheral="SPI1" sck="PA5" miso="PA6" mosi="PA7"
 
 stepper "X" connector="XM" {
     step "PB13"
@@ -54,7 +51,7 @@ stepper "Y" connector="YM" {
     dir "PB2"
     enable "PB11" active-low=#true
     driver "tmc2209" {
-        uart-bus "TMC" address=0
+        uart-bus "TMC-UART-BUS" address=0
         sense-ohm 0.11
     }
 }

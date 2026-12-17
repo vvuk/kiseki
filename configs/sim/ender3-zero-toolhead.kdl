@@ -22,7 +22,7 @@ device "tool" board="sovol-zero-toolhead" {
 // The toolhead's I2C2 (the F103 has no internal pull-ups on it) and its
 // LDC1612 in place of the Eddy USB's (a new node: the included one reads
 // its chip from the Eddy USB board file); the same chip settings.
-i2c-bus "ldc-i2c" from="tool:I2C2"
+i2c-bus "ldc-i2c" from="tool:I2C2-BUS"
 remove eddy-probe "probe"
 eddy-probe "probe" bus="ldc-i2c" {
     chip "ldc1612"
@@ -43,5 +43,5 @@ eddy-probe "probe" bus="ldc-i2c" {
     }
 }
 
-spi-bus "accel" from="tool:SPI2"
+spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "toolhead" from="tool:LIS2DW" bus="accel"

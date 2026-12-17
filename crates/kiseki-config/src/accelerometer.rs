@@ -132,7 +132,7 @@ pub(crate) fn accelerometer(
             ctx.err_help(
                 node.span().offset(),
                 format!("accelerometer `{name}` needs its SPI bus: `bus=\"<printer spi-bus>\"`"),
-                Some("declare the bus it is on and name it: e.g. `spi-bus \"accel\" from=\"tool:SPI2\"` with `accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"` (the device opens an SPI bus only when the config declares it)"),
+                Some("declare the bus it is on and name it: e.g. `spi-bus \"accel\" from=\"tool:SPI2-BUS\"` with `accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"` (the device opens an SPI bus only when the config declares it)"),
             );
             return None;
         }
@@ -520,7 +520,7 @@ fn resolve_test(
                 &origin,
                 format!("resonance-test: no accelerometer `{n}`"),
                 Some(if names.is_empty() {
-                    "declare it first: `accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"` with `spi-bus \"accel\" from=\"tool:SPI2\"`".into()
+                    "declare it first: `accelerometer \"toolhead\" from=\"tool:ADXL345\" bus=\"accel\"` with `spi-bus \"accel\" from=\"tool:SPI2-BUS\"`".into()
                 } else {
                     format!("accelerometers: {}", names.join(", "))
                 }),

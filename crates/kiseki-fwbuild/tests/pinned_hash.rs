@@ -108,8 +108,8 @@ fn the_watchdog_on_default_hash_differs_from_the_old_default() {
     );
 }
 
-const PIN_SKR: u64 = 0x015c_0944_38d2_44a6;
-const PIN_TOOL: u64 = 0x0078_0885_c5b0_8bd5;
+const PIN_SKR: u64 = 0x015c_0944_17ce_0e64;
+const PIN_TOOL: u64 = 0x0078_0885_cecc_a3da;
 
 /// The pinned hashes decode (K-622): the SKR is an STM32G0B1 with 512 KiB
 /// behind Katapult at 8 KiB on USB, the EBB36 an STM32G0B1 with 128 KiB

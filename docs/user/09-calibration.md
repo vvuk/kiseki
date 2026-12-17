@@ -414,11 +414,11 @@ sensor, print the ringing tower instead ([Macros](12-macros.md)).
 
 * An ADXL345, or an ST LIS2DW12 at 800 or 1600 Hz, on a board with an
   STM32G0 or STM32F103 chip. The EBB36's ADXL345 and the Sovol Zero
-  toolhead's LIS2DW12 on `SPI2` are two examples. Declare it in the
+  toolhead's LIS2DW12 on `SPI2-BUS` are two examples. Declare it in the
   config:
 
   ```kdl
-  spi-bus "accel" from="tool:SPI2"     // the bus the sensor is on
+  spi-bus "accel" from="tool:SPI2-BUS"     // the bus the sensor is on
   accelerometer "toolhead" from="tool:ADXL345" bus="accel"
   resonance-test {
       accel "toolhead" axes="x y"

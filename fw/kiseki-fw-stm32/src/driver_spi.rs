@@ -10,7 +10,7 @@
 //! The bus is a hardware SPI peripheral (embassy's blocking `Spi`, no DMA,
 //! no interrupt) or the bit-banged master on plain GPIO pins
 //! (`kiseki_fw_support::soft_spi::SoftSpi`, a board `spi-bus` written
-//! `gpio sck= miso= mosi=`). Both implement `embedded_hal` 1.0 `SpiBus`,
+//! `peripheral="none"`). Both implement `embedded_hal` 1.0 `SpiBus`,
 //! and [`transact`] runs a job on either the same way: chip select, the
 //! datagrams, chip select high for `CS_HIGH_NS` after each. Chip-independent:
 //! only embassy-stm32 GPIO and SPI types, no registers.

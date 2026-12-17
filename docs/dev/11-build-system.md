@@ -107,8 +107,8 @@ expects, so a config and an image built for it cannot disagree without
 the host noticing.
 
 A board file can declare a probe as part of the board, as the Eddy USB's
-file does (`eddy-probe "LDC" bus="LDC-I2C"`). Board mode builds it in. A
-printer config declares the bus (`i2c-bus "ldc-i2c" from="eddy:LDC-I2C"`)
+file does (`eddy-probe "LDC" bus="LDC-I2C-BUS"`). Board mode builds it in. A
+printer config declares the bus (`i2c-bus "ldc-i2c" from="eddy:LDC-I2C-BUS"`)
 and refers to the probe with `eddy-probe ... from="eddy:LDC" bus="ldc-i2c"`.
 
 ### Subcommands

@@ -1051,7 +1051,7 @@ For `resonance.check` and `resonance.measure`
 [host-architecture.md](host-architecture.md) "Resonance excitation").
 
 ```kdl
-spi-bus "accel" from="tool:SPI2"               // the bus the EBB36's ADXL345 is on: opened by the toolhead image
+spi-bus "accel" from="tool:SPI2-BUS"               // the bus the EBB36's ADXL345 is on: opened by the toolhead image
 accelerometer "toolhead" from="tool:ADXL345" bus="accel"   // a board accelerometer (kind="adxl345" or "lis2dw12", on SPI)
 resonance-test {
     accel "toolhead" axes="x y"   // which sensor measures which axis; repeatable
@@ -1374,7 +1374,7 @@ with its Z endstop's kind. Design and procedure:
 [eddy-probe.md](eddy-probe.md). Code: `crates/kiseki-config/src/eddy_probe.rs`.
 
 ```kdl
-i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5" {   // two pins, or a board bus by from="main:I2C1"
+i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5" {   // two pins, or a board bus by from="main:I2C1-BUS"
     speed-khz 400             // 400 (default) or 100; set by the device at run time
     internal-pull-ups #false  // the MCU's pull-ups on SCL/SDA (default #false)
 }
@@ -1408,11 +1408,11 @@ axis "z" {
 ... }` takes the board probe's children ([board-definition.md](board-definition.md));
 each child written replaces the board's of that name whole, others are
 added. `bus=` is required and must name the `i2c-bus` declared on the
-board probe's bus (`i2c-bus "ldc" from="eddy-usb:LDC-I2C"`); another bus
+board probe's bus (`i2c-bus "ldc" from="eddy-usb:LDC-I2C-BUS"`); another bus
 is refused. A board probe no config names is not built in.
 
 ```kdl
-i2c-bus "ldc" from="eddy-usb:LDC-I2C" { speed-khz 100; }
+i2c-bus "ldc" from="eddy-usb:LDC-I2C-BUS" { speed-khz 100; }
 eddy-probe "eddy" from="eddy-usb:LDC" bus="ldc" { drive-current 15; offset x=0 y=20; }
 ```
 
@@ -1440,7 +1440,7 @@ refused). Children `speed-khz` (100 or 400; 400) and `internal-pull-ups`
 A device's firmware opens an SPI bus only when the config declares it:
 
 ```kdl
-spi-bus "drivers" from="main:SPI1"     // a board `spi-bus`: its wiring, hardware or bit-banged as the board says
+spi-bus "drivers" from="main:SPI1-BUS"     // a board `spi-bus`: its wiring, hardware or bit-banged as the board says
 // spi-bus "drivers" sck="main:@PA5" miso="main:@PA6" mosi="main:@PA7"   // pins: bit-banged
 stepper "x" motor="main:MOTOR0" { driver "tmc5160" sense-ohm=0.075 bus="drivers"; }
 stepper "y" motor="main:Y" { driver bus="drivers"; }   // a soldered TMC5160

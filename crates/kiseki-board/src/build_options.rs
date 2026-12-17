@@ -165,11 +165,11 @@ pub const FORMER_FLAGS: &[(&str, &str)] = &[
     ),
     (
         "eddy-probe-khz",
-        r#"the bus's `speed-khz`, set by the device at run time (no rebuild): --config-node 'i2c-bus "b" from="main:I2C1" { speed-khz 100 }'"#,
+        r#"the bus's `speed-khz`, set by the device at run time (no rebuild): --config-node 'i2c-bus "b" from="main:I2C1-BUS" { speed-khz 100 }'"#,
     ),
     (
         "eddy-probe-pullups",
-        r#"the bus's `internal-pull-ups`, set by the device at run time (no rebuild): --config-node 'i2c-bus "b" from="main:I2C1" { internal-pull-ups #true }'"#,
+        r#"the bus's `internal-pull-ups`, set by the device at run time (no rebuild): --config-node 'i2c-bus "b" from="main:I2C1-BUS" { internal-pull-ups #true }'"#,
     ),
     (
         "heat-without-watchdog",

@@ -26,42 +26,40 @@ link "usb" {
 }
 
 // Two driver buses: a TMC2209 address is 0..=3.
-uart-bus "TMC1" {
-    uart "USART4" tx="PC10" rx="PC11"
+uart-bus "TMC1-UART-BUS" peripheral="USART4" tx="PC10" rx="PC11" {
     mode "single-wire-resistor"
 }
-uart-bus "TMC2" {
-    uart "USART3" tx="PB8" rx="PB9"
+uart-bus "TMC2-UART-BUS" peripheral="USART3" tx="PB8" rx="PB9" {
     mode "single-wire-resistor"
 }
 
 stepper "X" connector="M1" {
     step "PB13"; dir "PB12"; enable "PB14" active-low=#true
-    driver "tmc2209" { uart-bus "TMC1" address=0; sense-ohm 0.11 }
+    driver "tmc2209" { uart-bus "TMC1-UART-BUS" address=0; sense-ohm 0.11 }
 }
 stepper "Y" connector="M2" {
     step "PB10"; dir "PB2"; enable "PB11" active-low=#true
-    driver "tmc2209" { uart-bus "TMC1" address=1; sense-ohm 0.11 }
+    driver "tmc2209" { uart-bus "TMC1-UART-BUS" address=1; sense-ohm 0.11 }
 }
 stepper "Z0" connector="M3" {
     step "PB0"; dir "PC5"; enable "PB1" active-low=#true
-    driver "tmc2209" { uart-bus "TMC1" address=2; sense-ohm 0.11 }
+    driver "tmc2209" { uart-bus "TMC1-UART-BUS" address=2; sense-ohm 0.11 }
 }
 stepper "Z1" connector="M4" {
     step "PB3"; dir "PB4"; enable "PD1" active-low=#true
-    driver "tmc2209" { uart-bus "TMC1" address=3; sense-ohm 0.11 }
+    driver "tmc2209" { uart-bus "TMC1-UART-BUS" address=3; sense-ohm 0.11 }
 }
 stepper "Z2" connector="M5" {
     step "PD2"; dir "PD3"; enable "PD4" active-low=#true
-    driver "tmc2209" { uart-bus "TMC2" address=0; sense-ohm 0.11 }
+    driver "tmc2209" { uart-bus "TMC2-UART-BUS" address=0; sense-ohm 0.11 }
 }
 stepper "Z3" connector="M6" {
     step "PD5"; dir "PD6"; enable "PB5" active-low=#true
-    driver "tmc2209" { uart-bus "TMC2" address=1; sense-ohm 0.11 }
+    driver "tmc2209" { uart-bus "TMC2-UART-BUS" address=1; sense-ohm 0.11 }
 }
 stepper "E" connector="M7" {
     step "PE0"; dir "PE1"; enable "PE2" active-low=#true
-    driver "tmc2209" { uart-bus "TMC2" address=2; sense-ohm 0.11 }
+    driver "tmc2209" { uart-bus "TMC2-UART-BUS" address=2; sense-ohm 0.11 }
 }
 
 input "X-STOP" pin="PC0" external-pull="up" filter="rc"

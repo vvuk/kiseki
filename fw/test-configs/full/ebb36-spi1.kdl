@@ -7,4 +7,4 @@ test-build board="btt-ebb36-v1.2" {
     clippy
     tick-code
 }
-spi-bus "s" from="main:SPI1"
+spi-bus "s" from="main:SPI1-BUS"

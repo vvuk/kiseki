@@ -52,7 +52,7 @@ pub fn hardware<T: spi::Instance, A>(
     ));
 }
 
-/// A `gpio` bus: SCK and MOSI outputs low, MISO an input with pull-up.
+/// A bit-banged bus (`peripheral="none"`): SCK and MOSI outputs low, MISO an input with pull-up.
 #[allow(dead_code)]
 pub fn gpio(
     sck: Peri<'static, impl Pin>,

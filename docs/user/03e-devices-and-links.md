@@ -127,7 +127,7 @@ i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5" {
     speed-khz 400
 }
 
-i2c-bus "ldc-i2c" from="eddy:LDC-I2C"
+i2c-bus "ldc-i2c" from="eddy:LDC-I2C-BUS"
 ```
 
 The firmware is built for the bus you declare, and the board refuses any
@@ -139,7 +139,7 @@ chip's weak pull-ups, are set at run time and need no new firmware.
 [accelerometer](03i-other-settings.md#accelerometer-and-resonance-test):
 
 ```kdl
-spi-bus "accel" from="tool:SPI2"
+spi-bus "accel" from="tool:SPI2-BUS"
 ```
 
 A device has at most one `i2c-bus` and one `spi-bus`. The node that

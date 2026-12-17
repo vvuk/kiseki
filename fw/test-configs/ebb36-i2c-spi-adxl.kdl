@@ -8,5 +8,5 @@ test-build board="btt-ebb36-v1.2" {
     tick-code
 }
 i2c-bus "probe" scl="main:I2C.3" sda="main:I2C.4"
-spi-bus "accel" from="main:SPI2"
+spi-bus "accel" from="main:SPI2-BUS"
 accelerometer "a" from="main:ADXL345" bus="accel"

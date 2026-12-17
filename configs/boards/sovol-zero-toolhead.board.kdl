@@ -72,10 +72,8 @@ link "can" {
 // PB15 (PB12 is its NSS, the sensor's chip select; DS5792 Rev 13, Table 5,
 // pp. 33-34). The stock setup runs the LIS2DW on these four pins by
 // software SPI; the hardware SPI2 has the same pins. A printer config may
-// declare the bus (`spi-bus ... from="tool:SPI2"`), which only opens it.
-spi-bus "SPI2" {
-    spi "SPI2" sck="PB13" miso="PB14" mosi="PB15"
-}
+// declare the bus (`spi-bus ... from="tool:SPI2-BUS"`), which only opens it.
+spi-bus "SPI2-BUS" peripheral="SPI2" sck="PB13" miso="PB14" mosi="PB15"
 
 // I2C2, the LDC1612 eddy probe's bus (stock setup: the probe on the
 // toolhead MCU's hardware "i2c2"). On the F103 I2C2 has one pin set, no
@@ -90,17 +88,15 @@ spi-bus "SPI2" {
 // shared one sensor at a time; no internal pull-ups (the F103 has none on
 // an I2C pin), so the bus relies on resistors on the board or the probe
 // (UNVERIFIED: hardware test 360).
-i2c-bus "I2C2" {
-    i2c "I2C2" scl="PB10" sda="PB11"
-}
+i2c-bus "I2C2-BUS" peripheral="I2C2" scl="PB10" sda="PB11"
 
 // The LIS2DW12 on SPI2, chip select PB12 (stock setup). Read by the F103
-// image built for it (a printer config's `spi-bus ... from="tool:SPI2"`
+// image built for it (a printer config's `spi-bus ... from="tool:SPI2-BUS"`
 // and `accelerometer ... from="tool:LIS2DW"`): SPI2 with DMA1 channels 4
 // (RX) and 5 (TX) (RM0008 Rev 21, Table 78, p. 282), mode 3 at 2.25 MHz
 // (APB1 36 MHz / 16). UNVERIFIED: the chip answering on these pins
 // (hardware tests 349 to 351).
-accelerometer "LIS2DW" kind="lis2dw12" spi-bus="SPI2" cs="PB12"
+accelerometer "LIS2DW" kind="lis2dw12" spi-bus="SPI2-BUS" cs="PB12"
 
 // ---------------------------------------------------------------- Stepper driver
 

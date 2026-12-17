@@ -3097,7 +3097,7 @@ const SOVOL: &str = r#"format-version 1
 device "main" board="sovol-zero-main" {
     link "usb" id="sovol-main"
 }
-spi-bus "drivers" from="main:DRV-SPI"
+spi-bus "drivers" from="main:DRV-SPI-BUS"
 kinematics "corexy" {
     max-velocity 300
     max-accel 3000
@@ -3223,13 +3223,13 @@ fn eddy_probe_config_forms_and_checks() {
             "p.kdl",
             &eddy_probe_cfg(
                 &format!(
-                    "i2c-bus \"b\" from=\"main:I2C2\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+                    "i2c-bus \"b\" from=\"main:I2C2-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
                 ),
                 ok_h,
             ),
         )],
     );
-    assert!(has(&e, "no i2c-bus `I2C2`") && has(&e, "I2C1"), "{e:?}");
+    assert!(has(&e, "no i2c-bus `I2C2-BUS`") && has(&e, "I2C1"), "{e:?}");
     // SCL and SDA on one pin.
     let e = errors(
         "probe-same",
@@ -3250,7 +3250,7 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" { chip \"ldc1612\"; }",
+                "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" { chip \"ldc1612\"; }",
                 ok_h,
             ),
         )],
@@ -3261,7 +3261,7 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" { chip \"ldc1612\"; reference-clock \"external\"; }",
+                "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" { chip \"ldc1612\"; reference-clock \"external\"; }",
                 ok_h,
             ),
         )],
@@ -3275,7 +3275,7 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                &format!("i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} far-flags; }}"),
+                &format!("i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} far-flags; }}"),
                 ok_h,
             ),
         )],
@@ -3289,7 +3289,7 @@ fn eddy_probe_config_forms_and_checks() {
                 "p.kdl",
                 &eddy_probe_cfg(
                     &format!(
-                        "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} far-flags \"{bad}\"; }}"
+                        "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} far-flags \"{bad}\"; }}"
                     ),
                     ok_h,
                 ),
@@ -3305,7 +3305,7 @@ fn eddy_probe_config_forms_and_checks() {
             "p.kdl",
             &eddy_probe_cfg(
                 &format!(
-                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} home-max-approach 25; }}"
+                    "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} home-max-approach 25; }}"
                 ),
                 ok_h,
             ),
@@ -3319,7 +3319,7 @@ fn eddy_probe_config_forms_and_checks() {
             "p.kdl",
             &eddy_probe_cfg(
                 &format!(
-                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} home-max-approach 2; }}"
+                    "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} home-max-approach 2; }}"
                 ),
                 ok_h,
             ),
@@ -3332,7 +3332,7 @@ fn eddy_probe_config_forms_and_checks() {
         &[(
             "p.kdl",
             &eddy_probe_cfg(
-                "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" { chip \"ldc1612\"; reference-clock \"external\" hz=1_500_000; }",
+                "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" { chip \"ldc1612\"; reference-clock \"external\" hz=1_500_000; }",
                 ok_h,
             ),
         )],
@@ -3346,7 +3346,7 @@ fn eddy_probe_config_forms_and_checks() {
             "p.kdl",
             &eddy_probe_cfg(
                 &format!(
-                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} offset x=-30 y=0; }}"
+                    "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} offset x=-30 y=0; }}"
                 ),
                 "direction \"min\"; speed 5; xy-position 180 100;",
             ),
@@ -3361,7 +3361,7 @@ fn eddy_probe_config_forms_and_checks() {
             "p.kdl",
             &eddy_probe_cfg(
                 &format!(
-                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+                    "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
                 ),
                 "direction \"min\"; speed 20; second-speed 2;",
             ),
@@ -3380,7 +3380,7 @@ fn eddy_probe_config_forms_and_checks() {
             "p.kdl",
             &eddy_probe_cfg(
                 &format!(
-                    "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} calibration-xy 100 100; }}"
+                    "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} calibration-xy 100 100; }}"
                 ),
                 "direction \"min\"; speed 5;",
             ),
@@ -3418,7 +3418,7 @@ fn eddy_probe_calibration_is_read_from_saved_data() {
     let ok_h = "direction \"min\"; speed 5; xy-position 100 100;";
     let text = eddy_probe_cfg(
         &format!(
-            "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} drive-current 15; }}"
+            "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} drive-current 15; }}"
         ),
         ok_h,
     );
@@ -5043,7 +5043,7 @@ fn old_probe_names_say_they_were_renamed() {
         "old-probe-node",
         &[(
             "p.kdl",
-            &format!("{MIN}probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}\n"),
+            &format!("{MIN}probe \"p\" sensor=\"main:I2C1-BUS\" {{ {CHIP} }}\n"),
         )],
     );
     assert!(has(&e, "`probe` was renamed to `eddy-probe`"), "{e:?}");
@@ -5101,7 +5101,7 @@ fn eddy_probe_bus_is_a_printer_i2c_bus() {
             "p.kdl",
             &eddy_probe_cfg(
                 &format!(
-                    "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\ni2c-bus \"c\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
+                    "i2c-bus \"b\" scl=\"main:EXP1.4\" sda=\"main:EXP1.5\"\ni2c-bus \"c\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} }}"
                 ),
                 ok_h,
             ),
@@ -5150,7 +5150,7 @@ fn eddy_probe_bus_is_a_printer_i2c_bus() {
         ),
         (
             "probe-old-sensor",
-            format!("eddy-probe \"p\" sensor=\"main:I2C1\" {{ {CHIP} }}"),
+            format!("eddy-probe \"p\" sensor=\"main:I2C1-BUS\" {{ {CHIP} }}"),
             "`sensor=` moved to an `i2c-bus` node",
         ),
         (
@@ -5161,7 +5161,7 @@ fn eddy_probe_bus_is_a_printer_i2c_bus() {
         (
             "probe-old-khz",
             format!(
-                "i2c-bus \"b\" from=\"main:I2C1\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} i2c-khz 100; }}"
+                "i2c-bus \"b\" from=\"main:I2C1-BUS\"\neddy-probe \"p\" bus=\"b\" {{ {CHIP} i2c-khz 100; }}"
             ),
             "`i2c-khz` moved to the bus",
         ),
@@ -5460,7 +5460,7 @@ fn accelerometer_example_loads_with_its_settings() {
 fn resonance_test_defaults_follow_the_kinematics_and_decision_4() {
     let c = accel_cfg(
         "rt_defaults",
-        r#"spi-bus "accel" from="tool:SPI2"
+        r#"spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel""#,
     )
     .unwrap();
@@ -5470,7 +5470,7 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#,
     assert!(c.resonance_test.accels.is_empty());
     let c = accel_cfg(
         "rt_800",
-        r#"spi-bus "accel" from="tool:SPI2"
+        r#"spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel"
 resonance-test { sample-rate 800; accel "t" axes="y"; }"#,
     )
@@ -5485,7 +5485,7 @@ resonance-test { sample-rate 800; accel "t" axes="y"; }"#,
 
 #[test]
 fn accelerometer_refusals_are_explained() {
-    let a = r#"spi-bus "accel" from="tool:SPI2"
+    let a = r#"spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel""#;
     let cases: Vec<(String, &str)> = vec![
         (
@@ -5520,7 +5520,7 @@ accelerometer "t" from="tool:ADXL345" bus="accel""#;
             "no spi-bus `accel`",
         ),
         (
-            r#"spi-bus "accel" from="tool:SPI1"
+            r#"spi-bus "accel" from="tool:SPI1-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel""#
                 .into(),
             "is not the bus the sensor is on",
@@ -5627,7 +5627,7 @@ fn lis2dw_cfg(test: &str, extra: &str) -> Result<PrinterConfig, Error> {
 /// lacks (3200 Hz) is refused naming it; the ADXL345's kind is carried too.
 #[test]
 fn a_lis2dw12_accelerometer_loads_and_its_rates_are_checked() {
-    let a = r#"spi-bus "accel" from="tool:SPI2"
+    let a = r#"spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:LIS2DW" bus="accel""#;
     let c = lis2dw_cfg(
         "lis_ok",
@@ -5652,7 +5652,7 @@ accelerometer "t" from="tool:LIS2DW" bus="accel""#;
     assert!(has(&e, "LIS2DW12, whose highest rate is 1600 Hz"), "{e:?}");
     let c = accel_cfg(
         "adxl_kind",
-        r#"spi-bus "accel" from="tool:SPI2"
+        r#"spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel""#,
     )
     .unwrap();
@@ -5667,7 +5667,7 @@ fn a_can_bus_that_cannot_carry_the_rate_is_refused() {
     // 3200 Hz fits a 1 Mbit/s bus (50 %).
     accel_cfg(
         "can_3200",
-        r#"spi-bus "accel" from="tool:SPI2"
+        r#"spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel"
 resonance-test { sample-rate 3200; }"#,
     )
@@ -5677,7 +5677,7 @@ resonance-test { sample-rate 3200; }"#,
     jumper "PT1000" off
     link "can" interface="can0" id="corexy-tool" bitrate=500000
 }
-spi-bus "accel" from="tool:SPI2"
+spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel""#;
     let e = accel_cfg(
         "can_slow",
@@ -5711,7 +5711,7 @@ fn a_can_rate_above_the_known_fit_is_accepted_with_a_warning() {
     };
     let c = accel_cfg(
         "can_fit_1600",
-        r#"spi-bus "accel" from="tool:SPI2"
+        r#"spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel"
 resonance-test { sample-rate 1600; }"#,
     )
@@ -5719,7 +5719,7 @@ resonance-test { sample-rate 1600; }"#,
     assert!(warns(&c).is_empty(), "{:?}", c.warnings);
     let c = accel_cfg(
         "can_warn_3200",
-        r#"spi-bus "accel" from="tool:SPI2"
+        r#"spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel"
 resonance-test { sample-rate 3200; }"#,
     )
@@ -5735,7 +5735,7 @@ resonance-test { sample-rate 3200; }"#,
     jumper "PT1000" off
     link "can" interface="can0" id="corexy-tool" bitrate=500000
 }
-spi-bus "accel" from="tool:SPI2"
+spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel""#;
     let c = accel_cfg(
         "can_warn_slow",
@@ -5753,9 +5753,9 @@ fn accelerometers_on_one_can_bus_share_its_half() {
     jumper "PT1000" off
     link "can" interface="can0" id="corexy-tool2"
 }
-spi-bus "accel" from="tool:SPI2"
+spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "t" from="tool:ADXL345" bus="accel"
-spi-bus "accel2" from="tool2:SPI2"
+spi-bus "accel2" from="tool2:SPI2-BUS"
 accelerometer "t2" from="tool2:ADXL345" bus="accel2""#;
     let rt = |rate: u16| {
         format!(
@@ -5783,7 +5783,7 @@ fn tmc5160_modules() {
         "driver \"tmc2209\" sense-ohm=0.11",
         "driver \"tmc5160\" sense-ohm=0.075 bus=\"drivers\"",
         1,
-    ) + "spi-bus \"drivers\" from=\"main:SPI1\"\n";
+    ) + "spi-bus \"drivers\" from=\"main:SPI1-BUS\"\n";
     let c = load("tmc5160_ok", &[("p.kdl", &t)]).unwrap();
     let d = c.steppers[0].driver.as_ref().unwrap();
     assert_eq!(
@@ -5821,22 +5821,22 @@ fn spi_bus_declared_and_named() {
             1,
         )
     };
-    let decl = "spi-bus \"drivers\" from=\"main:SPI1\"\n";
+    let decl = "spi-bus \"drivers\" from=\"main:SPI1-BUS\"\n";
     // Declared and named: the bus is in the config.
     let c = load("spi_ok", &[("p.kdl", &(module(" bus=\"drivers\"") + decl))]).unwrap();
     assert_eq!(c.spi_buses.len(), 1);
-    assert_eq!(c.spi_buses[0].option_value(), "SPI1");
+    assert_eq!(c.spi_buses[0].option_value(), "SPI1-BUS");
     assert_eq!(c.spi_buses[0].pins, ["PA5", "PA6", "PA7"].map(String::from));
     // Not declared: an error naming the spi-bus to declare.
     let e = errors("spi_undeclared", &[("p.kdl", &module(""))]);
     assert!(
         has(
             &e,
-            "its TMC5160 is on board spi-bus `SPI1` of device `main`"
+            "its TMC5160 is on board spi-bus `SPI1-BUS` of device `main`"
         ) && e.iter().any(|d| d
             .help
             .as_deref()
-            .is_some_and(|h| h.contains("spi-bus \"drivers\" from=\"main:SPI1\""))),
+            .is_some_and(|h| h.contains("spi-bus \"drivers\" from=\"main:SPI1-BUS\""))),
         "{e:?}"
     );
     // Declared but not named by the driver: still an error.
@@ -5883,17 +5883,17 @@ fn spi_bus_declared_and_named() {
         ),
         (
             "spi_nobus",
-            "spi-bus \"d\" from=\"main:SPI9\"\n",
-            "has no spi-bus `SPI9`",
+            "spi-bus \"d\" from=\"main:SPI9-BUS\"\n",
+            "has no spi-bus `SPI9-BUS`",
         ),
         (
             "spi_two",
-            "spi-bus \"d\" from=\"main:SPI1\"\nspi-bus \"e\" sck=\"main:@PA5\" miso=\"main:@PA6\" mosi=\"main:@PA7\"\n",
+            "spi-bus \"d\" from=\"main:SPI1-BUS\"\nspi-bus \"e\" sck=\"main:@PA5\" miso=\"main:@PA6\" mosi=\"main:@PA7\"\n",
             "is on the same wires as spi-bus `d`",
         ),
         (
             "spi_both",
-            "spi-bus \"d\" from=\"main:SPI1\" sck=\"main:@PA5\"\n",
+            "spi-bus \"d\" from=\"main:SPI1-BUS\" sck=\"main:@PA5\"\n",
             "`from=` gives the wiring",
         ),
         (
@@ -5908,7 +5908,7 @@ fn spi_bus_declared_and_named() {
     // Any board SPI bus may be declared (user decision 2026-12-08), used or
     // not: the EBB36's SPI1 (the PT100 amplifier's), the SKR's SD card bus.
     for (name, board, bus) in [
-        ("spi_ebb", "btt-ebb36-v1.2", "SPI1"),
+        ("spi_ebb", "btt-ebb36-v1.2", "SPI1-BUS"),
         ("spi_skr", "btt-skr-mini-e3-v3.0", "SPI1-BUS"),
     ] {
         let t = format!(

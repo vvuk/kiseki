@@ -268,7 +268,7 @@ and [Homing](03f-motion.md#homing).
 ## The probe
 
 ```kdl
-i2c-bus "ldc-i2c" from="eddy:LDC-I2C"
+i2c-bus "ldc-i2c" from="eddy:LDC-I2C-BUS"
 
 eddy-probe "probe" from="eddy:LDC" bus="ldc-i2c" {
     fin-divider 2
@@ -296,7 +296,7 @@ probing {
 These three nodes set up the probe.
 
 The Eddy USB's board file already describes the sensor, under the name
-`LDC`, and the I2C bus it is on, `LDC-I2C`. The config takes both with
+`LDC`, and the I2C bus it is on, `LDC-I2C-BUS`. The config takes both with
 `from=`. The bus must be declared even though the board file knows it: a
 device's firmware opens only the buses that the config declares.
 
@@ -433,16 +433,16 @@ ks-printer check --config configs/printers/ender3-skr-mini-eddy.kdl
 ```text
 printer configs/printers/ender3-skr-mini-eddy.kdl: Cartesian kinematics, max velocity 50 mm/s, max accel 500 mm/s^2
   machine: release drivers after never Faulted, real-time relay priority requested
-  device main: board btt-skr-mini-e3-v3.0 (hash fbf2727d8f331277), link usb (USB device `jv4d97r6md1r`), host-loss timeout 5 s, image build hash 015c0944dc60c770
+  device main: board btt-skr-mini-e3-v3.0 (hash 5177c7892f5dcbef), link usb (USB device `jv4d97r6md1r`), host-loss timeout 5 s, image build hash 015c094436e09981
     board file: configs/printers/../boards/btt-skr-mini-e3-v3.0.board.kdl
-  device eddy: board btt-eddy-usb (hash 63f6a9053f39d6dd), link usb (USB device `eddy`), host-loss timeout 5 s, image build hash 01a41440c2ef6c62
+  device eddy: board btt-eddy-usb (hash 0078a7bd5489a25a), link usb (USB device `eddy`), host-loss timeout 5 s, image build hash 01a4144012d1698e
     board file: configs/printers/../boards/btt-eddy-usb.board.kdl
   stepper stepper-x (x): main:X (motor 0), 80.000 usteps/mm, inverted, TMC2209 0.58 A
   ...
   axis X: 0..235 mm, max 50 mm/s, 500 mm/s^2, endstop main:X-STOP (input 0) trigger high pull none (board default), homes Min at 0 (10 mm/s then 2 mm/s, retract 5 mm)
   ...
   axis Z: homes against eddy probe probe
-  eddy-probe probe: ldc1612 at 0x2a channel 0 on eddy:LDC-I2C (SCL GPIO21, SDA GPIO20), 400 kHz, internal pull-ups off, f_REF 12000000 Hz, 250.0 samples/s (RCOUNT 3000), trigger at 2 mm, homing speed limit 10.00 mm/s, coil offset X-40 Y-10
+  eddy-probe probe: ldc1612 at 0x2a channel 0 on eddy:LDC-I2C-BUS (SCL GPIO21, SDA GPIO20), 400 kHz, internal pull-ups off, f_REF 12000000 Hz, 250.0 samples/s (RCOUNT 3000), trigger at 2 mm, homing speed limit 10.00 mm/s, coil offset X-40 Y-10
   heater hotend: main:HE0 (heater 1), sensor main:TH0 (ADC 0) epcos-b57560g104f on 4700 Ω pull-up, 0..275 °C, bang-bang ±2 °C, 0.53 °C/code at max-temp
   ...
   fan fan0: main:FAN0 (fan 0), on with heater hotend above 50 °C

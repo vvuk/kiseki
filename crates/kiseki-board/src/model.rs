@@ -234,13 +234,13 @@ pub enum BusKind {
         /// Wiring mode.
         mode: Option<UartMode>,
     },
-    /// `spi-bus`: `spi "<periph>" sck= miso= mosi=` (a hardware SPI) or
-    /// `gpio sck= miso= mosi=` (plain GPIO pins, bit-banged by the
+    /// `spi-bus "<n>" peripheral="<periph>" sck= miso= mosi=` (a hardware
+    /// SPI) or `peripheral="none"` (plain GPIO pins, bit-banged by the
     /// firmware; only driver register buses use it).
     Spi {
-        /// Peripheral instance; `None` for a bit-banged (`gpio`) bus.
-        /// Serialised as the bare name when present, so boards written
-        /// before the `gpio` form keep their hash.
+        /// Peripheral instance; `None` for a bit-banged bus. Serialised as
+        /// the bare name when present, so boards written before bit-banged
+        /// buses existed keep their hash.
         #[serde(skip_serializing_if = "Option::is_none")]
         periph: Option<String>,
         /// SCK pin.

@@ -438,9 +438,9 @@ on the SKR Mini's, with the facts of section 3:
 mcu "RP2040" { hse-hz 12_000_000; bootloader "none"; flash-kib 2048 }   // swd: OPEN 1
 link "usb" { usb dp="USB_DP" dm="USB_DM" }
 link "pi-uart" { uart "UART0" tx="GPIO0" rx="GPIO1"; connector "P5" }   // not built (K-904)
-uart-bus "TMC" { uart "UART1" tx="GPIO8" rx="GPIO9"; mode "single-wire-resistor" }
+uart-bus "TMC-UART-BUS" peripheral="UART1" tx="GPIO8" rx="GPIO9" { mode "single-wire-resistor" }
 stepper "X" connector="XM" { step "GPIO11"; dir "GPIO10"; enable "GPIO12" active-low=#true
-    driver "tmc2209" { uart-bus "TMC" address=0; sense-ohm 0.11; diag "GPIO4" jumper="X-DIAG" } }
+    driver "tmc2209" { uart-bus "TMC-UART-BUS" address=0; sense-ohm 0.11; diag "GPIO4" jumper="X-DIAG" } }
 // Y (6/5/7, address 2), Z (19/28/2, address 1, also-connector "ZBM"), E (14/13/15, address 3)
 heater "HB" pin="GPIO21" active-low=#false connector="HB"
 heater "HE" pin="GPIO23" active-low=#false connector="HE"
@@ -468,7 +468,7 @@ file has no `swd` node; adding one needs pin names `SWDIO`/`SWCLK` in
 |---|---|
 | `pwm="PWM<s>_<A\|B>"` on an RP2040 | checked by formula: slice = (n / 2) mod 8, channel A for even n (DS 2.19.2 Table 280); one frequency per slice |
 | `neopixel` on an RP2040 | no `timer=`; every GPIO can be driven by PIO, so the line is usable without it (the STM32 rule "without `timer=` only held low" does not apply). The PIO block is the firmware's choice, not a board fact |
-| `uart "UART0\|UART1"` | pins checked in the firmware build against Table 280 (`rp2040_uart_pin`), as the I2C pins are |
+| `uart "UART0\|UART1"` (link), `peripheral="UART0\|UART1"` (`uart-bus`) | pins checked in the firmware build against Table 280 (`rp2040_uart_pin`), as the I2C pins are |
 
 **Firmware options of an RP2040 device** (`kiseki-config`
 `firmware_options.rs`; today it takes `watchdog` and `log` only):

@@ -74,15 +74,11 @@ link "rpi-uart" {
 
 // SPI1: driver sockets in SPI mode (via the per-socket jumpers) and EXP2 [SCH sheets 1, 2]
 // ("Motor-SPI" in [PIN]).
-spi-bus "SPI1" {
-    spi "SPI1" sck="PA5" miso="PA6" mosi="PA7"
-}
+spi-bus "SPI1-BUS" peripheral="SPI1" sck="PA5" miso="PA6" mosi="PA7"
 
 // I2C1 (PB8 SCL, PB9 SDA): EEPROM U12 and the "I2C&EEPROM" header. 4.7K pull-ups to
 // 3.3V (R164, R165) [SCH sheet 5].
-i2c-bus "I2C1" {
-    i2c "I2C1" scl="PB8" sda="PB9"
-}
+i2c-bus "I2C1-BUS" peripheral="I2C1" scl="PB8" sda="PB9"
 
 // ---------------------------------------------------------------- Stepper sockets
 
@@ -119,7 +115,7 @@ stepper "MOTOR0" connector="MOTOR0" {
     enable "PF14" active-low=#true
     driver "socket" {
         comm-pin "PC4"                       // net DRIVER0_CS
-        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
+        spi-bus "SPI1-BUS"                   // SPI modules: comm-pin is their CS
         diag "PG6" jumper="MOTOR0-DIAG"      // J16
     }
 }
@@ -130,7 +126,7 @@ stepper "MOTOR1" connector="MOTOR1" {
     enable "PF15" active-low=#true
     driver "socket" {
         comm-pin "PD11"                      // net DRIVER1_CS
-        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
+        spi-bus "SPI1-BUS"                   // SPI modules: comm-pin is their CS
         diag "PG9" jumper="MOTOR1-DIAG"      // J17
     }
 }
@@ -144,7 +140,7 @@ stepper "MOTOR2" connector="MOTOR2_1" {
     enable "PG5" active-low=#true
     driver "socket" {
         comm-pin "PC6"                       // net DRIVER2_CS
-        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
+        spi-bus "SPI1-BUS"                   // SPI modules: comm-pin is their CS
         diag "PG10" jumper="MOTOR2-DIAG"     // J18
     }
 }
@@ -155,7 +151,7 @@ stepper "MOTOR3" connector="MOTOR3" {
     enable "PA0" active-low=#true
     driver "socket" {
         comm-pin "PC7"                       // net DRIVER3_CS
-        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
+        spi-bus "SPI1-BUS"                   // SPI modules: comm-pin is their CS
         diag "PG11" jumper="MOTOR3-DIAG"     // J19
     }
 }
@@ -166,7 +162,7 @@ stepper "MOTOR4" connector="MOTOR4" {
     enable "PG2" active-low=#true
     driver "socket" {
         comm-pin "PF2"                       // net DRIVER4_CS
-        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
+        spi-bus "SPI1-BUS"                   // SPI modules: comm-pin is their CS
         diag "PG12" jumper="MOTOR4-DIAG"     // J20
     }
 }
@@ -177,7 +173,7 @@ stepper "MOTOR5" connector="MOTOR5" {
     enable "PF1" active-low=#true
     driver "socket" {
         comm-pin "PE4"                       // net DRIVER5_CS
-        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
+        spi-bus "SPI1-BUS"                   // SPI modules: comm-pin is their CS
         diag "PG13" jumper="MOTOR5-DIAG"     // J21
     }
 }
@@ -188,7 +184,7 @@ stepper "MOTOR6" connector="MOTOR6" {
     enable "PD4" active-low=#true
     driver "socket" {
         comm-pin "PE1"                       // net DRIVER6_CS
-        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
+        spi-bus "SPI1-BUS"                   // SPI modules: comm-pin is their CS
         diag "PG14" jumper="MOTOR6-DIAG"     // J22
     }
 }
@@ -200,7 +196,7 @@ stepper "MOTOR7" connector="MOTOR7" {
     enable "PE0" active-low=#true
     driver "socket" {
         comm-pin "PD3"                       // net DRIVER7_CS
-        spi-bus "SPI1"                       // SPI modules: comm-pin is their CS
+        spi-bus "SPI1-BUS"                   // SPI modules: comm-pin is their CS
         diag "PG15" jumper="MOTOR7-DIAG"     // J23
     }
 }
@@ -293,7 +289,7 @@ neopixel "RGB" pin="PB0"
 // ---------------------------------------------------------------- On-board devices
 
 // U12 AT24C32: A0..A2 to GND (address 0x50), WP to GND [SCH sheet 5].
-eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1" address=0x50
+eeprom "EEPROM" kind="at24c32" i2c-bus="I2C1-BUS" address=0x50
 
 // The micro-SD socket is on SDIO (PC8..PC12, PD2, detect PC14), which this format has no
 // node for. Not modelled.

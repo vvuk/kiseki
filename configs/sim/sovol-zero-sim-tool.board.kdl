@@ -25,14 +25,13 @@ link "can" {
     can "FDCAN2" rx="PB0" tx="PB1"
 }
 
-uart-bus "TMC" {
-    uart "USART2" rx="PA15"
+uart-bus "TMC-UART-BUS" peripheral="USART2" rx="PA15" {
     mode "single-wire"
 }
 
 stepper "E" connector="E-Motor" {
     step "PD0"; dir "PD1"; enable "PD2" active-low=#true
-    driver "tmc2209" { uart-bus "TMC" address=0; sense-ohm 0.11 }
+    driver "tmc2209" { uart-bus "TMC-UART-BUS" address=0; sense-ohm 0.11 }
 }
 
 heater "HE0" pin="PB13" active-low=#false connector="Hotend"

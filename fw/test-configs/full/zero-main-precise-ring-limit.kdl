@@ -13,4 +13,4 @@ test-build board="sovol-zero-main" {
     set "steps-per-tick-limit" "25"
 }
 firmware { step-output "precise-ring"; }
-spi-bus "d" from="main:DRV-SPI"
+spi-bus "d" from="main:DRV-SPI-BUS"

@@ -146,7 +146,7 @@ From the device's part of the config, `ks-fw` takes:
   refused, as `ks-printer check` refuses it;
 * the accelerometer, when the config has an `accelerometer` node for
   this device. Kiseki reads accelerometers on STM32G0 and STM32F103
-  boards, such as the EBB36's ADXL345 on its `SPI2`; on an STM32H7 or
+  boards, such as the EBB36's ADXL345 on its `SPI2-BUS`; on an STM32H7 or
   RP2040 board one is refused;
 * the driver for addressable LEDs, when a `neopixel` is on this device;
 * the driver modules in the board's sockets (`driver "tmc2209"`,
@@ -169,7 +169,7 @@ add these two lines to the config, then build and flash the toolhead
 again (`ks-fw flash ... --device tool`):
 
 ```kdl
-spi-bus "accel" from="tool:SPI2"
+spi-bus "accel" from="tool:SPI2-BUS"
 accelerometer "toolhead" from="tool:ADXL345" bus="accel"
 ```
 
@@ -241,7 +241,7 @@ included file does: a second `firmware { ... }` adds to the first, and
 | the bootloader or flash size | `'bootloader "none"'`, `'bootloader "sd-card" offset=0x2000'`, `'flash-kib 128'` |
 | an eddy probe's bus | `'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'` and `'eddy-probe "p" bus="b" {}'` |
 | the LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
-| the accelerometer driver (EBB36) | `'spi-bus "accel" from="main:SPI2"'` and `'accelerometer "a" from="main:ADXL345" bus="accel"'` |
+| the accelerometer driver (EBB36) | `'spi-bus "accel" from="main:SPI2-BUS"'` and `'accelerometer "a" from="main:ADXL345" bus="accel"'` |
 | heating without the watchdog | `'heat-without-watchdog #true'` |
 | firmware options | `'firmware { log #true; status-pin "PB9" }'` |
 

@@ -7,7 +7,7 @@
 
 use crate::model::*;
 pub(crate) use kiseki_kdl::Ctx;
-use kiseki_kdl::kdl::{KdlEntry, KdlNode};
+use kiseki_kdl::kdl::{KdlEntry, KdlNode, KdlValue};
 use kiseki_kdl::*;
 
 /// A top-level node after parsing.
@@ -225,10 +225,7 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Item> {
                     shape(ctx, node, 1, &[], true);
                     Top::Link(link(ctx, node, &name)?)
                 }
-                "uart-bus" | "spi-bus" | "i2c-bus" => {
-                    shape(ctx, node, 1, &[], true);
-                    Top::Bus(bus(ctx, node, ty, &name)?)
-                }
+                "uart-bus" | "spi-bus" | "i2c-bus" => Top::Bus(bus(ctx, node, ty, &name)?),
                 "eddy-probe" => Top::EddyProbe(Box::new(eddy_probe(ctx, node, &name)?)),
                 "jumper" | "shared" => {
                     shape(ctx, node, 1, &["connects", "to"], false);
@@ -612,15 +609,79 @@ fn link(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<Link> {
     })
 }
 
+/// A board bus: `peripheral=` and the pins on the node line, the settings
+/// as children. `uart-bus "<n>" peripheral="USART2" tx= rx= { mode .. }`,
+/// `spi-bus "<n>" peripheral="SPI1" sck= miso= mosi=` (`peripheral="none"`:
+/// bit-banged on the pins), `i2c-bus "<n>" peripheral="I2C1" scl= sda=
+/// { speed-khz ..; internal-pull-ups .. }`.
 fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
     let want = &ty[..ty.len() - 4]; // "uart" / "spi" / "i2c"
-    let allowed = match want {
-        "uart" => "uart, mode",
-        "spi" => "spi, gpio",
-        "i2c" => "i2c, speed-khz, internal-pull-ups",
-        _ => want,
+    let (props, allowed): (&[&str], &str) = match want {
+        "uart" => (&["peripheral", "tx", "rx"], "mode"),
+        "spi" => (&["peripheral", "sck", "miso", "mosi"], ""),
+        _ => (
+            &["peripheral", "scl", "sda"],
+            "speed-khz, internal-pull-ups",
+        ),
     };
-    let mut kind = None;
+    // The earlier form held the peripheral and pins in an inner node
+    // (`spi "SPI1" sck= ..`, `gpio sck= ..`): refused with the new line, and
+    // nothing else reported on this bus (its line has no pins yet).
+    let old: Vec<&KdlNode> = children(node)
+        .iter()
+        .filter(|c| {
+            let cn = c.name().value();
+            cn == want || (cn == "gpio" && want == "spi")
+        })
+        .collect();
+    if !old.is_empty() {
+        for c in old {
+            old_inner_bus_node(ctx, node, ty, name, c);
+        }
+        return None;
+    }
+    shape(ctx, node, 1, props, true);
+    let kind = match want {
+        "uart" => {
+            let periph = bus_periph(ctx, node, want).flatten();
+            let tx = opt_pin(ctx, node, "tx");
+            let rx = opt_pin(ctx, node, "rx");
+            if prop(node, "tx").is_none() && prop(node, "rx").is_none() {
+                ctx.err(
+                    node.span().offset(),
+                    format!("uart-bus `{name}` needs `tx=`, `rx=` or both"),
+                );
+                None
+            } else {
+                match (periph, tx, rx) {
+                    (Some(periph), Some(tx), Some(rx)) => Some(BusKind::Uart {
+                        pins: UartPins { periph, tx, rx },
+                        mode: None,
+                    }),
+                    _ => None,
+                }
+            }
+        }
+        "spi" => {
+            let periph = bus_periph(ctx, node, want);
+            spi_pins(ctx, node)
+                .zip(periph)
+                .map(|((sck, miso, mosi), periph)| BusKind::Spi {
+                    periph,
+                    sck,
+                    miso,
+                    mosi,
+                })
+        }
+        _ => {
+            let periph = bus_periph(ctx, node, want).flatten();
+            let (scl, sda) = (req_pin(ctx, node, "scl"), req_pin(ctx, node, "sda"));
+            match (periph, scl, sda) {
+                (Some(periph), Some(scl), Some(sda)) => Some(BusKind::I2c { periph, scl, sda }),
+                _ => None,
+            }
+        }
+    };
     let mut mode = Some(None);
     let (mut speed_khz, mut internal_pull_ups) = (Some(None), Some(None));
     let mut seen = Vec::new();
@@ -629,42 +690,7 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
             continue;
         }
         let cn = c.name().value();
-        if cn == "gpio" && want == "spi" {
-            shape(ctx, c, 0, &["sck", "miso", "mosi"], false);
-            kind = spi_pins(ctx, c).map(|(sck, miso, mosi)| BusKind::Spi {
-                periph: None,
-                sck,
-                miso,
-                mosi,
-            });
-        } else if cn == want {
-            kind = match want {
-                "uart" => comm_pins(ctx, c).map(|pins| BusKind::Uart { pins, mode: None }),
-                "spi" => {
-                    shape(ctx, c, 1, &["sck", "miso", "mosi"], false);
-                    let p = str_arg(ctx, c, 0, "the peripheral instance");
-                    spi_pins(ctx, c)
-                        .zip(p)
-                        .map(|((sck, miso, mosi), periph)| BusKind::Spi {
-                            periph: Some(periph),
-                            sck,
-                            miso,
-                            mosi,
-                        })
-                }
-                _ => {
-                    shape(ctx, c, 1, &["scl", "sda"], false);
-                    let p = str_arg(ctx, c, 0, "the peripheral instance");
-                    let (scl, sda) = (req_pin(ctx, c, "scl"), req_pin(ctx, c, "sda"));
-                    match (p, scl, sda) {
-                        (Some(periph), Some(scl), Some(sda)) => {
-                            Some(BusKind::I2c { periph, scl, sda })
-                        }
-                        _ => None,
-                    }
-                }
-            };
-        } else if cn == "speed-khz" && want == "i2c" {
+        if cn == "speed-khz" && want == "i2c" {
             speed_khz = i2c_speed_khz(ctx, c).map(Some);
         } else if cn == "internal-pull-ups" && want == "i2c" {
             shape(ctx, c, 1, &[], false);
@@ -685,23 +711,14 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
                     )
                 })
                 .map(Some);
+        } else if allowed.is_empty() {
+            ctx.err(
+                c.name().span().offset(),
+                format!("unknown node `{cn}` in `{ty}`: an spi-bus takes no children"),
+            );
         } else {
             unknown_child(ctx, ty, c, allowed);
         }
-    }
-    if want == "spi" && seen.iter().any(|s| s == "spi") && seen.iter().any(|s| s == "gpio") {
-        ctx.err_help(
-            node.span().offset(),
-            format!("spi-bus `{name}`: either `spi \"<periph>\"` (a hardware SPI) or `gpio` (bit-banged pins), not both"),
-            None::<&str>,
-        );
-        return None;
-    }
-    if !seen
-        .iter()
-        .any(|s| s == want || (want == "spi" && s == "gpio"))
-    {
-        missing(ctx, node, want);
     }
     let mut kind = kind?;
     if let BusKind::Uart { mode: m, .. } = &mut kind {
@@ -713,6 +730,116 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
         speed_khz: speed_khz?,
         internal_pull_ups: internal_pull_ups?,
     })
+}
+
+/// The value of `peripheral=` on a bus line (`want`: `"uart"`, `"spi"`,
+/// `"i2c"`): required on every bus. `peripheral="none"` is a bit-banged
+/// bus, on an `spi-bus` only (`Some(None)`); an empty value is refused.
+/// `None` after an error.
+fn bus_periph(ctx: &mut Ctx<'_>, node: &KdlNode, want: &str) -> Option<Option<String>> {
+    let ty = node.name().value();
+    let example = match want {
+        "uart" => "USART2",
+        "spi" => "SPI1",
+        _ => "I2C1",
+    };
+    let Some(e) = prop(node, "peripheral") else {
+        let help = if want == "spi" {
+            format!(
+                "write `peripheral=\"{example}\"` for the chip's {} peripheral, or `peripheral=\"none\"` for a bus bit-banged on its pins",
+                want.to_uppercase()
+            )
+        } else {
+            format!(
+                "write the chip's {} peripheral, e.g. `peripheral=\"{example}\"`",
+                want.to_uppercase()
+            )
+        };
+        ctx.err_help(
+            node.span().offset(),
+            format!("`{ty}` needs the property `peripheral=`"),
+            Some(help),
+        );
+        return None;
+    };
+    let p = v_str(ctx, e)?;
+    let at = e.span().offset();
+    match p.as_str() {
+        "" => {
+            ctx.err_help(
+                at,
+                "`peripheral=` is empty",
+                Some(if want == "spi" {
+                    format!(
+                        "write the chip's peripheral (`peripheral=\"{example}\"`), or `peripheral=\"none\"` for a bus bit-banged on its pins"
+                    )
+                } else {
+                    format!("write the chip's peripheral, e.g. `peripheral=\"{example}\"`")
+                }),
+            );
+            None
+        }
+        "none" if want == "spi" => Some(None),
+        "none" => {
+            ctx.err_help(
+                at,
+                format!(
+                    "`{ty}` cannot be bit-banged: `peripheral=\"none\"` is for an spi-bus only"
+                ),
+                Some(format!(
+                    "write the chip's {} peripheral, e.g. `peripheral=\"{example}\"`",
+                    want.to_uppercase()
+                )),
+            );
+            None
+        }
+        _ => Some(Some(p)),
+    }
+}
+
+/// Refuses the earlier inner bus node (`spi "SPI1" sck= ..`, `gpio ..`,
+/// `uart ..`, `i2c ..`) with the bus line it becomes: the bus line's own
+/// properties, then the inner node's first argument as `peripheral=`
+/// (`"none"` for `gpio`) and its properties, each key once, in KDL
+/// quoting.
+fn old_inner_bus_node(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str, c: &KdlNode) {
+    let cn = c.name().value();
+    let quote = |s: &str| format!("\"{}\"", s.escape_debug());
+    let mut props: Vec<(String, String)> = Vec::new();
+    let mut add = |k: &str, v: String| {
+        if !props.iter().any(|p| p.0 == k) {
+            props.push((k.to_string(), v));
+        }
+    };
+    let show = |v: &KdlValue| v.as_string().map_or_else(|| v.to_string(), quote);
+    for e in node.entries() {
+        if let Some(k) = e.name() {
+            add(k.value(), show(e.value()));
+        }
+    }
+    if cn == "gpio" {
+        add("peripheral", quote("none"));
+    } else if let Some(e) = c.entries().iter().find(|e| e.name().is_none()) {
+        add("peripheral", show(e.value()));
+    }
+    for e in c.entries() {
+        if let Some(k) = e.name() {
+            add(k.value(), show(e.value()));
+        }
+    }
+    // `peripheral=` first, as the docs write it.
+    props.sort_by_key(|p| p.0 != "peripheral");
+    let mut line = format!("{ty} {}", quote(name));
+    for (k, v) in props {
+        line.push_str(&format!(" {k}={v}"));
+    }
+    ctx.err_help(
+        c.name().span().offset(),
+        format!(
+            "`{cn}` inside `{ty}` is no longer read: the peripheral and pins go on the bus line"
+        ),
+        Some(format!("write `{line}`")),
+    );
 }
 
 /// `sck= miso= mosi=` of an SPI bus.

@@ -72,7 +72,7 @@ pub enum EddyProbeBusConfig {
     /// A board `i2c-bus`: its name and its number among the board's
     /// `i2c-bus` nodes (file order).
     Board {
-        /// Bus name (`I2C1`).
+        /// Bus name (`I2C1-BUS`).
         name: String,
         /// Number among the board's `i2c-bus` nodes.
         index: u8,
@@ -889,7 +889,7 @@ fn eddy_probe_node(
             ctx.err_help(
                 off,
                 format!("eddy probe `{name}` needs its I2C bus: `bus=\"<printer i2c-bus>\"`"),
-                Some("declare the bus and name it: e.g. `i2c-bus \"probe\" scl=\"main:EXP1.8\" sda=\"main:EXP1.6\"` with `eddy-probe \"eddy\" bus=\"probe\"`; a board's own probe (board mode: the one the board file declares) is `from=\"main:LDC\"` with `bus=` naming its declared bus (`i2c-bus \"LDC-I2C\" from=\"main:LDC-I2C\"`), which a `--config-node` eddy-probe of the same name needs to override its children (board mode drops the generated probe when you write one)"),
+                Some("declare the bus and name it: e.g. `i2c-bus \"probe\" scl=\"main:EXP1.8\" sda=\"main:EXP1.6\"` with `eddy-probe \"eddy\" bus=\"probe\"`; a board's own probe (board mode: the one the board file declares) is `from=\"main:LDC\"` with `bus=` naming its declared bus (`i2c-bus \"ldc-i2c\" from=\"main:LDC-I2C-BUS\"`), which a `--config-node` eddy-probe of the same name needs to override its children (board mode drops the generated probe when you write one)"),
             );
             ok = false;
         }
@@ -1198,7 +1198,14 @@ pub(crate) fn merge_board_probe(
         // Naming a board bus through the board probe is not a declaration:
         // the device opens a bus only when the config declares it (user
         // decision 2026-12-08).
+        // The suggested printer-config name: the board's, lower case,
+        // without the board files' `-BUS` suffix (`LDC-I2C-BUS` -> `ldc-i2c`;
+        // a name that is only the suffix stays whole).
         let bus = bp.bus.to_ascii_lowercase();
+        let bus = match bus.strip_suffix("-bus") {
+            Some(b) if !b.is_empty() => b,
+            _ => &bus,
+        };
         e.at(
             &r.origin,
             format!(

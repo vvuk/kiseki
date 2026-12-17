@@ -76,22 +76,20 @@ link "can" {
 // printer fact (printer config).
 // * X and Y: TMC5160 [STOCK], chip select PE0 (X) and PD4 (Y), on a shared SPI with SCK
 //   PB4, MISO PB5, MOSI PB6 [PIN]. Those pins are not one hardware SPI's pin set, so the
-//   bus is bit-banged (`gpio`; docs/tmc5160.md). Sense resistor 0.05 ohm [STOCK]. The
-//   firmware opens the bus only when the printer config declares it (`spi-bus ... from=`).
+//   bus is bit-banged (`peripheral="none"`; docs/tmc5160.md). Sense resistor 0.05 ohm
+//   [STOCK]. The firmware opens the bus only when the printer config declares it (`spi-bus ... from=`).
 // * Z: TMC2209 [STOCK] on its own single-wire UART line PA6 [PIN: "UART:PA6"], address 3
 //   (its MS1/MS2 wiring), sense resistor 0.150 ohm [STOCK]. PA6 is not a USART pin: the
 //   firmware runs it as a socket line (timer-paced DMA; docs/tmc2209.md "Socket lines").
 // UNVERIFIED on this board: all three answering (hardware tests).
-spi-bus "DRV-SPI" {
-    gpio sck="PB4" miso="PB5" mosi="PB6"
-}
+spi-bus "DRV-SPI-BUS" peripheral="none" sck="PB4" miso="PB5" mosi="PB6"
 
 stepper "X" connector="X-axis motor" {
     step "PE1"
     dir "PD7"
     enable "PD5" active-low=#true
     driver "tmc5160" {
-        spi-bus "DRV-SPI" cs="PE0"
+        spi-bus "DRV-SPI-BUS" cs="PE0"
         sense-ohm 0.05
     }
 }
@@ -101,7 +99,7 @@ stepper "Y" connector="Y-axis motor" {
     dir "PD2"
     enable "PD0" active-low=#true
     driver "tmc5160" {
-        spi-bus "DRV-SPI" cs="PD4"
+        spi-bus "DRV-SPI-BUS" cs="PD4"
         sense-ohm 0.05
     }
 }

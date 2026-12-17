@@ -64,15 +64,15 @@ step sh -c 'out=$(NO_COLOR=1 cargo fw plan --config configs/machines/bigfoot.kdl
 # The SPI bus option: only from an `spi-bus` declaration (none in the repo's
 # real configs).
 expect_no_out 'spi-bus' cargo fw plan --board btt-manta-m8p-v2.0
-expect_out 'spi-bus "MOT-SPI"' cargo fw plan --board btt-manta-m8p-v2.0 \
-    --config-node 'spi-bus "drivers" from="main:MOT-SPI"'
+expect_out 'spi-bus "MOT-SPI-BUS"' cargo fw plan --board btt-manta-m8p-v2.0 \
+    --config-node 'spi-bus "drivers" from="main:MOT-SPI-BUS"'
 
 # The driver table's socket modules: from the steppers, or board mode's
 # firmware node.
 expect_out 'socket-modules "M1=tmc2209,M2=tmc2209,M3=tmc2209,M4=tmc2209,M5=tmc2209"' \
     cargo fw plan --config configs/printers/trident-manta-ebb36.kdl --device main
 expect_out 'socket-modules "M2=tmc5160,M5=tmc2209@1"' \
-    cargo fw plan --board btt-manta-m8p-v2.0 --config-node 'spi-bus "d" from="main:MOT-SPI"' \
+    cargo fw plan --board btt-manta-m8p-v2.0 --config-node 'spi-bus "d" from="main:MOT-SPI-BUS"' \
     --config-node 'firmware { socket-modules "M5=tmc2209@1" "M2=tmc5160"; }'
 
 # The comm pins of sockets no module uses: board order, the default dropped
@@ -83,7 +83,7 @@ expect_out 'comm-pin-idle "M2=high,M6=float"' \
 # `low` on a socket whose SPI bus the image opens (by name and by pins), and
 # on the Manta's 470 ohm pull-up.
 expect_refusal 'chip select asserted' \
-    cargo fw plan --board btt-octopus-v1.1-h723 --config-node 'spi-bus "s" from="main:SPI1"' \
+    cargo fw plan --board btt-octopus-v1.1-h723 --config-node 'spi-bus "s" from="main:SPI1-BUS"' \
     --config-node 'firmware { comm-pin-idle "MOTOR3=low"; }'
 expect_refusal 'chip select asserted' \
     cargo fw plan --board btt-octopus-v1.1-h723 \
@@ -203,39 +203,39 @@ expect_refusal '`steps-per-tick-limit` with `motor-groups`' \
 # The accelerometer option: only with the node, not from its declared bus
 # (no real config declares one yet).
 expect_out 'accelerometer "ADXL345"' \
-    cargo fw plan --board btt-ebb36-v1.2 --config-node 'spi-bus "accel" from="main:SPI2"' \
+    cargo fw plan --board btt-ebb36-v1.2 --config-node 'spi-bus "accel" from="main:SPI2-BUS"' \
     --config-node 'accelerometer "a" from="main:ADXL345" bus="accel"'
 expect_no_out 'accelerometer "' \
-    cargo fw plan --board btt-ebb36-v1.2 --config-node 'spi-bus "accel" from="main:SPI2"'
+    cargo fw plan --board btt-ebb36-v1.2 --config-node 'spi-bus "accel" from="main:SPI2-BUS"'
 
 # The LIS2DW12 accelerometer (ksk-bthe; build-check fixture board, no real
 # board): the chip from the board resource's kind.
 expect_out 'accelerometer "LIS2DW"' \
     cargo fw plan --board fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl \
-    --config-node 'spi-bus "accel" from="main:SPI2"' \
+    --config-node 'spi-bus "accel" from="main:SPI2-BUS"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"'
 
 # The F1's hardware SPI bus (ksk-nadl): the toolhead's SPI2, opened when
 # declared.
-expect_out 'spi-bus "SPI2"' \
+expect_out 'spi-bus "SPI2-BUS"' \
     cargo fw plan --board sovol-zero-toolhead \
-    --config-node 'spi-bus "accel" from="main:SPI2"'
+    --config-node 'spi-bus "accel" from="main:SPI2-BUS"'
 
 # The toolhead's LIS2DW12 on that SPI2 (ksk-iwoq).
 expect_out 'accelerometer "LIS2DW"' \
     cargo fw plan --board sovol-zero-toolhead \
-    --config-node 'spi-bus "accel" from="main:SPI2"' \
+    --config-node 'spi-bus "accel" from="main:SPI2-BUS"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"'
 
 # The toolhead's LDC1612 bus on I2C2 (K-553), alone and beside the
 # LIS2DW12 (both: DMA1 channels 4 and 5 shared, one sensor at a time).
-expect_out 'i2c-bus "I2C2"' \
+expect_out 'i2c-bus "I2C2-BUS"' \
     cargo fw plan --board sovol-zero-toolhead \
-    --config-node 'i2c-bus "probe" from="main:I2C2"'
-expect_out 'i2c-bus "I2C2"' \
+    --config-node 'i2c-bus "probe" from="main:I2C2-BUS"'
+expect_out 'i2c-bus "I2C2-BUS"' \
     cargo fw plan --board sovol-zero-toolhead \
-    --config-node 'i2c-bus "probe" from="main:I2C2"' \
-    --config-node 'spi-bus "accel" from="main:SPI2"' \
+    --config-node 'i2c-bus "probe" from="main:I2C2-BUS"' \
+    --config-node 'spi-bus "accel" from="main:SPI2-BUS"' \
     --config-node 'accelerometer "a" from="main:LIS2DW" bus="accel"'
 
 # The F1 USB link (ksk-pirk; build-check fixture board, no real board):
@@ -251,7 +251,7 @@ expect_refusal 'share one 512-byte packet SRAM' \
 # The I2C bus: only from an `i2c-bus` declaration (board mode declares the
 # board probe's).
 expect_no_out 'i2c-bus' cargo fw plan --board configs/boards/btt-skr-mini-e3-v3.0.board.kdl
-expect_out 'i2c-bus "LDC-I2C"' cargo fw plan --board btt-eddy-usb
+expect_out 'i2c-bus "LDC-I2C-BUS"' cargo fw plan --board btt-eddy-usb
 
 # Test config mode (fw/test-configs/): the header's checks and the
 # equivalent command; a test config refuses the flags it names itself.

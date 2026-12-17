@@ -54,7 +54,7 @@ device "toolhead" board="sovol-zero-toolhead" {
 }
 
 // The X/Y TMC5160s' SPI bus, bit-banged on the main board.
-spi-bus "drivers" from="main:DRV-SPI"
+spi-bus "drivers" from="main:DRV-SPI-BUS"
 
 // CoreXY: `a` moves x + y, `b` moves x - y (docs/config.md). The roles
 // below were confirmed by jogs on crankyfrank (2026-12-10); a mirrored Y
@@ -195,7 +195,7 @@ axis "z" {
 // kept. The bus has external pull-ups (both lines idle high with the pins floating; the
 // F103 has no internal ones on I2C pins), and the LDC1612 answers at 0x2a
 // (a bit-banged scan over SWD).
-i2c-bus "ldc-i2c" from="toolhead:I2C2" {
+i2c-bus "ldc-i2c" from="toolhead:I2C2-BUS" {
     speed-khz 400
 }
 
@@ -313,7 +313,7 @@ fan "aux" output="main:AUX-FAN"
 
 // The LIS2DW12 on the toolhead's SPI2 (the toolhead image reads it; not
 // run on hardware, hardware tests 349 to 351).
-spi-bus "accel" from="toolhead:SPI2"
+spi-bus "accel" from="toolhead:SPI2-BUS"
 accelerometer "lis2dw" from="toolhead:LIS2DW" bus="accel"
 resonance-test {
     accel "lis2dw" axes="x y"

@@ -7,4 +7,4 @@
 test-build board="btt-manta-m8p-v2.0" {
     clippy
 }
-spi-bus "d" from="main:MOT-SPI"
+spi-bus "d" from="main:MOT-SPI-BUS"

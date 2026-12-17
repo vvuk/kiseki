@@ -162,7 +162,7 @@ ks-printer check --config configs/printers/ender3-skr-mini-test-fixture.kdl
 ```text
 printer configs/printers/ender3-skr-mini-test-fixture.kdl: Cartesian kinematics, max velocity 200 mm/s, max accel 2000 mm/s^2
   machine: release drivers after 600 s Faulted, no idle release, real-time relay priority requested
-  device main: board btt-skr-mini-e3-v3.0 (hash fbf2727d8f331277), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s, image build hash 015c094438d244a6
+  device main: board btt-skr-mini-e3-v3.0 (hash 5177c7892f5dcbef), link usb (USB device `replace-with-your-id`), host-loss timeout 5 s, image build hash 015c094417ce0e64
     board file: configs/printers/../boards/btt-skr-mini-e3-v3.0.board.kdl
   stepper stepper-x (x): main:X (motor 0), 80.000 usteps/mm, TMC2209 0.58 A
   ...

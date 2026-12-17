@@ -7,4 +7,4 @@
 test-build board="sovol-zero-toolhead" {
     clippy
 }
-spi-bus "s" from="main:SPI2"
+spi-bus "s" from="main:SPI2-BUS"
