@@ -150,6 +150,7 @@ lists them.
 | `--sim-start X,Y,Z` | Where the simulated toolhead is before homing, in mm. |
 | `--sim-bed-tilt C,BX,BY` | Tilt the simulated bed: an offset C in mm, and slopes BX and BY. |
 | `--sim-bed-surface BOWL,TWIST,BUMPS` | Shape the simulated bed, in mm. |
+| `--sim-firmware-mismatch DEVICE` | The simulated device `DEVICE` runs firmware that was not built for the config: it reports another build hash, and the bring-up refuses it as it would a real board. Repeatable. For trying the Setup page's Firmware tab. A name that is not a device of the config is refused at start, or, when the config does not load then, by each bring-up. |
 | `--sim-pty`, `--sim-scale S` | With `--sim-realtime`: put each simulated device on a pseudo-terminal; run simulated time at S times real time. |
 | `--unknown POLICY` | What to do with unknown G-code: `harmless` (the default: skip the harmless ones, refuse the rest), `error`, `warn` (skip all; unsafe on a real printer) or `ignore=M201,...`. See [Supported G-code](11-supported-gcode.md). |
 | `--stop-at-corners` | Stop at every junction: lookahead off. |

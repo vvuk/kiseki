@@ -1061,6 +1061,7 @@ the daemon's options, grouped.
 | `--require-token` | Require the password or an API token on a loopback port too. | only off loopback |
 | `--disable-web-auth` | Require no login on any address, and allow pages from any origin. The port then stays on this computer unless `--listen` says otherwise. Not with `--require-token` or `--no-listen`. | off |
 | `--static DIR` | The built web pages. | `web/dist`, if found |
+| `--fw-tool PATH` | The `ks-fw` the daemon runs for the firmware build request and the images upload ([Through the daemon](05-flashing.md#through-the-daemon)). In a checkout, give `target/debug/ks-fw` after `cargo build --bin ks-fw`. | the `ks-fw` beside `ks-printer` in a release package; none in a checkout |
 | `--no-telemetry` | No telemetry, and no feed for the web interface's Monitor tab. | telemetry on |
 | `--telemetry-history-mb N` | Memory for the monitor's history, in MB, 4 to 1024. Not with `--no-telemetry` or `--no-listen`. | 32 |
 | `--data DIR` | The [data directory](01-getting-started.md#the-data-directory): print files in `DIR/files/`, shared by every printer; this printer's tokens, emergency-stop latch and job journal in `DIR/state/<printer>/`. | `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else `~/.local/share/kiseki` |

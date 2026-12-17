@@ -1724,6 +1724,7 @@ slowest kind measured).
 | `setup.edit` | applies edits to KDL text and answers the new text |
 | `setup.schema` | the schema of printer configs or board files (below, "The schema") |
 | `setup.board_resources` | what a printer config can name on a board: its MCU and links, stepper sockets with their drivers, heaters, fans, thermistors, inputs, outputs, LEDs, buses, headers |
+| `setup.firmware.status` | per device of the config file on disk: board, chip, resolved bootloader, link, the flash methods (`ks-fw`'s choice first, then the alternatives), the build hash the config implies with the derived options, the build hash the device reported when last brought up (`running`, from the running session or from a bring-up refused for that device) and whether it `matches` (and `mismatch_allowed` when the session came up with another build under `--allow-firmware-mismatch`), whether an image for the build is saved, and a CAN device's interface and bit rate; and whether the daemon has a `ks-fw` (`--fw-tool`, or a release package's), the daemon's search directories, the release and its saved-image directory, the daemon's data directory (`KISEKI_DATA` for a hand-run `ks-fw`), and whether this computer looks able to build (`cargo` on the `PATH`, the firmware sources present). A config that does not load gives no devices and its first error. |
 
 **Writes.** A write carries the text and `base_hash`, the hash of the
 text the edit started from (`null` for a new file). When the file on

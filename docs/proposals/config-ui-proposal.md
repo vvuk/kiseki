@@ -689,6 +689,38 @@ Parallel work:
   `SchemaNode.open` is not used (a plugin's settings show as plain nodes
   in the tree).
 
+**S5a (firmware status).**
+
+- `setup.firmware.status` is a `SetupCall` answered in
+  `kiseki-printer/src/setup_firmware.rs`; its types are
+  `kiseki_api::setup_firmware` (`FirmwareStatus`, `FwDevice`,
+  `FlashMethod`). Differences from §10: no `job` (S5b); `FwDevice` has
+  `methods` (each `{id, auto}`, `ks-fw`'s choice first, then the
+  alternatives of `05-flashing.md`) and `no_method` in place of one
+  `method`, plus `board_file`, `transport`, `options`, `unbuildable`,
+  `why`, `saved_path`, `imported`, `can_interface` and `can_bitrate` (a
+  CAN device's, from the config) and `mismatch_allowed` (a session that
+  came up with `--allow-firmware-mismatch`); the result also carries the
+  config's kind and first error, the daemon's search directories,
+  `fw_tool` as a path with `fw_tool_from`, `package`, `release`,
+  `saved_dir`, `data_dir` (the daemon's data directory, which the page's
+  commands name as `KISEKI_DATA` in a release package), `toolchain_note`,
+  `sim` and `session`. The page writes the hand-flashing commands from
+  the method ids, and the heater step of "Before you flash" per method.
+- A refused bring-up's record is what the last bring-up saw: a retry
+  that fails for another reason (the board gone) clears it.
+- The page polls the status 5 s after each answer, one call at a time,
+  and not while the browser tab is hidden or the link is down.
+- `DeviceState.firmware` is not added: the running build hash is in the
+  machine's `DeviceStatus.build_hash` and a refused bring-up's
+  `BoardMismatch` is kept by the daemon; both reach the page only through
+  `setup.firmware.status`.
+- `serve --fw-tool PATH` as proposed; `--sim-firmware-mismatch DEVICE`
+  (new) makes a simulated device report another build hash.
+- Saved images are found by file name in the current release's
+  directory only; the key is not compared. The toolchain is a look
+  (`cargo` on the `PATH`, firmware sources present), not S5c's probe.
+
 ## Decisions needed from the user
 
 1. **Where Setup lives.** (a) a second Vite entry at `/setup/` sharing

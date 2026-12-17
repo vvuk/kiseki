@@ -1044,6 +1044,13 @@ at the printer uses an image only when its key matches the config
 exactly. `flash` shows the token that uploaded it, as
 `daemon token NAME from ADDRESS`, or `daemon token (password) ...`.
 
+The Setup page's Firmware tab offers the same two zips as buttons, and
+shows per device which build the config needs and whether an image for
+it is saved ([Setup](07-web-interface.md#firmware)). A daemon run from a
+checkout has no `ks-fw` beside it; `ks-printer serve --fw-tool
+target/debug/ks-fw` names one, which makes the request but stores no
+images.
+
 The daemon serves this on two HTTP paths, which take the same password
 or token as the rest of the API. They, and the answers they give, are
 described in [`fw/README.md`](../../fw/README.md) for anyone who wants to

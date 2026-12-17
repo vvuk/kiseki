@@ -661,6 +661,54 @@ The draft is kept in the browser tab until it is saved, also over a
 reload. Leaving the file or the page with unsaved changes asks first.
 Templates and shipped boards open read only; make a copy to change one.
 
-The **Firmware** tab is not built yet; building and flashing are in
-[Building firmware](04-building-firmware.md) and
-[Flashing](05-flashing.md).
+### Firmware
+
+The **Firmware** tab lists each device of the config file as it is on
+disk, with its board and chip, the flash method `ks-fw` chooses for it,
+and the build the config needs: the build hash and the firmware options
+the config derives (**How to flash** lists them all, with where each
+comes from). Two columns say how the device stands:
+
+* **runs**: **matches** when the device reported this build when it was
+  last brought up; **other build** when it reported another one, with the
+  hash it runs. That is a board the daemon refused to bring up because
+  its image was not built for the config; a config file changed since it
+  was applied; or a board brought up anyway because the daemon was
+  started with `--allow-firmware-mismatch`, where applying the config
+  changes nothing and only a flash does. **not known** when the last
+  bring-up did not reach the device, or none ran: a board refused once
+  and then not found again is not known. A simulated device reports the build its config
+  needs, so it always matches, unless the daemon was started with
+  `--sim-firmware-mismatch` for it.
+* **image**: **saved** when an image for this build is in the release's
+  saved images (`firmware-builds/`), with when it was imported. `ks-fw
+  flash` still compares the image's full key before it uses it. A
+  checkout keeps no saved images, and the column stays empty.
+
+The header says whether the daemon has a `ks-fw` to run and whether this
+computer looks able to build firmware: `cargo` on the daemon's `PATH`
+and the firmware sources present. **Download build request (zip)** and
+**Upload images (zip)** are the zips of
+[Building on another machine](05-flashing.md#building-on-another-machine):
+the request holds what every device's image needs, and an images zip is
+checked and stored by `ks-fw import`, which says per image whether it
+was stored or refused, and why. Both need a `ks-fw` the daemon can run:
+the one beside it in a release package, or one named with `ks-printer
+serve --fw-tool PATH`. A `ks-fw` from a checkout makes the request but
+refuses to store images, since a checkout keeps none.
+
+The page does not flash yet. **How to flash** shows, for each method the
+board has, what it needs and the command for flashing that device by
+hand at the printer's computer, as in [Flashing](05-flashing.md): the
+config file and the daemon's search directories are filled in, and in a
+checkout the command is `cargo fw flash`. In a release package the
+command starts with `KISEKI_DATA=<the daemon's data directory>`, so that
+`ks-fw` finds the saved images the page shows even when the daemon runs
+with `--data` or as another user; run it as a user who can read that
+directory. For a CAN board the interface and bit rate are the config's.
+**Before you flash** says what the method does to the board's heaters:
+Katapult and the RP2040 ROM bootloader turn them off as the board
+resets, while a debug probe leaves the heater outputs as they are, so
+turn the heaters off first. `ks-fw` refuses a board the daemon owns, so stop the daemon
+for the flash and start it again afterwards. A device whose image cannot
+be built (its row says **cannot build**) has no **How to flash**.
