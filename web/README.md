@@ -798,6 +798,65 @@ visible (`src/lib/control/Macros.svelte`: a form for the parameters, run
 as a `gcode.run` line built by `macroLine`) and a download link per file
 (`GET /api/files/NAME`; the login cookie goes with it).
 
+## Setup (`/setup/`)
+
+A second page, its own entry (`setup/index.html`, `src/setup/main.ts`,
+built to `dist/setup/`), edits the config files
+(`docs/proposals/config-ui-proposal.md`; user guide chapter 7, "Setup").
+It shares the login (`src/lib/auth.svelte.ts`), the theme and the API
+client with the printer page, and keeps everything else under
+`src/setup/`. The printer page links to it from the top bar and from the
+config-error banner.
+
+- **The API** (`api.ts`, types in `types.ts`): the `setup.*` methods of
+  the proposal's section 10 over one `ApiClient`, behind the `SetupApi`
+  interface. `SetupError` carries the code and the error's `data` (a
+  conflict's `{text, hash}`, a refused write's `{diagnostics}`);
+  `ApiFailure` carries `data` for this. A daemon that answers
+  `unknown-method` is reported as one that does not offer Setup.
+- **The draft** (`draft.svelte.ts`): one per open file. The text is the
+  truth; the outline (`setup.outline`, 150 ms after a change) gives the
+  tree and the form, and `setup.validate` (400 ms, newest answer wins)
+  the diagnostics. Tree and form changes are `setup.edit` calls that
+  return new text. The draft is kept in `sessionStorage` with the hash
+  it was read at. Spans are UTF-8 byte offsets and columns count
+  characters; `text.ts` converts them to the editor's UTF-16.
+- **Tree and form** (`tree.ts`, `form.ts`, pure): rows, folding and
+  diagnostic placement; a node's fields from its schema entry, typed
+  inputs, and the edits a field sends. A value of several numbers, a
+  `many` argument and entries the schema lacks are edited as raw KDL.
+- **Saving** (`save.ts`): the questions (errors, applying over a
+  session, a conflict) and their order, apart from the UI.
+- **UI** (`App.svelte`, `ui/`): Home, the board list, new printer and
+  new board, and `Editor.svelte` with `Tree`, `NodeForm`, `AddMenu`,
+  `RawEditor` (CodeMirror 6, `kdl-lang.ts` highlighting) and the
+  dialogs (native `<dialog>`). Routes are hash routes (`nav.svelte.ts`):
+  `#/`, `#/boards`, `#/firmware`, `#/file/<id>`, `#/board/<id>`. Leaving
+  a changed draft asks first (`ask.svelte.ts`). Further editor views go
+  beside Tree and Raw KDL in the editor's toolbar.
+- **The mock daemon** (`mock/`, dev builds only, never in `dist`):
+  `npm run dev`, then `http://localhost:5173/setup/?mock=ok`. The
+  scenarios are `?mock=missing`, `empty`, `errors` (the Ender 3 config
+  with a wrong motor socket and an axis taken out) and `ok`;
+  `&summary=printing` refuses applying as a running session would;
+  `&fast` answers without delay. It holds the files in memory, seeded
+  from `configs/` (`virtual:setup-mock-files` in `vite.config.ts`), and
+  answers `setup.*` in TypeScript: its own KDL reader and editor
+  (`mock/kdl.ts`), a checker with a few of the daemon's rules
+  (`mock/validate.ts`), and the daemon's schema and one board's
+  resources saved as JSON (`mock/fixtures/`). It is a stand-in for
+  working on the page, not a reference for the daemon's behaviour.
+  `globalThis.kisekiSetupMock.touch(id)` changes a file behind the page
+  (a conflict).
+- **Tests**: `npm test` runs `src/setup/**/*.test.ts` (the client, the
+  draft, the save flow, tree and form, the mock). With the dev server
+  running, `node scripts/setup-check.mjs http://localhost:5173/setup/`
+  drives the page in Chromium against the mock (new printer, add and
+  edit, errors, a draft that does not parse, the leave guard, save and
+  apply, a conflict, backups, a new board, the keyboard), and
+  `node scripts/setup-shots.mjs URL DIR` takes screenshots of the main
+  screens in both schemes at three widths.
+
 ## Build (what `ks-printer` and its `replay` serve)
 
 ```sh

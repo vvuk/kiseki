@@ -4,7 +4,8 @@
 printer's state and controls, charts of its telemetry and the guided
 calibrations, in any browser. This chapter describes the screen, the
 emergency stop, the three tabs Kiseki ships, how to arrange your own,
-and the interface on a phone. It assumes a running daemon
+the interface on a phone, and Setup, the page that edits the config
+files. It assumes a running daemon
 ([Running Kiseki](06-running-kiseki.md#starting)).
 
 The pictures show a simulated Ender 3. Some are in the light colour
@@ -48,7 +49,8 @@ Every tab has the same frame. **The top bar** shows, from the left:
   fault. Click it for the Machine panel's actions;
 * a chip for each heater, `now / target`. Click one to set its target;
 * the devices whose link works;
-* **Edit layout**; the colour-scheme button, labelled **Auto**,
+* **Edit layout**; **Setup**, which opens the config editor
+  ([Setup](#setup-the-config-editor)); the colour-scheme button, labelled **Auto**,
   **Paper** or **Graphite**, which opens the settings menu; and
   **Log out** when you are logged in;
 * the **EMERGENCY STOP**.
@@ -64,7 +66,8 @@ tab), `#/monitor` and `#/calibrate`.
 
 **Banners** appear under the top bar when something needs your
 attention: a lost connection, a fault with its reason (and a **Recover**
-button), errors in the config, and requests that failed. A failed
+button), errors in the config (with **Fix in Setup**), and requests that
+failed. A failed
 request is reported in one of three words:
 
 | word | meaning |
@@ -452,3 +455,98 @@ page cannot know beforehand: allow it only for a camera you trust. That
 choice is kept in this browser and never in a layout file, and an
 exported layout leaves out a user name and password written in the
 camera's address.
+
+## Setup: the config editor
+
+**Setup**, at `http://<printer>:8780/setup/`, edits the printer's config
+files in the browser: the printer config, the files it includes, and
+your own board files. It uses the same login and colour scheme as the
+printer page; **Printer page** at its top right goes back. The page
+says it at the top: **it writes your config files**. Nothing changes on
+the printer until you save, and a saved file is only used once you
+apply it.
+
+Setup also defines a printer from nothing. `ks-printer serve` with an
+empty config file, or with none at all (it then takes
+`~/.config/kiseki/printer.kdl` and creates it on the first save), comes
+up without driving anything and serves the page; the first config you
+save and apply brings the printer up. With `--sim` the printer you
+define runs on the simulator.
+
+### Home
+
+**Home** shows the state of the config: none yet, empty, with errors
+(each with its file and line) or loaded. Below it are the files:
+
+* **Printer config**, `printer.kdl` in the config directory, and the
+  files it includes;
+* **Templates**, the printer configs Kiseki ships (read only). **Use**
+  starts a new printer from one, either as a copy or as a short file that
+  includes the template and adds your changes;
+* **Boards**, the board files Kiseki ships and your own. **New board**
+  makes one of yours in `boards/` beside the config: a copy of a shipped
+  board or a blank file. (A file *based on* a shipped board, naming only
+  what differs, is not offered yet: a board of yours cannot build on a
+  shipped one.) A board id is lower case letters, digits, `-` and `.`.
+
+With no printer defined, the page offers to start one: blank (a device
+and its board, nothing else), from a template, or from a `.kdl` file you
+import. A new file opens in the editor as a draft and is written only
+when you save it.
+
+### The editor
+
+![Setup's editor on a wide screen: the tree of the printer config on the left with error marks, the selected stepper's form in the middle with an unknown socket marked on its motor field, and the raw KDL on the right.](images/setup-editor.png)
+
+*The editor on a wide screen.*
+
+A file opens in three views of one draft:
+
+* **the tree**, the file's nodes. A red or amber dot marks a node with
+  an error or warning, also on a folded parent. The arrow keys move,
+  Left and Right fold, Enter selects;
+* **the form** of the selected node: a field for each argument,
+  property and setting the node takes, with its unit, default and help.
+  A change is written when you leave the field or press Enter. Empty
+  removes an optional setting. A setting of several numbers
+  (`xy-position 117.5 117.5`) is one field; entries the format does not
+  know are shown as raw KDL. **Add child** lists what may go inside the
+  node, **Duplicate**, the arrows and **Remove** act on it;
+* **the raw KDL**, the text itself, with the same marks.
+
+On a wide screen all three are side by side; narrower, **Tree** and
+**Raw KDL** switch between the tree with its form and the text; on a
+phone the form follows the tree. Changes from the tree and the form are
+made by the daemon, which keeps your comments and layout.
+
+Every change is checked by the daemon a moment after you stop typing.
+The toolbar counts the errors and warnings, the list under the editor
+gives each one with its line (choose one to go there), and the tree, the
+form fields and the text are marked. **Loads** means the file would load
+as it is.
+
+While the text does not parse (an unclosed brace, a stray quote) the
+tree and the form are turned off and say why, with a button to the
+place in the raw view. Fix the text and they come back.
+
+### Saving
+
+* **Save** writes the file. A file with errors is written only after
+  you confirm. The previous text is kept as a backup.
+* **Save and apply** writes it and has the printer load it. If a job is
+  running, the page first asks: applying ends the session and stops the
+  job. A file with errors is saved but not applied.
+* **Revert** drops the draft and reads the file again.
+* **Backups** lists the earlier versions, shows how each differs from
+  the draft, and loads one into the draft.
+
+If the file changed on the printer since you opened it, saving shows
+both texts and asks: write yours over it, load theirs, or cancel.
+
+The draft is kept in the browser tab until it is saved, also over a
+reload. Leaving the file or the page with unsaved changes asks first.
+Templates and shipped boards open read only; make a copy to change one.
+
+The **Firmware** tab is not built yet; building and flashing are in
+[Building firmware](04-building-firmware.md) and
+[Flashing](05-flashing.md).
