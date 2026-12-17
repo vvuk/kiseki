@@ -1,50 +1,67 @@
 # 10. Other commands
 
-`ks-printer` can also run a single command and exit, without staying
-up as a service. This is useful for checking a config, for scripts and for
-experiments on the simulator. This chapter covers those one-shot commands
-and `ks-printer replay`; the terminal monitor is `ks monitor`.
+`ks-printer` does more than run the daemon. It can check a config, run
+G-code or print a file and then exit, manage the API tokens, and play
+back a recording of the printer's statistics. This chapter describes
+those commands, and `ks monitor`, which shows the statistics live. Read
+[Running Kiseki](06-running-kiseki.md) first: the one-shot commands
+behave like the daemon in most things, and this chapter describes only
+where they differ.
+
+```text
+ks-printer check  [--config FILE] [OPTIONS]
+ks-printer run    [--config FILE] [OPTIONS] FILE
+ks-printer exec   [--config FILE] [OPTIONS] LINE...
+ks-printer exec   [--config FILE] [OPTIONS] --file FILE [--stats]
+ks-printer token  add|list|remove [--config FILE] [--data DIR] [NAME]
+ks-printer replay [OPTIONS] FILE
+```
 
 ## One-shot commands
 
-```text
-ks-printer check --config CONFIG [OPTIONS]
-ks-printer run --config CONFIG [OPTIONS] FILE
-ks-printer exec --config CONFIG [OPTIONS] LINE...
-ks-printer exec --config CONFIG [OPTIONS] --file FILE [--stats]
-```
+A *one-shot command* starts the same core as the daemon, does one thing
+and exits. It is useful for checking a config, in scripts, and for
+experiments on the simulator.
 
 | command | does |
 |---|---|
-| `check` | Loads and validates the config and prints a summary. Opens no device. With `--effective` it prints the merged config instead (see below). |
-| `run FILE` | Prints FILE as a job, with progress, pause, resume and cancel. `print` is another name for it. |
-| `exec LINE...` | Runs console lines in order, one per argument; `-` reads them from stdin. Stops at the first line that fails. |
-| `exec --file FILE [--stats]` | Runs the file's lines as console G-code, with lookahead across them and no job. `--stats` adds motion statistics. |
+| `check` | Loads and checks the config and prints a summary, or its errors. Opens no device. With `--effective` it prints the merged config instead. |
+| `run FILE` | Prints FILE as a job, with progress, and with pause, resume and cancel. `print` is another name for it. |
+| `exec LINE...` | Runs console lines in order, one per argument; `-` reads them from standard input. Stops at the first line that fails. |
+| `exec --file FILE [--stats]` | Runs the file's lines as console G-code, with lookahead across them and no job; `-` reads standard input. `--stats` adds motion statistics. |
 
-Except for `check`, each command brings the printer up, does its work and
-shuts the printer down: every device is halted, heaters are turned off and
-the **motors are released**.
+Every command but `check` brings the printer up, does its work and shuts
+the printer down: every board is halted, the heaters are turned off and
+the motors are released. As on the console, `exec` lines do not enable
+the motors, so start with `M17`.
 
-As on the console, `exec` lines do not enable the motors. Start with
-`M17`.
+Unless you give `--socket` or `--listen`, a one-shot command opens no
+socket, and no client can reach it. Unless you give `--data`, it uses a
+temporary data directory of its own, removed when it exits.
 
-On a terminal, `exec` shows the number of lines processed (`250 lines`) on
-stderr, redrawn on one line every 100 lines and once more at the end when
-at least 100 ran. It is wiped before any other output and not shown with
-`--quiet`.
+On real boards, a one-shot command needs the boards for itself. If a
+running daemon owns them, the command is refused: use `ks` instead. It is
+also refused, with exit code 3, while the daemon's emergency stop is
+latched. Start the daemon and run `ks recover` first.
 
-On real devices a one-shot command needs the boards for itself. If a
-running `ks-printer` owns them, the command is refused; use
-`ks` instead. It is also refused (exit code 3) while an emergency
-stop is latched: start `ks-printer` and run `ks recover`
-first.
+On a terminal, `exec` shows on standard error how many lines it has run
+(`250 lines`), redrawn every 100 lines and once more at the end when at
+least 100 ran. The count is erased before any other output, and not
+shown with `--quiet`.
 
-### `check --effective`
+### Checking a config
 
-A config built from includes is hard to read in pieces. `ks-printer
-check --effective` prints it as one file: the includes merged, `remove`
-lines applied, one node per line with a comment naming the file and line
-that wrote it (and each value on it that was written elsewhere). Values
+`ks-printer check` loads the config with everything it includes and
+checks it, as the daemon would, then prints a summary. It exits 0 when
+the config loads and 1 when it does not. Without `--sim`, it also refuses
+what a real start refuses before opening anything: something the config
+describes for which no firmware can be built. With `--sim`, it checks the
+config as the simulator loads it.
+
+A config built from includes is hard to read in pieces. `ks-printer check
+--effective` prints it as one file: the includes merged, `remove` lines
+applied, one node per line with a comment naming the file and line that
+wrote it, and each value on the line that was written elsewhere. Values
 set in your file and values kept from the included one are then easy to
 tell apart.
 
@@ -54,67 +71,20 @@ device "toolhead" board="sovol-zero-toolhead" {  // ../printers/sovol-zero.kdl:5
 }
 ```
 
-* The merged config goes to standard output, nothing else; the check's
-  warnings and errors go to standard error, and the exit code is the
-  check's: 1 when the config does not load, or (without `--sim`) when a
-  real start refuses it. A config whose files do not
-  merge (a syntax error, a `remove` of something that is not there)
-  prints only the errors.
+* The merged config goes to standard output, and nothing else does. The
+  check's warnings and errors go to standard error, and the exit code is
+  the check's. A config whose files do not merge, because of a syntax
+  error or a `remove` of something that is not there, prints only the
+  errors.
 * The output is valid KDL that loads to the same printer when saved beside
-  the original config: boards are looked for from there, and a relative
-  path written in an included file in another directory (a plugin's
-  `path=`, a macro's `gcode file=`) is rewritten relative to it, with a
-  comment saying so. The saved data (`<printer>.saved-data.kdl`) is
-  merged in as the last layer, so the text already holds the calibrations.
+  the original config. Boards are looked for from there. A relative path
+  written in an included file in another directory, such as a plugin's
+  `path=` or a macro's `gcode file=`, is rewritten relative to the
+  original config, with a comment saying so.
+* The saved data (`<printer>.saved-data.kdl`) is merged in as the last
+  layer, so the output already holds the calibrations.
 * `ks-device board check --effective FILE` prints a board file with its
   `based-on` chain merged the same way.
-
-### Options
-
-`--config` may be left out when `$KISEKI_CONFIG` or the XDG file names the
-printer config ([Running Kiseki](06-running-kiseki.md), "Which printer
-config").
-
-The command comes first, then options (`--config CONFIG` among them,
-before or after the command) and the command's own arguments in any order:
-`ks-printer run --config CONFIG --sim FILE`. `ks-printer run --help` lists them. `check` takes only
-`--board-dir`, `--include-dir` and `--sim`.
-
-| option | meaning |
-|---|---|
-| `--sim` | Simulate the config's devices. |
-| `--sim-pace N` | With `--sim`: run at N times real time. Without it a one-shot command runs as fast as possible. |
-| `--sim-realtime` | With `--sim`: run on the real clock. |
-| `--sim-seed N` | The simulation's random seed (link jitter, bed bumps). |
-| `--sim-start X,Y,Z` | Where the simulated toolhead is before homing. |
-| `--sim-bed-tilt C,BX,BY`, `--sim-bed-surface BOWL,TWIST,BUMPS` | An uneven simulated bed. |
-| `--sim-pty`, `--sim-scale S` | With `--sim --sim-realtime`: put the simulated devices on ptys; run simulated time at S times real time. |
-| `--unknown POLICY` | What to do with unknown G-code: `harmless` (default), `error`, `warn` or `ignore=M201,...`. See [Supported G-code](11-supported-gcode.md#everything-else-the-unknown-command-policy). |
-| `--stop-at-corners` | Turn lookahead off. |
-| `--merge-tolerance U` | The segment merge tolerance in microsteps, 0 to 1. |
-| `--allow-firmware-mismatch` | Bring the printer up although a device's firmware was not built for this config (other options, board, link or CPU), with a warning per device. Command line only, in every mode. For tests. |
-| `--force-can-reset` | Reset CAN node ids although another host seems to be active, and do not wait for the devices' previous host to time out. Needed after a restart, reconnect or reload when a CAN device has `host-loss-timeout "off"`. |
-| `--board-dir DIR`, `--include-dir DIR` | Extra search directories; repeatable. |
-| `--no-rt` | Do not ask for real-time thread priority. |
-| `--telemetry` | Serve the monitor feed on the `--listen` port; see [below](#telemetry-and-the-monitor). |
-| `--quiet` | Print only errors and the final line. |
-| `--socket PATH`, `--listen ADDR[:PORT]` | Listen for clients (a bare IP address uses port 8780), so that `ks --socket PATH` can watch or cancel the run. |
-| `--data DIR` | The [data directory](01-getting-started.md#the-data-directory) (print files in `DIR/files/`, this printer's state in `DIR/state/<printer>/`). The default is a temporary one that is removed at exit; on real devices the daemon's emergency-stop latch is still read from the default data directory. |
-
-### Exit codes and signals
-
-| code | meaning |
-|---|---|
-| 0 | Done: the job finished, every line succeeded, or the config loads. |
-| 1 | A line or the job failed, the machine faulted, `check` found errors, or the file cannot be read. |
-| 2 | The job was cancelled. |
-| 3 | Not ready: a config error, a missing device, a failed bring-up, a latched emergency stop, or a board owned by another process. |
-| 64 | Usage error. |
-| 70 | An internal error; the machine was halted. |
-| 130 | Ctrl-C or SIGTERM: the job was cancelled, or the line was aborted. |
-| 131 | A second Ctrl-C or SIGTERM: emergency stop. Also when a second stop comes during or after the shutdown and was counted: its halt then reaches devices already halted. |
-
-SIGUSR1 is an emergency stop.
 
 ### Running a G-code file
 
@@ -130,11 +100,10 @@ motion: 9 moves (9 queued), 1 dwells, 1 runs, 1 full stops inside runs; 689.6 mm
   device main: 67 segments (4/s), 871 B (58 B/s), 176 classic CAN frames (12/s, plus one ack frame per segment back)
 ```
 
-`least queued motion` is the smallest amount of motion a device had in its
-queue during the run. It should stay above 100 ms.
-
-If the run set heater targets, `--stats` also reports how well each heater
-held its target. `data/test-data/heat.gcode` is an example.
+`least queued motion` is the smallest amount of motion a device had in
+its queue during the run. It should stay above 100 ms. If the run set
+heater targets, `--stats` also reports how closely each heater held its
+target; `data/test-data/heat.gcode` is an example.
 
 ### Running a print job
 
@@ -148,26 +117,101 @@ done 100.0% line 58/58 layer 2 0:03:38 left ~0:00:00 hotend 199/200 bed 60/60
 job done: 58 lines of 58, 0:03:38 elapsed (0:00:00 paused); machine configured
 ```
 
-On a terminal the progress is one live line, and the keys `p`, `r` and `c`
-pause, resume and cancel. Otherwise a line is printed every 10 s of
-machine time. A simulated run in virtual time is too fast for the keys;
-add `--sim-pace 1`.
+On a terminal the progress is one live line, and the keys `p`, `r` and
+`c` pause, resume and cancel. Otherwise a line is printed every 10 s of
+machine time. A simulated run goes too fast for the keys; add
+`--sim-pace 1` to run it at real time. Pause, cancel and the end of a job
+behave as in the daemon
+([Pause, cancel and how a job ends](06-running-kiseki.md#pause-cancel-and-how-a-job-ends)).
 
-Pause, cancel and the end states of a job behave as described in
-[Running Kiseki](06-running-kiseki.md#pause-cancel-and-how-a-job-ends).
-
-For the large `data/test-data/test-print.gcode` (23 000 lines) use a
+For the large `data/test-data/test-print.gcode`, 23 000 lines, use a
 release build.
+
+### Options
+
+`--config` may be left out when `$KISEKI_CONFIG` or the XDG file names the
+printer config ([Running Kiseki](06-running-kiseki.md), "Which printer
+config"). It may stand before or after the command. The command's other
+options and arguments may come in any order:
+`ks-printer run --config CONFIG --sim FILE`. `ks-printer run --help`
+lists them.
+
+`check` takes only `--board-dir`, `--include-dir`, `--sim` and
+`--effective`. `run` and `exec` take all of these:
+
+| option | meaning |
+|---|---|
+| `--sim` | Simulate the config's boards. |
+| `--sim-pace N` | Run simulated time at N times real time. Without it a one-shot command runs as fast as the computer allows. |
+| `--sim-realtime` | Run the simulator on the real clock. Unlike `--sim-pace 1`, the run is not repeatable. |
+| `--sim-seed N` | The simulation's random seed, for link jitter and bed bumps. The same seed gives the same run. Default 1. |
+| `--sim-start X,Y,Z` | Where the simulated toolhead is before homing, in mm. |
+| `--sim-bed-tilt C,BX,BY` | Tilt the simulated bed: an offset C in mm, and slopes BX and BY. |
+| `--sim-bed-surface BOWL,TWIST,BUMPS` | Shape the simulated bed, in mm. |
+| `--sim-pty`, `--sim-scale S` | With `--sim-realtime`: put each simulated device on a pseudo-terminal; run simulated time at S times real time. |
+| `--unknown POLICY` | What to do with unknown G-code: `harmless` (the default: skip the harmless ones, refuse the rest), `error`, `warn` (skip all; unsafe on a real printer) or `ignore=M201,...`. See [Supported G-code](11-supported-gcode.md). |
+| `--stop-at-corners` | Stop at every junction: lookahead off. |
+| `--merge-tolerance U` | The segment merge tolerance of every motor, in microsteps, 0 to 1. Default: each device's `merge-tolerance` in the config. |
+| `--allow-firmware-mismatch` | Bring a device up although its firmware was not built for this config (other options, board, link or chip), with a warning for each. For development. |
+| `--force-can-reset` | Reset the CAN node ids although another host seems active, and do not wait for the boards' previous host to time out. Needed after a restart when a CAN device has `host-loss-timeout "off"`. Not with `--sim`. |
+| `--board-dir DIR`, `--include-dir DIR` | Further search directories. Repeatable. |
+| `--no-rt` | Do not ask for real-time thread priority. |
+| `--socket PATH` | Serve the API on this Unix socket while the command runs, so that `ks --socket PATH` can watch or cancel it. |
+| `--listen ADDR[:PORT]` | Serve the API on this TCP address while the command runs. A bare IP address uses port 8780. |
+| `--telemetry` | Serve the monitor's feed on the `--listen` port, for `ks monitor`. Needs `--listen`. |
+| `--data DIR` | The [data directory](01-getting-started.md#the-data-directory). The default is a temporary one, removed at exit, with no latch and no job journal. On real boards the daemon's emergency-stop latch is still read from the default data directory. |
+| `--quiet` | Print only errors and the final line. |
+
+The daemon takes the same simulator and machine options
+([Options of ks-printer serve](06-running-kiseki.md#options-of-ks-printer-serve)).
+
+### Exit codes and signals
+
+| code | meaning |
+|---|---|
+| 0 | Done: the job finished, every line succeeded, or the config loads. |
+| 1 | A line or the job failed, the printer faulted (an emergency stop included), `check` found errors, or the file cannot be read. |
+| 2 | The job was cancelled, by a key or by another client. |
+| 3 | Not ready: a config error, a missing device, a failed bring-up, a latched emergency stop, or a board owned by another program. |
+| 64 | Usage error. |
+| 70 | An internal error. The printer was halted. |
+| 130 | A first Ctrl-C or SIGTERM: the job was cancelled, or the queue was cleared and the running line aborted. |
+| 131 | A second Ctrl-C or SIGTERM: an emergency stop. When the second signal came during the shutdown, the boards were already halted. |
+
+SIGUSR1 is an emergency stop, and the command then exits 1. A third
+Ctrl-C or SIGTERM exits at once, with 131. SIGHUP is ignored: a one-shot
+command does not reload its config.
+
+## API tokens
+
+`ks-printer token` adds, lists and removes the API tokens that let a
+client log in to the daemon's TCP port. It works whether or not the
+daemon runs, and does not load the config: it only takes the config
+file's name, which names the printer.
+
+```sh
+ks-printer token add --config printer.kdl laptop    # prints the token, once
+ks-printer token list --config printer.kdl          # the names only
+ks-printer token remove --config printer.kdl laptop
+```
+
+`--data DIR` names the data directory that holds the tokens. A running
+daemon sees a change within a second, and closes the connections of a
+removed token. [Access](06-running-kiseki.md#access) explains when a
+token is needed, where the file is, and how a client sends a token.
 
 ## Telemetry and the monitor
 
-The daemon serves its live statistics (motion, the links, the devices) by
-itself, on its TCP port: to the web Monitor page
-([Running Kiseki](06-running-kiseki.md#the-web-pages)) and to
-`ks monitor`. A one-shot has the same feed with `--telemetry` and
-`--listen ADDR:PORT` (`--telemetry` alone is refused: nothing would read
-it); there is no separate telemetry socket and no `kiseki-monitor`
-program any more.
+The daemon keeps live statistics of the printer: the motion, the queues
+on each device, the links and the clocks. It serves them on its TCP port,
+to the web interface's **Monitor** tab
+([The Monitor tab](07-web-interface.md#the-monitor-tab)) and to `ks
+monitor` in a terminal. Telemetry is on by default. `--no-telemetry`
+turns it off, and a daemon started with `--no-listen` has no port to
+serve it on.
+
+A one-shot command serves the same feed when you give it `--telemetry`
+and `--listen ADDR:PORT`:
 
 ```sh
 ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim --sim-pace 1 \
@@ -175,28 +219,40 @@ ks-printer run --config configs/printers/trident-manta-ebb36.kdl --sim --sim-pac
 ks monitor            # in a second terminal
 ```
 
-| invocation | does |
+| command | does |
 |---|---|
-| `ks monitor` | terminal UI of the daemon at `127.0.0.1:8780` |
-| `ks monitor --url HOST:PORT` | another daemon |
-| `ks monitor --token TOKEN\|PASSWORD` | with an API token or the password (a daemon that needs one; without `--token`, `KISEKI_TOKEN`) |
-| `ks monitor --plain` | one line per second instead of the UI |
-| `ks monitor --record run.jsonl.gz` | also record to a file (gzip when the name ends in `.gz`) |
-| `ks-printer replay run.jsonl.gz --speed 4` | serve a recording and the web pages on `127.0.0.1:8780` |
+| `ks monitor` | A full-screen view of the daemon at `127.0.0.1:8780`. |
+| `ks monitor --url HOST:PORT` | Another daemon, or a replay. |
+| `ks monitor --token TOKEN\|PASSWORD` | Log in to a daemon that needs it. Without `--token`, `KISEKI_TOKEN` is used. |
+| `ks monitor --plain` | One line of text per second instead of the full-screen view. |
+| `ks monitor --record FILE` | Also record the feed to FILE, gzipped when the name ends in `.gz`. |
 
-`ks monitor` needs the daemon's TCP port; a daemon started with
-`--no-listen` has no monitor. The feed has no TLS: use a tunnel across a
-network. `replay` needs no config and no machine, and the Monitor page of
-the built web app works against it offline (`--listen ADDR:PORT`, `--no-skip`
-to play gaps in the recording, `--static DIR` for the web files). Watch a
-replay in the terminal with `ks monitor`, which ends by itself with
-`--plain` when the recording does.
+The feed has no TLS. Across a network, use an SSH tunnel
+([Access](06-running-kiseki.md#access)).
 
-To try the monitor without a printer, replay the included recording:
+### Playing back a recording
+
+`ks-printer replay FILE` serves a recording made with `ks monitor
+--record`, together with the web pages, on `127.0.0.1:8780`. It needs no
+config and no printer. The web interface opens on the Monitor tab, says
+that it shows a recording, and disables its emergency stop, since there
+is nothing to stop.
+
+| option | meaning | default |
+|---|---|---|
+| `--speed N` | Playback speed; 0 is as fast as possible. | 1 |
+| `--no-skip` | Play the gaps in the recording instead of skipping them. | skip |
+| `--listen ADDR[:PORT]` | The address to serve on. An address that is not loopback is open to the network with no login. | `127.0.0.1:8780` |
+| `--static DIR` | The built web pages. | `web/dist`, if found |
+
+Watch a replay in a terminal with `ks monitor`. With `--plain`, it ends
+by itself when the recording does. To try the monitor without a printer,
+play the recording that comes with the source:
 
 ```sh
 ks-printer replay crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz --speed 20 &
 ks monitor --plain
 ```
 
-The reference is [`docs/monitor.md`](../monitor.md).
+[`docs/monitor.md`](../monitor.md) describes the feed, the recording
+format and every figure the monitor shows.
