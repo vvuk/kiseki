@@ -595,7 +595,7 @@ them off in the firmware; `probe-rs` leaves them as they are.
 | method | chosen when | how it writes |
 |---|---|---|
 | `probe-rs` | `bootloader "none"` on an STM32, or `--flash-method probe-rs` | Requires exactly one debug probe. Reads the chip UID through the probe and compares it with the `uid_hash` the board reported, so that the probe is wired to the right board. Then `download --verify` and `reset`. |
-| `katapult` on USB | `bootloader "katapult"`, USB link | Asks the running image to enter Katapult and accepts only the Katapult device that appears on the same USB port path. Kiseki's own Katapult client (`katapult/`) writes each block and reads it back. |
+| `katapult` on USB | `bootloader "katapult"`, USB link | Asks the running image to enter Katapult and accepts only the Katapult device that appears on the same USB port path. Kiseki's own Katapult client (`katapult/`) writes each block and reads it back. A board that answers neither Identify nor as Katapult, on its own USB serial port (`cdc_acm`, checked by `usb::tty_driver`), is reset with the 1200-baud touch instead, after the unknown-state and unchecked-identity confirmations. |
 | `katapult` on CAN | `bootloader "katapult"`, CAN link | Finds the board by Kiseki discovery and reads its `uid_hash`, whose low 6 bytes are the Katapult CAN UUID. After the bootloader request it waits for that UUID and runs the same Katapult session over CAN (`canflow.rs`, `katapult/can.rs`). |
 | `rp2040-rom` | `bootloader "none"` on an RP2040 on USB | Sends the firmware's reboot request and accepts only the ROM boot device on the same USB port path. Speaks PICOBOOT (`picoboot/`): erase and write per sector, every page read back, then reboot. |
 

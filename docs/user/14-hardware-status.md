@@ -55,6 +55,7 @@ Three notes on these boards:
 | CAN through another adapter | not tested |
 | flashing through Katapult over USB | tested |
 | flashing through Katapult over CAN | tested |
+| moving a board that runs Klipper in one run | not tested |
 | flashing an RP2040 through its ROM bootloader | tested |
 | flashing with a debug probe | not tested |
 | flashing every board of a printer in one run | not tested |

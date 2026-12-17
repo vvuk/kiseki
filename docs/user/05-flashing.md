@@ -507,9 +507,13 @@ device written has already been printed.
 
 `ks-fw flash` reaches a board's bootloader through its running Kiseki
 image. A board that still runs other firmware, such as the maker's stock
-firmware or Klipper, cannot be reached that way, and the flash is refused
-with `main was not found on its link: Katapult is reached through the
-running image`. Put such a board into its bootloader by hand and flash it
+firmware or Klipper, cannot be asked that way.
+
+For a board that runs Klipper and has Katapult installed, the tool can
+do the whole move itself:
+[A USB board running Klipper](#a-usb-board-running-klipper) and
+[A CAN board running Klipper](#a-can-board-running-klipper) describe
+how. Any other board you put into its bootloader by hand and flash
 alone, naming the waiting board:
 
 1. **Stop the other firmware's services** on the printer's computer, and
@@ -524,12 +528,7 @@ alone, naming the waiting board:
 3. **Enter the bootloader by hand.**
    * Katapult: a double press of reset, if Katapult was built with that
      option; a button, if it has one; or whatever the old firmware
-     offers. On USB, Katapult's own `flashtool.py -r -d <node>` makes a
-     board running Klipper enter it
-     ([Using Katapult's own tool](#using-katapults-own-tool)). On CAN,
-     `ks-fw flash` does this step itself for a board that runs Klipper
-     and has Katapult installed (next section). A board with no
-     application waits in Katapult by itself.
+     offers. A board with no application waits in Katapult by itself.
    * RP2040: hold BOOT while you plug the board in.
 4. **Flash each board alone**, in this order: a mainboard that is the CAN
    adapter first, since its Kiseki image provides `can0`; then set up the
@@ -602,11 +601,52 @@ query. This catches only a session that talks within that short window.
 A Klipper board that is itself the USB CAN adapter, the one that
 provides `can0`, cannot be moved this way: once it reboots, `can0` is
 gone and the run fails, although the board waits in Katapult over USB.
-Move it over USB by hand.
+It has no serial port to name either, so the next section does not
+apply to it. Put it into Katapult by hand, as in step 3 above, and name
+the Katapult port with `--port`.
 
-Over USB, `ks-fw flash` cannot reach a board that runs Klipper. Put the
-board into Katapult by hand, as in step 3 of the previous section, and
-name the Katapult port with `--port`.
+### A USB board running Klipper
+
+A USB board that runs Klipper, or other firmware with a USB serial port
+of its own, and has Katapult installed can be moved to Kiseki in one
+run. Name the board's serial port. `ks-fw flash` resets the board into
+Katapult with the 1200-baud touch, then flashes it as it flashes any
+Katapult board over USB.
+
+1. Stop the Klipper host (`sudo systemctl disable --now klipper`). No
+   other program may be using the board: the touch resets it whatever it
+   is doing, so its heaters turn off, its motors are released and a Z
+   axis it holds may drop.
+2. Flash it, naming its port:
+
+   ```sh
+   ks-fw flash --device main --port /dev/serial/by-id/usb-Klipper_<...> --accept-unknown-state
+   ```
+
+   The tool cannot read the board's state, and it cannot check which
+   board is on that port, so it asks you once before the touch. In a
+   script, with no terminal, add `--yes`; `--yes` without
+   `--accept-unknown-state` is refused.
+
+The tool then waits for Katapult on the same USB port, writes the image
+and reads it back, and waits for the board to come back under the
+config's device id.
+
+What the tool refuses, and what it cannot detect:
+
+| situation | what happens |
+|---|---|
+| another program has the port open exclusively or locked | Refused: `another process holds the port, nothing was sent`. |
+| another program has the port open without a lock | Not detected. The board is reset under that program. |
+| `ks-fw` run as root | The exclusive open of another program is not detected either. Do not run `ks-fw` under `sudo`; set up [access to the USB devices](#access-to-the-usb-devices) instead. |
+| the port belongs to a USB-to-UART adapter (`ttyUSB*`: FTDI, CH340, CP210x) | Refused. Katapult cannot appear behind an adapter, and the touch might reset whatever is behind it. |
+| the board has no Katapult, or its firmware does not reset on the touch | No Katapult appears within the wait. The run fails with nothing written. [Install Katapult](#installing-katapult) first. |
+
+The same touch is used for a board found by its Kiseki id whose image
+no longer answers. There the tool asks on a terminal even with `--yes`,
+and without a terminal it needs `--port` as well.
+
+This has not yet been tested on a board.
 
 ## Changing what a board runs
 
@@ -1151,6 +1191,7 @@ whatever `--yes` says.
 | timeouts right after plugging a board in | ModemManager is probing the port. Wait, or stop it. |
 | `... is in use by another Kiseki process (pid N, ks-printer)` | The daemon owns the board. Stop it first. |
 | `main was not found on its link: Katapult is reached through the running image` | The board runs other firmware, or a Kiseki image that hangs. See [First flash from other firmware](#first-flash-from-other-firmware); for a hung image, power-cycle the board. |
+| `another process holds the port, nothing was sent` | Another program, such as another firmware's host or a serial terminal, has the port. Stop it and run the flash again. |
 | `... differs: ... Give --allow-link-change` or `--force-firmware-change` | The board runs an image for another link kind, or for another chip, flash size, bootloader or board. Check that you are flashing the right device; see [Changing what a board runs](#changing-what-a-board-runs). |
 | `... came back with image id ..., not ...` | The board runs other code than the image written. Run the flash again. |
 | `WRONG BOARD FLASHED` | A board waiting in Katapult over USB was not the one you named. It now runs the image; flash the right image to it, and flash the board you meant. |

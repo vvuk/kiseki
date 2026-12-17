@@ -170,6 +170,7 @@ Image sizes and their budgets are in "Size" in
 | build hash and image id checked at connect and at flash | built | [chapter 11](11-build-system.md) |
 | flashing through Katapult over USB | tested | user guide, [Flashing](../user/05-flashing.md) |
 | flashing through Katapult over CAN | tested | user guide, [Flashing](../user/05-flashing.md) |
+| moving a board from Klipper to Kiseki in one run, over CAN or USB | built | user guide, [Flashing](../user/05-flashing.md) |
 | flashing through the RP2040 ROM bootloader | tested | user guide, [Flashing](../user/05-flashing.md) |
 | flashing with a debug probe; `--uf2-dir` | built | user guide, [Flashing](../user/05-flashing.md) |
 | flashing every device of a printer in one run | built | user guide, [Flashing](../user/05-flashing.md) |
