@@ -8,9 +8,9 @@
 # as artifacts of the run and publishes nothing.
 #
 # Linux packages are cross-built with cargo-zigbuild against glibc 2.31.
-# The macOS programs are built on a macOS runner and packaged on Linux
-# (--bin-dir: the script wants GNU tar and coreutils). The Linux packages
-# do not wait for the macOS build; publish waits for every package, so a
+# The macOS package is built and packaged on a macOS runner, with GNU tar,
+# coreutils and rsync from Homebrew first on PATH (the script wants them).
+# The packages build side by side; publish waits for every one, so a
 # release gets all its packages or none. Windows is not built: the host
 # programs do not build there yet (K-772).
 name: release packages
@@ -24,31 +24,6 @@ permissions:
   contents: read
 
 jobs:
-  macos-programs:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-      - name: Build the host programs
-        run: |
-          cargo build --release --locked --target aarch64-apple-darwin \
-            -p kiseki-printer -p kiseki-cli -p kiseki-tui -p kiseki-device \
-            -p kiseki-fwbuild -p kiseki-moonraker
-      - uses: actions/upload-artifact@v7
-        with:
-          name: programs-aarch64-apple-darwin
-          path: |
-            target/aarch64-apple-darwin/release/ks-printer
-            target/aarch64-apple-darwin/release/ks
-            target/aarch64-apple-darwin/release/ks-tui
-            target/aarch64-apple-darwin/release/ks-device
-            target/aarch64-apple-darwin/release/ks-fw
-            target/aarch64-apple-darwin/release/ks-moonraker
-          if-no-files-found: error
-          retention-days: 1
-
   # The Linux packages build their programs themselves and start at once.
   package-linux:
     runs-on: ubuntu-latest
@@ -92,31 +67,43 @@ jobs:
           path: target/release-package/kiseki-*.tar.gz
           if-no-files-found: error
 
-  # The macOS package: the programs from macos-programs, packaged here.
+  # The macOS package, built and packaged natively. The script wants GNU
+  # tar (--sort, --owner), coreutils (sha256sum) and rsync (macOS ships
+  # bsdtar and openrsync): Homebrew's go first on PATH.
   package-macos:
-    needs: macos-programs
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     env:
       TARGET: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v7
-      # Cargo for the script's cargo metadata and cargo vendor of fw/.
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: actions/download-artifact@v8
-        with:
-          name: programs-${{ env.TARGET }}
-          path: ${{ runner.temp }}/programs
+      - name: Install GNU tar, coreutils and rsync
+        run: |
+          brew install gnu-tar coreutils rsync
+          {
+            echo "$(brew --prefix gnu-tar)/libexec/gnubin"
+            echo "$(brew --prefix coreutils)/libexec/gnubin"
+            echo "$(brew --prefix rsync)/bin"
+          } >>"$GITHUB_PATH"
+      - name: Build the host programs
+        run: |
+          cargo build --release --locked --target "$TARGET" \
+            -p kiseki-printer -p kiseki-cli -p kiseki-tui -p kiseki-device \
+            -p kiseki-fwbuild -p kiseki-moonraker
       - name: Build the package
         env:
-          BIN_DIR: ${{ runner.temp }}/programs
+          # The tag names the release; a run by hand is named by its commit.
           RELEASE_ID: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
-          set -- "$TARGET" --bin-dir "$BIN_DIR"
+          tar --version | head -1
+          set -- "$TARGET" --bin-dir "target/$TARGET/release"
           [ -z "$RELEASE_ID" ] || set -- "$@" --id "$RELEASE_ID"
           scripts/build-release-package.sh "$@"
       - uses: actions/upload-artifact@v7

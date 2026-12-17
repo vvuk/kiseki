@@ -67,7 +67,9 @@ calibration files and build output are not). In a git checkout without
 jj: the files git tracks.
 
 Needs jj (or git), cargo-zigbuild and zig and the Rust target (unless
---bin-dir), rsync, GNU tar, python3, and npm (or a built web/dist).
+--bin-dir), rsync, GNU tar, python3, and npm (or a built web/dist). On
+macOS: Homebrew's gnu-tar, coreutils and rsync first on PATH, with
+--bin-dir (the release workflow does this).
 EOF
 }
 

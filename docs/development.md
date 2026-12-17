@@ -650,10 +650,11 @@ missing; re-running replaces the files). A run by hand
 commit. CI checks out with git, so the script uses git when there is no
 jj working copy (the files git tracks, the commit). The Linux programs
 are cross-built in the script with cargo-zigbuild; the macOS ones are
-built natively on a macOS runner and packaged on Linux with `--bin-dir`
-(the script wants GNU tar and coreutils). The Linux packages do not wait
-for the macOS build; publishing waits for every package, so a release
-gets all its packages or none. On macOS, `ks-fw flash` refuses CAN (SocketCAN) and RP2040 PICOBOOT,
+built natively on a macOS runner and packaged there with `--bin-dir`,
+with Homebrew's GNU tar, coreutils and rsync first on `PATH` (the script
+wants them; macOS ships bsdtar and openrsync). The packages build side
+by side; publishing waits for every one, so a release gets all its
+packages or none. On macOS, `ks-fw flash` refuses CAN (SocketCAN) and RP2040 PICOBOOT,
 which are Linux only. Windows is not built: the host programs do not
 build there yet (K-772).
 
