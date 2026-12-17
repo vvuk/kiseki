@@ -288,7 +288,9 @@ pub(crate) fn resolve(
             );
             continue;
         };
-        if timer.is_none() {
+        // An RP2040 drives the line from PIO on any GPIO: no `timer=`.
+        let pio = board.mcu.chip.eq_ignore_ascii_case("RP2040");
+        if timer.is_none() && !pio {
             e.at(
                 &o.origin,
                 format!(
@@ -299,11 +301,15 @@ pub(crate) fn resolve(
             );
             continue;
         }
-        // Chain index: the board's timer-driven neopixels in file order.
+        // Chain index: the board's driven neopixels (timer-driven; every
+        // one on an RP2040) in file order.
         let chain = board
             .resources
             .iter()
-            .filter(|x| matches!(x.kind, ResourceKind::Neopixel { timer: Some(_), .. }))
+            .filter(|x| {
+                matches!(x.kind, ResourceKind::Neopixel { timer: Some(_), .. })
+                    || (pio && matches!(x.kind, ResourceKind::Neopixel { .. }))
+            })
             .position(|x| x.name == res.name)
             .and_then(|i| u8::try_from(i).ok())
             .unwrap_or(u8::MAX);

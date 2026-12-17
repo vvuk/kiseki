@@ -19,6 +19,11 @@ use kiseki_kdl::*;
 
 const CHILDREN: &str = "motion-tick, stepper";
 
+/// The pins an RP2040 image may drive as mirrors: GPIO0, GPIO1 (Pi
+/// header) and GPIO29 (servo header), the SKR Pico's only free GPIOs
+/// (`docs/proposals/rp2040-motion-proposal.md`, decision 5).
+pub const RP2040_MIRROR_PINS: [&str; 3] = ["GPIO0", "GPIO1", "GPIO29"];
+
 /// One stepper's mirrors.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepperMirror {
@@ -370,21 +375,37 @@ pub(crate) fn resolve(
         return None;
     }
     let (device, _) = device?;
-    // Only the STM32 firmware drives mirrors (`derive` refuses it again).
+    // An RP2040 image mirrors on the three header pins it keeps free for
+    // the analyser only: GPIO0 and GPIO1 (Pi header), GPIO29 (servo
+    // header) (docs/proposals/rp2040-motion-proposal.md, decision 5).
     let chip = &devices[device].board.mcu.chip;
     if kiseki_board::build_target::build_target(chip)
         .is_some_and(|t| t.family == kiseki_board::build_target::ChipFamily::Rp2040)
     {
-        e.at(
-            &raw.origin,
-            format!(
-                "stepper-mirror: device `{}` is an RP2040 ({chip}): only the STM32 firmware \
-                 drives mirror pins",
-                devices[device].name
-            ),
-            None,
-        );
-        return None;
+        let pins = motion_tick
+            .iter()
+            .chain(out.iter().flat_map(|s| s.step.iter().chain(s.dir.iter())));
+        let bad: Vec<&String> = pins
+            .filter(|p| !RP2040_MIRROR_PINS.contains(&p.as_str()))
+            .collect();
+        if !bad.is_empty() {
+            e.at(
+                &raw.origin,
+                format!(
+                    "stepper-mirror: device `{}` is an RP2040: {} cannot be a mirror pin",
+                    devices[device].name,
+                    bad.iter()
+                        .map(|p| p.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                Some(format!(
+                    "an RP2040 image mirrors on {} only",
+                    RP2040_MIRROR_PINS.join(", ")
+                )),
+            );
+            return None;
+        }
     }
     Some(StepperMirrorConfig {
         device,

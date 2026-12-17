@@ -1117,13 +1117,19 @@ fn hw_pwm(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<Option<HwPwm>> 
         }
         return Some(None);
     };
-    let Some((timer, channel)) = crate::timers::parse_channel(&spec) else {
-        ctx.err_help(
-            node.span().offset(),
-            format!("`pwm=\"{spec}\"` is not a timer channel"),
-            Some("write the datasheet's alternate-function name, e.g. `pwm=\"TIM15_CH2\"` (no complementary `CHyN` outputs)"),
-        );
-        return None;
+    let (timer, channel, slice) = match crate::timers::parse_channel(&spec) {
+        Some((t, c)) => (t, c, false),
+        None => match crate::timers::parse_slice(&spec) {
+            Some((s, c)) => (s, c, true),
+            None => {
+                ctx.err_help(
+                    node.span().offset(),
+                    format!("`pwm=\"{spec}\"` is not a timer channel or a PWM slice channel"),
+                    Some("write the datasheet's name: an STM32 timer channel, e.g. `pwm=\"TIM15_CH2\"` (no complementary `CHyN` outputs), or an RP2040 PWM slice channel, e.g. `pwm=\"PWM2_A\"`"),
+                );
+                return None;
+            }
+        },
     };
     let hz = match hz_e {
         None => HwPwm::DEFAULT_HZ,
@@ -1144,7 +1150,12 @@ fn hw_pwm(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<Option<HwPwm>> 
             v
         }
     };
-    Some(Some(HwPwm { timer, channel, hz }))
+    Some(Some(HwPwm {
+        timer,
+        channel,
+        hz,
+        slice,
+    }))
 }
 
 fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind> {

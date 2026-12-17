@@ -928,11 +928,17 @@ impl SimPrinter {
             // 2 steps per tick on the SKR at 5 kHz) is not modelled here
             // (K-132).
             let rp = kiseki_sim::firmware_rp_ticks(&resolved);
-            // An RP2040 probe-only device advertises 0 steps per tick (it
-            // drives no motor), as its firmware does.
+            // An RP2040 device advertises its firmware's limit: 0 for a
+            // probe-only device (it drives no motor), the capped burst
+            // model for one with motors.
             let max_steps_per_tick = opts.max_steps_per_tick.unwrap_or_else(|| {
                 if rp.is_some() {
-                    return 0;
+                    return kiseki_sim::firmware_step_limit(
+                        &resolved,
+                        res.unavailable_motors,
+                        output,
+                    )
+                    .unwrap_or(0);
                 }
                 if matches!(output, kiseki_sim::SimStepOutput::PreciseInterrupt(_)) {
                     return kiseki_sim::SIM_MAX_STEPS_PER_TICK;

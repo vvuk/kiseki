@@ -270,28 +270,28 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         out.set(OptionKey::SpiBus, b.option_value(), node);
     }
 
-    if !rp {
-        // The LED chain driver is built only when a `neopixel` is on the device.
-        let neo = view.neopixels.iter().find(|n| n.device == index);
-        match neo {
-            Some(n) => out.set(
-                OptionKey::Neopixel,
-                "board",
-                format!("neopixel \"{}\" ({})", n.name, at(&n.origin)),
-            ),
-            None => out.set(
-                OptionKey::Neopixel,
-                "off",
-                format!("no neopixel on device \"{}\"", d.name),
-            ),
-        }
-        if d.heat_without_watchdog {
-            out.set(
-                OptionKey::HeatWithoutWatchdog,
-                "1",
-                format!("heat-without-watchdog of {device_node}"),
-            );
-        }
+    // The LED chain driver is built only when a `neopixel` is on the
+    // device. Derived on every chip (an RP2040 too, user decision 4 of
+    // 2026-12-16: one rule for every chip).
+    let neo = view.neopixels.iter().find(|n| n.device == index);
+    match neo {
+        Some(n) => out.set(
+            OptionKey::Neopixel,
+            "board",
+            format!("neopixel \"{}\" ({})", n.name, at(&n.origin)),
+        ),
+        None => out.set(
+            OptionKey::Neopixel,
+            "off",
+            format!("no neopixel on device \"{}\"", d.name),
+        ),
+    }
+    if d.heat_without_watchdog {
+        out.set(
+            OptionKey::HeatWithoutWatchdog,
+            "1",
+            format!("heat-without-watchdog of {device_node}"),
+        );
     }
 
     // The `firmware` node.
@@ -306,26 +306,43 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     if let Some(Setting { value, origin }) = &fw.watchdog {
         set_fw(&mut out, OptionKey::Watchdog, on_off(*value).into(), origin);
     }
-    let stm32_only = |s: Option<&Origin>, what: &str| -> Result<(), String> {
-        match s {
-            Some(o) if rp => Err(format!(
-                "device `{}`: `{what}` does not apply to an RP2040 image ({}); the firmware node of \
-                 an RP2040 device takes `watchdog` only",
+    // An RP2040 image runs wholly from SRAM and has the burst step output
+    // only (docs/rp2040.md); the other options apply as on the STM32.
+    if rp {
+        if let Some(s) = &fw.tick_in_ram {
+            return Err(format!(
+                "device `{}`: `tick-in-ram` ({}) does not apply to an RP2040 image: it always runs \
+                 from SRAM; remove it",
                 d.name,
-                at(o)
-            )),
-            _ => Ok(()),
+                at(&s.origin)
+            ));
         }
-    };
-    stm32_only(fw.tick_in_ram.as_ref().map(|s| &s.origin), "tick-in-ram")?;
-    stm32_only(fw.step_output.as_ref().map(|s| &s.origin), "step-output")?;
-    stm32_only(fw.status_pin.as_ref().map(|s| &s.origin), "status-pin")?;
-    stm32_only(fw.spare_pins.as_ref().map(|s| &s.origin), "spare-pins")?;
-    stm32_only(
-        fw.unused_motors.as_ref().map(|s| &s.origin),
-        "unused-motors",
-    )?;
-    stm32_only(fw.hardware_pwm.as_ref().map(|s| &s.origin), "hardware-pwm")?;
+        // Not built in kiseki-fw-rp yet (`cargo fw build` refuses them
+        // too): refuse here rather than only at the build.
+        if let Some(s) = &fw.status_pin {
+            return Err(format!(
+                "device `{}`: `status-pin` ({}) is not built in kiseki-fw-rp yet (docs/rp2040.md); remove it",
+                d.name,
+                at(&s.origin)
+            ));
+        }
+        if let Some(s) = &fw.spare_pins {
+            return Err(format!(
+                "device `{}`: `spare-pins` ({}) is not built in kiseki-fw-rp yet (docs/rp2040.md); remove it",
+                d.name,
+                at(&s.origin)
+            ));
+        }
+        if let Some(s) = fw.step_output.as_ref().filter(|s| s.value != "burst") {
+            return Err(format!(
+                "device `{}`: `step-output \"{}\"` ({}) is built for the STM32 only; an RP2040 image \
+                 has `step-output \"burst\"`",
+                d.name,
+                s.value,
+                at(&s.origin)
+            ));
+        }
+    }
     if let Some(s) = &fw.tick_in_ram {
         set_fw(
             &mut out,
@@ -561,15 +578,9 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     // option of the device they are on, in any image (not only a bench
     // one). Its build hash term is the one `--set step-mirror` adds, so
     // the host expects exactly this image ([`expected_build`]).
+    // On an RP2040 the loads allow only the mirror pins GPIO0, GPIO1 and
+    // GPIO29 (`stepper_mirror.rs`).
     if let Some(m) = view.stepper_mirror.as_ref().filter(|m| m.device == index) {
-        if rp {
-            return Err(format!(
-                "device `{}`: stepper-mirror ({}) is on an RP2040 device: only the STM32 \
-                 firmware drives mirror pins",
-                d.name,
-                at(&m.origin)
-            ));
-        }
         out.set(
             OptionKey::StepMirror,
             m.option_value(),

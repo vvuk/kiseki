@@ -127,6 +127,50 @@ fn main() {
             board.id, mcu.chip
         ));
     }
+    // The image drives no motor, heater, fan, input or LED chain yet (the
+    // SKR Pico's; docs/rp2040.md). An image built for a board that has
+    // them would flash and silently ignore them: refused, whatever the
+    // config uses.
+    let undriven: Vec<String> = board
+        .resources
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.kind,
+                ResourceKind::Stepper(_)
+                    | ResourceKind::Heater(_)
+                    | ResourceKind::PwmOutput(_)
+                    | ResourceKind::Input(_)
+                    | ResourceKind::Output(_)
+                    | ResourceKind::Neopixel { .. }
+            )
+        })
+        .map(|r| format!("{} `{}`", r.kind.node_type(), r.name))
+        .collect();
+    if !undriven.is_empty() {
+        fail(format!(
+            "board {}: kiseki-fw-rp does not drive motors, heaters, fans, inputs or LED chains yet; \
+             an image would ignore {}. Not built (docs/rp2040.md); `cargo fw plan` shows the \
+             options it will be built with.",
+            board.id,
+            undriven.join(", ")
+        ));
+    }
+    // Options the config accepts for an RP2040 device that this image
+    // does not implement yet: an image must not claim them (in its build
+    // hash) and ignore them.
+    for k in [
+        OptionKey::StatusPin,
+        OptionKey::SparePins,
+        OptionKey::StepMirror,
+    ] {
+        if opts.get(k).is_some() {
+            fail(format!(
+                "`{}`: not built in kiseki-fw-rp yet (docs/rp2040.md)",
+                k.file_name()
+            ));
+        }
+    }
     // No SPI bus on the RP2040 image (no SPI driver, no accelerometer
     // driver: resonance measurement slice 7, only if decided): an image
     // must not claim (in its build hash) a bus it does not open.

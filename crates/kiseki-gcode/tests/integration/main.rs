@@ -38,6 +38,7 @@ mod print;
 mod resonance_towers;
 mod retraction;
 mod safety;
+mod skr_pico;
 mod timed;
 mod velocity_limit;
 

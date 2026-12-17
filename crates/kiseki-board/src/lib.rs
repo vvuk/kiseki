@@ -878,43 +878,53 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
         }
     }
 
-    // Hardware PWM: the channel exists on the pin (chip table), one
-    // `pwm-output` per channel, one frequency per timer.
-    let mut chans: HashMap<(u8, u8), &str> = HashMap::new();
-    let mut freqs: HashMap<u8, (u32, &str)> = HashMap::new();
+    // Hardware PWM: the channel exists on the pin (chip table; on an
+    // RP2040 the pin's slice channel by formula), one `pwm-output` per
+    // channel, one frequency per timer or slice.
+    let mut chans: HashMap<(bool, u8, u8), &str> = HashMap::new();
+    let mut freqs: HashMap<(bool, u8), (u32, &str)> = HashMap::new();
     for r in &b.resources {
         if let ResourceKind::PwmOutput(f) = &r.kind
             && let Some(p) = &f.pwm
         {
-            if let Err(e) = timers::resolve(&b.mcu.chip, f.pin.as_str(), p.timer, p.channel) {
+            let checked = if p.slice {
+                timers::resolve_slice(&b.mcu.chip, f.pin.as_str(), p.timer, p.channel)
+            } else {
+                timers::resolve(&b.mcu.chip, f.pin.as_str(), p.timer, p.channel).map(|_| ())
+            };
+            if let Err(e) = checked {
                 err(
                     o("pwm-output", &r.name),
                     format!("pwm-output `{}`: {e}", r.name),
                     None,
                 );
             }
-            if let Some(prev) = chans.insert((p.timer, p.channel), &r.name) {
+            if let Some(prev) = chans.insert((p.slice, p.timer, p.channel), &r.name) {
                 err(
                     o("pwm-output", &r.name),
                     format!(
-                        "pwm-output `{}`: TIM{}_CH{} is already the PWM channel of pwm-output `{prev}`",
-                        r.name, p.timer, p.channel
+                        "pwm-output `{}`: {} is already the PWM channel of pwm-output `{prev}`",
+                        r.name,
+                        p.name()
                     ),
                     None,
                 );
             }
-            match freqs.get(&p.timer) {
+            match freqs.get(&(p.slice, p.timer)) {
                 Some((hz, prev)) if *hz != p.hz => err(
                     o("pwm-output", &r.name),
                     format!(
-                        "pwm-output `{}`: `pwm-hz={}` on TIM{}, which pwm-output `{prev}` runs at {hz} Hz (one frequency per timer)",
-                        r.name, p.hz, p.timer
+                        "pwm-output `{}`: `pwm-hz={}` on {}, which pwm-output `{prev}` runs at {hz} Hz (one frequency per {})",
+                        r.name,
+                        p.hz,
+                        p.unit(),
+                        if p.slice { "slice" } else { "timer" }
                     ),
                     None,
                 ),
                 Some(_) => {}
                 None => {
-                    freqs.insert(p.timer, (p.hz, &r.name));
+                    freqs.insert((p.slice, p.timer), (p.hz, &r.name));
                 }
             }
         }
@@ -1155,3 +1165,5 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
 mod tests;
 #[cfg(test)]
 mod tests_build;
+#[cfg(test)]
+mod tests_rp2040;

@@ -1502,6 +1502,7 @@ fn based_on_switches_an_spi_bus_between_hardware_and_bit_banged() {
 /// Bumped on purpose (2026-12-16, K-987, user decision "every bus named
 /// `<X>-BUS`"): every board's buses are renamed (`TMC` -> `TMC-UART-BUS`,
 /// `SPI1` -> `SPI1-BUS`, ...); every board must be flashed again.
+/// Added (2026-12-17, K-957): the SKR Pico V1.0.
 #[test]
 fn existing_board_hashes_are_pinned() {
     let sim = boards_dir().join("../sim");
@@ -1518,6 +1519,7 @@ fn existing_board_hashes_are_pinned() {
         (boards_dir(), "btt-octopus-v1.1-h723", 0xd9c6_6a12_2434_e986),
         (boards_dir(), "btt-manta-m8p-v2.0", 0x0942_d67e_f2dd_5c06),
         (boards_dir(), "btt-eddy-usb", 0x0078_a7bd_5489_a25a),
+        (boards_dir(), "btt-skr-pico-v1.0", 0xbff3_6260_ead0_101f),
         (boards_dir(), "sovol-zero-main", 0x105c_184d_8492_e7b2),
         (boards_dir(), "sovol-zero-toolhead", 0x1994_8b46_0f9c_1a99),
         (sim.clone(), "kiseki-sim-mainboard", 0x1b36_ae7f_fdcc_c3b4),
@@ -1573,7 +1575,7 @@ fn pwm_output_hardware_pwm() {
     );
     let b = load_text(&default_hz).unwrap();
     assert!(b.resources.iter().any(|r| matches!(&r.kind,
-        ResourceKind::PwmOutput(f) if f.pwm == Some(HwPwm { timer: 2, channel: 3, hz: HwPwm::DEFAULT_HZ }))));
+        ResourceKind::PwmOutput(f) if f.pwm == Some(HwPwm { timer: 2, channel: 3, hz: HwPwm::DEFAULT_HZ, slice: false }))));
     // A channel the pin does not have.
     assert!(has(
         &errors(&MINI.replace(

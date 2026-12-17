@@ -1,0 +1,241 @@
+// Board definition: BigTreeTech SKR Pico V1.0
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// Describes what is soldered on the board and how its connectors are
+// labelled. It says nothing about what the printer connects to them.
+//
+// Sources (vendor documents, read for this file):
+//   [SCH] https://github.com/bigtreetech/SKR-Pico/blob/master/Hardware/BTT%20SKR%20Pico%20V1.0-SCH.pdf
+//         (one sheet; Altium, dated 2021-12-13, revision V1.0). Every fact
+//         below is read from its net labels: the RP2040 symbol's pin
+//         numbers (QFN-56) and the net on each pin, the driver straps, the
+//         connector pins.
+//   [PIN] https://github.com/bigtreetech/SKR-Pico/blob/master/Hardware/BTT%20SKR%20Pico%20V1.0-PIN.pdf
+//         (connector placement and silkscreen names only)
+// No other firmware's sources or configs were consulted.
+//
+// The firmware does not drive this board yet: `cargo fw plan --board
+// btt-skr-pico-v1.0` resolves it, `cargo fw build` refuses it until the
+// RP2040 image drives motors, heaters and fans (docs/rp2040.md).
+
+format-version 1
+
+board {
+    name "BigTreeTech SKR Pico V1.0"
+    vendor "BigTreeTech"
+    revision "1.0"
+}
+
+// ---------------------------------------------------------------- MCU
+
+mcu "RP2040" {
+    // X1 12 MHz crystal, 10 pF load capacitors (C41, C42) [SCH].
+    hse-hz 12_000_000
+    // The RP2040's ROM bootloader only (BOOTSEL, a USB drive taking UF2;
+    // no Katapult): the image starts at the beginning of flash with the
+    // 256-byte second-stage bootloader. Reset button K2 on RUN [SCH].
+    // BOOTSEL is the jumper JP1: it pulls QSPI_SS to GND through R4
+    // 1 kOhm (R2, an unfitted pull-up to 3.3 V) [SCH]. Fit JP1 and reset
+    // (K2) or power up to enter the ROM bootloader.
+    // UNVERIFIED: whether a button is fitted on the JP1 footprint
+    // (hwtest 427).
+    bootloader "none"
+    // U1 W25Q16 (2 MB) on QSPI [SCH], read with the plain 03h command
+    // (the image's generic 03h second-stage bootloader).
+    // UNVERIFIED: the part marking (hwtest 427).
+    flash-kib 2048
+    // SWD header P9: SWCLK, SWDIO, GND, 3.3 V, RUN [SCH]. The RP2040's
+    // SWD pins are dedicated (no GPIO), so there is no `swd` node.
+}
+
+// ---------------------------------------------------------------- Links to the host
+
+// USB1 Type-C, D+/D- through R18/R21 27 Ohm to the RP2040's dedicated USB
+// pins [SCH]. USB VBUS reaches the board's 5 V rail only through F1,
+// D16 and the jumper JP3: a board powered from USB alone needs JP3 fitted
+// (or VIN), otherwise the RP2040 is unpowered.
+link "usb" {
+    usb dp="USB_DP" dm="USB_DM"
+}
+
+// The Pi header P5 carries UART0 (GPIO0 TXD0, GPIO1 RXD0) [SCH]. Not a
+// link: the RP2040 image has a USB link only.
+
+// ---------------------------------------------------------------- On-board buses
+
+// The four TMC2209s share one single-wire UART: TX4 (GPIO8) through R81
+// 100 Ohm and R82 1 kOhm, RX4 (GPIO9) through R83 100 Ohm, both to the net
+// UART on every driver's PDN_UART (20 kOhm pull-down each) [SCH]. GPIO8
+// and GPIO9 are UART1 TX and RX (function F2; RP2040 datasheet 2.19.2,
+// Table 280).
+uart-bus "TMC-UART-BUS" peripheral="UART1" tx="GPIO8" rx="GPIO9" {
+    mode "single-wire-resistor"     // TX via 1K, RX tapped directly. Half-duplex at the protocol level.
+}
+
+// ---------------------------------------------------------------- Stepper ports
+
+// Soldered TMC2209s (U3 X, U4 Y, U5 Z, U8 E0) [SCH]. Common to all four:
+// STEP, DIR and EN through the 100 Ohm networks RN1-RN4; ENN pulled up to
+// 3.3 V by 20 kOhm (R6, R32, R41, R70), so a floating EN disables the
+// driver; CLK to GND through 20 kOhm (internal clock); VREF, SPREAD,
+// STDBY and INDEX not connected; sense resistors 0.11 Ohm on BRA and
+// BRB. DIAG reaches the endstop input only through a 2-pin jumper, which
+// joins DIAG to the endstop net before the 74LVC2G34, in parallel with the
+// switch behind R8 100 Ohm: a closed switch pulls DIAG to GND through that
+// 100 Ohm. Use DIAG or the switch, not both.
+
+stepper "X" connector="X" {
+    step "GPIO11"                   // XSTP, RP2040 pin 14
+    dir "GPIO10"                    // XDIR, pin 13
+    enable "GPIO12" active-low=#true  // XEN, pin 15
+    driver "tmc2209" {
+        // MS1_AD0 and MS2_AD1: no 3.3 V strap drawn (GND).
+        uart-bus "TMC-UART-BUS" address=0
+        sense-ohm 0.11
+        diag "GPIO4" jumper="X-DIAG"  // shares GPIO4 with X-STOP
+    }
+}
+
+stepper "Y" connector="Y" {
+    step "GPIO6"                    // YSTP, pin 8
+    dir "GPIO5"                     // YDIR, pin 7
+    enable "GPIO7" active-low=#true // YEN, pin 9
+    driver "tmc2209" {
+        uart-bus "TMC-UART-BUS" address=2   // MS2_AD1 strapped to 3.3 V
+        sense-ohm 0.11
+        diag "GPIO3" jumper="Y-DIAG"
+    }
+}
+
+// One driver feeds two motor connectors (Z1, Z2) wired in parallel. The
+// schematic designators are XM1, YM1, ZAM1, ZBM1 and EM1; the names here
+// are the silkscreen labels of [PIN].
+stepper "Z" connector="Z1" {
+    also-connector "Z2"
+    step "GPIO19"                   // ZSTP, pin 30
+    dir "GPIO28"                    // ZDIR, pin 40
+    enable "GPIO2" active-low=#true // ZEN, pin 4
+    driver "tmc2209" {
+        uart-bus "TMC-UART-BUS" address=1   // MS1_AD0 strapped to 3.3 V
+        sense-ohm 0.11
+        diag "GPIO25" jumper="Z-DIAG"
+    }
+}
+
+// The schematic names the driver "E0"; the silkscreen says "E".
+stepper "E" connector="E" {
+    step "GPIO14"                   // E0STP, pin 17
+    dir "GPIO13"                    // E0DIR, pin 16
+    enable "GPIO15" active-low=#true  // E0EN, pin 18
+    driver "tmc2209" {
+        // A 3.3 V strap drawn across MS1_AD0 and MS2_AD1: address 3.
+        uart-bus "TMC-UART-BUS" address=3
+        sense-ohm 0.11
+        diag "GPIO16" jumper="E0-DIAG"
+    }
+}
+
+// ---------------------------------------------------------------- Power outputs
+
+// Every gate signal passes through U7, a 74HCT365 hex buffer on 5 V, its
+// inputs FAN1_PWM, FAN2_PWM, FAN3_PWM, HB_PWM, HE_PWM and RGB each with a
+// 10 kOhm pull-down (R63, R68, R69, R71, R72, R73), OE1 and OE2 tied to
+// GND (the buffer always drives) [SCH]. Each gate has a 10 Ohm series
+// resistor and a 20 kOhm pull-down into a low-side N-MOSFET: a high MCU
+// pin turns the load on. Each output has an indicator LED lit from VIN.
+
+heater "HB" pin="GPIO21" active-low=#false connector="HB"   // HB_PWM, pin 32, Q6 APG120N04NF
+heater "HE" pin="GPIO23" active-low=#false connector="HE"   // HE_PWM, pin 35, Q7 HY1904C2
+
+// Hardware PWM (`pwm=`): the RP2040's PWM slice and channel of the pin
+// (slice = (n / 2) mod 8, channel A for an even n; RP2040 datasheet
+// 2.19.2, Table 280). One frequency per slice: FAN1, FAN2 and FAN3 are on
+// three slices, so each has its own. Slice 2 also carries GPIO21 (HB),
+// which stays a plain output (heaters run on software PWM).
+pwm-output "FAN1" pin="GPIO17" active-low=#false pwm="PWM0_B" connector="FAN1"  // FAN1_PWM, pin 28, Q3
+pwm-output "FAN2" pin="GPIO18" active-low=#false pwm="PWM1_A" connector="FAN2"  // FAN2_PWM, pin 29, Q4
+// GPIO20 carries two net labels at the MCU, FAN3_PWM and Laser_PWM [SCH]:
+// FAN3 and the laser header P12 are one signal (the header pin is not
+// buffered, 3.3 V through R38 100 Ohm). Switching FAN3 drives the laser
+// header too.
+pwm-output "FAN3" pin="GPIO20" active-low=#false pwm="PWM2_A" connector="FAN3"  // pin 31, Q5
+
+// ---------------------------------------------------------------- Analog inputs
+
+// 4.7 kOhm pull-up (R25, R11) to ADC_VREF, 2 x 2.37 kOhm in series to the
+// pin, 0.1 uF and a BAV99 clamp [SCH]. ADC_VREF is AVDD through R5 0 Ohm
+// (R3 to 3.3 V not fitted): the pull-ups and the ADC share AVDD.
+// GPIO26..29 are ADC inputs AIN0..3 (RP2040 datasheet 4.9).
+thermistor "TH0" pin="GPIO27" pullup-ohm=4700   // pin 39, AIN1, connector P7
+thermistor "THB" pin="GPIO26" pullup-ohm=4700   // pin 38, AIN0, connector P3
+
+// ---------------------------------------------------------------- Digital inputs
+
+// Endstop connectors P1, P4, P6, P8 (signal, GND, 5 V): 10 kOhm pull-up to
+// 3.3 V, 100 Ohm and 0.1 uF, then a 74LVC2G34 buffer (U11: X, Y; U12: Z,
+// E0) to the MCU pin [SCH]. Buffered: the MCU's own pull has no effect.
+input "X-STOP" pin="GPIO4" external-pull="up" filter="rc"     // pin 6
+input "Y-STOP" pin="GPIO3" external-pull="up" filter="rc"     // pin 5
+input "Z-STOP" pin="GPIO25" external-pull="up" filter="rc"    // pin 37
+input "E0-STOP" pin="GPIO16" external-pull="up" filter="rc"   // pin 27
+
+// ---------------------------------------------------------------- Addressable LED
+
+// GPIO24 (pin 36, net RGB) through the 74HCT365 (5 V) to net RGB_1, which
+// feeds both the on-board LED7 (RGB-2020; its DO not connected) and pin 2
+// of header P24 [SCH]: the on-board LED and the first LED of a strip on
+// P24 receive the same data. On an RP2040 the line is driven by PIO, so
+// there is no `timer=`.
+neopixel "RGB" pin="GPIO24"
+
+// No status LED on a GPIO: LED1-LED6 are supply and output indicators.
+
+// ---------------------------------------------------------------- Headers
+
+// Probe header P13: pin 1 GND, pin 2 PROBE [SCH]. PROBE reaches the MCU
+// (GPIO22, pin 34, net P_2) only through the 3-pin jumper P21: pin 1 P_S
+// (the proximity-switch input P14 "WD-DET" through optocoupler U6), pin 2
+// P_2 (the MCU), pin 3 PROBE. The jumper picks the source.
+// No pull-up is drawn on the PROBE net, so the MCU's internal pull-up is
+// the default (the printer config can override it). With P21 on pins 1-2
+// (P_S) the input sees R42 10 kOhm to GND, driven high by the
+// optocoupler: that position wants `pull "none"` in the printer config.
+header "PROBE" {
+    pin 1 gnd=#true
+    pin 2 "GPIO22" label="PROBE" pull="up"
+}
+
+// Servo header P11: pin 1 GND, pin 2 5 V, pin 3 SERVOS (GPIO29, pin 41;
+// also ADC3 through R1, not fitted) [SCH].
+header "SERVOS" {
+    pin 1 gnd=#true
+    pin 2 power="5V"
+    pin 3 "GPIO29" label="SERVOS"
+}
+
+// Laser header P12: pin 1 Laser_PWM (GPIO20 through R38 100 Ohm, the FAN3
+// signal), pin 2 GND, pin 3 VCC (VIN) [SCH].
+header "LASER" {
+    pin 1 "GPIO20" label="Laser_PWM"
+    pin 2 gnd=#true
+    pin 3 power="VIN"
+}
+
+// Pi header P5: pins 1 and 2 are 5 V through fuse F4 (3.5 A), with TVS D17
+// to GND; pin 3 GND, pin 4 RXD0 (GPIO1), pin 5 TXD0 (GPIO0) [SCH].
+header "PI" {
+    pin 1 power="5V"
+    pin 2 power="5V"
+    pin 3 gnd=#true
+    pin 4 "GPIO1" label="RXD0"
+    pin 5 "GPIO0" label="TXD0"
+}
+
+// ---------------------------------------------------------------- Jumpers
+
+// Jumpers are listed so that tools can explain conflicts. Their position
+// is the user's choice, and the printer config states it.
+jumper "X-DIAG" connects="X.diag" to="X-STOP"
+jumper "Y-DIAG" connects="Y.diag" to="Y-STOP"
+jumper "Z-DIAG" connects="Z.diag" to="Z-STOP"
+jumper "E0-DIAG" connects="E.diag" to="E0-STOP"

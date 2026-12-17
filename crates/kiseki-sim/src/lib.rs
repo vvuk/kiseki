@@ -61,7 +61,10 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// modelled (`None`, K-132). Precise-ring: STM32G0
 /// `kiseki_fw_support::step_event_ring::g0_ring` for the driven motors
 /// (SKR with four: 5), STM32H7 `step_event_ring::h7_ring` for the driven
-/// motors and their STEP ports (the Sovol Zero: 17). The simulator follows the firmware's value. `None`: a chip or
+/// motors and their STEP ports (the Sovol Zero: 17). RP2040: burst only,
+/// `kiseki_fw_support::step::rp2040_max_steps_per_tick` for the driven
+/// motors (16, the cap until measured), 0 with no motor. The simulator
+/// follows the firmware's value. `None`: a chip or
 /// output the firmware does not build (the simulator then keeps
 /// [`SIM_MAX_STEPS_PER_TICK`]).
 pub fn firmware_step_limit(
@@ -69,6 +72,24 @@ pub fn firmware_step_limit(
     unavailable: u8,
     output: SimStepOutput,
 ) -> Option<u8> {
+    // The RP2040 firmware: burst output only, its estimated cost model
+    // capped at 16 (`step::rp2040_max_steps_per_tick`); 0 for a device
+    // with no motor (the Eddy USB).
+    if firmware_rp_ticks(device).is_some() {
+        if !matches!(output, SimStepOutput::Burst) {
+            return None;
+        }
+        let driven = device
+            .board
+            .steppers()
+            .enumerate()
+            .filter(|(i, _)| *i >= 8 || unavailable & (1 << i) == 0)
+            .count() as u32;
+        if driven == 0 {
+            return Some(0);
+        }
+        return u8::try_from(kiseki_fw_support::step::rp2040_max_steps_per_tick(driven)).ok();
+    }
     let h7 = firmware_is_h7(device)?;
     match output {
         SimStepOutput::Burst => {}
@@ -182,11 +203,15 @@ pub fn firmware_rate(
 /// printer asks for `output`: precise-dma only on an STM32H7, precise-ring
 /// on an STM32G0 or STM32H7 (with that family's model,
 /// [`SimTimedSpec::h7`]; the firmware builds them for no other family),
-/// burst elsewhere; the others as asked.
+/// burst elsewhere and always on an RP2040; the others as asked.
 pub fn firmware_step_output(
     device: &kiseki_board::Device<'_>,
     output: SimStepOutput,
 ) -> SimStepOutput {
+    // The RP2040 firmware has burst output only.
+    if firmware_rp_ticks(device).is_some() {
+        return SimStepOutput::Burst;
+    }
     match output {
         SimStepOutput::PreciseDma(_) if firmware_is_h7(device) != Some(true) => {
             SimStepOutput::Burst
@@ -3808,6 +3833,26 @@ mod tests {
             firmware_step_limit(&d, unused, SimStepOutput::PreciseDma(SimDmaSpec::H7))
         };
         assert_eq!(dma("configs/boards/sovol-zero-main.board.kdl", 0), Some(21));
+        // RP2040: burst only, the estimated model capped at 16 for the SKR
+        // Pico whatever the driven motors; the Eddy USB (no motor) 0; a
+        // precise output asked for runs as burst.
+        let pico = "configs/boards/btt-skr-pico-v1.0.board.kdl";
+        assert_eq!(lim(pico, 0), Some(16));
+        assert_eq!(lim(pico, 0b1110), Some(16));
+        assert_eq!(dma(pico, 0), None);
+        assert_eq!(lim("configs/boards/btt-eddy-usb.board.kdl", 0), Some(0));
+        {
+            let p = format!("{}/../../{pico}", env!("CARGO_MANIFEST_DIR"));
+            let b = kiseki_board::Board::load(&p).unwrap();
+            let d = b.resolve(&Default::default()).unwrap();
+            for o in [
+                SimStepOutput::PreciseDma(SimDmaSpec::H7),
+                SimStepOutput::PreciseRing(SimTimedSpec::G0),
+            ] {
+                assert!(matches!(firmware_step_output(&d, o), SimStepOutput::Burst));
+            }
+            assert_eq!(firmware_rp_ticks(&d), Some((1_000_000, 100)));
+        }
         // Precise-ring: the G0 boards only, `step_event_ring::g0_ring` for
         // the driven motors.
         let ring = |file: &str, unused: u8| {

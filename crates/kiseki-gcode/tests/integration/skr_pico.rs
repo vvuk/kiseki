@@ -1,0 +1,230 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The simulated cartesian printer on the BigTreeTech SKR Pico V1.0
+//! (`configs/sim/cartesian-skr-pico.kdl`, RP2040) end to end, in virtual
+//! time: the device runs at the RP2040 firmware's rates (1 MHz device
+//! tick, 10 kHz motion tick) and advertises its burst limit (16, the cap
+//! until measured); bring-up configures the four TMC2209s at their board
+//! addresses (X 0, Y 2, Z 1, E 3); a heated test print homes X, Y and Z on
+//! their switches, moves all four motors, runs the fans, and ends with the
+//! simulated motors, the host's bit-exact mirror and the kinematic targets
+//! equal.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use kiseki_config::{LoadOptions, PrinterConfig};
+use kiseki_gcode::Interpreter;
+use kiseki_machine::sim::{SimOptions, SimPrinter};
+use kiseki_machine::{Machine, MachineOptions, State};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn config() -> PrinterConfig {
+    kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("configs/sim/cartesian-skr-pico.kdl"),
+            &LoadOptions::default(),
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn heated_print_on_the_skr_pico() {
+    let cfg = config();
+    assert_eq!(cfg.devices[0].board.id, "btt-skr-pico-v1.0");
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(41)),
+            start: Some([110.0, 110.0, 20.0]),
+            record_steps: true,
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+
+    // The RP2040 firmware's rates and limit, as the device reports them.
+    let caps = m.with_devices(|d, _| d[0].info.caps);
+    assert_eq!(caps.tick_rate_hz, 1_000_000);
+    assert_eq!(caps.motion_tick_ticks, 100);
+    assert_eq!(caps.motors, 4);
+    assert_eq!(caps.unavailable_motors, 0);
+    // `kiseki_fw_support::step::RP2040_STEP_LIMIT_CAP`.
+    assert_eq!(caps.max_steps_per_tick, 16);
+
+    m.enable().unwrap();
+    // Driver setup on the shared UART: one chip per motor at its board
+    // address, each written and enabled.
+    {
+        let t = sim.device(0).tmc();
+        let t = t.lock().unwrap();
+        let addrs: Vec<u8> = t.chips.iter().map(|c| c.address).collect();
+        assert_eq!(addrs, [0, 2, 1, 3]);
+        for (i, c) in t.chips.iter().enumerate() {
+            assert!(!c.writes.is_empty(), "motor {i}: never configured");
+            assert!(c.enabled, "motor {i}: not enabled");
+        }
+    }
+    // FAN3, the controller fan, runs while the motors are enabled.
+    m.clock().sleep(Duration::from_millis(500));
+    assert!(sim.device(0).thermal().lock().unwrap().pwm_on[2], "FAN3");
+
+    // The hand-written test print (heat, home, prime, perimeters, infill,
+    // retractions, part fan, speed factor), without its final M84 so the
+    // motors can be checked against the targets.
+    let prog: String = std::fs::read_to_string(root().join("data/test-data/small-print.gcode"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("M84"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let mut it = Interpreter::default();
+    let mut out = Vec::new();
+    let stats = it.run_timed(&m, prog.as_bytes(), |s| out.push(s.to_string()));
+    println!("skr-pico: {stats}; {out:?}");
+    assert_eq!(stats.error, None, "{out:?}");
+    assert_eq!(m.state(), State::Ready);
+    let st = m.motion_stats();
+    assert_eq!(st.last_fault, None);
+    // All three axes homed on their switches.
+    let homed = m.homed();
+    assert!(homed.iter().all(|h| *h), "{homed:?}");
+
+    // Every motor moved, and the device = host mirror = targets.
+    let o = sim.device(0).outputs();
+    for (i, n) in o
+        .step_log
+        .iter()
+        .fold([0u64; 4], |mut a, e| {
+            a[usize::from(e.1)] += u64::from(e.2.unsigned_abs());
+            a
+        })
+        .iter()
+        .enumerate()
+    {
+        assert!(*n > 0, "motor {i} never stepped");
+    }
+    // No sample above the advertised limit. (The shipped print peaks far
+    // below it, so this is not a limit check: `the_step_limit_binds` is.)
+    let most = o.step_log.iter().map(|e| e.2.unsigned_abs()).max().unwrap();
+    assert!(most <= u32::from(caps.max_steps_per_tick), "{most}");
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
+    let q = m.queued_pose().unwrap();
+    let mut want = m.motor_targets([q[0], q[1], q[2]]).unwrap();
+    let x = m.config().extruder.clone().unwrap();
+    let e = &m.config().steppers[x.stepper];
+    let sign = if e.invert { -1.0 } else { 1.0 };
+    want[x.stepper] = (sign * q[3] * e.steps_per_mm()).round() as i64;
+    assert_eq!(host, want);
+
+    // Both heaters held their targets while printing; the hotend fan
+    // (FAN2, bound to the hotend) runs while it is warm.
+    for h in m.temperatures() {
+        let hold = h.hold.unwrap_or_else(|| panic!("{} never settled", h.name));
+        assert!(
+            hold.min >= -4.0 && hold.max <= 4.0 && hold.samples > 50,
+            "{}: {hold:?}",
+            h.name
+        );
+    }
+    assert!(sim.device(0).thermal().lock().unwrap().pwm_on[1], "FAN2");
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}
+
+/// The sim config with `extra` layered over it, loaded from a file in the
+/// target directory.
+fn config_with(name: &str, extra: &str) -> PrinterConfig {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skr-pico");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join(format!("{name}.kdl"));
+    std::fs::write(
+        &p,
+        format!("format-version 1\ninclude \"cartesian-skr-pico.kdl\"\n{extra}\n"),
+    )
+    .unwrap();
+    let lo = LoadOptions {
+        board_dirs: vec![root().join("configs/boards")],
+        include_dirs: vec![root().join("configs/sim")],
+        ..LoadOptions::default()
+    };
+    kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&p, &lo).unwrap())
+}
+
+/// X at 800 steps/mm: the limit of 16 steps per 100 us tick is 159 512
+/// steps/s (199.4 mm/s). Above it the machine refuses to start; at 199
+/// mm/s a move peaks at exactly 16 steps in one tick, and the device
+/// still equals the host mirror.
+#[test]
+fn the_step_limit_binds() {
+    let layer = |v: u32| {
+        format!(
+            "stepper \"stepper-x\" {{ rotation-distance 4; }}\n\
+             kinematics \"cartesian\" {{ max-velocity {v}; max-accel 20000; }}"
+        )
+    };
+
+    // One mm/s above the limit: refused at start.
+    let cfg = config_with("above", &layer(200));
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(7)),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let e = Machine::start(cfg, links, MachineOptions::default())
+        .expect_err("a velocity above the step limit must be refused");
+    let e = format!("{e:?}");
+    assert!(e.contains("StepRate") && e.contains("limit: 159512"), "{e}");
+    sim.stop();
+
+    // At the limit: accepted, peaks at exactly 16, device = host.
+    let cfg = config_with("at", &layer(199));
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(7)),
+            start: Some([110.0, 110.0, 20.0]),
+            record_steps: true,
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    let limit = m.with_devices(|d, _| d[0].info.caps.max_steps_per_tick);
+    assert_eq!(limit, 16);
+    m.enable().unwrap();
+    let mut it = Interpreter::default();
+    let mut out = Vec::new();
+    let stats = it.run_timed(
+        &m,
+        b"G28 X\nG1 X200 F11940\nG1 X5 F11940\nM400\n".as_slice(),
+        |s| out.push(s.to_string()),
+    );
+    assert_eq!(stats.error, None, "{out:?}");
+    let most = sim
+        .device(0)
+        .outputs()
+        .step_log
+        .iter()
+        .map(|e| e.2.unsigned_abs())
+        .max()
+        .unwrap();
+    assert_eq!(most, u32::from(limit), "the move should peak at the limit");
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}

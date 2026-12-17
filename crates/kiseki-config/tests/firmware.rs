@@ -1328,10 +1328,10 @@ fn stepper_mirror_in_board_mode_names_board_motors() {
     );
 }
 
-/// An RP2040 image drives no mirror: refused by both loads (so at
-/// `check`), and by `derive` as well.
+/// An RP2040 image mirrors on GPIO0, GPIO1 and GPIO29 only: any other
+/// pin is refused by both loads (so at `check`).
 #[test]
-fn stepper_mirror_on_an_rp2040_device_is_refused() {
+fn stepper_mirror_on_an_rp2040_device_is_refused_off_its_pins() {
     let text = "format-version 1\ninclude \"ender3-skr-mini-eddy.kdl\"\nstepper-mirror { motion-tick \"eddy:@GPIO10\"; }\n";
     let p = write("mirror-rp", &[("p.kdl", text)]);
     for e in [
@@ -1343,7 +1343,8 @@ fn stepper_mirror_on_an_rp2040_device_is_refused() {
             .to_string(),
     ] {
         assert!(
-            e.contains("device `eddy` is an RP2040") && e.contains("only the STM32 firmware"),
+            e.contains("device `eddy` is an RP2040: GPIO10 cannot be a mirror pin")
+                && e.contains("GPIO0, GPIO1, GPIO29 only"),
             "{e}"
         );
     }

@@ -23,6 +23,13 @@ bfw --board btt-ebb36-v1.2
 bfw --board btt-octopus-v1.1-h723
 bfw --board btt-manta-m8p-v2.0
 bfw --board btt-eddy-usb
+# The SKR Pico (RP2040): its options resolve; `cargo fw build` refuses it
+# until the RP2040 image drives motors, heaters and fans (docs/rp2040.md).
+bfw --board btt-skr-pico-v1.0
+expect_out 'neopixel "board"' \
+    cargo fw plan --config configs/sim/cartesian-skr-pico.kdl --device main
+expect_refusal 'built for the STM32 only' \
+    cargo fw plan --board btt-skr-pico-v1.0 --config-node 'firmware { step-output "precise-ring"; }'
 bfw --board sovol-zero-main
 bfw --board sovol-zero-toolhead
 # The STM32F4 family (chip/f4.rs): the Octopus V1.1 F4 variants on USB, the
@@ -55,6 +62,7 @@ bfw --config configs/machines/bigfoot.kdl --device main
 bfw --config configs/machines/bigfoot.kdl --device tool
 bfw --config configs/machines/crankyfrank.kdl --device main
 bfw --config configs/machines/crankyfrank.kdl --device toolhead
+bfw --config configs/machines/skr-pico-bench.kdl --device main
 
 # scripts/deploy.sh reads a config's device list from this refusal (K-733:
 # the line lost its `error: ` prefix and the parser stopped matching).
@@ -286,6 +294,8 @@ expect_out 'method        rp2040-rom' \
     cargo fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --device eddy --dry-run
 expect_out 'method        rp2040-rom' \
     cargo fw flash --board btt-eddy-usb --config-node 'link "usb" id="eddy"' --dry-run
+expect_out 'method        rp2040-rom' \
+    cargo fw flash --board btt-skr-pico-v1.0 --config-node 'link "usb" id="pico"' --dry-run
 expect_out 'method        katapult' \
     cargo fw flash --config configs/printers/trident-manta-ebb36.kdl --device main --dry-run
 expect_out 'method        katapult over CAN' \

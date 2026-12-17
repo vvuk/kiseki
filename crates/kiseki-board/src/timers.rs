@@ -134,6 +134,14 @@ pub fn parse_channel(s: &str) -> Option<(u8, u8)> {
 
 /// Check `pwm="TIMx_CHy"` on `pin`: the alternate function, or the error.
 pub fn resolve(chip: &str, pin: &str, timer: u8, channel: u8) -> Result<u8, String> {
+    if chip.eq_ignore_ascii_case("RP2040") {
+        let hint = rp2040_slice(pin)
+            .map(|(s, c)| format!(": `pwm=\"PWM{s}_{}\"`", if c == 1 { 'A' } else { 'B' }))
+            .unwrap_or_default();
+        return Err(format!(
+            "the RP2040 has no timer channels; a pin's hardware PWM is its PWM slice channel{hint}"
+        ));
+    }
     let Some((t, src)) = table(chip) else {
         return Err(format!(
             "no timer-channel table for chip {chip} (crates/kiseki-board/src/timers.rs): hardware PWM is not available on it; leave `pwm=` out (software PWM)"
@@ -167,6 +175,56 @@ pub fn resolve(chip: &str, pin: &str, timer: u8, channel: u8) -> Result<u8, Stri
     }
 }
 
+/// `"PWM2_A"` -> (2, 1), `"PWM0_B"` -> (0, 2): an RP2040 PWM slice
+/// (0..=7) and channel (1 = A, 2 = B).
+pub fn parse_slice(s: &str) -> Option<(u8, u8)> {
+    let (n, c) = s.strip_prefix("PWM")?.split_once('_')?;
+    if n.len() != 1 {
+        return None;
+    }
+    let slice: u8 = n.parse().ok().filter(|s| *s <= 7)?;
+    let channel = match c {
+        "A" => 1,
+        "B" => 2,
+        _ => return None,
+    };
+    Some((slice, channel))
+}
+
+/// The PWM slice and channel (1 = A, 2 = B) of RP2040 pin `GPIO<n>`: slice
+/// (n / 2) mod 8, channel A for an even n (RP2040 datasheet 2.19.2, Table
+/// 280, function F4; every GPIO has one). `None` for another name.
+pub fn rp2040_slice(pin: &str) -> Option<(u8, u8)> {
+    let n: u8 = pin
+        .strip_prefix("GPIO")?
+        .parse()
+        .ok()
+        .filter(|n| *n <= 29)?;
+    Some(((n / 2) % 8, 1 + n % 2))
+}
+
+/// Check `pwm="PWM<s>_<A|B>"` on `pin` of `chip`: the slice channel of
+/// the pin, or the error.
+pub fn resolve_slice(chip: &str, pin: &str, slice: u8, channel: u8) -> Result<(), String> {
+    let ch = |c: u8| if c == 1 { 'A' } else { 'B' };
+    if !chip.eq_ignore_ascii_case("RP2040") {
+        return Err(format!(
+            "`PWM{slice}_{}` is an RP2040 PWM slice channel; {chip} has timer channels (`pwm=\"TIMx_CHy\"`)",
+            ch(channel)
+        ));
+    }
+    match rp2040_slice(pin) {
+        Some((s, c)) if (s, c) == (slice, channel) => Ok(()),
+        Some((s, c)) => Err(format!(
+            "pin {pin} has no PWM{slice}_{}; its PWM channel is PWM{s}_{} (slice = (n / 2) mod 8, A for an \
+             even n; RP2040 datasheet 2.19.2, Table 280)",
+            ch(channel),
+            ch(c)
+        )),
+        None => Err(format!("pin {pin} is not a GPIO with a PWM channel")),
+    }
+}
+
 /// `"TIM1_CH1"` -> (1, 1, false), `"TIM1_CH2N"` -> (1, 2, true): a timer
 /// output for a `neopixel` data line.
 pub fn parse_output(s: &str) -> Option<(u8, u8, bool)> {
@@ -192,6 +250,12 @@ pub fn resolve_output(
         n,
     }
     .name();
+    if chip.eq_ignore_ascii_case("RP2040") {
+        return Err(
+            "an RP2040 drives an addressable LED line from PIO, on any GPIO: leave `timer=` out"
+                .to_string(),
+        );
+    }
     let Some((t, src)) = table(chip) else {
         return Err(format!(
             "no timer-channel table for chip {chip} (crates/kiseki-board/src/timers.rs): the firmware cannot drive addressable LEDs on it; leave `timer=` out"

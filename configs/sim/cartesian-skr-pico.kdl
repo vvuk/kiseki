@@ -1,0 +1,132 @@
+// SIMULATOR printer: a plain cartesian on a BigTreeTech SKR Pico V1.0
+// (RP2040). No such printer exists (the bare board is on a bench, the
+// owner's `configs/machines/skr-pico-bench.kdl`); the tests run this
+// config under the simulator, where the device runs at the RP2040
+// firmware's rates (1 MHz device tick, 10 kHz motion tick) and step
+// limit. The RP2040 firmware does not drive motors, heaters or fans yet:
+// `cargo fw plan` resolves this config, `cargo fw build` refuses it
+// (docs/rp2040.md).
+format-version 1
+
+device "main" board="btt-skr-pico-v1.0" {
+    link "usb" id="skr-pico"
+    // Mechanical endstops: the DIAG jumpers removed.
+    jumper "X-DIAG" off
+    jumper "Y-DIAG" off
+    jumper "Z-DIAG" off
+}
+
+kinematics "cartesian" {
+    max-velocity 200        // mm/s
+    max-accel 2000          // mm/s^2
+    x "stepper-x"
+    y "stepper-y"
+    z "stepper-z"
+    e "extruder"
+}
+
+// Sense resistors 0.11 ohm come from the board file.
+stepper "stepper-x" motor="main:X" {
+    rotation-distance 40    // GT2 belt, 20-tooth pulley
+    microsteps 16
+    run-current 0.6
+    max-current 0.8
+}
+stepper "stepper-y" motor="main:Y" {
+    rotation-distance 40
+    microsteps 16
+    run-current 0.6
+    max-current 0.8
+}
+stepper "stepper-z" motor="main:Z" {
+    rotation-distance 8     // T8 lead screw
+    microsteps 16
+    run-current 0.6
+    max-current 0.8
+}
+stepper "extruder" motor="main:E" {
+    rotation-distance 33.5
+    microsteps 16
+    run-current 0.5
+    max-current 0.8
+}
+extruder {
+    max-velocity 50
+    max-accel 3000
+    max-extrude-only-velocity 40
+    max-extrude-only-accel 3000
+    instantaneous-velocity 1
+    filament-diameter 1.75
+    nozzle-diameter 0.4
+}
+
+// The endstop inputs are buffered with 10K pull-ups on the board.
+axis "x" {
+    position-min 0
+    position-max 220
+    endstop "main:X-STOP" trigger="high"
+    homing {
+        direction "min"
+        speed 50
+        second-speed 5
+        retract 5
+    }
+}
+axis "y" {
+    position-min 0
+    position-max 220
+    endstop "main:Y-STOP" trigger="high"
+    homing {
+        direction "min"
+        speed 50
+        second-speed 5
+        retract 5
+    }
+}
+axis "z" {
+    position-min 0
+    position-max 250
+    endstop "main:Z-STOP" trigger="high"
+    max-velocity 10
+    max-accel 200
+    homing {
+        direction "min"
+        speed 5
+        second-speed 1
+        retract 2
+    }
+}
+
+heater "hotend" output="main:HE" sensor="main:TH0" {
+    sensor-type "ntc-100k-3950"
+    max-temp 275
+    max-target 260
+    min-temp 0
+    min-extrude-temp 170
+    control "bang-bang" { hysteresis 2; }
+}
+heater "bed" output="main:HB" sensor="main:THB" {
+    sensor-type "ntc-100k-3950"
+    max-temp 120
+    max-target 110
+    control "bang-bang" { hysteresis 1; }
+}
+
+fan "part" output="main:FAN1"
+fan "hotend-fan" output="main:FAN2" {
+    heater "hotend"
+    on-above 50                   // heat-sink fan: on whenever the hotend is warm
+}
+// FAN3 is the same signal as the laser header (board file): a board fan
+// here, on while the motors are enabled and a minute after.
+fan "controller" output="main:FAN3" {
+    with-motors { duty 1.0; off-delay 60; }
+}
+
+// The on-board RGB LED (LED7); a strip on P24 receives the same data.
+neopixel "status" output="main:RGB" {
+    count 1
+    color-order "GRB"
+    max-brightness 0.5
+    default 0 0 0.2
+}

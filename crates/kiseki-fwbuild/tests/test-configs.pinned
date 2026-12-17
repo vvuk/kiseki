@@ -66,15 +66,17 @@
     neopixel "off"
     log "off"
 
-[eddy-usb] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01a4144012d1698e
+[eddy-usb] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01a41440bf9d460e
     board "btt-eddy-usb"
     link "usb"
     i2c-bus "LDC-I2C-BUS"
+    neopixel "off"
     log "on"
 
-[eddy-usb-no-probe] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01a414402c704a84
+[eddy-usb-no-probe] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01a41440ac61db4f
     board "btt-eddy-usb"
     link "usb"
+    neopixel "off"
     log "on"
 
 [f1-usb] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x00f804845f1cdf87

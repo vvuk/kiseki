@@ -1,0 +1,34 @@
+// skr-pico-bench: the owner's bare BigTreeTech SKR Pico V1.0 on a bench,
+// plugged into `garage` by USB. No printer: nothing is connected to the
+// motor, heater or fan outputs unless a hardware test says so.
+//
+// This file is the config of that one board. It includes the simulated
+// cartesian printer `configs/sim/cartesian-skr-pico.kdl` (the tested
+// config of this board) and sets the values that belong to this
+// instance. A node given here merges into the included node of the same
+// type and name (docs/config.md, "Includes").
+//
+// Power: USB alone needs the jumper JP3 fitted (or VIN), otherwise the
+// RP2040 is unpowered. The drivers answer on their UART only with the
+// motor supply on VIN.
+//
+// The RP2040 firmware does not drive motors, heaters or fans yet:
+// `cargo fw plan --config configs/machines/skr-pico-bench.kdl` resolves
+// it, `cargo fw build` refuses it (docs/rp2040.md).
+format-version 1
+include "../sim/cartesian-skr-pico.kdl"
+
+device "main" {
+    // The id the image built from this file reports.
+    link "usb" id="pico-bench"
+}
+
+// No controller fan here: FAN3 (GPIO20) is the same signal as the laser
+// header P12 (board file), so nothing may switch it by itself on a bench
+// board that may have a module on P12. FAN3 stays free for a hardware
+// test to drive by hand.
+remove fan "controller"
+
+// TH0 and THB have nothing connected on the bare bench: an open input
+// reads far below `min-temp`, so a daemon bring-up meets sensor-range
+// faults. Use `ks-device`, or fit a 100 kOhm resistor on each input.

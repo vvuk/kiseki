@@ -509,18 +509,49 @@ pub struct LedTimer {
     pub n: bool,
 }
 
-/// A `pwm-output`'s hardware PWM channel (`pwm="TIM15_CH2" pwm-hz=100`).
+/// A `pwm-output`'s hardware PWM channel: an STM32 timer channel
+/// (`pwm="TIM15_CH2" pwm-hz=100`) or an RP2040 PWM slice channel
+/// (`pwm="PWM2_A"`).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct HwPwm {
-    /// Timer number (`TIM15` -> 15).
+    /// Timer number (`TIM15` -> 15); the slice (0..=7) of an RP2040 slice
+    /// channel.
     pub timer: u8,
-    /// Channel 1..=4.
+    /// Channel 1..=4; of an RP2040 slice 1 for A, 2 for B.
     pub channel: u8,
     /// PWM frequency in Hz (`pwm-hz=`, default [`HwPwm::DEFAULT_HZ`]).
     pub hz: u32,
+    /// An RP2040 PWM slice channel (`PWM<slice>_<A|B>`), not a timer
+    /// channel. Not serialised when `false`, so the boards with timer
+    /// channels keep their hash.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub slice: bool,
 }
 
 impl HwPwm {
+    /// The channel as the board file writes it: `"TIM15_CH2"` or
+    /// `"PWM2_A"`.
+    pub fn name(&self) -> String {
+        if self.slice {
+            format!(
+                "PWM{}_{}",
+                self.timer,
+                if self.channel == 1 { 'A' } else { 'B' }
+            )
+        } else {
+            format!("TIM{}_CH{}", self.timer, self.channel)
+        }
+    }
+
+    /// What one frequency is shared by: `"TIM15"` or `"PWM slice 2"`.
+    pub fn unit(&self) -> String {
+        if self.slice {
+            format!("PWM slice {}", self.timer)
+        } else {
+            format!("TIM{}", self.timer)
+        }
+    }
+
     /// Default `pwm-hz`: the software PWM's 100 Hz, so moving an output
     /// to a timer changes its resolution, not its frequency.
     pub const DEFAULT_HZ: u32 = 100;
