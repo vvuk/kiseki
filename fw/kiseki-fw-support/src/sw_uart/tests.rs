@@ -348,6 +348,42 @@ fn timing_for_the_h723_timer_clock() {
     }
 }
 
+/// The STM32F4 and GD32F425 lines (`socket_bus_f4.rs`): TIM1 and TIM8 at
+/// the 144 MHz APB2 timer clock. The bit is exact, the sample 0.16 %
+/// short of a sixteenth; reads and writes decode there with the chip off
+/// by +-4 % and with DMA jitter, as at the H7's 200 MHz.
+#[test]
+fn timing_and_round_trips_at_the_f4_timer_clock() {
+    let t = Timing::for_clock(144_000_000, BAUD).unwrap();
+    // 144 MHz / 115200 = 1250 exactly; / (16 x 115200) = 78.125 -> 78.
+    assert_eq!(
+        t,
+        Timing {
+            bit: 1250,
+            sample: 78
+        }
+    );
+    // A read's capture: 208 bit times, 3 335 samples, inside the bound.
+    assert_eq!(capture_bits(4, 8), 208);
+    assert_eq!(rx_samples(&t, 4, 8), 3335);
+    assert!(rx_samples(&t, 4, 8) <= rx_samples_bound(4, 8));
+    assert!(rx_samples(&t, 8, 0) <= rx_samples_bound(8, 0));
+    for e in [-0.04, 0.0, 0.04] {
+        let mut m = Model::read(0x06);
+        m.t = t;
+        m.clk_err = e;
+        // About 0.5 us of DMA latency on every sample.
+        m.jitter = 72;
+        assert_eq!(m.read_value(), Ok(0x1234_5678), "{e}");
+        let mut w = Model::write();
+        w.t = t;
+        w.clk_err = e;
+        let (dec, _, _) = w.chip_decoded();
+        assert_eq!(dec, w.tx, "{e}");
+        assert_eq!(w.run().0, Ok(()), "{e}");
+    }
+}
+
 #[test]
 fn transmit_levels_are_recovery_frames_and_a_trailing_high() {
     let mut v = Vec::new();
@@ -664,6 +700,141 @@ fn a_release_after_the_reply_started_is_an_error_never_data() {
     m.overlap = Some(Overlap::Ours);
     assert!(m.read_value().is_err());
     assert!(err > 0, "ok {ok} err {err}");
+}
+
+/// The F4 lines' timing (144 MHz timers).
+fn f4() -> Timing {
+    Timing::for_clock(144_000_000, BAUD).unwrap()
+}
+
+/// The F4 line (`socket_bus_f4.rs`) releases when the last stop bit is on
+/// the line, a bit time before the trailing level ends; a preemption of
+/// `us` delays that. As `Model::release_delay` (after the trailing level).
+fn f4_release_after_preemption(us: f64) -> f64 {
+    us * 144.0 - f4().bit as f64
+}
+
+#[test]
+fn f4_release_at_the_last_stop_bit_reads_and_writes() {
+    // No preemption: released during our stop bit, the pull-up holding the
+    // line high; the echo and the reply decode at both SENDDELAYs.
+    for senddelay in [8.0, 24.0] {
+        let mut m = Model::read(0x06);
+        m.t = f4();
+        m.senddelay = senddelay;
+        m.jitter = 72;
+        m.release_delay = f4_release_after_preemption(0.0);
+        assert_eq!(m.read_value(), Ok(0x1234_5678), "{senddelay}");
+    }
+    let mut w = Model::write();
+    w.t = f4();
+    w.release_delay = f4_release_after_preemption(0.0);
+    assert_eq!(w.run().0, Ok(()));
+}
+
+#[test]
+fn f4_a_preempted_release_at_senddelay_2_always_receives() {
+    // SENDDELAY 2 (every bring-up writes it first): a motion tick of up to
+    // 87.5 us (7/8 of the F4's 100 us period) or longer back-to-back
+    // preemptions never reach the reply (208 us).
+    for us in [0.0, 20.0, 43.75, 87.5, 120.0, 180.0] {
+        let mut m = Model::read(0x06);
+        m.t = f4();
+        m.jitter = 72;
+        m.release_delay = f4_release_after_preemption(us);
+        assert_eq!(m.read_value(), Ok(0x1234_5678), "{us} us");
+    }
+}
+
+#[test]
+fn f4_late_release_at_reset_senddelay_is_an_error_never_data() {
+    // Reset SENDDELAY (8 bit times = 69 us): a preemption up to 82 us
+    // still frees the line before the module's start bit is sampled; beyond
+    // that the MCU's high and the start bit overlap, and whichever side the
+    // line follows the read succeeds with the right value or fails.
+    let mut rng = Rng(77);
+    let mut us_list: Vec<f64> = (0..=82).map(f64::from).collect();
+    let ok_to = us_list.len();
+    us_list.extend((0..=40).map(|k| 82.0 + f64::from(k) * 0.25));
+    us_list.extend([87.5, 90.0, 100.0, 120.0, 150.0]);
+    let mut first_fail = None;
+    for (i, &us) in us_list.iter().enumerate() {
+        for overlap in [Overlap::Ours, Overlap::Theirs, Overlap::Random(rng.next())] {
+            let mut m = Model::read(0x06);
+            m.t = f4();
+            m.senddelay = 8.0;
+            m.release_delay = f4_release_after_preemption(us);
+            m.value = rng.next() as u32;
+            m.overlap = Some(overlap);
+            match m.read_value() {
+                Ok(v) => assert_eq!(v, m.value, "{us} us"),
+                Err(e) => {
+                    assert!(i >= ok_to, "{us} us: {e:?}");
+                    first_fail.get_or_insert(us);
+                }
+            }
+        }
+    }
+    // A full-length tick (87.5 us) can still fail a read at reset
+    // SENDDELAY when the MCU wins the overlap.
+    let mut m = Model::read(0x06);
+    m.t = f4();
+    m.senddelay = 8.0;
+    m.release_delay = f4_release_after_preemption(87.5);
+    m.overlap = Some(Overlap::Ours);
+    assert!(m.read_value().is_err());
+    assert!(first_fail.is_some());
+}
+
+#[test]
+fn f4_dropped_samples_and_glitches_never_give_wrong_data() {
+    // At 144 MHz, released at the stop bit: drops every 3rd to 60th sample,
+    // and 1 to 3 forced levels of 0.1 to 2.1 bit times in and around the
+    // reply, with sample jitter.
+    let (mut ok, mut err) = (0, 0);
+    for step in 3..=60usize {
+        for start in [0usize, 7, 300, 900, 1500] {
+            let mut m = Model::read(0x06);
+            m.t = f4();
+            m.release_delay = f4_release_after_preemption(0.0);
+            m.drop = (start..4000).step_by(step).collect();
+            match m.read_value() {
+                Ok(v) => {
+                    assert_eq!(v, 0x1234_5678, "step {step} start {start}");
+                    ok += 1;
+                }
+                Err(_) => err += 1,
+            }
+        }
+    }
+    assert!(ok > 0 && err > 0, "drops: ok {ok} err {err}");
+    let mut base = Model::read(0x06);
+    base.t = f4();
+    base.jitter = 72;
+    base.release_delay = f4_release_after_preemption(0.0);
+    let (_, stop_end, cb) = base.chip_decoded();
+    let reply_start = stop_end + base.senddelay * cb;
+    let span = 90.0 * cb;
+    let mut rng = Rng(9191);
+    let (mut ok, mut err) = (0, 0);
+    for i in 0..3000 {
+        let mut m = base.clone();
+        m.value = (rng.next() as u32) ^ 0x0F0F_A5A5;
+        m.seed ^= i as u64;
+        for _ in 0..1 + (i % 3) {
+            let at = reply_start - 5.0 * cb + (rng.next() % span as u64) as f64;
+            let len = cb * (0.1 + (rng.next() % 2000) as f64 / 1000.0);
+            m.force.push((at, at + len, rng.next() & 1 == 0));
+        }
+        match m.read_value() {
+            Ok(v) => {
+                assert_eq!(v, m.value, "case {i}: {:?}", m.force);
+                ok += 1;
+            }
+            Err(_) => err += 1,
+        }
+    }
+    assert!(ok > 0 && err > 0, "glitches: ok {ok} err {err}");
 }
 
 #[test]

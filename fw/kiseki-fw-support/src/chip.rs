@@ -174,12 +174,17 @@ impl Family {
                     "Embassy time driver (`time-driver-tim4` from the chip feature)",
                 ),
             ],
+            // TIM1 and TIM8: the only timers with requests on DMA2, the
+            // DMA whose ports reach the GPIO ports (`socket_bus_f4.rs`).
+            // Reserved in every F4 image, as TIM1 on the F1.
             Family::F4 => &[
+                (1, "driver lines' transmit pacing (`socket_bus_f4`)"),
                 (2, "device tick (32-bit)"),
                 (
                     3,
                     "Embassy time driver (`time-driver-tim3` from the chip feature)",
                 ),
+                (8, "driver lines' receive sampling (`socket_bus_f4`)"),
             ],
         }
     }

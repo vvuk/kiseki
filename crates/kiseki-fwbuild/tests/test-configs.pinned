@@ -103,14 +103,6 @@
     neopixel "off"
     log "on"
 
-[gd32f425-uart] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000ae3a71470
-    board "sovol-sv06-ace-main"
-    link "uart"
-    uart-baud "250000"
-    unused-motors "X,Y,Z,Z1"
-    neopixel "off"
-    log "on"
-
 [gd32f425-uart-1m] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000a82dfabf8
     board "sovol-sv06-ace-main"
     link "uart"
@@ -199,6 +191,13 @@
 [octopus-f446] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f446ze hash=0x037c25505cd75178
     board "btt-octopus-v1.1-f446"
     link "usb"
+    neopixel "off"
+    log "on"
+
+[octopus-f446-lines] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f446ze hash=0x037c255046880567
+    board "btt-octopus-v1.1-f446"
+    link "usb"
+    socket-modules "MOTOR0=tmc2209,MOTOR3=tmc2209"
     neopixel "off"
     log "on"
 
@@ -310,6 +309,14 @@
     step-output "precise-ring"
     motor-groups "X+Y"
     neopixel "board"
+    log "on"
+
+[sv06-ace-main] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000acfbff329
+    board "sovol-sv06-ace-main"
+    link "uart"
+    device-id "sv06-main"
+    uart-baud "250000"
+    neopixel "off"
     log "on"
 
 [trident-tool] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885cecca3da

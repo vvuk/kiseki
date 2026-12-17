@@ -87,6 +87,18 @@
 //!   unmasks another.
 //! * **Device id**: DBG_ID at 0xE004_2000 like DBGMCU_IDCODE, value not
 //!   given by GigaDevice (p. 268); not read by the firmware.
+//! * **Word-only registers**: the timer registers (sections 18.1.4 and
+//!   18.2.4) and the USART data register (section 19.4.2, p. 534) are
+//!   defined for word access only. Every register this firmware writes
+//!   itself is a 32-bit one, but embassy-stm32 writes a timer's PSC as a
+//!   halfword (TIM2, the device tick; TIM3, the time driver), and the UART
+//!   link moves bytes to and from USART1's data register. The manual does
+//!   not say what such an access does. [`after_init`] reads both
+//!   prescalers back and locks the device out (`TICK_CLOCK`) when either is
+//!   not the value written, so a wrong tick rate never runs silently; a
+//!   USART that misbehaves leaves no link at all. Writing PSC with a word
+//!   store ourselves would need `unsafe` (the PAC types it 16-bit), so it
+//!   is not done.
 
 use crate::board;
 use embassy_stm32::gpio::Flex;
@@ -413,7 +425,46 @@ pub fn after_init(
         Some(hz) => kiseki_fw_support::boot_check::tick_clock(hz, TIM2_CLOCK_HZ),
         None => kiseki_fw_support::boot_check::tick_clock(0, TIM2_CLOCK_HZ),
     };
-    [tick, Ok(())]
+    [tick.and(prescalers()), Ok(())]
+}
+
+/// TIM2's prescaler (the device tick, [`crate::hal::TickTimer`]) for
+/// [`crate::hal::TICK_HZ`], and TIM3's (embassy-stm32 0.6.0's time driver,
+/// `src/time_driver/gp16.rs` line 125: `timer clock / TICK_HZ - 1`) for
+/// embassy's tick; both count the APB1 timer clock.
+const TIM2_PSC: u16 = (TIM2_CLOCK_HZ / crate::hal::TICK_HZ - 1) as u16;
+const TIM3_PSC: u16 = (TIM2_CLOCK_HZ as u64 / embassy_time::TICK_HZ - 1) as u16;
+const _: () = assert!(TIM2_CLOCK_HZ / crate::hal::TICK_HZ - 1 <= u16::MAX as u32);
+const _: () = assert!(TIM2_CLOCK_HZ as u64 / embassy_time::TICK_HZ - 1 <= u16::MAX as u64);
+
+/// TIM2's and TIM3's prescalers read back against what their setup wrote
+/// (`TICK_CLOCK` on a mismatch). embassy-stm32 writes PSC with a halfword
+/// store (stm32-metapac types it `u16`), and the GD32F425 defines only
+/// word access to its timer registers (GD32F4xx User Manual Rev 2.8
+/// sections 18.1.4 and 18.2.4): were such a write dropped, PSC would stay
+/// 0 and the device tick count at 72 MHz, nine times its rate, with the
+/// clock tree itself correct. The read-back is a halfword read as well; a
+/// read that misbehaves fails the check rather than passing it. Both
+/// counters run already, so a prescaler that read back wrong also took
+/// effect wrong: the device is locked out. On an ST part the check passes
+/// trivially.
+fn prescalers() -> Result<(), Fail> {
+    use kiseki_fw_support::boot_check::tick_prescaler;
+    let tim2 = pac::TIM2.psc().read();
+    let tim3 = pac::TIM3.psc().read();
+    defmt::debug!("timers: TIM2 PSC {=u16}, TIM3 PSC {=u16}", tim2, tim3);
+    tick_prescaler(
+        tim2,
+        TIM2_PSC,
+        TIM2_CLOCK_HZ,
+        "TIM2 prescaler did not read back as written: device tick rate wrong",
+    )
+    .and(tick_prescaler(
+        tim3,
+        TIM3_PSC,
+        TIM2_CLOCK_HZ,
+        "TIM3 prescaler (time driver) did not read back as written: embassy time rate wrong",
+    ))
 }
 
 /// Clock the GPIO ports the safe-level code writes (before init).

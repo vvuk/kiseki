@@ -20,11 +20,10 @@
 // those names): GigaDevice numbers its USARTs and timers from 0, so the host link's "USART1"
 // here is the datasheet's USART0 ([DS] Table 2-7, p. 46).
 //
-// What the firmware does with this board today: nothing. The GD32F425 is built as part of the
-// STM32F4 family (fw/kiseki-fw-stm32/src/chip/f4.rs, with embassy's STM32F407) with its UART
-// host link (fw/README.md "UART link"), but the F4 builds no driver single-wire lines, so this
-// board's image does not build; `cargo fw` refuses it on its drivers. The printer config runs on
-// the simulator only.
+// What the firmware does with this board: the GD32F425 is built as part of the STM32F4 family
+// (fw/kiseki-fw-stm32/src/chip/f4.rs, with embassy's STM32F407) with its UART host link
+// (fw/README.md "UART link") and its four drivers on single-wire lines (TIM1/TIM8 and DMA2,
+// fw/kiseki-fw-stm32/src/socket_bus_f4.rs). Not run on hardware.
 //
 // GD32F425 against the STM32F407 the firmware is built for ([UM] GD32F4xx User Manual Rev 2.8;
 // fw/README.md "STM32F4 and GD32F425" has the full list): the same register maps for what the

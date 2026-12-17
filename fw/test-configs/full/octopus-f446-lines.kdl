@@ -1,0 +1,12 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Octopus V1.1 with the STM32F446ZE, TMC2209 modules in MOTOR0 and MOTOR3
+// on their sockets' lines: the F4 lines (socket_bus_f4.rs) on an STM32
+// part, beside the GD32F425 of sv06-ace-main.
+test-build board="btt-octopus-v1.1-f446" {
+    clippy
+}
+link "usb"
+firmware { socket-modules "MOTOR0=tmc2209" "MOTOR3=tmc2209"; }

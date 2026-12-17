@@ -87,6 +87,9 @@ mod socket_bus;
 #[cfg(all(driver_lines, chip_family = "f1"))]
 #[path = "socket_bus_f1.rs"]
 mod socket_bus;
+#[cfg(all(driver_lines, chip_family = "f4"))]
+#[path = "socket_bus_f4.rs"]
+mod socket_bus;
 #[cfg(accelerometer)]
 mod spi_bus;
 #[cfg(spi_open)]
@@ -727,6 +730,8 @@ async fn main(_spawner: Spawner) {
             line_hw: socket_bus::Hw::new(p.TIM6, p.TIM7, p.DMA2_CH0, p.DMA2_CH1),
             #[cfg(all(driver_lines, chip_family = "f1"))]
             line_hw: socket_bus::Hw::new(p.TIM1, p.DMA1_CH6, p.DMA1_CH2),
+            #[cfg(all(driver_lines, chip_family = "f4"))]
+            line_hw: socket_bus::Hw::new(p.TIM1, p.TIM8, p.DMA2_CH5, p.DMA2_CH1),
             #[cfg(driver_lines)]
             lines: driver_lines,
             #[cfg(driver_spi)]

@@ -1866,6 +1866,8 @@ pub fn f1_swd_bus_pins(what: &str, pins: &[String]) -> Result<(), String> {
 /// script and `cargo fw` both call this.
 ///
 /// * STM32H7: any pins (TIM6/TIM7 and DMA2 move every line, socket_bus.rs).
+/// * STM32F4 (and the GD32F425): any pins (TIM1/TIM8 and DMA2 move every
+///   line, socket_bus_f4.rs).
 /// * STM32F103: one line, on PA12 (socket_bus_f1.rs): one timer (TIM1)
 ///   paces the line and re-synchronises the receiver on the line's falling
 ///   edges through its external trigger input, which only PA12 (TIM1_ETR,
@@ -1877,13 +1879,28 @@ pub fn f1_swd_bus_pins(what: &str, pins: &[String]) -> Result<(), String> {
 /// (`unused-motors`).
 pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), String> {
     use crate::chip::Family;
-    if family == Family::H7 {
+    if family == Family::F4 {
+        // The F4 firmware reaches ports A to H (`chip::gpio_block`): port I
+        // exists only on the 176-pin parts, and none is built.
+        let beyond: Vec<String> = r
+            .motors
+            .iter()
+            .filter(|m| !m.unused)
+            .filter_map(|m| m.comm_pin.as_deref().map(|p| (m.name.as_str(), p)))
+            .filter(|(_, p)| {
+                matches!(p.as_bytes(), [b'P' | b'p', port, _, ..] if port.to_ascii_uppercase() > b'H')
+            })
+            .map(|(n, p)| format!("{n} ({p})"))
+            .collect();
+        if !beyond.is_empty() {
+            return Err(format!(
+                "driver socket lines (`comm-pin`) of stepper {}: on the STM32F4 the lines are built on ports A to H only",
+                beyond.join(", ")
+            ));
+        }
         return Ok(());
     }
-    // The F4 builds no line: a driver routed to one is refused by
-    // `driver_table`; a socket's comm pin with no module stays idle
-    // (`comm_pin_idle`), as on the H7, so the Octopus F4 builds.
-    if family == Family::F4 {
+    if family == Family::H7 {
         return Ok(());
     }
     let used: Vec<(&str, &str)> = r
@@ -1903,7 +1920,7 @@ pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), St
     let why = if family == Family::F1 {
         "on the STM32F103 the image builds one, on PA12 (TIM1_ETR)"
     } else {
-        "they are built for the STM32H7 and, one on PA12, the STM32F103"
+        "they are built for the STM32H7, the STM32F4 and, one on PA12, the STM32F103"
     };
     Err(format!(
         "driver socket lines (`comm-pin`) of stepper {}: {why}; to build without them leave the motor unused (`firmware {{ unused-motors {}; }}`, unused-motors \"{}\")",
@@ -2261,8 +2278,8 @@ pub fn driver_table(
             ));
         }
         let refusal = match (route, family) {
-            (Route::Line, Family::G0 | Family::F4) => Some(
-                "a driver on its own line (`comm-pin`) is built for the STM32H7 and the STM32F103 only (its line is moved by timer-paced DMA to and from the GPIO port)",
+            (Route::Line, Family::G0) => Some(
+                "a driver on its own line (`comm-pin`) is built for the STM32H7, the STM32F4 and the STM32F103 only (its line is moved by timer-paced DMA to and from the GPIO port, which the STM32G0's DMA cannot reach)",
             ),
             // One timer re-synchronised on TIM1_ETR (socket_bus_f1.rs).
             (Route::Line, Family::F1) if motor.comm_pin.as_deref() != Some("PA12") => Some(
@@ -5768,7 +5785,7 @@ mod tests {
             .collect()
     }
 
-    use crate::chip::Family::{F1, G0, H7};
+    use crate::chip::Family::{F1, F4, G0, H7};
     use kiseki_proto::DriverKind::{Tmc2209 as T2209, Tmc5160 as T5160};
 
     /// The SKR's and the EBB36's soldered TMC2209s: all on the UART bus,
@@ -5955,6 +5972,37 @@ mod tests {
         assert_eq!(entries(&r), vec![None, None, Some((T2209, 3, Route::Line))]);
     }
 
+    /// The Sovol SV06 ACE main board (GD32F425, the STM32F4 family): its
+    /// four soldered TMC2209s each on its own line, address 0, every pin
+    /// accepted by the F4's lines (any pin, as on the H7); the lines
+    /// rendered idle in board motor order.
+    #[test]
+    fn driver_table_sv06_main_lines_on_the_f4() {
+        let b = board_file("sovol-sv06-ace-main");
+        let r = table(&b, &[], None, "", F4).unwrap();
+        assert_eq!(entries(&r), vec![Some((T2209, 0, Route::Line)); 4]);
+        assert!(socket_lines(&r, F4).is_ok());
+        let pins: Vec<_> = r.motors.iter().map(|m| m.comm_pin.as_deref()).collect();
+        assert_eq!(pins, [Some("PB7"), Some("PB5"), Some("PC11"), Some("PB13")]);
+        // A line on port I (176-pin parts only) is refused on the F4, whose
+        // firmware reaches ports A to H; the H7 keeps it.
+        let mut r_i = r.clone();
+        r_i.motors[2].comm_pin = Some("PI3".into());
+        let e = socket_lines(&r_i, F4).unwrap_err();
+        assert!(e.contains("PI3") && e.contains("ports A to H"), "{e}");
+        assert!(socket_lines(&r_i, H7).is_ok());
+        r_i.motors[2].comm_pin = Some("PH3".into());
+        assert!(socket_lines(&r_i, F4).is_ok());
+        let s = driver_table_render(&r);
+        assert!(
+            s.contains("macro_rules! driver_lines { ($p:ident) => { [Some(crate::drivers::line($p.PB7, (1, 7))), Some(crate::drivers::line($p.PB5, (1, 5))), Some(crate::drivers::line($p.PC11, (2, 11))), Some(crate::drivers::line($p.PB13, (1, 13)))] }; }"),
+            "{s}"
+        );
+        // The G0 still refuses a line.
+        let e = table(&b, &[], None, "", G0).unwrap_err();
+        assert!(e.contains("STM32G0's DMA cannot reach"), "{e}");
+    }
+
     /// The pins of slice 2's driver task, rendered from the table: per
     /// entry its line or chip select, the comm pins without an entry (an
     /// unused motor's included) idle with pull-up, the routes, the SPI bus
@@ -6096,7 +6144,7 @@ mod tests {
             ),
             (
                 err(&manta, &[], None, "M1=tmc2209", G0),
-                "STM32H7 and the STM32F103 only",
+                "STM32H7, the STM32F4 and the STM32F103 only",
             ),
             // M1's line is PC13: not TIM1_ETR.
             (

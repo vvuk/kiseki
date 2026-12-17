@@ -137,11 +137,11 @@ pub const F4_APB2_HZ: u32 = crate::f4_clock::APB2_HZ;
 /// The UART link's hardware on the STM32F4 family (the GD32F425 with the
 /// STM32F407's names): USART1, USART2, USART3 and USART6.
 ///
-/// DMA streams from RM0090 Rev 23, Table 42 and 43 ("DMA1/DMA2 request
+/// DMA streams from RM0090 Rev 23, Tables 43 and 44 ("DMA1/DMA2 request
 /// mapping"), as stm32-metapac 21.0.0 encodes them for the STM32F407
 /// (embassy-stm32 checks the pairing at compile time). Where a USART has
 /// two receive streams the one not wanted by the driver lines' timers
-/// (K-952: TIM1_UP is DMA2 stream 5, TIM8_UP DMA2 stream 1) is taken:
+/// (`socket_bus_f4.rs`: TIM1_UP is DMA2 stream 5, TIM8_UP DMA2 stream 1) is taken:
 /// USART1 and USART6 receive on DMA2 stream 2. The GD32F425 has the same
 /// requests on the same channels and sub-peripherals (GD32F4xx User Manual
 /// Rev 2.8, Table 10-2 for DMA0 and Table 10-3 for DMA1, its USART0,
@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(u1.tx_dma, ("DMA2_CH7", "DMA2_STREAM7"));
         assert_eq!(u1.rx_dma, ("DMA2_CH2", "DMA2_STREAM2"));
         assert_eq!(u1.kernel_hz, F4_APB2_HZ);
-        // RM0090 Table 43: USART1_RX is DMA2 stream 2 (channel 4).
+        // RM0090 Rev 23 Table 44: USART1_RX is DMA2 stream 2 (channel 4).
         assert_eq!(u1.rx_stream, (2, 2));
         assert_eq!(stm32f4_uart_link("USART2").unwrap().rx_stream, (1, 5));
         assert_eq!(stm32f4_uart_link("USART3").unwrap().rx_stream, (1, 1));

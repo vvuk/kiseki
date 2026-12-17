@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Sovol SV06 ACE main board (GD32F425) from its printer config: the
+// UART host link (USART1 on PA9/PA10, 250 000 baud) and the four TMC2209s
+// on their own single-wire lines (TIM1/TIM8 and DMA2, socket_bus_f4.rs).
+// The most complete F4 image.
+test-build config="../../configs/printers/sovol-sv06-ace.kdl" device="main" {
+    clippy
+}

@@ -1889,7 +1889,8 @@ fn main() {
         // peripherals, RM0433 Rev 9 Table 3, p. 104); the G0's DMA does not
         // (RM0444 Rev 6 section 2.1, p. 58). The F103: one line, on PA12
         // (TIM1 and DMA1 channels 2/6, re-synchronised on TIM1_ETR;
-        // socket_bus_f1.rs).
+        // socket_bus_f1.rs). The F4: any pins (TIM1/TIM8 and DMA2, which
+        // reaches the GPIO ports; socket_bus_f4.rs).
         kiseki_fw_support::tables::socket_lines(&res, family)
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
     }

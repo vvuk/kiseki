@@ -498,9 +498,10 @@ where the config names none (or `plain`) is not in the table: never
 addressed, ungated, current from VREF.
 The comm pin of a socket without a module is an input with pull-up from
 boot (the printer config's `firmware { comm-pin-idle }` can set another
-state per socket, [config.md](config.md)). Socket lines on a chip other than the STM32H7 are refused by the
-firmware build (H723, H750: they are moved by DMA to and from the GPIO
-port, which the G0's DMA cannot reach). One driver task runs every
+state per socket, [config.md](config.md)). Socket lines are built for the
+STM32H7, the STM32F4 (with the GD32F425) and, one on PA12, the STM32F103;
+the firmware build refuses them on the STM32G0 (they are moved by DMA to
+and from the GPIO port, which the G0's DMA cannot reach). One driver task runs every
 driver of an image, so any mix of a UART driver bus, lines and SPI
 drivers builds (only the chips decide which transports exist).
 

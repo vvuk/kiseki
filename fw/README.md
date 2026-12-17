@@ -3879,10 +3879,15 @@ without a document for those variants, and nothing measures it (below).
 
 * **Link**: USB, the OTG_FS core on PA11/PA12, no VBUS sensing, or a
   UART (USART1, USART2, USART3 or USART6 with DMA; "UART link" below).
-  CAN (bxCAN), the I2C bus, the accelerometer, hardware SPI,
-  driver single-wire lines, the UART driver bus and the timed step
-  outputs are not built for the F4: `build.rs` and the printer config
-  refuse them.
+  CAN (bxCAN), the I2C bus, the accelerometer, hardware SPI, the UART
+  driver bus and the timed step outputs are not built for the F4:
+  `build.rs` and the printer config refuse them.
+* **Driver single-wire lines** (TMC2209s on a line of their own, any
+  number, any pins: the SV06 ACE main board's four, the Octopus sockets):
+  TIM1 and TIM8 pace DMA2 streams 5 and 1 to the line's BSRR and from its
+  IDR (`src/socket_bus_f4.rs`, `docs/tmc2209.md` "Socket lines"). TIM1
+  and TIM8 are reserved in every F4 image; the capture buffer takes
+  13.9 KiB of RAM in an image with lines.
 * **Clock tree**: 144 MHz from the crystal (/ M to 2 MHz, x 144, / 2),
   USB's 48 MHz from PLLQ (/ 6), APB1 36 MHz, TIM2 72 MHz (the 8 MHz device
   tick exact), APB2 72 MHz. Not 168 or 180 MHz: neither gives TIM2 a
@@ -3899,7 +3904,9 @@ without a document for those variants, and nothing measures it (below).
   fallback tree the host sees no device), stops the PLL and clears the
   timer-clock multiplier (TIMPRE on the F446 and F429, TIMERSEL on the
   GD32F425). After init a boot check compares TIM2's clock as the RCC
-  registers give it with 72 MHz (`TICK_CLOCK`).
+  registers give it with 72 MHz, and reads back the prescalers of TIM2
+  (the device tick) and TIM3 (the time driver) against the values
+  written (`TICK_CLOCK` on either).
 * **Motion tick** 10 kHz, burst step output on any number of STEP ports,
   25 steps per motor per tick from an estimated slot cost
   (`kiseki_fw_support::step::F4_SLOT_COST`, not measured).
@@ -3928,6 +3935,7 @@ GD32F425xx datasheet Rev 1.7 (`~/proj/kiseki-docs/`):
 | flash wait states | FMC_WS holds a wait-state count where FLASH_ACR has LATENCY, used only with FMC_WSEN set (reset: none); no prefetch or cache bits (manual pp. 69, 76). embassy's LATENCY write is harmless; the ART bits are written on STM32 parts only |
 | supply | PMU_CTL LDOVS where ST has VOS, reset 11 = what embassy writes; to be written with the PLL off (p. 87), which the boot does. High-driver mode (p. 84) not entered at 144 MHz |
 | device id | DBG_ID at the DBGMCU_IDCODE address, value not documented (p. 268); not read |
+| word-only registers | timer registers (sections 18.1.4, 18.2.4) and the USART data register (19.4.2, p. 534) take word access only; embassy writes timer PSC as a halfword and the UART link moves bytes to USART1's data register, which the manual leaves undefined. The boot reads both prescalers back and locks out on a mismatch; a USART that misbehaves leaves no link |
 | RAM and Katapult slot | 112 + 16 + 64 KiB from 0x2000_0000 (datasheet Table 2-2, pp. 14-16); the first 128 KiB used, slot 0x2001_FFF8 as for a Katapult built for the STM32F407 |
 | IWDG | FWDGT: the same registers, keys and prescaler codes (pp. 324-326); IRC32K 32 kHz typical, no range given |
 | ADC | the same registers, sample-time codes and clock prescaler codes (pp. 295-297, 304); a calibration (ADC_CTL1 CLB, reserved on ST) is asked for before converting (p. 277): done on the GD32 only |
@@ -3935,12 +3943,13 @@ GD32F425xx datasheet Rev 1.7 (`~/proj/kiseki-docs/`):
 | debug freeze, reset flags, UID | the same bits and addresses (pp. 269, 138, 52) |
 | interrupt lines | more than the STM32F407's 82; the image sets the F407's and unmasks no other |
 
-The SV06 ACE main board's own image cannot be built yet: its host link is a
-UART and its four TMC2209s are on single-wire lines, neither built for the
-F4. `fw/test-configs/gd32f425-usb.kdl` builds the GD32F425 code on a
-build-check board with a USB link instead (never flash it). The Octopus F4
+The SV06 ACE main board's image builds from its printer config
+(`fw/test-configs/sv06-ace-main.kdl`: the UART link and the four driver
+lines; 110 552 bytes of flash, 52 604 of statics, not run on hardware).
+`fw/test-configs/gd32f425-usb.kdl` builds the GD32F425 code on a
+build-check board with a USB link (never flash it). The Octopus F4
 variants build with `link "usb"` (`fw/test-configs/octopus-f446.kdl`, the
-F407 and F429 in `full/`).
+F407 and F429 and an F446 with two TMC2209 modules on lines in `full/`).
 
 ## UART link (STM32F4) -- not run on hardware
 
@@ -4015,8 +4024,9 @@ identify (`Uart`).
   request of the largest size and half a second of topics beside them
   that is at most 12 551 bytes unanswered (triggered moves; 6791 for the
   queue runner): the ring holds that (a test checks the sums and the
-  receiver at that fill). RAM: the ring takes 16 KiB; the UART test
-  image's statics are 37.7 KB of the 128 KiB used.
+  receiver at that fill). RAM: the ring takes 16 KiB; the SV06 ACE main
+  image's statics (ring and driver lines included) are 51.4 KiB of the
+  128 KiB used.
 * **Errors**: a line error (framing, noise, overrun, parity) is counted and
   logged (the first 16, then every 1024th) and nothing else: the DMA keeps
   receiving, the framing's CRC drops the one frame the bad byte is in, and

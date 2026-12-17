@@ -4,13 +4,13 @@
 // A build-check fixture for the GD32F425 part of the STM32F4 family
 // (fw/kiseki-fw-stm32/src/chip/f4.rs, `cfg(f4_part = "gd32f425")`): the
 // Sovol SV06 ACE main board, the only GD32F425 board known to the project,
-// talks to its host over a UART, which the firmware does not build yet, so
-// its own board file cannot be built. This file has the SV06 ACE's MCU
-// facts (crystal, Katapult layout) and some of its outputs, and adds the
-// chip's USB pins (USBFS D+ PA12, D- PA11; GD32F425xx datasheet Rev 1.7,
-// Table 2-7, p. 46) as the link. Its stepper drivers (single-wire lines,
-// not built on the F4) are left out. Never flash such an image; it exists
-// to compile and size the GD32F425 code.
+// talks to its host over a UART (its own image: `sv06-ace-main.kdl`). This
+// file has the SV06 ACE's MCU facts (crystal, Katapult layout) and some of
+// its outputs, and adds the chip's USB pins (USBFS D+ PA12, D- PA11;
+// GD32F425xx datasheet Rev 1.7, Table 2-7, p. 46) as the link, so the
+// GD32F425 builds with the USB link too. Its stepper drivers are left
+// out. Never flash such an image; it exists to compile and size the
+// GD32F425 code.
 
 format-version 1
 

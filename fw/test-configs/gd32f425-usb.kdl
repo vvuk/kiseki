@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The GD32F425 part of the F4 family on a build-check board (USB link;
-// the SV06 ACE main board's own UART link is not built yet).
+// the SV06 ACE main board itself: sv06-ace-main.kdl).
 test-build board="boards/gd32f425-usb-check.board.kdl" {
     clippy
 }

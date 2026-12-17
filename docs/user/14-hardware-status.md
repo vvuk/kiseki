@@ -32,7 +32,8 @@ simple test objects. Both home Z with an eddy probe.
 | BTT Manta M8P V2.0 | STM32H723 | not tested |
 | BTT Octopus V1.1 | STM32H723 | not tested |
 | BTT Octopus V1.1 | STM32F407, F446, F429 | not tested; F407 and F429 crystal unverified |
-| Sovol SV06 ACE main board and toolhead | GD32F425, STM32F103xE | no firmware yet |
+| Sovol SV06 ACE main board | GD32F425 | not tested |
+| Sovol SV06 ACE toolhead | STM32F103xE | no firmware yet |
 | BTT SKR Pico V1.0 | RP2040 | no firmware yet |
 
 Six notes on these boards:
@@ -57,9 +58,9 @@ Six notes on these boards:
   `cargo fw plan` works for it; `cargo fw build` refuses it, because the
   RP2040 firmware does not yet drive its motors, heaters and fans.
 * The SV06 ACE has board files and a printer config for the simulator.
-  Its images do not build yet: the main board needs single-wire driver
-  lines on its GD32F425 (its UART link builds, not run on hardware), the
-  toolhead an STM32F103xE build.
+  The main board's image builds (UART link and its four drivers on their
+  own lines, not run on hardware); the toolhead's does not yet (it needs
+  an STM32F103xE build).
 
 ## Features
 

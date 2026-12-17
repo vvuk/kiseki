@@ -60,6 +60,30 @@ pub const fn tick_clock(hz: u32, expected: u32) -> Result<(), Fail> {
     }
 }
 
+/// A timer's prescaler as read back after init (`read`) against the value
+/// its setup wrote (`expected`), the timer counting `timer_hz`. A
+/// prescaler that did not take (the GD32F425 defines only word access to
+/// its timer registers, and the HAL writes PSC as a halfword) makes the
+/// tick rate wrong as surely as a wrong clock, so it locks out with the
+/// same cause; the value is then the rate the read prescaler counts at,
+/// in kHz.
+pub const fn tick_prescaler(
+    read: u16,
+    expected: u16,
+    timer_hz: u32,
+    why: &'static str,
+) -> Result<(), Fail> {
+    if read == expected {
+        Ok(())
+    } else {
+        let hz = match timer_hz.checked_div((read as u32).saturating_add(1)) {
+            Some(hz) => hz,
+            None => 0,
+        };
+        Err(Fail::new(cause::TICK_CLOCK, hz / 1000, why))
+    }
+}
+
 /// The boot's outcome from every check, in boot order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outcome {
@@ -127,5 +151,19 @@ mod tests {
         assert!(tick_clock(200_000_000, 200_000_000).is_ok());
         let e = tick_clock(64_000_000, 200_000_000).unwrap_err();
         assert_eq!(e.detail(), cause::detail(cause::TICK_CLOCK, 64_000));
+    }
+
+    #[test]
+    fn tick_prescaler_check() {
+        // The F4's TIM2: 72 MHz, PSC 8 -> 8 MHz.
+        assert!(tick_prescaler(8, 8, 72_000_000, "x").is_ok());
+        // A dropped write leaves PSC 0: counting at 72 MHz.
+        let e = tick_prescaler(0, 8, 72_000_000, "x").unwrap_err();
+        assert_eq!(e.cause, cause::TICK_CLOCK);
+        assert_eq!(e.detail(), cause::detail(cause::TICK_CLOCK, 72_000));
+        assert!(e.link_ok());
+        // Any other value, the largest included, fails without overflow.
+        let e = tick_prescaler(u16::MAX, 71, 72_000_000, "x").unwrap_err();
+        assert_eq!(e.value, 72_000_000 / 65_536 / 1000);
     }
 }

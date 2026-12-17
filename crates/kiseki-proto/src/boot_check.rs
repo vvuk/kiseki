@@ -20,7 +20,8 @@ pub const HSE_COUNT: u8 = 3;
 /// tolerance (H7; value = measured internal-oscillator cycles).
 pub const CRYSTAL_BEFORE: u8 = 4;
 /// The device tick timer's clock is not the one the image was built
-/// for (value = timer clock in kHz).
+/// for (value = timer clock in kHz), or (STM32F4) a timer's prescaler did
+/// not read back as written (value = the rate it counts at, in kHz).
 pub const TICK_CLOCK: u8 = 5;
 /// The timer counting the internal oscillator did not count after init
 /// (H7; value 0).

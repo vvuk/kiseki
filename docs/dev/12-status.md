@@ -46,15 +46,14 @@ the next target. Its config runs on the simulator and its images build.
 | BTT Manta M8P V2.0 | STM32H723 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32H723 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
-| Sovol SV06 ACE main board | GD32F425 | UART | UART link built with the drivers inert (test image); the board's image does not build |
+| Sovol SV06 ACE main board | GD32F425 | UART | built |
 | Sovol SV06 ACE toolhead | STM32F103xE | USB | board file only |
 | BTT SKR Pico V1.0 | RP2040 | USB | board file only |
 
 The two SV06 ACE boards have board files and a printer config that runs
-on the simulator. No firmware builds for them yet. The main board's
-GD32F425 is built as part of the STM32F4 family with its UART host link,
-but its drivers' single-wire lines are not built for the F4, so only a test
-image with the drivers inert builds; the toolhead's STM32F103xE has no
+on the simulator. The main board's image builds from that config: its
+GD32F425 as part of the STM32F4 family, with the UART host link and its
+four drivers on single-wire lines; the toolhead's STM32F103xE has no
 build. The SKR Pico has a board file, its
 RP2040 build options and a simulated printer
 (`configs/sim/cartesian-skr-pico.kdl`); its firmware build is refused
@@ -83,6 +82,7 @@ Image sizes and their budgets are in "Size" in
 | motor groups: the steppers of one axis on one step schedule (`precise-ring` only) | built | `docs/proposals/motor-groups-proposal.md` |
 | TMC2209 on a shared UART | tested | `docs/tmc2209.md` |
 | TMC2209 on a line of its own (H750, F103) | tested | `docs/tmc2209.md` "Socket lines" |
+| TMC2209 on a line of its own (STM32F4, GD32F425) | built | `docs/tmc2209.md` "Socket lines" |
 | TMC2209 socket modules on the H723 | built | `docs/tmc2209.md` "Socket lines" |
 | TMC5160 on SPI, soldered (Sovol Zero) | tested | `docs/tmc5160.md` |
 | TMC5160 socket modules (Manta, Octopus) | built | `docs/tmc5160.md` |
@@ -238,7 +238,6 @@ the complete list under the label `bug`.
 | K-378 | The EBB36 image with the eddy probe bus does not fit beside Katapult. |
 | K-514 | A Manta reset into Katapult sometimes does not enumerate on USB. |
 | K-597 | On the H750 the clock recovery system never locks to USB start-of-frame. |
-| K-952 | The STM32F4 builds no driver single-wire lines, so the SV06 ACE main board's drivers have no register access. |
 | K-953 | The STM32F4 has no CAN link (bxCAN); the Octopus V1.1 F4 runs on USB only. |
 | K-991, K-992 | The UART host link is built for the STM32F4 only, and `ks-fw flash` cannot flash through Katapult over it (a debug probe only). |
 | K-994 | A UART has no session signal: each start, reload or reconnect of `ks-printer` waits the UART board's host-loss timeout plus 2 s (7 s by default) before bring-up, and with `host-loss-timeout "off"` a new host meets the old session. |
