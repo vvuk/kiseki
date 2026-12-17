@@ -4,7 +4,7 @@
 
 //! The `setup.*` methods: the printer config and board files read,
 //! validated and written over the API (`docs/config.md`, "Editing the
-//! config from the web page").
+//! config over the API").
 //!
 //! Files are named by **file id**, never by a path from the client:
 //! `printer` (the daemon's config file), `include:<relative path>` (a file

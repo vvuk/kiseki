@@ -6,7 +6,7 @@
 //! (`missing`, `empty`, `errors`, `ok`) with structured diagnostics, and
 //! the `setup.*` methods that read, validate and write the printer config,
 //! its includes and the user's board files (`docs/config.md`, "Editing the
-//! config from the web page").
+//! config over the API").
 //!
 //! Files are named by file id ([`kiseki_api::setup`]); a path never comes
 //! from the client. Writes are atomic (a temporary file in the same

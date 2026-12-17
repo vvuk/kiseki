@@ -18,10 +18,10 @@ given no `--config` finds the printer config in `$KISEKI_CONFIG`, then
 "Which printer config"). A config with no printer in it (no node, only
 comments, or only `format-version` and includes that add nothing; the
 file the installer creates) is one error, "no printer is configured
-yet", whose help says to include a shipped printer config.
-(Proposed: `serve` treats a missing or empty file as a setup state in
-which the web Setup page defines the printer;
-`docs/proposals/config-ui-proposal.md`.)
+yet", whose help says to include a shipped printer config. `ks-printer
+serve` reports such a file, and a file that is not there at all, as a
+state of its own in which the config can be written over the API
+("Editing the config over the API" below).
 
 Examples:
 
@@ -1625,6 +1625,97 @@ not name, keep the old rule: any key, read as a string). `ks-printer
 check` prints each plugin, what it needs in words, its commands,
 methods, stages and options; `macros.list` lists its commands beside the
 macros, with `plugin` set.
+
+## Editing the config over the API
+
+The daemon reads, checks and writes the printer config, the files it
+includes and the user's own board files through the `setup.*` methods
+of its API (`crates/kiseki-printer/src/setup.rs`, wire types in
+`kiseki_api::setup`). They are for a setup page; the printer page never
+writes a config.
+
+**The config's state.** `state.get` (`config.kind`, `config.diagnostics`)
+and `setup.state` say how the config stands:
+
+| kind | when | the daemon |
+|---|---|---|
+| `missing` | there is no config file | serves the API and the web pages, drives nothing |
+| `empty` | the file has no printer in it | the same |
+| `errors` | the file does not load | the same |
+| `ok` | it loaded | runs the printer |
+
+The summary is `config-error` in the first three. `ks-printer serve`
+with no `--config`, no `$KISEKI_CONFIG` and no XDG file takes
+`$XDG_CONFIG_HOME/kiseki/printer.kdl` as its config, starts in
+`missing`, and the first write creates the file and its directory.
+Each *diagnostic* has `severity`, the `file` id (below; `null` for a
+file the API does not know), the `path`, a 1-based `line` and `col`
+(`null` for a problem with the whole file), `message` and `help`. The
+older `errors` list of text stays beside it. A written config takes
+effect with `config.reload`, whose result carries the diagnostics too.
+
+**File ids.** A client names a file by id, never by path:
+
+| id | file | written |
+|---|---|---|
+| `printer` | the daemon's config file (through a symbolic link, the file it names) | yes |
+| `include:<path>` | a `.kdl` file at a relative path of plain names, looked for in the config's directory, then the include directories | only in the config's directory |
+| `board:<id>` | the board file the board search finds (`<id>`: letters, digits, `.`, `-`, `_`) | only in `boards/` beside the config (the *user board directory*), and only when no `--board-dir` or the config's directory has the id first |
+| `template:<name>` | `printers/<name>.kdl` in an include directory | never |
+
+A path that leads outside the config's directory, symbolic links
+followed, is refused. A user board with the id of a shipped one hides
+it; `setup.files` lists the hidden file as `shadows`.
+
+**Methods.**
+
+| method | does |
+|---|---|
+| `setup.state` | the config's kind and diagnostics, the summary, whether files may be written now (`writable`, `why_not`), the user board directory, whether `ks-fw` is available |
+| `setup.files` | the config, the includes it reads, every board the search finds and the templates, each with id, kind, path, whether it is written, whether it exists, size and SHA-256 |
+| `setup.read` | a file's text and hash, or one of its backups (`backup`) |
+| `setup.validate` | loads the config (target `printer` or an include) or a board (`board:<id>`) with *drafts*, texts by file id read in place of the files, and answers whether it loads, the diagnostics, and for a config the devices with their derived firmware options, the axes and the heaters. A draft of a file that is not there yet counts as there. Nothing is written or driven. |
+| `setup.write` | writes a file (below) |
+| `setup.delete` | deletes a user board or include, with the hash last read; backed up first |
+| `setup.backups` | a file's backups, newest first |
+| `setup.outline` | the nodes of KDL text, each with its name, arguments, properties, children and the byte ranges of each; or the first syntax error |
+| `setup.edit` | applies edits to KDL text and answers the new text |
+
+**Writes.** A write carries the text and `base_hash`, the hash of the
+text the edit started from (`null` for a new file). When the file on
+disk has another hash, the write fails with `conflict`, and the error's
+`data` holds the file's text and hash as they are. The text is checked
+as `setup.validate` checks it; one that does not load is written only
+with `allow_errors`, and otherwise refused with `bad-request` and the
+diagnostics in `data`. The file is written to a temporary file in the
+same directory, synced and renamed over the old one, so a power loss
+leaves the old file or the new one. The old content goes to
+`<data>/state/<printer>/config-backups/<file id>/`, named by the UTC
+time; the newest 20 are kept. A file is at most 512 KiB. Writes and
+deletes are refused (`state`) while a job prints or is paused, since
+the next reload would load the changed file.
+
+**Edits.** `setup.edit` keeps the text the source of truth. An edit
+changes only the bytes it is about; comments, blank lines and the
+formatting of every other entry stay. Node paths are child indices from
+the top: `[3, 0]` is the first child of the fourth top-level node, and a
+slash-dashed node has no index.
+
+| op | does |
+|---|---|
+| `set-prop` | replaces a property's `key=value` in place, or adds it after the node's last entry |
+| `remove-prop` | removes the property and the space before it |
+| `set-arg` | replaces an argument; `index` equal to the count adds one |
+| `set-child-value` | sets the first argument of a child such as `microsteps 16`, adding the child last when there is none |
+| `add-node` | inserts one node's KDL text at `index` (`null`: last) with the indentation of its siblings; a node without a child block gets one |
+| `remove-node` | removes a node with its line when it is alone on it |
+| `move-node` | removes a node and inserts it under `to_parent` (a path as before the move) at `index` (its position after) |
+
+A value is a JSON string, number, boolean or null, or `{"raw": "40.0"}`
+for KDL text written as it is. A number arrives as JSON gives it, so
+`40` is written `40`; a float that must stay a float is sent raw. The
+text must parse before the edits and after each one, or the edits are
+refused as a whole (`bad-request`).
 
 ## Not built
 

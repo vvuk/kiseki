@@ -176,6 +176,7 @@ Image sizes and their budgets are in "Size" in
 |---|---|---|
 | `ks`, `ks console` | tested | user guide, [Running Kiseki](../user/06-running-kiseki.md) |
 | web interface: Dashboard, Monitor and Calibrate tabs, your own tabs, phone layout, camera panel | built | `web/README.md`, user guide, [The web interface](../user/07-web-interface.md) |
+| Setup: a web page that writes the printer config and board files (tree, forms, raw KDL, printer builder) and flashes the devices | partly built: the daemon's side (the config's state with structured diagnostics, `serve` with no config, the `setup.*` file API, validation of drafts, lossless edits); the page, the schema and flashing are designed | `docs/config.md` "Editing the config over the API", `docs/proposals/config-ui-proposal.md` |
 | `ks-tui` | built: the shell, the emergency stop (Ctrl-\ twice, or the STOP chip clicked twice), every tab, layouts from 200 x 60 down to the compact view, light and dark themes, 24-bit, 256, 16 and no colour, ASCII, the mouse, the `tui.kdl` settings file, Sixel, kitty and iTerm2 pictures of the mesh and the zoomed charts (untested on a graphics terminal) | `docs/proposals/tui-proposal.md` |
 | `ks monitor` | built (on a terminal it starts `ks-tui`'s Monitor tab) | `docs/monitor.md` |
 | `ks-moonraker` | built; not yet tried with a real Fluidd or Mainsail | user guide, [Fluidd and Mainsail](../user/16-moonraker-shim.md) |
@@ -209,7 +210,6 @@ Image sizes and their budgets are in "Size" in
 | an RP2040 main board (BTT SKR Pico V1.0; everything on one core with the `burst` step output is built): the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
-| Setup: a web page that writes the printer config and board files (tree, forms, raw KDL, printer builder) and flashes the devices | `docs/proposals/config-ui-proposal.md` |
 
 ## Known problems
 

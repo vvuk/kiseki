@@ -4,8 +4,8 @@
 
 //! Draft texts a loader reads in place of files on disk: the setup page
 //! validates a draft of a printer config or board file with the loaders
-//! that read the real files (`docs/config.md`, "Editing the config from
-//! the web page").
+//! that read the real files (`docs/config.md`, "Editing the config over
+//! the API").
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};

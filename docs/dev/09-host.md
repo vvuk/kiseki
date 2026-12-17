@@ -595,7 +595,28 @@ fault or a lost link it waits for an explicit `session.reconnect`, which
 shuts the machine down with motors released and brings up a new one.
 
 If the config does not load at start, the daemon stays up in the state
-`config-error` with the API alone.
+`config-error` with the API alone. The config's *kind* says why:
+`missing` (no file), `empty` (no printer in it) or `errors`. `ks-printer`
+loads through `setup::Setup`, which records the kind and the
+diagnostics, with the file id of each, after every load; the state
+document, the `config` object and `config.reload`'s result report them.
+
+### Config files over the API
+
+Code: `crates/kiseki-printer/src/setup.rs`, `crates/kiseki-kdl/src/edit.rs`,
+`crates/kiseki-kdl/src/overrides.rs`.
+
+The `setup.*` methods (`docs/config.md`, "Editing the config over the
+API") run on the files thread, as `files.list` does, so a slow disk never
+holds the intake. A write reads the summary at that moment and is
+refused while printing or paused. Validation runs the real loaders with
+`LoadOptions::overrides`: a map from path to draft text that
+`kiseki-config` reads in place of the printer config and its includes,
+and `Board::load_with_overrides` in place of a board file and its
+bases. A draft counts as an existing file in the include and board
+searches. Structured edits splice the text at the byte ranges of the
+parsed document; nothing is printed back from a tree, because the `kdl`
+crate's printer does not reproduce every shipped file byte for byte.
 
 ### Reloading the config
 

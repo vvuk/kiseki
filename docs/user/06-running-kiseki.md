@@ -216,6 +216,11 @@ from the variable or the XDG directory, the program says so (`using
 printer config ... (from $KISEKI_CONFIG)`). When nothing is found, the
 error names all three places. `ks-printer replay` takes no printer
 config, and `ks-fw --board` and `--test-config` take no default.
+`ks-printer serve` is the exception: with none of the three it starts
+without a printer, takes the XDG file as its config, and waits until
+one is written there (by the setup page, or by you) and applied with a
+config reload. It drives nothing until then, as with a config that is
+empty or does not load.
 
 Inside the config, an `include "<file>"` is looked for beside the
 including file, then in each `--include-dir`. A board file is looked for
