@@ -16,13 +16,15 @@ so the cost of the checks can be tracked:
 | `scripts/check-fw.sh [full] [--out DIR] [NAME...]` | the firmware workspace: the test configs of the normal set or of every variation ("Firmware checks: normal and full" below); `--out DIR` keeps each image in `DIR/<name>/`, `NAME` builds only those files |
 | `scripts/check-web.sh` | `npm ci`, check, lint, test, build in `web/` |
 | `scripts/check-miri.sh` | the two Miri lines (landing gate only) |
-| `scripts/landing-gate.sh [WORD...]` | the gate runner: an agent's validation run, or with `land` the landing gate; one run at a time ("The gate runner" below) |
+| `scripts/landing-gate.sh [WORD...]` | the gate runner: an agent's validation run, with `land` the landing gate, with `docs-land` the landing of a documentation-only branch; one run at a time ("The gate runner" below) |
 
-Host workspace (repo root; `fw/` is a separate workspace and not included):
+Host workspace (repo root; `fw/` is a separate workspace and not
+included). These are what the check scripts run: run them through the gate
+runner, not by hand (narrow iteration is the next section's):
 
 ```sh
 cargo test-quick                           # everyday: every test except the slow ones and the serial step's ("Slow tests" below)
-cargo test-gate                            # every test except the serial step's; landing gate, and tasks in a slow test's area
+cargo test-gate                            # every test except the serial step's; landing gate
 cargo test-realtime                        # the serial step: load-sensitive real-time tests, one at a time; run on its own
 cargo test --workspace --doc               # doc-tests (nextest does not run them)
 cargo clippy --workspace --all-targets -- -D warnings
@@ -110,7 +112,14 @@ test `cargo test-quick -E 'test(=thermal::detachment_worst_cases)'` (add
 is in the serial step). Do not use `cargo nextest run -p <crate>` or
 `cargo test -p <crate>`: a single package resolves other features of its
 dependencies, so cargo builds a second copy of them next to the
-workspace's, and every later edit compiles both.
+workspace's, and every later edit compiles both. Only such narrow
+iteration runs outside the gate runner: what runs is one crate, one test,
+the slow tests or the serial step of the task's area ("Slow tests"), or
+one firmware image; what it builds is what such a run needs (any filtered
+`cargo test-quick` compiles every test binary of the workspace, as
+`cargo nextest run --workspace --no-run` does). Every validation and every
+other workspace-wide or multi-crate test or build goes through the gate
+runner, whose lock keeps the machine to one heavy run at a time.
 
 ### The gate runner
 
@@ -119,18 +128,28 @@ branch's workspace. It runs the parts `fw-config` (`check-fw-config.sh`)
 and `host` (`check-host.sh`) unless `no-fw-config` or `no-host` is given,
 then the sets the words name (`fw`, `fw-full`, `web`, `miri`). Without
 `land` it is a validation run (an agent's own checks; the branch need not
-be rebased); with `land` it is the landing gate.
+be rebased); with `land` it is the landing gate. `docs-land`, a word that
+takes no other, lands a branch that changes documentation only: regular
+files (no symlink or other file type) named `*.md` anywhere, or `*.txt`
+outside `crates/`, `fw/`, `web/` and `data/` (test snapshots and files
+tests or builds read). It runs no check and otherwise behaves as `land`.
+Its set is narrower on purpose than what the validation note calls
+documentation (everything under `docs/` and `.claude/` too): a branch
+changing `docs/tools/site.css` gets the note and still lands with `land`.
+`fw/README.md` is part of the firmware source identity, so a
+documentation landing that changes it changes every image's source id;
+that is accepted (no image's behaviour changes).
 
-1. **The lock.** Every run, of either kind, holds one lock (`flock` on
+1. **The lock.** Every run, of any kind, holds one lock (`flock` on
    `/tmp/kiseki-landing-gate-<uid>.lock`). A run that finds it held waits
    in the script, printing the holder (from `<lock>.info`), and gives up
    with exit 75 only after 90 minutes, so do not wrap the gate in
-   `timeout`. A waiting `land` run goes first: it keeps a marker
-   `<lock>.land.<pid>` holding its process start time, and a run without
-   `land` does not try the lock while such a process lives. The run holds
-   the lock on a descriptor its parts do not get, so it is released
-   whenever the run exits or is killed, and a process a test leaves behind
-   cannot keep it. The serial step keeps its own lock as well
+   `timeout`. A waiting `land` or `docs-land` run goes first: it keeps a
+   marker `<lock>.land.<pid>` holding its process start time, and a run
+   that does not land does not try the lock while such a process lives.
+   The run holds the lock on a descriptor its parts do not get, so it is
+   released whenever the run exits or is killed, and a process a test
+   leaves behind cannot keep it. The serial step keeps its own lock as well
    (`scripts/realtime-lock.sh`).
 2. **Preflight.** Any run refuses (exit 3) a conflicted commit on the
    branch. With `land` it also refuses (exit 3) a working copy that does
@@ -143,16 +162,24 @@ be rebased); with `land` it is the landing gate.
    are several). It notes `fw/`, `web/` or `kiseki-api` changes when
    `fw`/`web` were not given, and, without `land`, a branch whose changes
    are all documentation, where `no-host no-fw-config` would do.
+   `docs-land` has the preflight of `land`, then refuses (exit 3) any path
+   changed since `main` that is not documentation (both sides of a rename,
+   deletions too; a symlink or other non-regular file, and a path jj has to
+   escape, are not), listing them; such a branch lands with `land`. The
+   list comes from `scripts/affected-filter.sh --paths` (a `jj diff`
+   template with each side's path and file type); a failing `jj diff`
+   fails the run (exit 1).
 3. **The checks.** Without `land`: `check-fw-config.sh`, `check-host.sh`
    (or `check-host.sh affected`). With `land`: `check-fw-config.sh`,
    `check-host.sh gate`, then `cargo test-realtime` on its own. Then the
-   sets the words name. At the end (also on a failure) it prints each
-   part's duration, the total, the mode, the parts left out, what
-   `affected` limited the tests to, the notes and whether Miri ran.
+   sets the words name. With `docs-land`: none. At the end (also on a
+   failure) it prints each part's duration, the total, the mode, the parts
+   left out, what `affected` limited the tests to, the notes and whether
+   Miri ran.
 4. **Postflight.** It fails (exit 3) when the working copy changed during
-   the run, and with `land` when `main` moved. With `land` it then
-   advances `main` to the tested commit (`@-`) while still holding the
-   lock. Nothing else moves `main`.
+   the run, and with `land` or `docs-land` when `main` moved. With either
+   it then advances `main` to the tested commit (`@-`) while still holding
+   the lock. Nothing else moves `main`.
 
 On INT, TERM or HUP a run stops once the command in progress has ended (at
 once when the process group is signalled), exits 130 and has not moved
@@ -273,7 +300,8 @@ things.
 Rows marked **serial step** are also left out of `cargo test-gate` and run
 only in `cargo test-realtime` (profile `realtime`, filter repeated in the
 `default` and `gate` filters: keep the three in step); a task touching
-their area runs `cargo test-realtime` (all of it, about 45 s) on its own.
+their area runs `cargo test-realtime` (all of it, about 45 s) on its own,
+outside the gate runner like the slow tests of a task's area.
 A test goes in the serial step when it asserts an absolute wall-clock
 bound and has a recorded failure under parallel load.
 

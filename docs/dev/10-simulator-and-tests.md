@@ -527,7 +527,7 @@ Every check run goes through `scripts/landing-gate.sh`. It runs one check
 run at a time on the machine, under one lock that it waits for, and a
 waiting landing goes first. `scripts/landing-gate.sh --help` lists its
 words, and [`docs/development.md`](../development.md), "Checks", explains
-each part. There are two kinds of run.
+each part. There are three kinds of run.
 
 A *validation run* is the gate without `land`, run on your own work. By
 default it runs `scripts/check-fw-config.sh`, which resolves every board,
@@ -542,6 +542,11 @@ onto the current `main`. It runs `cargo test-gate` in place of
 `cargo test-quick`, then the serial step `cargo test-realtime` on its
 own, then the firmware, web and Miri checks its words name. When
 everything has passed it advances `main` while still holding the lock.
+
+A *documentation landing* is the run with `docs-land` alone, for a branch
+that changes only regular `*.md` files, or `*.txt` files outside
+`crates/`, `fw/`, `web/` and `data/`. It checks that, runs no check part,
+and advances `main` as the landing gate does.
 
 The three test commands are cargo aliases in `.cargo/config.toml`, each a
 nextest profile in `.config/nextest.toml`:
@@ -564,7 +569,6 @@ To iterate on one piece before a gate run:
 | one crate or test binary | `cargo test-quick -E 'package(kiseki-host) & binary(e2e)'`; add `--profile gate` for a slow test, `--profile realtime` for one of the serial step's. Do not use `-p`, which builds a second copy of the dependencies |
 | one module of an `integration` binary | `cargo test-quick -E 'package(kiseki-machine) & binary(integration) & test(/^thermal::/)'` |
 | one test again | `cargo nextest run -E 'test(=name)'` |
-| doc-tests, which nextest does not run | `cargo test --workspace --doc` |
 | the firmware support tests | `(cd fw && cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu)` |
 | one firmware image | `cargo fw build --test-config fw/test-configs/<name>.kdl` |
 | one build plan | `cargo fw plan --board <board>` or `cargo fw plan --config <config> --device <name>` ([chapter 11](11-build-system.md)) |

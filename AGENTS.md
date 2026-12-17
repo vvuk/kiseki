@@ -7,9 +7,10 @@
 - **Implement or fix means land it.** When asked to implement or fix
   something, the task ends with the work on `main`. Once it is finished,
   reviewed, rebased onto the latest `main` and its checks pass, and no
-  major question is open, run the landing gate with `land`. Do not stop to
-  ask "should I land it?": the answer is always yes. Stop and ask only for
-  a real open question (a design or safety choice, an unexpected wire,
+  major question is open, run the landing gate with `land` (`docs-land`
+  for a documentation-only branch). Do not stop to ask "should I land
+  it?": the answer is always yes. Stop and ask only for a real open
+  question (a design or safety choice, an unexpected wire,
   evaluator or firmware change, a failure you cannot fix, landing without
   Miri).
 
@@ -172,9 +173,11 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
   finished large task; squash later fixes into it.
 - The path to `main`: build, independent review, one fix round, rebase onto
   the latest `main` (no conflicted commit), then
-  `scripts/landing-gate.sh ... land` in the branch's workspace. The gate
-  alone advances `main`. One gate run (with or without `land`) runs at a
-  time; a run waits for the lock by itself.
+  `scripts/landing-gate.sh ... land` in the branch's workspace. A branch
+  that changes only documentation (`*.md`, `*.txt` outside `crates/`) lands
+  with `scripts/landing-gate.sh docs-land` instead. The gate alone advances
+  `main`. One gate run (landing or not) runs at a time; a run waits for the
+  lock by itself.
 - Once a branch has landed, clean up at once: delete its bookmark
   (`jj bookmark delete <n>`, and any other bookmark on commits now in
   `main`), `jj workspace forget <n>` and remove the directory. Leave no
@@ -192,13 +195,21 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
 
 **Checks**
 
-Every check run goes through `scripts/landing-gate.sh` (`--help`): one
-run at a time on the machine, under one lock it waits for (a waiting `land`
-goes first; exit 75, only when the wait runs out, means try later). Never
-wrap it in `timeout` or a retry loop: the wait can take 90 minutes, and each
-step inside has its own `timeout 600`. Its parts are the check
-scripts below; it runs `fw-config` and `host` unless told `no-fw-config` or
-`no-host`, and the others when named.
+Every check run goes through `scripts/landing-gate.sh` (`--help`), landing
+or not: every validation and every workspace-wide or multi-crate test or
+build. Its lock is what balances the load on the machine: one heavy run at
+a time, a waiting `land` or `docs-land` first (exit 75, only when the wait
+runs out, means try later). Only narrow iteration stays outside: what
+runs is one crate, one test, the slow tests of the task's area or one
+firmware image (`cargo test-quick -E 'package(x)'`,
+`cargo nextest run -E 'test(=...)'`, `cargo fw build`), plus the build
+such a run needs (`cargo nextest run --workspace --no-run`: every test
+binary, which any filtered run compiles anyway), and the serial step
+`cargo test-realtime` (below). Never wrap the gate in `timeout` or a
+retry loop: the wait can take 90 minutes, and each step inside has its own
+`timeout 600`. Its parts are the check scripts below; it runs `fw-config`
+and `host` unless told `no-fw-config` or `no-host`, and the others when
+named.
 
 | gate word | script | what | when |
 |---|---|---|---|
@@ -209,6 +220,7 @@ scripts below; it runs `fw-config` and `host` unless told `no-fw-config` or
 | `web` | `check-web.sh` | web front end (Node 22) | when `web/`, the telemetry format or `kiseki-api` changed |
 | `miri` | `check-miri.sh` | both Miri lines (nightly) | with `land` only, for `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval`, `kiseki-link` |
 | `land` | | the landing gate: refuses `no-host`, `no-fw-config`, `affected`; needs the current `main`; advances `main` | once, on the rebased result |
+| `docs-land` | | the lock, preflight and postflight of `land`; refuses any changed path that is not documentation (exit 3); no checks; advances `main` | alone, instead of `land`, for a branch that changes only regular `*.md` files, or `*.txt` outside `crates/`, `fw/`, `web/`, `data/` |
 
 - Your own validation is a gate run without `land`, with `fw` and `web`
   when the change touches what they build (`no-host no-fw-config` for
@@ -222,9 +234,11 @@ scripts below; it runs `fw-config` and `host` unless told `no-fw-config` or
   with `affected`; never `-p x` (it rebuilds the dependencies).
 - Slow tests and the serial real-time tests (`.config/nextest.toml`,
   `docs/development.md` "Slow tests") run outside the gate only when the
-  task touches their area (`cargo nextest run --profile gate -E '...'`;
-  `cargo test-realtime` in a call of its own). A new test of 10 s or more
-  joins the slow list. Tests need `cargo-nextest` 0.9.123 or newer.
+  task touches their area, filtered to it
+  (`cargo nextest run --profile gate -E '...'`), and `cargo test-realtime`
+  (one test at a time under its own lock) in a call of its own. A new
+  test of 10 s or more joins the slow list. Tests need `cargo-nextest`
+  0.9.123 or newer.
 - Run each check once; long runs outside the gate under `timeout 600`. A
   timeout is a failure to diagnose, not to retry. No repeated or "under
   load" runs unless chasing a timing bug. Every wait loop in a threaded
@@ -276,17 +290,19 @@ Roles are in `.claude/agents/`.
 
 - Work only in your own workspace; never touch another agent's
   (`../kiseki-ws-*`). Never move `main` except by the landing gate's
-  `land` when your brief says so.
+  `land` or `docs-land` when your brief says so.
 - Only the `bench` agent touches the physical board (no `probe-rs`, no
   flashing, no serial device).
 - Validate with a gate run ("Checks"), not with `cargo test-quick` or the
   check scripts. It is one call, never under `timeout`, that may first wait
   for the lock and may be backgrounded; wait for its result.
-- Run other builds and tests (iterating with `-E`) in the foreground: one
-  shell call, `timeout 600 <command>`, with the tool's own timeout at its
-  maximum. The harness backgrounds any call over about 3 minutes and a
-  background wait ends your turn early, so keep each call under about 150 s
-  (compile first: `cargo nextest run --workspace --no-run`). Use the
+- Run the narrow iteration outside the gate ("Checks": one crate, one
+  test, one area's slow tests, one firmware image; anything wider is a
+  gate run) in the foreground: one shell call, `timeout 600 <command>`,
+  with the tool's own timeout at its maximum. The harness backgrounds any
+  call over about 3 minutes and a background wait ends your turn early,
+  so keep each call under about 150 s (compile first:
+  `cargo nextest run --workspace --no-run`). Use the
   background otherwise only for a process something must talk to (a daemon
   under test), and stop it yourself.
 - Reports: the full report goes in the file your brief names; the reply is

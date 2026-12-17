@@ -6,8 +6,10 @@
 # The check runner of every agent (AGENTS.md "Checks"). Without `land` it is
 # a validation run: an agent's own checks of its branch. With `land` it is
 # the landing gate: run once on the branch rebased onto the latest `main`,
-# it advances `main` when everything passed. Every run, of either kind, takes
-# one lock for this user on this machine, so only one runs at a time.
+# it advances `main` when everything passed. With `docs-land` it lands a
+# branch that changes documentation only, without checks. Every run, of any
+# kind, takes one lock for this user on this machine, so only one runs at a
+# time.
 #
 # Usage: scripts/landing-gate.sh [WORD...]
 #
@@ -37,9 +39,17 @@
 #   land     the landing gate: the branch must contain the current `main`,
 #            have something to land and an empty working copy; once
 #            everything has passed, `main` is advanced to the tested commit
-#            (`@-`) while still holding the lock. Nothing else moves main.
+#            (`@-`) while still holding the lock. Nothing else but
+#            docs-land moves main.
 #   all      fw web miri
 #   host, fw-config  the default parts, named explicitly
+#   docs-land  a mode of its own, with no other word: lands a branch whose
+#            every changed path (both sides of a rename, deletions too) is
+#            documentation: a regular file (no symlink) named `*.md`, or
+#            `*.txt` outside `crates/`, `fw/`, `web/` and `data/` (tests or
+#            builds read such files there). Lock, preflight, postflight
+#            and the move of main as with land; no part runs. Any other
+#            path is refused (exit 3): land such a branch with `land`.
 #
 # Without land the branch need not be on the current main; what it changed
 # is taken against its fork point with main. When every changed file is
@@ -47,14 +57,16 @@
 # `no-host no-fw-config`.
 #
 # The lock: a run waits for it (up to 90 minutes, printing the holder) and
-# runs once it has it; a waiting land run goes before waiting runs without
-# land. At the end (or on a failure) the run prints the mode, the skipped
-# parts, the duration of each part and the total: give these to the user in
-# the report. Exit status: 0 passed (and landed with land); 1 a check
-# failed; 2 usage; 3 the branch is not ready (with land: not on the current
-# main, nothing to land; any run: conflicted commits, working copy changed
-# during the run); 75 the wait for the lock ran out (nothing was run); 130
-# interrupted by a signal (main was not moved).
+# runs once it has it; a waiting land or docs-land run goes before waiting
+# runs that do not land. At the end (or on a failure) the run prints the
+# mode, the skipped parts, the duration of each part and the total: give
+# these to the user in the report. Exit status: 0 passed (and landed with
+# land or docs-land); 1 a check failed; 2 usage; 3 the branch is not ready
+# (with land or docs-land: not on the current main, nothing to land, working
+# copy not empty, main moved during the run; with docs-land: a changed path
+# that is not documentation; any run: conflicted commits, working copy
+# changed during the run); 75 the wait for the lock ran out (nothing was
+# run); 130 interrupted by a signal (main was not moved).
 set -euo pipefail
 
 # The lock protocol (one gate run at a time, land first):
@@ -67,11 +79,12 @@ set -euo pipefail
 #   harmless).
 # - A waiting run polls `flock -n` every POLL seconds until it gets the lock
 #   or WAIT_LIMIT runs out (exit 75).
-# - A land run, while it waits, keeps a marker LOCK.land.<pid> holding its
-#   process start time (/proc/<pid>/stat). A run without land does not try
-#   the lock while the marker of a live such process exists, so a land run
-#   gets the lock when the current holder finishes; at most a run without
-#   land that tried in the same instant goes first. A marker of a process
+# - A land run (land or docs-land: `landing` below), while it waits, keeps
+#   a marker LOCK.land.<pid> holding its process start time
+#   (/proc/<pid>/stat). A run that does not land does not try the lock
+#   while the marker of a live such process exists, so a land run gets the
+#   lock when the current holder finishes; at most a run that does not land
+#   and tried in the same instant goes first. A marker of a process
 #   that is gone (killed with SIGKILL), or whose pid another process now
 #   has, is ignored and removed. The land run removes its marker once it
 #   holds the lock, and on exit.
@@ -108,7 +121,7 @@ usage() {
 refuse() { echo "landing-gate: $*" >&2; exit 2; }
 
 host=1 fw_config=1 no_host=0 no_fw_config=0 named_host=0 named_fw_config=0
-affected=0 fw="" web=0 miri=0 skip_miri=0 land=0
+affected=0 fw="" web=0 miri=0 skip_miri=0 land=0 docs_land=0
 for arg in "$@"; do
     case "$arg" in
         host) named_host=1 ;;
@@ -122,6 +135,7 @@ for arg in "$@"; do
         miri) miri=1 ;;
         skip-miri) skip_miri=1 ;;
         land) land=1 ;;
+        docs-land) docs_land=1 ;;
         all) [ "$fw" = full ] || fw=normal; web=1; miri=1 ;;
         -h | --help | help) usage ;;
         *) echo "landing-gate: unknown word '$arg'" >&2; usage ;;
@@ -131,6 +145,12 @@ done
 [ "$named_host" = 0 ] || [ "$no_host" = 0 ] || refuse "'host' and 'no-host' together"
 [ "$named_fw_config" = 0 ] || [ "$no_fw_config" = 0 ] || refuse "'fw-config' and 'no-fw-config' together"
 [ "$affected" = 0 ] || [ "$host" = 1 ] || refuse "'affected' limits the host tests; not with 'no-host'"
+# landing: this run moves main (land, or docs-land with no part).
+landing=$land word=land
+if [ "$docs_land" = 1 ]; then
+    [ "$#" -eq 1 ] || refuse "'docs-land' is a mode of its own: no other word with it"
+    landing=1 word=docs-land host=0 fw_config=0
+fi
 if [ "$land" = 1 ]; then
     [ "$no_host" = 0 ] || refuse "'land' runs every part: not with 'no-host'"
     [ "$no_fw_config" = 0 ] || refuse "'land' runs every part: not with 'no-fw-config'"
@@ -164,7 +184,7 @@ exec 9>>"$LOCK"
 # without the lock.
 trap 'exit 130' INT TERM HUP
 marker=""
-if [ "$land" = 1 ]; then
+if [ "$landing" = 1 ]; then
     marker="$LOCK.land.$$"
     trap 'rm -f "$marker"' EXIT
     # Moved into place: a waiter never sees a marker without its content.
@@ -174,7 +194,7 @@ fi
 deadline=$((SECONDS + WAIT_LIMIT))
 shown=""
 while :; do
-    if [ "$land" = 1 ] || ! land_waiting; then
+    if [ "$landing" = 1 ] || ! land_waiting; then
         ! flock -n 9 || break
         why="holder: $(cat "$INFO" 2>/dev/null || echo "unknown")"
     else
@@ -208,7 +228,7 @@ jjq() { jj --ignore-working-copy log --no-graph "$@"; }
 jj status >/dev/null # snapshot the working copy once
 main_start="$(jjq -r main -T commit_id)"
 wc_start="$(jjq -r @ -T commit_id)"
-if [ "$land" = 1 ]; then
+if [ "$landing" = 1 ]; then
     if [ -z "$(jjq -r 'main & ::@' -T commit_id)" ]; then
         cat >&2 <<EOF
 landing-gate: the working copy does not contain the current main ($(jjq -r main -T 'commit_id.short()')).
@@ -222,13 +242,46 @@ EOF
         exit 3
     fi
     if [ "$(jjq -r @ -T 'if(empty, "empty")')" != "empty" ]; then
-        echo "landing-gate: 'land' needs an empty working copy (the tested commit is @-). Commit first (jj commit)." >&2
+        echo "landing-gate: '$word' needs an empty working copy (the tested commit is @-). Commit first (jj commit)." >&2
         exit 3
     fi
 fi
 if [ -n "$(jjq -r "($FORK)..@ & conflicts()" -T 'commit_id ++ "\n"')" ]; then
     echo "landing-gate: the branch has conflicted commits (jj log -r 'main..@'); resolve them first." >&2
     exit 3
+fi
+if [ "$docs_land" = 1 ]; then
+    # Every side of every change since main, with its file type (the affected
+    # filter's `--paths`). Documentation is a regular file (or the absent
+    # side of an addition or deletion) named `*.md`, or `*.txt` outside the
+    # trees whose tests or builds read such files.
+    doc_sides="$(KISEKI_AFFECTED_REV=main "$ROOT/scripts/affected-filter.sh" --paths)" || {
+        echo "landing-gate: could not list what the branch changed (jj diff failed)." >&2
+        exit 1
+    }
+    not_docs=()
+    while IFS=$'\t' read -r t p; do
+        [ -n "$t" ] || continue
+        case "$t" in
+            file | absent) ;;
+            *) not_docs+=("$p ($t)"); continue ;;
+        esac
+        case "$p" in
+            crates/*.txt | fw/*.txt | web/*.txt | data/*.txt) not_docs+=("$p") ;;
+            *.md | *.txt) ;;
+            *) not_docs+=("$p") ;;
+        esac
+    done <<<"$doc_sides"
+    if [ "${#not_docs[@]}" -gt 0 ]; then
+        mapfile -t not_docs < <(printf '%s\n' "${not_docs[@]}" | sort -u)
+        {
+            echo "landing-gate: 'docs-land' lands documentation only (regular *.md files, *.txt outside"
+            echo "crates/ fw/ web/ data/); the branch also changes:"
+            printf '  %s\n' "${not_docs[@]}"
+            echo "Land it with 'scripts/landing-gate.sh land' (plus the words for what it touches)."
+        } >&2
+        exit 3
+    fi
 fi
 
 notes=()
@@ -249,14 +302,20 @@ Add the word 'miri', or 'skip-miri' only if the user said to land without Miri.
 EOF
     exit 2
 fi
-[ -n "$fw" ] || ! touches fw || note "the branch touches fw/ and 'fw' was not given; add it if the change touches what fw/ builds"
-[ "$web" = 1 ] || ! touches web crates/kiseki-api crates/kiseki-telemetry \
+[ "$docs_land" = 1 ] || [ -n "$fw" ] || ! touches fw || note "the branch touches fw/ and 'fw' was not given; add it if the change touches what fw/ builds"
+[ "$docs_land" = 1 ] || [ "$web" = 1 ] || ! touches web crates/kiseki-api crates/kiseki-telemetry \
     || note "the branch touches web/, kiseki-api or kiseki-telemetry and 'web' was not given"
 selection=""
 [ "$land" = 1 ] || [ "$host$fw_config" = 00 ] || selection="$("$ROOT/scripts/affected-filter.sh" 2>/dev/null || true)"
 [ "$selection" != none ] || note "the branch changes documentation only; 'no-host no-fw-config' would skip those parts"
 
-if [ "$land" = 1 ]; then mode="landing (land)"; else mode="validation (no land; main is not moved)"; fi
+if [ "$docs_land" = 1 ]; then
+    mode="docs-only landing (docs-land)"
+elif [ "$land" = 1 ]; then
+    mode="landing (land)"
+else
+    mode="validation (no land; main is not moved)"
+fi
 # What `affected` ran, from the same filter check-host.sh asks.
 host_label="check-host (fmt, clippy, no_std, cargo test-quick, doc-tests)"
 if [ "$affected" = 1 ]; then
@@ -269,8 +328,10 @@ if [ "$affected" = 1 ]; then
     host_label="check-host affected (fmt, clippy, no_std; $limit)"
 fi
 skipped=()
-[ "$fw_config" = 1 ] || skipped+=("fw-config (no-fw-config)")
-[ "$host" = 1 ] || skipped+=("host (no-host)")
+if [ "$docs_land" = 0 ]; then
+    [ "$fw_config" = 1 ] || skipped+=("fw-config (no-fw-config)")
+    [ "$host" = 1 ] || skipped+=("host (no-host)")
+fi
 
 # The parts' durations (each part also prints its own steps').
 PARTS=()
@@ -295,7 +356,9 @@ gate_summary() {
         if [ "${#skipped[@]}" -gt 0 ]; then
             printf '  skipped: %s\n' "$(IFS=,; echo "${skipped[*]}" | sed 's/,/, /g')"
         fi
-        if [ "$skip_miri" = 1 ]; then
+        if [ "$docs_land" = 1 ]; then
+            printf '  checks: none (documentation only)\n'
+        elif [ "$skip_miri" = 1 ]; then
             printf '  Miri: skipped (skip-miri)\n'
         elif [ "$miri" = 1 ]; then
             :
@@ -308,7 +371,7 @@ gate_summary() {
 }
 failed() {
     gate_summary
-    if [ "$land" = 1 ]; then
+    if [ "$landing" = 1 ]; then
         printf '\nlanding-gate: FAILED after %s. main was not moved.\n' "$(fmt_secs $(($(date +%s) - started)))" >&2
     else
         printf '\nlanding-gate: FAILED after %s (validation).\n' "$(fmt_secs $(($(date +%s) - started)))" >&2
@@ -317,7 +380,11 @@ failed() {
 }
 trap 'rc=$?; [ "$rc" -eq 0 ] || failed; rm -f "$INFO"; [ "$rc" -ne "$BUSY" ] || exit 1' EXIT
 
-say "landing-gate, $mode, on $(jjq -r @ -T 'commit_id.short()') (main $(jjq -r main -T 'commit_id.short()')): fw-config=$fw_config host=$host affected=$affected fw=${fw:-no} web=$web miri=$miri skip-miri=$skip_miri"
+if [ "$docs_land" = 1 ]; then
+    say "landing-gate, $mode, on $(jjq -r @ -T 'commit_id.short()') (main $(jjq -r main -T 'commit_id.short()')): every changed path is documentation; no checks run"
+else
+    say "landing-gate, $mode, on $(jjq -r @ -T 'commit_id.short()') (main $(jjq -r main -T 'commit_id.short()')): fw-config=$fw_config host=$host affected=$affected fw=${fw:-no} web=$web miri=$miri skip-miri=$skip_miri"
+fi
 
 # --- The checks ------------------------------------------------------------
 [ "$fw_config" = 0 ] || part "check-fw-config" "$ROOT/scripts/check-fw-config.sh"
@@ -340,7 +407,7 @@ esac
 
 # --- Postflight ------------------------------------------------------------
 jj status >/dev/null
-if [ "$land" = 1 ] && [ "$(jjq -r main -T commit_id)" != "$main_start" ]; then
+if [ "$landing" = 1 ] && [ "$(jjq -r main -T commit_id)" != "$main_start" ]; then
     echo "landing-gate: main moved during the run (a landing without the gate?). Rebase and run the gate again." >&2
     exit 3
 fi
@@ -353,11 +420,13 @@ fi
 if [ "$(jjq -r @ -T 'if(empty, "empty")')" = "empty" ]; then tested_rev=@-; else tested_rev=@; fi
 tested="$(jjq -r "$tested_rev" -T 'commit_id.short()')"
 gate_summary
-if [ "$land" = 1 ]; then
-    say "landing gate PASSED in $(fmt_secs $(($(date +%s) - started))) on $tested"
+if [ "$landing" = 1 ]; then
+    passed="landing gate PASSED"
+    [ "$docs_land" = 0 ] || passed="$passed (docs-land)"
+    say "$passed in $(fmt_secs $(($(date +%s) - started))) on $tested"
     trap '' INT TERM HUP # from here on the outcome must be reported as it is
     step jj bookmark set main -r "$tested"
     say "landed: main is now $tested. Now delete the bookmark (jj bookmark delete <name>), forget the workspace (jj workspace forget <name>) and remove its directory."
 else
-    say "validation PASSED in $(fmt_secs $(($(date +%s) - started))) on $tested (not landed: only 'land' moves main)"
+    say "validation PASSED in $(fmt_secs $(($(date +%s) - started))) on $tested (not landed: only 'land' and 'docs-land' move main)"
 fi
