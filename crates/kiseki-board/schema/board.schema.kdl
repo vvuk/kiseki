@@ -14,9 +14,9 @@ node "format-version" parent="" {
 }
 
 node "based-on" parent="" fixture=#false {
-    help "Start from another board file: this file's nodes merge into the base's. At most once, before every node but format-version."
+    help "Start from another board file: this file's nodes merge into the base's. At most once, before every node but format-version. A chain may have at most 16 bases."
     doc "board-definition.md#basing-one-board-on-another"
-    arg "id" type="string" required=#true help="The base board's id (its file stem, no path), found beside this file"
+    arg "id" type="string" required=#true help="The base board's id (its file stem, no path), looked for where boards are looked for (the shipped boards included), then beside this file"
     example #"""
         based-on "btt-octopus-v1.1"
         """#

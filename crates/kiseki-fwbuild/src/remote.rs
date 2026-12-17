@@ -51,7 +51,7 @@ pub fn make_request(
             }
         };
         let key = saved::key(source, p).map_err(|e| crate::printer::naming(name, e))?;
-        for (file, bytes) in saved::board_files(&p.board_file)? {
+        for (file, bytes) in saved::plan_board_files(p)? {
             if !bundle::is_segment(&file) {
                 return Err(format!(
                     "device `{name}`: the board file name `{file}` cannot travel in a request \
@@ -209,7 +209,7 @@ fn plan_device(
     let mut plan = crate::plan::assemble(
         &args,
         at,
-        board_file.clone(),
+        crate::plan::BuildBoard::as_is(board_file.clone()),
         &board,
         options,
         Some(d.stem.clone()),

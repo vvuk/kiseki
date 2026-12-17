@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Where boards and include files are looked for (user decision 2026-12-01).
+//! Where boards and include files are looked for (user decisions
+//! 2026-12-01 and, for bases, 2026-12-17).
 //!
 //! **Boards.** `board="<id>"` is a bare id, never a path; the id is the file
 //! stem of `<id>.board.kdl`. First match wins, in this order:
@@ -15,9 +16,12 @@
 //!    ([`release_package`]; none in a checkout).
 //!
 //! The defaults are relative to the config file, never to the working
-//! directory. A board's `based-on` id is looked for beside that board file
-//! only (`Board::load`, the same function the firmware build script runs),
-//! so host, tool and build script resolve a derived board identically.
+//! directory. A board's `based-on` id is looked for in the same list first,
+//! then beside the board file naming it (`Board::load_with_search_path`,
+//! the `kiseki-board` crate docs, "Bases"), so a board earlier in the list
+//! overrides a base of the same id. The firmware build script looks
+//! beside only; `ks-fw` hands it the merged board when the two would
+//! differ.
 //!
 //! **Includes.** `include "<file>"` is a relative file name, resolved
 //! against the including file's directory, then each `--include-dir DIR`,

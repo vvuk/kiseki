@@ -259,8 +259,8 @@ path); it is looked for in each `--board-dir`, the config's directory, `boards/`
 beside the config, `../boards/` from it and, for a program run from a
 release package, the package's `configs/boards/`, first match wins. The id is the file
 stem, so the board hash is the same wherever the file was found. A board's `based-on`
-id is looked for beside the board file only. Details:
-`docs/config.md`.
+id is looked for in that same list first, then beside the board file
+("Basing one board on another"). Details: `docs/config.md`.
 
 ```kdl
 device "main" board="btt-skr-mini-e3-v3.0" {
@@ -673,18 +673,44 @@ The rule is the printer config's (user decisions 2026-12-14; `docs/config.md`
   position, new nodes are appended in file order. A diagnostic names the file
   and line each value was written at; a node's origin is where it was first
   defined.
-* `based-on "<id>"` is looked up as `<id>.board.kdl` beside the board file
-  being loaded, and nowhere else (`Board::load`). The host loader, `cargo
-  fw` and the firmware build script all call that one function on the
-  resolved board file, so they cannot disagree. A derived board and its base
-  therefore live in one directory; where the derived file itself is found
-  (`--board-dir`, the config's directory, `boards/`, `../boards/`, a
-  release package's `configs/boards/`) is the
-  printer config's search rule (`docs/config.md`). The build option `board`
-  carries the resolved file's path to the build script; the path is not part
-  of the build hash or of the image.
-* The same mechanism covers user board mods: a user file based on the vendor
-  board, kept beside the printer config.
+* `based-on "<id>"` is looked up as `<id>.board.kdl` in the board search
+  path of the program loading it first, in order, then beside the file
+  that names it; the first such file that is not already in the chain
+  wins (`Board::load_with_search_path`). The search path is the one a
+  printer config's `board=` is looked up in (`--board-dir`s, the config's
+  directory, `boards/` beside it, `../boards/`, a release package's
+  `configs/boards/`; `docs/config.md`). So a board of yours in
+  `boards/` beside the printer config can be based on a shipped board,
+  and a board of a shipped id earlier in the search overrides that
+  shipped board as a base too, also for a board beside it that names it.
+* An override may be based on the id it overrides (`boards/btt-skr-mini-
+  e3-v3.0.board.kdl` with `based-on "btt-skr-mini-e3-v3.0"`): a file
+  already in the chain is skipped, so it builds on the next file of that
+  id in the search. When every file of the id is in the chain, it is a
+  cycle (an error).
+* A chain has at most 16 bases (a board, its base, that base's base
+  ...); a longer one is an error naming the limit, wherever the board is
+  loaded from. The shipped boards have one.
+* A base that hides another file of its id (one later in the search or
+  beside the naming file) is a warning naming both, as a shadowed board
+  of `board=` is. `ks-printer check` lists each base and where it came
+  from (`based on <id>: <file>`, `(from the board search)` when it is
+  not beside the file naming it), `ks-fw plan` too, and the setup page's
+  board summary shows it.
+* With no search path, only the file beside is looked at: the firmware
+  build scripts (`Board::load`), and `ks-device board check FILE`. A
+  board file given to `ks-fw` alone (`--board FILE`) has its own
+  directory, then `configs/boards` of the tree `ks-fw` builds from, as
+  its search path.
+* The firmware build script loads its board with no search path. When
+  the files a load with no search path reads are the ones the tool
+  resolved, the build script gets the board file itself; otherwise
+  `ks-fw` writes the merged board (`Board::effective_with_search_path`,
+  no `based-on`, the same board and so the same hash) to
+  `<target>/kiseki-build/boards/<digest>/<id>.board.kdl` and the `board`
+  option names that file (`ks-fw plan` shows it on a `merged:` line). The
+  build option `board` carries the path; the path is not part of the
+  build hash or of the image.
 
 ## File naming and validation
 

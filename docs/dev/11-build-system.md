@@ -525,7 +525,8 @@ leaves out the device id and most bench options. It starts with the
 *firmware source id*, a SHA-256 over the root `Cargo.toml`, every file
 under `fw/` except build output and `fw/vendor/`, and the host crates
 `fw/` uses (`kiseki_fwbuild::source`; `ks-fw source-id` prints it). Then
-come the board files of the `based-on` chain, the device, the build hash,
+come the board files of the `based-on` chain (or the merged board `ks-fw`
+writes when a base comes from the board search), the device, the build hash,
 the target, crate, profile and cargo arguments, `DEFMT_LOG`, and the
 options file's text. Lines starting with `info` (the compiler, the host,
 the release) follow and are not compared; the compiler is deliberately

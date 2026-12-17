@@ -327,6 +327,31 @@ mod tests {
         assert!(r.links.iter().any(|l| l.kind == "usb"));
     }
 
+    /// A client that can write board files cannot make the read recurse
+    /// without bound: a long `based-on` chain is a refusal naming the limit.
+    #[test]
+    fn a_very_long_based_on_chain_is_refused() {
+        let d = std::env::temp_dir().join(format!("kiseki-res-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::copy(
+            root().join("configs/boards/btt-skr-mini-e3-v3.0.board.kdl"),
+            d.join("c0.board.kdl"),
+        )
+        .unwrap();
+        for i in 1..=1000 {
+            std::fs::write(
+                d.join(format!("c{i}.board.kdl")),
+                format!("format-version 1\nbased-on \"c{}\"\n", i - 1),
+            )
+            .unwrap();
+        }
+        let e = board_resources(std::slice::from_ref(&d), "c1000").unwrap_err();
+        assert_eq!(e.code, ErrorCode::Refused);
+        assert!(e.message.contains("chain too long"), "{}", e.message);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[test]
     fn unknown_and_bad_board_ids() {
         let dirs = [root().join("configs/boards")];

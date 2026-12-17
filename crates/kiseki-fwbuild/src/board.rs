@@ -180,12 +180,10 @@ pub fn plan_board_config(
     board_file: &Path,
 ) -> Result<Plan, String> {
     let cfg = board_config(board, args.test_layer.as_ref(), &args.config_nodes, &at.cwd)?;
-    let dir = board_file
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+    // The board file's own directory, then the shipped boards: where its
+    // id and its bases are looked for (`plan::bare_board_search`).
     let opts = LoadOptions {
-        board_dirs: vec![dir],
+        board_dirs: crate::plan::bare_board_search(board_file, &at.repo),
         include_dirs: Vec::new(),
         ..Default::default()
     };

@@ -505,18 +505,21 @@ option it came from.
   includes the template and adds your changes;
 * **Boards**, the board files Kiseki ships and your own. **New board**
   makes one of yours in `boards/` beside the config: a copy of a shipped
-  board, or a blank file for a chip from the list of chips Kiseki builds
+  board, a file *based on* a shipped board (`based-on "<id>"`, naming
+  only what differs; the shipped board is found where boards are looked
+  for, and the editor's summary line names the file each base came
+  from), or a blank file for a chip from the list of chips Kiseki builds
   firmware for (any other name can be typed, but no image is built for
-  it). A blank board starts with the board's name and its chip; the first
-  check then names what is still missing: the vendor and revision, the
+  it). A new board cannot have the id of a shipped board: a board of the
+  same id would replace the shipped one, which the page cannot write yet,
+  so it asks for an id of your own. A blank board starts with the
+  board's name and its chip; the first check then names what is still missing: the vendor and revision, the
   flash size, the bootloader and a link. The bootloader is how the board
   ships: `bootloader "<kind>" offset=` when one (Katapult, the vendor's)
   stays at the start of flash and the image goes after it, `bootloader
   "none"` when the image starts at the flash start, which overwrites any
   bootloader there when written by a debug probe. Only an RP2040 starts
-  with `bootloader "none"`: its bootloader is in ROM. (A file *based on* a
-  shipped board, naming only what differs, is not offered yet: a board of
-  yours cannot build on a shipped one.) A board id is lower case letters,
+  with `bootloader "none"`: its bootloader is in ROM. A board id is lower case letters,
   digits, `-` and `.`.
 
 With no printer defined, the page offers to start one: built from its

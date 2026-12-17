@@ -201,6 +201,18 @@ export interface BoardSummary {
   /** 16 hex digits. */
   hash: string;
   pins: PinUse[];
+  /** The `based-on` bases, the file's own first, with where each was found. */
+  bases?: BaseSummary[];
+}
+
+export interface BaseSummary {
+  id: string;
+  /** The file used. */
+  path: string;
+  /** Beside the file naming it (false: found through the board search). */
+  beside: boolean;
+  /** Other files of this id it hides. */
+  shadows: string[];
 }
 
 export interface ValidateResult {

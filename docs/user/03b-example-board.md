@@ -370,8 +370,12 @@ A node with the type and name of one in the original merges into it, a
 node with a new name is added, and `remove <type> "name"` takes one out.
 These are the rules a printer config's `include` follows; see
 [Sharing settings between configs](03d-your-own-printers-file.md#sharing-settings-between-configs).
-Save the file under a name of its own, as `<id>.board.kdl`, in the
-directory of the original, and name that id in your printer config.
+Save the file under a name of its own, as `<id>.board.kdl`, in
+`boards/` beside your printer config (or anywhere boards are looked for),
+and name that id in your printer config. The original is found where
+boards are looked for, the shipped boards included; a board of the
+original's id earlier in that search, or beside your file, would be used
+in its place (with a warning).
 `ks-device board check --effective FILE` prints the board that the two
 files add up to.
 

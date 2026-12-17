@@ -102,13 +102,15 @@ export function blankBoard(id: string, chip: string): string {
   ].join('\n');
 }
 
-/** Why `id` cannot be a new user board, or null. A shipped board of the
- *  same id may be shadowed (said, not refused). */
+/** Why `id` cannot be a new user board, or null. A shipped board's id is
+ *  refused: the daemon does not write a board of a shipped id yet, so the
+ *  page does not offer to make one. */
 export function boardIdProblem(id: string, files: FileInfo[]): string | null {
   if (!id) return 'Give the board an id.';
   if (!BOARD_ID.test(id)) return 'Lower-case letters, digits, `.` and `-`, starting with a letter or digit.';
   const f = files.find((x) => x.id === `board:${id}`);
   if (f?.writable) return 'You have a board with this id already.';
+  if (f) return 'A shipped board has this id, and a board of the same id cannot be created from this page yet. Give yours a name of its own.';
   return null;
 }
 

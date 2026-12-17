@@ -16,8 +16,17 @@ use std::path::{Path, PathBuf};
 pub struct Plan {
     /// Board id (file stem).
     pub board_id: String,
-    /// The board file as the tool found it.
+    /// The board file the firmware build script reads: the one the tool
+    /// found, or the merged copy of it when its `based-on` chain is not
+    /// the one a load with no search path finds ([`BuildBoard`]).
     pub board_file: PathBuf,
+    /// The merged board file's text when `board_file` is that copy (a
+    /// build writes it, `plan` does not), else `None`.
+    pub board_text: Option<String>,
+    /// The board file the tool found, when `board_file` is its merged copy.
+    pub board_source: Option<PathBuf>,
+    /// Why `board_file` is a merged copy ([`BuildBoard::reason`]).
+    pub board_merge_reason: &'static str,
     /// The link the image is built for (the board's own spelling).
     pub link: String,
     /// The chip table row.
@@ -383,6 +392,112 @@ pub fn one_board_flags(f: &crate::args::FlashArgs) -> Vec<&'static str> {
     .collect()
 }
 
+/// cargo's target directory of a build at `at` (`fw/target` unless
+/// `cargo metadata` says otherwise).
+pub fn target_dir(at: &Where) -> PathBuf {
+    at.target_dir
+        .clone()
+        .unwrap_or_else(|| at.repo.join("fw/target"))
+}
+
+/// The board file a build hands the firmware build script, which loads it
+/// with no search path (`Board::load`: each base beside the file naming
+/// it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildBoard {
+    /// The file the `board` option names.
+    pub file: PathBuf,
+    /// `Some`: `file` is the merged copy of `source`, with this text.
+    pub text: Option<String>,
+    /// The board file the tool found, when `file` is its merged copy.
+    pub source: Option<PathBuf>,
+    /// Why `file` is a merged copy (empty when it is not): what the tool
+    /// resolved that a load beside the file does not.
+    pub reason: &'static str,
+}
+
+impl BuildBoard {
+    /// A board file the build script reads as it is.
+    pub fn as_is(file: PathBuf) -> BuildBoard {
+        BuildBoard {
+            file,
+            text: None,
+            source: None,
+            reason: "",
+        }
+    }
+}
+
+/// The board file the build script is to read for the board file `file`,
+/// whose bases the tool looked up in `search` first (as every host loader
+/// does). When a load with no search path reads the same files, the file
+/// itself: the same files merged the same way are the same board, so the
+/// same hash. Otherwise (a base found through the search path, or one
+/// beside the file overridden by another earlier in it) the merged board
+/// (`Board::effective_with_search_path`), which has no `based-on` and
+/// loads to the same board, as `<target>/kiseki-build/boards/<digest of
+/// its text>/<id>.board.kdl`: written by a build, named by its content so
+/// an unchanged board keeps its path and a changed one never takes an old
+/// one's.
+pub fn build_board(file: &Path, search: &[PathBuf], at: &Where) -> Result<BuildBoard, String> {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let chain = |files: Vec<PathBuf>| files.iter().map(|f| canon(f)).collect::<Vec<_>>();
+    let searched = Board::files_with_search_path(file, search)
+        .map_err(|e| format!("board file {} does not load:\n{e}", file.display()))?;
+    let id = kiseki_board::board_id(file).map_err(|d| d.to_string())?;
+    let reason = match Board::files(file) {
+        Ok(beside) if chain(beside.clone()) == chain(searched.clone()) => {
+            return Ok(BuildBoard::as_is(file.to_path_buf()));
+        }
+        Ok(_) => {
+            "a base beside the file is replaced by a file of its id earlier in the board search"
+        }
+        Err(_) => {
+            let stem = |f: &PathBuf| {
+                f.file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_suffix(FILE_SUFFIX))
+                    .map(str::to_string)
+            };
+            if searched
+                .iter()
+                .filter(|f| stem(f).as_deref() == Some(&id))
+                .count()
+                > 1
+            {
+                "the board is based on its own id (an override), which a load beside the file takes for a cycle"
+            } else {
+                "a base is found only through the board search, not beside the file that names it"
+            }
+        }
+    };
+    let text = Board::effective_with_search_path(file, search)
+        .map_err(|e| format!("board file {} does not load:\n{e}", file.display()))?;
+    let path = target_dir(at)
+        .join("kiseki-build")
+        .join("boards")
+        .join(format!("{:016x}", fnv64(&text)))
+        .join(format!("{id}{FILE_SUFFIX}"));
+    Ok(BuildBoard {
+        file: path,
+        text: Some(text),
+        source: Some(file.to_path_buf()),
+        reason,
+    })
+}
+
+/// The search path of a board file given to the tool by itself (board
+/// mode): its own directory, then the shipped boards (`configs/boards` of
+/// the tree the tool builds from). The file's directory stands where a
+/// printer config's directory stands in the printer config search.
+pub fn bare_board_search(board_file: &Path, repo: &Path) -> Vec<PathBuf> {
+    let dir = match board_file.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    vec![dir, repo.join("configs/boards")]
+}
+
 /// The value of the `board` option for a board file: its id when it is a
 /// file of `configs/boards` (the same text in every checkout), else the
 /// absolute path.
@@ -440,8 +555,9 @@ fn plan_board(args: &Args, at: &Where) -> Result<Plan, String> {
         });
     }
     let board_file = std::fs::canonicalize(&board_file).unwrap_or(board_file);
-    let board = Board::load(&board_file)
-        .map_err(|e| format!("board file {} does not load:\n{e}", board_file.display()))?;
+    let board =
+        Board::load_with_search_path(&board_file, &bare_board_search(&board_file, &at.repo))
+            .map_err(|e| format!("board file {} does not load:\n{e}", board_file.display()))?;
     if board.info.simulated {
         return Err(format!(
             "board {} is marked `simulated #true`: it describes no real hardware (simulator \
@@ -463,7 +579,7 @@ fn plan_board(args: &Args, at: &Where) -> Result<Plan, String> {
 pub fn assemble(
     args: &Args,
     at: &Where,
-    board_file: PathBuf,
+    build_board: BuildBoard,
     board: &Board,
     options: BuildOptions,
     copy_name: Option<String>,
@@ -514,10 +630,7 @@ pub fn assemble(
     let link = device.link.name.clone();
 
     let options_text = options.render();
-    let target_dir = at
-        .target_dir
-        .clone()
-        .unwrap_or_else(|| at.repo.join("fw/target"));
+    let target_dir = target_dir(at);
     let options_path = target_dir
         .join("kiseki-build")
         .join(format!("options-{:016x}.kdl", fnv64(&options_text)));
@@ -639,7 +752,10 @@ pub fn assemble(
         copy_name: copy_name.unwrap_or_else(|| format!("{}-{link}", board.id)),
         sources,
         board_id: board.id.clone(),
-        board_file,
+        board_file: build_board.file,
+        board_text: build_board.text,
+        board_source: build_board.source,
+        board_merge_reason: build_board.reason,
         link,
         target,
         profile,
@@ -660,6 +776,20 @@ pub fn assemble(
 }
 
 impl Plan {
+    /// The `merged:` line of `plan` when the build reads a merged copy of
+    /// the board file, else empty.
+    fn merged_line(&self) -> String {
+        match &self.board_source {
+            Some(_) => format!(
+                "merged:   {} (the board with its `based-on` chain merged, because {}; the \
+                 firmware build script reads bases beside the file only; written by a build)\n",
+                self.board_file.display(),
+                self.board_merge_reason
+            ),
+            None => String::new(),
+        }
+    }
+
     /// The decoded must-match word of the build hash (the `word:` line of
     /// `plan`; `kiseki_board::build_word`).
     fn word_text(&self) -> String {
@@ -679,9 +809,13 @@ impl Plan {
         s.push_str(&format!(
             "board:    {} ({}), link {}\n",
             self.board_id,
-            self.board_file.display(),
+            self.board_source
+                .as_ref()
+                .unwrap_or(&self.board_file)
+                .display(),
             self.link
         ));
+        s.push_str(&self.merged_line());
         s.push_str(&format!(
             "chip:     {} -> crate {}, target {}, chip feature {}, profile {}\n",
             self.target.chip,
@@ -775,9 +909,13 @@ impl Plan {
         s.push_str(&format!(
             "board:    {} ({}), link {}\n",
             self.board_id,
-            self.board_file.display(),
+            self.board_source
+                .as_ref()
+                .unwrap_or(&self.board_file)
+                .display(),
             self.link
         ));
+        s.push_str(&self.merged_line());
         s.push_str(&format!(
             "chip:     {} (target {}, profile {})\n",
             self.target.chip,

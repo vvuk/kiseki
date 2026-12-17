@@ -28,6 +28,20 @@
 //! order with merged nodes kept in place and added nodes appended. Changing
 //! the model types changes the hash, which is intended: the hash identifies
 //! the board facts as this crate version understands them.
+//!
+//! # Bases
+//!
+//! A `based-on "<id>"` base is looked for as `<id>.board.kdl` in the
+//! caller's board search path first, in order, then beside the file that
+//! names it ([`Board::load_with_search_path`]); the first such file not
+//! already in the chain wins, so a board earlier in the search path
+//! overrides a shipped base of the same id, and an override may itself be
+//! based on the id it overrides (it builds on the next file of that id).
+//! With no search path ([`Board::load`], the firmware build scripts) only
+//! the file beside is looked at. Where a base was found is in
+//! [`Board::bases`]; a base that hides another file of its id is a
+//! warning. The hash does not depend on where a base was found. A chain
+//! of more than [`MAX_BASED_ON_DEPTH`] bases is an error.
 #![forbid(unsafe_code)]
 
 pub mod build_options;
@@ -140,6 +154,33 @@ pub struct Board {
     /// node the same file defined). Not part of the hash.
     #[serde(skip)]
     pub warnings: Vec<Diagnostic>,
+    /// The `based-on` bases, in chain order (the file's own base first),
+    /// each with where it was found. Not part of the hash: the hash is of
+    /// the content, not of where it came from.
+    #[serde(skip)]
+    pub bases: Vec<BaseFile>,
+}
+
+/// A `based-on` base of a loaded board and where it was found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BaseFile {
+    /// The base's id.
+    pub id: String,
+    /// The board file whose `based-on` names it.
+    pub named_by: PathBuf,
+    /// The file used.
+    pub file: PathBuf,
+    /// The other files of this id the lookup found after it (later in the
+    /// search, or beside the naming file), not used.
+    pub shadowed: Vec<PathBuf>,
+}
+
+impl BaseFile {
+    /// Whether the file used is beside the file that names it (where a
+    /// load with no search path finds it too).
+    pub fn beside(&self) -> bool {
+        canon(&dir_of(&self.file)) == canon(&dir_of(&self.named_by))
+    }
 }
 
 /// What a reference (`X`, `X.diag`, `EXP1.8`, `@PB9`) points at.
@@ -183,90 +224,78 @@ impl Target<'_> {
 }
 
 impl Board {
-    /// Loads a board file, looking up bases in the file's own directory.
+    /// Loads a board file with no search path: each `based-on` base is
+    /// looked for beside the file that names it only. The firmware build
+    /// scripts load their board this way.
     pub fn load(path: impl AsRef<Path>) -> Result<Board, Error> {
-        let path = path.as_ref();
-        let dir = match path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
-        Self::load_with_search_path(path, &[dir])
+        Self::load_with_search_path(path, &[])
     }
 
     /// Loads a board file, looking up each `based-on` id as
-    /// `<id>.board.kdl` in `search_path`, first match wins.
+    /// `<id>.board.kdl` in `search_path` first, in order, then beside the
+    /// file that names it; the first file found that is not already in
+    /// the chain wins (module docs, "Bases").
     pub fn load_with_search_path(
         path: impl AsRef<Path>,
         search_path: &[PathBuf],
     ) -> Result<Board, Error> {
-        Self::load_from(
-            path.as_ref(),
-            search_path,
-            &kiseki_kdl::Overrides::default(),
-        )
+        Self::load_with_overrides(path, search_path, &kiseki_kdl::Overrides::default())
     }
 
-    /// [`Board::load`] with drafts read in place of files (the file itself
-    /// or a base); a draft counts as an existing file when a base is looked
-    /// for.
+    /// [`Board::load_with_search_path`] with drafts read in place of files
+    /// (the file itself or a base); a draft counts as an existing file when
+    /// a base is looked for.
     pub fn load_with_overrides(
         path: impl AsRef<Path>,
-        overrides: &kiseki_kdl::Overrides,
-    ) -> Result<Board, Error> {
-        let path = path.as_ref();
-        let dir = match path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
-        Self::load_from(path, &[dir], overrides)
-    }
-
-    fn load_from(
-        path: &Path,
         search_path: &[PathBuf],
         overrides: &kiseki_kdl::Overrides,
     ) -> Result<Board, Error> {
+        let path = path.as_ref();
         let id = board_id(path).map_err(|d| Error(vec![d]))?;
-        let mut stack = Vec::new();
-        let (items, warnings) = resolve(
-            path,
-            &id,
-            search_path,
-            overrides,
-            &mut stack,
-            &mut Vec::new(),
-        )?;
-        let mut b = build(id, items, search_path)?;
+        let mut found = Found::default();
+        let (items, warnings) = resolve(path, &id, search_path, overrides, &mut found)?;
+        let mut variant_dirs = search_path.to_vec();
+        variant_dirs.push(dir_of(path));
+        let mut b = build(id, items, &variant_dirs)?;
         b.warnings = warnings;
+        b.bases = found.bases;
         let fw = firmware_timer_warnings(&b);
         b.warnings.extend(fw);
         Ok(b)
     }
 
-    /// The merged board file of `path` (its `based-on` chain merged,
-    /// `remove`s applied, bases looked up as [`Board::load`] does) as KDL
-    /// text, each line with a `// file:line` comment of where it was
-    /// written (`ks-device board check --effective`). Only the reading and
-    /// the merge run. Saved as `<id>.board.kdl` it loads to the same board.
+    /// [`Board::effective_with_search_path`] with no search path (bases
+    /// beside the files that name them, as [`Board::load`]).
     pub fn effective(path: impl AsRef<Path>) -> Result<String, Error> {
+        Self::effective_with_search_path(path, &[])
+    }
+
+    /// The merged board file of `path` (its `based-on` chain merged,
+    /// `remove`s applied, bases looked up as
+    /// [`Board::load_with_search_path`] does) as KDL text, each line with a
+    /// `// file:line` comment of where it was written
+    /// (`ks-device board check --effective`). Only the reading and the
+    /// merge run. Saved as `<id>.board.kdl` it loads to the same board
+    /// (the same hash) with no search path: `ks-fw` hands it to the
+    /// firmware build script when the base it resolves is not the one
+    /// beside the file.
+    pub fn effective_with_search_path(
+        path: impl AsRef<Path>,
+        search_path: &[PathBuf],
+    ) -> Result<String, Error> {
         let path = path.as_ref();
         let id = board_id(path).map_err(|d| Error(vec![d]))?;
-        let dir = match path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
+        let dir = dir_of(path);
         let mut map = kiseki_kdl::SourceMap::new();
         let mut layers = Vec::new();
-        let search = [dir.clone()];
         read_files(
             path,
             &id,
-            &search,
+            search_path,
             &kiseki_kdl::Overrides::default(),
-            &mut Vec::new(),
+            &mut Found::default(),
             &mut map,
             &mut layers,
-            &mut Vec::new(),
         )?;
         let mut ctx = Ctx::with_map(map.clone());
         let mut merged = Vec::new();
@@ -303,27 +332,31 @@ impl Board {
         ))
     }
 
-    /// The files [`Board::load`] reads for the board file at `path`: the
-    /// file itself, then its `based-on` base, that base's base and so on
-    /// (looked up in the file's own directory, as `load` does). Fails as
-    /// `load` fails on an unreadable or malformed file of the chain.
+    /// The files [`Board::load`] reads for the board file at `path` (no
+    /// search path: what the firmware build script reads).
     pub fn files(path: impl AsRef<Path>) -> Result<Vec<PathBuf>, Error> {
+        Self::files_with_search_path(path, &[])
+    }
+
+    /// The files [`Board::load_with_search_path`] reads for the board file
+    /// at `path`: the file itself, then its `based-on` base, that base's
+    /// base and so on. Fails as the load fails on an unreadable or
+    /// malformed file of the chain.
+    pub fn files_with_search_path(
+        path: impl AsRef<Path>,
+        search_path: &[PathBuf],
+    ) -> Result<Vec<PathBuf>, Error> {
         let path = path.as_ref();
-        let dir = match path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
         let id = board_id(path).map_err(|d| Error(vec![d]))?;
-        let mut files = Vec::new();
+        let mut found = Found::default();
         resolve(
             path,
             &id,
-            &[dir],
+            search_path,
             &kiseki_kdl::Overrides::default(),
-            &mut Vec::new(),
-            &mut files,
+            &mut found,
         )?;
-        Ok(files)
+        Ok(found.files)
     }
 
     /// The stable board hash (see the crate docs for its definition).
@@ -544,30 +577,55 @@ struct Placed {
     origin: Origin,
 }
 
+/// What resolving a board's `based-on` chain found: the files read (the
+/// board file first, then each base), the bases and the warnings of the
+/// lookup.
+#[derive(Default)]
+struct Found {
+    files: Vec<PathBuf>,
+    /// Canonical paths of `files`, to skip a file already in the chain.
+    canon: Vec<PathBuf>,
+    /// The ids of the chain so far, for a cycle's message.
+    ids: Vec<String>,
+    bases: Vec<BaseFile>,
+    warnings: Vec<Diagnostic>,
+}
+
+/// The most `based-on` links a board's chain may have (a board file, its
+/// base, that file's base ...): a deeper chain is an error, for every
+/// caller. The shipped boards have one. The limit keeps the loader's
+/// recursion small whoever writes the files.
+pub const MAX_BASED_ON_DEPTH: usize = 16;
+
+/// A path for comparing files: canonical when it exists, else normalized
+/// (a draft that is not on disk yet).
+fn canon(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| kiseki_kdl::normalize_path(p))
+}
+
+/// The directory of a board file (`.` for a bare file name).
+fn dir_of(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
 /// Load `path` and its base chain: each file read and checked alone
 /// ([`parse::file_head`]), the trees merged base first
 /// (`kiseki_kdl::merge_layer`), then the typed parse once on the merged
-/// document. Returns the items and the layering's warnings.
+/// document. Returns the items and the warnings (the base lookup's, then
+/// the layering's).
 fn resolve(
     path: &Path,
     id: &str,
     search: &[PathBuf],
     overrides: &kiseki_kdl::Overrides,
-    stack: &mut Vec<String>,
-    files: &mut Vec<PathBuf>,
+    found: &mut Found,
 ) -> Result<(Vec<Placed>, Vec<Diagnostic>), Error> {
     let mut map = kiseki_kdl::SourceMap::new();
     let mut layers = Vec::new();
-    read_files(
-        path,
-        id,
-        search,
-        overrides,
-        stack,
-        &mut map,
-        &mut layers,
-        files,
-    )?;
+    read_files(path, id, search, overrides, found, &mut map, &mut layers)?;
     let mut ctx = Ctx::with_map(map);
     let mut merged = Vec::new();
     for layer in layers {
@@ -593,24 +651,33 @@ fn resolve(
             item,
         })
         .collect();
-    Ok((placed, ctx.warnings))
+    let mut warnings = std::mem::take(&mut found.warnings);
+    warnings.extend(ctx.warnings);
+    Ok((placed, warnings))
 }
 
 /// Read `path` into `map`, its base chain first, and push each file's layer
-/// to `layers` in merge order (the root base first). `files` gets each file
-/// read, the file itself before its base.
-#[allow(clippy::too_many_arguments)]
+/// to `layers` in merge order (the root base first). `found` gets each file
+/// read, the file itself before its base, and each base.
+///
+/// A `based-on` id is looked for as `<id>.board.kdl` in `search`, in
+/// order, then beside `path`; the first such file that is not already in
+/// the chain is the base. So a board may name its own id as its base when
+/// another file of that id comes after it (an override of a shipped
+/// board builds on the shipped one); when every file of the id is in the
+/// chain already, it is a cycle.
 fn read_files(
     path: &Path,
     id: &str,
     search: &[PathBuf],
     overrides: &kiseki_kdl::Overrides,
-    stack: &mut Vec<String>,
+    found: &mut Found,
     map: &mut kiseki_kdl::SourceMap,
     layers: &mut Vec<Vec<kdl::KdlNode>>,
-    files: &mut Vec<PathBuf>,
 ) -> Result<(), Error> {
-    files.push(path.to_path_buf());
+    found.files.push(path.to_path_buf());
+    found.canon.push(canon(path));
+    found.ids.push(id.to_string());
     let src = overrides.read_to_string(path).map_err(|e| {
         Error(vec![Diagnostic::file(
             path,
@@ -626,35 +693,90 @@ fn read_files(
         return Err(Error(ctx.errors));
     }
     if let Some((base, off)) = &based_on {
-        if base == id || stack.iter().any(|s| s == base) {
-            let mut chain = stack.clone();
-            chain.push(id.to_string());
-            chain.push(base.clone());
-            ctx.err(*off, format!("`based-on` cycle: {}", chain.join(" -> ")));
-            return Err(Error(ctx.errors));
-        }
-        let file = format!("{base}{FILE_SUFFIX}");
-        let Some(base_path) = search
-            .iter()
-            .map(|d| d.join(&file))
-            .find(|p| overrides.is_file(p))
-        else {
-            let dirs: Vec<String> = search.iter().map(|d| show_dir(d)).collect();
+        if found.files.len() > MAX_BASED_ON_DEPTH {
             ctx.err(
                 *off,
                 format!(
-                    "base board `{base}` not found (looked for {file} in {})",
-                    dirs.join(", ")
+                    "`based-on` chain too long: more than {MAX_BASED_ON_DEPTH} bases \
+                     (the limit is {MAX_BASED_ON_DEPTH}; `{base}` would be one more)"
                 ),
             );
             return Err(Error(ctx.errors));
+        }
+        let file = format!("{base}{FILE_SUFFIX}");
+        let beside = dir_of(path);
+        let places: Vec<&PathBuf> = search.iter().chain(std::iter::once(&beside)).collect();
+        // Every file of this id, in search order, each once.
+        let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for d in &places {
+            let p = d.join(&file);
+            if overrides.is_file(&p) {
+                let c = canon(&p);
+                if !candidates.iter().any(|(_, k)| *k == c) {
+                    candidates.push((p, c));
+                }
+            }
+        }
+        let in_chain = |c: &PathBuf| found.canon.contains(c);
+        let Some(at) = candidates.iter().position(|(_, c)| !in_chain(c)) else {
+            if candidates.is_empty() {
+                let mut dirs: Vec<String> = Vec::new();
+                for d in &places {
+                    let s = show_dir(d);
+                    if !dirs.contains(&s) {
+                        dirs.push(s);
+                    }
+                }
+                ctx.err(
+                    *off,
+                    format!(
+                        "base board `{base}` not found (looked for {file} in {})",
+                        dirs.join(", ")
+                    ),
+                );
+            } else {
+                let mut chain = found.ids.clone();
+                chain.push(base.clone());
+                ctx.err_help(
+                    *off,
+                    format!("`based-on` cycle: {}", chain.join(" -> ")),
+                    Some(
+                        "a board may be based on its own id only when another file of that id \
+                         comes later in the board search (an override of a shipped board)",
+                    ),
+                );
+            }
+            return Err(Error(ctx.errors));
         };
-        stack.push(id.to_string());
-        let r = read_files(
-            &base_path, base, search, overrides, stack, map, layers, files,
-        );
-        stack.pop();
-        r?;
+        let base_path = candidates[at].0.clone();
+        let shadowed: Vec<PathBuf> = candidates[at + 1..]
+            .iter()
+            .filter(|(_, c)| !in_chain(c))
+            .map(|(p, _)| p.clone())
+            .collect();
+        if !shadowed.is_empty() {
+            let others: Vec<String> = shadowed.iter().map(|p| p.display().to_string()).collect();
+            ctx.warn(
+                *off,
+                format!(
+                    "base board `{base}` also exists in {}; using {}",
+                    others.join(", "),
+                    base_path.display()
+                ),
+                Some(
+                    "the first file of the id in the board search wins, then the one beside \
+                     the board file; remove or rename the copy you do not mean",
+                ),
+            );
+            found.warnings.append(&mut ctx.warnings);
+        }
+        found.bases.push(BaseFile {
+            id: base.clone(),
+            named_by: path.to_path_buf(),
+            file: base_path.clone(),
+            shadowed,
+        });
+        read_files(&base_path, base, search, overrides, found, map, layers)?;
     }
     layers.push(layer);
     Ok(())
@@ -691,6 +813,7 @@ fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Er
         eddy_probes: Vec::new(),
         origins: HashMap::new(),
         warnings: Vec::new(),
+        bases: Vec::new(),
     };
     // One namespace per board (user decision 2026-12-02): every named node,
     // and the MCU pin names, which references name alone too.
@@ -1371,6 +1494,8 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_bases;
 #[cfg(test)]
 mod tests_build;
 #[cfg(test)]

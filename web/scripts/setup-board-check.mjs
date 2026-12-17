@@ -8,10 +8,12 @@
 // pin changed through the pin picker to a pin another input uses, the
 // daemon's conflict diagnostic shown; fixed through the picker to a free
 // pin, valid again with a new board hash; the mcu's chip facts; saved. Then
-// a blank board with a chip: the draft has the required nodes and the
+// a board based on a shipped one: valid, its summary naming the shipped
+// file its base came from, saved as a `based-on` file. Then a blank board
+// with a chip: the draft has the required nodes and the
 // first check names what is missing; on an STM32 it writes no bootloader,
 // and the check asks for one, saying what each answer means. The user
-// board directory must not hold `s4-skr`, `s4-blank` or `s4-blank-stm` yet; CONFIG_DIR, when given, is checked for
+// board directory must not hold `s4-skr`, `s4-based`, `s4-blank` or `s4-blank-stm` yet; CONFIG_DIR, when given, is checked for
 // the written file. A login is answered with PASSWORD (default: the
 // default password) if the daemon asks for one. Needs a Chromium:
 // CHROMIUM=/path/to/chrome (default: /snap/bin/chromium when present,
@@ -240,6 +242,70 @@ if (cfgDir) {
   check(
     t.includes('input "Z-STOP" pin="PC14"'),
     "boards/s4-skr.board.kdl on disk has the new pin",
+  );
+}
+
+// 7b. A board based on a shipped one: the base is found through the board
+// search (the user board directory holds no copy of it); the summary line
+// names it and the file it came from; saved as written.
+await page.goto(`${base}#/`);
+await page.getByTestId("home").waitFor();
+await page.getByTestId("home-new-board").click();
+const basedOn = page.locator("[data-testid=new-board] input[value=based-on]");
+check(await basedOn.isEnabled(), "New board offers “Based on a shipped board”");
+await basedOn.check();
+// A shipped board's own id is refused, in every mode: the daemon does not
+// write a board of a shipped id yet.
+await page.getByTestId("new-board-id").fill("btt-skr-mini-e3-v3.0");
+await page.getByTestId("new-board-create").click();
+check(
+  (await page.locator("#board-id-help").innerText()).includes(
+    "cannot be created from this page yet",
+  ) && (await page.getByTestId("editor").count()) === 0,
+  "a shipped board's id is refused for a new board, with the reason",
+);
+await page.getByTestId("new-board-id").fill("s4-based");
+await page
+  .locator("[data-testid=new-board] select")
+  .first()
+  .selectOption("btt-skr-mini-e3-v3.0");
+await page.getByTestId("new-board-create").click();
+await page.getByTestId("editor").waitFor();
+check(
+  (await page.getByTestId("editor").getAttribute("data-file")) ===
+    "board:s4-based",
+  "the based-on board opens in its editor",
+);
+check(
+  await until(async () => (await summary()).includes("valid")),
+  `based-on summary: "${(await summary()).trim()}"`,
+);
+const sb = await summary();
+check(
+  sb.includes("STM32G0B1RE") && /^[0-9a-f]{16}$/.test((await hash()) ?? ""),
+  "the based-on board has the base’s chip and a board hash",
+);
+const baseLine = page.getByTestId("board-base");
+check(
+  (await baseLine.count()) === 1 &&
+    (await baseLine.innerText()).includes("based on btt-skr-mini-e3-v3.0") &&
+    ((await baseLine.getAttribute("title")) ?? "").endsWith(
+      "boards/btt-skr-mini-e3-v3.0.board.kdl",
+    ),
+  `the summary names the base and its file: "${(await baseLine.count()) ? (await baseLine.innerText()).trim() : ""}"`,
+);
+await shot("6a-based-on");
+await page.getByTestId("save").click();
+check(
+  await until(async () => (await message()).includes("Saved")),
+  `based-on saved: "${(await message()).trim()}"`,
+);
+if (cfgDir) {
+  const p = join(cfgDir, "boards/s4-based.board.kdl");
+  const t = existsSync(p) ? readFileSync(p, "utf8") : "";
+  check(
+    t.includes('based-on "btt-skr-mini-e3-v3.0"') && !t.includes("mcu "),
+    "boards/s4-based.board.kdl on disk is based on the shipped board",
   );
 }
 

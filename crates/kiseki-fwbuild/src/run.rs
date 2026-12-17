@@ -12,6 +12,7 @@ use std::process::Command;
 /// Write the options file unless it already holds exactly this text (so an
 /// unchanged build does not touch the file cargo watches).
 pub fn write_options(plan: &Plan) -> Result<(), String> {
+    write_board(plan)?;
     if std::fs::read_to_string(&plan.options_path).is_ok_and(|t| t == plan.options_text) {
         return Ok(());
     }
@@ -22,8 +23,26 @@ pub fn write_options(plan: &Plan) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", plan.options_path.display()))
 }
 
-/// `options-file`: write the plan's options text to `path`.
+/// Write the plan's merged board file, when it has one, unless it holds
+/// that text already (the build script watches its directory).
+pub fn write_board(plan: &Plan) -> Result<(), String> {
+    let Some(text) = &plan.board_text else {
+        return Ok(());
+    };
+    if std::fs::read_to_string(&plan.board_file).is_ok_and(|t| t == *text) {
+        return Ok(());
+    }
+    if let Some(dir) = plan.board_file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&plan.board_file, text)
+        .map_err(|e| format!("{}: {e}", plan.board_file.display()))
+}
+
+/// `options-file`: write the plan's options text to `path` (and the merged
+/// board file it names, when there is one).
 pub fn write_options_to(plan: &Plan, path: &Path) -> Result<(), String> {
+    write_board(plan)?;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }

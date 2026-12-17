@@ -164,7 +164,7 @@ pub fn key(source: &str, p: &Plan) -> Result<String, String> {
     };
     line("source", source);
     line("board", &p.board_id);
-    for f in board_file_lines(&p.board_file)? {
+    for f in plan_board_file_lines(p)? {
         line("board-file", &f);
     }
     line("device", p.flash.device.as_deref().unwrap_or("main"));
@@ -185,6 +185,33 @@ pub fn key(source: &str, p: &Plan) -> Result<String, String> {
         line("option", l);
     }
     Ok(k)
+}
+
+/// [`board_file_lines`] of what the plan's build reads: its merged board
+/// file (one file, from its text) or the board file and its chain.
+pub fn plan_board_file_lines(p: &Plan) -> Result<Vec<String>, String> {
+    Ok(plan_board_files(p)?
+        .iter()
+        .map(|(name, bytes)| format!("{name} {} {:016x}", bytes.len(), digest(bytes)))
+        .collect())
+}
+
+/// [`board_files`] of what the plan's build reads: the merged board file
+/// alone (its name and text; a build writes it) when there is one, else
+/// the board file and its chain from disk. A base resolved elsewhere
+/// changes the merged text, so the key with it.
+pub fn plan_board_files(p: &Plan) -> Result<Vec<(String, Vec<u8>)>, String> {
+    match &p.board_text {
+        Some(text) => Ok(vec![(
+            p.board_file
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            text.as_bytes().to_vec(),
+        )]),
+        None => board_files(&p.board_file),
+    }
 }
 
 /// `<name> <length> <FNV-64>` of each file the firmware build reads for

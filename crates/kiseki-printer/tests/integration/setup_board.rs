@@ -38,6 +38,12 @@ struct Rig {
 impl Rig {
     /// A daemon with no printer defined, the repository's boards searched.
     fn new(seed: u64) -> Rig {
+        Rig::with(seed, vec![root().join("configs/boards")], None)
+    }
+
+    /// A daemon with no printer defined, with these `--board-dir`s and
+    /// release package.
+    fn with(seed: u64, board_dirs: Vec<PathBuf>, package: Option<PathBuf>) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-printer-setup-board-{}-{}",
             std::process::id(),
@@ -63,9 +69,9 @@ impl Rig {
         opts.setup = Some(Arc::new(Setup::new(
             SetupOptions {
                 config: dir.join("printer.kdl"),
-                board_dirs: vec![root().join("configs/boards")],
+                board_dirs,
                 include_dirs: vec![root().join("configs")],
-                package: None,
+                package,
                 data: dir.join("data"),
                 fw_tool: false,
                 named: true,
@@ -305,4 +311,115 @@ fn a_firmware_timer_is_a_warning_at_validation() {
         .unwrap_or_else(|| panic!("{:?}", v.diagnostics));
     assert_eq!(d.severity, kiseki_api::setup::Severity::Warning);
     assert_eq!(d.line, Some(151));
+}
+
+fn validate_with(c: &LocalClient, target: &str, drafts: &[(&str, &str)]) -> ValidateResult {
+    serde_json::from_value(
+        c.call(Call::Setup(SetupCall::Validate(ValidateParams {
+            target: target.into(),
+            drafts: drafts
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        })))
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+const SKR: &str = "btt-skr-mini-e3-v3.0";
+
+const AXIS_X: &str = "axis \"x\" {\n position-min 0\n position-max 200\n}\nstepper \"stepper-x\" motor=\"main:X\" {\n rotation-distance 40\n run-current 0.5\n}\n";
+const AXIS_Y: &str = "axis \"y\" {\n position-min 0\n position-max 200\n}\nstepper \"stepper-y\" motor=\"main:Y\" {\n rotation-distance 40\n run-current 0.5\n}\n";
+const AXIS_Z: &str = "axis \"z\" {\n position-min 0\n position-max 200\n}\nstepper \"stepper-z\" motor=\"main:Z\" {\n rotation-distance 8\n run-current 0.5\n}\n";
+
+/// A new board of the user's based on a shipped board (the setup page's
+/// "Based on a shipped board"): its base is found through the board
+/// search, the summary says where, and the hash is the loader's for the
+/// same text beside its base. A printer config on it loads. An override
+/// of the shipped base in the user board directory, itself based on the
+/// shipped board, is used in its place, with a warning.
+#[test]
+fn a_user_board_based_on_a_shipped_one_loads() {
+    let r = Rig::new(44);
+    let c = r.client();
+    let mine = format!("format-version 1\nbased-on \"{SKR}\"\nboard {{ name \"mine\"; }}\n");
+    let v = validate_with(&c, "board:my-board", &[("board:my-board", &mine)]);
+    assert!(v.loads, "{:?}", v.diagnostics);
+    assert!(v.diagnostics.is_empty(), "{:?}", v.diagnostics);
+    let s = v.summary.unwrap().board.unwrap();
+    assert_eq!(s.chip, "STM32G0B1RE");
+    assert_eq!(s.bases.len(), 1);
+    assert_eq!(s.bases[0].id, SKR);
+    assert!(!s.bases[0].beside);
+    assert!(
+        s.bases[0]
+            .path
+            .ends_with(&format!("configs/boards/{SKR}.board.kdl")),
+        "{:?}",
+        s.bases
+    );
+    assert!(s.bases[0].shadows.is_empty());
+    // The same text beside its base: the same hash.
+    let together = r.dir.join("together");
+    std::fs::create_dir_all(&together).unwrap();
+    std::fs::copy(
+        root().join(format!("configs/boards/{SKR}.board.kdl")),
+        together.join(format!("{SKR}.board.kdl")),
+    )
+    .unwrap();
+    std::fs::write(together.join("my-board.board.kdl"), &mine).unwrap();
+    let b = Board::load(together.join("my-board.board.kdl")).unwrap();
+    assert_eq!(s.hash, format!("{:016x}", b.hash()));
+
+    // A printer config on it.
+    let printer = format!(
+        "format-version 1\ndevice \"main\" board=\"my-board\" {{\n    link \"usb\" sim=#true\n    jumper \"X-DIAG\" off\n    jumper \"Y-DIAG\" off\n    jumper \"Z-DIAG\" off\n}}\n\
+         kinematics \"cartesian\" {{\n    max-velocity 200\n    max-accel 2000\n    x \"stepper-x\"\n    y \"stepper-y\"\n    z \"stepper-z\"\n}}\n\
+         {}{}{}",
+        AXIS_X, AXIS_Y, AXIS_Z
+    );
+    let p = validate_with(
+        &c,
+        "printer",
+        &[("printer", &printer), ("board:my-board", &mine)],
+    );
+    assert!(p.loads, "{:?}", p.diagnostics);
+    let dev = &p.summary.unwrap().devices[0];
+    assert_eq!(dev.board, "my-board");
+
+    // An override of the shipped base in the user board directory (written
+    // by hand: the page writes no board of a shipped id), itself based on
+    // the shipped board. The search looks there before the shipped boards
+    // when they come from the release package (the tree here stands for
+    // one).
+    drop(r);
+    let r = Rig::with(45, Vec::new(), Some(root()));
+    let c = r.client();
+    let over = format!("format-version 1\nbased-on \"{SKR}\"\nboard {{ revision \"9\"; }}\n");
+    std::fs::create_dir_all(r.dir.join("boards")).unwrap();
+    std::fs::write(r.dir.join(format!("boards/{SKR}.board.kdl")), over).unwrap();
+    let o = validate_with(&c, "board:my-board", &[("board:my-board", &mine)]);
+    assert!(o.loads, "{:?}", o.diagnostics);
+    let s = o.summary.unwrap().board.unwrap();
+    assert_eq!(s.bases.len(), 2);
+    assert!(s.bases[0].beside);
+    assert!(
+        s.bases[0]
+            .path
+            .ends_with(&format!("boards/{SKR}.board.kdl"))
+    );
+    assert_eq!(s.bases[0].shadows.len(), 1);
+    assert!(!s.bases[1].beside);
+    assert_ne!(s.hash, format!("{:016x}", b.hash()));
+    let w = o
+        .diagnostics
+        .iter()
+        .find(|d| {
+            d.message
+                .contains(&format!("base board `{SKR}` also exists in"))
+        })
+        .unwrap();
+    assert_eq!(w.file.as_deref(), Some("board:my-board"));
+    assert_eq!(w.line, Some(2));
 }

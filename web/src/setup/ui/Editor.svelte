@@ -487,6 +487,7 @@
       <span class="mono">{chipName ?? 'no chip yet'}</span>
       {#if chipInfo}<span>target <span class="mono">{chipInfo.rust_target}</span></span>{:else if chipName}<span class="warn-text">no firmware is built for this chip</span>{/if}
       {#if freshSum}<span>board hash <span class="mono" title={freshSum.hash} data-testid="board-hash">{freshSum.hash.slice(0, 4)}…{freshSum.hash.slice(-2)}</span></span>{:else}<span class="dim">board hash once it loads</span>{/if}
+      {#each freshSum?.bases ?? [] as b (b.path)}<span data-testid="board-base" title={b.path}>based on <span class="mono">{b.id}</span> <span class="dim">({b.path})</span>{#if b.shadows.length}<span class="warn-text"> in place of {b.shadows.join(', ')}</span>{/if}</span>{/each}
       {#if draft.validating}<span class="dim">checking…</span>{:else if draft.errors}<span class="err-text">{count(draft.errors, 'error')}</span>{:else if draft.loads}<span class="ok-text">valid</span>{/if}
     </p>
   {/if}

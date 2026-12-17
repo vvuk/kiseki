@@ -656,12 +656,11 @@ Parallel work:
   Setup page's types (`web/src/setup/types.ts`) are written by hand
   against them. `setup.board_resources` searches the Setup's board
   directories, the user board directory included.
-- The page runs against the daemon unchanged but for two points: a
+- The page runs against the daemon unchanged but for one point: a
   `conflict` over a file deleted since it was read carries a `null`
-  hash, and "New board, based on a shipped board" is offered disabled,
-  since a board's base is looked up only beside the board file (that
-  rule is shared with `ks-fw` and the firmware build script; changing
-  it is a decision of its own). New boards are copies or blank.
+  hash. "New board, based on a shipped board" works since a board's base
+  is looked up in the board search first, then beside the board file
+  (`docs/board-definition.md`, "Basing one board on another").
 - `web/scripts/setup-daemon-check.mjs` drives the built page against
   `ks-printer serve --sim` on an empty config.
 

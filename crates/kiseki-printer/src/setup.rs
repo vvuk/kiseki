@@ -940,7 +940,7 @@ impl Setup {
                     .user_board_dir()
                     .join(format!("{bid}{}", kiseki_board::FILE_SUFFIX));
                 let path = if ov.get(&own).is_some() { own } else { t.path };
-                match kiseki_board::Board::load_with_overrides(&path, &ov) {
+                match kiseki_board::Board::load_with_overrides(&path, &self.board_dirs(), &ov) {
                     Ok(b) => Ok(ValidateResult {
                         loads: true,
                         diagnostics: self.diagnostics(&b.warnings, Severity::Warning),

@@ -159,7 +159,7 @@ describe('new files', () => {
     expect(boardIdProblem('', files)).toMatch(/Give/);
     expect(boardIdProblem('My Board', files)).toMatch(/Lower-case/);
     expect(boardIdProblem('mine', files)).toMatch(/already/);
-    expect(boardIdProblem('shipped', files)).toBeNull();
+    expect(boardIdProblem('shipped', files)).toMatch(/cannot be created from this page yet/);
     expect(boardIdProblem('a.b-1', files)).toBeNull();
   });
   it('writes texts that parse', () => {

@@ -9,8 +9,8 @@
 //! what they do not know is listed as unknown.
 
 use kiseki_api::setup_board::{
-    BoardSummary, ChipInfo, ChipPin, ChipPins, ChipsResult, FirmwareTimer, LinkSummary, MAX_CHIP,
-    PinFunction, PinUse,
+    BaseSummary, BoardSummary, ChipInfo, ChipPin, ChipPins, ChipsResult, FirmwareTimer,
+    LinkSummary, MAX_CHIP, PinFunction, PinUse,
 };
 use kiseki_api::{ApiError, ErrorCode};
 use kiseki_board::Board;
@@ -242,6 +242,16 @@ pub fn board_summary(b: &Board) -> BoardSummary {
                 pin: p.pin.as_str().to_string(),
                 users: p.users,
                 aliases: p.aliases,
+            })
+            .collect(),
+        bases: b
+            .bases
+            .iter()
+            .map(|x| BaseSummary {
+                id: x.id.clone(),
+                path: x.file.display().to_string(),
+                beside: x.beside(),
+                shadows: x.shadowed.iter().map(|p| p.display().to_string()).collect(),
             })
             .collect(),
     }

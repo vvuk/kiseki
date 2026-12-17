@@ -138,7 +138,7 @@ export function validateBoard(src: Source, look: Lookup): ValidateResult {
     const base = nodes.find((n) => n.name === 'based-on');
     const baseNodes = base && argStr(base) ? boardNodes(argStr(base)!, look) : null;
     vocabulary(nodes, look.schema('board'), d, [], mergeNodes(baseNodes ?? [], nodes.filter((n) => n.name !== 'based-on')));
-    if (base && argStr(base) && !look.board(argStr(base)!)) d.at(base.args[0].span.start, 'error', `no board \`${argStr(base)}\` to base this one on`);
+    if (base && argStr(base) && !look.board(argStr(base)!)) d.at(base.args[0].span.start, 'error', `base board \`${argStr(base)}\` not found`);
     if (!base) {
       for (const need of ['format-version', 'board']) if (!nodes.some((n) => n.name === need)) d.at(null, 'error', `a board file needs \`${need}\``);
     }

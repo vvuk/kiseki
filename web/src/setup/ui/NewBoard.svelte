@@ -37,7 +37,6 @@
   const chipNames = $derived(chips ? chips.map((c) => c.chip) : CHIPS);
   const chipInfo = $derived(chips?.find((c) => c.chip.toUpperCase() === chip.trim().toUpperCase()) ?? null);
   const problem = $derived(boardIdProblem(id, session.files));
-  const shadows = $derived(!problem && session.files.some((f) => f.id === `board:${id}` && !f.writable));
 
   async function create(e: SubmitEvent) {
     e.preventDefault();
@@ -71,16 +70,13 @@
       >Board id <span class="small dim">(the file is <span class="mono">{session.state?.user_board_dir ?? 'boards'}/{id || '<id>'}.board.kdl</span>)</span>
       <input bind:value={id} oninput={() => (touched = true)} autocomplete="off" spellcheck="false" aria-invalid={touched && !!problem} aria-describedby="board-id-help" data-testid="new-board-id" />
       <span id="board-id-help" class="small" class:err={touched && !!problem}>
-        {#if touched && problem}{problem}{:else if shadows}A shipped board has this id: yours will be used in its place.{:else}Lower-case, like <span class="mono">my-skr-mini-e3</span>.{/if}
+        {#if touched && problem}{problem}{:else}Lower-case, like <span class="mono">my-skr-mini-e3</span>.{/if}
       </span>
     </label>
     <fieldset>
       <legend class="sr-only">Start from</legend>
       <label class="choice"><input type="radio" bind:group={mode} value="copy" /> <span><b>Copy of a shipped board</b><span class="small muted">Its whole text, to change freely.</span></span></label>
-      <!-- The daemon looks up a board's base only beside the board file, so
-           a board in the user board directory cannot be based on a shipped
-           one yet: the choice stays off until that search rule changes. -->
-      <label class="choice disabled"><input type="radio" bind:group={mode} value="based-on" disabled /> <span><b>Based on a shipped board</b><span class="small muted">Not available yet: a board of yours cannot build on a shipped one. Copy it instead.</span></span></label>
+      <label class="choice"><input type="radio" bind:group={mode} value="based-on" /> <span><b>Based on a shipped board</b><span class="small muted">Only what differs; the rest comes from the shipped board, updates included.</span></span></label>
       <label class="choice"><input type="radio" bind:group={mode} value="blank" /> <span><b>Blank</b><span class="small muted">A chip and nothing else.</span></span></label>
     </fieldset>
     {#if mode === 'blank'}
@@ -141,10 +137,6 @@
   .choice:has(input:checked) {
     border-color: var(--accent);
     background: var(--accent-soft);
-  }
-  .choice.disabled {
-    cursor: default;
-    opacity: 0.6;
   }
   .choice span {
     display: flex;

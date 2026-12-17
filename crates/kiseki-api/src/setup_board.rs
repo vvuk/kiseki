@@ -179,4 +179,23 @@ pub struct BoardSummary {
     pub hash: String,
     /// The MCU pins the board names, in pin order.
     pub pins: Vec<PinUse>,
+    /// The `based-on` bases in chain order (the file's own base first),
+    /// each with the file it was found in.
+    #[serde(default)]
+    pub bases: Vec<BaseSummary>,
+}
+
+/// A `based-on` base of a board and where it was found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BaseSummary {
+    /// The base's id.
+    pub id: String,
+    /// The file used.
+    pub path: String,
+    /// Whether that file is beside the file naming it (`false`: found
+    /// through the board search).
+    pub beside: bool,
+    /// The other files of this id it hides (later in the search, or
+    /// beside the naming file).
+    pub shadows: Vec<String>,
 }

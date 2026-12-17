@@ -399,6 +399,16 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   definition is a warning, of something not there an error); the same
   node more than once in one file merges in order (user, 2026-12-15,
   K-863); type annotations stay refused. The rules: `docs/config.md` "Includes".
+- Board search (user, 2026-12-01; bases 2026-12-17, K-1012): `board=` is a
+  bare id looked up in each `--board-dir`, the config's directory,
+  `boards/` beside it, `../boards/`, then a release package's
+  `configs/boards/`, first match wins. A board's `based-on` id is looked
+  up in the caller's board search path first, then beside the board file,
+  so a board earlier in the path overrides a base of the same id (there
+  must be a way to override a base). Every host loader and `ks-fw` resolve
+  a board alike; the firmware build script, which looks beside only, gets
+  the merged board when its base is not the one beside it. The rules:
+  `docs/board-definition.md` "Basing one board on another".
 - Every board is assumed to have Katapult installed (user, 2026-11-27).
 - A board's switched PWM-capable outputs are a generic resource
   (`pwm-output`, `kiseki/pwm/*`); `fan` and `led` are printer-config roles

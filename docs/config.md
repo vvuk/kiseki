@@ -210,15 +210,21 @@ the package's `configs/boards/`.
   `--board-dir <package>/configs/sim`. A checkout (`cargo run`, `target/release/`) has no such
   default: a config outside the repository there needs `--board-dir
   <repo>/configs/boards` (and `--include-dir <repo>/configs`).
-* A board's `based-on` is looked for beside that board file only. The
-  board hash does not depend on where the file was found, nor do the
-  image build hash and a saved image's key (they hold the board files'
-  names and contents; the key's `board` option is the id for a board of
-  the tree `ks-fw` builds from, the file's path only for another one).
+* A board's `based-on` id is looked for in the same list first, then
+  beside the board file naming it (`docs/board-definition.md`, "Basing
+  one board on another"): a board earlier in the list overrides a base of
+  the same id further down or beside the board file, with a warning. The
+  board hash does not depend on where a file was found, nor does the
+  image build hash. A saved image's key holds the names and contents of
+  the board files the build script reads (the chain, or the merged board
+  when its base comes from the search), so another base gives another
+  key; the key's `board` option is the id for a board of the tree `ks-fw`
+  builds from, the file's path only for another one.
 * Not found: the directories searched are listed with suggestions, the
   release package's included. `ks-printer check` prints where each board
-  came from (`(the release package's)` after a package board) and notes
-  a board shadowed further down the list.
+  came from (`(the release package's)` after a package board) and each
+  of its bases (`based on <id>: <file>`), and notes a board or base
+  shadowed further down the list.
 * A simulator-only board (`simulated #true`) is refused on real links and
   by the firmware tool.
 

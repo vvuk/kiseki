@@ -1124,11 +1124,184 @@ fn a_derived_board_found_by_board_dir_builds_and_its_location_is_not_in_the_hash
     // Same content, other place: same hash and same hash-relevant options.
     assert_eq!(a.build_hash, b.build_hash);
     assert_eq!(a.options.shaping_text(), b.options.shaping_text());
-    // The base is not beside the derived file: the tool refuses as the build
-    // script would, naming the directory looked in.
+    // Neither beside the derived file nor in the search: refused, naming
+    // the directories looked in.
     let e = plan("lonely").unwrap_err();
     assert!(e.contains("base board") && e.contains("lonely"), "{e}");
     assert!(kiseki_board::Board::load(dir.join("lonely/mine.board.kdl")).is_err());
+}
+
+/// The plan of a config on a derived board, with cargo's target directory
+/// in the test's own directory.
+fn plan_in(cfg: &Path, target: &Path, dirs: &[&Path]) -> Result<Plan, String> {
+    let mut v = vec!["plan".to_string(), cfg.display().to_string()];
+    for d in dirs {
+        v.push("--board-dir".into());
+        v.push(d.display().to_string());
+    }
+    let w = Where {
+        target_dir: Some(target.to_path_buf()),
+        ..at()
+    };
+    plan::plan(&parse(&v)?, &w)
+}
+
+/// A derived board whose base comes from the board search, not from beside
+/// it: the build script (which looks beside only) gets the merged board,
+/// written by the build under the target directory, which loads to the
+/// same board, so the image's build hash is the one of the same board kept
+/// beside its base. The saved-image key names the merged file, so another
+/// base found gives another key.
+#[test]
+fn a_derived_board_with_its_base_in_the_search_builds_from_its_merged_file() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fwbuild-derived-merged");
+    let _ = std::fs::remove_dir_all(&dir);
+    let skr_file = "btt-skr-mini-e3-v3.0.board.kdl";
+    let base = repo().join("configs/boards").join(skr_file);
+    let shipped = repo().join("configs/boards");
+    let derived =
+        "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard {\n name \"Mine\"\n}\n";
+    for sub in ["together", "lonely", "over", "target"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    std::fs::copy(&base, dir.join("together").join(skr_file)).unwrap();
+    std::fs::write(dir.join("together/mine.board.kdl"), derived).unwrap();
+    std::fs::write(dir.join("lonely/mine.board.kdl"), derived).unwrap();
+    let over = std::fs::read_to_string(&base)
+        .unwrap()
+        .replace("revision \"3.0\"", "revision \"9\"");
+    std::fs::write(dir.join("over").join(skr_file), over).unwrap();
+    let cfg = dir.join("p.kdl");
+    std::fs::write(
+        &cfg,
+        "format-version 1\ndevice \"main\" board=\"mine\" {\n    link \"usb\" id=\"x\"\n}\n",
+    )
+    .unwrap();
+    let target = dir.join("target");
+    let together = plan_in(&cfg, &target, &[&dir.join("together")]).unwrap();
+    assert_eq!(together.board_text, None);
+    assert_eq!(together.board_file, dir.join("together/mine.board.kdl"));
+    let lonely = plan_in(&cfg, &target, &[&dir.join("lonely"), &shipped]).unwrap();
+    // The merged copy: under the target directory, named by its id, not
+    // written by `plan`.
+    let text = lonely.board_text.clone().unwrap();
+    assert!(!text.contains("\nbased-on "), "{text}");
+    assert!(
+        lonely
+            .board_file
+            .starts_with(target.join("kiseki-build/boards"))
+    );
+    assert!(lonely.board_file.ends_with("mine.board.kdl"));
+    assert!(!lonely.board_file.exists());
+    assert_eq!(
+        lonely.board_source.as_deref(),
+        Some(dir.join("lonely/mine.board.kdl").as_path())
+    );
+    assert_eq!(
+        opt(&lonely, OptionKey::Board).unwrap(),
+        lonely.board_file.display().to_string()
+    );
+    assert!(
+        lonely.describe().contains("merged:   "),
+        "{}",
+        lonely.describe()
+    );
+    // The line says the cause: a base found only through the search.
+    assert!(
+        lonely
+            .describe()
+            .contains("because a base is found only through the board search"),
+        "{}",
+        lonely.describe()
+    );
+    assert!(lonely.describe().contains(&format!(
+        "({})",
+        dir.join("lonely/mine.board.kdl").display()
+    )));
+    // Same board, same image identity as the same text beside its base.
+    assert_eq!(lonely.build_hash, together.build_hash);
+    assert_eq!(
+        lonely.options.shaping_text(),
+        together.options.shaping_text()
+    );
+    // The build writes it, and the build script's load of it is that board.
+    kiseki_fwbuild::run::write_options(&lonely).unwrap();
+    let flat = kiseki_board::Board::load(&lonely.board_file).unwrap();
+    let host = kiseki_board::Board::load(dir.join("together/mine.board.kdl")).unwrap();
+    assert_eq!(flat.hash(), host.hash());
+    assert_eq!(flat.id, "mine");
+    // The saved-image key names the merged file alone.
+    let key = kiseki_fwbuild::saved::key("src", &lonely).unwrap();
+    let lines: Vec<&str> = key
+        .lines()
+        .filter(|l| l.starts_with("board-file "))
+        .collect();
+    assert_eq!(lines.len(), 1, "{key}");
+    assert!(lines[0].starts_with("board-file mine.board.kdl "), "{key}");
+    let together_key = kiseki_fwbuild::saved::key("src", &together).unwrap();
+    assert_eq!(
+        together_key
+            .lines()
+            .filter(|l| l.starts_with("board-file "))
+            .count(),
+        2
+    );
+    // An override of the base earlier in the search: another board, another
+    // merged file, another key (a saved image of the old base is not taken).
+    let overridden = plan_in(
+        &cfg,
+        &target,
+        &[&dir.join("over"), &dir.join("lonely"), &shipped],
+    )
+    .unwrap();
+    assert!(
+        overridden
+            .board_text
+            .as_deref()
+            .unwrap()
+            .contains("revision \"9\"")
+    );
+    assert_ne!(overridden.board_file, lonely.board_file);
+    assert_ne!(overridden.build_hash, lonely.build_hash);
+    assert_ne!(kiseki_fwbuild::saved::key("src", &overridden).unwrap(), key);
+    // A base beside the board overridden through the search: merged too,
+    // since the build script would take the one beside.
+    let beside_over = plan_in(&cfg, &target, &[&dir.join("over"), &dir.join("together")]).unwrap();
+    assert!(beside_over.board_text.is_some());
+    assert!(
+        beside_over
+            .describe()
+            .contains("because a base beside the file is replaced by a file of its id earlier"),
+        "{}",
+        beside_over.describe()
+    );
+    assert_eq!(beside_over.build_hash, overridden.build_hash);
+    assert!(
+        beside_over
+            .sources
+            .iter()
+            .any(|l| l.contains("also exists in")),
+        "{:?}",
+        beside_over.sources
+    );
+    // Built on another machine: the request carries the merged file alone,
+    // and the desktop plans the same image from it.
+    let req = kiseki_fwbuild::remote::make_request(
+        &[("main".to_string(), Ok(lonely.clone()))],
+        "src",
+        "checkout",
+        "p.kdl",
+    )
+    .unwrap();
+    assert_eq!(req.boards.len(), 1);
+    assert!(req.boards.keys().all(|k| k.ends_with("/mine.board.kdl")));
+    let desk = Where {
+        target_dir: Some(dir.join("desk")),
+        ..at()
+    };
+    let dps = kiseki_fwbuild::remote::plan_request(&req, "src", "checkout", &desk).unwrap();
+    assert_eq!(dps[0].plan.build_hash, lonely.build_hash);
+    assert_eq!(dps[0].plan.board_text, None);
 }
 
 /// A board id present in two searched directories: `plan` says which file
@@ -1663,4 +1836,73 @@ fn the_daemons_flash_method_is_ks_fws_choice() {
         }
     }
     assert!(checked >= 20, "only {checked} boards and devices compared");
+}
+
+/// A board file given alone (board mode) finds its base in its own
+/// directory, then in the shipped boards; one based on a shipped board
+/// builds from its merged file with the hash of the same text beside its
+/// base.
+#[test]
+fn board_mode_finds_a_shipped_base() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fwbuild-board-mode-base");
+    let _ = std::fs::remove_dir_all(&dir);
+    let skr_file = "btt-skr-mini-e3-v3.0.board.kdl";
+    let derived =
+        "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard {\n name \"Mine\"\n}\n";
+    for sub in ["together", "lonely"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+        std::fs::write(dir.join(sub).join("mine.board.kdl"), derived).unwrap();
+    }
+    std::fs::copy(
+        repo().join("configs/boards").join(skr_file),
+        dir.join("together").join(skr_file),
+    )
+    .unwrap();
+    let together = plan_of(&format!(
+        "plan {} --board",
+        dir.join("together/mine.board.kdl").display()
+    ))
+    .unwrap();
+    let lonely = plan_of(&format!(
+        "plan {} --board",
+        dir.join("lonely/mine.board.kdl").display()
+    ))
+    .unwrap();
+    assert_eq!(together.board_text, None);
+    assert!(lonely.board_text.is_some());
+    assert_eq!(lonely.build_hash, together.build_hash);
+}
+
+/// An override of a shipped board based on its own id is merged, and the
+/// `merged:` line names that cause, not a base from the search.
+#[test]
+fn the_merged_line_names_a_self_named_override() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fwbuild-self-override");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("mine")).unwrap();
+    std::fs::create_dir_all(dir.join("target")).unwrap();
+    std::fs::write(
+        dir.join("mine/btt-skr-mini-e3-v3.0.board.kdl"),
+        "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard {\n revision \"9\"\n}\n",
+    )
+    .unwrap();
+    let cfg = dir.join("p.kdl");
+    std::fs::write(
+        &cfg,
+        "format-version 1\ndevice \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"x\"\n}\n",
+    )
+    .unwrap();
+    let p = plan_in(
+        &cfg,
+        &dir.join("target"),
+        &[&dir.join("mine"), &repo().join("configs/boards")],
+    )
+    .unwrap();
+    let d = p.describe();
+    assert!(d.contains("merged:   "), "{d}");
+    assert!(
+        d.contains("because the board is based on its own id"),
+        "{d}"
+    );
+    assert!(!d.contains("a base comes from the board search"), "{d}");
 }

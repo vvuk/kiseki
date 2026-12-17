@@ -486,7 +486,8 @@ pub fn plan_view(
     check_stm32(d, &derived)?;
 
     let mut options = BuildOptions::empty();
-    let board_value = board_option_value(&d.board, &d.board_file, &at_.repo);
+    let build_board = crate::plan::build_board(&d.board_file, &d.board_search, at_)?;
+    let board_value = board_option_value(&d.board, &build_board.file, &at_.repo);
     options.set(OptionKey::Board, board_value);
     let mut sources = vec![format!(
         "board          <- device \"{}\" board= ({})",
@@ -498,6 +499,27 @@ pub fn plan_view(
             "note: {}",
             kiseki_config::search::shadow_note(&d.board.id, &d.board_file, &d.shadowed_boards)
         ));
+    }
+    for b in &d.board.bases {
+        sources.push(format!(
+            "based on {}: {}{}",
+            b.id,
+            b.file.display(),
+            if b.beside() {
+                ""
+            } else {
+                " (from the board search)"
+            }
+        ));
+        if !b.shadowed.is_empty() {
+            let others: Vec<String> = b.shadowed.iter().map(|p| p.display().to_string()).collect();
+            sources.push(format!(
+                "note: base board `{}` also exists in {}; using {}",
+                b.id,
+                others.join(", "),
+                b.file.display()
+            ));
+        }
     }
     for (k, v, from) in &derived.options {
         options.set(*k, v.clone());
@@ -518,7 +540,7 @@ pub fn plan_view(
     let mut plan = assemble(
         args,
         at_,
-        d.board_file.clone(),
+        build_board,
         board,
         options,
         Some(copy_name),

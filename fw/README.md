@@ -683,7 +683,8 @@ goes into the image, since the build hash leaves out the device id and
 most bench options (K-737 finding 2): `source <firmware source id>`,
 board, one `board-file <name> <length> <FNV-64>` line per file of the
 board's `based-on` chain (`kiseki_board::Board::files`, the files the
-build script loads), device, build hash, target, crate, profile, each
+build script loads; one line for the merged board when its base comes
+from the board search, `docs/board-definition.md`), device, build hash, target, crate, profile, each
 cargo argument (features, `--config` opt-level), `DEFMT_LOG`,
 `frame-check`, and each line of the options file; then `info` lines that
 are not compared (`info rustc <version>`, `info built-on <host triple>`

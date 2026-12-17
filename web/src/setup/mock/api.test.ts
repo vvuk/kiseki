@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import shipped from 'virtual:setup-mock-files';
 import { hashOf, MockSetupApi } from './api';
 import { SetupError } from '../api';
+import { basedOnBoard } from '../start';
 
 const mock = (scenario: 'missing' | 'empty' | 'errors' | 'ok' = 'missing') => new MockSetupApi(shipped, { scenario, latency: 0 });
 
@@ -79,6 +80,15 @@ describe('mock daemon', () => {
     expect(w.info).toMatchObject({ kind: 'board', writable: true, exists: true });
     expect((await failure(m.write('board:mine', text, null))).code).toBe('conflict');
     expect((await failure(m.read('board:other'))).code).toBe('not-found');
+  });
+
+  it('checks a new board based on a shipped one', async () => {
+    const m = mock();
+    const ok = await m.validate('board:mine', { 'board:mine': basedOnBoard('btt-skr-mini-e3-v3.0') });
+    expect(ok.loads).toBe(true);
+    const bad = await m.validate('board:mine', { 'board:mine': basedOnBoard('no-such-board') });
+    expect(bad.loads).toBe(false);
+    expect(bad.diagnostics.map((d) => d.message)).toContain('base board `no-such-board` not found');
   });
 
   it('refuses writes and reloads while printing', async () => {

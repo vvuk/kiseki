@@ -222,40 +222,135 @@ fn includes_try_the_including_file_then_include_dirs_and_refuse_absolute() {
     assert!(e.contains("absolute path"), "{e}");
 }
 
+/// A board's `based-on` base is looked for in the config's board search
+/// first, then beside the board file: a board of the user's finds a
+/// shipped base in another directory, and loads to the same board (the
+/// same hash) as the same text beside its base.
 #[test]
-fn based_on_is_found_beside_the_board_only_as_the_build_script_does() {
+fn based_on_is_found_in_the_board_search_then_beside() {
     let d = dir("basedon");
     std::fs::create_dir_all(d.join("cfg")).unwrap();
     put_board(&d.join("lib"), SKR);
     let derived = "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard {\n name \"Mine\"\n vendor \"V\"\n revision \"1\"\n}\n";
     std::fs::write(d.join("cfg/mine.board.kdl"), derived).unwrap();
     std::fs::write(d.join("cfg/p.kdl"), config("mine", "")).unwrap();
-    // The base is in another searched directory: not enough (the firmware
-    // build script, `Board::load`, would not find it either).
-    let e = first_error(load(&d.join("cfg/p.kdl"), vec![d.join("lib")]));
-    assert!(e.contains("base board") && e.contains("cfg"), "{e}");
+    // The base in a `--board-dir`: found there.
+    let c = load(&d.join("cfg/p.kdl"), vec![d.join("lib")])
+        .map_err(|e| e.to_string())
+        .unwrap();
+    let dev = &c.devices[0];
+    assert_eq!(dev.board.bases.len(), 1);
+    assert_eq!(
+        dev.board.bases[0].file,
+        d.join("lib").join(format!("{SKR}.board.kdl"))
+    );
+    assert!(!dev.board.bases[0].beside());
+    assert!(c.summary().contains(&format!(
+        "based on {SKR}: {} (from the board search)",
+        d.join("lib").join(format!("{SKR}.board.kdl")).display()
+    )));
+    // A load with no search path (the firmware build script's) does not
+    // find it there.
     assert!(kiseki_board::Board::load(d.join("cfg/mine.board.kdl")).is_err());
-    // Beside the derived file it works, and host and `Board::load` agree.
-    put_board(&d.join("cfg"), SKR);
+    // Not in the search at all: the message names every place looked.
+    let e = first_error(load(&d.join("cfg/p.kdl"), vec![]));
+    assert!(e.contains("base board") && e.contains("cfg"), "{e}");
+    // The same text beside its base hashes the same.
+    std::fs::create_dir_all(d.join("lib2")).unwrap();
+    put_board(&d.join("lib2"), SKR);
+    std::fs::write(d.join("lib2/mine.board.kdl"), derived).unwrap();
+    let beside = kiseki_board::Board::load(d.join("lib2/mine.board.kdl")).unwrap();
+    assert_eq!(dev.board.hash(), beside.hash());
+    assert_eq!(c.expected_build(0).hash, {
+        let c2 = load(&d.join("cfg/p.kdl"), vec![d.join("lib2")]).unwrap();
+        assert_eq!(c2.devices[0].board_file, d.join("lib2/mine.board.kdl"));
+        c2.expected_build(0).hash
+    });
+}
+
+/// The board search comes before the board file's own directory: a base
+/// of the same id earlier in the search replaces the one beside the board
+/// file, with a warning naming both, and the check output says where the
+/// base came from.
+#[test]
+fn a_base_in_the_board_search_overrides_the_one_beside() {
+    let d = dir("basedon-override");
+    std::fs::create_dir_all(d.join("cfg")).unwrap();
+    let derived =
+        "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard {\n name \"Mine\"\n}\n";
+    // The derived board and a stock base together in `cfg/boards/`.
+    put_board(&d.join("cfg/boards"), SKR);
+    std::fs::write(d.join("cfg/boards/mine.board.kdl"), derived).unwrap();
+    // An override of the base in the config's own directory, which the
+    // search looks at before `cfg/boards/`.
+    let skr = std::fs::read_to_string(skr_board()).unwrap();
+    let over = skr.replace("revision \"3.0\"", "revision \"9\"");
+    assert_ne!(over, skr);
+    std::fs::write(d.join("cfg").join(format!("{SKR}.board.kdl")), &over).unwrap();
+    std::fs::write(d.join("cfg/p.kdl"), config("mine", "")).unwrap();
     let c = load(&d.join("cfg/p.kdl"), vec![])
         .map_err(|e| e.to_string())
         .unwrap();
-    let direct = kiseki_board::Board::load(d.join("cfg/mine.board.kdl")).unwrap();
-    assert_eq!(c.devices[0].board.hash(), direct.hash());
-    // Derived and base together in a `--board-dir`: found, same hash.
-    std::fs::create_dir_all(d.join("lib2")).unwrap();
-    put_board(&d.join("lib2"), SKR);
-    std::fs::write(d.join("lib2/mine2.board.kdl"), derived).unwrap();
-    std::fs::write(d.join("cfg/q.kdl"), config("mine2", "")).unwrap();
-    let c2 = load(&d.join("cfg/q.kdl"), vec![d.join("lib2")])
+    let dev = &c.devices[0];
+    assert_eq!(dev.board_file, d.join("cfg/boards/mine.board.kdl"));
+    // `cfg/` (the config's directory) comes before `cfg/boards/`, beside
+    // the board file: its copy of the base wins.
+    assert_eq!(dev.board.info.revision, "9");
+    assert_eq!(
+        dev.board.bases[0].file,
+        d.join("cfg").join(format!("{SKR}.board.kdl"))
+    );
+    assert_eq!(
+        dev.board.bases[0].shadowed,
+        vec![d.join("cfg/boards").join(format!("{SKR}.board.kdl"))]
+    );
+    assert!(
+        c.warnings.iter().any(|w| w
+            .message
+            .contains(&format!("base board `{SKR}` also exists in"))),
+        "{:?}",
+        c.warnings
+    );
+    assert!(c.summary().contains(&format!(
+        "based on {SKR}: {} (from the board search)",
+        d.join("cfg").join(format!("{SKR}.board.kdl")).display()
+    )));
+}
+
+/// A base is looked for in the whole board search, not its first
+/// directory: with the base in the second `--board-dir` (the first one
+/// holds other boards), and in the config's own `boards/` after both.
+#[test]
+fn a_base_is_found_in_any_directory_of_the_board_search() {
+    let d = dir("basedon-any");
+    std::fs::create_dir_all(d.join("cfg")).unwrap();
+    std::fs::create_dir_all(d.join("first")).unwrap();
+    std::fs::write(d.join("first/other.board.kdl"), "format-version 1\n").unwrap();
+    put_board(&d.join("second"), SKR);
+    std::fs::write(
+        d.join("cfg/mine.board.kdl"),
+        "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\nboard {\n name \"Mine\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(d.join("cfg/p.kdl"), config("mine", "")).unwrap();
+    let c = load(
+        &d.join("cfg/p.kdl"),
+        vec![d.join("first"), d.join("second")],
+    )
+    .map_err(|e| e.to_string())
+    .unwrap();
+    assert_eq!(
+        c.devices[0].board.bases[0].file,
+        d.join("second").join(format!("{SKR}.board.kdl"))
+    );
+    // In `boards/` beside the config, after every `--board-dir`.
+    put_board(&d.join("cfg/boards"), SKR);
+    let c = load(&d.join("cfg/p.kdl"), vec![d.join("first")])
         .map_err(|e| e.to_string())
         .unwrap();
-    assert_eq!(c2.devices[0].board_file, d.join("lib2/mine2.board.kdl"));
     assert_eq!(
-        c2.devices[0].board.hash(),
-        kiseki_board::Board::load(d.join("lib2/mine2.board.kdl"))
-            .unwrap()
-            .hash()
+        c.devices[0].board.bases[0].file,
+        d.join("cfg/boards").join(format!("{SKR}.board.kdl"))
     );
 }
 

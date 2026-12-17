@@ -651,6 +651,10 @@ pub struct DeviceConfig {
     /// Files with the same board id further down the search list, hidden
     /// by `board_file` (a `--board-dir` copy shadowing the stock board).
     pub shadowed_boards: Vec<PathBuf>,
+    /// The board search path the board was found in and its `based-on`
+    /// bases were looked up in first (module `search`): `ks-fw` resolves
+    /// the board for the firmware build with it.
+    pub board_search: Vec<PathBuf>,
     /// `board_file` is in the release package's `configs/boards/` (the
     /// last board directory, [`LoadOptions::package`]).
     pub board_in_package: bool,
@@ -1661,6 +1665,19 @@ impl PrinterConfig {
                     ""
                 }
             );
+            for b in &d.board.bases {
+                let _ = writeln!(
+                    s,
+                    "    based on {}: {}{}",
+                    b.id,
+                    b.file.display(),
+                    if b.beside() {
+                        ""
+                    } else {
+                        " (from the board search)"
+                    }
+                );
+            }
         }
         for st in &self.steppers {
             let _ = writeln!(
@@ -3263,7 +3280,7 @@ fn build_devices(
                     continue;
                 }
             };
-        let board = match Board::load_with_overrides(&file, &opts.overrides) {
+        let board = match Board::load_with_overrides(&file, &dirs, &opts.overrides) {
             Ok(b) => b,
             Err(be) => {
                 e.at(
@@ -3516,6 +3533,7 @@ fn build_devices(
                 .is_some_and(|p| in_dir(&file, &search::package_board_dir(p))),
             board_file: file,
             shadowed_boards: shadowed,
+            board_search: dirs,
             choices,
             link,
             host_loss_timeout: d.host_loss_timeout.unwrap_or_default(),
