@@ -1541,6 +1541,11 @@ the pin/channel/AF is checked against the chip table like a `pwm-output`'s
   size-budget-pct=N` for an experiment).
   `off` leaves the LED code out of fw-core's request handling (the
   device answers `kiseki/led/info` with "unknown key").
+* RP2040 (`kiseki-fw-rp/src/neopixel.rs`): a `neopixel` without
+  `timer=`; PIO1 state machine 0 makes the waveform and DMA channel 0
+  feeds it the colour bytes (`docs/rp2040.md` "RGB LED chain"). Any GPIO
+  works; the same fw-core LED port, frame buffer and reset gap.
+  `test-neopixel` is not built there.
 * H723: no driver yet (bean ksk-zp13). The Octopus's `neopixel` names
   no timer function, so PB0 is not touched (a reset input into the
   board's buffer) and the build says nothing.
@@ -3463,7 +3468,7 @@ cargo fw build --board sovol-sv06-ace-toolhead
   input); hardware PWM is not built for the F1.
 * Hardware tests: under "Hardware tests" in the SV06 ACE bring-up plan.
 
-## RP2040 (`kiseki-fw-rp`, BTT Eddy USB, SKR Pico) -- the SKR Pico image not run on hardware
+## RP2040 (`kiseki-fw-rp`, BTT SKR Pico, BTT Eddy USB) -- the SKR Pico image not run on hardware
 
 Design, board facts and latency: `docs/rp2040.md`. Build (board mode
 declares the board probe's bus, `i2c-bus "LDC-I2C-BUS"`):
@@ -3504,28 +3509,36 @@ file with `placeholder` is refused unless `--set allow-placeholder=1`
 the four motors (burst output, cycle-counted pulse waits from SRAM), the
 TMC2209s on UART1, the heaters (software PWM through SIO), the fans
 (hardware PWM on PWM slices 0, 1, 2, or software PWM with
-`hardware-pwm #false`), the thermistors and the inputs; not yet the RGB
-LED chain. A config that uses the chain is refused with the list of what
-would be ignored; board mode and a config without a `neopixel` node
-derive `neopixel "off"` and build. The `motors-only` bench image
+`hardware-pwm #false`), the thermistors, the inputs and the RGB LED
+chain (PIO1 state machine 0 fed by DMA channel 0; `docs/rp2040.md` "RGB
+LED chain"). Board mode and a config without a `neopixel` node derive
+`neopixel "off"` and build without the LED code. What is not built on
+the RP2040 is listed in `docs/rp2040.md` "What the image drives". The
+`motors-only` bench image
 (`--set motors-only=1`) drives only the motors and drivers, holds the
 heater, fan and LED gates at their safe levels, reads no input, reports
 `<version>-motors` in identify and has its own build hash term:
 
 ```sh
-cargo fw build --test-config fw/test-configs/skr-pico.kdl               # the checked image, with clippy
+cargo fw build --test-config fw/test-configs/skr-pico.kdl               # the most complete image (the LED chain, log on), with clippy
+cargo fw build --config configs/machines/skr-pico-bench.kdl --device main  # the bench board's image (hardware tests)
 cargo fw build --board btt-skr-pico-v1.0 --set motors-only=1            # the motors-only bench image
+cargo fw build --test-config fw/test-configs/full/skr-pico-log-off.kdl  # the most complete image with logging off
 cargo fw build --test-config fw/test-configs/full/skr-pico-mirror.kdl   # motors-only, analyser mirrors on GPIO29 (marker), GPIO0 (X STEP), GPIO1 (X DIR)
 cargo fw build --test-config fw/test-configs/full/skr-pico-software-pwm.kdl  # fans on software PWM, no watchdog, marker on GPIO29
 ```
 
-Sizes (`skr-pico.kdl`, log on): 122 828 bytes of code and read-only data
-in SRAM, 252 of `.data`, 22 608 of `.bss` (145 936 bytes of static RAM
-with the vector table copy), 115 968 bytes of stack; the flash image ends
-at 0x1001_e400 (123 904 bytes). The proposal's estimate was 180 to 205 KB
-with a 16 KiB stack; the image is the Eddy's plus 15.8 KB of code and
-13 KB of statics (the segment queues). The heaters, fans and inputs
-added 6.4 KB of code to the motors-only image. `fw/check-rp-ram.sh` also checks
+Sizes (`skr-pico.kdl`, log on, the LED chain): 127 004 bytes of code and
+read-only data in SRAM, 252 of `.data`, 23 472 of `.bss` (151 152 bytes of
+static RAM with the vector table copy, 61 % of the 240 KiB the stack
+floor leaves), 110 848 bytes of stack (16 384 the floor); the flash image
+ends at 0x1001_f500 (128 256 bytes, 24 % of the 512 KiB budget). The
+proposal's estimate was 180 to 205 KB with a 16 KiB stack; the image is
+the Eddy's plus 19.7 KB of code and 13.9 KB of statics (the segment
+queues, the LED buffers). The LED chain added 4.2 KB of code and 864
+bytes of statics; the heaters, fans and inputs 6.4 KB of code to the
+motors-only image. Logging off: 111 760 bytes of code, 127 488 of stack.
+The budgets were not changed. `fw/check-rp-ram.sh` also checks
 the step pulse wait's instructions (`docs/rp2040.md` "Step pulse
 timing"). Step limit 16 per motor per tick (the cost model's 25, capped
 until hardware test 431).

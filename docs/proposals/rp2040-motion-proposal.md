@@ -1,6 +1,6 @@
 # RP2040 main board that drives motors: BTT SKR Pico V1.0 (proposal)
 
-Status: designed; slices A1 and A2 built. The user decided the stage order, the
+Status: stage (a) built (slices A1 to A5); stages (b) and (c) designed, not built. The user decided the stage order, the
 PIO mode, the 125 MHz clock and bench-only hardware, and the eight
 decisions of section 14 (all 2026-12-16); those choices are marked
 DECIDED. Every other choice is PROPOSED or OPEN. Plan: Lific K-PLAN-29
@@ -419,12 +419,42 @@ and the tick cost with the analyser and the marker pin instead.
 | PWM slices 0, 1, 2 | FAN1 (0 B), FAN2 (1 A), FAN3 (2 A) | one frequency per slice, so three independent fans. 16-bit counter, divider 1 to 255 15/16: 125 MHz / (256 x 65 536) = 7.5 Hz up to MHz. Compare 0 = output low | DS 4.5 |
 | PWM slices 2 B, 3 B | none | HB and HE stay SIO pins (heaters are on software PWM on every board) | |
 | ADC | TH0 (AIN1), THB (AIN0) | the shared one-shot ADC task, 2 µs per conversion at 48 MHz. Round-robin and the FIFO are not needed for two channels. Known erratum RP2040-E11: DNL peaks at codes 512, 1536, 2560, 3584 (ENOB 8.7 bits); a thermistor near those codes reads up to a few codes off, inside the jump and range rules | DS 4.9.2; Appendix B RP2040-E11, printed p. 605 |
-| PIO1 SM0 | RGB LED, GPIO24 (F7) | 800 kHz WS2812 waveform; embassy-rp's `pio_programs::ws2812` (MIT/Apache, may be read) or a small program of our own; frames from fw-support's LED encoding, pushed by DMA | DS 3 |
+| PIO1 SM0 | RGB LED, GPIO24 (F7) | 800 kHz WS2812 waveform from a small program of our own ("As built (A5)" below); the colour bytes pushed by DMA | DS 3 |
 | PIO0 | reserved | stage (c) | |
 | DMA | one channel for the LED | stage (c) takes two more (PROPOSED: the board macro hands channels 10 and 11 to nobody else) | |
 | TIMER | device tick (TIMERAWL), alarm 0 = embassy's time driver | unchanged | DS 4.6 |
 | SysTick | motion tick | core 0 in stage (a) | |
 | watchdog | 500 ms | as today; 4.6 | DS 4.7 |
+
+*As built (A5).* The LED is PIO1 SM0 fed by DMA channel 0 as in the
+table, with a program of its own instead of embassy-rp's
+`pio_programs::ws2812` (its `Pio` driver wants PIO1's interrupt bound
+and its program uses side-set; neither is needed): four instructions,
+`out x, 1` / `set pins, 1 [d1]` / `mov pins, x [d2]` / `set pins, 0
+[d3]`, the timing in the delay fields, encoded by
+`kiseki_fw_support::neopixel::pio_program` and host-tested by an
+interpreter against the WS2812B and SK6812 windows. At 125 MHz the
+integer clock divider is 3 (24 ns per cycle): 52 cycles per bit
+(1 248 ns), high 360 ns for a 0 and 696 ns for a 1. The DMA writes the
+colour bytes themselves (byte transfers, replicated to all four lanes:
+DS 2.1.4), so the buffer is 256 bytes, not one word per bit; the state
+machine autopulls 8 bits. The registers are written through the PAC in
+thread mode; no `unsafe`, no interrupt. fw-core's LED port, its frame
+buffers, latching and 500 µs reset gap are the STM32 images'; the gap
+adds two bytes' time (about 20 µs) for what the state machine still has
+to send once the FIFO reads empty (the rest of one bit and the last
+byte, about 11.3 µs). The recoverable force leaves the chain running
+(SIO does not reach a PIO pin, as the STM32's recoverable force leaves
+the LED timer); the terminal force overrides the pad low and stops the
+DMA channel and the state machine. The build refusal is narrowed to
+plain `output`s (`docs/rp2040.md` "What the image drives" lists what is
+still not built). Test configs: `skr-pico.kdl` (board mode, every motor,
+the LED, log on), `full/skr-pico-log-off.kdl`, and the earlier
+`full/skr-pico-software-pwm.kdl` and `full/skr-pico-mirror.kdl` (which
+holds `unused-motors "E"`). Sizes in `docs/rp2040.md` "Sizes": 127 004
+bytes of code and read-only data, 151 152 of static RAM, a 110 848-byte
+stack, 128 256 bytes of flash; the budgets (512 KiB of flash, the 16 KiB
+stack floor) are unchanged, as this proposal gives no other.
 
 ### 4.6 Safe states (question 4)
 
@@ -682,6 +712,30 @@ fw-core's 5 s timer releases drivers and disarms heaters; a USB
 disconnect ends the session at once. Restart: every boot starts with
 drivers released and unconfigured (the configuration gate), heaters
 unconfigured.
+
+**Stage (a) complete.** Slices A1 to A5 are built: the SKR Pico image
+drives everything its board file has on one core with the burst step
+output, the safety argument of 4.6 holds, and every hardware claim waits
+for its hwtest (427 to 438, section 11; bench only). What is not built
+(`docs/rp2040.md`, "What the image drives", lists all of it):
+
+| not built | issue |
+|---|---|
+| plain `output` objects | K-1049 |
+| `status-pin`, `spare-pins` | K-1050 |
+| bench options `test-pwm-outputs`, `test-neopixel`, `boot-marker` | K-1051 |
+| `steps-per-tick-limit`, tick statistics, the `bench-stream` image | K-1035 |
+| a precise step output (`precise-pio`) | K-963 |
+| the motion tick on core 1 | K-962 |
+| ending the session on a USB suspend | K-1045 |
+
+Stage (b) still
+needs: the motion tick moved to core 1 (a pinned `IrqCell`, no critical
+section in the tick, the doorbell, the cross-core panic, the logger gate,
+open points 6 to 9). Stage (c) still needs: the `precise-pio` step output
+on PIO0 (slot words fed by two chained DMA channels, the countdown gate
+on SM1, the renderer's resolve pass, a simulator back end) and its cost
+model from the bench, which also wants the RP2040 tick statistics.
 
 ## 5. Stage (b): the motion tick on core 1
 

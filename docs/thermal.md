@@ -743,6 +743,17 @@ On the G0B1 (timer clock 64 MHz): 80 counts per bit, T0H 22 counts
 parts (`Timing::for_clock` refuses a clock whose rounding leaves one;
 tests for the G0 and H723 timer clocks and a sweep of 3 to 300 MHz).
 
+On the RP2040 (system clock 125 MHz, PIO clock divider 3): 52 cycles
+of 24 ns per bit (1 248 ns), T0H 15 cycles (360 ns), T1H 29 cycles
+(696 ns), inside every window of both parts (`Timing::for_pio`).
+
+**Device driver (RP2040).** PIO1 state machine 0 makes the waveform from
+the colour bytes themselves, DMA channel 0 feeds them to its FIFO, no
+interrupt is enabled; thread mode copies the frame and starts the
+channel. The motion interrupt never touches the chain. Details and the
+forcing of the data line: [rp2040.md](rp2040.md) "RGB LED chain" and
+"Safe states".
+
 **Device driver (STM32G0B1).** The board's `neopixel ... timer=` output
 (TIM1, TIM16 or TIM17: a main-output-enable timer with an update DMA
 request) runs in PWM mode 1, one bit per period, compare preload on;

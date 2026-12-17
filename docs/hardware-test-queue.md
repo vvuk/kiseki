@@ -53,6 +53,17 @@ extruder, its TMC2209 on the PA12 line. Debug image: add `log #true` to
 the `firmware` node; with both sensors and logging on, add
 `unused-motors "E"` too (no room for the extruder).
 
+**SKR Pico V1.0 bench (RP2040, USB)**: the owner's bare board on the
+machine `garage` by USB, no printer; nothing on the motor, heater or fan
+outputs unless a test says so. Config `configs/machines/skr-pico-bench.kdl`
+(it includes the simulator printer `configs/sim/cartesian-skr-pico.kdl`),
+image `cargo fw build --config configs/machines/skr-pico-bench.kdl
+--device main`, flashed through the ROM bootloader (`ks-fw flash`, or the
+jumper JP1 fitted at reset for BOOTSEL). The RP2040 runs from USB power
+only with the jumper JP3 fitted; the TMC2209s answer only with the motor
+supply on VIN. TH0 and THB need a thermistor or a 100 kOhm resistor each
+before a daemon bring-up (an open input faults it with `SensorRange`).
+
 ## Common setup
 
 From the repository root unless noted. Firmware images are built with

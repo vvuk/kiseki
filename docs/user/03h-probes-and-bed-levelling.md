@@ -141,7 +141,7 @@ To finish the device:
 
 * build and flash its firmware with `--device eddy`; see
   [Building firmware](04-building-firmware.md) and
-  [Flashing](05-flashing.md#rp2040-rom-bootloader-btt-eddy-usb);
+  [Flashing](05-flashing.md#rp2040-rom-bootloader);
 * calibrate the probe; see
   [Calibrating the eddy probe](09-calibration.md#calibrating-the-eddy-probe).
 

@@ -14,8 +14,9 @@
 //         (connector placement and silkscreen names only)
 // No other firmware's sources or configs were consulted.
 //
-// The firmware drives everything on this board but the servo output and
-// the laser header's own use (docs/rp2040.md, "What the image drives").
+// The firmware drives everything on this board but the servo output, the
+// laser header's own use and the Pi header's UART as a host link
+// (docs/rp2040.md, "What the image drives").
 
 format-version 1
 

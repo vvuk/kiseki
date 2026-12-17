@@ -81,6 +81,7 @@ you named the target with `--port`, `--usb-path`, `--katapult-uuid`,
 | EBB36 | Katapult over CAN | none |
 | Sovol Zero toolhead | Katapult over CAN | none |
 | Eddy USB | the RP2040 ROM bootloader | copying a UF2 file |
+| SKR Pico V1.0 | the RP2040 ROM bootloader | copying a UF2 file |
 
 A probe flash works for boards on USB. The tool cannot find a CAN board
 for a probe flash, so the CAN boards have no alternative; `debug-run`
@@ -389,10 +390,11 @@ the axes.
 * `debug-run` and a probe flash are refused on the Sovol Zero main board;
   see [Choosing a method](#choosing-a-method).
 
-## RP2040 ROM bootloader (BTT Eddy USB)
+## RP2040 ROM bootloader
 
-The RP2040 has a bootloader in ROM that cannot be overwritten; no
-Katapult is involved.
+The RP2040 boards (the BTT Eddy USB, the BTT SKR Pico V1.0) are flashed
+through the bootloader in the chip's ROM, which cannot be overwritten;
+no Katapult is involved.
 
 **What you need.** The udev rule for the ROM bootloader, once per
 computer ([Access to the USB devices](#access-to-the-usb-devices)).
@@ -414,9 +416,31 @@ printer refuses it at startup as "not built for this config" and names
 both hashes. The flash itself is the usual one; the different config
 hash is only a note.
 
+The SKR Pico's image, from the bench config of a bare board (an example;
+your printer config works the same way):
+
+```sh
+cargo fw build --config configs/machines/skr-pico-bench.kdl --device main
+ks-fw flash --config configs/machines/skr-pico-bench.kdl --device main
+```
+
+**Powering the SKR Pico from USB.** The SKR Pico's RP2040 runs from USB
+power only with the jumper JP3 fitted; without it the board needs the
+motor supply on VIN. The stepper drivers answer only with VIN, so a
+bench board on USB alone boots and flashes, but its driver setup fails.
+
 **A blank board, or one left in its bootloader.** Hold the BOOT button
-while you plug the board in. It appears as a USB drive named `RPI-RP2`.
-This state is called *BOOTSEL*. Find its USB port path:
+while you plug the board in. The board appears as a USB drive named
+`RPI-RP2`. This state is called *BOOTSEL*.
+
+On the SKR Pico the schematic has the jumper JP1 for this instead: with
+JP1 fitted, plug the board in or press its reset button. The schematic
+is all this rests on; what is fitted on the JP1 footprint has not been
+checked on a board. Take JP1 off again once the drive appears: with JP1
+fitted, every reset, the one after the flash included, enters the
+bootloader again.
+
+Find the board's USB port path:
 
 ```sh
 dirname $(grep -l 2e8a /sys/bus/usb/devices/*/idVendor)   # the last part, such as 1-1.3
@@ -426,6 +450,7 @@ Then name that path:
 
 ```sh
 ks-fw flash --board btt-eddy-usb --config-node 'link "usb" id="eddy"' --usb-path 1-1.3 --yes
+ks-fw flash --config configs/machines/skr-pico-bench.kdl --device main --usb-path 1-1.3 --yes
 ```
 
 Whatever RP2040 is on that port is erased; the tool never picks a board
