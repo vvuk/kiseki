@@ -1,0 +1,1698 @@
+{
+  "chips": [
+    {
+      "build_feature": "stm32g0b1re",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1RE is an STM32G0)",
+      "chip": "STM32G0B1RE",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "g0",
+      "feature": "stm32g0b1re",
+      "pins_exact": false,
+      "profile": "release-small at 128 KiB of flash or less, else release",
+      "rust_target": "thumbv6m-none-eabi",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "stm32g0b1re",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1RC is an STM32G0)",
+      "chip": "STM32G0B1RC",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "g0",
+      "feature": "stm32g0b1rc",
+      "pins_exact": false,
+      "profile": "release-small at 128 KiB of flash or less, else release",
+      "rust_target": "thumbv6m-none-eabi",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "stm32g0b1re",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1CB is an STM32G0)",
+      "chip": "STM32G0B1CB",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "g0",
+      "feature": "stm32g0b1cb",
+      "pins_exact": false,
+      "profile": "release-small",
+      "rust_target": "thumbv6m-none-eabi",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "stm32h723ze",
+      "can_bridge": null,
+      "chip": "STM32H723ZE",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "h7",
+      "feature": "stm32h723ze",
+      "pins_exact": false,
+      "profile": "release",
+      "rust_target": "thumbv7em-none-eabihf",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "stm32h750vb",
+      "can_bridge": null,
+      "chip": "STM32H750VB",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "h7",
+      "feature": "stm32h750vb",
+      "pins_exact": false,
+      "profile": "release-small at 128 KiB of flash or less, else release",
+      "rust_target": "thumbv7em-none-eabihf",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "stm32f103cb",
+      "can_bridge": "STM32F103CB: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link",
+      "chip": "STM32F103CB",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "f1",
+      "feature": "stm32f103cb",
+      "pins_exact": false,
+      "profile": "release-small at 128 KiB of flash or less, else release",
+      "rust_target": "thumbv7m-none-eabi",
+      "usb_and_can": "STM32F103CB: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link"
+    },
+    {
+      "build_feature": "stm32f103re",
+      "can_bridge": "STM32F103RE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link",
+      "chip": "STM32F103RE",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "f1",
+      "feature": "stm32f103re",
+      "pins_exact": false,
+      "profile": "release-small at 128 KiB of flash or less, else release",
+      "rust_target": "thumbv7m-none-eabi",
+      "usb_and_can": "STM32F103RE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link"
+    },
+    {
+      "build_feature": "stm32f407ze",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F407ZE is an STM32F4: no CAN in its firmware yet)",
+      "chip": "STM32F407ZE",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "f4",
+      "feature": "stm32f407ze",
+      "pins_exact": false,
+      "profile": "release",
+      "rust_target": "thumbv7em-none-eabihf",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "stm32f446ze",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F446ZE is an STM32F4: no CAN in its firmware yet)",
+      "chip": "STM32F446ZE",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "f4",
+      "feature": "stm32f446ze",
+      "pins_exact": false,
+      "profile": "release",
+      "rust_target": "thumbv7em-none-eabihf",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "stm32f429zg",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F429ZG is an STM32F4: no CAN in its firmware yet)",
+      "chip": "STM32F429ZG",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "f4",
+      "feature": "stm32f429zg",
+      "pins_exact": false,
+      "profile": "release",
+      "rust_target": "thumbv7em-none-eabihf",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "gd32f425re",
+      "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (GD32F425RE is an STM32F4: no CAN in its firmware yet)",
+      "chip": "GD32F425RE",
+      "crate_name": "kiseki-fw-stm32",
+      "family": "f4",
+      "feature": "gd32f425re",
+      "pins_exact": false,
+      "profile": "release",
+      "rust_target": "thumbv7em-none-eabihf",
+      "usb_and_can": null
+    },
+    {
+      "build_feature": "rp2040",
+      "can_bridge": "the RP2040 has no CAN controller; no RP2040 image bridges CAN",
+      "chip": "RP2040",
+      "crate_name": "kiseki-fw-rp",
+      "family": "rp2040",
+      "feature": "rp2040",
+      "pins_exact": true,
+      "profile": "release",
+      "rust_target": "thumbv6m-none-eabi",
+      "usb_and_can": null
+    }
+  ],
+  "pins": [
+    {
+      "chip": "STM32G0B1RE",
+      "firmware_timers": [
+        {
+          "timer": 2,
+          "what": "device tick and step timer",
+          "when": null
+        },
+        {
+          "timer": 4,
+          "what": "Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+          "when": null
+        },
+        {
+          "timer": 16,
+          "what": "CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "stm32g0b1re",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1RE is an STM32G0)",
+        "chip": "STM32G0B1RE",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "g0",
+        "feature": "stm32g0b1re",
+        "pins_exact": false,
+        "profile": "release-small at 128 KiB of flash or less, else release",
+        "rust_target": "thumbv6m-none-eabi",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH1",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PA0"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH2",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PA1"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": null,
+              "name": "TIM1_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PA8"
+        },
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM3",
+              "name": "TIM3_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PB5"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM16 is the firmware's CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+              "name": "TIM16_CH1",
+              "pwm_refused": "TIM16 is the firmware's CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+              "reserved_when": null
+            },
+            {
+              "af": 9,
+              "kind": "timer",
+              "led_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "name": "TIM4_CH3",
+              "pwm_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "reserved_when": null
+            }
+          ],
+          "name": "PB8"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": null,
+              "name": "TIM17_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            },
+            {
+              "af": 9,
+              "kind": "timer",
+              "led_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "name": "TIM4_CH4",
+              "pwm_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "reserved_when": null
+            }
+          ],
+          "name": "PB9"
+        },
+        {
+          "functions": [
+            {
+              "af": 5,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM15",
+              "name": "TIM15_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PB15"
+        },
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM3",
+              "name": "TIM3_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            },
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH3",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PC6"
+        },
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM3",
+              "name": "TIM3_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            },
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH4",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PC7"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer-n",
+              "led_refused": null,
+              "name": "TIM1_CH2N",
+              "pwm_refused": "a complementary output: a `pwm-output` never takes one (a `neopixel` line may)",
+              "reserved_when": null
+            }
+          ],
+          "name": "PD3"
+        }
+      ],
+      "pins_exact": false,
+      "sources": [
+        "timer channels: DS13560 Rev 6, Tables 13-17 (crates/kiseki-board/src/timers.rs; only the pins a board needed are listed)",
+        "which timers the firmware drives: crates/kiseki-board/src/timers.rs (the rules the firmware build applies)"
+      ],
+      "unknown": [
+        "timer channels of the pins not listed",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32G0B1RC",
+      "firmware_timers": [
+        {
+          "timer": 2,
+          "what": "device tick and step timer",
+          "when": null
+        },
+        {
+          "timer": 4,
+          "what": "Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+          "when": null
+        },
+        {
+          "timer": 16,
+          "what": "CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "stm32g0b1re",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1RC is an STM32G0)",
+        "chip": "STM32G0B1RC",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "g0",
+        "feature": "stm32g0b1rc",
+        "pins_exact": false,
+        "profile": "release-small at 128 KiB of flash or less, else release",
+        "rust_target": "thumbv6m-none-eabi",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH1",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PA0"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH2",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PA1"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": null,
+              "name": "TIM1_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PA8"
+        },
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM3",
+              "name": "TIM3_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PB5"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM16 is the firmware's CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+              "name": "TIM16_CH1",
+              "pwm_refused": "TIM16 is the firmware's CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+              "reserved_when": null
+            },
+            {
+              "af": 9,
+              "kind": "timer",
+              "led_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "name": "TIM4_CH3",
+              "pwm_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "reserved_when": null
+            }
+          ],
+          "name": "PB8"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": null,
+              "name": "TIM17_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            },
+            {
+              "af": 9,
+              "kind": "timer",
+              "led_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "name": "TIM4_CH4",
+              "pwm_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "reserved_when": null
+            }
+          ],
+          "name": "PB9"
+        },
+        {
+          "functions": [
+            {
+              "af": 5,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM15",
+              "name": "TIM15_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PB15"
+        },
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM3",
+              "name": "TIM3_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            },
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH3",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PC6"
+        },
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM3",
+              "name": "TIM3_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            },
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH4",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PC7"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer-n",
+              "led_refused": null,
+              "name": "TIM1_CH2N",
+              "pwm_refused": "a complementary output: a `pwm-output` never takes one (a `neopixel` line may)",
+              "reserved_when": null
+            }
+          ],
+          "name": "PD3"
+        }
+      ],
+      "pins_exact": false,
+      "sources": [
+        "timer channels: DS13560 Rev 6, Tables 13-17 (crates/kiseki-board/src/timers.rs; only the pins a board needed are listed)",
+        "which timers the firmware drives: crates/kiseki-board/src/timers.rs (the rules the firmware build applies)"
+      ],
+      "unknown": [
+        "timer channels of the pins not listed",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32G0B1CB",
+      "firmware_timers": [
+        {
+          "timer": 2,
+          "what": "device tick and step timer",
+          "when": null
+        },
+        {
+          "timer": 4,
+          "what": "Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+          "when": null
+        },
+        {
+          "timer": 16,
+          "what": "CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "stm32g0b1re",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32G0B1CB is an STM32G0)",
+        "chip": "STM32G0B1CB",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "g0",
+        "feature": "stm32g0b1cb",
+        "pins_exact": false,
+        "profile": "release-small",
+        "rust_target": "thumbv6m-none-eabi",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH1",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PA0"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH2",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PA1"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": null,
+              "name": "TIM1_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PA8"
+        },
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM3",
+              "name": "TIM3_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PB5"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM16 is the firmware's CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+              "name": "TIM16_CH1",
+              "pwm_refused": "TIM16 is the firmware's CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+              "reserved_when": null
+            },
+            {
+              "af": 9,
+              "kind": "timer",
+              "led_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "name": "TIM4_CH3",
+              "pwm_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "reserved_when": null
+            }
+          ],
+          "name": "PB8"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": null,
+              "name": "TIM17_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            },
+            {
+              "af": 9,
+              "kind": "timer",
+              "led_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "name": "TIM4_CH4",
+              "pwm_refused": "TIM4 is the firmware's Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+              "reserved_when": null
+            }
+          ],
+          "name": "PB9"
+        },
+        {
+          "functions": [
+            {
+              "af": 5,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM15",
+              "name": "TIM15_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PB15"
+        },
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM3",
+              "name": "TIM3_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            },
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH3",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PC6"
+        },
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "the LED driver needs TIM1, TIM16 or TIM17, not TIM3",
+              "name": "TIM3_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            },
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "TIM2 is the firmware's device tick and step timer",
+              "name": "TIM2_CH4",
+              "pwm_refused": "TIM2 is the firmware's device tick and step timer",
+              "reserved_when": null
+            }
+          ],
+          "name": "PC7"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer-n",
+              "led_refused": null,
+              "name": "TIM1_CH2N",
+              "pwm_refused": "a complementary output: a `pwm-output` never takes one (a `neopixel` line may)",
+              "reserved_when": null
+            }
+          ],
+          "name": "PD3"
+        }
+      ],
+      "pins_exact": false,
+      "sources": [
+        "timer channels: DS13560 Rev 6, Tables 13-17 (crates/kiseki-board/src/timers.rs; only the pins a board needed are listed)",
+        "which timers the firmware drives: crates/kiseki-board/src/timers.rs (the rules the firmware build applies)"
+      ],
+      "unknown": [
+        "timer channels of the pins not listed",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32H723ZE",
+      "firmware_timers": [
+        {
+          "timer": 2,
+          "what": "device tick and step timer",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "Embassy time driver (`time-driver-tim3` from the chip feature)",
+          "when": null
+        },
+        {
+          "timer": 5,
+          "what": "precise-dma step pacing timer (`step-output \"precise-dma\"`)",
+          "when": "step-output \"precise-dma\""
+        },
+        {
+          "timer": 8,
+          "what": "precise-dma dead-man gate (`step-output \"precise-dma\"`)",
+          "when": "step-output \"precise-dma\""
+        }
+      ],
+      "info": {
+        "build_feature": "stm32h723ze",
+        "can_bridge": null,
+        "chip": "STM32H723ZE",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "h7",
+        "feature": "stm32h723ze",
+        "pins_exact": false,
+        "profile": "release",
+        "rust_target": "thumbv7em-none-eabihf",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [
+        {
+          "functions": [
+            {
+              "af": 1,
+              "kind": "timer",
+              "led_refused": "addressable LEDs are not built for this chip family yet (the pin stays low)",
+              "name": "TIM1_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PA8"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "addressable LEDs are not built for this chip family yet (the pin stays low)",
+              "name": "TIM4_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PD12"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "addressable LEDs are not built for this chip family yet (the pin stays low)",
+              "name": "TIM4_CH2",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PD13"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "addressable LEDs are not built for this chip family yet (the pin stays low)",
+              "name": "TIM4_CH3",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PD14"
+        },
+        {
+          "functions": [
+            {
+              "af": 2,
+              "kind": "timer",
+              "led_refused": "addressable LEDs are not built for this chip family yet (the pin stays low)",
+              "name": "TIM4_CH4",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PD15"
+        },
+        {
+          "functions": [
+            {
+              "af": 4,
+              "kind": "timer",
+              "led_refused": "addressable LEDs are not built for this chip family yet (the pin stays low)",
+              "name": "TIM15_CH1",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "PE5"
+        }
+      ],
+      "pins_exact": false,
+      "sources": [
+        "timer channels: DS13313 Rev 5, Table 8 (crates/kiseki-board/src/timers.rs; only the pins a board needed are listed)",
+        "which timers the firmware drives: crates/kiseki-board/src/timers.rs (the rules the firmware build applies)"
+      ],
+      "unknown": [
+        "timer channels of the pins not listed",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32H750VB",
+      "firmware_timers": [
+        {
+          "timer": 2,
+          "what": "device tick and step timer",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "Embassy time driver (`time-driver-tim3` from the chip feature)",
+          "when": null
+        },
+        {
+          "timer": 5,
+          "what": "precise-dma step pacing timer (`step-output \"precise-dma\"`)",
+          "when": "step-output \"precise-dma\""
+        },
+        {
+          "timer": 8,
+          "what": "precise-dma dead-man gate (`step-output \"precise-dma\"`)",
+          "when": "step-output \"precise-dma\""
+        }
+      ],
+      "info": {
+        "build_feature": "stm32h750vb",
+        "can_bridge": null,
+        "chip": "STM32H750VB",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "h7",
+        "feature": "stm32h750vb",
+        "pins_exact": false,
+        "profile": "release-small at 128 KiB of flash or less, else release",
+        "rust_target": "thumbv7em-none-eabihf",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [],
+      "pins_exact": false,
+      "sources": [],
+      "unknown": [
+        "timer channels (no hardware PWM table)",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32F103CB",
+      "firmware_timers": [
+        {
+          "timer": 1,
+          "what": "driver line on PA12 (TIM1_ETR resync, `socket_bus_f1`)",
+          "when": null
+        },
+        {
+          "timer": 2,
+          "what": "device tick, low 16 bits",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "device tick, high 16 bits (slave of TIM2)",
+          "when": null
+        },
+        {
+          "timer": 4,
+          "what": "Embassy time driver (`time-driver-tim4` from the chip feature)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "stm32f103cb",
+        "can_bridge": "STM32F103CB: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link",
+        "chip": "STM32F103CB",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "f1",
+        "feature": "stm32f103cb",
+        "pins_exact": false,
+        "profile": "release-small at 128 KiB of flash or less, else release",
+        "rust_target": "thumbv7m-none-eabi",
+        "usb_and_can": "STM32F103CB: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link"
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [],
+      "pins_exact": false,
+      "sources": [],
+      "unknown": [
+        "timer channels (no hardware PWM table)",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32F103RE",
+      "firmware_timers": [
+        {
+          "timer": 1,
+          "what": "driver line on PA12 (TIM1_ETR resync, `socket_bus_f1`)",
+          "when": null
+        },
+        {
+          "timer": 2,
+          "what": "device tick, low 16 bits",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "device tick, high 16 bits (slave of TIM2)",
+          "when": null
+        },
+        {
+          "timer": 4,
+          "what": "Embassy time driver (`time-driver-tim4` from the chip feature)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "stm32f103re",
+        "can_bridge": "STM32F103RE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link",
+        "chip": "STM32F103RE",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "f1",
+        "feature": "stm32f103re",
+        "pins_exact": false,
+        "profile": "release-small at 128 KiB of flash or less, else release",
+        "rust_target": "thumbv7m-none-eabi",
+        "usb_and_can": "STM32F103RE: an STM32F103 image runs USB or CAN, never both: the USB device and the bxCAN share one 512-byte packet SRAM and cannot be used at the same time (RM0008 Rev 21, section 23.2, p. 622), so there is no USB link with a CAN bridge or a second CAN link on an F1; choose one link"
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [],
+      "pins_exact": false,
+      "sources": [],
+      "unknown": [
+        "timer channels (no hardware PWM table)",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32F407ZE",
+      "firmware_timers": [
+        {
+          "timer": 1,
+          "what": "driver lines' transmit pacing (`socket_bus_f4`)",
+          "when": null
+        },
+        {
+          "timer": 2,
+          "what": "device tick (32-bit)",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "Embassy time driver (`time-driver-tim3` from the chip feature)",
+          "when": null
+        },
+        {
+          "timer": 8,
+          "what": "driver lines' receive sampling (`socket_bus_f4`)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "stm32f407ze",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F407ZE is an STM32F4: no CAN in its firmware yet)",
+        "chip": "STM32F407ZE",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "f4",
+        "feature": "stm32f407ze",
+        "pins_exact": false,
+        "profile": "release",
+        "rust_target": "thumbv7em-none-eabihf",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [],
+      "pins_exact": false,
+      "sources": [],
+      "unknown": [
+        "timer channels (no hardware PWM table)",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32F446ZE",
+      "firmware_timers": [
+        {
+          "timer": 1,
+          "what": "driver lines' transmit pacing (`socket_bus_f4`)",
+          "when": null
+        },
+        {
+          "timer": 2,
+          "what": "device tick (32-bit)",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "Embassy time driver (`time-driver-tim3` from the chip feature)",
+          "when": null
+        },
+        {
+          "timer": 8,
+          "what": "driver lines' receive sampling (`socket_bus_f4`)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "stm32f446ze",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F446ZE is an STM32F4: no CAN in its firmware yet)",
+        "chip": "STM32F446ZE",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "f4",
+        "feature": "stm32f446ze",
+        "pins_exact": false,
+        "profile": "release",
+        "rust_target": "thumbv7em-none-eabihf",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [],
+      "pins_exact": false,
+      "sources": [],
+      "unknown": [
+        "timer channels (no hardware PWM table)",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "STM32F429ZG",
+      "firmware_timers": [
+        {
+          "timer": 1,
+          "what": "driver lines' transmit pacing (`socket_bus_f4`)",
+          "when": null
+        },
+        {
+          "timer": 2,
+          "what": "device tick (32-bit)",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "Embassy time driver (`time-driver-tim3` from the chip feature)",
+          "when": null
+        },
+        {
+          "timer": 8,
+          "what": "driver lines' receive sampling (`socket_bus_f4`)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "stm32f429zg",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (STM32F429ZG is an STM32F4: no CAN in its firmware yet)",
+        "chip": "STM32F429ZG",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "f4",
+        "feature": "stm32f429zg",
+        "pins_exact": false,
+        "profile": "release",
+        "rust_target": "thumbv7em-none-eabihf",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [],
+      "pins_exact": false,
+      "sources": [],
+      "unknown": [
+        "timer channels (no hardware PWM table)",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "GD32F425RE",
+      "firmware_timers": [
+        {
+          "timer": 1,
+          "what": "driver lines' transmit pacing (`socket_bus_f4`)",
+          "when": null
+        },
+        {
+          "timer": 2,
+          "what": "device tick (32-bit)",
+          "when": null
+        },
+        {
+          "timer": 3,
+          "what": "Embassy time driver (`time-driver-tim3` from the chip feature)",
+          "when": null
+        },
+        {
+          "timer": 8,
+          "what": "driver lines' receive sampling (`socket_bus_f4`)",
+          "when": null
+        }
+      ],
+      "info": {
+        "build_feature": "gd32f425re",
+        "can_bridge": "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only (GD32F425RE is an STM32F4: no CAN in its firmware yet)",
+        "chip": "GD32F425RE",
+        "crate_name": "kiseki-fw-stm32",
+        "family": "f4",
+        "feature": "gd32f425re",
+        "pins_exact": false,
+        "profile": "release",
+        "rust_target": "thumbv7em-none-eabihf",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "P<port><n>, port A to K and n 0 to 15: the names Kiseki accepts for an STM32; which of them this chip has is not in Kiseki's tables",
+      "pins": [],
+      "pins_exact": false,
+      "sources": [],
+      "unknown": [
+        "timer channels (no hardware PWM table)",
+        "the chip's pin list",
+        "ADC inputs",
+        "UART, SPI, I2C, CAN and USB pins",
+        "debug (SWD) pins"
+      ]
+    },
+    {
+      "chip": "RP2040",
+      "firmware_timers": [],
+      "info": {
+        "build_feature": "rp2040",
+        "can_bridge": "the RP2040 has no CAN controller; no RP2040 image bridges CAN",
+        "chip": "RP2040",
+        "crate_name": "kiseki-fw-rp",
+        "family": "rp2040",
+        "feature": "rp2040",
+        "pins_exact": true,
+        "profile": "release",
+        "rust_target": "thumbv6m-none-eabi",
+        "usb_and_can": null
+      },
+      "known": true,
+      "notation": "GPIO0 to GPIO29, and the dedicated USB pins USB_DP and USB_DM",
+      "pins": [
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM0_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO0"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM0_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO1"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM1_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO2"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM1_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO3"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM2_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO4"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM2_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO5"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM3_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO6"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM3_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO7"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM4_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO8"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM4_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO9"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM5_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO10"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM5_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO11"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM6_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO12"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM6_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO13"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM7_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO14"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM7_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO15"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM0_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO16"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM0_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO17"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM1_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO18"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM1_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO19"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM2_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO20"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM2_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO21"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM3_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO22"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM3_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO23"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM4_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO24"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM4_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO25"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM5_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO26"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM5_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO27"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM6_A",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO28"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "pwm-slice",
+              "led_refused": null,
+              "name": "PWM6_B",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "GPIO29"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "usb",
+              "led_refused": null,
+              "name": "USB D+",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "USB_DP"
+        },
+        {
+          "functions": [
+            {
+              "af": null,
+              "kind": "usb",
+              "led_refused": null,
+              "name": "USB D-",
+              "pwm_refused": null,
+              "reserved_when": null
+            }
+          ],
+          "name": "USB_DM"
+        }
+      ],
+      "pins_exact": true,
+      "sources": [
+        "RP2040 datasheet 2.19.2, Table 280: PWM slice (n / 2) mod 8, channel A for an even n"
+      ],
+      "unknown": [
+        "ADC inputs",
+        "UART, SPI and I2C pins"
+      ]
+    }
+  ]
+}

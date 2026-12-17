@@ -27,7 +27,7 @@
   import { count } from '../words';
   import { Offsets } from '../text';
   import type { Session } from '../session.svelte';
-  import type { Diagnostic, Edit, NodePath, Schema } from '../types';
+  import type { Diagnostic, Edit, NodePath, OutlineNode, Schema } from '../types';
   import Tree from './Tree.svelte';
   import NodeForm from './NodeForm.svelte';
   import RawEditor from './RawEditor.svelte';
@@ -43,7 +43,9 @@
   import { checklist, type Action, type Marks as CheckMarks } from '../checklist';
   import { pickerFor, socketFacts, type PickContext } from '../pickers';
   import type { FormField } from '../form';
-  import type { BoardResources } from '../types';
+  import type { BoardResources, BoardSummary, ChipInfo, ChipPins } from '../types';
+  import { chipOf, chipPicker, draftPinUses, isBasedOn, pinPicker, pinUses } from '../boardpins';
+  import ChipFacts from './ChipFacts.svelte';
 
   let { session, nav, id }: { session: Session; nav: Nav; id: string } = $props();
 
@@ -141,6 +143,55 @@
   function pickIn(self: string | null) {
     const ctx: PickContext = { merged, boards: deviceBoards, boardFiles, self };
     return (chain: string[]) => (f: FormField) => pickerFor(f.field, chain, ctx);
+  }
+  // The board editor: the chip's facts (`setup.chips`, `setup.chip_pins`),
+  // the pins' users (the daemon's summary when it is of the current text,
+  // else the draft's own, with a based-on file's base users from the last
+  // summary that loaded), the pin and chip pickers.
+  // svelte-ignore state_referenced_locally
+  const boardOn = kindOf(id) === 'board';
+  let chipList = $state.raw<ChipInfo[]>([]);
+  let chipTable = $state.raw<ChipPins | null>(null);
+  // svelte-ignore state_referenced_locally
+  if (boardOn) session.chips().then((c) => (chipList = c), () => {});
+  const boardSum = $derived(boardOn ? (draft.summary?.board ?? null) : null);
+  const freshSum = $derived(draft.loads && draft.validatedText === draft.text ? boardSum : null);
+  const chipName = $derived(boardOn ? (chipOf(draft.nodes) ?? boardSum?.chip ?? null) : null);
+  const chipInfo = $derived(chipName ? (chipList.find((c) => c.chip.toUpperCase() === chipName.toUpperCase()) ?? chipTable?.info ?? null) : null);
+  $effect(() => {
+    const c = chipName;
+    if (!c) {
+      chipTable = null;
+      return;
+    }
+    let live = true;
+    session.chipPins(c).then(
+      (p) => live && (chipTable = p),
+      () => live && (chipTable = null),
+    );
+    return () => {
+      live = false;
+    };
+  });
+  // The last summary of a text that loaded: a based-on file's base users
+  // while the draft does not load.
+  let lastSum = $state.raw<BoardSummary | null>(null);
+  $effect(() => {
+    if (freshSum) lastSum = freshSum;
+  });
+  const pinUseView = $derived(boardOn ? pinUses(draftPinUses(draft.nodes, schema), freshSum, { basedOn: isBasedOn(draft.nodes), last: lastSum }) : null);
+  function boardPick(path: NodePath) {
+    const chain: OutlineNode[] = [];
+    for (let i = 1; i <= path.length; i++) {
+      const n = nodeAt(draft.nodes, path.slice(0, i));
+      if (n) chain.push(n);
+    }
+    return (f: FormField) => {
+      if (!chain.length || !pinUseView) return null;
+      if (f.field.type.split('|').includes('pin')) return pinPicker({ chain, field: f.field.name, value: f.text, chip: chipTable, uses: pinUseView.uses, partial: pinUseView.partial });
+      if (chain.length === 1 && chain[0].name === 'mcu' && f.where === 'arg' && f.index === 0) return chipPicker(chipList);
+      return null;
+    };
   }
   const openComp = $derived(compKey ? (comps.find((c) => componentKey(c.name, c.arg) === compKey) ?? null) : null);
   const openEntry = $derived(openComp ? (merged.find((m) => componentKey(m.name, m.arg) === compKey) ?? null) : null);
@@ -431,6 +482,14 @@
     {/if}
   </div>
   {#if info?.path}<p class="path small dim">{info.path}{#if kind === 'board' && info.shadows}: hides the shipped board of the same id{/if}</p>{/if}
+  {#if boardOn && draft.loaded}
+    <p class="board-sum small" data-testid="board-summary">
+      <span class="mono">{chipName ?? 'no chip yet'}</span>
+      {#if chipInfo}<span>target <span class="mono">{chipInfo.rust_target}</span></span>{:else if chipName}<span class="warn-text">no firmware is built for this chip</span>{/if}
+      {#if freshSum}<span>board hash <span class="mono" title={freshSum.hash} data-testid="board-hash">{freshSum.hash.slice(0, 4)}…{freshSum.hash.slice(-2)}</span></span>{:else}<span class="dim">board hash once it loads</span>{/if}
+      {#if draft.validating}<span class="dim">checking…</span>{:else if draft.errors}<span class="err-text">{count(draft.errors, 'error')}</span>{:else if draft.loads}<span class="ok-text">valid</span>{/if}
+    </p>
+  {/if}
 
   {#if message}<p class={`banner ${message.tone === 'ok' ? 'ok' : message.tone === 'fault' ? 'fault' : ''}`} role="status" data-testid="save-message">{message.text}</p>{/if}
   {#if draft.restored}
@@ -548,8 +607,11 @@
                 <button class="btn sm danger" onclick={remove} disabled={treeOff || draft.busy} data-testid="remove"><TrashIcon class="size-3.5" aria-hidden="true" />Remove</button>
               </div>
             {/if}
+            {#if boardOn && selected.length === 1 && selNode.name === 'mcu'}
+              <ChipFacts chip={chipName ?? ''} info={chipInfo} pins={chipTable} summary={freshSum} />
+            {/if}
             {#key pathKey(selected)}
-              <NodeForm node={selNode} path={selected} schema={selSchema} placed={selPlaced} text={draft.outlineText} readOnly={readOnly || draft.busy || !draft.current} {focusField} pick={builderOn ? pickIn(selected.length && draft.nodes?.[selected[0]] ? `${draft.nodes[selected[0]].name}${typeof draft.nodes[selected[0]].args[0]?.value === 'string' ? ` ${draft.nodes[selected[0]].args[0].value}` : ''}` : null)(selChain) : null} onedit={(e) => run(e)} />
+              <NodeForm node={selNode} path={selected} schema={selSchema} placed={selPlaced} text={draft.outlineText} readOnly={readOnly || draft.busy || !draft.current} {focusField} pick={boardOn ? boardPick(selected) : builderOn ? pickIn(selected.length && draft.nodes?.[selected[0]] ? `${draft.nodes[selected[0]].name}${typeof draft.nodes[selected[0]].args[0]?.value === 'string' ? ` ${draft.nodes[selected[0]].args[0].value}` : ''}` : null)(selChain) : null} onedit={(e) => run(e)} />
             {/key}
           {:else}
             <p class="dim">Pick a node in the tree to see its form.</p>
@@ -634,6 +696,22 @@
   .path {
     margin: -4px 0 0;
     overflow-wrap: anywhere;
+  }
+  .board-sum {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin: 0;
+    color: var(--text-2);
+  }
+  .err-text {
+    color: var(--danger-text);
+  }
+  .ok-text {
+    color: color-mix(in srgb, var(--ok) var(--tone-ink), var(--text));
+  }
+  .warn-text {
+    color: color-mix(in srgb, var(--warn) var(--tone-ink), var(--text));
   }
   .banner {
     margin: 0;

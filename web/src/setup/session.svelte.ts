@@ -8,7 +8,7 @@
 import { ApiClient, apiProblem, type Link } from '../lib/api/client';
 import { asSetupError, WsSetupApi, type SetupApi } from './api';
 import { tidySchema } from './tree';
-import type { BoardResources, FileId, FileInfo, Schema, SetupState } from './types';
+import type { BoardResources, ChipInfo, ChipPins, FileId, FileInfo, Schema, SetupState } from './types';
 
 const POLL_MS = 2000;
 
@@ -34,6 +34,9 @@ export class Session {
   private schemas = new Map<string, Promise<Schema>>();
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not shown
   private boards = new Map<string, Promise<BoardResources>>();
+  private chipList: Promise<ChipInfo[]> | null = null;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not shown
+  private pinTables = new Map<string, Promise<ChipPins>>();
   /** Text to open a file's editor with (a new printer, a copied board). */
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- read once, not shown
   private seeds = new Map<FileId, string>();
@@ -51,6 +54,8 @@ export class Session {
         this.problem = apiProblem(h);
         this.schemas.clear();
         this.boards.clear();
+        this.chipList = null;
+        this.pinTables.clear();
         this.epoch++;
         void this.refresh();
       },
@@ -139,6 +144,30 @@ export class Session {
       p = this.api.boardResources(board);
       p.catch(() => this.boards.delete(board));
       this.boards.set(board, p);
+    }
+    return p;
+  }
+
+  /** The chips a firmware is built for, cached for the connection. */
+  chips(): Promise<ChipInfo[]> {
+    if (!this.chipList) {
+      const p = this.api.chips();
+      p.catch(() => {
+        if (this.chipList === p) this.chipList = null;
+      });
+      this.chipList = p;
+    }
+    return this.chipList;
+  }
+
+  /** What the tables know of a chip's pins, cached per chip name. */
+  chipPins(chip: string): Promise<ChipPins> {
+    const k = chip.toUpperCase();
+    let p = this.pinTables.get(k);
+    if (!p) {
+      p = this.api.chipPins(chip);
+      p.catch(() => this.pinTables.delete(k));
+      this.pinTables.set(k, p);
     }
     return p;
   }

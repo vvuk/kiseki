@@ -14,10 +14,11 @@ import { applyEdits, EditError, parseKdl } from './kdl';
 import printerSchema from './fixtures/schema-printer.json';
 import boardSchema from './fixtures/schema-board.json';
 import skrMini from './fixtures/board-resources-skr-mini.json';
+import chipFacts from './fixtures/chips.json';
 import { validateBoard, validatePrinter, type Lookup, type Source } from './validate';
 import { Offsets } from '../text';
 import { MAX_FILE } from '../limits';
-import type { Backup, BoardResources, Edit, OutlineNode, FileId, FileInfo, FileKind, OutlineResult, ReadResult, Reload, Resource, Schema, SetupState, ValidateResult, WriteResult } from '../types';
+import type { Backup, BoardResources, ChipInfo, ChipPins, Edit, OutlineNode, FileId, FileInfo, FileKind, OutlineResult, ReadResult, Reload, Resource, Schema, SetupState, ValidateResult, WriteResult } from '../types';
 import type { Summary } from '../../lib/api/types';
 
 export const CONFIG_DIR = '~/.config/kiseki';
@@ -289,6 +290,30 @@ export class MockSetupApi implements SetupApi {
       if (t == null) throw new SetupError('not-found', `no board \`${board}\``);
       if (board === skrMini.id && !drafts[`board:${board}`]) return skrMini as BoardResources;
       return resources(board, t, this.store.get(`board:${board}`)?.path ?? '', (b) => drafts[`board:${b}`] ?? this.store.get(`board:${b}`)?.text ?? null);
+    });
+  }
+
+  chips(): Promise<ChipInfo[]> {
+    return this.wait(() => chipFacts.chips as ChipInfo[]);
+  }
+
+  /** The daemon's answers for the chips it builds (a fixture written from
+   *  `setup.chip_pins`); any other chip is unknown. */
+  chipPins(chip: string): Promise<ChipPins> {
+    return this.wait(() => {
+      const known = (chipFacts.pins as ChipPins[]).find((p) => p.chip.toUpperCase() === chip.toUpperCase());
+      if (known) return { ...known, chip };
+      return {
+        chip,
+        known: false,
+        info: null,
+        pins_exact: false,
+        notation: 'unknown: no firmware is built for this chip',
+        pins: [],
+        sources: [],
+        unknown: ['every pin fact: Kiseki has no tables for this chip'],
+        firmware_timers: [],
+      };
     });
   }
 

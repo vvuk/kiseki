@@ -113,6 +113,94 @@ export interface ValidateSummary {
   devices: { name: string; board: string; link: string; options: { key: string; value: string; from: string }[] }[];
   axes: string[];
   heaters: string[];
+  /** A board file's own facts (`setup.validate` of `board:<id>`). */
+  board?: BoardSummary;
+}
+
+/** A chip a firmware is built for (`setup.chips`; `kiseki_api::setup_board`). */
+export interface ChipInfo {
+  chip: string;
+  family: string;
+  crate_name: string;
+  rust_target: string;
+  feature: string;
+  build_feature: string;
+  /** How the cargo profile follows from the flash size, in words. */
+  profile: string;
+  /** Why no image of it can be a USB-to-CAN bridge; null: one can. */
+  can_bridge: string | null;
+  /** Why an image of it cannot run USB and CAN at once; null: it can. */
+  usb_and_can: string | null;
+  pins_exact: boolean;
+}
+
+export interface PinFunction {
+  /** `timer`, `timer-n` (a neopixel line only), `pwm-slice`, `usb`. */
+  kind: string;
+  /** `TIM3_CH2`, `PWM2_A`, `USB D+`. */
+  name: string;
+  af: number | null;
+  /** Why the firmware does not drive it as a `pwm-output`'s hardware PWM
+   *  (a timer it keeps for itself, ...); null: it does. Set for timer
+   *  outputs. Absent from an older daemon. */
+  pwm_refused?: string | null;
+  /** Why the firmware does not drive a `neopixel` line from it; null: it does. */
+  led_refused?: string | null;
+  /** A build option under which the firmware takes this timer (precise-dma). */
+  reserved_when?: string | null;
+}
+
+export interface ChipPin {
+  name: string;
+  functions: PinFunction[];
+}
+
+/** A timer the firmware uses itself on a chip. */
+export interface FirmwareTimer {
+  timer: number;
+  what: string;
+  /** The build option under which it is taken; null: always. */
+  when: string | null;
+}
+
+/** `setup.chip_pins`: what Kiseki's tables know of a chip's pins. */
+export interface ChipPins {
+  chip: string;
+  known: boolean;
+  info: ChipInfo | null;
+  /** `pins` is every pin of the chip; else only the pins the tables
+   *  have something on. */
+  pins_exact: boolean;
+  notation: string;
+  pins: ChipPin[];
+  sources: string[];
+  /** What the tables do not know for this chip. */
+  unknown: string[];
+  /** Timers the firmware keeps for itself (absent from an older daemon). */
+  firmware_timers?: FirmwareTimer[];
+}
+
+export interface PinUse {
+  pin: string;
+  /** As the board's conflict check names them: `X.step`, ``link `usb` dp``, `HE0`. */
+  users: string[];
+  /** Header pins wired to it: `EXP1.3`. */
+  aliases: string[];
+}
+
+export interface BoardSummary {
+  id: string;
+  name: string;
+  chip: string;
+  target: ChipInfo | null;
+  profile: string | null;
+  flash_kib: number;
+  bootloader: string;
+  app_offset: number;
+  links: { name: string; kind: string }[];
+  /** 16 hex digits. */
+  hash: string;
+  pins: PinUse[];
 }
 
 export interface ValidateResult {

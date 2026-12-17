@@ -10,6 +10,8 @@
 <script lang="ts">
   import Modal from './Modal.svelte';
   import { basedOnBoard, blankBoard, boardIdProblem, CHIPS, copiedBoard } from '../start';
+  import { blankBoardText } from '../boardpins';
+  import type { ChipInfo } from '../types';
   import { hrefFor } from '../nav.svelte';
   import type { Session } from '../session.svelte';
   import type { Nav } from '../nav.svelte';
@@ -27,6 +29,13 @@
   $effect(() => {
     if (!from && boards.length) from = boards[0].id.slice(6);
   });
+  // The chips a firmware is built for (the daemon's build table; the
+  // shipped boards' chips when it does not answer).
+  let chips = $state.raw<ChipInfo[] | null>(null);
+  // svelte-ignore state_referenced_locally
+  session.chips().then((c) => (chips = c), () => {});
+  const chipNames = $derived(chips ? chips.map((c) => c.chip) : CHIPS);
+  const chipInfo = $derived(chips?.find((c) => c.chip.toUpperCase() === chip.trim().toUpperCase()) ?? null);
   const problem = $derived(boardIdProblem(id, session.files));
   const shadows = $derived(!problem && session.files.some((f) => f.id === `board:${id}` && !f.writable));
 
@@ -36,7 +45,11 @@
     if (problem) return;
     error = null;
     let text: string;
-    if (mode === 'blank') text = blankBoard(id, chip);
+    if (mode === 'blank') {
+      // The schema's required nodes; the fixed text when it is not there.
+      const sch = await session.schema('board').catch(() => null);
+      text = sch ? blankBoardText(sch, id, chip.trim()) : blankBoard(id, chip.trim());
+    }
     else if (mode === 'based-on') text = basedOnBoard(from);
     else {
       try {
@@ -73,8 +86,13 @@
     {#if mode === 'blank'}
       <label
         >Chip
-        <input bind:value={chip} list="setup-chips" autocomplete="off" spellcheck="false" />
-        <datalist id="setup-chips">{#each CHIPS as c (c)}<option value={c}></option>{/each}</datalist>
+        <input bind:value={chip} list="setup-chips" autocomplete="off" spellcheck="false" data-testid="new-board-chip" aria-describedby="chip-help" />
+        <datalist id="setup-chips">{#each chipNames as c (c)}<option value={c}></option>{/each}</datalist>
+        <span id="chip-help" class="small dim" data-testid="new-board-chip-help">
+          {#if chipInfo}Built as <span class="mono">{chipInfo.rust_target}</span> by <span class="mono">{chipInfo.crate_name}</span>. The draft gets the nodes every board needs; the check then names what is missing.
+          {:else if chips}Kiseki builds no firmware for this chip: the file can be written, but no image built.
+          {:else}The chips of the shipped boards.{/if}
+        </span>
       </label>
     {:else}
       <label

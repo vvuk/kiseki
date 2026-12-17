@@ -30,7 +30,7 @@
 <div class="picker" data-testid="picker">
   {#if picker.note}<p class="small dim note">{picker.note}</p>{/if}
   {#each groups as g (g.group)}
-    {@const folded = g.group.includes(': header ') && !g.options.some((o) => chosen.includes(o.value))}
+    {@const folded = (g.group.includes(': header ') || !!picker.fold?.includes(g.group)) && !g.options.some((o) => chosen.includes(o.value))}
     <details open={!folded}>
       <summary class="small muted">{g.group}{#if picker.multi}<span class="dim"> (pick one or more)</span>{/if}</summary>
       <div class="tiles" role="group" aria-label={g.group}>
@@ -39,9 +39,11 @@
             type="button"
             class="tile"
             class:used={!!o.used}
+            class:fit={o.fit === 'yes'}
+            class:unfit={o.fit === 'no'}
             aria-pressed={chosen.includes(o.value)}
             {disabled}
-            title={o.used ? `${o.value}: used by ${o.used}` : o.value}
+            title={`${o.value}${o.used ? `: used by ${o.used}` : ''}${o.fit === 'no' ? ' (the chip tables do not list what this field needs on it)' : ''}`}
             data-testid="pick"
             data-value={o.value}
             onclick={() => pick(o.value)}
@@ -49,6 +51,7 @@
             <b class="mono">{o.label}</b>
             {#if o.detail}<span class="d">{o.detail}</span>{/if}
             {#if o.used}<span class="u">used: {o.used}</span>{/if}
+            {#if o.fit === 'no'}<span class="d">not listed for this</span>{/if}
           </button>
         {/each}
       </div>
@@ -109,6 +112,12 @@
   .tile.used:not([aria-pressed='true']) {
     background: var(--surface-2, var(--surface));
     border-style: dashed;
+  }
+  .tile.fit:not([aria-pressed='true']) {
+    border-color: color-mix(in srgb, var(--ok, var(--accent)) 60%, var(--border));
+  }
+  .tile.unfit:not([aria-pressed='true']) {
+    opacity: 0.75;
   }
   .tile b {
     font-size: 12.5px;

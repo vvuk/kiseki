@@ -11,6 +11,8 @@ import { ApiFailure, type ApiClient } from '../lib/api/client';
 import type {
   Backup,
   BoardResources,
+  ChipInfo,
+  ChipPins,
   ConflictData,
   Diagnostic,
   Edit,
@@ -39,6 +41,10 @@ export interface SetupApi {
   edit(text: string, edits: Edit[]): Promise<string>;
   schema(kind: 'printer' | 'board'): Promise<Schema>;
   boardResources(board: string, drafts?: Record<FileId, string>): Promise<BoardResources>;
+  /** The chips a firmware is built for. */
+  chips(): Promise<ChipInfo[]>;
+  /** What Kiseki's tables know of a chip's pins. */
+  chipPins(chip: string): Promise<ChipPins>;
   reload(): Promise<Reload>;
 }
 
@@ -131,6 +137,12 @@ export class WsSetupApi implements SetupApi {
   }
   boardResources(board: string, drafts?: Record<FileId, string>): Promise<BoardResources> {
     return this.c('setup.board_resources', drafts ? { board, drafts } : { board });
+  }
+  async chips(): Promise<ChipInfo[]> {
+    return (await this.c<{ chips: ChipInfo[] }>('setup.chips', {})).chips;
+  }
+  chipPins(chip: string): Promise<ChipPins> {
+    return this.c('setup.chip_pins', { chip });
   }
   reload(): Promise<Reload> {
     return this.c('config.reload', {});

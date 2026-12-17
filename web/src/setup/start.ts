@@ -81,20 +81,23 @@ export function basedOnBoard(base: string): string {
   ].join('\n');
 }
 
+/** A blank board when the daemon gave no schema: what the page can know.
+ *  The vendor, the revision, the flash size and the bootloader (as the
+ *  board ships: Katapult at an offset, a vendor bootloader, or none) are
+ *  left out for the check to ask; only an RP2040 gets `bootloader "none"`,
+ *  its bootloader being in ROM. */
 export function blankBoard(id: string, chip: string): string {
+  const rp = chip.toUpperCase() === 'RP2040';
   return [
+    `// A new board: ${id}. The check lists what it still needs.`,
     'format-version 1',
     '',
     'board {',
     `    name ${JSON.stringify(id)}`,
-    '    vendor ""',
-    '    revision ""',
     '}',
     '',
-    `mcu ${JSON.stringify(chip)} {`,
-    '    bootloader "none"',
-    '    flash-kib 512',
-    '}',
+    `mcu ${JSON.stringify(chip)}${rp ? ' {' : ''}`,
+    ...(rp ? ['    // the RP2040\'s bootloader is in its ROM (BOOTSEL): the image starts at the flash start', '    bootloader "none"', '}'] : []),
     '',
   ].join('\n');
 }

@@ -853,6 +853,20 @@ config-error banner.
   component page and the tree's form), `DocDialog.svelte` with
   `docs.ts` (the repository's `docs/*.md`, bundled as lazy chunks; a
   schema `doc` reference opens its section).
+- **The board editor**: `boardpins.ts` (pure) collects the draft's pin
+  uses from its outline with the board check's names (the daemon's
+  summary of `setup.validate` replaces them when it is of the current
+  text; until then the picker says the list is partial, and a
+  `based-on` file adds its base's users from the last summary that
+  loaded), builds the pin picker (the chip's pins from `setup.chip_pins`
+  and the board's, each with its users, functions and header aliases;
+  the pins with a field's needed timer channel first, unless the
+  firmware does not drive that channel for the field's use, never
+  refusing a pin), the chip picker (`setup.chips`), the `mcu` facts and
+  a blank board's text from the schema's required nodes (what the user
+  must state, such as the bootloader, left out). UI: the summary line
+  and `ChipFacts.svelte` in `Editor.svelte`, the chip list in
+  `NewBoard.svelte`.
 - **The mock daemon** (`mock/`, dev builds only, never in `dist`):
   `npm run dev`, then `http://localhost:5173/setup/?mock=ok`. The
   scenarios are `?mock=missing`, `empty`, `errors` (the Ender 3 config

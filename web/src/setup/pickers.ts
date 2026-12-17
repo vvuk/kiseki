@@ -20,16 +20,21 @@ export interface PickOption {
   used: string | null;
   /** A short fact (`XM`, `PC0`). */
   detail: string | null;
+  /** How it suits the field, as far as the tables say (pins): `yes`,
+   *  `no`, or null (nothing known). Never refuses a choice. */
+  fit?: 'yes' | 'no' | null;
 }
 
 export interface Picker {
   /** `socket`/`pin`: tiles; `ref`, `board`: a list. */
-  kind: 'socket' | 'ref' | 'board';
+  kind: 'socket' | 'ref' | 'board' | 'pin';
   /** Several values (`x "a" "b"`). */
   multi: boolean;
   options: PickOption[];
   /** Why the list is empty or short. */
   note: string | null;
+  /** Groups shown folded unless they hold the current value. */
+  fold?: string[];
 }
 
 export interface PickContext {
