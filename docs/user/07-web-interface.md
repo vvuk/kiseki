@@ -489,10 +489,75 @@ define runs on the simulator.
   what differs, is not offered yet: a board of yours cannot build on a
   shipped one.) A board id is lower case letters, digits, `-` and `.`.
 
-With no printer defined, the page offers to start one: blank (a device
-and its board, nothing else), from a template, or from a `.kdl` file you
-import. A new file opens in the editor as a draft and is written only
-when you save it.
+With no printer defined, the page offers to start one: built from its
+main board, from a template, or from a `.kdl` file you import. A new
+file opens in the editor as a draft and is written only when you save
+it.
+
+**Building a new printer** asks three things: the main board (from the
+board files), how the host reaches it (the board's links: USB by its
+device id, `ks-device devices` lists the ids; a serial path; CAN by
+interface and device id; or simulated, for a daemon run with `--sim`),
+and the kinematics (cartesian, CoreXY, or later). The device is named
+`main` unless you change it; sockets are then written `main:X`. The
+draft has the device and the kinematics with speed limits of 300 mm/s
+and 3000 mm/s²; the Components view's checklist shows the rest.
+
+### Components: the printer builder
+
+A printer config opens in **Components**, the editor's first view
+(**Tree** and **Raw KDL** are the same draft, below).
+
+* **The components** are the config's top-level nodes as cards, in
+  groups: Machine (`machine`, the devices), Motion (kinematics,
+  steppers, axes, the extruder), Thermal (heaters, sensors, fans),
+  Probing, Buses and extras, Macros and plugins, and File (the format
+  line, includes, removes). Each says in one line what it is (a
+  stepper's socket, travel and current; an axis's limits, endstop and
+  homing direction) and carries the error or warning the check found on
+  it. A component from a file the config includes is marked **from**
+  that file; one of yours that changes an included one, **over** it.
+  Nothing in the file is left out: a node without a guided page opens in
+  the tree.
+* **Before it can print** lists what a minimal printer still lacks, from
+  the config and the check: the format line; a device with its board and
+  a complete link (a USB link needs `id=` or `path=`, a UART link
+  `path=`, a CAN link `interface=` and `id=`); kinematics with its speed
+  limits; a stepper for each of its roles (x, y, z, or a, b, z for
+  CoreXY), each on a board socket with its travel, and every stepper on
+  a role; axes x, y and z with their limits; homing on an endstop for
+  each axis; then, to print, an extruder stepper (role `e`) and the
+  hotend heater with its sensor. A bed heater and the part-cooling fan
+  `part` are optional. An item with an error turns red with the
+  message. Each open item has a button that adds what it needs (on free
+  sockets of the board) or opens the component to fix. The check stays
+  the judge of whether the config loads; the list is the minimum for a
+  print.
+* **Add component** lists what may be added, the usual parts first
+  (device, stepper, axis, extruder, hotend and bed heater, fan, sensor,
+  probe, probing, bed mesh, Z tilt), then everything else the format
+  has; type to search. A new component is placed on a free socket of
+  the board where it needs one, and its page opens.
+
+**A component's page** has the form of the node and of each of its
+parts (a device's link, an axis's endstop and homing, a heater's sensor
+type and control), with buttons to add the parts it may have. A socket
+field shows the sockets of the device's board as tiles, by kind (stepper
+sockets, heater outputs, thermistors, fan outputs; for an endstop the
+inputs, then the header pins), the current one highlighted and those
+used elsewhere in the config marked with their user; a field naming
+another component (the steppers of a kinematics role, the heater of a
+fan or of the extruder) offers the names in the config; a device's board
+offers the board files. Beside the form are the component's KDL and what
+the board file states about the sockets it uses (connector, driver and
+its address, sense resistor, DIAG pin, pull-up): change those in the
+board file. The tree's form has the same pickers. The **docs** link
+opens the part of Kiseki's config documentation the component is
+described in, shipped with the page.
+
+A component defined by an included file is not edited there: **Copy here
+to change** puts it into your file (which then overrides the included
+one), **Remove here** writes `remove <type> "<name>"`.
 
 ### The editor
 
