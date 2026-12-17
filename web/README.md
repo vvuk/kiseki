@@ -919,8 +919,20 @@ config-error banner.
   with `--sim --fw-tool target/debug/ks-fw --sim-firmware-mismatch eddy`
   (and the search directories above), `node
   scripts/setup-firmware-check.mjs http://127.0.0.1:8780/setup/` checks
-  the device table and its tags, the hand-flashing commands, the request
-  download and two uploads `ks-fw import` refuses.
+  the device table and its tags, Flash… refused under `--sim`, the
+  hand-flashing commands, the request download and two uploads `ks-fw
+  import` refuses.
+- **Flashing from the page** (`src/setup/firmware/flash.ts`,
+  `FlashDialog.svelte`, `FlashJobPanel.svelte`): the confirm dialog, the
+  job's log and outcome, over `setup.flash.plan`, `.start`, `.job` and
+  `.cancel`. With the same config started with `--sim --sim-flash --data
+  DATA --fw-tool crates/kiseki-printer/tests/fw-standin.sh
+  --sim-firmware-mismatch eddy` (a stand-in for `ks-fw flash` that
+  touches no board), `DATA=DATA node scripts/setup-flash-check.mjs
+  http://127.0.0.1:8780/setup/` checks the dialog (dry run first, the
+  typed name), a flash followed by two clients until the device matches,
+  a flash that fails in the middle of the write and the way back it is
+  given, a failed dry run and a plan that changed before the start.
 
 ## Build (what `ks-printer` and its `replay` serve)
 

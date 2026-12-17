@@ -6,7 +6,7 @@
 // device that runs another build with a saved image, one that matches.
 // Hashes are made up.
 import type { FirmwareApi } from './api';
-import type { FirmwareImport, FirmwareStatus } from './types';
+import type { FirmwareImport, FirmwareStatus, FlashJob, FlashJobResult, FlashPlan } from './types';
 
 export function mockStatus(): FirmwareStatus {
   return {
@@ -57,6 +57,7 @@ export function mockStatus(): FirmwareStatus {
         saved_image: true,
         saved_path: 'firmware-builds/20261215-v0.9.0/btt-skr-mini-e3-v3.0-main-3f2a5c0417ce0e91.elf',
         imported: '2026-12-15T21:04:00Z',
+        flash_refusal: null,
       },
       {
         name: 'eddy',
@@ -85,14 +86,69 @@ export function mockStatus(): FirmwareStatus {
         saved_image: true,
         saved_path: 'firmware-builds/20261215-v0.9.0/btt-eddy-usb-eddy-77d0aa13b2c4e10a.elf',
         imported: null,
+        flash_refusal: null,
       },
     ],
   };
 }
 
+const MOCK_LOG = [
+  'Entering Katapult',
+  'Katapult on /dev/ttyACM1',
+  'Katapult reports: MCU `stm32g0b1xx`, application at 0x08002000, block 64 bytes',
+  'writing 61440 bytes (960 blocks of 64) to 0x08002000:',
+  'Done: verified 960 blocks (0 resends, 0 NACKs)',
+  'main is back: build 3f2a5c0417ce0e91, image 9d1e04a2',
+];
+
+/** A flash that plays out over a few polls (made up). */
 export class MockFirmwareApi implements FirmwareApi {
+  private flash: { job: FlashJob; polls: number; lines: string[] } | null = null;
+
   status(): Promise<FirmwareStatus> {
-    return Promise.resolve(mockStatus());
+    const s = mockStatus();
+    s.flash_job = this.flash?.job ?? null;
+    return Promise.resolve(s);
+  }
+  plan(device: string): Promise<FlashPlan> {
+    const plan = `flash plan for ${device}:\n  method        katapult (bootloader katapult, USB link)\n  find          Kiseki USB device in /dev/serial/by-id\n  nothing is touched by --dry-run\n`;
+    return Promise.resolve({ device, method: device === 'eddy' ? 'rp2040-rom' : 'katapult-usb', plan, exit: 0, ok: true, plan_hash: 'mock' });
+  }
+  start(device: string, _planHash: string): Promise<FlashJob> {
+    const job: FlashJob = {
+      id: `flash-${Date.now() % 1000}`,
+      device,
+      method: device === 'eddy' ? 'rp2040-rom' : 'katapult-usb',
+      state: 'running',
+      phase: 'flashing',
+      cancellable: false,
+      elapsed_s: 0,
+      exit: null,
+      message: null,
+      adopted: false,
+      matches: null,
+      running: null,
+      board: null,
+    };
+    this.flash = { job, polls: 0, lines: [`$ ks-fw flash --device=${device} --yes`] };
+    return Promise.resolve(job);
+  }
+  job(since: number): Promise<FlashJobResult> {
+    const f = this.flash;
+    if (!f) return Promise.resolve({ job: null, lines: [], next: 0, dropped: 0 });
+    if (f.job.state === 'running') {
+      f.polls += 1;
+      f.job = { ...f.job, elapsed_s: f.polls * 0.7 };
+      if (f.polls <= MOCK_LOG.length) f.lines.push(MOCK_LOG[f.polls - 1]);
+      if (f.polls === MOCK_LOG.length + 1) f.job = { ...f.job, phase: 'bringing-up' };
+      if (f.polls > MOCK_LOG.length + 2) {
+        f.job = { ...f.job, state: 'ok', phase: 'done', exit: 0, matches: true, board: 'flashed', message: 'ks-fw wrote the image, verified it and saw the board come back with it.' };
+      }
+    }
+    return Promise.resolve({ job: f.job, lines: f.lines.slice(since), next: f.lines.length, dropped: 0 });
+  }
+  cancel(): Promise<FlashJob> {
+    return Promise.reject(new Error('not cancelled: ks-fw is starting or running'));
   }
   request(): Promise<Blob> {
     return Promise.resolve(new Blob(['mock request zip'], { type: 'application/zip' }));

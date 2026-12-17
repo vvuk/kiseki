@@ -6,8 +6,9 @@
 // `ks-printer serve --sim` on a copy of configs/printers/ender3-skr-mini-eddy.kdl
 // (devices `main` and `eddy`), with `--fw-tool target/debug/ks-fw` and
 // `--sim-firmware-mismatch eddy`, serving the built page. Checks the device
-// table and its state tags, the hand-flashing guide and its commands, the
-// build request download and an upload the import refuses.
+// table and its state tags, Flash… refused under --sim (no --sim-flash),
+// the hand-flashing guide and its commands, the build request download
+// and an upload the import refuses.
 // Needs a Chromium: CHROMIUM=/path/to/chrome (default: /snap/bin/chromium
 // when present, else playwright's own). Screenshots go to SHOTS, if set.
 //   node scripts/setup-firmware-check.mjs http://127.0.0.1:8780/setup/
@@ -50,7 +51,9 @@ page.on('console', (m) => m.type() === 'error' && !m.text().includes('status of 
 await page.goto(`${base}#/firmware`);
 await page.getByTestId('firmware').waitFor();
 check(await until(() => page.getByTestId('fw-devices').isVisible(), 15000), 'the device table is shown');
-check((await text('fw-not-built')).includes('not built yet'), 'flashing from the page is said to be not built');
+// A --sim daemon without --sim-flash does not flash: Flash… is disabled and says why.
+check(await until(() => page.getByTestId('fw-flash-main').isDisabled()), 'Flash… is disabled under --sim');
+check((await text('fw-flash-why-main')).includes('--sim-flash'), `why: "${await text('fw-flash-why-main')}"`);
 check((await text('fw-tools')).includes('--fw-tool'), `the tools line: "${await text('fw-tools')}"`);
 
 // 2. The devices and their state tags: the simulated main matches, the

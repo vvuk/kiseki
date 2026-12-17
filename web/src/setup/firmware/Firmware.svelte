@@ -6,15 +6,20 @@
 
 <!-- The Firmware tab: per device of the config on disk, the build it needs,
      what it runs and whether an image is saved; the build request and the
-     images upload (zips); how to flash each device by hand. Flashing from
-     the page is not built. -->
+     images upload (zips); flashing a device from the page as a daemon job
+     (`FlashDialog`, `FlashJobPanel`) where the daemon can drive its method,
+     and how to flash each device by hand. -->
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import type { Session } from '../session.svelte';
   import { DaemonFirmwareApi, saveBlob, type FirmwareApi } from './api';
   import { MockFirmwareApi } from './mock';
   import { commonSteps, imageTag, importLine, methodGuide, optionLine, Poller, runsTag, shortHash, toolLine } from './logic';
-  import type { FirmwareImport, FirmwareStatus, FwDevice } from './types';
+  import { flashOffer, JOB_POLL_MS, JobLog } from './flash';
+  import FlashDialog from './FlashDialog.svelte';
+  import FlashJobPanel from './FlashJobPanel.svelte';
+  import { asSetupError } from '../api';
+  import type { FirmwareImport, FirmwareStatus, FlashJob, FwDevice } from './types';
 
   let { session }: { session: Session } = $props();
 
@@ -30,10 +35,67 @@
   let imported = $state.raw<FirmwareImport | null>(null);
   let fileInput = $state<HTMLInputElement | null>(null);
 
+  // Flashing from the page: the dialog's device, the job followed (the
+  // daemon's current or last one) and its log.
+  let flashing = $state<string | null>(null);
+  let job = $state.raw<FlashJob | null>(null);
+  let lines = $state.raw<string[]>([]);
+  let cancelling = $state(false);
+  let jobError = $state<string | null>(null);
+  let dismissed = $state<string | null>(null);
+  const log = new JobLog();
+
+  async function follow(): Promise<void> {
+    try {
+      const r = await api.job(log.next);
+      if (log.take(r)) lines = [...log.lines];
+      const was = job?.state;
+      job = r.job;
+      jobError = null;
+      // The job ended: the devices were opened again.
+      if (was === 'running' && r.job && r.job.state !== 'running') poll.kick();
+    } catch (e) {
+      jobError = asSetupError(e).message;
+    }
+  }
+  const jobPoll = new Poller(follow, JOB_POLL_MS, () => !hidden && session.link === 'open' && job?.state === 'running');
+
+  async function cancel(): Promise<void> {
+    if (!job) return;
+    cancelling = true;
+    try {
+      job = await api.cancel(job.id);
+    } catch (e) {
+      jobError = asSetupError(e).message;
+    } finally {
+      cancelling = false;
+      jobPoll.kick();
+    }
+  }
+
+  function started(j: FlashJob | null): void {
+    flashing = null;
+    dismissed = null;
+    if (!j) {
+      // The answer was lost: the status says whether a job runs.
+      poll.kick();
+      return;
+    }
+    job = j;
+    void follow().then(() => jobPoll.kick());
+  }
+
   async function refresh(): Promise<void> {
     try {
       st = await api.status();
       error = null;
+      // A job seen in the status (another client's, or one from before a
+      // reload of the page): follow it.
+      const fj = st.flash_job ?? null;
+      if (fj && fj.id !== job?.id && fj.id !== dismissed) {
+        job = fj;
+        void follow().then(() => jobPoll.kick());
+      }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }
@@ -56,7 +118,15 @@
     document.addEventListener('visibilitychange', vis);
     return () => document.removeEventListener('visibilitychange', vis);
   });
-  onDestroy(() => poll.stop());
+  onDestroy(() => {
+    poll.stop();
+    jobPoll.stop();
+  });
+  $effect(() => {
+    void session.link;
+    void hidden;
+    untrack(() => jobPoll.kick());
+  });
 
   const device = $derived<FwDevice | null>(st?.devices.find((d) => d.name === chosen) ?? null);
   // No guide for a device whose image cannot be built: no command would work.
@@ -126,9 +196,10 @@
     <input bind:this={fileInput} type="file" accept=".zip,application/zip" hidden data-testid="fw-upload" onchange={(e) => void upload((e.currentTarget as HTMLInputElement).files?.[0])} />
   </div>
 
-  <p class="banner" role="note" data-testid="fw-not-built">
-    Flashing from this page is not built yet. Flash by hand on the printer's computer, with the command under <b>How to flash</b> for each device.
-  </p>
+  {#if job && job.id !== dismissed}
+    <FlashJobPanel {job} {lines} {cancelling} connected={session.link === 'open'} oncancel={() => void cancel()} ondismiss={() => (dismissed = job?.id ?? null)} />
+    {#if jobError}<p class="banner fault" role="alert">{jobError}</p>{/if}
+  {/if}
   {#if error}<p class="banner fault" role="alert">{error}</p>{/if}
   {#if st && !st.fw_tool}
     <p class="small muted">
@@ -162,6 +233,7 @@
           {#each st.devices as d (d.name)}
             {@const runs = runsTag(d, st)}
             {@const image = imageTag(d, st)}
+            {@const offer = flashOffer(d, job)}
             <tr data-testid={`fw-device-${d.name}`} class:sel={chosen === d.name}>
               <td><b>{d.name}</b><div class="small dim">{d.transport}</div></td>
               <td class="mono">{d.board}<div class="small dim">{d.chip}</div></td>
@@ -184,7 +256,13 @@
                 {#if d.unbuildable}
                   <span class="small dim" title={d.unbuildable}>no image to flash</span>
                 {:else if d.methods.length > 0}
-                  <button class="btn sm" class:primary={d.matches === false} onclick={() => choose(d)} aria-expanded={chosen === d.name} data-testid={`fw-how-${d.name}`}>How to flash…</button>
+                  <div class="acts">
+                    {#if !d.simulated || offer.ok}
+                      <button class="btn sm" class:primary={d.matches === false && offer.ok} disabled={!offer.ok} title={offer.why ?? 'Flash this device from the page: a dry run first, then a confirmation'} onclick={() => (flashing = d.name)} data-testid={`fw-flash-${d.name}`}>Flash…</button>
+                    {/if}
+                    <button class="btn sm" class:primary={d.matches === false && !offer.ok} onclick={() => choose(d)} aria-expanded={chosen === d.name} data-testid={`fw-how-${d.name}`}>How to flash…</button>
+                  </div>
+                  {#if !offer.ok && offer.why && !d.simulated && !(job?.state === 'running')}<div class="small dim why" data-testid={`fw-flash-why-${d.name}`}>{offer.why}</div>{/if}
                 {/if}
               </td>
             </tr>
@@ -198,11 +276,17 @@
       {/if}
     </div>
 
+    {#if flashing}
+      {@const fd = st.devices.find((x) => x.name === flashing)}
+      {#if fd}<FlashDialog {api} status={st} device={fd} onclose={() => (flashing = null)} onstarted={started} />{/if}
+    {/if}
+
     {#if device && guide}
       {@const g = methodGuide(st, device, guide)}
       <div class="grid">
         <div class="card" data-testid="fw-guide">
           <h3>Flashing {device.name} by hand</h3>
+          {#if device.flash_refusal && !device.simulated}<p class="small muted">Not from this page: {device.flash_refusal}</p>{/if}
           {#if device.methods.length > 1}
             <div class="seg" role="group" aria-label="Flash method">
               {#each device.methods as m (m.id)}
@@ -317,6 +401,15 @@
   }
   .steps li {
     margin-bottom: 6px;
+  }
+  .acts {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .why {
+    max-width: 28em;
+    margin-top: 4px;
   }
   .result .ok {
     color: color-mix(in srgb, var(--ok) var(--tone-ink), var(--text));

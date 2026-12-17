@@ -9,7 +9,7 @@
 import type { ApiClient } from '../../lib/api/client';
 import { asSetupError } from '../api';
 import { httpProblem } from './logic';
-import type { FirmwareImport, FirmwareStatus } from './types';
+import type { FirmwareImport, FirmwareStatus, FlashJob, FlashJobResult, FlashPlan } from './types';
 
 export const REQUEST_PATH = '/api/firmware/request';
 export const IMAGES_PATH = '/api/firmware/images';
@@ -20,6 +20,14 @@ export interface FirmwareApi {
   request(): Promise<Blob>;
   /** Upload an images zip: what `ks-fw import` stored and refused. */
   upload(file: Blob): Promise<FirmwareImport>;
+  /** `ks-fw flash --dry-run` for one device, run by the daemon. */
+  plan(device: string): Promise<FlashPlan>;
+  /** Flash one device as a job (answered once the tool runs). */
+  start(device: string, planHash: string): Promise<FlashJob>;
+  /** The job and its log from line `since` on. */
+  job(since: number): Promise<FlashJobResult>;
+  /** Cancel a job before its tool runs. */
+  cancel(jobId: string): Promise<FlashJob>;
 }
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -31,14 +39,34 @@ export class DaemonFirmwareApi implements FirmwareApi {
     private fetchFn: Fetch = (u, i) => fetch(u, i),
   ) {}
 
-  async status(): Promise<FirmwareStatus> {
+  private async send<T>(method: string, params: unknown): Promise<T> {
     // `setup.*` methods are not in `$lib/api/types`' `Methods`.
     const call = this.client.call.bind(this.client) as unknown as (m: string, p: unknown) => Promise<unknown>;
     try {
-      return (await call('setup.firmware.status', {})) as FirmwareStatus;
+      return (await call(method, params)) as T;
     } catch (e) {
       throw asSetupError(e);
     }
+  }
+
+  status(): Promise<FirmwareStatus> {
+    return this.send('setup.firmware.status', {});
+  }
+
+  plan(device: string): Promise<FlashPlan> {
+    return this.send('setup.flash.plan', { device });
+  }
+
+  start(device: string, planHash: string): Promise<FlashJob> {
+    return this.send('setup.flash.start', { device, plan_hash: planHash });
+  }
+
+  job(since: number): Promise<FlashJobResult> {
+    return this.send('setup.flash.job', { since });
+  }
+
+  cancel(jobId: string): Promise<FlashJob> {
+    return this.send('setup.flash.cancel', { job_id: jobId });
   }
 
   async request(): Promise<Blob> {
