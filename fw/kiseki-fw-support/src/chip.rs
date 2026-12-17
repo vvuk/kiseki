@@ -141,52 +141,11 @@ impl Family {
     }
 
     /// Timers this firmware uses itself, so no PWM output may take them for
-    /// hardware PWM: (timer number, what uses it).
+    /// hardware PWM: (timer number, what uses it). The table is
+    /// `kiseki_board::timers::reserved`, so the host can say it before a
+    /// build.
     pub fn reserved_timers(self) -> &'static [(u8, &'static str)] {
-        match self {
-            Family::G0 => &[
-                (2, "device tick and step timer"),
-                (
-                    4,
-                    "Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
-                ),
-                (
-                    16,
-                    "CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
-                ),
-            ],
-            Family::H7 => &[
-                (2, "device tick and step timer"),
-                (
-                    3,
-                    "Embassy time driver (`time-driver-tim3` from the chip feature)",
-                ),
-            ],
-            // The F103 has no 32-bit timer: the device tick is TIM2 (low
-            // half) cascaded into TIM3 (high half, clocked by TIM2's
-            // update through ITR1; `chip/f1.rs`).
-            Family::F1 => &[
-                (1, "driver line on PA12 (TIM1_ETR resync, `socket_bus_f1`)"),
-                (2, "device tick, low 16 bits"),
-                (3, "device tick, high 16 bits (slave of TIM2)"),
-                (
-                    4,
-                    "Embassy time driver (`time-driver-tim4` from the chip feature)",
-                ),
-            ],
-            // TIM1 and TIM8: the only timers with requests on DMA2, the
-            // DMA whose ports reach the GPIO ports (`socket_bus_f4.rs`).
-            // Reserved in every F4 image, as TIM1 on the F1.
-            Family::F4 => &[
-                (1, "driver lines' transmit pacing (`socket_bus_f4`)"),
-                (2, "device tick (32-bit)"),
-                (
-                    3,
-                    "Embassy time driver (`time-driver-tim3` from the chip feature)",
-                ),
-                (8, "driver lines' receive sampling (`socket_bus_f4`)"),
-            ],
-        }
+        kiseki_board::timers::reserved(self.table())
     }
 
     /// `cfg(chip_family = "...")` value and source file name.

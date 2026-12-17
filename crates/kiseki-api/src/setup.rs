@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 pub const MAX_FILE: usize = 512 * 1024;
 
 /// The `setup.*` method names, in the hello after [`crate::METHODS`].
-pub const METHODS: [&str; 12] = [
+pub const METHODS: [&str; 14] = [
     "setup.state",
     "setup.files",
     "setup.read",
@@ -37,6 +37,8 @@ pub const METHODS: [&str; 12] = [
     "setup.schema",
     "setup.board_resources",
     "setup.firmware.status",
+    "setup.chips",
+    "setup.chip_pins",
 ];
 
 /// One `setup.*` request.
@@ -76,6 +78,12 @@ pub enum SetupCall {
     /// [`crate::setup_firmware::FirmwareStatus`]: per device of the config
     /// on disk, the firmware it needs and what it runs.
     FirmwareStatus,
+    /// `setup.chips` -> [`crate::setup_board::ChipsResult`]: the chips a
+    /// firmware is built for (the board editor's MCU picker).
+    Chips,
+    /// `setup.chip_pins` -> [`crate::setup_board::ChipPins`]: what
+    /// Kiseki's tables know of a chip's pins.
+    ChipPins(crate::setup_board::ChipPinsParams),
 }
 
 impl SetupCall {
@@ -94,13 +102,15 @@ impl SetupCall {
             Self::Schema(_) => "setup.schema",
             Self::BoardResources(_) => "setup.board_resources",
             Self::FirmwareStatus => "setup.firmware.status",
+            Self::Chips => "setup.chips",
+            Self::ChipPins(_) => "setup.chip_pins",
         }
     }
 
     /// The parameters as JSON.
     pub fn params(&self) -> Value {
         let v = match self {
-            Self::State | Self::Files | Self::FirmwareStatus => {
+            Self::State | Self::Files | Self::FirmwareStatus | Self::Chips => {
                 Ok(Value::Object(serde_json::Map::new()))
             }
             Self::Read(p) => serde_json::to_value(p),
@@ -112,6 +122,7 @@ impl SetupCall {
             Self::Edit(p) => serde_json::to_value(p),
             Self::Schema(p) => serde_json::to_value(p),
             Self::BoardResources(p) => serde_json::to_value(p),
+            Self::ChipPins(p) => serde_json::to_value(p),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
     }
@@ -136,6 +147,8 @@ impl SetupCall {
             "setup.schema" => p(method, params).map(Self::Schema),
             "setup.board_resources" => p(method, params).map(Self::BoardResources),
             "setup.firmware.status" => Ok(Self::FirmwareStatus),
+            "setup.chips" => Ok(Self::Chips),
+            "setup.chip_pins" => p(method, params).map(Self::ChipPins),
             _ => return None,
         };
         Some(c)
@@ -348,6 +361,9 @@ pub struct ValidateSummary {
     pub axes: Vec<String>,
     /// The heaters.
     pub heaters: Vec<String>,
+    /// A board file's own facts (`setup.validate` of a `board:<id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<crate::setup_board::BoardSummary>,
 }
 
 /// `setup.validate`'s result.
@@ -618,6 +634,7 @@ mod tests {
                 "setup.edit" => json!({"text": "a 1", "edits": []}),
                 "setup.schema" => json!({"kind": "board"}),
                 "setup.board_resources" => json!({"board": "btt-skr-mini-e3-v3.0"}),
+                "setup.chip_pins" => json!({"chip": "RP2040"}),
                 _ => json!({}),
             };
             let c = SetupCall::parse(m, params).unwrap().unwrap();

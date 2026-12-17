@@ -400,10 +400,17 @@ fn mcu_rules() {
         )),
         "needs `offset=`"
     ));
-    assert!(has(
-        &errors(&MINI.replace("bootloader \"sd-card\" offset=0x2000", "")),
-        "`mcu` needs `bootloader`"
-    ));
+    let e = errors(&MINI.replace("bootloader \"sd-card\" offset=0x2000", ""));
+    let d = e
+        .iter()
+        .find(|d| d.message == "`mcu` needs `bootloader`")
+        .unwrap();
+    // The help says what each answer means (a blank board leaves it out).
+    let h = d.help.as_deref().unwrap();
+    assert!(
+        h.contains("as the board ships") && h.contains("overwrites"),
+        "{h}"
+    );
     let b = load_text(&MINI.replace(
         "bootloader \"sd-card\" offset=0x2000",
         "bootloader \"none\"",
@@ -2267,4 +2274,76 @@ fn pin_names_must_fit_the_chip() {
         "{e:?}"
     );
     assert!(Board::load(boards_dir().join("btt-eddy-usb.board.kdl")).is_ok());
+}
+
+/// A timer channel the pin has but the firmware keeps for itself (G0B1:
+/// TIM2 the device tick, TIM16 the CAN entropy source) loads with a
+/// warning; a channel the firmware drives loads clean.
+#[test]
+fn firmware_reserved_timer_channels_warn() {
+    let with = |extra: &str| {
+        load_text(&MINI.replace("pwm-output \"FAN0\" pin=\"PC6\" active-low=#false", extra))
+            .unwrap()
+    };
+    let b = with("pwm-output \"FAN0\" pin=\"PA0\" active-low=#false pwm=\"TIM2_CH1\"");
+    assert_eq!(b.warnings.len(), 1, "{:?}", b.warnings);
+    let w = &b.warnings[0];
+    assert!(
+        w.message
+            .contains("pwm-output `FAN0`: TIM2_CH1: TIM2 is the firmware's device tick"),
+        "{w:?}"
+    );
+    assert!(w.location.is_some());
+    let h = b.hash();
+    // The warning is not part of the board: the hash is the one without it.
+    assert_eq!(
+        h,
+        with("pwm-output \"FAN0\" pin=\"PA0\" active-low=#false pwm=\"TIM2_CH1\"").hash()
+    );
+    assert!(
+        with("pwm-output \"FAN0\" pin=\"PC6\" active-low=#false pwm=\"TIM3_CH1\"")
+            .warnings
+            .is_empty()
+    );
+    let b = with(
+        "pwm-output \"FAN0\" pin=\"PC6\" active-low=#false\nneopixel \"RGB\" pin=\"PB8\" timer=\"TIM16_CH1\"",
+    );
+    assert!(
+        has(
+            &b.warnings,
+            "neopixel `RGB`: TIM16_CH1: the firmware does not drive the LED line from it: TIM16 is the firmware's CAN nonce entropy"
+        ),
+        "{:?}",
+        b.warnings
+    );
+    let b = with(
+        "pwm-output \"FAN0\" pin=\"PC6\" active-low=#false\nneopixel \"RGB\" pin=\"PB9\" timer=\"TIM17_CH1\"",
+    );
+    assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+}
+
+/// The chip select of an on-board SPI device (eeprom, sd-card,
+/// accelerometer, rtd) is a pin use: listed by `pin_map`, and a clash
+/// with another use is the pin-conflict error naming `<name> cs`.
+#[test]
+fn device_chip_selects_are_pin_uses() {
+    let bus = "spi-bus \"SPI1-BUS\" peripheral=\"SPI1\" sck=\"PA5\" miso=\"PA6\" mosi=\"PA7\"";
+    for dev in [
+        "eeprom \"DEV\" kind=\"at25\"",
+        "sd-card \"DEV\"",
+        "accelerometer \"DEV\" kind=\"adxl345\"",
+        "rtd \"DEV\" kind=\"max31865\"",
+    ] {
+        let text = |cs: &str| format!("{MINI}\n{bus}\n{dev} spi-bus=\"SPI1-BUS\" cs=\"{cs}\"\n");
+        let b = load_text(&text("PA4")).unwrap_or_else(|e| panic!("{dev}: {e:?}"));
+        let pa4 = b
+            .pin_map()
+            .into_iter()
+            .find(|p| p.pin.as_str() == "PA4")
+            .unwrap();
+        assert_eq!(pa4.users, ["DEV cs"], "{dev}");
+        let e = errors(&text("PC8"));
+        assert!(has(&e, "MCU pin PC8 is used by"), "{dev}: {e:?}");
+        assert!(has(&e, "DEV cs"), "{dev}: {e:?}");
+    }
 }

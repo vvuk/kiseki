@@ -953,6 +953,7 @@ impl Setup {
                             }],
                             axes: Vec::new(),
                             heaters: Vec::new(),
+                            board: Some(crate::setup_board::board_summary(&b)),
                         }),
                     }),
                     Err(e) => Ok(ValidateResult {
@@ -1224,6 +1225,8 @@ impl Setup {
                 self,
                 &crate::setup_firmware::Observed::default(),
             )),
+            SetupCall::Chips => to_value(&crate::setup_board::chips()),
+            SetupCall::ChipPins(p) => to_value(&crate::setup_board::chip_pins(&p.chip)?),
         }
     }
 }
@@ -1440,6 +1443,7 @@ fn summary(c: &PrinterConfig) -> ValidateSummary {
             .collect(),
         axes: c.axes.iter().map(|a| a.axis.name().to_string()).collect(),
         heaters: c.heaters.iter().map(|h| h.name.clone()).collect(),
+        board: None,
     }
 }
 

@@ -46,6 +46,7 @@ pub mod oneshot;
 pub mod replay;
 pub mod server;
 pub mod setup;
+pub mod setup_board;
 pub mod setup_firmware;
 pub mod setup_schema;
 

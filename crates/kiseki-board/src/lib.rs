@@ -238,6 +238,8 @@ impl Board {
         )?;
         let mut b = build(id, items, search_path)?;
         b.warnings = warnings;
+        let fw = firmware_timer_warnings(&b);
+        b.warnings.extend(fw);
         Ok(b)
     }
 
@@ -781,6 +783,227 @@ fn collect_pin_names(v: &serde_json::Value, out: &mut Vec<Pin>) {
     }
 }
 
+impl Board {
+    /// The origin of node `t` named `n` (the file's start when unknown).
+    fn origin_of(&self, t: &'static str, n: &str) -> Origin {
+        self.origins
+            .get(&(t, n.to_string()))
+            .cloned()
+            .unwrap_or(Origin {
+                file: PathBuf::new(),
+                line: 0,
+                column: 0,
+            })
+    }
+
+    /// Every on-board use of each MCU pin, with where it is written: SWD,
+    /// each link's pins, each bus's pins, each resource's pins. Header
+    /// pins are aliases, not uses. The board's pin-conflict check reads it.
+    fn pin_uses(&self) -> BTreeMap<Pin, Vec<(String, Origin)>> {
+        let o = |t: &'static str, n: &str| self.origin_of(t, n);
+        let mut users: BTreeMap<Pin, Vec<(String, Origin)>> = BTreeMap::new();
+        let mut add = |pin: &Pin, who: String, orig: Origin| {
+            users.entry(pin.clone()).or_default().push((who, orig));
+        };
+        if let Some(s) = &self.mcu.swd {
+            add(&s.swdio, "mcu swdio".into(), o("mcu", ""));
+            add(&s.swclk, "mcu swclk".into(), o("mcu", ""));
+        }
+        for l in &self.links {
+            let lo = o("link", &l.name);
+            let n = &l.name;
+            match &l.kind {
+                LinkKind::Usb { dp, dm } => {
+                    add(dp, format!("link `{n}` dp"), lo.clone());
+                    add(dm, format!("link `{n}` dm"), lo);
+                }
+                LinkKind::Can { rx, tx, .. } => {
+                    add(rx, format!("link `{n}` rx"), lo.clone());
+                    add(tx, format!("link `{n}` tx"), lo);
+                }
+                LinkKind::Uart(u) => {
+                    for (p, w) in [(&u.tx, "tx"), (&u.rx, "rx")] {
+                        if let Some(p) = p {
+                            add(p, format!("link `{n}` {w}"), lo.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for bus in &self.buses {
+            let ty = bus.kind.node_type();
+            let bo = o(ty, &bus.name);
+            let n = &bus.name;
+            let pins: Vec<(&Pin, &str)> = match &bus.kind {
+                BusKind::Uart { pins, .. } => [(&pins.tx, "tx"), (&pins.rx, "rx")]
+                    .into_iter()
+                    .filter_map(|(p, w)| p.as_ref().map(|p| (p, w)))
+                    .collect(),
+                BusKind::Spi {
+                    sck, miso, mosi, ..
+                } => vec![(sck, "sck"), (miso, "miso"), (mosi, "mosi")],
+                BusKind::I2c { scl, sda, .. } => vec![(scl, "scl"), (sda, "sda")],
+            };
+            for (p, w) in pins {
+                add(p, format!("{ty} `{n}` {w}"), bo.clone());
+            }
+        }
+        for r in &self.resources {
+            let ro = o(r.kind.node_type(), &r.name);
+            let n = &r.name;
+            match &r.kind {
+                ResourceKind::Stepper(s) => {
+                    add(&s.step.pin, format!("{n}.step"), ro.clone());
+                    add(&s.dir.pin, format!("{n}.dir"), ro.clone());
+                    add(&s.enable.pin, format!("{n}.enable"), ro.clone());
+                    if let Some(p) = s.driver.as_ref().and_then(|d| d.comm_pin.as_ref()) {
+                        add(p, format!("{n}.comm"), ro.clone());
+                    }
+                    if let Some(p) = s
+                        .driver
+                        .as_ref()
+                        .and_then(|d| d.spi.as_ref())
+                        .and_then(|s| s.cs.as_ref())
+                    {
+                        add(p, format!("{n} cs"), ro.clone());
+                    }
+                    if let Some(d) = s.driver.as_ref().and_then(|d| d.diag.as_ref()) {
+                        add(&d.pin, format!("{n}.diag"), ro);
+                    }
+                }
+                ResourceKind::Eeprom(d)
+                | ResourceKind::SdCard(d)
+                | ResourceKind::Accelerometer(d)
+                | ResourceKind::Rtd(d) => {
+                    if let DeviceBus::Spi { cs, .. } = &d.bus {
+                        add(cs, format!("{n} cs"), ro);
+                    }
+                }
+                ResourceKind::Header(_) => {}
+                k => {
+                    if let Some(p) = k.pin() {
+                        add(p, n.clone(), ro);
+                    }
+                }
+            }
+        }
+        users
+    }
+
+    /// Each MCU pin the board names, with its users (as the pin-conflict
+    /// check names them: `X.step`, `link `usb` dp`, `HE0`) and the header
+    /// pins that are aliases of it (`EXP1.3`), in pin order.
+    pub fn pin_map(&self) -> Vec<PinUsers> {
+        let mut m: BTreeMap<Pin, PinUsers> = BTreeMap::new();
+        for (pin, us) in self.pin_uses() {
+            m.insert(
+                pin.clone(),
+                PinUsers {
+                    pin,
+                    users: us.into_iter().map(|(w, _)| w).collect(),
+                    aliases: Vec::new(),
+                },
+            );
+        }
+        for r in &self.resources {
+            if let ResourceKind::Header(h) = &r.kind {
+                for p in &h.pins {
+                    if let HeaderPinKind::Signal { pin, .. } = &p.kind {
+                        m.entry(pin.clone())
+                            .or_insert_with(|| PinUsers {
+                                pin: pin.clone(),
+                                users: Vec::new(),
+                                aliases: Vec::new(),
+                            })
+                            .aliases
+                            .push(format!("{}.{}", r.name, p.number));
+                    }
+                }
+            }
+        }
+        m.into_values().collect()
+    }
+}
+
+/// One MCU pin of a board and who uses it ([`Board::pin_map`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinUsers {
+    /// The MCU pin.
+    pub pin: Pin,
+    /// Its on-board users; more than one is a conflict unless all are
+    /// links or a `jumper` or `shared` names the pin. The check accepts
+    /// every user of such a pin, not only the two the declaration joins.
+    pub users: Vec<String>,
+    /// Header pins wired to it (`EXP1.3`).
+    pub aliases: Vec<String>,
+}
+
+/// Warnings for timer channels the board names that exist on the pin but
+/// that the firmware does not drive for that use with its default build
+/// options (`timers::pwm_refusal`, `timers::led_refusal`: TIM2 is the
+/// device tick, ...). Not errors: the channel is a fact of the chip, and a
+/// build option can leave it unused (`hardware-pwm "off"`, `neopixel
+/// "off"`). Channels the chip table refuses are errors of [`validate`].
+fn firmware_timer_warnings(b: &Board) -> Vec<Diagnostic> {
+    let chip = b.mcu.chip.as_str();
+    let mut out = Vec::new();
+    for r in &b.resources {
+        match &r.kind {
+            ResourceKind::PwmOutput(f) => {
+                let Some(p) = f.pwm.as_ref().filter(|p| !p.slice) else {
+                    continue;
+                };
+                let Ok(af) = timers::resolve(chip, f.pin.as_str(), p.timer, p.channel) else {
+                    continue;
+                };
+                let c = timers::TimerChannel {
+                    timer: p.timer,
+                    channel: p.channel,
+                    af,
+                    n: false,
+                };
+                if let Some(why) = timers::pwm_refusal(chip, &c) {
+                    out.push(b.origin_of("pwm-output", &r.name).diag(
+                        format!(
+                            "pwm-output `{}`: {}: {why}; the firmware build refuses this `pwm=` unless it is built with `hardware-pwm \"off\"`",
+                            r.name,
+                            c.name()
+                        ),
+                        Some("choose another timer channel of the pin, or leave `pwm=` out (software PWM)".into()),
+                    ));
+                }
+            }
+            ResourceKind::Neopixel {
+                pin,
+                timer: Some(t),
+            } => {
+                let Ok(af) = timers::resolve_output(chip, pin.as_str(), t.timer, t.channel, t.n)
+                else {
+                    continue;
+                };
+                let c = timers::TimerChannel {
+                    timer: t.timer,
+                    channel: t.channel,
+                    af,
+                    n: t.n,
+                };
+                if let Some(why) = timers::led_refusal(chip, &c) {
+                    out.push(b.origin_of("neopixel", &r.name).diag(
+                        format!(
+                            "neopixel `{}`: {}: the firmware does not drive the LED line from it: {why}",
+                            r.name,
+                            c.name()
+                        ),
+                        Some("choose another timer output of the pin, or build without the chain (`neopixel \"off\"`)".into()),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     let o = |t: &'static str, n: &str| -> Origin {
         b.origins
@@ -1126,94 +1349,9 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     }
 
     // Pin conflicts. Header pins are aliases and never conflict.
-    let mut users: BTreeMap<Pin, Vec<(String, Origin)>> = BTreeMap::new();
-    let mut add = |pin: &Pin, who: String, orig: Origin| {
-        users.entry(pin.clone()).or_default().push((who, orig));
-    };
+    let users = b.pin_uses();
     // Links may overlap each other: an image is built with exactly one.
     let is_link = |w: &str| w.starts_with("link `");
-    if let Some(s) = &b.mcu.swd {
-        add(&s.swdio, "mcu swdio".into(), o("mcu", ""));
-        add(&s.swclk, "mcu swclk".into(), o("mcu", ""));
-    }
-    for l in &b.links {
-        let lo = o("link", &l.name);
-        let n = &l.name;
-        match &l.kind {
-            LinkKind::Usb { dp, dm } => {
-                add(dp, format!("link `{n}` dp"), lo.clone());
-                add(dm, format!("link `{n}` dm"), lo);
-            }
-            LinkKind::Can { rx, tx, .. } => {
-                add(rx, format!("link `{n}` rx"), lo.clone());
-                add(tx, format!("link `{n}` tx"), lo);
-            }
-            LinkKind::Uart(u) => {
-                for (p, w) in [(&u.tx, "tx"), (&u.rx, "rx")] {
-                    if let Some(p) = p {
-                        add(p, format!("link `{n}` {w}"), lo.clone());
-                    }
-                }
-            }
-        }
-    }
-    for bus in &b.buses {
-        let ty = bus.kind.node_type();
-        let bo = o(ty, &bus.name);
-        let n = &bus.name;
-        let pins: Vec<(&Pin, &str)> = match &bus.kind {
-            BusKind::Uart { pins, .. } => [(&pins.tx, "tx"), (&pins.rx, "rx")]
-                .into_iter()
-                .filter_map(|(p, w)| p.as_ref().map(|p| (p, w)))
-                .collect(),
-            BusKind::Spi {
-                sck, miso, mosi, ..
-            } => vec![(sck, "sck"), (miso, "miso"), (mosi, "mosi")],
-            BusKind::I2c { scl, sda, .. } => vec![(scl, "scl"), (sda, "sda")],
-        };
-        for (p, w) in pins {
-            add(p, format!("{ty} `{n}` {w}"), bo.clone());
-        }
-    }
-    for r in &b.resources {
-        let ro = o(r.kind.node_type(), &r.name);
-        let n = &r.name;
-        match &r.kind {
-            ResourceKind::Stepper(s) => {
-                add(&s.step.pin, format!("{n}.step"), ro.clone());
-                add(&s.dir.pin, format!("{n}.dir"), ro.clone());
-                add(&s.enable.pin, format!("{n}.enable"), ro.clone());
-                if let Some(p) = s.driver.as_ref().and_then(|d| d.comm_pin.as_ref()) {
-                    add(p, format!("{n}.comm"), ro.clone());
-                }
-                if let Some(p) = s
-                    .driver
-                    .as_ref()
-                    .and_then(|d| d.spi.as_ref())
-                    .and_then(|s| s.cs.as_ref())
-                {
-                    add(p, format!("{n} cs"), ro.clone());
-                }
-                if let Some(d) = s.driver.as_ref().and_then(|d| d.diag.as_ref()) {
-                    add(&d.pin, format!("{n}.diag"), ro);
-                }
-            }
-            ResourceKind::Eeprom(d)
-            | ResourceKind::SdCard(d)
-            | ResourceKind::Accelerometer(d)
-            | ResourceKind::Rtd(d) => {
-                if let DeviceBus::Spi { cs, .. } = &d.bus {
-                    add(cs, format!("{n} cs"), ro);
-                }
-            }
-            ResourceKind::Header(_) => {}
-            k => {
-                if let Some(p) = k.pin() {
-                    add(p, n.clone(), ro);
-                }
-            }
-        }
-    }
     for (pin, us) in users {
         let all_links = us.iter().all(|(w, _)| is_link(w));
         if us.len() > 1 && !all_links && !declared.contains(&pin) {

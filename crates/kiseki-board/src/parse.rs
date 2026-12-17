@@ -529,7 +529,9 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
         ctx.err_help(
             node.span().offset(),
             "`mcu` needs `bootloader`",
-            Some("`bootloader \"none\"` or `bootloader \"<kind>\" offset=0x2000`"),
+            Some(
+                "as the board ships: `bootloader \"<kind>\" offset=0x2000` when a bootloader (Katapult, the vendor's) stays at the flash start and the image goes after it; `bootloader \"none\"` when the image starts at the flash start (written by a debug probe, it overwrites any bootloader there)",
+            ),
         );
     }
     Some(Mcu {

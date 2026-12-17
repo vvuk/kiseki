@@ -42,6 +42,7 @@ mod panic_hook;
 mod replay;
 mod resonance;
 mod setup;
+mod setup_board;
 mod setup_firmware;
 mod setup_schema;
 mod shutdown_host_lost;

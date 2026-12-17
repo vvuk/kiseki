@@ -13,8 +13,18 @@
 //! Add pins from the same datasheet table when a board needs them.
 //!
 //! Whether the firmware can use a timer at all (TIM2 is the device tick,
-//! TIM4 Embassy's time driver on the G0B1, ...) is firmware knowledge and checked by
-//! the firmware build (`kiseki_fw_support::tables::hw_pwm`), not here.
+//! TIM4 Embassy's time driver on the G0B1, ...) is firmware knowledge. Its
+//! rules are kept here too ([`reserved`], [`pwm_timer`], [`LED_TIMERS`],
+//! [`pwm_refusal`], [`led_refusal`]) so that the host can say it before a
+//! build: the firmware build reads [`reserved`] and
+//! [`PRECISE_DMA_TIMERS`] (`kiseki_fw_support::chip::Family::reserved_timers`),
+//! and a test in `kiseki-fw-support` runs its own checks
+//! (`tables::hw_pwm`, `tables::neopixel`) on every channel to pin the rest.
+//! The board check only warns about such a channel: the channel is a fact
+//! of the chip, and a build option (`hardware-pwm "off"`, `neopixel
+//! "off"`) can leave it unused.
+
+use crate::build_target::ChipFamily;
 
 /// One timer output channel of a pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,5 +291,225 @@ pub fn resolve_output(
             "pin {pin} has no {want}; its timer channels: {} ({src})",
             names.join(", ")
         ))
+    }
+}
+
+/// Timers the firmware of a chip family uses itself, so no `pwm-output`
+/// may take one for hardware PWM and no LED chain for its waveform:
+/// (timer number, what uses it). The firmware build reads this table.
+pub fn reserved(family: ChipFamily) -> &'static [(u8, &'static str)] {
+    match family {
+        ChipFamily::G0 => &[
+            (2, "device tick and step timer"),
+            (
+                4,
+                "Embassy time driver (`time-driver-tim4` from the chip feature; shares the `TIM3_TIM4` vector with TIM3)",
+            ),
+            (
+                16,
+                "CAN nonce entropy source (LSI capture at boot, `entropy.rs`)",
+            ),
+        ],
+        ChipFamily::H7 => &[
+            (2, "device tick and step timer"),
+            (
+                3,
+                "Embassy time driver (`time-driver-tim3` from the chip feature)",
+            ),
+        ],
+        // The F103 has no 32-bit timer: the device tick is TIM2 (low
+        // half) cascaded into TIM3 (high half, clocked by TIM2's update
+        // through ITR1; `chip/f1.rs`).
+        ChipFamily::F1 => &[
+            (1, "driver line on PA12 (TIM1_ETR resync, `socket_bus_f1`)"),
+            (2, "device tick, low 16 bits"),
+            (3, "device tick, high 16 bits (slave of TIM2)"),
+            (
+                4,
+                "Embassy time driver (`time-driver-tim4` from the chip feature)",
+            ),
+        ],
+        // TIM1 and TIM8: the only timers with requests on DMA2, the DMA
+        // whose ports reach the GPIO ports (`socket_bus_f4.rs`). Reserved
+        // in every F4 image, as TIM1 on the F1.
+        ChipFamily::F4 => &[
+            (1, "driver lines' transmit pacing (`socket_bus_f4`)"),
+            (2, "device tick (32-bit)"),
+            (
+                3,
+                "Embassy time driver (`time-driver-tim3` from the chip feature)",
+            ),
+            (8, "driver lines' receive sampling (`socket_bus_f4`)"),
+        ],
+        ChipFamily::Rp2040 => &[],
+    }
+}
+
+/// The timers a `step-output "precise-dma"` image takes (STM32H7): added
+/// to the family's reserved timers, so no `pwm=` or LED chain may claim
+/// them.
+pub const PRECISE_DMA_TIMERS: [(u8, &str); 2] = [
+    (
+        5,
+        "precise-dma step pacing timer (`step-output \"precise-dma\"`)",
+    ),
+    (
+        8,
+        "precise-dma dead-man gate (`step-output \"precise-dma\"`)",
+    ),
+];
+
+/// The timers the firmware drives for hardware PWM, with their channel
+/// count: the 16-bit TIM3 and TIM4 (4), TIM1 and TIM8 (4), TIM15 (2),
+/// TIM16 and TIM17 (1). `None`: not one it drives (TIM2 and TIM5, the
+/// 32-bit timers, among them).
+pub fn pwm_timer(timer: u8) -> Option<u8> {
+    match timer {
+        1 | 3 | 4 | 8 => Some(4),
+        15 => Some(2),
+        16 | 17 => Some(1),
+        _ => None,
+    }
+}
+
+/// The timers the addressable LED driver can make its waveform with (main
+/// output enable and an update DMA request): TIM1, TIM16, TIM17. Only the
+/// STM32G0 firmware has the driver.
+pub const LED_TIMERS: [u8; 3] = [1, 16, 17];
+
+/// Why the firmware build refuses `c` as the hardware PWM channel of a
+/// `pwm-output` on `chip` with the default build options; `None`: it
+/// builds it. A build option can change this: `hardware-pwm "off"` makes
+/// every output software PWM (no refusal), `step-output "precise-dma"`
+/// takes more timers ([`reserved_when`]).
+pub fn pwm_refusal(chip: &str, c: &TimerChannel) -> Option<String> {
+    let family = ChipFamily::of_chip(chip)?;
+    if c.n {
+        return Some(
+            "a complementary output: a `pwm-output` never takes one (a `neopixel` line may)".into(),
+        );
+    }
+    match family {
+        ChipFamily::Rp2040 => {
+            return Some("an RP2040 has PWM slice channels, not timer channels".into());
+        }
+        ChipFamily::F1 => {
+            return Some(
+                "hardware PWM is not built for the STM32F103: every PWM output runs software PWM"
+                    .into(),
+            );
+        }
+        _ => {}
+    }
+    if let Some((_, what)) = reserved(family).iter().find(|(t, _)| *t == c.timer) {
+        return Some(format!("TIM{} is the firmware's {what}", c.timer));
+    }
+    match pwm_timer(c.timer) {
+        None => Some(format!(
+            "TIM{} is not a timer the firmware drives for PWM (TIM1, TIM3, TIM4, TIM8, TIM15, TIM16, TIM17)",
+            c.timer
+        )),
+        Some(n) if c.channel == 0 || c.channel > n => {
+            Some(format!("TIM{} has no channel {}", c.timer, c.channel))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Why the firmware build cannot drive an addressable LED line (`neopixel
+/// ... timer=`) from `c` on `chip` with the default build options; `None`:
+/// it can (as long as no hardware PWM output runs on the same timer).
+pub fn led_refusal(chip: &str, c: &TimerChannel) -> Option<String> {
+    let family = ChipFamily::of_chip(chip)?;
+    match family {
+        ChipFamily::G0 => {}
+        ChipFamily::Rp2040 => {
+            return Some("an RP2040 drives LEDs from PIO on any GPIO: no `timer=`".into());
+        }
+        _ => {
+            return Some(
+                "addressable LEDs are not built for this chip family yet (the pin stays low)"
+                    .into(),
+            );
+        }
+    }
+    if let Some((_, what)) = reserved(family).iter().find(|(t, _)| *t == c.timer) {
+        return Some(format!("TIM{} is the firmware's {what}", c.timer));
+    }
+    if !LED_TIMERS.contains(&c.timer) {
+        return Some(format!(
+            "the LED driver needs TIM1, TIM16 or TIM17, not TIM{}",
+            c.timer
+        ));
+    }
+    match pwm_timer(c.timer) {
+        Some(n) if c.channel >= 1 && c.channel <= n => None,
+        _ => Some(format!("TIM{} has no channel {}", c.timer, c.channel)),
+    }
+}
+
+/// The build option under which the firmware of `chip` takes `timer` for
+/// itself besides [`reserved`] (`step-output "precise-dma"` on an H7), in
+/// words; `None`: no option does.
+pub fn reserved_when(chip: &str, timer: u8) -> Option<String> {
+    (ChipFamily::of_chip(chip)? == ChipFamily::H7)
+        .then(|| PRECISE_DMA_TIMERS.iter().find(|(t, _)| *t == timer))
+        .flatten()
+        .map(|(_, what)| format!("taken as the {what}"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod firmware_use_tests {
+    use super::*;
+
+    #[test]
+    fn g0_reserved_and_undriven_timers_are_refused() {
+        let chip = "STM32G0B1RE";
+        // TIM2 (device tick), TIM4 (time driver), TIM16 (entropy).
+        for (t, c, what) in [
+            (2, 1, "device tick"),
+            (4, 3, "time driver"),
+            (16, 1, "entropy"),
+        ] {
+            let e = pwm_refusal(chip, &ch(t, c, 0)).unwrap();
+            assert!(e.contains(what), "{e}");
+        }
+        assert_eq!(pwm_refusal(chip, &ch(3, 1, 1)), None);
+        assert_eq!(pwm_refusal(chip, &ch(15, 2, 5)), None);
+        assert!(
+            pwm_refusal(chip, &ch(17, 2, 2))
+                .unwrap()
+                .contains("no channel 2")
+        );
+        assert!(
+            pwm_refusal(chip, &chn(1, 2, 2))
+                .unwrap()
+                .contains("complementary")
+        );
+        // LEDs: TIM1 and TIM17 only (TIM16 is reserved).
+        assert_eq!(led_refusal(chip, &ch(17, 1, 2)), None);
+        assert_eq!(led_refusal(chip, &chn(1, 2, 2)), None);
+        assert!(
+            led_refusal(chip, &ch(16, 1, 2))
+                .unwrap()
+                .contains("entropy")
+        );
+        assert!(
+            led_refusal(chip, &ch(3, 1, 1))
+                .unwrap()
+                .contains("needs TIM1")
+        );
+        // H7: TIM4 drives PWM, no LED driver; precise-dma takes TIM5/TIM8.
+        assert_eq!(pwm_refusal("STM32H723ZE", &ch(4, 1, 2)), None);
+        assert!(led_refusal("STM32H723ZE", &ch(1, 1, 1)).is_some());
+        assert!(
+            reserved_when("STM32H723ZE", 8)
+                .unwrap()
+                .contains("precise-dma")
+        );
+        assert_eq!(reserved_when("STM32G0B1RE", 8), None);
+        // Not a family: nothing said.
+        assert_eq!(pwm_refusal("ATSAMD51", &ch(3, 1, 1)), None);
     }
 }

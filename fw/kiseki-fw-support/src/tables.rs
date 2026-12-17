@@ -3956,17 +3956,9 @@ pub fn precise_ring_words(
 }
 
 /// The timers a `step-output "precise-dma"` image takes (STM32H7): added to the family's
-/// reserved timers, so no `pwm=` or LED chain may claim them.
-pub const PRECISE_DMA_TIMERS: [(u8, &str); 2] = [
-    (
-        5,
-        "precise-dma step pacing timer (`step-output \"precise-dma\"`)",
-    ),
-    (
-        8,
-        "precise-dma dead-man gate (`step-output \"precise-dma\"`)",
-    ),
-];
+/// reserved timers, so no `pwm=` or LED chain may claim them
+/// (`kiseki_board::timers::PRECISE_DMA_TIMERS`).
+pub const PRECISE_DMA_TIMERS: [(u8, &str); 2] = kiseki_board::timers::PRECISE_DMA_TIMERS;
 
 /// `step-output "precise-dma"`: refuses a board whose hardware PWM
 /// channels or LED chain name a timer of [`PRECISE_DMA_TIMERS`] (the
@@ -5524,6 +5516,98 @@ mod tests {
         assert_eq!(stm32g0_tim_up_request(1), Some(25));
         assert_eq!(stm32g0_tim_up_request(17), Some(49));
         assert_eq!(stm32g0_tim_up_request(3), None);
+    }
+
+    /// The host's answer to "does the firmware drive this timer channel"
+    /// (`kiseki_board::timers::pwm_refusal`, `led_refusal`,
+    /// `reserved_when`: what `setup.chip_pins` and the board check's
+    /// warning say) is what this crate's own checks do, for every chip of
+    /// the build table and every timer channel, as `build.rs` calls them.
+    #[test]
+    fn host_timer_rules_agree_with_the_firmware_checks() {
+        use kiseki_board::build_target::BUILD_TARGETS;
+        use kiseki_board::timers::{
+            TimerChannel, led_refusal, pwm_refusal, pwm_timer, reserved_when,
+        };
+        for t in 0..=24u8 {
+            assert_eq!(TimerKind::of(t).map(|k| k.1), pwm_timer(t), "TIM{t}");
+        }
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let base = resources(&d, &[], None).unwrap();
+        let mut families = 0;
+        for row in BUILD_TARGETS {
+            let Some(family) = Family::of_chip(row.chip) else {
+                continue;
+            };
+            families += 1;
+            let chip = row.chip;
+            let reserved = family.reserved_timers();
+            // build.rs: the F1 builds software PWM only; the G0 drives LEDs.
+            let sw = family == Family::F1;
+            let g0 = family == Family::G0;
+            for timer in 1..=24u8 {
+                for channel in 1..=4u8 {
+                    let c = TimerChannel {
+                        timer,
+                        channel,
+                        af: 0,
+                        n: false,
+                    };
+                    let pwm_ok = |reserved: &[(u8, &str)]| {
+                        let mut r = base.clone();
+                        r.hw_pwm = vec![
+                            Some(PwmChannel {
+                                timer,
+                                channel,
+                                af: 0,
+                                hz: 100,
+                            }),
+                            None,
+                            None,
+                        ];
+                        hw_pwm(&mut r, reserved, sw).is_ok() && r.hw_pwm[0].is_some()
+                    };
+                    let host = pwm_refusal(chip, &c);
+                    assert_eq!(
+                        pwm_ok(reserved),
+                        host.is_none(),
+                        "{chip} {} {host:?}",
+                        c.name()
+                    );
+                    if family == Family::H7 {
+                        let mut more = reserved.to_vec();
+                        more.extend(PRECISE_DMA_TIMERS);
+                        assert_eq!(
+                            pwm_ok(&more),
+                            host.is_none() && reserved_when(chip, timer).is_none(),
+                            "{chip} {} with precise-dma",
+                            c.name()
+                        );
+                    }
+                    for n in [false, true] {
+                        let c = TimerChannel { n, ..c };
+                        let mut r = base.clone();
+                        r.hw_pwm = vec![None, None, None];
+                        r.neopixels = vec![Neopixel {
+                            name: "N".into(),
+                            pin: "PB9".into(),
+                            timer,
+                            channel,
+                            n,
+                            af: 0,
+                        }];
+                        let led_ok =
+                            neopixel(&mut r, reserved, g0, false).is_ok_and(|w| w.is_empty());
+                        let host = led_refusal(chip, &c);
+                        assert_eq!(led_ok, host.is_none(), "{chip} {} {host:?}", c.name());
+                    }
+                    // A `pwm-output` never takes a complementary output.
+                    assert!(pwm_refusal(chip, &TimerChannel { n: true, ..c }).is_some());
+                }
+            }
+        }
+        assert!(families >= 4);
     }
 
     #[test]
