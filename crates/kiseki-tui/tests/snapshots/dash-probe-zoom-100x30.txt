@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Probe ───────────────────────────────────────────────────────────────────────────────────────────╮
+│ probe       eddy (probes.eddy)                                                                   │
+│ calibration 51 points, 0.0–5.0 mm, RMS 0.0009 mm                                                 │
+│ session     #7 open                                                                              │
+│ reading     2.214 mm (3041220.5 Hz ± 2.1)                                                        │
+│                                                                                                  │
+│ Lower the nozzle until it touches the bed (`:` force-move z=-0.05, repeated), then a accepts it  │
+│ as Z = 0.                                                                                        │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│ off: A calibration session is open                                                               │
+│  e  start…   a  accept…   x  abort the session                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  e  start…   a  accept…   x  abort the session   Esc  back   :  command   1-7  tabs   ^\ ^\  stop  

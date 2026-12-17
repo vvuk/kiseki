@@ -1,0 +1,42 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1                                              STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
+╭ Bed mesh ──────────────────────────────────────────────────────────╮╭ Input shaper ───────────────────────────────────────── X · ←→ axis ╮
+│ No bed mesh held                                                   ││ in force  X none  Y none                                           │
+│ m measures it: the toolhead probes the config's mesh points and    ││ X: no measurement since the daemon started                         │
+│ the result is applied; until then moves are not corrected for the  ││                                                                    │
+│ bed's shape.                                                       ││ r measures this axis (about a minute, the toolhead shakes); k      │
+│ Whether the printer has a probe (K-898) or z-tilt (K-865) is not   ││ checks first and moves nothing.                                    │
+│ served: the daemon refuses what it cannot do, and says why.        ││ Whether the printer has an accelerometer is not served (K-898):    │
+│                                                                    ││ the daemon says.                                                   │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││                                                                    │
+│                                                                    ││ off: No result for X: measure it first                             │
+│                                                                    ││  ←→  axis   k  check   r  measure…   a  apply…                     │
+│                                                                    │╰────────────────────────────────────────────────────────────────────╯
+│ measure: X, Y, Z not homed: measuring needs X, Y and Z homed       │╭ Probe ─────────────────────────────────────────────────────────────╮
+│ level Z: X, Y, Z not homed: levelling needs X, Y and Z homed…      ││ probe       eddy (probes.eddy)                                     │
+│  m  measure…   l  level Z…   c  clear   h  home all                ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009 mm                   │
+╰────────────────────────────────────────────────────────────────────╯│ session     none                                                   │
+╭ Heater models ─────────────────────────────────────────────────────╮│                                                                    │
+│ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                       ││ e starts a session: the toolhead goes to the calibration X/Y (X    │
+│   ■ bed    bang-bang   41.2 / 40 °C  max 110                       ││ and Y homed).                                                      │
+│                                                                    ││                                                                    │
+│ h calibrates the picked heater: it heats to the target typed and   ││                                                                    │
+│ holds for several minutes; the result is the control "model" text  ││                                                                    │
+│ for its config. When a model was made is not served.               ││                                                                    │
+│                                                                    ││ start: X, Y not homed: the calibration needs X and Y homed         │
+│                                                                    ││ accept: No calibration session is open: e starts one               │
+│  ↑↓  heater   h  calibrate…                                        ││  e  start…   a  accept…                                            │
+╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
+  m  measure…   l  level Z…   c  clear   h  home all   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   ^\ ^\  stop           

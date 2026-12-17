@@ -385,6 +385,7 @@ fn dashboard_snapshots() {
         }
         cases.extend(dump::dash_variants(fx, th, t).unwrap());
         cases.extend(dump::stage2_variants(fx, th, t).unwrap());
+        cases.extend(dump::stage3_variants(fx, th, t).unwrap());
         for (name, s) in &cases {
             let b = dump::render(s, w, h, t);
             let got = dump::text(&b).join("\n") + "\n";
@@ -475,7 +476,9 @@ fn a_disabled_key_is_crossed_out() {
 fn odd_names_keep_the_layout() {
     let t = now();
     let fx = dump::fixture_dir();
-    for (name, s) in dump::stage2_variants(fx, Theme { colour: true }, t).unwrap() {
+    let mut all = dump::stage2_variants(fx, Theme { colour: true }, t).unwrap();
+    all.extend(dump::stage3_variants(fx, Theme { colour: true }, t).unwrap());
+    for (name, s) in all {
         for (w, h) in [(140u16, 42u16), (100, 30)] {
             let b = dump::render(&s, w, h, t);
             for y in 2..h - 1 {

@@ -136,6 +136,12 @@ fn run(dir: &Path) -> Result<usize, String> {
                 o.shot(&format!("s2-{name}-{w}x{h}-dark-{depth}"), &s, w, h, colour)?;
             }
         }
+        o.index += &format!("<h2>Calibrate tab (stage 3), colour: {depth}</h2>\n");
+        for (name, s) in dump::stage3_variants(fx, th, now)? {
+            for (w, h) in DASH_SIZES {
+                o.shot(&format!("s3-{name}-{w}x{h}-dark-{depth}"), &s, w, h, colour)?;
+            }
+        }
         o.index += &format!("<h2>Console tab, colour: {depth}</h2>\n");
         for f in Fixture::ALL {
             for (w, h) in SIZES {

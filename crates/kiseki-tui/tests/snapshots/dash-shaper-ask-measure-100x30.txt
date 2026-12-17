@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Bed mesh ────────── 9 × 9 · measured — (K-897) ╮╭ Input shaper ───────────────────── X · ←→ axis ╮
+│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ -0.056 ██████████ +0.150    ││ in force  X MZV 50.8 Hz  Y none                │
+│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                             ││ X: measured at 12m 14s on the daemon's clock,… │
+│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ range   0.206 mm            ││ ━ measured  ━ with the picked shaper  ┊ peak 5 │
+│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ highest +0.150 mm           ││ no plot data                                   │
+│ ▀▀▀▀▀▀▀▀◆▀▀▀▀▀▀▀▀▀ lowest  -0.056 mm           ││                                                │
+│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ mean    +0.018 mm           ││     shaper  freq Hz   left   worst  length   … │
+│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ points  9 × 9               ││   zv         53.1   8.1%   14.2%    9.4 ms  0… │
+│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ in force                    ││ ▸ mzv        50.8   1.6%    6.4%   14.7 ms  0… │
+│ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                             ││   zvd        55.0   0.9%    3.1%   18.2 ms  0… │
+│                                                ││ Measure the X axis's resonances? The toolhead  │
+│                                                ││ shakes along X for about a minute; keep clear  │
+│ X 120.0  Y 120.0  -0.050 mm                    ││ of it. x or Ctrl-C stops it.                   │
+│ X 10.0 → 230.0 · Y 10.0 (bottom) → 230.0       ││  y  measure X                                  │
+│  ←→↑↓  point   m  measure…   l  level Z…       ││  n  or any other key: keep still               │
+│  c  clear                                      ││ withdrawn in 10 s                              │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭ Heater models ─────────────────────────────────╮╭ Probe ─────────────────────────────────────────╮
+│ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260   ││ probe       eddy (probes.eddy)                 │
+│   ■ bed    bang-bang   41.2 / 40 °C  max 110   ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009… │
+│                                                ││ session     none                               │
+│ h calibrates the picked heater: it heats to    ││                                                │
+│ the target typed and holds for several         ││ e starts a session: the toolhead goes to the   │
+│ minutes; the result is the control "model"     ││ off: No calibration session is open: e starts  │
+│ text for its config. When a model was made is  ││ one                                            │
+│  ↑↓  heater   h  calibrate…                    ││  e  start…   a  accept…                        │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+  y  measure X   any other key  keep still   ^\ ^\  stop                                            

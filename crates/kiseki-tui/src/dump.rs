@@ -519,7 +519,22 @@ pub(crate) fn stage2(v: &mut serde_json::Value, f: DashFixture) {
 
 /// The Dashboard screen of a fixture at `now`.
 pub fn dash(f: DashFixture, dir: &Path, theme: Theme, now: Instant) -> Result<Screen, String> {
-    let c = capture_edit(dir, f.file(), |v| stage2(v, f))?;
+    dash_with(f, dir, theme, now, &|_| {})
+}
+
+/// [`dash`] with the objects edited by `edit` (`v["get"]["objects"]`)
+/// after the stage 2 edits.
+pub fn dash_with(
+    f: DashFixture,
+    dir: &Path,
+    theme: Theme,
+    now: Instant,
+    edit: &dyn Fn(&mut serde_json::Value),
+) -> Result<Screen, String> {
+    let c = capture_edit(dir, f.file(), |v| {
+        stage2(v, f);
+        edit(&mut v["get"]["objects"]);
+    })?;
     let mut s = Screen::new("ender3-skr-mini-test-fixture", theme, Tab::Dashboard);
     s.daemon = Some("0.1.0".into());
     s.session = Session::Up;
@@ -826,5 +841,263 @@ pub fn stage2_variants(
         f.paste("40");
     }
     v.push(("fans-field".into(), s));
+    Ok(v)
+}
+
+/// A bed mesh of `nx` x `ny` points over 220 x 220 mm, a gentle bowl with
+/// a tilt (values in mm), as the `mesh` object's `mesh` holds it.
+pub fn fixture_mesh(nx: usize, ny: usize) -> serde_json::Value {
+    let z: Vec<Vec<f64>> = (0..ny)
+        .map(|j| {
+            (0..nx)
+                .map(|i| {
+                    let u = if nx > 1 {
+                        i as f64 / (nx - 1) as f64
+                    } else {
+                        0.5
+                    };
+                    let w = if ny > 1 {
+                        j as f64 / (ny - 1) as f64
+                    } else {
+                        0.5
+                    };
+                    let v = 0.08 * ((u - 0.5).powi(2) + (w - 0.45).powi(2)) * 4.0 - 0.05
+                        + 0.04 * (u - 0.5)
+                        + 0.02 * (u * 6.0).sin() * (w * 4.0).cos();
+                    (v * 1000.0).round() / 1000.0
+                })
+                .collect()
+        })
+        .collect();
+    let all: Vec<f64> = z.iter().flatten().copied().collect();
+    let (lo, hi) = all
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+            (a.min(*v), b.max(*v))
+        });
+    let mean = all.iter().sum::<f64>() / all.len().max(1) as f64;
+    serde_json::json!({
+        "min": [10.0, 10.0], "max": [230.0, 230.0], "count": [nx, ny], "z": z,
+        "reference": [120.0, 120.0], "shift": 0.012, "fade": [1.0, 10.0],
+        "stats": {"min": lo, "max": hi, "range": hi - lo, "rms_from_plane": 0.021, "mean": mean},
+        "active": true, "text": []
+    })
+}
+
+/// A resonance result of axis `axis` measured at `t_s`: a strong
+/// resonance near 52 Hz and a weaker one near 87 Hz; the three shapers,
+/// MZV suggested.
+pub fn fixture_resonance(axis: &str, t_s: f64) -> kiseki_api::ResonanceResult {
+    let n = 130;
+    let f: Vec<f64> = (0..n).map(|k| 5.0 + k as f64).collect();
+    let peak = |x: f64, f0: f64, w: f64| 1.0 / (1.0 + ((x - f0) / w).powi(2));
+    let g: Vec<f64> = f
+        .iter()
+        .map(|x| 0.05 + 0.9 * peak(*x, 52.0, 4.0) + 0.3 * peak(*x, 87.0, 6.0))
+        .collect();
+    let shaped = |k: f64| -> Vec<f64> {
+        f.iter()
+            .zip(&g)
+            .map(|(x, g)| g * (1.0 - (1.0 - k) * peak(*x, 52.0, 18.0)).max(0.02) * k.max(0.15))
+            .collect()
+    };
+    let cand = |s: &str, freq: f64, rem: f64, worst: f64, len: f64, cut: f64| {
+        kiseki_api::ResonanceCandidate {
+            shaper: s.into(),
+            frequency: freq,
+            damping: 0.08,
+            remaining: rem,
+            worst,
+            passes: rem <= 0.1 && worst <= 0.1,
+            length_ms: len,
+            corner_cut_mm: cut,
+            config_line: format!("{s} {freq}"),
+        }
+    };
+    let check = kiseki_api::ResonanceCheckResult {
+        axis: axis.into(),
+        accel: "adxl".into(),
+        device: "toolhead".into(),
+        sample_rate: 3200,
+        band: [5.0, 134.0],
+        max_accel: 5000.0,
+        peak_velocity: 80.0,
+        travel: [-2.5, 2.5],
+        start: 110.0,
+        duration_s: 58.0,
+        segment_rate: 400.0,
+        segment_capacity: 2000.0,
+        min_lobe_usteps: 4.0,
+        stream_s: 70,
+        chip_id: None,
+    };
+    kiseki_api::ResonanceResult {
+        axis: axis.into(),
+        t_s,
+        check,
+        modes: vec![kiseki_api::ResonanceMode {
+            frequency: 52.3,
+            damping: 0.07,
+            peak_gain: 0.95,
+            damping_unresolved: false,
+            poorly_resolved: false,
+        }],
+        candidates: vec![
+            cand("zv", 53.1, 0.081, 0.142, 9.4, 0.031),
+            cand("mzv", 50.8, 0.016, 0.064, 14.7, 0.058),
+            cand("zvd", 55.0, 0.009, 0.031, 18.2, 0.089),
+        ],
+        suggested: 1,
+        flagged: false,
+        unresolved: false,
+        tolerance: 0.05,
+        config_text: String::new(),
+        direction: [1.0, 0.0, 0.0],
+        gain: 1.0,
+        scale: 1.0,
+        samples: 185_000,
+        lost: 0,
+        overflows: 0,
+        alignment_ms: 0.4,
+        plot: kiseki_api::ResonancePlot {
+            frequency: f.clone(),
+            gain: g.clone(),
+            coherence: vec![0.95; n],
+            used: vec![true; n],
+            shaped: vec![shaped(0.4), shaped(0.12), shaped(0.08)],
+        },
+        output: Vec::new(),
+    }
+}
+
+/// The objects of the Calibrate fixtures: a 9 x 9 mesh held, MZV in
+/// force on X, the eddy probe calibrated (`session`: a session open).
+pub fn stage3(o: &mut serde_json::Value, session: bool) {
+    o["mesh"]["mesh"] = fixture_mesh(9, 9);
+    o["shaper"]["x"] = serde_json::json!({"type": "mzv", "frequency": 50.8, "damping": 0.08});
+    o["toolhead"]["homed"] = serde_json::json!({"x": true, "y": true, "z": true});
+    if session {
+        o["calibration.eddy"]["session"] =
+            serde_json::json!({"id": 7, "started_by": 1, "step": "open"});
+        o["calibration.eddy"]["last_reading"] = serde_json::json!({
+            "freq_hz": 3_041_220.5, "std_hz": 2.1, "samples": 100, "errors": 0, "far": 0,
+            "at": "height", "height_mm": 2.214, "text": "2.214 mm (3041220.5 Hz ± 2.1)"});
+    }
+}
+
+/// The Calibrate tab's screens for reviewers (and their tests): idle with
+/// a mesh and a resonance result, empty, each panel zoomed, the questions,
+/// the calibration field, a heater calibration running (on the Calibrate
+/// tab and as the shell's line on the Dashboard), one halted, the eddy
+/// session open.
+pub fn stage3_variants(
+    dir: &Path,
+    theme: Theme,
+    now: Instant,
+) -> Result<Vec<(String, Screen)>, String> {
+    use crate::oper::{Long, OpEnd, start};
+    use crate::panel::{Effect, KeyId, PanelId};
+    let mut v = Vec::new();
+    let on = |f: DashFixture, session: bool| -> Result<Screen, String> {
+        let mut s = dash_with(f, dir, theme, now, &|o| stage3(o, session))?;
+        s.tab = Tab::Calibrate;
+        s.extra.resonance = Some(Ok(kiseki_api::ResonanceLastResult {
+            x: kiseki_api::ResonanceAxisLast {
+                result: Some(fixture_resonance("x", 734.0)),
+                error: None,
+                cleared: false,
+            },
+            ..Default::default()
+        }));
+        crate::app::sync_for_dump(&mut s, now);
+        Ok(s)
+    };
+    let open = |s: &mut Screen, e: Effect| match e {
+        Effect::Ask(q) => s.question = Some(q),
+        Effect::Field(f) => s.field = Some(f),
+        _ => {}
+    };
+    v.push(("calibrate-idle".into(), on(DashFixture::Idle, false)?));
+    let mut s = dash(DashFixture::Idle, dir, theme, now)?;
+    s.tab = Tab::Calibrate;
+    s.extra.resonance = Some(Ok(kiseki_api::ResonanceLastResult::default()));
+    v.push(("calibrate-empty".into(), s));
+    v.push((
+        "calibrate-printing".into(),
+        on(DashFixture::Printing, false)?,
+    ));
+    for (id, name) in [
+        (PanelId::Mesh, "mesh"),
+        (PanelId::Shaper, "shaper"),
+        (PanelId::Probe, "probe"),
+        (PanelId::Models, "models"),
+    ] {
+        let mut s = on(DashFixture::Idle, id == PanelId::Probe)?;
+        if let Some(b) = s.board_mut() {
+            b.focus_on(id);
+            b.zoom = true;
+        }
+        v.push((format!("{name}-zoom"), s));
+    }
+    let mut s = on(DashFixture::Idle, false)?;
+    let e = press(&mut s, PanelId::Mesh, KeyId::Char('m'), now);
+    open(&mut s, e);
+    v.push(("mesh-ask-measure".into(), s));
+    let mut s = on(DashFixture::Idle, false)?;
+    let e = press(&mut s, PanelId::Shaper, KeyId::Char('r'), now);
+    open(&mut s, e);
+    v.push(("shaper-ask-measure".into(), s));
+    let mut s = on(DashFixture::Idle, true)?;
+    let e = press(&mut s, PanelId::Probe, KeyId::Char('a'), now);
+    open(&mut s, e);
+    v.push(("probe-ask-accept".into(), s));
+    let mut s = on(DashFixture::Idle, false)?;
+    let e = press(&mut s, PanelId::Models, KeyId::Char('h'), now);
+    open(&mut s, e);
+    if let Some(f) = &mut s.field {
+        f.paste("210");
+    }
+    v.push(("models-field".into(), s));
+    // A heater calibration running, with its progress lines.
+    let running = |s: &mut Screen| {
+        let l = Long {
+            panel: PanelId::Models,
+            what: "calibrate hotend at 210 °C".into(),
+            name: Some("heater-calibrate"),
+        };
+        let mut o = start(&l, Some(99), now - Duration::from_secs(143));
+        for t in [
+            "heater-calibrate: heating hotend to 210 °C",
+            "heater-calibrate: 120.4 °C, 1.9 °C/s",
+            "heater-calibrate: 208.7 °C: holding",
+            "heater-calibrate: hold 40 s of 120",
+        ] {
+            o.push(t);
+        }
+        o.seen_running = true;
+        s.extra.op = Some(o);
+    };
+    let mut s = on(DashFixture::Idle, false)?;
+    running(&mut s);
+    if let Some(b) = s.board_mut() {
+        b.focus_on(PanelId::Models);
+    }
+    v.push(("models-calibrating".into(), s));
+    let mut s = on(DashFixture::Idle, false)?;
+    running(&mut s);
+    s.tab = Tab::Dashboard;
+    v.push(("dashboard-op-line".into(), s));
+    let mut s = on(DashFixture::Halted, false)?;
+    running(&mut s);
+    if let Some(o) = &mut s.extra.op {
+        o.finish(
+            now - Duration::from_secs(2),
+            OpEnd::Halted("halted: emergency stop requested".into()),
+        );
+    }
+    if let Some(b) = s.board_mut() {
+        b.focus_on(PanelId::Models);
+    }
+    v.push(("models-halted".into(), s));
     Ok(v)
 }

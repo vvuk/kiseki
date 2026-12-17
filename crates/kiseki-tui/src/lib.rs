@@ -19,6 +19,7 @@
 pub mod app;
 pub mod ask;
 pub mod bg;
+pub mod calib;
 pub mod console_tab;
 pub mod dashboard;
 pub mod dump;
@@ -28,6 +29,7 @@ pub mod history;
 pub mod input;
 pub mod macros;
 pub mod numbers;
+pub mod oper;
 pub mod panel;
 pub mod panels;
 pub mod panels2;
@@ -46,5 +48,7 @@ mod tests_e2e;
 mod tests_gate;
 #[cfg(test)]
 mod tests_s2fix;
+#[cfg(test)]
+mod tests_s3;
 #[cfg(test)]
 mod tests_screens;

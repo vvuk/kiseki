@@ -53,6 +53,14 @@ pub enum PanelId {
     Objects,
     /// Fans and LEDs.
     Fans,
+    /// The bed mesh (Calibrate).
+    Mesh,
+    /// The input shapers and the last resonance result (Calibrate).
+    Shaper,
+    /// The eddy probe and its calibration session (Calibrate).
+    Probe,
+    /// Each heater's control and its calibration (Calibrate).
+    Models,
 }
 
 /// Basic or zoomed (the advanced form, the whole content area).
@@ -238,6 +246,13 @@ pub struct Extra {
     pub plate: Option<Plate>,
     /// The upload under way.
     pub upload: Option<UploadView>,
+    /// The long operation under way, or the last one (TUI stage 3).
+    pub op: Option<crate::oper::Op>,
+    /// `resonance.last` of this session (`Err`: why it failed; `None`:
+    /// not read yet).
+    pub resonance: Option<Result<kiseki_api::ResonanceLastResult, String>>,
+    /// The last `resonance.check`: its axis and its lines (or why not).
+    pub check: Option<(String, Result<Vec<String>, String>)>,
 }
 
 /// The running job's labelled objects as `job.objects` gave them.
@@ -366,6 +381,45 @@ impl Cx<'_> {
             Object::Files(f) => Some(f),
             _ => None,
         }
+    }
+
+    /// The bed mesh held (`None`: no `mesh` object; `Some(None)`: none
+    /// held).
+    pub fn mesh(&self) -> Option<Option<&kiseki_api::MeshState>> {
+        match self.m?.get("mesh")? {
+            Object::Mesh(m) => Some(m.mesh.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// The shapers in force.
+    pub fn shaper(&self) -> Option<&kiseki_api::objects::ShaperObj> {
+        match self.m?.get("shaper")? {
+            Object::Shaper(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The eddy probe's calibration state (`None`: no eddy probe).
+    pub fn eddy(&self) -> Option<&kiseki_api::objects::EddyCalibrationObj> {
+        match self.m?.get("calibration.eddy")? {
+            Object::EddyCalibration(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The long operation running now.
+    pub fn op_running(&self) -> Option<&crate::oper::Op> {
+        self.extra.op.as_ref().filter(|o| o.running())
+    }
+
+    /// The command the daemon runs now (`queue_running`).
+    pub fn queue_running(&self) -> Option<&str> {
+        self.m?
+            .daemon()?
+            .queue_running
+            .as_deref()
+            .filter(|r| !r.is_empty())
     }
 
     /// The object `id` as a fan.

@@ -100,8 +100,12 @@ impl Tab {
     /// Not built yet: the stage and issue that build it.
     pub fn not_built(self) -> Option<(u8, &'static str)> {
         match self {
-            Tab::Dashboard | Tab::Console | Tab::Tune | Tab::Files | Tab::Machine => None,
-            Tab::Calibrate => Some((3, "K-912")),
+            Tab::Dashboard
+            | Tab::Console
+            | Tab::Tune
+            | Tab::Files
+            | Tab::Calibrate
+            | Tab::Machine => None,
             Tab::Monitor => Some((4, "K-913")),
         }
     }
@@ -236,6 +240,7 @@ impl Screen {
             others: vec![
                 Dash::of(Tab::Tune),
                 Dash::of(Tab::Files),
+                Dash::of(Tab::Calibrate),
                 Dash::of(Tab::Machine),
             ],
             extra: Extra::default(),
@@ -1090,6 +1095,9 @@ fn banners(s: &Screen, now: Instant) -> Vec<(Line<'static>, Style)> {
             th.halted_banner(),
         ));
     }
+    if let Some(l) = op_line(s, now) {
+        v.push(l);
+    }
     if let Session::Down(why) = &s.session {
         v.push((
             Line::from(vec![
@@ -1106,6 +1114,36 @@ fn banners(s: &Screen, now: Instant) -> Vec<(Line<'static>, Style)> {
         ));
     }
     v
+}
+
+/// The long operation as a shell line on the tabs other than Calibrate
+/// (where its panel shows it): what, phase, elapsed, the daemon's last
+/// progress line, and the abort key while it runs; once ended, for
+/// [`NOTE_FOR`].
+fn op_line(s: &Screen, now: Instant) -> Option<(Line<'static>, Style)> {
+    let th = &s.theme;
+    let o = s.extra.op.as_ref()?;
+    if s.tab == Tab::Calibrate || o.end.as_ref().is_some_and(|e| now >= e.0 + NOTE_FOR) {
+        return None;
+    }
+    let st = th.on(theme::TEXT, theme::ACCENT_SOFT);
+    let mut l = vec![Span::styled(
+        format!(
+            " {} {} · {} · {}",
+            if o.running() { "▶" } else { "■" },
+            crate::panel::clean(&o.what),
+            o.phase(),
+            crate::panel::dur(Some(o.elapsed(now)))
+        ),
+        th.bold(st),
+    )];
+    if let Some(t) = o.last() {
+        l.push(Span::styled(format!(" · {}", crate::panel::clean(&t)), st));
+    }
+    if o.running() {
+        l.push(Span::styled(" · Ctrl-C abort · 4 Calibrate", st));
+    }
+    Some((Line::from(l), st))
 }
 
 fn not_built(buf: &mut Buffer, s: &Screen, area: Rect, stage: u8, issue: &str) {
@@ -1281,6 +1319,20 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
                 v.push(fk("q", "quit"));
             }
         }
+    }
+    // A long operation runs: Ctrl-C aborts it from any tab (a console
+    // line running takes Ctrl-C first, and aborts too).
+    if !busy
+        && s.question.is_none()
+        && s.field.is_none()
+        && !s.help
+        && s.popup.is_none()
+        && let Some(o) = s.extra.op.as_ref().filter(|o| o.running())
+    {
+        v.push(fk(
+            "Ctrl-C",
+            &format!("abort {}", crate::panel::fit(&o.what, 24)),
+        ));
     }
     v.push(fk("^\\ ^\\", "stop"));
     v

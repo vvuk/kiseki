@@ -12,6 +12,7 @@ use crate::dashboard::{self, Press};
 use crate::field::{FieldStep, FieldUse};
 use crate::held::{Held, RUN};
 use crate::input::ToMain;
+use crate::oper::OpEnd;
 use crate::panel::{Effect, KeyId, PanelId, Plate, Req, UploadView};
 use crate::panels::job_key;
 use crate::rules;
@@ -104,6 +105,9 @@ pub struct App<B: Backend> {
     files_asked: Option<Instant>,
     /// The job key `job.objects` was asked for.
     plate_asked: Option<(String, u32)>,
+    /// The session (by its start) `resonance.last` was asked in (`None`
+    /// again when a resonance measurement ends: read again).
+    res_asked: Option<Instant>,
 }
 
 impl<B: Backend> App<B> {
@@ -140,6 +144,7 @@ impl<B: Backend> App<B> {
             macros_asked: None,
             files_asked: None,
             plate_asked: None,
+            res_asked: None,
         }
     }
 
@@ -224,6 +229,7 @@ impl<B: Backend> App<B> {
         // Read again in this session (the config, the job may differ).
         self.macros_asked = None;
         self.files_asked = None;
+        self.res_asked = None;
         self.plate_asked = None;
     }
 
@@ -235,6 +241,7 @@ impl<B: Backend> App<B> {
         // The fixtures carry what the reads would give.
         self.macros_asked = self.up_since;
         self.files_asked = self.up_since;
+        self.res_asked = self.up_since;
         self.plate_asked = crate::panels2::plate_key(&self.screen.cx(self.clock.now()));
     }
 
@@ -313,6 +320,22 @@ impl<B: Backend> App<B> {
         self.screen.model.busy = None;
         self.withdraw("the connection to the daemon is gone");
         self.stale_field("the connection was lost");
+        self.op_lost();
+    }
+
+    /// The session went while a long operation ran: its display ends (the
+    /// daemon may still run it; a reconnect shows what it runs).
+    fn op_lost(&mut self) {
+        let now = self.clock.now();
+        if let Some(o) = self.screen.extra.op.as_mut().filter(|o| o.running()) {
+            o.finish(
+                now,
+                OpEnd::Lost(
+                    "the connection was lost: the daemon may still run it (Machine tab, queue)"
+                        .into(),
+                ),
+            );
+        }
     }
 
     /// Trying to connect again.
@@ -322,6 +345,7 @@ impl<B: Backend> App<B> {
             self.up_since = None;
             self.withdraw("the connection to the daemon is gone");
             self.stale_field("the connection was lost");
+            self.op_lost();
         }
     }
 
@@ -785,6 +809,29 @@ impl<B: Backend> App<B> {
         if busy && k == Key::Ctrl('c') {
             return Some(Input::Interrupt);
         }
+        // A long operation runs: Ctrl-C aborts it from any tab, through
+        // the gate with its panel's abort key (`x`).
+        if k == Key::Ctrl('c')
+            && let Some((panel, what)) = self
+                .screen
+                .extra
+                .op
+                .as_ref()
+                .filter(|o| o.running())
+                .map(|o| (o.panel, crate::panel::clean(&o.what)))
+        {
+            self.screen.popup = None;
+            return self
+                .send(
+                    panel,
+                    KeyId::Char('x'),
+                    Req::Call(Call::MachineAbort),
+                    format!("abort: {what}"),
+                    at,
+                )
+                .ok()
+                .flatten();
+        }
         if self.screen.popup.is_some() {
             return self.popup_key(k);
         }
@@ -1121,6 +1168,14 @@ impl<B: Backend> App<B> {
             Some(format!("off now: {w}"))
         } else if self.pending.values().any(|p| p.2 == method) {
             Some(busy_why(method))
+        } else if let Req::Call(c) = &req
+            && crate::oper::long(c).is_some()
+            && let Some(o) = self.screen.extra.op.as_ref().filter(|o| o.running())
+        {
+            Some(format!(
+                "{} is running: one long operation at a time",
+                crate::panel::clean(&o.what)
+            ))
         } else {
             None
         };
@@ -1134,6 +1189,10 @@ impl<B: Backend> App<B> {
             Req::Call(call) => {
                 self.say(Kind::Info, None, &format!("→ {what}"));
                 self.pending.insert(tag, (panel, what, method));
+                if let Some(l) = crate::oper::long(&call) {
+                    self.screen.extra.op =
+                        Some(crate::oper::start(&l, Some(tag), self.clock.now()));
+                }
                 Ok(Some(Input::Send { call, tag }))
             }
             Req::Upload { local, name } => {
@@ -1208,6 +1267,16 @@ impl<B: Backend> App<B> {
                 return Some(i);
             }
         }
+        if self.res_asked != self.up_since {
+            self.res_asked = self.up_since;
+            if let Some(i) = self.fetch(
+                PanelId::Shaper,
+                Call::ResonanceLast,
+                "read the last resonance results",
+            ) {
+                return Some(i);
+            }
+        }
         let key = crate::panels2::plate_key(&self.screen.cx(self.clock.now()));
         if let Some(k) = key.filter(|k| k.1 > 0)
             && self.plate_asked.as_ref() != Some(&k)
@@ -1271,7 +1340,17 @@ impl<B: Backend> App<B> {
     /// from the panel's own table (on the tab shown) against the state now.
     fn enable_why(&self, panel: PanelId, origin: KeyId) -> Option<String> {
         let s = &self.screen;
-        let Some(b) = s.board() else {
+        // The tab shown first; a Calibrate panel (whose operation Ctrl-C
+        // aborts from any tab) on its own tab.
+        let calib = matches!(
+            panel,
+            PanelId::Mesh | PanelId::Shaper | PanelId::Probe | PanelId::Models
+        );
+        let b = s
+            .board()
+            .filter(|b| b.panel(panel).is_some())
+            .or_else(|| calib.then(|| s.board_of(Tab::Calibrate)).flatten());
+        let Some(b) = b else {
             return Some("its tab is not shown".into());
         };
         let Some(p) = b.panel(panel) else {
@@ -1316,8 +1395,27 @@ impl<B: Backend> App<B> {
                         .map_err(|e| e.to_string())
                 }),
             });
+        } else if method == "resonance.last" {
+            self.screen.extra.resonance = Some(r.clone().and_then(|v| {
+                serde_json::from_value::<kiseki_api::ResonanceLastResult>(v)
+                    .map_err(|e| e.to_string())
+            }));
+        } else if method == "resonance.check" {
+            let axis = what.rsplit(' ').next().unwrap_or("").to_lowercase();
+            self.screen.extra.check = Some((
+                axis,
+                r.clone().and_then(|v| {
+                    serde_json::from_value::<kiseki_api::ResonanceCheckResult>(v)
+                        .map(|c| text::resonance_check_lines(&c))
+                        .map_err(|e| e.to_string())
+                }),
+            ));
         }
-        let quiet = matches!(method, "macros.list" | "job.objects" | "files.list");
+        self.op_answer(tag, &r);
+        let quiet = matches!(
+            method,
+            "macros.list" | "job.objects" | "files.list" | "resonance.last"
+        );
         match r {
             Ok(_) if quiet => {}
             Ok(_) => self.say(Kind::Out, None, &format!("{what}: done")),
@@ -1327,6 +1425,99 @@ impl<B: Backend> App<B> {
                 self.screen
                     .notes
                     .insert(panel, (format!("refused: {e}"), until));
+            }
+        }
+    }
+
+    /// The answer to the long operation's request ends it: done with its
+    /// lines, or failed with the daemon's reason. A resonance result is
+    /// read again.
+    fn op_answer(&mut self, tag: u64, r: &Result<serde_json::Value, String>) {
+        let now = self.clock.now();
+        let Some(o) = self.screen.extra.op.as_mut().filter(|o| o.tag == Some(tag)) else {
+            return;
+        };
+        if o.name.as_deref() == Some("resonance") {
+            self.res_asked = None;
+        }
+        o.finish(
+            now,
+            match r {
+                Ok(v) => OpEnd::Done(crate::oper::output(v)),
+                Err(e) => OpEnd::Failed(e.clone()),
+            },
+        );
+    }
+
+    /// A daemon event: a progress line goes to the operation of its name
+    /// (one another client started is followed from its first line).
+    pub fn op_event(&mut self, e: &Event) {
+        let Some(name) = e.progress.as_deref() else {
+            return;
+        };
+        let now = self.clock.now();
+        let idle = self.screen.extra.op.as_ref().is_none_or(|o| !o.running());
+        let ours = self
+            .screen
+            .extra
+            .op
+            .as_mut()
+            .filter(|o| o.running() && o.name.as_deref() == Some(name));
+        match ours {
+            Some(o) => o.push(&e.message),
+            None if idle => {
+                let l = crate::oper::Long {
+                    panel: crate::oper::panel_of(name),
+                    what: format!("{name} (started elsewhere)"),
+                    name: None,
+                };
+                let mut o = crate::oper::start(&l, None, now);
+                o.name = Some(name.to_string());
+                o.push(&e.message);
+                self.screen.extra.op = Some(o);
+            }
+            None => {}
+        }
+    }
+
+    /// The running operation against the state: a halt ends it ("halted",
+    /// with the reason); one another client started ends when the daemon
+    /// runs no command any more.
+    fn check_op(&mut self) {
+        let now = self.clock.now();
+        let halted = self
+            .screen
+            .live_doc()
+            .filter(|d| crate::console_tab::halted(d))
+            .map(crate::console_tab::halted_reason);
+        let running = self
+            .screen
+            .objs
+            .as_ref()
+            .and_then(|m| m.daemon())
+            .and_then(|d| d.queue_running.clone())
+            .filter(|r| !r.is_empty());
+        let live = !self.screen.stale();
+        let Some(o) = self.screen.extra.op.as_mut().filter(|o| o.running()) else {
+            return;
+        };
+        if let Some(h) = halted {
+            o.finish(now, OpEnd::Halted(format!("halted: {h}")));
+            if o.name.as_deref() == Some("resonance") {
+                self.res_asked = None;
+            }
+            return;
+        }
+        if !live {
+            return;
+        }
+        if running.is_some() {
+            o.seen_running = true;
+        } else if o.tag.is_none() && o.seen_running {
+            let last = o.lines.back().cloned().unwrap_or_else(|| "ended".into());
+            o.finish(now, OpEnd::Done(vec![last]));
+            if o.name.as_deref() == Some("resonance") {
+                self.res_asked = None;
             }
         }
     }
@@ -1397,6 +1588,17 @@ impl<B: Backend> App<B> {
                 if f.live() {
                     // Enter keeps the search.
                     self.sync_boards();
+                    return None;
+                }
+                // A question the field leads to (a calibration's target)
+                // opens only while its key is still on, as a send would.
+                if matches!(e, Effect::Ask(_))
+                    && let Some(w) = match origin {
+                        Some(o) => self.enable_why(f.panel, o),
+                        None => Some("the key that opened it is not known".into()),
+                    }
+                {
+                    keep(self, f, format!("off now: {w}"));
                     return None;
                 }
                 return self.effect(f.panel, origin.unwrap_or(KeyId::Enter), e, at);
@@ -1471,6 +1673,19 @@ impl<B: Backend> App<B> {
                         .iter()
                         .any(|o| o.name == name && !o.excluded)
             }
+            Target::Heater(name) => !cx.heaters().iter().any(|(n, _)| n == name),
+            Target::Axis(_) => false,
+            Target::Candidate {
+                axis,
+                shaper,
+                result,
+            } => !crate::calib::last_result(&cx, axis).is_some_and(|r| {
+                r.t_s.to_bits() == *result && r.candidates.iter().any(|c| &c.shaper == shaper)
+            }),
+            Target::Eddy(id) => !cx
+                .eddy()
+                .and_then(|e| e.session.as_ref())
+                .is_some_and(|s| s.id == *id && s.step == "open"),
         };
         // Every question also needs its opening key enabled still (the
         // panel's own rule: recover, reconnect, delete, exclude...).
@@ -1491,6 +1706,7 @@ impl<B: Backend> App<B> {
         // The state the runner applied since the last poll (objects,
         // state document) counts before this poll's keys: a question whose
         // target changed is withdrawn before any key reaches it.
+        self.check_op();
         self.check_question();
         self.check_field();
         // The lists' picks against the state the runner applied (a list
@@ -1547,7 +1763,7 @@ impl<B: Backend> App<B> {
 }
 
 /// The methods the app sends by itself ([`App::fetch`]): reads only.
-pub const FETCHED: [&str; 3] = ["macros.list", "files.list", "job.objects"];
+pub const FETCHED: [&str; 4] = ["macros.list", "files.list", "job.objects", "resonance.last"];
 
 /// What has the keyboard (rule 2 of [`App::key`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1754,9 +1970,9 @@ impl<B: Backend> Front for AppFront<B> {
             Some(_) => Kind::Progress,
             None => Kind::Event(e.level),
         };
-        self.0
-            .borrow_mut()
-            .say(k, Some(e.t_s), &text::event_line(e));
+        let mut a = self.0.borrow_mut();
+        a.say(k, Some(e.t_s), &text::event_line(e));
+        a.op_event(e);
     }
 
     fn busy(&mut self, running: Option<&str>) {
@@ -1806,4 +2022,24 @@ impl<B: Backend> Front for AppFront<B> {
 /// The time now on the app's clock.
 pub fn now<B: Backend>(a: &Rc<RefCell<App<B>>>) -> Instant {
     a.borrow().clock.now()
+}
+
+/// Each tab's panels synced to the state of `s` (as every poll does): for
+/// screens drawn without an app (the `screens` example).
+pub fn sync_for_dump(s: &mut Screen, now: Instant) {
+    let cx = shell::cx_parts(
+        s.blocked(),
+        s.live_doc().map(|d| d.summary),
+        s.stale(),
+        s.objs.as_ref(),
+        &s.theme,
+        now,
+        &s.hist,
+        &s.model,
+        &s.extra,
+    );
+    s.dash.sync(&cx);
+    for b in &mut s.others {
+        b.sync(&cx);
+    }
 }

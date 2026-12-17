@@ -55,6 +55,24 @@ pub enum Target {
         /// The object's name, exactly as listed.
         name: String,
     },
+    /// A heater by name (a calibration): valid while it is listed.
+    Heater(String),
+    /// An axis (`x`, `y`) of a resonance measurement: valid while the
+    /// action is.
+    Axis(String),
+    /// A shaper of an axis's last resonance result, by the result's time:
+    /// valid while that result is the axis's last and lists the shaper.
+    Candidate {
+        /// `x` or `y`.
+        axis: String,
+        /// `zv`, `mzv`, `zvd`.
+        shaper: String,
+        /// The result's `t_s` (bits, so that a NaN compares equal).
+        result: u64,
+    },
+    /// The eddy calibration session by its id: valid while it is open
+    /// (not sweeping).
+    Eddy(u64),
 }
 
 /// An open question.

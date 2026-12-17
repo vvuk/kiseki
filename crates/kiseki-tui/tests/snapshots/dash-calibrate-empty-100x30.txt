@@ -1,0 +1,30 @@
+ KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
+  1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
+╭ Bed mesh ──────────────────────────────────────╮╭ Input shaper ───────────────────── X · ←→ axis ╮
+│ No bed mesh held                               ││ in force  X none  Y none                       │
+│ m measures it: the toolhead probes the         ││ X: no measurement since the daemon started     │
+│ config's mesh points and the result is         ││                                                │
+│ applied; until then moves are not corrected    ││ r measures this axis (about a minute, the      │
+│ for the bed's shape.                           ││ toolhead shakes); k checks first and moves     │
+│ Whether the printer has a probe (K-898) or     ││ nothing.                                       │
+│ z-tilt (K-865) is not served: the daemon       ││ Whether the printer has an accelerometer is    │
+│ refuses what it cannot do, and says why.       ││ not served (K-898): the daemon says.           │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│ measure: X, Y, Z not homed: measuring needs X, ││                                                │
+│ Y and Z homed…                                 ││ off: No result for X: measure it first         │
+│  m  measure…   l  level Z…   c  clear          ││  ←→  axis   k  check   r  measure…             │
+│  h  home all                                   ││  a  apply…                                     │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭ Heater models ─────────────────────────────────╮╭ Probe ─────────────────────────────────────────╮
+│ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260   ││ probe       eddy (probes.eddy)                 │
+│   ■ bed    bang-bang   41.2 / 40 °C  max 110   ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009… │
+│                                                ││ session     none                               │
+│ h calibrates the picked heater: it heats to    ││                                                │
+│ the target typed and holds for several         ││ e starts a session: the toolhead goes to the   │
+│ minutes; the result is the control "model"     ││ start: X, Y not homed: the calibration needs X │
+│ text for its config. When a model was made is  ││ and Y homed…                                   │
+│  ↑↓  heater   h  calibrate…                    ││  e  start…   a  accept…                        │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+  m  measure…   l  level Z…   c  clear   h  home all   Tab  next panel   z  zoom   ^\ ^\  stop      

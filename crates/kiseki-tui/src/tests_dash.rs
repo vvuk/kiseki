@@ -33,9 +33,9 @@ impl Inbox for NoInbox {
     }
 }
 
-type Tui = App<TestBackend>;
+pub(crate) type Tui = App<TestBackend>;
 
-fn app(f: DashFixture, size: (u16, u16)) -> (Tui, Clock) {
+pub(crate) fn app(f: DashFixture, size: (u16, u16)) -> (Tui, Clock) {
     let clock = kiseki_time::World::new(1);
     let now = clock.now();
     let s = dump::dash(f, dump::fixture_dir(), Theme { colour: true }, now).unwrap();
@@ -55,7 +55,13 @@ fn app(f: DashFixture, size: (u16, u16)) -> (Tui, Clock) {
 }
 
 /// The tabs of panels.
-const BOARDS: [Tab; 4] = [Tab::Dashboard, Tab::Tune, Tab::Files, Tab::Machine];
+const BOARDS: [Tab; 5] = [
+    Tab::Dashboard,
+    Tab::Tune,
+    Tab::Files,
+    Tab::Calibrate,
+    Tab::Machine,
+];
 
 fn ev(k: KeyId) -> TermEvent {
     TermEvent::Key(match k {
@@ -95,7 +101,7 @@ fn every_event() -> Vec<TermEvent> {
 }
 
 /// What a press would send to the daemon, if anything.
-fn sends(i: &Option<Input>) -> bool {
+pub(crate) fn sends(i: &Option<Input>) -> bool {
     matches!(i, Some(Input::Send { .. } | Input::Line(_)))
 }
 
@@ -146,6 +152,12 @@ fn fixtures() -> Vec<(DashFixture, u8)> {
     let mut v: Vec<(DashFixture, u8)> = DashFixture::ALL.iter().map(|f| (*f, 0)).collect();
     v.push((DashFixture::Idle, 1));
     v.push((DashFixture::Idle, 2));
+    // Stage 3: a mesh and a resonance result held (measure, level,
+    // clear, check, apply enabled); a heater calibration running (abort
+    // enabled); an eddy session open (accept, abort the session).
+    v.push((DashFixture::Idle, 3));
+    v.push((DashFixture::Idle, 4));
+    v.push((DashFixture::Idle, 5));
     v
 }
 
@@ -185,8 +197,14 @@ fn a_key_not_shown_enabled_in_the_footer_sends_nothing() {
         match variant {
             1 => crate::tests_gate::homed_idle(&mut a),
             2 => queue_busy(&mut a),
+            3 => crate::tests_s3::calibrating(&mut a, false, false),
+            4 => crate::tests_s3::calibrating(&mut a, true, false),
+            5 => crate::tests_s3::calibrating(&mut a, false, true),
             _ => {}
         }
+        // The fixture's long operation (a send that starts one is
+        // forgotten before the next press, as its answer would end it).
+        let op0 = a.screen.extra.op.clone();
         for tab in BOARDS {
             let n = a.screen.board_of(tab).map_or(0, |b| b.panels.len());
             for focus in 0..n {
@@ -196,13 +214,15 @@ fn a_key_not_shown_enabled_in_the_footer_sends_nothing() {
                     PanelId::Temps => 2,
                     PanelId::Files => 8,
                     PanelId::Macros => 5,
-                    PanelId::Objects | PanelId::Fans => 3,
+                    PanelId::Objects | PanelId::Fans | PanelId::Shaper => 3,
+                    PanelId::Models => 2,
                     _ => 1,
                 };
                 for row in 0..rows {
                     for view in [View::Basic, View::Zoomed] {
                         for e in &evs {
                             reset_on(&mut a, tab, focus, view);
+                            a.screen.extra.op = op0.clone();
                             {
                                 let cx = a.screen.cx(clock.now());
                                 if !a.screen.board().unwrap().panels[focus].shown(&cx) {
@@ -229,9 +249,12 @@ fn a_key_not_shown_enabled_in_the_footer_sends_nothing() {
                             let id = a.screen.board().and_then(|b| b.focused()).map(|p| p.id());
                             let got = a.handle(*e, at);
                             let shown = KeyId::of(e).is_some_and(|k| on.contains(&k));
-                            let ctrl_c = busy && *e == TermEvent::Key(Key::Ctrl('c'));
+                            // Ctrl-C aborts a running console line, or the
+                            // long operation (the footer shows it).
+                            let op = a.screen.extra.op.as_ref().is_some_and(|o| o.running());
+                            let ctrl_c = (busy || op) && *e == TermEvent::Key(Key::Ctrl('c'));
                             assert!(
-                                !sends(&got) || shown,
+                                !sends(&got) || shown || ctrl_c,
                                 "{f:?} {tab:?} {id:?} row {row} {view:?}: {e:?} sent {got:?} without being shown enabled"
                             );
                             assert!(
@@ -289,6 +312,17 @@ fn a_key_not_shown_enabled_in_the_footer_sends_nothing() {
         "field Search",
         "field Upload",
         "field Macro(\"PRINT_START\")",
+        "ask measure the bed mesh",
+        "ask level Z",
+        "ask measure X resonances",
+        "ask apply MZV to X",
+        "ask start the eddy calibration",
+        "ask eddy calibration sweep",
+        "field Calibrate(\"hotend\")",
+        "machine.home",
+        "machine.abort",
+        "eddy.abort",
+        "resonance.check",
     ] {
         assert!(seen.contains(want), "{want} never seen: {seen:#?}");
     }

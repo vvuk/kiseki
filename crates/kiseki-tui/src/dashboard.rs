@@ -94,6 +94,14 @@ impl Dash {
                 arr(&[2, 1], &[&[(0, 1)], &[(1, 1)]]),
                 arr(&[3, 2], &[&[(0, 1)], &[(1, 1)]]),
             ),
+            Tab::Calibrate => (
+                crate::calib::calibrate_tab(),
+                vec![],
+                // Bed mesh and Heater models left; Input shaper and Probe
+                // right (the mock-up's arrangement in columns).
+                arr(&[1, 1], &[&[(0, 5), (3, 2)], &[(1, 5), (2, 3)]]),
+                arr(&[1, 1], &[&[(0, 5), (3, 3)], &[(1, 5), (2, 3)]]),
+            ),
             Tab::Dashboard => (
                 panels::dashboard(),
                 vec![],

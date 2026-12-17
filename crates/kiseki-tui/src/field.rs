@@ -36,6 +36,8 @@ pub enum FieldUse {
     Search,
     /// A macro's parameters (the form); the line it gives.
     Macro(String),
+    /// A heater's calibration target, by name (then a question).
+    Calibrate(String),
 }
 
 /// What kind of text the field takes.
