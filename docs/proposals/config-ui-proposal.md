@@ -754,6 +754,80 @@ Parallel work:
   RP2040's) are left out for the check to name. The check's help for a
   missing bootloader says what each answer means.
 
+**S5b (flashing from the page).**
+
+- The daemon runs `ks-fw flash` for one device as a job
+  (`kiseki-printer/src/setup_flash.rs` for the tool, its log and its
+  record; `core_flash.rs` for the job on the command thread). Types in
+  `kiseki_api::setup_flash`.
+- Polled, not a topic: `setup.flash.job {since}` answers the job and
+  its lines from a line number (`next`, `dropped`); the page polls it
+  while a job runs. No `setup.job` topic, no `Job.kind`, and
+  `setup.flash.cancel {job_id}` in place of `setup.job.cancel`. The
+  status carries `flash_job` (§10's `job`) and, per device,
+  `flash_refusal` in place of the plan's `manual`.
+- `setup.flash.plan` answers `{device, method, plan, exit, ok,
+  plan_hash}`; the plan is the dry run's text, not `--json` (no change
+  to `kiseki-fwbuild`). `plan_hash` hashes the device, the method and
+  that text; the start runs the dry run again and refuses with
+  `conflict` when it differs.
+- Driven: `katapult-usb`, `katapult-can`, `rp2040-rom` as `ks-fw`'s own
+  choice. A debug probe, a UF2 copy and boards with no method keep the
+  by-hand guide.
+- Refusals at the start (§7.2 step 3) plus: another job, a config write
+  or an image import being applied, a failed dry run, a dry run that
+  plans another method than the driven one the daemon chose, a tool
+  that could not be stopped or a record that names no process, a
+  session end a device did not confirm. `Machine::shutdown_report` gives
+  each device's end; one that did not confirm is accepted only when its
+  link failed and it is the flashed device or carries no motor. Heaters are
+  read from the session, and one with no reading refuses; with no
+  session (a board refused at bring-up) there is no reading, and the
+  flash is allowed. A latched emergency stop does not refuse a flash;
+  the session comes back halted.
+- The session ends through the reload's teardown on the command thread,
+  so no bring-up retry, reload or job can run between it and the tool.
+  While the job holds the devices, queued commands, heater and fan
+  calls, `job.start`, config writes and image imports answer `busy`;
+  `estop` is taken.
+- Cancel only before the tool starts: the decision to start it is made
+  under the `flash` lock, where a cancel, an emergency stop or the
+  daemon's stop taken until then wins; after it a cancel is refused and
+  an emergency stop is told (in its event and the job's log) that the
+  tool runs on. A daemon stop seen after the decision, before the
+  spawn, starts no tool. A 20 minute limit, then SIGTERM to the tool's process
+  group (`ks-fw` stops between Katapult blocks), SIGKILL 30 s later,
+  and 30 s after that the daemon stops waiting (the bring-up and new
+  flashes are held while that process lives, across a restart: its
+  record stays, marked `stuck`). A daemon stop kills a dry run at once.
+- The job's `board` says what it left the board in: from the exit
+  status and, for exit 2, `ks-fw`'s closing line (`Nothing was
+  touched.` / `Nothing was written.`); exit 1, a signal and the limit
+  are `unknown`, treated as a partial image. The page's way back
+  follows it per method.
+- The tool's output goes to a file and the tool has its own process
+  group. The daemon does not stop it when it stops, but the shipped
+  systemd unit stops every process of the service, the tool included:
+  there a daemon stop or restart interrupts the flash (whether the unit
+  should keep the tool alive is an open question for the user). A
+  record (`flash/job.json`: pid, start ticks, boot, wall-clock start
+  for reading only), written before the tool starts, lets the next
+  start follow a tool that survived, with its deadline counted on the
+  uptime from the tool's start ticks, or report one that ended, never
+  started or was cut by a reboot; its outcome is then `unknown`, with
+  the log. A record without pid or ticks finds the tool by
+  `KISEKI_FLASH_JOB` in the processes' environment; it is reported
+  ended only when no process carries it, and holds the bring-up until
+  removed when the processes cannot be listed.
+- Job ids carry the daemon run (`flash-<run>-N`), so none repeats
+  across restarts.
+- `--sim` refuses to flash unless `--sim-flash` (with `--fw-tool`, for
+  a stand-in, which must say so in its dry run); a successful flash
+  then clears the device from `--sim-firmware-mismatch`.
+  `crates/kiseki-printer/tests/fw-standin.sh` is that stand-in, one
+  mode per outcome class of the real tool.
+- Not run on a board: hwtests for each driven method.
+
 ## Decisions needed from the user
 
 1. **Where Setup lives.** (a) a second Vite entry at `/setup/` sharing

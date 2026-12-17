@@ -758,18 +758,38 @@ the one beside it in a release package, or one named with `ks-printer
 serve --fw-tool PATH`. A `ks-fw` from a checkout makes the request but
 refuses to store images, since a checkout keeps none.
 
-The page does not flash yet. **How to flash** shows, for each method the
-board has, what it needs and the command for flashing that device by
-hand at the printer's computer, as in [Flashing](05-flashing.md): the
-config file and the daemon's search directories are filled in, and in a
-checkout the command is `cargo fw flash`. In a release package the
-command starts with `KISEKI_DATA=<the daemon's data directory>`, so that
-`ks-fw` finds the saved images the page shows even when the daemon runs
-with `--data` or as another user; run it as a user who can read that
-directory. For a CAN board the interface and bit rate are the config's.
-**Before you flash** says what the method does to the board's heaters:
-Katapult and the RP2040 ROM bootloader turn them off as the board
-resets, while a debug probe leaves the heater outputs as they are, so
-turn the heaters off first. `ks-fw` refuses a board the daemon owns, so stop the daemon
-for the flash and start it again afterwards. A device whose image cannot
-be built (its row says **cannot build**) has no **How to flash**.
+**Flash…** flashes the device from the page, where the daemon can run
+`ks-fw flash` for it unattended: Katapult over USB or CAN and the RP2040
+ROM bootloader. The dialog first runs `ks-fw flash --dry-run` through
+the daemon (**Check what would be flashed**) and shows the plan; you
+then type the device's name to enable **Flash**. The daemon checks the
+printer is not printing and its heaters are off and cool, ends the
+session, runs the tool, and applies the config again when it ends. The
+job's phase, the tool's output and the outcome show above the table,
+for every client; **Cancel** is offered only until the tool starts.
+When the job ends, the panel says what it left the board in and what to
+do for the device's method. Stopping or restarting the daemon during a
+flash interrupts it under the shipped systemd unit, which stops `ks-fw`
+too. When the daemon cannot flash a device, the button is disabled and
+says why.
+[Flashing from the Setup page](05-flashing.md#flashing-from-the-setup-page)
+has the rules, the outcomes and what happens when the daemon stops
+during a flash. Flashing from the page has not yet been run on a real
+board.
+
+**How to flash** shows, for each method the board has, what it needs
+and the command for flashing that device by hand at the printer's
+computer, as in [Flashing](05-flashing.md): the config file and the
+daemon's search directories are filled in, and in a checkout the
+command is `cargo fw flash`. In a release package the command starts
+with `KISEKI_DATA=<the daemon's data directory>`, so that `ks-fw` finds
+the saved images the page shows even when the daemon runs with `--data`
+or as another user; run it as a user who can read that directory. For a
+CAN board the interface and bit rate are the config's. **Before you
+flash** says what the method does to the board's heaters: Katapult and
+the RP2040 ROM bootloader turn them off as the board resets, while a
+debug probe leaves the heater outputs as they are, so turn the heaters
+off first. `ks-fw` run by hand refuses a board the daemon owns, so stop
+the daemon for the flash and start it again afterwards. A device whose
+image cannot be built (its row says **cannot build**) has neither
+**Flash…** nor **How to flash**.

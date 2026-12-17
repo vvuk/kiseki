@@ -1056,6 +1056,175 @@ or token as the rest of the API. They, and the answers they give, are
 described in [`fw/README.md`](../../fw/README.md) for anyone who wants to
 script them with `curl`.
 
+## Flashing from the Setup page
+
+The Setup page's Firmware tab can flash a device: the daemon runs
+`ks-fw flash` for it, as a job, and the page follows it. This has not
+yet been run on a real board: it has run only against a stand-in for
+`ks-fw` that touches no board. Until it has, flash by hand as the rest
+of this chapter describes.
+
+The daemon drives only the methods `ks-fw` can run with no one at the
+board: [Katapult over USB](#katapult-over-usb),
+[Katapult over CAN](#katapult-over-can) and the
+[RP2040 ROM bootloader](#rp2040-rom-bootloader-btt-eddy-usb), each as
+the method `ks-fw` chooses for the board and link. A debug probe needs
+wiring and leaves the heater outputs as they are, copying a UF2 file
+needs the board's drive mounted, and a board with no method needs a
+first flash by hand. For those the row's **Flash…** button is disabled
+with the reason, and **How to flash** gives the command to run at the
+printer's computer. A device is also flashed by hand when the daemon has
+no `ks-fw` to run, when its image cannot be built, or when no image of
+its build is saved and the computer has no toolchain to build one.
+
+**Flash…** opens a dialog that lists what the flash does for the
+board's method. **Check what would be flashed** has the daemon run
+`ks-fw flash --dry-run` for the device, which touches nothing, and
+shows its plan. Only then, and only when the dry run succeeded and plans
+one of the methods above (the one the daemon chose for the board), the
+dialog asks you to type the device's name; **Flash `<device>`** is
+enabled when it matches.
+
+The daemon then refuses the flash, and nothing is touched, when:
+
+* a print is running or paused;
+* a heater has a target, reads above 50 C, or has no reading (a sensor
+  fault, or none yet after the session came up), since it cannot then
+  be told cool. With no printer session up there are no readings and
+  this is not checked: the daemon drives no heater, Kiseki firmware
+  turns its heaters off when it loses the host, and the flash touches
+  only the board it resets;
+* another flash job runs; one job runs at a time;
+* a config write is being applied, or firmware images are being
+  imported;
+* the plan is not the one you were shown (the config, the image or the
+  tool changed since the check), with `conflict`: check again;
+* the dry run fails now, or plans another method;
+* a tool the daemon could not stop still runs, or a record of an
+  earlier flash names no process that can be looked for (below);
+* a device does not confirm the session's end: every heater's zero duty
+  sent and every motor's release answered. A device whose link has
+  failed cannot confirm anything; it acts on its own, as when the host
+  goes away ([heaters](../thermal.md) off at once, or within 2.25 s;
+  drivers released at its host-loss timeout, which a config may set
+  long or off). It lets the flash go ahead only when it is the board
+  being flashed, which the flash resets, or carries no motor. A device
+  whose link works but did not answer, or an unreachable device with
+  motors, refuses the flash, and the message names it. The session then
+  comes back.
+
+Otherwise it ends the printer session as a reload does: every board is
+halted, heaters off, motors released, and the devices are closed, so
+that `ks-fw` can lock them. It runs `ks-fw flash --config <config file>
+--device <name> --yes` with the daemon's search directories, and no
+other arguments. `--yes` is enough only when `ks-fw` can identify the
+board. When it cannot, for example because the board already waits in
+its bootloader, the tool's question gets no answer and it refuses: the
+page shows the refusal, and the board is flashed by hand with its port
+named. The page never guesses a port.
+
+While the tool runs, the page shows the job's phase, the tool's output
+as it comes (the last 2000 lines are kept), and the outcome. `ks-fw`
+draws its progress bar only on a terminal, so the output is quiet while
+the image is written. Every client sees the same job; closing the page
+does not stop it. Until the job ends the daemon refuses with `busy` a
+reload, a print, a config write, an image import, a heater or fan
+output, motion and G-code.
+
+**Cancel** is offered only before the tool starts. The decision to start
+the tool is taken at one moment: a cancel or an emergency stop taken
+before it ends the job **cancelled**, with nothing touched, and the
+session comes back; one after it does not stop the tool, since stopping
+it could leave the board half written. A cancel is then refused. An
+emergency stop is taken and latches as usual, with no session for it
+to act on; the job's log says that the tool runs on, and the session
+comes back halted.
+
+| phase | what runs | a cancel | an emergency stop |
+|---|---|---|---|
+| waiting for the daemon | nothing yet | taken: cancelled | taken: cancelled |
+| checking | the dry run again, the heaters, the printer's state | taken: cancelled | taken: cancelled |
+| ending the session | the session's end | taken: cancelled, the session comes back | taken: cancelled, the session comes back halted |
+| flashing | `ks-fw flash` | refused | taken: the tool runs on, the session comes back halted |
+| bringing up | the config applied, the devices opened | refused | taken: the session comes up halted |
+
+A tool still running after 20 minutes is stopped: the daemon sends its
+process group SIGTERM, which `ks-fw` takes between two blocks of a
+Katapult transfer or two sectors of an RP2040 one, leaving the board in
+its bootloader, then SIGKILL 30 s later, and 30 s after that it stops
+waiting for a tool that still has not ended (a process stuck on its
+device). The printer session then stays down, and no other flash
+starts, until that process has ended, also across a restart of the
+daemon (its record stays); if it does not end, restart the printer's
+computer.
+
+When the tool ends, the daemon applies the config on disk and brings
+the session back up, which checks the build hash of every device. The
+outcome follows the [exit status](#exit-status) and, where the status
+does not tell, the line `ks-fw` closes a refusal with:
+
+| outcome | from | the board | what to do |
+|---|---|---|---|
+| **flashed** | exit 0 | runs the new image; the row shows **matches** once the session is up | nothing |
+| **refused**, nothing touched | exit 2 and `Nothing was touched.`, or the daemon refused | runs what it ran before | the log says why |
+| **refused**, nothing written | exit 2 and `Nothing was written.` | old image intact; it may wait in its bootloader | power-cycle it to start the old image, or flash it by hand with its port named |
+| **left in its bootloader** | exit 3 | waits in its bootloader, possibly with a partial image or none | flash it by hand with its port named |
+| **failed** | exit 1, another status, or a signal | not known: treat as a partial image | as for exit 3, unless the log says nothing was written |
+| **stopped at its time limit** | the limit | not known: treat as a partial image | as for exit 3 |
+| **ended (outcome not known)** | the daemon stopped or restarted | not known, unless the log ends with one of the two lines above | as for exit 3 |
+
+A Katapult board that may hold a partial image is not power-cycled to
+recover it: Katapult waits by itself only when the application area is
+empty, so after a partial write a power cycle may start the partial
+image instead. Run the same flash by hand with `--port` (USB) or
+`--katapult-uuid` (CAN), naming what the log gives; for a USB board not
+waiting in Katapult, a double press of reset within half a second enters
+it if Katapult was built with that option. A power cycle is the way back
+only when nothing was written: Katapult then starts the old image. The
+RP2040's bootloader is in ROM: hold BOOT while plugging the board in,
+then flash with `--usb-path`. For each outcome the page gives these steps
+for the device's method.
+
+**Stopping the daemon interrupts a flash.** The shipped systemd unit
+(`docs/user/examples/kiseki.service`) stops every process of the
+service when it is stopped or restarted, and when it is restarted after
+a crash; `ks-fw` is one of them. It stops between two blocks and leaves
+the board in its bootloader, possibly with a partial image: recover it
+as above. A daemon that is stopping starts no tool: a stop taken after
+the decision and before the start ends the job **cancelled**, with
+nothing touched. The daemon itself leaves a running tool alone when it
+stops. Its
+record of the flash (`flash/job.json` in the printer's state directory,
+written before the tool starts) and the tool's output
+(`flash/job.log`, written by the tool, not through the daemon) stay.
+The next start reads the record:
+
+* the tool still runs (a daemon started by hand or by another
+  supervisor, which the tool survived): the daemon follows it, with its
+  time limit counted from the tool's own start on the computer's uptime,
+  which no change of the clock moves (a computer without a battery
+  clock sets its time after boot). No session comes up and no other job
+  starts until the tool ends;
+* a record that names no process (the daemon stopped as it started the
+  tool): the daemon looks for the tool by the job id it gives the tool's
+  environment (`KISEKI_FLASH_JOB`), and follows it if it runs. If the
+  running processes cannot be listed, the session stays down until you
+  remove the record, once you know that no `ks-fw` runs;
+* a tool the daemon could not stop: the session stays down while it
+  runs;
+* the tool has ended, never started, or the computer was restarted
+  since: the job is shown **ended (outcome not known)** with the tool's
+  log, since the exit status of a process the daemon did not start
+  cannot be read;
+* a record that does not read: an event says so.
+
+A daemon run with `--sim` refuses to flash, since its `ks-fw` would
+reach a real board on the same computer. `--sim-flash` lifts that for a
+stand-in tool given with `--fw-tool`
+([Running Kiseki](06-running-kiseki.md)): the daemon then runs only a
+tool whose dry run says it touches no board, never a real `ks-fw`'s
+flash.
+
 ## Installing Katapult
 
 Kiseki does not include Katapult. Build it for your chip with these
@@ -1191,9 +1360,9 @@ The flags of `ks-fw flash`, beside those of `ks-fw build`:
 | status | meaning |
 |---|---|
 | 0 | flashed and checked |
-| 1 | a build error, or a failure after the board was touched; the message says what state the board is in |
-| 2 | refused before anything was touched |
-| 3 | the board was left in its bootloader; the message gives the command to run again |
+| 1 | a build error (nothing touched), or a failure after the board was reset: before the write (nothing written, the old image intact) or after a complete write (the come-back check failed); the message says which. With a debug probe it can also follow a write that stopped part way |
+| 2 | refused, nothing written. The last line before `Failed.` says how far it got: `Nothing was touched.` (nothing was sent to the board) or `Nothing was written.` (the board was asked to enter its bootloader, or its CAN node id was set: its old image is intact, and it may wait in its bootloader) |
+| 3 | the board was left in its bootloader, possibly with a partial image or none; the message gives the command to run again |
 
 In a run of every device, a refusal of a later device exits with 1, not
 2, once an earlier device has been written.
