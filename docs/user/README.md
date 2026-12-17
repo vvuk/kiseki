@@ -17,6 +17,7 @@ yet been used on a real machine.
 or heaters.
 
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/E65Nm6PwWa)
+
 Questions, test reports and discussion go on the
 [Kiseki Discord](https://discord.gg/E65Nm6PwWa).
 

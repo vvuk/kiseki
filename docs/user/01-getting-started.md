@@ -87,81 +87,112 @@ from the repository root.
 
 Every printer config that Kiseki ships also runs on simulated devices
 when you add `--sim`. The installed configs are in
-`~/kiseki/configs/printers/`. The one made for trying things out is
-`ender3-skr-mini-test-fixture.kdl`.
+`~/kiseki/configs/printers/`. This session uses `sovol-zero.kdl`, a
+small CoreXY printer with a toolhead board on CAN and an eddy probe.
 
-First check the config. This loads and validates the file, and opens no
-device:
-
-```sh
-ks-printer check --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl
-```
-
-Then run a few commands on the simulated printer. These enable the
-motors, home, move, and report the position:
-
-```sh
-ks-printer exec --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
-    M17 G28 "G1 X50 Y50 F6000" M114
-```
-
-After the config's warnings you see:
-
-```text
-sim: virtual time, as fast as possible
-X:50.0000 Y:50.0000 Z:3.9991 E:0.0000
-machine time 36.8 s, wall time 0.4 s, 95.7x real time
-```
-
-The simulator runs in virtual time, so 37 seconds of printer time pass
-in less than a second.
-
-A real printer is run by a *daemon*, `ks-printer serve`: a program that
-keeps running in the background and owns the printer. You talk to it
-with `ks`. If you installed the service, stop it first with
+A printer is run by a *daemon*, `ks-printer serve`: a program that keeps
+running and owns the printer. The web interface and the `ks` command
+both talk to it. If you installed the service, stop it first with
 `systemctl --user stop kiseki`. The service starts at your next login,
 even while the printer config is still empty, and a running service
 holds the socket and port that a second daemon needs. Then start the
 daemon on the simulator:
 
 ```sh
-ks-printer serve --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl --sim
+ks-printer serve --config ~/kiseki/configs/printers/sovol-zero.kdl --sim
 ```
 
-In a second terminal:
+After the config's warnings it prints where it listens:
+
+```text
+sim: virtual time, paced at 1x real time
+
+Printer `sovol-zero`
+G-code files in /home/you/.local/share/kiseki/sovol-zero/gcode
+      api: /run/user/1000/kiseki.sock (mode 0600)
+      api: ws://127.0.0.1:8780/api/ws
+telemetry: http://127.0.0.1:8780/#/monitor
+  web app: http://127.0.0.1:8780/
+```
+
+The daemon stays in this terminal. Ctrl-C stops it.
+
+### The web interface
+
+Open `http://127.0.0.1:8780/` in a browser on the same computer, or
+`http://<this computer>:8780/` from another one on the network. Enter
+the password `kiseki`; the daemon warns that it is the default.
+
+The Dashboard shows the simulated printer: its state, temperatures,
+toolhead position and a console. The motors start released, and the
+printer refuses to home until they are enabled: type `M17` in the
+Console panel, or switch the Toolhead panel to its Advanced view and
+press **Motors on**. Then press **Home all** in the Toolhead panel.
+Homing takes about 20 seconds, because the daemon runs the simulator at
+real speed. After that you can jog the toolhead and set a heater target
+in the Temperatures panel.
+[The web interface](07-web-interface.md) describes every panel.
+
+### The command line
+
+`ks` talks to the same daemon. In a second terminal:
 
 ```sh
 ks status
 ks enable
-ks home x y
+ks home
 ks console
 ```
 
 `ks console` gives you a prompt that accepts G-code and `ks` commands.
 Type `quit` or press Ctrl-D to leave it.
 
-The web interface is at `http://127.0.0.1:8780/` in a browser on the
-same computer, or at `http://<this computer>:8780/` from another one on
-the network. Enter the password `kiseki`; the daemon warns that it is
-the default. Ctrl-C in the first terminal stops the daemon.
+### A print
 
-A release ships no G-code to print. Slice a part for a 235 mm bed, the
-bed of this example, and send it to the daemon:
+A release ships no G-code to print. Slice a part for a 152 mm bed, the
+bed of this printer, and upload it in the web interface's Files panel,
+or send it from the command line:
 
 ```sh
 ks upload part.gcode
 ks print part.gcode
 ```
 
-The daemon runs the simulator at real speed, so the print takes as long
-as it would on a printer, heating included. `ks print` follows it to the
-end. Add `--sim-pace 20` to the `serve` command to run 20 times faster.
+The print takes as long as it would on a printer, heating included.
+`ks print` follows it to the end. Add `--sim-pace 20` to the `serve`
+command to run 20 times faster.
 
-You can also run a file in one go, without a daemon, as fast as your
-computer allows:
+### Without a daemon
+
+`ks-printer` also has one-shot modes that need no daemon. They run the
+simulator in virtual time, as fast as your computer allows. `check`
+loads and validates a config and opens no device:
 
 ```sh
-ks-printer run --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl --sim part.gcode
+ks-printer check --config ~/kiseki/configs/printers/sovol-zero.kdl
+```
+
+`exec` runs a few commands and exits. These enable the motors, home,
+move, and report the position:
+
+```sh
+ks-printer exec --config ~/kiseki/configs/printers/sovol-zero.kdl --sim \
+    M17 G28 "G1 X50 Y50 F6000" M114
+```
+
+```text
+sim: virtual time, as fast as possible
+X:50.0000 Y:50.0000 Z:4.0004 E:0.0000
+machine time 23.3 s, wall time 2.3 s, 9.9x real time
+```
+
+The last line shows the virtual time at work: 23 seconds of printer time
+pass in a few seconds or less, depending on your computer.
+
+`run` prints a whole file the same way:
+
+```sh
+ks-printer run --config ~/kiseki/configs/printers/sovol-zero.kdl --sim part.gcode
 ```
 
 [Running Kiseki](06-running-kiseki.md) explains the daemon and `ks`;
@@ -678,8 +709,7 @@ works the same from the repository root, with `target/release/ks-printer`
 and the configs in `configs/printers/`:
 
 ```sh
-target/release/ks-printer exec --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
-    M17 G28 "G1 X50 Y50 F6000" M114
+target/release/ks-printer serve --config configs/printers/sovol-zero.kdl --sim
 ```
 
 The daemon serves the web interface once it is built:

@@ -7,6 +7,7 @@ the moves out at the planned times. The feature baseline is
 Klipper/Kalico; the design and code are new.
 
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/E65Nm6PwWa)
+
 Questions, test reports and discussion go on the
 [Kiseki Discord](https://discord.gg/E65Nm6PwWa).
 
@@ -38,23 +39,26 @@ including how to set up a real printer.
 ## Try it on the simulator
 
 You need no printer. Every shipped printer config also runs on simulated
-boards, which run the same device logic as the firmware:
+boards, which run the same device logic as the firmware. Start the
+printer daemon on a simulated Sovol Zero:
 
 ```sh
-ks-printer exec --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl --sim \
-    M17 G28 "G1 X50 Y50 F6000" M114
+ks-printer serve --config ~/kiseki/configs/printers/sovol-zero.kdl --sim
 ```
 
-Or start the daemon, as a real printer runs it:
+If you installed the service, stop it first with
+`systemctl --user stop kiseki`. The daemon keeps running in this
+terminal; Ctrl-C stops it.
 
-```sh
-ks-printer serve --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl --sim
-```
+Then open the web interface at `http://127.0.0.1:8780/` in a browser on
+the same computer, or at `http://<this computer>:8780/` from another
+one. The password is `kiseki` until you set your own. Type `M17` in the
+Console panel to enable the motors, then press **Home all** in the
+Toolhead panel. After that you can move the toolhead, heat, and upload
+and print a G-code file.
 
-and, in a second terminal, talk to it with `ks status` or `ks console`,
-or open `http://127.0.0.1:8780/` in a browser on the same computer, or
-`http://<this computer>:8780/` from another one. The password is
-`kiseki` until you set your own.
+The same printer answers on the command line. In a second terminal, try
+`ks status`, or `ks console` for a G-code prompt.
 [A first session on the simulator](docs/user/01-getting-started.md#a-first-session-on-the-simulator)
 goes further.
 
