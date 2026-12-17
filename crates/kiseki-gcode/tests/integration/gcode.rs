@@ -722,6 +722,39 @@ fn failed_g28_clears_the_offsets_of_every_unhomed_axis() {
     sim.stop();
 }
 
+/// `G28` with the motors released (no `M17`) turns them on and homes.
+#[test]
+fn g28_with_released_motors_enables_and_homes() {
+    let (m, sim, _) = ender_z_switch_printer("gcode-g28-released", |_| {});
+    assert_eq!(m.state(), kiseki_machine::State::Configured);
+    let mut it = Interpreter::default();
+    it.run_line(&m, "G28", 1).unwrap();
+    assert_eq!(m.state(), kiseki_machine::State::Ready);
+    assert_eq!(m.homed(), [true; 3]);
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}
+
+/// A faulted machine still refuses `G28`.
+#[test]
+fn g28_on_a_faulted_machine_is_still_refused() {
+    let (m, sim, _) = ender_z_switch_printer("gcode-g28-faulted", |_| {});
+    let mut it = Interpreter::default();
+    it.run_line(&m, "M17", 1).unwrap();
+    m.halt("test fault");
+    assert!(matches!(
+        it.run_line(&m, "G28", 2),
+        Err(GcodeError::Machine {
+            source: MachineError::Faulted(_),
+            ..
+        })
+    ));
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}
+
 /// Multi-axis: `G28 X Y` where X (unhomed before, with a G92 offset) homes
 /// and Y then fails: X is unhomed again and loses its offset, as do Y
 /// and Z (homed before, Z not named).

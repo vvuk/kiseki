@@ -953,14 +953,14 @@ describe('keyboard shortcuts', () => {
     expect(requests(s, n)).toEqual([]);
   });
 
-  it('? opens the Keyboard box, which says no shortcut acts on the printer and what / does; Esc closes it', async () => {
+  it('? opens the Keyboard box with the shortcut list; Esc closes it', async () => {
     const { q } = await shell();
     expect(q('keys-help')).toBeNull();
     key('?');
     const box = document.querySelector<HTMLElement>('[data-testid="keys-help"]')!;
     expect(box).toBeTruthy();
-    expect(box.querySelector('[data-testid="keys-safe"]')!.textContent).toMatch(/No shortcut acts on the printer.*stop, pause, cancel, home or heat/s);
-    expect(box.querySelector('[data-testid="keys-console"]')!.textContent).toMatch(/moves the typing into the console line.*Enter goes to the printer.*Esc leaves the line/s);
+    expect(box.querySelector('[data-testid="keys-safe"]')).toBeNull();
+    expect(box.querySelector('[data-testid="keys-console"]')).toBeNull();
     expect(box.querySelector('[data-testid="keys-list"]')!.textContent).toContain('Go to tab');
     // While it is open, no other shortcut acts (the box is a dialog).
     key(',');

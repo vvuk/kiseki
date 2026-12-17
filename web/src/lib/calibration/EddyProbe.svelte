@@ -12,7 +12,6 @@
   import { useApp } from '../shell/app.svelte';
   import { clock, dash, fmt } from '../monitor/format';
   import { EddyCalView, Z_DOWN, Z_UP, zLabel, type EddyStep } from './eddy.svelte';
-  import { stopPress } from '../shell/stop-press';
 
   let { view = new EddyCalView(useApp()), autostart = true }: { view?: EddyCalView; autostart?: boolean } = $props();
   onMount(() => {
@@ -31,7 +30,6 @@
   const m = $derived(view.machine);
   const th = $derived(view.toolhead);
   const xyHomed = $derived(!!m && !!th && th.homed.x && th.homed.y);
-  const ready = $derived(m?.state === 'ready');
   const zOk = $derived(ok && idle);
   const readingAge = $derived(view.readingAge);
   const result = $derived(e?.last_result ?? null);
@@ -46,9 +44,6 @@
     {#if m}<span class="chip">{m.state}</span>{/if}
     {#if !view.live}<span class="chip warn" role="status" title={view.staleWhy ?? ''}>values not live</span>{/if}
   </div>
-  <button class="stop" disabled={view.link !== 'open'} data-testid="estop" use:stopPress={() => view.estop()} title="Heaters off, every device halted; the motors stay enabled">
-    Emergency stop
-  </button>
 </div>
 
 {#if view.problem}<p class="banner" role="alert">{view.problem}</p>{/if}
@@ -71,11 +66,14 @@
       <h3 id="h-start">Step 1: start</h3>
       <p>Move the sensor over the bed, then start.</p>
       {#if !idle}<p class="muted">The daemon is {daemon?.summary}: calibration needs it idle.</p>{/if}
+      <div class="row secondary">
+        <button data-testid="centre" disabled={view.centreWhy !== null} title={view.centreWhy ?? 'Move X and Y to the middle of the travel; Z stays'} onclick={() => view.moveToCentre()}>Move to centre</button>
+        {#if view.centreWhy}<span class="muted" data-testid="centre-why">{view.centreWhy}</span>{/if}
+      </div>
       {#if !xyHomed}
         <div class="row secondary">
           <span class="muted">Start needs X and Y homed.</span>
-          {#if !ready}<button disabled={!ok || !idle} onclick={() => view.enable()}>Enable motors</button>{/if}
-          <button disabled={!ok || !idle || !ready} onclick={() => view.home(['x', 'y'])}>Home X Y</button>
+          <button data-testid="home-xy" disabled={!ok || !idle} title="Home X and Y (turns released motors on)" onclick={() => view.home(['x', 'y'])}>Home X Y</button>
         </div>
       {/if}
       <div class="row">
@@ -252,8 +250,8 @@
     color: var(--accent-fg);
   }
   /* This procedure's stop: the fault tone outlined on a tint, never the
-     emergency stop's filled red (the page's own "Emergency stop" above
-     is the one filled red button). */
+     emergency stop's filled red (the top bar's is the one filled red
+     button). */
   button.danger:not(:disabled) {
     background: var(--danger-bg);
     border: 1.5px solid var(--fault);
@@ -264,26 +262,6 @@
     min-height: 48px;
     padding: var(--s2) var(--s5);
     font-weight: 600;
-  }
-  /* This page's emergency stop (the same `estop` as the top bar's): the
-     stop's filled red and its press rule (`stop-press.ts`). */
-  .stop {
-    touch-action: none;
-    background: var(--estop);
-    border-color: var(--estop);
-    color: #fff;
-    font-weight: 650;
-    padding: var(--s2) var(--s5);
-    min-height: 44px;
-  }
-  @media (forced-colors: active) {
-    .stop:not(:disabled) {
-      forced-color-adjust: none;
-    }
-  }
-  .stop:disabled {
-    background: var(--surface-2);
-    border-color: var(--border);
   }
   .zgrid {
     display: grid;

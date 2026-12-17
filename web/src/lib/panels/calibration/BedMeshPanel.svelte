@@ -115,16 +115,11 @@
   const busyLine = $derived(app.isBusy('gcode.run'));
   const homing = $derived(app.isBusy('machine.home'));
   const unhomed = $derived(homed ? (['x', 'y', 'z'] as const).filter((a) => !homed[a]).map((a) => a.toUpperCase()) : []);
-  // Motors released (machine `configured`): the daemon refuses homing
-  // until they are on, so that is the step offered first.
-  const released = $derived(objs.get<MachineObj>('machine')?.state === 'configured');
   const homeWhy = $derived(
     !why.tuneLine && !homed
       ? 'No toolhead: the printer serves none'
       : !why.tuneLine && unhomed.length
-        ? released
-          ? `${unhomed.join(', ')} not homed and the motors are released: turn the motors on, then home; measuring and levelling need X, Y and Z homed`
-          : `${unhomed.join(', ')} not homed: measuring and levelling need X, Y and Z homed`
+        ? `${unhomed.join(', ')} not homed: measuring and levelling need X, Y and Z homed`
         : null,
   );
   const ids = $derived({ lock: `${uid}-lock`, homed: `${uid}-homed` });
@@ -156,7 +151,6 @@
     void app.run('gcode.run', { line: 'BED_MESH_CLEAR' });
   }
   const homeAllWhy = $derived(why.move ?? running ?? (homing ? 'Homing is running' : null));
-  const enableWhy = $derived(why.move ?? (app.isBusy('machine.enable') ? 'Turning the motors on' : null));
 </script>
 
 {#snippet act(k: Key, label: string, primary: boolean)}
@@ -264,8 +258,7 @@
     {#if homeWhy}
       <div class="row wrap">
         <p class="pp-lockline grow" id={ids.homed} data-testid="mesh-homed">{homeWhy}</p>
-        {#if homed && released}<button class="btn sm" disabled={enableWhy !== null} title={enableWhy ?? 'Turn the motors on (holding torque); then Home all'} onclick={() => app.run('machine.enable', {})} data-testid="mesh-enable">Motors on</button>
-        {:else if homed}<button class="btn sm" disabled={homeAllWhy !== null} title={homeAllWhy ?? 'Home every axis'} onclick={() => app.run('machine.home', { axes: [] })} data-testid="mesh-home">Home all</button>{/if}
+        {#if homed}<button class="btn sm" disabled={homeAllWhy !== null} title={homeAllWhy ?? 'Home every axis'} onclick={() => app.run('machine.home', { axes: [] })} data-testid="mesh-home">Home all</button>{/if}
       </div>
     {/if}
     <div class="row wrap btns">

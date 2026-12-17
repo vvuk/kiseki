@@ -119,8 +119,7 @@ until it just touches the bed.
 *The steps.* You mark Z = 0 by hand, and the printer does the rest.
 
 ```sh
-ks enable
-ks home x y
+ks home x y            # turns the motors on first if they are released
 ks eddy start          # moves the coil to the calibration X/Y; Z is not homed
 ks force-move z=-5     # move down ...
 ks force-move z=-0.6   # ... until the nozzle just touches the bed
@@ -165,7 +164,11 @@ when it cannot.
 
 On the web page, the **Calibrate** tab guides you through the same steps,
 with buttons for the Z moves
-([The Calibrate tab](07-web-interface.md#the-calibrate-tab)).
+([The Calibrate tab](07-web-interface.md#the-calibrate-tab)). Its first
+step also has **Home X Y** and **Move to centre**, which moves X and Y to
+the middle of their limits (Z stays) so you can look at the head over the
+bed; it needs X and Y homed, the printer idle and the page's values live.
+Start then moves the coil to `calibration-xy` as `eddy start` does.
 
 [`docs/eddy-probe.md`](../eddy-probe.md), "Calibration", describes the
 fit and its checks.

@@ -382,6 +382,22 @@ no device waits past the 1 s minimum host-loss timeout
 between the group list and the disarm is not seen ("did not trigger",
 machine Ready).
 
+**Released motors are enabled by the homing** (user decision
+2026-12-16). `Machine::home` and `home_moved` (so `G28`, `machine.home`
+and `ks home`) called in Configured run `Machine::enable` first, settle
+time and alignment included, then home. Only Configured is treated so:
+Faulted and the other states are refused as before, and so is a job's
+busy machine. An axis the kinematics cannot home along itself is
+refused before the enable. An enable is not a move: if it fails the
+call returns its error and the machine is as after a failed `enable`:
+a refusal releases the motors again (Configured), while an abort, halt
+or lost link during the enable faults the machine with the motors on,
+as any halt does. The enable and the homing are one operation for
+`Machine::abort`: an abort raised after the enable's last look at the
+flag ends the call (Faulted) instead of being cleared by the homing's
+start. If the homing is then refused before anything moved, the
+machine stays Ready with the motors on and every axis unhomed.
+
 **A failed homing unhomes every axis** (user decision 2026-12-06). Once
 anything of a `Machine::home` call moved, any failure leaves X, Y and Z
 unhomed, also axes the call had just homed or did not name; the machine

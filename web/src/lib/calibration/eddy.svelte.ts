@@ -19,7 +19,7 @@
 // subscription while the page is open.
 import { ApiFailure, apiProblem, type ApiClient, type Link } from '../api/client';
 import { NO_OBJECTS, type ObjectStore, type Objects, type Want } from '../api/objects';
-import type { DaemonObj, EddyAcceptResult, EddyCalibrationObj, Hello, MachineObj, Method, Methods, ToolheadObj } from '../api/types';
+import type { DaemonObj, EddyAcceptResult, ConfigObj, EddyCalibrationObj, Hello, MachineObj, Method, Methods, ToolheadObj } from '../api/types';
 import type { App } from '../shell/app.svelte';
 
 /** The steps of the procedure. */
@@ -45,7 +45,7 @@ export function zLabel(mm: number): string {
 }
 
 /** The objects the eddy procedure follows. */
-export const EDDY_WANT: Want = { daemon: null, machine: null, toolhead: null, 'calibration.eddy': null };
+export const EDDY_WANT: Want = { daemon: null, machine: null, toolhead: null, config: null, 'calibration.eddy': null };
 
 /** The step for the `calibration.eddy` object (null without an eddy probe
  *  or a machine). `resultDone`: the user dismissed the result shown. */
@@ -144,6 +144,36 @@ export class EddyCalView {
     return this.objs.get<ToolheadObj>('toolhead');
   }
 
+  /** The middle of the X and Y travel (mm), from the config's axis
+   *  limits; null while they are not known. */
+  get centre(): { x: number; y: number } | null {
+    const a = this.objs.get<ConfigObj>('config')?.axes;
+    if (!a || a.x.min == null || a.x.max == null || a.y.min == null || a.y.max == null) return null;
+    return { x: (a.x.min + a.x.max) / 2, y: (a.y.min + a.y.max) / 2 };
+  }
+
+  /** Why Move to centre cannot be pressed (null: it can). Z stays. */
+  get centreWhy(): string | null {
+    const th = this.toolhead;
+    if (!this.ready) return 'Not connected, or a request is running';
+    // The jog is relative to the position shown: only from current values.
+    if (!this.live) return 'The values are not live';
+    if (this.daemon?.summary !== 'idle') return `The daemon is ${this.daemon?.summary ?? 'not known'}: moves need it idle`;
+    if (!th || !th.homed.x || !th.homed.y) return 'X and Y are not homed: home them first';
+    if (!this.centre) return 'The axis limits are not known';
+    if (th.live_position.x == null || th.live_position.y == null) return 'The toolhead position is not known';
+    return null;
+  }
+
+  /** Move X and Y to the middle of the travel; Z stays. One relative
+   *  jog from the live position (the daemon checks the limits). */
+  async moveToCentre(): Promise<void> {
+    const c = this.centre;
+    const p = this.toolhead?.live_position;
+    if (this.centreWhy !== null || !c || !p || p.x == null || p.y == null) return;
+    await this.act('machine.jog', { x: c.x - p.x, y: c.y - p.y });
+  }
+
   /** Seconds between the reading's arrival and the last change seen;
    *  null when not known. */
   get readingAge(): number | null {
@@ -236,10 +266,6 @@ export class EddyCalView {
     }
   }
 
-  enable(): Promise<unknown> {
-    return this.act('machine.enable', {});
-  }
-
   home(axes: string[]): Promise<unknown> {
     return this.act('machine.home', { axes });
   }
@@ -304,14 +330,6 @@ export class EddyCalView {
       await this.client.call('machine.abort', {});
     } catch (e) {
       this.failure = `machine.abort: ${describe(e)}`;
-    }
-  }
-
-  async estop(): Promise<void> {
-    try {
-      await this.client.call('estop', {});
-    } catch (e) {
-      this.failure = `estop: ${describe(e)}`;
     }
   }
 }

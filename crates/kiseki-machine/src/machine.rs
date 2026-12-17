@@ -3168,6 +3168,17 @@ impl Machine {
 
     /// Home `axes` (empty: X, Y, Z in that order). See `homing`.
     ///
+    /// Released motors (Configured) are enabled first ([`Machine::enable`],
+    /// settle time and alignment included; user decision 2026-12-16,
+    /// `docs/decisions.md` "Safety: motors"); every other state is refused
+    /// as before. An axis the kinematics cannot home is refused before
+    /// the enable. An enable is not a move: if it fails, its error is
+    /// returned and the machine is as after a failed `enable`; an abort or
+    /// halt raised during the enable ends the call (Faulted) instead of
+    /// starting the homing; if the enable succeeds and the homing is then
+    /// refused (so nothing moved), the machine stays Ready with the motors
+    /// on and every axis unhomed.
+    ///
     /// Failure (user decision 2026-12-06, `docs/decisions.md`): once
     /// anything moved, any failure (fault, abort, no trigger, a check
     /// after a move, a refusal of a later axis) leaves **every** axis
@@ -3200,10 +3211,6 @@ impl Machine {
         moved: &mut bool,
     ) -> Result<Vec<crate::HomingReport>, MachineError> {
         *moved = false;
-        self.wait_idle()?;
-        let mut g = lock(&self.inner);
-        g.require_ready("home")?;
-        g.begin_op()?;
         let axes: Vec<Axis> = if axes.is_empty() {
             Axis::ALL.to_vec()
         } else {
@@ -3212,6 +3219,45 @@ impl Machine {
             v.dedup();
             v
         };
+        // The only obstacle is released motors: turn them on (user
+        // decision 2026-12-16). Any other state falls through to the
+        // refusal below.
+        let enabled = self.state() == State::Configured;
+        if enabled {
+            // What refuses from config and kinematics alone refuses before
+            // anything is energised.
+            {
+                let g = lock(&self.inner);
+                for &a in &axes {
+                    g.per_axis_homing(a)?;
+                }
+            }
+            match self.enable() {
+                Ok(()) => {}
+                // Faulted from another thread since the look above: the
+                // same error as the refusal below.
+                Err(MachineError::State {
+                    state: State::Faulted(r),
+                    ..
+                }) => return Err(MachineError::Faulted(r)),
+                Err(e) => return Err(e),
+            }
+        }
+        self.wait_idle()?;
+        let mut g = lock(&self.inner);
+        g.require_ready("home")?;
+        if enabled && g.abort.load(Ordering::SeqCst) {
+            // The enable and the homing are one operation: an abort (or
+            // halt) raised after the enable's last look ends this call as
+            // it would have ended the enable, instead of being cleared by
+            // the homing's start.
+            let reason = g.abort_reason("aborted");
+            return Err(g.fault_lost(Lost {
+                device: None,
+                reason,
+            }));
+        }
+        g.begin_op()?;
         // Z with `xy-position` moves X/Y there first (`move_to_homing_xy`).
         let z_xy = g
             .cfg

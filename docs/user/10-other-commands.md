@@ -32,8 +32,9 @@ experiments on the simulator.
 
 Every command but `check` brings the printer up, does its work and shuts
 the printer down: every board is halted, the heaters are turned off and
-the motors are released. As on the console, `exec` lines do not enable
-the motors, so start with `M17`.
+the motors are released. As on the console, a move does not enable the
+motors: start with `M17` or a `G28`, which turns them on before it
+homes.
 
 Unless you give `--socket` or `--listen`, a one-shot command opens no
 socket, and no client can reach it. Unless you give `--data`, it uses a

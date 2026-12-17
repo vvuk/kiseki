@@ -609,12 +609,4 @@ export class ResonanceView {
       this.failure = `machine.abort: ${describe(e)}`;
     }
   }
-
-  async estop(): Promise<void> {
-    try {
-      await this.client.call('estop', {});
-    } catch (e) {
-      this.failure = `estop: ${describe(e)}`;
-    }
-  }
 }

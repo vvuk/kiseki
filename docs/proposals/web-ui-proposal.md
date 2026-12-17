@@ -131,8 +131,8 @@ schema checks against the Rust types, and the component tests.
   Space does not repeat. Each press is its own request, also while an
   earlier one is in flight (`App.estop`): two taps send two. The stop
   has `touch-action: none` (a press on it is never taken for a pan).
-  The calibration page's own Emergency stop (the same `estop`) has the
-  same rule. Only the stops: other controls keep the browser's `click`,
+  (The calibration page's own Emergency stop, since removed for the
+  top bar's, had the same rule.) Only the stops: other controls keep the browser's `click`,
   so a first tap on them during a fling can be lost; that is safe
   (Pause, say, is tapped again), while a control that fired during a
   scroll would not be.
@@ -547,7 +547,8 @@ structure.
   now). It keeps the machine's state, its own connection's state, "values
   not live", the config errors, `last_error` and its own refusals. The
   calibration page and the monitor are unchanged (each keeps its own
-  heading; the eddy and resonance sections keep their own stop button).
+  heading; the eddy and resonance sections kept their own stop button,
+  since removed: the top bar's stop is on every tab).
 - **A fix on the way**: "values not live" on the control page and the
   eddy section stayed on after the subscription went live (their `live`
   read plain fields of the store); both views now mirror them as state.
@@ -1072,7 +1073,9 @@ choices are marked.
   restores missing shipped tabs, and Import refuses files over 512 kB.
   A path naming no tab says so.
 - **Bed mesh** (findings 4, 9, 10, 11): with the motors released the
-  panel says so and offers Motors on (the daemon refuses homing then);
+  panel said so and offered Motors on (the daemon refused homing then;
+  superseded: homing now turns released motors on, the panel offers
+  Home all);
   Measure, Level Z and Clear wait while the daemon runs a long command;
   Clear is refused during a job (tested; *it still does not ask*: a
   choice for the user). Figures and the caption wrap.

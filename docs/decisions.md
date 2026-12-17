@@ -227,6 +227,10 @@ representative and machine configs, `PROTOCOL_VERSION`).
   2026-11-27). Only commands and configuration restart the timer; reads
   never do, so a tool that only looks cannot keep a dead host's board alive
   (user, 2026-12-02).
+- Homing (`G28`, `machine.home`, `ks home`) turns released motors on
+  first, every motor as `M17` does, then homes; a homing refused after
+  that leaves them on. Faulted, Shutdown, a running job and a busy
+  daemon are still refused (user, 2026-12-16).
 - Halt, faults and triggered stops keep the drivers enabled (releasing
   loses position and can drop Z); the host releases them after the machine
   has sat Faulted for `faulted-release-timeout` (2026-11-26).

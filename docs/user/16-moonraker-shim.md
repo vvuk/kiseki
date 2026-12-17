@@ -210,11 +210,12 @@ goes to the daemon as Kiseki G-code.
 | `SDCARD_RESET_FILE`, `CLEAR_PAUSE` | nothing; answered `ok` |
 | `G28` | enables the motors first if they are released, then homes |
 
-Kiseki's own `G28` refuses to home with the motors released, and the
-front ends have no button that enables them, hence the last row. Two
-things follow. It energises every motor, not only the axes being homed,
-because Kiseki has no per-axis enable. And if the homing then fails, the
-motors stay energised, because Kiseki does not release idle motors.
+Kiseki's `G28` itself turns released motors on before it homes, so the
+shim's own enable is redundant, and the daemon's rule applies to every
+front end alike. Homing energises
+every motor, not only the axes being homed, because Kiseki has no
+per-axis enable. And if the homing then fails, the motors stay
+energised, because Kiseki does not release idle motors.
 Press the front end's "motors off", or send `M84`, before you walk away.
 
 ## Limits

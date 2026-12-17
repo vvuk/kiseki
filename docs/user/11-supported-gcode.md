@@ -29,7 +29,7 @@ therefore releases every motor, not only X.
 | `G0`, `G1` | `X` `Y` `Z` `E` (mm), `F` (mm/min) | A straight move. `F` stays in effect and starts at 3000; it must be above 0. On a move with only `E`, `F` is the filament speed. Refused if an axis it moves is not homed or the target is outside the axis limits. |
 | `G2`, `G3` | as `G1`, plus `I` `J` or `R` (mm) | An arc; see [Arcs](#arcs). |
 | `G4` | `P` (ms) or `S` (s) | Dwell, at most 3600 s. Given both, they add up. |
-| `G28` | `X` `Y` `Z` | Home the named axes, or all three. Waits for queued moves first and resets the `G92` offsets. See [Homing](#homing). |
+| `G28` | `X` `Y` `Z` | Home the named axes, or all three. Turns released motors on first, waits for queued moves and resets the `G92` offsets. See [Homing](#homing). |
 | `G90`, `G91` | | Absolute or relative X, Y, Z. `G91` also makes E relative. |
 | `M82`, `M83` | | Absolute or relative E. E is absolute only under both `G90` and `M82`. |
 | `G92` | `X` `Y` `Z` `E` | Set the current position without moving. A bare `G92` sets all four to 0. |

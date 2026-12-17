@@ -84,13 +84,6 @@ fn unhomed(cx: &Cx, axes: usize) -> Option<Vec<&'static str>> {
     )
 }
 
-/// The motors are released (`machine.state` `configured`).
-fn released(cx: &Cx) -> bool {
-    cx.m.and_then(|m| m.machine())
-        .and_then(|m| m.state.as_deref())
-        == Some("configured")
-}
-
 /// Why X, Y (and Z, `axes` 3) are not homed for `what`.
 fn homed_why(cx: &Cx, axes: usize, what: &str) -> Option<String> {
     let Some(u) = unhomed(cx, axes) else {
@@ -100,14 +93,10 @@ fn homed_why(cx: &Cx, axes: usize, what: &str) -> Option<String> {
         return None;
     }
     let need = if axes == 3 { "X, Y and Z" } else { "X and Y" };
-    Some(if released(cx) {
-        format!(
-            "{} not homed and the motors are released: turn the motors on (Machine tab), then home; {what} needs {need} homed",
-            u.join(", ")
-        )
-    } else {
-        format!("{} not homed: {what} needs {need} homed", u.join(", "))
-    })
+    Some(format!(
+        "{} not homed: {what} needs {need} homed",
+        u.join(", ")
+    ))
 }
 
 /// The abort key of `panel`: listed only while an operation of the panel
@@ -933,11 +922,7 @@ impl Panel for MeshPanel {
             v.push(KeyHint::one(
                 'h',
                 "home all",
-                w.moves.or_else(|| busy_why(cx)).or_else(|| {
-                    released(cx).then(|| {
-                        "The motors are released: turn them on first (Machine tab)".to_string()
-                    })
-                }),
+                w.moves.or_else(|| busy_why(cx)),
             ));
         }
         v.extend(abort_hint(cx, PanelId::Mesh));

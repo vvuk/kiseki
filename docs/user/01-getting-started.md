@@ -124,10 +124,8 @@ Open `http://127.0.0.1:8780/` in a browser on the same computer, or
 the password `kiseki`; the daemon warns that it is the default.
 
 The Dashboard shows the simulated printer: its state, temperatures,
-toolhead position and a console. The motors start released, and the
-printer refuses to home until they are enabled: type `M17` in the
-Console panel, or switch the Toolhead panel to its Advanced view and
-press **Motors on**. Then press **Home all** in the Toolhead panel.
+toolhead position and a console. The motors start released; homing turns
+them on. Press **Home all** in the Toolhead panel.
 Homing takes about 20 seconds, because the daemon runs the simulator at
 real speed. After that you can jog the toolhead and set a heater target
 in the Temperatures panel.

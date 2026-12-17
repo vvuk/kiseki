@@ -462,6 +462,8 @@ Some things to know about these changes:
 `G28`, or `ks home`, homes each axis against its endstop: a fast
 approach, a retract, a slow second approach and a retract. An axis that
 is not homed refuses moves. `ks home x y` homes only the axes named.
+With the motors released, homing turns them on first (every motor, as
+`M17` does); a homing that is then refused leaves them on.
 
 **Sensorless homing** makes one approach and a retract, at the homing
 `current=` if the config sets one. The run current is restored

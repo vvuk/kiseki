@@ -409,24 +409,19 @@ describe("Measure and Level Z ask first and send one line once", () => {
     expect(q.actions()).toEqual([]);
   });
 
-  // Finding 4: with the motors released the daemon refuses homing; the
-  // panel says so and offers the step it accepts.
-  it("motors released: says so and offers Motors on, not Home all", async () => {
+  // With the motors released the daemon enables them when it homes:
+  // the panel offers Home all as with the motors on.
+  it("motors released: offers Home all, which sends machine.home alone", async () => {
     const p = await rig({
       ...idle,
       toolhead: { ...(ALL.toolhead as object), homed: { x: false, y: false, z: false } } as never,
       machine: { ...(ALL.machine as object), state: "configured" } as never,
     });
-    expect(p.text("mesh-homed")).toMatch(/^X, Y, Z not homed and the motors are released: turn the motors on, then home/);
-    expect(p.q("mesh-home")).toBeNull();
-    p.click(p.q("mesh-enable"));
-    expect(p.actions()).toEqual([{ method: "machine.enable", params: {} }]);
-    // On (ready): Home all.
-    p.s.push({ topic: "objects", data: { seq: 2000, generation: p.app.objs.generation, changed: { machine: { ...(ALL.machine as object), state: "ready" } as never }, added: [], removed: [] } });
-    await p.flush();
-    expect(p.q("mesh-enable")).toBeNull();
     expect(p.text("mesh-homed")).toBe("X, Y, Z not homed: measuring and levelling need X, Y and Z homed");
-    expect(p.q("mesh-home")).not.toBeNull();
+    expect(p.q("mesh-enable")).toBeNull();
+    expect(p.q<HTMLButtonElement>("mesh-home")!.disabled).toBe(false);
+    p.click(p.q("mesh-home"));
+    expect(p.actions()).toEqual([{ method: "machine.home", params: { axes: [] } }]);
   });
 
   // Finding 10: another client's mesh, tilt or homing runs.

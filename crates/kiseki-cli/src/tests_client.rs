@@ -194,12 +194,7 @@ fn commands_map_to_requests_and_render() {
     assert!(out.contains("endstop X (main:X-STOP"), "{out}");
     let (res, out) = r.run(&mut c, &["mesh"]);
     assert_eq!((res, out.as_str()), (Ok(EXIT_OK), "no bed mesh\n"));
-    // Refused by the machine: exit 1 with the daemon's error.
-    let (res, _) = r.run(&mut c, &["home"]);
-    let e = res.unwrap_err();
-    assert_eq!(e.code, EXIT_FAILED);
-    assert!(e.msg.starts_with("refused: "), "{e}");
-    assert_eq!(r.run(&mut c, &["enable"]).0, Ok(EXIT_OK));
+    // The motors are released: homing turns them on first.
     let (res, out) = r.run(&mut c, &["home"]);
     assert_eq!(res, Ok(EXIT_OK), "{out}");
     assert_eq!(out, "machine ready (motors enabled)\n");

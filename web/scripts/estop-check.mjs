@@ -18,7 +18,7 @@
 // settings dialog: below the bar and the banners, the stop one click; the
 // fault banner's Recover clears the fault. Stage 3: the Monitor tab in
 // edit mode, a monitor chart held mid drag-zoom, the Calibrate tab (the
-// calibration page's own stop too). Stage 4: the New tab, rename,
+// top bar's stop). Stage 4: the New tab, rename,
 // Keyboard and layout file (import preview) boxes, a tab's delete
 // question and a tab held mid drag in the strip; the fix round: no key
 // sends a request, the save-conflict question, the stop's box the same
@@ -337,8 +337,7 @@ for (const width of [1440, 390]) {
 
 // 4b. Stage 3's tabs: the Monitor tab in edit mode with the library open,
 // a monitor chart held mid drag-zoom (the stop takes Enter and the click
-// after), the Calibrate tab (the top bar's stop and the calibration
-// page's own stop, one frame each).
+// after), the Calibrate tab (the top bar's stop, one frame).
 for (const width of [1440, 390]) {
   console.log(`-- Monitor and Calibrate tabs, ${width} px`);
   const { ctx, page, st } = await open(width, '#/monitor');
@@ -369,14 +368,6 @@ for (const width of [1440, 390]) {
   await page.waitForSelector('[data-type="calibration"]');
   await settle(page, 1000);
   await clickStop(page, st, 'Calibrate tab');
-  const own = page.locator('[data-testid="calibration"] [data-testid="estop"]').first();
-  if (await own.count()) {
-    await page.waitForFunction(() => !document.querySelector('[data-testid="calibration"] [data-testid="estop"]')?.disabled, null, { timeout: 5000 }).catch(() => {});
-    const before = st.estops;
-    await own.click();
-    const n = (await frames(page, st, before + 1)) - before;
-    check(n === 1, `the calibration page's own stop: one click -> ${n} estop frame(s)`);
-  } else check(false, "the calibration page's own stop is shown");
   await ctx.close();
 }
 

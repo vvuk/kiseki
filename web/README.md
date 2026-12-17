@@ -414,9 +414,8 @@ about 0 (`mesh-scale.ts`: `--cool` below, `--surface-2` at 0, `--hot`
 above; the ink of each cell's number chosen for contrast, with a halo of
 the other ink), with a hover and keyboard readout; Measure
 (`BED_MESH_CALIBRATE`) and Level Z (`Z_TILT_ADJUST`) ask first (`Ask`)
-and need X, Y and Z homed (Home all offered; with the motors released,
-machine `configured`, the daemon refuses homing, so "Motors on" is
-offered first); they and Clear wait while the daemon runs a long
+and need X, Y and Z homed (Home all offered; the daemon turns
+released motors on when it homes); they and Clear wait while the daemon runs a long
 command (`queue_running`: another client's mesh, tilt or homing);
 Level Z's question says "if the config has z-tilt" (whether it has is
 not served); advanced: the points table, Clear mesh (`BED_MESH_CLEAR`,
@@ -511,10 +510,11 @@ file stay. It says that layouts are kept in this browser only.
 in the capture phase: `g` then `1`..`9` goes to that tab, `e` enters
 edit mode (and leaves it when nothing changed), `,` opens the settings,
 `/` puts the focus in the tab's console line, `d` switches the scheme,
-`?` opens the Keyboard box (`KeysHelp.svelte`). No shortcut sends a
-request: there is no shortcut to stop, pause, cancel, home or heat; `/`
-only moves the focus, and text typed into the console line and sent
-with Enter is a console command like any other. In the line, Esc first
+`?` opens the Keyboard box (`KeysHelp.svelte`: the shortcut lists only).
+No shortcut sends a request: there is no shortcut to stop, pause,
+cancel, home or heat; `/` only moves the focus, and text typed into the
+console line and sent with Enter is a console command like any other. In
+the line, Esc first
 drops a line recalled from the history (or the completion candidates),
 then leaves the line; the focused line has a 2 px ring and a line
 under it saying Enter sends. `Shell.test.ts` types every key into
@@ -556,8 +556,7 @@ dialog, sheet):
 - a touch or pen press on the stop acts on a `pointerup` and swallows
   the one `click` that may follow it, because a browser spends a tap
   that stops a momentum scroll and sends that tap no `click`
-  (`shell/stop-press.ts`, the `stopPress` action, also on the
-  calibration page's Emergency stop; proposal section 3, "The stop's
+  (`shell/stop-press.ts`, the `stopPress` action; proposal section 3, "The stop's
   press"). Each contact that went down on the stop is kept by pointer
   id with the stop's rectangle at that down; its up (seen on the
   window, wherever it is delivered) sends when it is within 16 px
@@ -624,8 +623,7 @@ tapped is chosen once, and the second press acts on nothing.
 
 Stage 3 added: `estop-check.mjs` on the Monitor tab in edit mode with
 the library open, with a monitor chart held mid drag-zoom (Enter on the
-stop, then a click), and on the Calibrate tab (the top bar's stop and
-the calibration page's own); with `REPLAY_URL=http://HOST:PORT/` (a
+stop, then a click), and on the Calibrate tab (the top bar's stop); with `REPLAY_URL=http://HOST:PORT/` (a
 `ks-printer replay FILE --listen HOST:PORT --static dist`) it checks the
 recording: the Monitor tab opens, the pill says Recording, the banner
 says so, the stop is disabled and a click sends nothing. The fix round
@@ -867,7 +865,9 @@ eddy calibration's steps and request rules (`src/lib/calibration/eddy.test.ts`:
 one request per click, the step from `calibration.eddy`, nothing re-sent after a
 reconnect) against a fake socket, and `EddyProbe.test.ts` mounts the
 page (jsdom, a dev dependency) to pin which buttons exist and are
-disabled on each step.
+disabled on each step (Move to centre, in step 1: one `machine.jog` in X
+and Y to the middle of the config's limits, only with X and Y homed, the
+daemon idle and the values live).
 The resonance section's tests (`resonance-view.test.ts`,
 `Resonance.test.ts`) replay exchanges recorded from `--sim` daemons
 (`src/lib/calibration/resonance-recorded.json`); after a change to the

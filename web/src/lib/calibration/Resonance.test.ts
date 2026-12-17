@@ -154,7 +154,7 @@ describe('resonance section', () => {
     expect(t).toContain('There is no result. The toolhead stays where the stop leaves it');
     expect(t).toContain('The machine faults: recover it afterwards.');
     expect(p.b('abort')!.disabled).toBe(false);
-    expect(p.b('estop')!.disabled).toBe(false);
+    expect(p.b('estop')).toBeNull();
     p.b('abort')!.click();
     expect(p.s.of('machine.abort').length).toBe(1);
   });
@@ -292,7 +292,6 @@ describe('resonance section', () => {
     expect(p.q('away')!.textContent).toContain('is not stopped by a lost connection');
     expect(p.b('check-x')!.disabled).toBe(true);
     expect(p.b('apply-x-zv')!.disabled).toBe(true);
-    expect(p.b('estop')!.disabled).toBe(true);
   });
 
   it('marks the values as not live while they are subscribed again and when disconnected', async () => {

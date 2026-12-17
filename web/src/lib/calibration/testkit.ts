@@ -55,6 +55,7 @@ export function doc(
     daemon: { ...ALL.daemon, summary: over.summary ?? 'idle' },
     machine: { ...ALL.machine, ...over.machine },
     toolhead: { ...ALL.toolhead, homed: { ...toolhead.homed, ...over.homed } },
+    config: ALL.config,
     'calibration.eddy': (eddy === null ? { ...eddyBase, probe: null } : { ...eddyBase, ...eddy }) as unknown as ObjectValue,
   };
 }

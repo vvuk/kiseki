@@ -16,7 +16,6 @@
   import ResonancePlot from './ResonancePlot.svelte';
   import { hasMissing, plotModel } from './resonance-plot';
   import { AXES, CHECK_TTL_MS, ResonanceView, lastView, pctText, type Axis } from './resonance.svelte';
-  import { stopPress } from '../shell/stop-press';
 
   let { view = new ResonanceView(useApp()), autostart = true }: { view?: ResonanceView; autostart?: boolean } = $props();
   onMount(() => {
@@ -84,9 +83,6 @@
     {#if m}<span class="chip">{m.state}</span>{/if}
     {#if !view.live}<span class="chip warn" role="status" title={view.staleWhy ?? ''}>values not live</span>{/if}
   </div>
-  <button class="stop" disabled={view.link !== 'open'} data-testid="estop" use:stopPress={() => view.estop()} title="Heaters off, every device halted at once; the machine faults (recover afterwards)">
-    Emergency stop
-  </button>
 </div>
 
 {#if view.problem}<p class="banner" role="alert">{view.problem}</p>{/if}
@@ -459,8 +455,8 @@
     color: var(--accent-fg);
   }
   /* This procedure's stop: the fault tone outlined on a tint, never the
-     emergency stop's filled red (the page's own "Emergency stop" above
-     is the one filled red button). */
+     emergency stop's filled red (the top bar's is the one filled red
+     button). */
   button.danger:not(:disabled) {
     background: var(--danger-bg);
     border: 1.5px solid var(--fault);
@@ -471,26 +467,6 @@
     min-height: 48px;
     padding: var(--s2) var(--s5);
     font-weight: 600;
-  }
-  /* This page's emergency stop (the same `estop` as the top bar's): the
-     stop's filled red and its press rule (`stop-press.ts`). */
-  .stop {
-    touch-action: none;
-    background: var(--estop);
-    border-color: var(--estop);
-    color: #fff;
-    font-weight: 650;
-    padding: var(--s2) var(--s5);
-    min-height: 44px;
-  }
-  @media (forced-colors: active) {
-    .stop:not(:disabled) {
-      forced-color-adjust: none;
-    }
-  }
-  .stop:disabled {
-    background: var(--surface-2);
-    border-color: var(--border);
   }
   .facts {
     display: grid;

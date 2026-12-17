@@ -4,10 +4,9 @@
   file, You can obtain one at https://mozilla.org/MPL/2.0/.
 -->
 <script lang="ts">
-  // The "Keyboard" box (`?`): the page's shortcuts, the monitor's keys
-  // beside them, and the rule that no shortcut acts on the printer (`/` only
-  // moves the typing into the console line). A Popout:
-  // non-modal, under the top bar, so the emergency stop stays in reach.
+  // The "Keyboard" box (`?`): the page's shortcuts and the monitor's keys
+  // beside them. A Popout: non-modal, under the top bar, so the emergency
+  // stop stays in reach.
   import Popout from './Popout.svelte';
   import { MONITOR_KEYS, SHORTCUTS } from './shortcuts';
   import type { Prefs } from './prefs.svelte';
@@ -16,12 +15,6 @@
 </script>
 
 <Popout label="Keyboard shortcuts" title="Keyboard" {onclose} width={460} align="end" testid="keys-help">
-  <p class="safe" data-testid="keys-safe">
-    <b>No shortcut acts on the printer.</b> There is no shortcut to stop, pause, cancel, home or heat: a stray key must never move or stop a machine. Use the buttons (the emergency stop is always in the top bar).
-  </p>
-  <p class="safe" data-testid="keys-console">
-    <b>/ moves the typing into the console line.</b> What you type there and send with Enter goes to the printer like any console line; Esc leaves the line (the first Esc drops a line recalled from the history).
-  </p>
   {#if !prefs.shortcuts}
     <p class="off" data-testid="keys-off">The shortcuts are off (Settings, Keyboard).</p>
   {/if}
@@ -56,15 +49,6 @@
 </Popout>
 
 <style>
-  .safe {
-    margin: 0 0 var(--s3);
-    padding: var(--s2) var(--s3);
-    border-radius: var(--r);
-    border-left: 3px solid var(--estop);
-    background: color-mix(in srgb, var(--estop) 8%, var(--surface));
-    font-size: var(--f-sm);
-    line-height: 1.45;
-  }
   .off {
     margin: 0 0 var(--s3);
     color: var(--text-2);

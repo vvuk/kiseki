@@ -39,15 +39,15 @@
 //! what the daemon says they do).
 //!
 //! The last one is Klipper's own behaviour (its `G28` enables the
-//! steppers it homes) and Kiseki's is not: the daemon refuses to home
-//! with the motors released, and no front end has a button that enables
-//! them. Without this a user could not home from Fluidd after an idle
-//! release at all.
+//! steppers it homes). The daemon's own homing now enables released
+//! motors first too, so the shim's enable is redundant; it is kept as
+//! harmless.
 //!
 //! The enable is only sent when the machine is `configured` (the motors
 //! are released): a `G28` sent while the printer is live energises
-//! nothing extra, and one that fails for its own reason (a bad
-//! parameter, a guard's refusal) does not energise the motors first.
+//! nothing extra. A `G28` that then fails for its own reason (a bad
+//! parameter, a guard's refusal) leaves the motors on: the enable came
+//! first.
 //! Kiseki's `machine.enable` has no per-axis form, so it enables every
 //! motor where Klipper's `G28` would enable only the ones it homes, and
 //! a home that fails leaves them energised (Kiseki has no idle release;

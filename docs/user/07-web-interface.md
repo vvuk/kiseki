@@ -109,8 +109,8 @@ a tap on the scroll, so a first tap on **Pause** during a scroll may do
 nothing. A finger that rests on the stop, or slides onto it, sends
 nothing. Every tap is one stop request.
 
-The Calibrate tab has an **Emergency stop** button of its own beside the
-procedure. It behaves the same way.
+The Calibrate tab has no stop button of its own: the one in the top bar
+is always there.
 
 ## The Dashboard
 
@@ -262,14 +262,15 @@ the emergency stop is disabled, since no printer is connected.
 
 ## The Calibrate tab
 
-![The upper part of the Calibrate tab: the Eddy probe and Resonance sections, the first step of the eddy probe calibration ready to start on an idle printer, and the tab's own Emergency stop button.](images/web-calibrate.png)
+![The upper part of the Calibrate tab: the Eddy probe and Resonance sections, the first step of the eddy probe calibration ready to start on an idle printer.](images/web-calibrate.png)
 
 *The Calibrate tab, with the printer idle and X and Y homed.*
 
 The Calibrate tab guides you through two procedures, one section each:
 
 * **Eddy probe**: the calibration that lets an eddy probe home Z, with
-  buttons for the Z moves. See
+  buttons for the Z moves, and Home X Y and Move to centre (X and Y to
+  the middle of their limits) before it starts. See
   [Calibrating the eddy probe](09-calibration.md#calibrating-the-eddy-probe).
 * **Resonance**: measuring each axis's resonance for input shaping,
   described below. The address `#/calibrate?section=resonance` opens

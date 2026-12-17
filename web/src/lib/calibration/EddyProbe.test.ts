@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import EddyProbe from './EddyProbe.svelte';
 import type { EddyCalView } from './eddy.svelte';
-import { doc, reread, rig, session } from './testkit';
+import { doc, reread, rig, session, tick } from './testkit';
+import { LIST, delta } from '../api/objects-testkit';
 
 const mounted: { c: object; view: EddyCalView }[] = [];
 function page(r: ReturnType<typeof rig>) {
@@ -40,6 +41,55 @@ describe('eddy page markup', () => {
     expect(p.row('z-up')).toEqual([]);
     b.click();
     expect(p.s.of('eddy.start').length).toBe(1);
+  });
+
+  it('step 1: Move to centre jogs X and Y to the middle of the travel, Z stays', async () => {
+    const p = page(rig());
+    await reread(p.s, doc({ session: null, last_result: null, closed: null }, { machine: { state: 'ready' }, homed: { x: true, y: true, z: false } }));
+    flushSync();
+    const b = p.q('centre')!;
+    expect(b.disabled).toBe(false);
+    b.click();
+    // The fixture: X and Y 0..250, the toolhead at (1, 2): a jog by the difference.
+    expect(p.s.of('machine.jog').map((r) => r.params)).toEqual([{ x: 124, y: 123 }]);
+  });
+
+  it('step 1: Move to centre says why it waits (X and Y not homed, daemon busy)', async () => {
+    const p = page(rig());
+    await reread(p.s, doc({ session: null, last_result: null, closed: null }, { machine: { state: 'ready' }, homed: { x: false, y: true, z: false } }));
+    flushSync();
+    expect(p.q('centre')!.disabled).toBe(true);
+    expect(p.q('centre-why')!.textContent).toContain('X and Y are not homed');
+    expect(p.q('home-xy')!.disabled).toBe(false);
+    p.q('centre')!.click();
+    expect(p.s.of('machine.jog')).toEqual([]);
+    await reread(p.s, doc({ session: null, last_result: null, closed: null }, { summary: 'printing', machine: { state: 'ready' }, homed: { x: true, y: true, z: false } }));
+    flushSync();
+    expect(p.q('centre-why')!.textContent).toContain('moves need it idle');
+  });
+
+  it('step 1: Move to centre waits while the values are not live', async () => {
+    const p = page(rig());
+    await reread(p.s, doc({ session: null, last_result: null, closed: null }, { machine: { state: 'ready' }, homed: { x: true, y: true, z: false } }));
+    flushSync();
+    expect(p.q('centre')!.disabled).toBe(false);
+    // A new generation: the store subscribes again, the values are stale.
+    p.s.push(delta({ daemon: {} }, { generation: LIST.generation + 1 }));
+    await tick();
+    p.s.push({ id: p.s.last('objects.list').id, result: { ...LIST, generation: LIST.generation + 1 } });
+    await tick();
+    flushSync();
+    expect(p.q('centre')!.disabled).toBe(true);
+    expect(p.q('centre-why')!.textContent).toContain('not live');
+    p.q('centre')!.click();
+    expect(p.s.of('machine.jog')).toEqual([]);
+  });
+
+  it('step 1: no Emergency stop button of its own', async () => {
+    const p = page(rig());
+    await reread(p.s, doc({ session: null, last_result: null, closed: null }));
+    flushSync();
+    expect(p.q('estop')).toBeNull();
   });
 
   it('step 2: two rows of Z buttons, confirm and abort; each click one force-move', async () => {

@@ -296,3 +296,109 @@ fn eddy_probe_error_mid_approach_unhomes_every_axis() {
     drop(m);
     sim.stop();
 }
+
+/// Released motors are the only obstacle: homing enables them first and
+/// then homes.
+#[test]
+fn homing_with_released_motors_enables_and_homes() {
+    let cfg = config_text("g28-released", &ender_z_switch());
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 50.0]));
+    m.disable().unwrap();
+    assert_eq!(m.state(), State::Configured);
+    m.home(&[]).unwrap();
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.homed(), [true; 3]);
+    drop(m);
+    sim.stop();
+}
+
+/// A faulted machine is still refused: the enable is for released motors
+/// only.
+#[test]
+fn a_faulted_machine_still_refuses_homing() {
+    let cfg = config_text("g28-faulted", &ender_z_switch());
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 50.0]));
+    m.halt("test fault");
+    assert!(matches!(m.state(), State::Faulted(_)));
+    assert!(matches!(m.home(&[]), Err(MachineError::Faulted(_))));
+    assert!(matches!(m.state(), State::Faulted(_)));
+    drop(m);
+    sim.stop();
+}
+
+/// How a homing started with released motors is stopped part way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stop {
+    Halt,
+    /// An abort under [`Machine::hold_abort`], as the daemon raises it.
+    AbortHeld,
+    /// A bare [`Machine::abort`], as a library caller may raise it.
+    AbortBare,
+}
+
+/// Home from Configured on a virtual-time thread and stop it `t_ms` in.
+/// Returns the call's result, the state after and the homed flags.
+fn home_released_stopped(stop: Stop, t_ms: u64) -> (bool, State, [bool; 3]) {
+    let cfg = config_text(&format!("g28-released-{stop:?}-{t_ms}"), &ender_z_switch());
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 50.0]));
+    m.disable().unwrap();
+    let hold = (stop == Stop::AbortHeld).then(|| m.hold_abort());
+    let mut moved = false;
+    let r = std::thread::scope(|s| {
+        let h = m
+            .clock()
+            .spawn_scoped(s, "home", || m.home_moved(&[], &mut moved))
+            .unwrap();
+        m.clock().sleep(Duration::from_millis(t_ms));
+        match stop {
+            Stop::Halt => m.halt("test halt"),
+            Stop::AbortHeld | Stop::AbortBare => m.abort(),
+        }
+        h.join().unwrap()
+    });
+    drop(hold);
+    let out = (r.is_ok(), m.state(), m.homed());
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+    out
+}
+
+/// A halt or an abort at any instant of a homing started with released
+/// motors ends it: in the enable, at the enable's end (where a bare abort
+/// was once cleared by the homing's start) and in the homing. The
+/// enable ends at about 250 ms with the simulator's settle time.
+#[test]
+fn a_stop_during_the_enable_of_a_homing_ends_it() {
+    let instants = (0..1000).step_by(250).chain((239..272).step_by(3));
+    for t in instants {
+        for stop in [Stop::Halt, Stop::AbortHeld, Stop::AbortBare] {
+            let (ok, state, homed) = home_released_stopped(stop, t);
+            assert!(!ok, "{stop:?} at {t} ms: the homing completed");
+            assert!(
+                matches!(state, State::Faulted(_)),
+                "{stop:?} at {t} ms: {state}"
+            );
+            assert_eq!(homed, [false; 3], "{stop:?} at {t} ms");
+        }
+    }
+}
+
+/// The enable succeeds and the homing is then refused before anything
+/// moved: Ready, motors on, every axis unhomed.
+#[test]
+fn a_homing_refused_after_the_enable_leaves_the_motors_on() {
+    // The eddy probe fixture: Z homes at an xy-position, X and Y first.
+    let cfg = config("ender3-skr-mini-test-fixture.kdl");
+    let (m, sim) = bring_up(&cfg, &sim_opts([100.0, 100.0, 5.0]));
+    m.disable().unwrap();
+    assert_eq!(m.state(), State::Configured);
+    let mut moved = true;
+    let e = m.home_moved(&[Axis::Z], &mut moved).unwrap_err();
+    assert!(e.to_string().contains("home X and Y first"), "{e}");
+    assert!(!moved);
+    assert_eq!(m.state(), State::Ready);
+    assert_eq!(m.homed(), [false; 3]);
+    drop(m);
+    sim.stop();
+}

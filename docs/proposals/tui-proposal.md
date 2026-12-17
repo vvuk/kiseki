@@ -1093,8 +1093,8 @@ the ramp beside it in the same shades). Beside it the ramp with its ends,
   marked), with the map beside it when the panel is wide enough. Keys:
   `m` measure (asks; `BED_MESH_CALIBRATE`), `l` level Z (asks;
   `Z_TILT_ADJUST`), `c` clear (`BED_MESH_CLEAR`, no question), `h` home
-  all when an axis is not homed (with the motors released, the reason
-  says to turn them on first). Measure and level need X, Y and Z homed
+  all when an axis is not homed (homing turns released motors on
+  first). Measure and level need X, Y and Z homed
   and an idle machine. Their questions say that `x` or Ctrl-C stops
   them and halts the machine.
 * **Input shaper.** The shapers in force per axis (`shaper` object);
