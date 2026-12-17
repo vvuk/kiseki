@@ -914,6 +914,7 @@ mod tests {
                     code: kiseki_api::ErrorCode::Refused,
                     message: "boom".into(),
                     summary: None,
+                    data: None,
                 }),
                 seq: None,
             }));

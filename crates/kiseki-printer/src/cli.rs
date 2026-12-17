@@ -40,8 +40,10 @@ Run the printer daemon until it is stopped: bring up the devices of the config (
 a simulated printer), then serve the API on a Unix socket (default $XDG_RUNTIME_DIR/kiseki.sock) \
 and a TCP port (default 0.0.0.0:8780, every address of the host, behind the password or an \
 API token: WebSocket /api/ws, the web app, the monitor feed). \
-Without --sim the printer is real: devices over their links. A config that does not load leaves \
-the daemon up in config-error until a config.reload or SIGHUP.
+Without --sim the printer is real: devices over their links. A config that does not load, is \
+empty or is not there at all (no --config, $KISEKI_CONFIG or XDG file: the XDG file is taken) \
+leaves the daemon up in config-error, driving nothing, until a config.reload or SIGHUP; the \
+setup page (/setup/) writes the config.
 
 Signals: SIGINT or SIGTERM cancel a running job and shut the machine down (every device \
 halted, heaters off, motors released); a second exits at once. SIGUSR1 is an emergency stop \

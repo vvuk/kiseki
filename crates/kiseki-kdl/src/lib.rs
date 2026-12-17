@@ -24,6 +24,8 @@
 //! * [`MergeRules`], [`merge_layer`]: the merge/remove layering.
 //! * [`effective::render`]: a merged tree printed back as KDL with the
 //!   file and line of each value.
+//! * [`edit`]: the outline of KDL text and lossless edits on it.
+//! * [`Overrides`]: draft texts a loader reads in place of files.
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -34,9 +36,12 @@ use std::sync::Arc;
 
 pub use kdl;
 
+pub mod edit;
 pub mod effective;
 mod merge;
+mod overrides;
 pub use merge::{ChildKind, DEPENDS_ON, MergeRules, merge_layer};
+pub use overrides::{Overrides, normalize as normalize_path};
 
 // ------------------------------------------------------------------ errors
 

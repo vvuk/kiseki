@@ -104,12 +104,22 @@ pub fn bad_board_id(id: &str) -> Option<&'static str> {
 /// files with the same id further down the list (a shadowed copy). `Err` is
 /// the directories looked at.
 pub fn find_board(id: &str, dirs: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), Vec<PathBuf>> {
+    find_board_in(id, dirs, &|p| p.is_file())
+}
+
+/// [`find_board`] with `exists` saying whether a file is there (a draft
+/// of `LoadOptions::overrides` counts).
+pub fn find_board_in(
+    id: &str,
+    dirs: &[PathBuf],
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<(PathBuf, Vec<PathBuf>), Vec<PathBuf>> {
     let name = format!("{id}{}", kiseki_board::FILE_SUFFIX);
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let mut found: Vec<PathBuf> = Vec::new();
     for d in dirs {
         let p = d.join(&name);
-        if p.is_file() && !found.iter().any(|f| canon(f) == canon(&p)) {
+        if exists(&p) && !found.iter().any(|f| canon(f) == canon(&p)) {
             found.push(p);
         }
     }
@@ -169,6 +179,17 @@ pub fn include_file(
     from_dir: &Path,
     include_dirs: &[PathBuf],
 ) -> Result<PathBuf, NotFound> {
+    include_file_in(reference, from_dir, include_dirs, &|p| p.is_file())
+}
+
+/// [`include_file`] with `exists` saying whether a file is there (a draft
+/// of `LoadOptions::overrides` counts).
+pub fn include_file_in(
+    reference: &str,
+    from_dir: &Path,
+    include_dirs: &[PathBuf],
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<PathBuf, NotFound> {
     if Path::new(reference).is_absolute() {
         return Err(NotFound::Absolute);
     }
@@ -176,7 +197,7 @@ pub fn include_file(
         .chain(include_dirs.iter().map(PathBuf::as_path))
         .map(|d| d.join(reference))
         .collect();
-    match places.iter().find(|p| p.is_file()) {
+    match places.iter().find(|p| exists(p)) {
         Some(p) => Ok(p.clone()),
         None => Err(NotFound::Places(places)),
     }

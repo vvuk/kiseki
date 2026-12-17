@@ -23,7 +23,8 @@
       "too-large",
       "unauthorized",
       "unavailable",
-      "timeout"
+      "timeout",
+      "conflict"
     ],
     "field_class": [
       "live",
@@ -165,10 +166,22 @@
           "min": -2.0
         }
       },
+      "diagnostics": [
+        {
+          "col": 1,
+          "file": "printer",
+          "help": "how to fix it",
+          "line": 3,
+          "message": "example",
+          "path": "/home/u/.config/kiseki/printer.kdl",
+          "severity": "warning"
+        }
+      ],
       "errors": [
         "warning: x"
       ],
       "file": "trident.kdl",
+      "kind": "ok",
       "kinematics": {
         "max_accel": 3000.0,
         "max_velocity": 300.0,
@@ -1109,6 +1122,17 @@
       "tick_rate_hz": 160000000.0
     },
     "config.reload": {
+      "diagnostics": [
+        {
+          "col": 1,
+          "file": "printer",
+          "help": "how to fix it",
+          "line": 3,
+          "message": "example",
+          "path": "/home/u/.config/kiseki/printer.kdl",
+          "severity": "warning"
+        }
+      ],
       "errors": [
         "printers/trident.kdl:3:1: warning: example"
       ],
@@ -1666,10 +1690,22 @@
               "min": -2.0
             }
           },
+          "diagnostics": [
+            {
+              "col": 1,
+              "file": "printer",
+              "help": "how to fix it",
+              "line": 3,
+              "message": "example",
+              "path": "/home/u/.config/kiseki/printer.kdl",
+              "severity": "warning"
+            }
+          ],
           "errors": [
             "warning: x"
           ],
           "file": "trident.kdl",
+          "kind": "ok",
           "kinematics": {
             "max_accel": 3000.0,
             "max_velocity": 300.0,
@@ -2186,6 +2222,16 @@
             },
             {
               "class": "live",
+              "doc": "`errors` as structured diagnostics.",
+              "enum": null,
+              "items": "object",
+              "nullable": false,
+              "path": "diagnostics",
+              "type": "array",
+              "unit": "none"
+            },
+            {
+              "class": "live",
               "doc": "Diagnostics when it did not load, warnings when it did.",
               "enum": null,
               "items": "string",
@@ -2201,6 +2247,21 @@
               "items": null,
               "nullable": false,
               "path": "file",
+              "type": "string",
+              "unit": "none"
+            },
+            {
+              "class": "live",
+              "doc": "How the config stands: `missing`, `empty`, `errors` or `ok`.",
+              "enum": [
+                "missing",
+                "empty",
+                "errors",
+                "ok"
+              ],
+              "items": null,
+              "nullable": false,
+              "path": "kind",
               "type": "string",
               "unit": "none"
             },
@@ -4710,10 +4771,22 @@
               "min": -2.0
             }
           },
+          "diagnostics": [
+            {
+              "col": 1,
+              "file": "printer",
+              "help": "how to fix it",
+              "line": 3,
+              "message": "example",
+              "path": "/home/u/.config/kiseki/printer.kdl",
+              "severity": "warning"
+            }
+          ],
           "errors": [
             "warning: x"
           ],
           "file": "trident.kdl",
+          "kind": "ok",
           "kinematics": {
             "max_accel": 3000.0,
             "max_velocity": 300.0,
@@ -5390,10 +5463,22 @@
     },
     "state.get": {
       "config": {
+        "diagnostics": [
+          {
+            "col": 1,
+            "file": "printer",
+            "help": "how to fix it",
+            "line": 3,
+            "message": "example",
+            "path": "/home/u/.config/kiseki/printer.kdl",
+            "severity": "warning"
+          }
+        ],
         "errors": [
           "warning: x"
         ],
         "file": "trident.kdl",
+        "kind": "ok",
         "ok": true
       },
       "diagnostics": {

@@ -45,6 +45,7 @@ pub mod monitor;
 pub mod oneshot;
 pub mod replay;
 pub mod server;
+pub mod setup;
 
 pub use crate::convert::SimDiag;
 pub use crate::core::{

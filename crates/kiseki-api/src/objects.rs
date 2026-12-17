@@ -352,6 +352,14 @@ pub struct ConfigObj {
     /// Diagnostics when it did not load, warnings when it did.
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub errors: Vec<String>,
+    /// How the config stands: `missing`, `empty`, `errors` or `ok`.
+    #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
+    #[serde(default)]
+    pub kind: crate::setup::ConfigKind,
+    /// `errors` as structured diagnostics.
+    #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
+    #[serde(default)]
+    pub diagnostics: Vec<crate::setup::Diagnostic>,
     /// Axis limits.
     #[schemars(extend("x-unit" = "mm", "x-class" = "static"))]
     pub axes: ConfigAxes,
@@ -1084,11 +1092,15 @@ impl Model {
                     ok: false,
                     file: String::new(),
                     errors: Vec::new(),
+                    kind: crate::setup::ConfigKind::Errors,
+                    diagnostics: Vec::new(),
                 },
                 |c| ConfigState {
                     ok: c.ok,
                     file: c.file.clone(),
                     errors: c.errors.clone(),
+                    kind: c.kind,
+                    diagnostics: c.diagnostics.clone(),
                 },
             ),
             session: daemon.map_or(Session::None, |d| d.session),

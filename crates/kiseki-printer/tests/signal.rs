@@ -229,3 +229,72 @@ fn a_panic_in_the_daemon_shutdown_halts_and_exits_70() {
         "no latch\n{err}"
     );
 }
+
+/// `serve` with no config anywhere (no `--config`, no `$KISEKI_CONFIG`, no
+/// XDG file) comes up in the setup state (`missing`) and serves the API;
+/// a config written through `setup.write` to the XDG path and applied
+/// with `config.reload` brings the simulated printer up.
+#[test]
+fn serve_without_a_config_takes_one_from_the_setup_api() {
+    let dir = std::env::temp_dir().join(format!("kiseki-sigsetup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("d.sock");
+    let xdg = dir.join("xdg");
+    let child = Command::new(env!("CARGO_BIN_EXE_ks-printer"))
+        .current_dir(root())
+        .env_remove("KISEKI_CONFIG")
+        .env("XDG_CONFIG_HOME", &xdg)
+        .args([
+            "serve",
+            "--sim",
+            "--sim-pace",
+            "4",
+            "--no-listen",
+            "--socket",
+        ])
+        .arg(&sock)
+        .arg("--data")
+        .arg(dir.join("data"))
+        .args(["--board-dir", "configs/boards", "--include-dir", "configs"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut p = Proc { child, dir };
+    wait_until("the socket", Duration::from_secs(60), || {
+        assert!(p.child.try_wait().unwrap().is_none(), "the daemon exited");
+        UnixStream::connect(&sock).is_ok()
+    });
+    let mut c = Conn::open(&sock);
+    let v = c.call("state.get", None);
+    assert_eq!(v["result"]["summary"], "config-error", "{v}");
+    assert_eq!(v["result"]["config"]["kind"], "missing", "{v}");
+    let st = c.call("setup.state", None);
+    let target = xdg.join("kiseki/printer.kdl");
+    assert_eq!(
+        st["result"]["config"]["path"],
+        target.display().to_string(),
+        "{st}"
+    );
+    let text =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap();
+    let w = c.call(
+        "setup.write",
+        Some(serde_json::json!({"id": "printer", "text": text, "base_hash": null})),
+    );
+    assert!(w.get("error").is_none_or(Value::is_null), "{w}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    let r = c.call("config.reload", None);
+    assert_eq!(r["result"]["outcome"], "reloaded", "{r}");
+    wait_until("idle", Duration::from_secs(60), || c.summary() == "idle");
+    let v = c.call("state.get", None);
+    assert_eq!(v["result"]["config"]["kind"], "ok", "{v}");
+    drop(c);
+    kill(p.child.id(), "-TERM");
+    wait_until("exit", Duration::from_secs(30), || {
+        p.child.try_wait().unwrap().is_some()
+    });
+}

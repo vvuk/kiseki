@@ -199,6 +199,8 @@ pub(crate) fn config(s: &Statics, d: &DaemonPart) -> ConfigObj {
         ok: d.config.ok,
         file: d.config.file.clone(),
         errors: d.config.errors.clone(),
+        kind: d.config.kind,
+        diagnostics: d.config.diagnostics.clone(),
         axes: s.axes.unwrap_or_default(),
         kinematics: s.kinematics.unwrap_or_default(),
     }
@@ -687,6 +689,8 @@ mod tests {
                 ok: true,
                 file: "p.kdl".into(),
                 errors: vec![],
+                kind: kiseki_api::setup::ConfigKind::Ok,
+                diagnostics: vec![],
             },
             job: None,
             last_job: None,

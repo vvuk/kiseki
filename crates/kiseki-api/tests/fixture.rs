@@ -173,11 +173,24 @@ fn eddy_state() -> EddyState {
     }
 }
 
+fn diagnostic() -> setup::Diagnostic {
+    setup::Diagnostic {
+        severity: setup::Severity::Warning,
+        file: Some("printer".into()),
+        path: "/home/u/.config/kiseki/printer.kdl".into(),
+        line: Some(3),
+        col: Some(1),
+        message: "example".into(),
+        help: Some("how to fix it".into()),
+    }
+}
+
 fn error() -> ApiError {
     ApiError {
         code: ErrorCode::State,
         message: "printing".into(),
         summary: Some(Summary::Printing),
+        data: None,
     }
 }
 
@@ -221,6 +234,7 @@ fn enums() -> Value {
         ErrorCode::Unauthorized,
         ErrorCode::Unavailable,
         ErrorCode::Timeout,
+        ErrorCode::Conflict,
     ];
     for v in &error_code {
         match v {
@@ -236,7 +250,8 @@ fn enums() -> Value {
             | ErrorCode::TooLarge
             | ErrorCode::Unauthorized
             | ErrorCode::Unavailable
-            | ErrorCode::Timeout => {}
+            | ErrorCode::Timeout
+            | ErrorCode::Conflict => {}
         }
     }
     for v in &TOPICS {
@@ -411,6 +426,8 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 ok: true,
                 file: "trident.kdl".into(),
                 errors: vec!["warning: x".into()],
+                kind: setup::ConfigKind::Ok,
+                diagnostics: vec![diagnostic()],
                 axes: ConfigAxes {
                     x: AxisRange {
                         min: Some(0.0),
@@ -852,6 +869,7 @@ fn fixture() -> Value {
                     "session ended: every device halted, heaters off, motors released".into(),
                 ],
                 machine: Some("configured (motors released)".into()),
+                diagnostics: vec![diagnostic()],
             }),
             Call::MachineAbort => serde_json::to_value(AbortResult {
                 running: Some("gcode.run".into()),
@@ -1013,6 +1031,8 @@ fn fixture() -> Value {
                     late: false,
                 }],
             }),
+            // The `setup.*` methods are not in `METHODS` (nor in `calls`).
+            Call::Setup(_) => unreachable!("not in the fixture"),
             Call::ResonanceCheck(_) => serde_json::to_value(res_check()),
             Call::ResonanceMeasure(_) => serde_json::to_value(res_result()),
             Call::ResonanceLast => serde_json::to_value(ResonanceLastResult {

@@ -1397,6 +1397,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "kiseki-api",
+ "kiseki-board",
  "kiseki-config",
  "kiseki-gcode",
  "kiseki-host",
@@ -1414,6 +1415,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+ "sha2 0.11.2",
  "signal-hook",
 ]
 

@@ -188,10 +188,43 @@ impl Board {
         path: impl AsRef<Path>,
         search_path: &[PathBuf],
     ) -> Result<Board, Error> {
+        Self::load_from(
+            path.as_ref(),
+            search_path,
+            &kiseki_kdl::Overrides::default(),
+        )
+    }
+
+    /// [`Board::load`] with drafts read in place of files (the file itself
+    /// or a base); a draft counts as an existing file when a base is looked
+    /// for.
+    pub fn load_with_overrides(
+        path: impl AsRef<Path>,
+        overrides: &kiseki_kdl::Overrides,
+    ) -> Result<Board, Error> {
         let path = path.as_ref();
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        Self::load_from(path, &[dir], overrides)
+    }
+
+    fn load_from(
+        path: &Path,
+        search_path: &[PathBuf],
+        overrides: &kiseki_kdl::Overrides,
+    ) -> Result<Board, Error> {
         let id = board_id(path).map_err(|d| Error(vec![d]))?;
         let mut stack = Vec::new();
-        let (items, warnings) = resolve(path, &id, search_path, &mut stack, &mut Vec::new())?;
+        let (items, warnings) = resolve(
+            path,
+            &id,
+            search_path,
+            overrides,
+            &mut stack,
+            &mut Vec::new(),
+        )?;
         let mut b = build(id, items, search_path)?;
         b.warnings = warnings;
         Ok(b)
@@ -216,6 +249,7 @@ impl Board {
             path,
             &id,
             &search,
+            &kiseki_kdl::Overrides::default(),
             &mut Vec::new(),
             &mut map,
             &mut layers,
@@ -268,7 +302,14 @@ impl Board {
         };
         let id = board_id(path).map_err(|d| Error(vec![d]))?;
         let mut files = Vec::new();
-        resolve(path, &id, &[dir], &mut Vec::new(), &mut files)?;
+        resolve(
+            path,
+            &id,
+            &[dir],
+            &kiseki_kdl::Overrides::default(),
+            &mut Vec::new(),
+            &mut files,
+        )?;
         Ok(files)
     }
 
@@ -498,12 +539,22 @@ fn resolve(
     path: &Path,
     id: &str,
     search: &[PathBuf],
+    overrides: &kiseki_kdl::Overrides,
     stack: &mut Vec<String>,
     files: &mut Vec<PathBuf>,
 ) -> Result<(Vec<Placed>, Vec<Diagnostic>), Error> {
     let mut map = kiseki_kdl::SourceMap::new();
     let mut layers = Vec::new();
-    read_files(path, id, search, stack, &mut map, &mut layers, files)?;
+    read_files(
+        path,
+        id,
+        search,
+        overrides,
+        stack,
+        &mut map,
+        &mut layers,
+        files,
+    )?;
     let mut ctx = Ctx::with_map(map);
     let mut merged = Vec::new();
     for layer in layers {
@@ -535,17 +586,19 @@ fn resolve(
 /// Read `path` into `map`, its base chain first, and push each file's layer
 /// to `layers` in merge order (the root base first). `files` gets each file
 /// read, the file itself before its base.
+#[allow(clippy::too_many_arguments)]
 fn read_files(
     path: &Path,
     id: &str,
     search: &[PathBuf],
+    overrides: &kiseki_kdl::Overrides,
     stack: &mut Vec<String>,
     map: &mut kiseki_kdl::SourceMap,
     layers: &mut Vec<Vec<kdl::KdlNode>>,
     files: &mut Vec<PathBuf>,
 ) -> Result<(), Error> {
     files.push(path.to_path_buf());
-    let src = std::fs::read_to_string(path).map_err(|e| {
+    let src = overrides.read_to_string(path).map_err(|e| {
         Error(vec![Diagnostic::file(
             path,
             format!("cannot read board file: {e}"),
@@ -568,7 +621,11 @@ fn read_files(
             return Err(Error(ctx.errors));
         }
         let file = format!("{base}{FILE_SUFFIX}");
-        let Some(base_path) = search.iter().map(|d| d.join(&file)).find(|p| p.is_file()) else {
+        let Some(base_path) = search
+            .iter()
+            .map(|d| d.join(&file))
+            .find(|p| overrides.is_file(p))
+        else {
             let dirs: Vec<String> = search.iter().map(|d| show_dir(d)).collect();
             ctx.err(
                 *off,
@@ -580,7 +637,9 @@ fn read_files(
             return Err(Error(ctx.errors));
         };
         stack.push(id.to_string());
-        let r = read_files(&base_path, base, search, stack, map, layers, files);
+        let r = read_files(
+            &base_path, base, search, overrides, stack, map, layers, files,
+        );
         stack.pop();
         r?;
     }

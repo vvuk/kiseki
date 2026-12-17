@@ -484,7 +484,20 @@ fn from_cli(c: cli::Cli, find: FindConfig<'_>) -> Result<Parsed, String> {
         }
         return Ok(Parsed::Replay(r));
     }
-    let config = find(config.as_deref())?;
+    let config = match (find(config.as_deref()), &c.cmd) {
+        (Ok(p), _) => p,
+        // The daemon with no config anywhere: it comes up with none
+        // (`missing`) and the setup page writes the XDG file.
+        (Err(e), Sub::Serve(_)) if config.is_none() => {
+            let p = kiseki_config::lookup::xdg_config_file(&|k| std::env::var(k).ok()).ok_or(e)?;
+            errln!(
+                "no printer config yet: serving the setup page; it writes {}",
+                p.display()
+            );
+            p
+        }
+        (Err(e), _) => return Err(e),
+    };
     let o = match c.cmd {
         Sub::Replay(_) => unreachable!("handled above"),
         Sub::Serve(d) => daemon(config, d)?,
@@ -715,22 +728,21 @@ fn load_config(
         path,
         &LoadOptions::for_program(board_dirs.to_vec(), include_dirs.to_vec()),
     )
-    .map(|mut cfg| {
-        if !sim {
-            return cfg;
-        }
-        // The simulator is not the machine: its eddy probe calibration
-        // comes from the simulator's model, and a calibration run here
-        // never writes the real machine's saved data.
-        let name = cfg
-            .saved_data
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("printer.saved-data.kdl")
-            .to_string();
-        cfg.saved_data = std::env::temp_dir().join(format!("kiseki-sim-{name}"));
-        kiseki_machine::sim::with_model_calibration(cfg)
-    })
+    .map(|cfg| if sim { sim_config(cfg) } else { cfg })
+}
+
+/// A loaded config as the simulator takes it: its eddy probe calibration
+/// comes from the simulator's model, and a calibration run here never
+/// writes the real machine's saved data.
+fn sim_config(mut cfg: PrinterConfig) -> PrinterConfig {
+    let name = cfg
+        .saved_data
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("printer.saved-data.kdl")
+        .to_string();
+    cfg.saved_data = std::env::temp_dir().join(format!("kiseki-sim-{name}"));
+    kiseki_machine::sim::with_model_calibration(cfg)
 }
 
 /// The daemon, or a one-shot: `Ok(code)` is the exit code.
@@ -741,9 +753,32 @@ fn run(o: Opts) -> Result<i32, String> {
     // A config that does not load leaves the daemon up in `config-error`
     // with the diagnostics in the state. The same loader serves
     // `config.reload` and SIGHUP.
+    // The daemon's loader is the setup side's (`setup.*`, the config's
+    // kind and structured diagnostics); a one-shot loads directly.
+    let setup = (!oneshot).then(|| {
+        let sim = o.sim;
+        Arc::new(kiseki_printer::setup::Setup::new(
+            kiseki_printer::setup::SetupOptions {
+                config: o.config.clone(),
+                board_dirs: boards.clone(),
+                include_dirs: includes.clone(),
+                package: kiseki_config::search::release_package(),
+                data: PathBuf::new(),
+                fw_tool: kiseki_printer::firmware::locate_tool(
+                    std::env::current_exe().ok().as_deref(),
+                )
+                .is_some(),
+            },
+            Box::new(move |c| if sim { sim_config(c) } else { c }),
+        ))
+    });
     let load = {
         let (path, sim) = (o.config.clone(), o.sim);
-        move || load_config(&path, &boards, &includes, sim)
+        let setup = setup.clone();
+        move || match &setup {
+            Some(s) => s.load(),
+            None => load_config(&path, &boards, &includes, sim),
+        }
     };
     if !o.quiet {
         banner(&o.config);
@@ -795,6 +830,9 @@ fn run(o: Opts) -> Result<i32, String> {
         None => kiseki_config::data_dir(),
     };
     let data = state_dir(&root, &printer)?;
+    if let Some(s) = &setup {
+        s.set_data(data.clone());
+    }
     if !private {
         // A latch of an earlier layout (`<root>/<printer>/`, K-853;
         // `<root>/`, `--data` naming the printer's own directory before it)
@@ -985,6 +1023,7 @@ fn run(o: Opts) -> Result<i32, String> {
         // The last job outlives the process too (reported, never resumed).
         dopts.journal_file = Some(journal_file(&data, o.sim));
     }
+    dopts.setup = setup.clone();
     // `daemon.started_wall` of the object model: the one wall-clock read.
     #[allow(clippy::disallowed_methods)]
     {
@@ -2250,8 +2289,8 @@ mod tests {
             Some(("c.kdl".into(), Cmd::Token(TokenCmd::Add("phone".into()))))
         );
         for (bad, code) in [
-            // A config is required by every mode that reads one.
-            ("serve --socket /s", 1),
+            // A config is required by every mode that reads one but the
+            // daemon (below).
             ("check", oneshot::EXIT_USAGE),
             ("run f.gcode", oneshot::EXIT_USAGE),
             ("exec G28", oneshot::EXIT_USAGE),
@@ -2272,6 +2311,16 @@ mod tests {
             ("replay r.ksmon --config c.kdl", oneshot::EXIT_USAGE),
         ] {
             assert_eq!(p(bad).err().map(|u| u.code), Some(code), "{bad}");
+        }
+        // The daemon with no config anywhere: the XDG file, to be written
+        // by the setup page (when HOME or XDG_CONFIG_HOME gives one).
+        if kiseki_config::lookup::xdg_config_file(&|k| std::env::var(k).ok()).is_some() {
+            let o = p("serve --socket /s").ok().map(|o| o.config);
+            assert!(
+                o.as_ref()
+                    .is_some_and(|c| c.ends_with("kiseki/printer.kdl")),
+                "{o:?}"
+            );
         }
         // Help is not an error of either kind.
         let h = p("run --help").err().and_then(|u| u.err.ok());

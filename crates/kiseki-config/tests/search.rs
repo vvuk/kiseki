@@ -395,6 +395,7 @@ fn with_package(pkg: &Path, board_dirs: Vec<PathBuf>, include_dirs: Vec<PathBuf>
         board_dirs,
         include_dirs,
         package: Some(pkg.to_path_buf()),
+        ..Default::default()
     }
 }
 

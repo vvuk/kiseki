@@ -1304,6 +1304,10 @@ pub struct LoadOptions {
     /// includes and its `configs/boards/` for boards after every other
     /// place. `None` (a checkout, tests): no such default.
     pub package: Option<PathBuf>,
+    /// Draft texts read in place of files (printer config, includes,
+    /// boards): the setup page's validation of an unsaved draft. A draft
+    /// counts as an existing file in every search. Empty for a normal load.
+    pub overrides: kiseki_kdl::Overrides,
 }
 
 impl LoadOptions {
@@ -1314,6 +1318,7 @@ impl LoadOptions {
             board_dirs,
             include_dirs,
             package: search::release_package(),
+            overrides: kiseki_kdl::Overrides::default(),
         }
     }
 
@@ -1325,6 +1330,11 @@ impl LoadOptions {
         v
     }
 }
+
+/// The start of the message of a printer config with no printer in it
+/// (an empty or comment-only file): `ks-printer serve` reports such a file
+/// as `empty`, not as a config with errors.
+pub const EMPTY_CONFIG: &str = "no printer is configured yet";
 
 /// Longest include chain.
 pub const MAX_INCLUDE_DEPTH: usize = 16;
@@ -1349,7 +1359,7 @@ impl PrinterConfig {
     pub fn load(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<PrinterConfig, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let (items, warnings) = resolve(path, parse::Mode::Full, &opts.all_include_dirs())?;
+        let (items, warnings) = resolve(path, parse::Mode::Full, opts)?;
         let mut cfg = build(path, items, opts)?;
         cfg.warnings.splice(0..0, warnings);
         Ok(cfg)
@@ -1368,7 +1378,7 @@ impl PrinterConfig {
     ) -> Result<FirmwareView, Error> {
         let path = path.as_ref();
         check_dirs(path, opts)?;
-        let (items, _warnings) = resolve(path, parse::Mode::Firmware, &opts.all_include_dirs())?;
+        let (items, _warnings) = resolve(path, parse::Mode::Firmware, opts)?;
         build_firmware(path, items, opts, false)
     }
 
@@ -1431,6 +1441,29 @@ impl PrinterConfig {
         build_firmware(path, items, opts, true)
     }
 
+    /// The files a load of `path` reads, as far as the reading gets: the
+    /// config first, then every included file in the order read (an
+    /// include's own includes before it). A file that does not parse ends
+    /// the list after it; nothing is checked beyond reading and including.
+    pub fn files(path: impl AsRef<Path>, opts: &LoadOptions) -> Vec<PathBuf> {
+        let mut map = kiseki_kdl::SourceMap::new();
+        let _ = read_files(
+            path.as_ref(),
+            &mut Vec::new(),
+            &opts.all_include_dirs(),
+            &opts.overrides,
+            &mut map,
+            &mut Vec::new(),
+        );
+        map.files().iter().map(|f| f.file.clone()).collect()
+    }
+
+    /// The include directories after the including file's own:
+    /// `--include-dir`s, then the release package's `configs/`.
+    pub fn include_dirs(opts: &LoadOptions) -> Vec<PathBuf> {
+        opts.all_include_dirs()
+    }
+
     /// The merged config of `path` (its includes merged, `remove`s
     /// applied) as KDL text, each line with a `// file:line` comment of
     /// where it was written (`ks-printer check --effective`,
@@ -1449,6 +1482,7 @@ impl PrinterConfig {
             path,
             &mut Vec::new(),
             &opts.all_include_dirs(),
+            &opts.overrides,
             &mut map,
             &mut layers,
         )?;
@@ -1845,11 +1879,18 @@ fn check_dirs(path: &Path, opts: &LoadOptions) -> Result<(), Error> {
 fn resolve(
     path: &Path,
     mode: parse::Mode,
-    include_dirs: &[PathBuf],
+    opts: &LoadOptions,
 ) -> Result<(Vec<Item>, Vec<Diagnostic>), Error> {
     let mut map = kiseki_kdl::SourceMap::new();
     let mut layers = Vec::new();
-    read_files(path, &mut Vec::new(), include_dirs, &mut map, &mut layers)?;
+    read_files(
+        path,
+        &mut Vec::new(),
+        &opts.all_include_dirs(),
+        &opts.overrides,
+        &mut map,
+        &mut layers,
+    )?;
     let saved = read_saved_data(path, &mut map)?;
     merge_and_parse(map, layers, saved, mode, "the included files")
 }
@@ -1970,10 +2011,11 @@ fn read_files(
     path: &Path,
     stack: &mut Vec<PathBuf>,
     include_dirs: &[PathBuf],
+    overrides: &kiseki_kdl::Overrides,
     map: &mut kiseki_kdl::SourceMap,
     layers: &mut Vec<Vec<kiseki_kdl::kdl::KdlNode>>,
 ) -> Result<(), Error> {
-    let src = std::fs::read_to_string(path).map_err(|e| {
+    let src = overrides.read_to_string(path).map_err(|e| {
         Error(vec![Diagnostic::file(
             path,
             format!("cannot read printer config: {e}"),
@@ -1993,7 +2035,7 @@ fn read_files(
     }
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     for (inc, off) in &includes {
-        let p = match search::include_file(inc, &dir, include_dirs) {
+        let p = match search::include_file_in(inc, &dir, include_dirs, &|p| overrides.is_file(p)) {
             Ok(p) => p,
             Err(search::NotFound::Absolute) => {
                 ctx.err_help(
@@ -2031,7 +2073,7 @@ fn read_files(
             return Err(Error(ctx.errors));
         }
         stack.push(canon.clone());
-        let below = read_files(&p, stack, include_dirs, map, layers);
+        let below = read_files(&p, stack, include_dirs, overrides, map, layers);
         stack.pop();
         below?;
     }
@@ -2046,7 +2088,7 @@ fn read_files(
 fn empty_config(path: &Path) -> Error {
     Error(vec![Diagnostic::file(
         path,
-        "no printer is configured yet: this printer config is empty".into(),
+        format!("{EMPTY_CONFIG}: this printer config is empty"),
         Some(
             "below `format-version 1`, `include` the shipped config of your printer \
              (`include \"printers/<name>.kdl\"`, from the `configs/printers/` directory of the \
@@ -3162,25 +3204,26 @@ fn build_devices(
             );
             continue;
         }
-        let (file, shadowed) = match search::find_board(bid, &dirs) {
-            Ok(f) => f,
-            Err(dirs) => {
-                let known = search::board_ids(&dirs);
-                e.at(
-                    bo,
-                    format!(
-                        "board `{bid}` not found; directories searched, in order: {}",
-                        search::show_dirs(&dirs)
-                    ),
-                    Some(format!(
-                        "{}add a directory with `--board-dir DIR`",
-                        kiseki_kdl::did_you_mean(bid, known.iter().map(String::as_str))
-                    )),
-                );
-                continue;
-            }
-        };
-        let board = match Board::load(&file) {
+        let (file, shadowed) =
+            match search::find_board_in(bid, &dirs, &|p| opts.overrides.is_file(p)) {
+                Ok(f) => f,
+                Err(dirs) => {
+                    let known = search::board_ids(&dirs);
+                    e.at(
+                        bo,
+                        format!(
+                            "board `{bid}` not found; directories searched, in order: {}",
+                            search::show_dirs(&dirs)
+                        ),
+                        Some(format!(
+                            "{}add a directory with `--board-dir DIR`",
+                            kiseki_kdl::did_you_mean(bid, known.iter().map(String::as_str))
+                        )),
+                    );
+                    continue;
+                }
+            };
+        let board = match Board::load_with_overrides(&file, &opts.overrides) {
             Ok(b) => b,
             Err(be) => {
                 e.at(

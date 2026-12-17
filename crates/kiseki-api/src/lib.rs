@@ -33,6 +33,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub mod objects;
+pub mod setup;
 pub mod text;
 
 /// The API version in the [`Hello`]. 0: no compatibility promise.
@@ -335,6 +336,10 @@ pub enum ErrorCode {
     /// A step the daemon ran (a `ks-fw` child) took longer than its time
     /// limit and was stopped (HTTP `504`).
     Timeout,
+    /// A write against a file that changed since the client read it
+    /// (`setup.write`, `setup.delete`; HTTP `409`): the error's `data`
+    /// holds the file as it is now ([`setup::ConflictData`]).
+    Conflict,
 }
 
 /// The client-facing summary of the daemon state (section 2).
@@ -385,6 +390,10 @@ pub struct ApiError {
     /// [`ErrorCode::State`]).
     #[serde(default)]
     pub summary: Option<Summary>,
+    /// More about the error, by code (a `conflict`:
+    /// [`setup::ConflictData`]); absent for most.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 impl ApiError {
@@ -394,6 +403,7 @@ impl ApiError {
             code,
             message: message.into(),
             summary: None,
+            data: None,
         }
     }
 
@@ -403,6 +413,7 @@ impl ApiError {
             code: ErrorCode::State,
             message: message.into(),
             summary: Some(summary),
+            data: None,
         }
     }
 }
@@ -919,6 +930,10 @@ pub enum Call {
     AccelRecord(AccelRecordParams),
     /// `accel.data` -> [`AccelDataResult`]: rows of the last recording.
     AccelData(AccelDataParams),
+    /// A `setup.*` method ([`setup::SetupCall`]): the config and board
+    /// files over the API. Not in [`METHODS`]; the hello lists
+    /// [`setup::METHODS`] after them.
+    Setup(setup::SetupCall),
 }
 
 /// Every method of this API version with its class (the `hello` lists the
@@ -1034,6 +1049,7 @@ impl Call {
             Self::FanSet(_) => "fan.set",
             Self::AccelRecord(_) => "accel.record",
             Self::AccelData(_) => "accel.data",
+            Self::Setup(c) => c.method(),
         }
     }
 
@@ -1073,6 +1089,7 @@ impl Call {
             Self::FanSet(p) => serde_json::to_value(p),
             Self::AccelRecord(p) => serde_json::to_value(p),
             Self::AccelData(p) => serde_json::to_value(p),
+            Self::Setup(c) => Ok(c.params()),
             _ => Ok(Value::Object(serde_json::Map::new())),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
@@ -1144,6 +1161,21 @@ impl Call {
             "fan.set" => Self::FanSet(p(method, params)?),
             "accel.record" => Self::AccelRecord(p(method, params)?),
             "accel.data" => Self::AccelData(p(method, params)?),
+            m if m.starts_with("setup.") => {
+                let v = match params {
+                    None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+                    Some(v) => v,
+                };
+                match setup::SetupCall::parse(m, v) {
+                    Some(c) => Self::Setup(c?),
+                    None => {
+                        return Err(ApiError::new(
+                            ErrorCode::UnknownMethod,
+                            format!("unknown method `{m}`"),
+                        ));
+                    }
+                }
+            }
             other => {
                 return Err(ApiError::new(
                     ErrorCode::UnknownMethod,
@@ -1399,6 +1431,9 @@ pub struct ReloadResult {
     /// The machine state afterwards as text; `null` without a machine (no
     /// device, a failed bring-up, the config never loaded).
     pub machine: Option<String>,
+    /// `errors` as structured diagnostics.
+    #[serde(default)]
+    pub diagnostics: Vec<setup::Diagnostic>,
 }
 
 /// What a `machine.abort` did.
@@ -2237,8 +2272,16 @@ pub struct ConfigState {
     pub ok: bool,
     /// The config file.
     pub file: String,
-    /// Diagnostics when it did not load, warnings when it did.
+    /// Diagnostics when it did not load, warnings when it did, as text.
     pub errors: Vec<String>,
+    /// How the config stands: `missing` (no file), `empty` (no printer
+    /// in it), `errors` (it does not load) or `ok`; in the first three
+    /// nothing is driven.
+    #[serde(default)]
+    pub kind: setup::ConfigKind,
+    /// `errors` as structured diagnostics (file id, line, column, help).
+    #[serde(default)]
+    pub diagnostics: Vec<setup::Diagnostic>,
 }
 
 /// A device of the machine.

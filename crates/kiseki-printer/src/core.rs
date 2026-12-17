@@ -242,6 +242,10 @@ pub struct DaemonOptions {
     /// When the daemon started, UNIX seconds (`daemon.started_wall`);
     /// `None` under a virtual clock.
     pub started_wall: Option<f64>,
+    /// The setup side (`setup.*` methods; the config's kind and structured
+    /// diagnostics after every load). `None`: `setup.*` is unavailable and
+    /// the config's kind is `ok` or `errors`.
+    pub setup: Option<Arc<crate::setup::Setup>>,
 }
 
 impl DaemonOptions {
@@ -269,6 +273,7 @@ impl DaemonOptions {
             reload: None,
             journal_file: None,
             started_wall: None,
+            setup: None,
         }
     }
 }
@@ -577,6 +582,8 @@ struct Shared {
     hello: Hello,
     /// The config part of the state (changed by `config.reload`).
     config: Mutex<ConfigState>,
+    /// The setup side, if the daemon has one.
+    setup: Option<Arc<crate::setup::Setup>>,
     /// A config loaded (at start or by a reload): a machine can come up.
     config_ok: AtomicBool,
     /// `macros.list`: the macros of the config in use.
@@ -1391,6 +1398,7 @@ impl Daemon {
             reload,
             journal_file,
             started_wall,
+            setup,
         } = opts;
         // The last job of an earlier run: an unfinished one is reported
         // `interrupted` (never resumed). An unreadable journal is an
@@ -1430,6 +1438,8 @@ impl Daemon {
                         ok: true,
                         file: config_file,
                         errors,
+                        kind: kiseki_api::setup::ConfigKind::Ok,
+                        diagnostics: Vec::new(),
                     },
                 )
             }
@@ -1439,9 +1449,16 @@ impl Daemon {
                     ok: false,
                     file: config_file,
                     errors,
+                    kind: kiseki_api::setup::ConfigKind::Errors,
+                    diagnostics: Vec::new(),
                 },
             ),
         };
+        let mut config = config;
+        if let Some(st) = setup.as_ref().map(|s| s.status()) {
+            config.kind = st.kind;
+            config.diagnostics = st.diagnostics;
+        }
         let config_ok = cfg.is_some();
         let statics = Arc::new(model::Statics::of(cfg.as_ref()));
         let first = StateDoc {
@@ -1486,9 +1503,21 @@ impl Daemon {
                 daemon: env!("CARGO_PKG_VERSION").into(),
                 printer,
                 instance: format!("{:016x}", clock.random_u64()),
-                methods: METHODS.iter().map(|(n, _)| (*n).to_string()).collect(),
+                methods: METHODS
+                    .iter()
+                    .map(|(n, _)| *n)
+                    .chain(
+                        setup
+                            .is_some()
+                            .then_some(kiseki_api::setup::METHODS)
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .map(str::to_string)
+                    .collect(),
             },
             config: Mutex::new(config),
+            setup,
             config_ok: AtomicBool::new(config_ok),
             macros: Mutex::new(cfg.as_ref().map(convert::macros).unwrap_or_default()),
             bed: Mutex::new(
@@ -2611,6 +2640,32 @@ fn files_loop(s: &Arc<Shared>) {
                 }
                 r.and_then(|()| to_value(&FilesDeleteResult { name: p.name }))
             }
+            Call::Setup(sc) => match &s.setup {
+                Some(setup) => {
+                    let r = setup.handle(&sc, s.quick_summary());
+                    if r.is_ok()
+                        && let kiseki_api::setup::SetupCall::Write(p) = &sc
+                    {
+                        s.event(
+                            Level::Info,
+                            format!("config file {} written by client {}", p.id, c.0),
+                        );
+                    }
+                    if r.is_ok()
+                        && let kiseki_api::setup::SetupCall::Delete(p) = &sc
+                    {
+                        s.event(
+                            Level::Info,
+                            format!("config file {} deleted by client {}", p.id, c.0),
+                        );
+                    }
+                    r
+                }
+                None => Err(ApiError::new(
+                    ErrorCode::Unavailable,
+                    format!("{}: this daemon has no config file to edit", sc.method()),
+                )),
+            },
             other => Err(ApiError::new(
                 ErrorCode::BadRequest,
                 format!("{}: not a file request", other.method()),
@@ -3277,7 +3332,7 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
         }
         // Directory I/O goes to the files thread: a slow file system never
         // holds the intake (and so an `estop`) up.
-        call @ (Call::FilesList | Call::FilesDelete(_)) => {
+        call @ (Call::FilesList | Call::FilesDelete(_) | Call::Setup(_)) => {
             let full = {
                 let mut q = s.files.lock();
                 if q.items.len() >= FILES_BOUND {
@@ -5529,14 +5584,21 @@ impl CommandThread {
                         errors.join("; ")
                     ),
                 );
+                let diagnostics = s.setup.as_ref().map(|x| x.status());
                 if self.cfg.is_none() {
-                    lock(&s.config).errors = errors.clone();
+                    let mut c = lock(&s.config);
+                    c.errors = errors.clone();
+                    if let Some(st) = &diagnostics {
+                        c.kind = st.kind;
+                        c.diagnostics = st.diagnostics.clone();
+                    }
                 }
                 return to_value(&ReloadResult {
                     outcome: ReloadOutcome::Invalid,
                     errors,
                     output: vec!["the config file does not load; nothing changed".into()],
                     machine: machine_text(&s),
+                    diagnostics: diagnostics.map(|d| d.diagnostics).unwrap_or_default(),
                 });
             }
             Ok(c) => c,
@@ -5553,6 +5615,7 @@ impl CommandThread {
                 errors: Vec::new(),
                 output: vec!["the config is unchanged; nothing done".into()],
                 machine: machine_text(&s),
+                diagnostics: Vec::new(),
             });
         }
         let mut output = Vec::new();
@@ -5567,10 +5630,17 @@ impl CommandThread {
         *lock(&s.bed) = convert::bed(&new);
         *lock(&s.statics) = Arc::new(model::Statics::of(Some(&new)));
         self.cfg = Some(new);
+        let diagnostics = s
+            .setup
+            .as_ref()
+            .map(|x| x.status().diagnostics)
+            .unwrap_or_default();
         {
             let mut c = lock(&s.config);
             c.ok = true;
             c.errors = warnings.clone();
+            c.kind = kiseki_api::setup::ConfigKind::Ok;
+            c.diagnostics = diagnostics.clone();
         }
         s.config_ok.store(true, Ordering::SeqCst);
         lock(&s.live).last_error = None;
@@ -5604,6 +5674,7 @@ impl CommandThread {
             errors: warnings,
             output,
             machine: state.map(|st| st.to_string()),
+            diagnostics,
         })
     }
 

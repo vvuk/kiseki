@@ -41,6 +41,7 @@ mod outside_wake;
 mod panic_hook;
 mod replay;
 mod resonance;
+mod setup;
 mod shutdown_host_lost;
 mod token;
 mod upload;

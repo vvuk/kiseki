@@ -913,6 +913,8 @@ pub(crate) mod tests {
                         ok: true,
                         file: "p.kdl".into(),
                         errors: Vec::new(),
+                        kind: Default::default(),
+                        diagnostics: Vec::new(),
                         axes: ConfigAxes {
                             x: kiseki_api::objects::AxisRange {
                                 min: Some(0.0),

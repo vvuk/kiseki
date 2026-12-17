@@ -54,6 +54,7 @@ export const ERROR_CODES = [
   'unauthorized',
   'unavailable',
   'timeout',
+  'conflict',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 export const TOPICS = ['event', 'console', 'job', 'objects'] as const;
@@ -118,10 +119,27 @@ export interface Response {
   seq?: number;
 }
 
+/** How the printer config stands; in the first three nothing is driven. */
+export type ConfigKind = 'missing' | 'empty' | 'errors' | 'ok';
+/** One problem in a config or board file (`setup.*`, `config.reload`). */
+export interface ConfigDiagnostic {
+  severity: 'error' | 'warning';
+  /** The file id when the API knows the file, else null. */
+  file: S;
+  path: string;
+  /** 1-based; null for a problem with the file as a whole. */
+  line: N;
+  col: N;
+  message: string;
+  help: S;
+}
+
 export interface ConfigState {
   ok: boolean;
   file: string;
   errors: string[];
+  kind: ConfigKind;
+  diagnostics: ConfigDiagnostic[];
 }
 
 export interface DeviceState {
@@ -566,6 +584,7 @@ export interface ReloadResult {
   errors: string[];
   output: string[];
   machine: S;
+  diagnostics: ConfigDiagnostic[];
 }
 export interface SkipDwellResult {
   /** A dwell (G4) being waited out was ended; false: none was. */
@@ -925,6 +944,8 @@ export interface ConfigObj {
   ok: boolean;
   file: string;
   errors: string[];
+  kind: ConfigKind;
+  diagnostics: ConfigDiagnostic[];
   axes: { x: AxisRange; y: AxisRange; z: AxisRange };
   kinematics: { max_velocity: N; max_accel: N; square_corner_velocity: N };
 }
