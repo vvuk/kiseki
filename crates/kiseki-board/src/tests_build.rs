@@ -153,11 +153,18 @@ fn family_is_by_prefix_and_agrees_with_the_rows() {
     // The Sovol Zero toolhead, an F103xB (128 KiB): the size profile; a
     // board file that says more flash would take the standing `release`.
     assert!(build_target("STM32F103C8").is_none());
-    assert!(build_target("STM32F103RE").is_none());
+    assert!(build_target("STM32F103RB").is_none());
     let f1 = build_target("STM32F103CB").unwrap();
     assert_eq!(f1.profile.profile(128), "release-small");
     assert_eq!(f1.profile.profile(512), "release");
     assert_eq!(f1.crate_name(), "kiseki-fw-stm32");
+    // The SV06 ACE toolhead, an F103xE: its own die and feature, the
+    // standing `release` at its 512 KiB.
+    let xe = build_target("stm32f103re").unwrap();
+    assert_eq!(xe.family, ChipFamily::F1);
+    assert_eq!(xe.build_feature(), "stm32f103re");
+    assert_eq!(xe.profile.profile(512), "release");
+    assert_eq!(xe.target(), "thumbv7m-none-eabi");
 }
 
 #[test]
@@ -172,6 +179,7 @@ fn chip_features_per_crate_and_fits() {
             "stm32h723ze",
             "stm32h750vb",
             "stm32f103cb",
+            "stm32f103re",
             "stm32f407ze",
             "stm32f446ze",
             "stm32f429zg",

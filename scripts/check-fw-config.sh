@@ -45,6 +45,13 @@ bfw --test-config fw/test-configs/sv06-ace-main.kdl
 bfw --test-config fw/test-configs/full/gd32f425-uart-1m.kdl
 # An Octopus F4 with TMC2209 modules: lines on an STM32F4 part.
 bfw --test-config fw/test-configs/full/octopus-f446-lines.kdl
+# The high-density STM32F103RE: the SV06 ACE toolhead on USB, its extruder
+# driver on the USART3 single wire, from the board and from its printer
+# config. (The refusal of a UART driver bus elsewhere than a USART's own TX
+# pin is tested in kiseki-fw-support, `tables::tests`.)
+bfw --board sovol-sv06-ace-toolhead
+bfw --test-config fw/test-configs/sv06-ace-toolhead.kdl
+bfw --test-config fw/test-configs/full/f1-xe-usb-katapult.kdl
 
 # Every device of the representative printer configs.
 bfw --config configs/printers/ender3-skr-mini-test-fixture.kdl --device main
@@ -55,6 +62,7 @@ bfw --config configs/printers/trident-manta-ebb36.kdl --device tool
 bfw --config configs/printers/sovol-zero.kdl --device main
 bfw --config configs/printers/sovol-zero.kdl --device toolhead
 bfw --config configs/printers/sovol-sv06-ace.kdl --device main
+bfw --config configs/printers/sovol-sv06-ace.kdl --device toolhead
 bfw --config configs/printers/trident-manta-ebb36-precise-ring.kdl --device main
 # Without --device, plan covers every device of the config (K-761).
 expect_out 'device tool (2 of 2): board btt-ebb36-v1.2' \

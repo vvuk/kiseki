@@ -500,10 +500,21 @@ fn diagnostics_for_board_mcu_and_link() {
     assert!(e.contains("no board file"), "{e}");
     let e = plan_nodes("btt-skr-mini-e3-v3.0", &[r#"link "can""#], &[]).unwrap_err();
     assert!(e.contains("can") && e.contains("usb, tft-uart"), "{e}");
-    // an mcu the firmware has no crate for (the SV06 ACE toolhead's F103xE)
-    let e = plan_of("sovol-sv06-ace-toolhead --board").unwrap_err();
+    // an mcu the firmware has no crate for (an STM32F103RB: the F1 family,
+    // but no build row for its die), on a copy of the SV06 ACE toolhead
+    let tmp = std::env::temp_dir().join(format!("kiseki-fwbuild-no-crate-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let rb = tmp.join("f103rb.board.kdl");
+    let text =
+        std::fs::read_to_string(repo().join("configs/boards/sovol-sv06-ace-toolhead.board.kdl"))
+            .unwrap()
+            .replace("mcu \"STM32F103RE\"", "mcu \"STM32F103RB\"")
+            .replace("flash-kib 512", "flash-kib 128");
+    std::fs::write(&rb, text).unwrap();
+    let e = plan_of(&format!("{} --board", rb.display())).unwrap_err();
+    std::fs::remove_dir_all(&tmp).ok();
     assert!(
-        e.contains("has no firmware crate") && e.contains("STM32G0B1RE"),
+        e.contains("has no firmware crate") && e.contains("STM32F103RE"),
         "{e}"
     );
 }

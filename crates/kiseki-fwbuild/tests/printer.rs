@@ -751,13 +751,12 @@ fn bench_options_work_in_printer_mode() {
 }
 
 /// A representative printer whose devices have no firmware yet: only the
-/// SV06 ACE, and only with these refusals: its toolhead's chip has no
-/// firmware crate (K-905), its main board's drivers sit on single-wire
-/// lines the STM32F4 firmware does not build. Any other failure, or
-/// another printer refused, still fails the caller.
+/// SV06 ACE, and only with this refusal: its main board's drivers sit on
+/// single-wire lines the STM32F4 firmware does not build. Any other
+/// failure, or another printer refused, still fails the caller.
 fn no_firmware_yet(path: &std::path::Path, err: &str) -> bool {
     path.file_name().is_some_and(|n| n == "sovol-sv06-ace.kdl")
-        && (err.contains("has no firmware crate") || err.contains("a driver on its own line"))
+        && err.contains("a driver on its own line")
 }
 
 #[test]

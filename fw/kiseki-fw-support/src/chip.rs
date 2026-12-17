@@ -253,11 +253,13 @@ pub fn usb_periph(chip: &str) -> Option<&'static str> {
 ///   firmware links its RAM in the DTCM at 0x2000_0000 instead (which
 ///   neither DMA1/DMA2 nor the OTG core reach); which slot the installed
 ///   Katapult reads is a hardware test.
-/// * STM32F103: the only F103 with a build row is the STM32F103CB, 20 KiB
-///   at 0x2000_0000 (DS5319 Rev 20, Table 2, p. 10; the medium-density
-///   x8/xB parts), the Sovol Zero toolhead (hwtest 333, K-549). The
-///   high-density xE parts have 64 KiB (DS5792 Rev 13, Table 2, p. 11) and
-///   no build row.
+/// * STM32F103: by the part's flash size letter (the 11th character).
+///   The xD and xE have 64 KiB at 0x2000_0000 (DS5792 Rev 13, Table 2
+///   "STM32F103xC, STM32F103xD and STM32F103xE features", p. 11; the xC
+///   48 KiB), so the STM32F103RE (Sovol SV06 ACE toolhead); every
+///   other F103 is taken as the medium-density 20 KiB (DS5319 Rev 20,
+///   Table 2, p. 10: the x8/xB parts), the STM32F103CB (Sovol Zero
+///   toolhead, hwtest 333, K-549). Only those two have a build row.
 /// * STM32F4: 128 KiB at 0x2000_0000 on every part, which is what
 ///   Katapult builds for the F407, F429 and F446 with (`RAM_START`
 ///   0x20000000, `RAM_SIZE` 0x20000, its `src/stm32/Kconfig`;
@@ -273,9 +275,17 @@ pub fn ram(chip: &str) -> Option<(u32, u32)> {
     match Family::of_chip(chip)? {
         Family::G0 => Some((0x2000_0000, 144)),
         Family::H7 => Some((0x2400_0000, 128)),
+        Family::F1 if f103_high_density(chip) => Some((0x2000_0000, 64)),
         Family::F1 => Some((0x2000_0000, 20)),
         Family::F4 => Some((0x2000_0000, 128)),
     }
+}
+
+/// Whether an STM32F103 part is an xD or xE (512 or 384 KiB of flash, 64
+/// KiB of SRAM): the 11th character of the name (`STM32F103RE`).
+pub fn f103_high_density(chip: &str) -> bool {
+    Family::of_chip(chip) == Some(Family::F1)
+        && matches!(chip.as_bytes().get(10), Some(b'D' | b'E' | b'd' | b'e'))
 }
 
 /// The DTCM, as origin and size in KiB, on the chips whose images link
@@ -634,6 +644,12 @@ mod tests {
         assert_eq!(Family::of_chip("STM32F103CB"), Some(Family::F1));
         assert_eq!(Family::F1.target(), "thumbv7m-none-eabi");
         assert_eq!(ram("STM32F103CB"), Some((0x2000_0000, 20)));
+        assert_eq!(ram("STM32F103RE"), Some((0x2000_0000, 64)));
+        assert_eq!(ram("stm32f103re"), Some((0x2000_0000, 64)));
+        assert_eq!(ram("STM32F103C8"), Some((0x2000_0000, 20)));
+        assert!(f103_high_density("STM32F103VD"));
+        assert!(!f103_high_density("STM32F103RB"));
+        assert!(!f103_high_density("STM32F407ZE"));
     }
 
     #[test]
@@ -641,6 +657,8 @@ mod tests {
         assert_eq!(katapult_ram_kib("STM32G0B1CB"), Some(144));
         assert_eq!(katapult_ram_kib("STM32H723ZE"), Some(128));
         assert_eq!(katapult_ram_kib("STM32F103CB"), Some(20));
+        // Katapult's F103 build is 20 KiB on the xE too.
+        assert_eq!(katapult_ram_kib("STM32F103RE"), Some(20));
     }
 
     #[test]

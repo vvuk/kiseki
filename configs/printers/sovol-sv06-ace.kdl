@@ -12,10 +12,9 @@
 // are Kiseki choices. UNVERIFIED marks every value not confirmed on this
 // printer with Kiseki: as of this file, that is all of them.
 //
-// SIMULATOR ONLY. The main board's image builds (`cargo fw build --config
-// <this file> --device main`; not run on hardware); the toolhead has no
-// firmware yet: it needs the F103's USB link and xE part (K-905), and
-// `cargo fw` refuses it. Run it on the simulator:
+// SIMULATOR ONLY. Both images build (`cargo fw build --config <this file>
+// --device main`, `--device toolhead`); neither has run on hardware. Run
+// it on the simulator:
 //   ks-printer check --config configs/printers/sovol-sv06-ace.kdl --sim
 //   ks-printer serve --config configs/printers/sovol-sv06-ace.kdl --sim
 //

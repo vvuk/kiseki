@@ -1,0 +1,12 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The STM32F103RE USB link behind Katapult at 8 KiB, on its fixture board
+// (no real board: never flash): Katapult's F103 build uses 20 KiB of the
+// xE's 64 KiB, so the request slot sits inside the SRAM with the stack
+// below it and the statics above (the split layout, build.rs).
+test-build board="../boards/stm32f103re-usb-check.board.kdl" {
+    clippy
+}
+firmware { status-pin "PC13"; }

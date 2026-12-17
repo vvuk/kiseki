@@ -180,7 +180,7 @@ fn main() {
     // (and so the stack, at its top) ends below them. The ASSERTs fail the
     // link if the static is not placed exactly there.
     // Katapult's own RAM size may be smaller than the part's (its F103
-    // build: 20 KiB on an F103xE's 64; no xE has a build row, the F103xB's
+    // build: 20 KiB on an F103xE's 64, the STM32F103RE; the F103xB's
     // 20 KiB is all of it); the slot is at the end of Katapult's
     // RAM. The image then puts `.data`/`.bss` above the slot and the stack
     // below it (ksk-151w): `_stack_start` (cortex-m-rt's initial SP, here
@@ -1901,24 +1901,44 @@ fn main() {
         "cargo::rustc-check-cfg=cfg(driver_bus_wiring, values(\"resistor\", \"half_duplex_tx\", \"half_duplex_rx\"))"
     );
     if let Some(b) = res.driver_bus.as_ref().filter(|_| uart) {
-        if family != Family::G0 {
-            fail(format!(
-                "board {}: driver bus `{}`: built for the STM32G0 only so far",
-                board.id, b.name
-            ));
-        }
         let wiring = match b.wiring {
             kiseki_fw_support::tables::BusWiring::Resistor { .. } => "resistor",
             kiseki_fw_support::tables::BusWiring::HalfDuplexTx(_) => "half_duplex_tx",
             kiseki_fw_support::tables::BusWiring::HalfDuplexRx(_) => "half_duplex_rx",
         };
         println!("cargo::rustc-cfg=driver_bus_wiring=\"{wiring}\"");
-        let irq = kiseki_fw_support::tables::stm32g0_usart_irq(&b.periph).unwrap_or_else(|| {
+        // The G0: any wiring on its USARTs. The F103: the single wire on a
+        // USART's own TX pin only (driver_bus.rs `F1HalfDuplex`; the
+        // driver table has refused the rest).
+        let irq = match family {
+            Family::G0 => kiseki_fw_support::tables::stm32g0_usart_irq(&b.periph),
+            Family::F1 => match &b.wiring {
+                kiseki_fw_support::tables::BusWiring::HalfDuplexTx(tx) => {
+                    kiseki_fw_support::tables::stm32f103_usart_tx(&b.periph, tx)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+        .unwrap_or_else(|| {
             fail(format!(
                 "board {}: driver bus `{}` on {}: not a USART this build supports",
                 board.id, b.name, b.periph
             ))
         });
+        if family == Family::F1
+            && let kiseki_fw_support::tables::BusWiring::HalfDuplexTx(tx) = &b.wiring
+        {
+            let Some((port, n)) = kiseki_fw_support::tables::port_pin(tx) else {
+                fail(format!("driver bus pin {tx} is not a GPIO pin"))
+            };
+            let _ = writeln!(
+                rs,
+                "/// The driver bus USART's registers (its transmitter is enabled by\n/// `driver_bus::F1HalfDuplex`).\npub const DRIVER_UART_REGS: embassy_stm32::pac::usart::Usart = embassy_stm32::pac::{};\n\
+                 /// The driver bus pin as (port, pin), port A = 0.\npub const DRIVER_UART_PIN: (u8, u8) = ({port}, {n});",
+                b.periph
+            );
+        }
         println!("cargo::rustc-cfg=driver_uart");
         let _ = writeln!(
             rs,

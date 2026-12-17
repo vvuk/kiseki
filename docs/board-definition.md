@@ -336,7 +336,13 @@ firmware) reads the file in `build.rs` and generates the following:
    * `mode "single-wire"` with exactly one pin, named by its USART function
      (`tx=` or `rx=`): the USART runs half duplex on that pin (an `rx=` pin
      with TX/RX swapped, STM32 CR2.SWAP), open drain with the internal
-     pull-up, reading its own bytes back (EBB36: `rx="PA15"`).
+     pull-up, reading its own bytes back (EBB36: `rx="PA15"`). On the
+     STM32F103 a `tx=` pin only, the default TX pin of USART1, USART2 or
+     USART3 (PA9, PA2, PB10): its outputs have no pull-up, so the pin is
+     an input with pull-up between datagrams and a push-pull output while
+     one goes out; that the receiver reads the pin while it is an input
+     is UNVERIFIED (hwtest 443) (Sovol SV06 ACE toolhead: `tx="PB10"`;
+     [tmc2209.md](tmc2209.md) "Single wire on the STM32F103").
 
    The host takes `sense-ohm` from the board file.
 6. **A resource table** (`static RESOURCES: [Resource; N]`) of resource index, kind,

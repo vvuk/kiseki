@@ -14,7 +14,7 @@
 //!
 //! | route | transport | transaction |
 //! |---|---|---|
-//! | `Uart` (`cfg(driver_uart)`, STM32G0) | the board's USART driver bus | `driver_bus::transact` |
+//! | `Uart` (`cfg(driver_uart)`, STM32G0; STM32F103 single wire) | the board's USART driver bus | `driver_bus::transact` |
 //! | `Line` (`cfg(driver_lines)`, STM32H7) | TIM6, TIM7, DMA2 streams 0/1 and the motor's line | `socket_bus::transact` |
 //! | `Line` (`cfg(driver_lines)`, STM32F103) | TIM1, DMA1 channels 2/6 and the PA12 line | `socket_bus::transact` (`socket_bus_f1.rs`) |
 //! | `Line` (`cfg(driver_lines)`, STM32F4) | TIM1, TIM8, DMA2 streams 5/1 and the motor's line | `socket_bus::transact` (`socket_bus_f4.rs`) |
@@ -127,7 +127,7 @@ mod task {
     pub struct Transports<'d> {
         /// The UART driver bus; `None`: its configuration failed.
         #[cfg(driver_uart)]
-        pub uart: Option<embassy_stm32::usart::BufferedUart<'d>>,
+        pub uart: Option<crate::driver_bus::Bus<'d>>,
         /// The lines' timers and DMA streams; `None`: no usable timing.
         #[cfg(driver_lines)]
         pub line_hw: Option<crate::socket_bus::Hw>,

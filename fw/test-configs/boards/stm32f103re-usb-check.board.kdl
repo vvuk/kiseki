@@ -1,0 +1,35 @@
+// Board definition: STM32F103RE USB build check behind Katapult (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture for the high-density STM32F103 behind Katapult:
+// Katapult's F103 build uses 20 KiB of RAM on every F103
+// (docs/katapult-interface.md), so on the xE's 64 KiB its request slot
+// sits inside the SRAM and the image splits around it (the stack below,
+// the statics above; fw/kiseki-fw-stm32/build.rs). Everything here is the
+// chip's, not a board's: the USB device's only pins (D+ PA12, D- PA11;
+// DS5792 Rev 13, Table 5, p. 35), an 8 MHz crystal, Katapult at 8 KiB. No
+// stepper, heater, LED or other pin: an image built from this file drives
+// nothing and may use a status pin (`firmware { status-pin }`). Never
+// flash such an image; it exists to compile, link and size that layout.
+//
+// The USB D+ pull-up is assumed a fixed 1.5 kOhm resistor (the F103 has
+// none inside; only a fixed pull-up is supported).
+
+format-version 1
+
+board {
+    name "STM32F103RE USB build check behind Katapult (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "STM32F103RE" {
+    hse-hz 8_000_000
+    bootloader "katapult" offset=0x2000
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}

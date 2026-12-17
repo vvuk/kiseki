@@ -35,6 +35,10 @@ stm32h750vb = ["dep:embassy-stm32", "embassy-stm32/stm32h750vb", "embassy-stm32/
 # TIM2 and TIM3 are the device tick (cascaded 16-bit
 # pair), so the time driver is on TIM4.
 stm32f103cb = ["dep:embassy-stm32", "embassy-stm32/stm32f103cb", "embassy-stm32/time-driver-tim4"]
+# STM32F103RE (Sovol SV06 ACE toolhead, an F103xE: 512 KiB / 64 KiB),
+# the high-density die; the same family code (`src/chip/f1.rs`) and the
+# same timers as the CB.
+stm32f103re = ["dep:embassy-stm32", "embassy-stm32/stm32f103re", "embassy-stm32/time-driver-tim4"]
 # STM32F4 (Octopus V1.1 F407/F446/F429), thumbv7em-none-eabihf, `src/chip/f4.rs`.
 # TIM2 (32-bit) is the device tick; the time driver is on TIM3 as on the
 # H723. Fans run software PWM on the F4: kiseki-board has no F4

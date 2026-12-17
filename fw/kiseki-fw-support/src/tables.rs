@@ -1402,6 +1402,22 @@ pub fn stm32g0_usart_irq(periph: &str) -> Option<&'static str> {
     }
 }
 
+/// Interrupt of a USART on the STM32F103 whose TX is `tx` without a remap,
+/// the one pin the single-wire driver bus is built on there: USART1 PA9,
+/// USART2 PA2, USART3 PB10 (DS5792 Rev 13, Table 5 "High-density
+/// STM32F103xC/D/E pin definitions", pp. 32-35; the same default pins on
+/// the medium-density parts, DS5319 Rev 20, Table 5). The remapped TX pins
+/// (RM0008 Rev 21, section 9.3.8, Tables 52-54, pp. 180-181) and
+/// UART4/UART5 are not built. `None` otherwise.
+pub fn stm32f103_usart_tx(periph: &str, tx: &str) -> Option<&'static str> {
+    match (periph, tx) {
+        ("USART1", "PA9") => Some("USART1"),
+        ("USART2", "PA2") => Some("USART2"),
+        ("USART3", "PB10") => Some("USART3"),
+        _ => None,
+    }
+}
+
 /// Interrupt lines (IT0, IT1) of an FDCAN on the STM32G0B1/G0C1: both
 /// instances share them with TIM16 and TIM17 (vector names in
 /// embassy-stm32 / stm32-metapac).
@@ -2285,8 +2301,20 @@ pub fn driver_table(
             (Route::Line, Family::F1) if motor.comm_pin.as_deref() != Some("PA12") => Some(
                 "a driver on its own line (`comm-pin`) is built on the STM32F103 on PA12 only (TIM1_ETR: the line's receiver re-synchronises on it)",
             ),
-            (Route::Uart, Family::H7 | Family::F1 | Family::F4) => {
-                Some("a UART driver bus is built for the STM32G0 only so far")
+            (Route::Uart, Family::H7 | Family::F4) => {
+                Some("a UART driver bus is built for the STM32G0 and the STM32F103 only so far")
+            }
+            // The F103: the single wire on a USART's own TX pin
+            // (`driver_bus.rs`, `F1HalfDuplex`).
+            (Route::Uart, Family::F1)
+                if !res.driver_bus.as_ref().is_some_and(|b| match &b.wiring {
+                    BusWiring::HalfDuplexTx(tx) => stm32f103_usart_tx(&b.periph, tx).is_some(),
+                    _ => false,
+                }) =>
+            {
+                Some(
+                    "a UART driver bus on the STM32F103 is built as a single wire (`mode \"single-wire\"`) on the TX pin of USART1 (PA9), USART2 (PA2) or USART3 (PB10) only",
+                )
             }
             (Route::Spi, Family::F1)
                 if res.driver_spi.as_ref().is_some_and(|b| b.periph.is_some()) =>
@@ -6117,6 +6145,41 @@ mod tests {
         assert!(s.contains("[kiseki_fw_support::driver_route::Route::Spi, kiseki_fw_support::driver_route::Route::Uart,"), "{s}");
     }
 
+    /// The SV06 ACE toolhead (STM32F103RE): its extruder's TMC2209 on the
+    /// USART3 single wire (PB10), routed to the UART bus at address 3; the
+    /// same bus on a remapped or non-USART pin is refused.
+    #[test]
+    fn f103_single_wire_driver_bus() {
+        let b = board_file("sovol-sv06-ace-toolhead");
+        let r = table(&b, &[], None, "", F1).unwrap();
+        assert_eq!(entries(&r), vec![Some((T2209, 3, Route::Uart))]);
+        let bus = r.driver_bus.as_ref().unwrap();
+        assert_eq!(bus.periph, "USART3");
+        assert_eq!(bus.wiring, BusWiring::HalfDuplexTx("PB10".into()));
+        let s = render(&r);
+        assert!(
+            s.contains("macro_rules! driver_uart { ($p:ident) => { ($p.USART3, $p.PB10) }; }"),
+            "{s}"
+        );
+        // USART3's partial remap TX (PC10): not built.
+        let remapped = board_edited(
+            "sovol-sv06-ace-toolhead",
+            "pc10",
+            &[(
+                "peripheral=\"USART3\" tx=\"PB10\"",
+                "peripheral=\"USART3\" tx=\"PC10\"",
+            )],
+        );
+        let e = table(&remapped, &[], None, "", F1).unwrap_err();
+        assert!(e.contains("USART3 (PB10) only"), "{e}");
+        assert_eq!(stm32f103_usart_tx("USART3", "PB10"), Some("USART3"));
+        assert_eq!(stm32f103_usart_tx("USART1", "PA9"), Some("USART1"));
+        assert_eq!(stm32f103_usart_tx("USART2", "PA2"), Some("USART2"));
+        assert_eq!(stm32f103_usart_tx("USART3", "PC10"), None);
+        assert_eq!(stm32f103_usart_tx("UART4", "PC10"), None);
+        assert_eq!(stm32f103_usart_tx("USART1", "PB6"), None);
+    }
+
     /// Every refusal of the resolver.
     #[test]
     fn driver_table_refusals() {
@@ -6151,7 +6214,16 @@ mod tests {
                 err(&manta, &[], None, "M1=tmc2209", F1),
                 "on PA12 only (TIM1_ETR",
             ),
-            (err(&skr(), &[], None, "", H7), "STM32G0 only"),
+            (
+                err(&skr(), &[], None, "", H7),
+                "STM32G0 and the STM32F103 only",
+            ),
+            // The SKR's bus is TX and RX through resistors: not the F103's
+            // single wire.
+            (
+                err(&skr(), &[], None, "", F1),
+                "single wire (`mode \"single-wire\"`) on the TX pin of USART1 (PA9)",
+            ),
             (
                 err(&octopus_h723(), &[], Some("SPI1-BUS"), "MOTOR0=tmc5160", F1),
                 "not built for the STM32F103",

@@ -47,14 +47,16 @@ the next target. Its config runs on the simulator and its images build.
 | BTT Octopus V1.1 | STM32H723 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
-| Sovol SV06 ACE toolhead | STM32F103xE | USB | board file only |
+| Sovol SV06 ACE toolhead | STM32F103xE | USB | built |
 | BTT SKR Pico V1.0 | RP2040 | USB | board file only |
 
 The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. The main board's image builds from that config: its
 GD32F425 as part of the STM32F4 family, with the UART host link and its
-four drivers on single-wire lines; the toolhead's STM32F103xE has no
-build. The SKR Pico has a board file, its
+four drivers on single-wire lines; the toolhead's as the STM32F103RE, on
+USB, with its extruder's driver on a half-duplex USART. Its bootloader is
+not known, so its board file builds for a debug probe. The SKR Pico has a
+board file, its
 RP2040 build options and a simulated printer
 (`configs/sim/cartesian-skr-pico.kdl`); its firmware build is refused
 until the RP2040 image drives motors, heaters and fans
@@ -71,7 +73,7 @@ Image sizes and their budgets are in "Size" in
 | USB link (STM32G0, STM32H7, RP2040) | tested | [chapter 3](03-wire-protocol.md) |
 | CAN link on the STM32F103 | tested | [chapter 3](03-wire-protocol.md) |
 | CAN link on the STM32G0 (EBB36) | built | [chapter 3](03-wire-protocol.md) |
-| USB link on the STM32F103 | built; no board uses it yet | `fw/README.md` |
+| USB link on the STM32F103 (SV06 ACE toolhead) | built | `fw/README.md` |
 | UART link on the STM32F4 (SV06 ACE main board) | built | `fw/README.md` "UART link" |
 | CAN bridge in a main board, STM32H750 | tested | `docs/gs-usb-interface.md` |
 | CAN bridge in a main board, STM32H723 | built | `docs/gs-usb-interface.md` |
@@ -81,6 +83,7 @@ Image sizes and their budgets are in "Size" in
 | `precise-ring` step output (STM32G0 and H7, experimental) | built; tick cost measured on the H750 | `docs/proposals/h7-precise-ring-proposal.md` |
 | motor groups: the steppers of one axis on one step schedule (`precise-ring` only) | built | `docs/proposals/motor-groups-proposal.md` |
 | TMC2209 on a shared UART | tested | `docs/tmc2209.md` |
+| TMC2209 on a half-duplex USART (STM32F103) | built | `docs/tmc2209.md` "Single wire on the STM32F103" |
 | TMC2209 on a line of its own (H750, F103) | tested | `docs/tmc2209.md` "Socket lines" |
 | TMC2209 on a line of its own (STM32F4, GD32F425) | built | `docs/tmc2209.md` "Socket lines" |
 | TMC2209 socket modules on the H723 | built | `docs/tmc2209.md` "Socket lines" |

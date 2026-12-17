@@ -61,6 +61,9 @@
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions.
 //! * [`neopixel`] (no_std): addressable LED (WS2812B/SK6812) bit timing
 //!   for a timer clock, the compare-word encoder, a datasheet-window decoder.
+//! * [`spin_poll`] (no_std): polling a future in thread mode until it is
+//!   ready or a bound runs out, so its end is seen within interrupt
+//!   latency (the F103 single-wire driver bus's pin release).
 //! * [`spsc`] (no_std): single-producer single-consumer rings between
 //!   execution contexts (load/store atomics only, O(1) consumer discard);
 //!   one of the two `unsafe` modules (with [`irq_cell`]).
@@ -131,6 +134,7 @@ pub mod rcc_reset;
 pub mod sensor_dma;
 #[cfg(any(feature = "ldc1612-task", test))]
 pub mod soft_spi;
+pub mod spin_poll;
 pub mod spsc;
 pub mod stall;
 pub mod status_led;

@@ -290,6 +290,16 @@ pub const BUILD_TARGETS: &[BuildTarget] = &[
         feature: "stm32f103cb",
         profile: ProfileRule::SmallAtMost128Kib,
     },
+    // STM32F103RE (512 KiB flash, 64 KiB RAM, LQFP64): the Sovol SV06 ACE
+    // toolhead, an F103xE by its stock USB id (package not read: the RE
+    // has every pin its board file names). The high-density die: its own
+    // embassy chip feature (more timers and interrupt lines, DMA2).
+    BuildTarget {
+        chip: "STM32F103RE",
+        family: ChipFamily::F1,
+        feature: "stm32f103re",
+        profile: ProfileRule::SmallAtMost128Kib,
+    },
     // The STM32F4 (`chip/f4.rs`): the Octopus V1.1 variants. Each its own
     // die and its own embassy chip feature.
     BuildTarget {

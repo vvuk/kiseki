@@ -6,18 +6,16 @@
 //         facts only (pins, polarities, pull-ups, driver address; read 2026-12-16, not
 //         committed). The stock firmware's USB serial id names the part `stm32f103xe`; the
 //         owner confirmed it (K-903).
-//   [DS]  DS5319 Rev 20 (STM32F103x8/xB datasheet), Table 5 "Medium-density STM32F103xx pin
-//         definitions": the pin functions used below (USB, USART3, SPI1, SPI2) are
-//         the same on the high-density xE. The xE's own datasheet (DS5792) is not in the
-//         reference directory: UNVERIFIED against it.
+//   [DS]  DS5792 Rev 13 (STM32F103xC/xD/xE datasheet), Table 5 "High-density
+//         STM32F103xC/D/E pin definitions", pp. 31-37: the pin functions used below.
 //   [RM]  RM0008 Rev 21 (STM32F10x reference manual).
 // No pinout, photo or schematic of the toolhead has been read: connector labels, external
 // pulls, the sense resistor and what an undriven pin does are UNVERIFIED, and every resource
 // name below is ours.
 //
-// What the firmware does with this board today: nothing. The F103 port has neither a USB
-// link nor the high-density part (K-905); `cargo fw` refuses the chip. The printer config runs
-// on the simulator only.
+// The firmware builds for it (`cargo fw build --board sovol-sv06-ace-toolhead`, or the
+// printer config's `toolhead` device): USB link, the extruder's driver on its single wire,
+// heater, thermistor, fans and the probe input. Nothing has run on the board yet.
 
 format-version 1
 
@@ -37,8 +35,10 @@ mcu "STM32F103RE" {
     // the one USB at 48 MHz is commonly derived from. Read the crystal's marking.
     hse-hz 8_000_000
     // UNVERIFIED: the bootloader. [STOCK] flashes over USB (`restart_method: command`) but
-    // names no bootloader or offset. "none" builds for 0x0800_0000 (SWD only); K-905 decides
-    // the flash path once the board is read.
+    // names no bootloader or offset. "none" builds for 0x0800_0000 and flashes over SWD with a
+    // debug probe only. Once the board is read, this one line changes, e.g.
+    // `bootloader "katapult" offset=0x2000` (the image then splits its RAM around Katapult's
+    // request slot at 20 KiB: fw/README.md).
     bootloader "none"
     flash-kib 512
     // SWD is PA13/PA14 on every F103 ([RM] section 31.4.1, Table 219, p. 1082); whether the
@@ -48,8 +48,11 @@ mcu "STM32F103RE" {
 
 // ---------------------------------------------------------------- Link to the host
 
-// USB full speed on PA12 (D+) / PA11 (D-) ([DS] Table 5): the stock firmware is a USB
+// USB full speed on PA12 (D+) / PA11 (D-) ([DS] Table 5, p. 35): the stock firmware is a USB
 // serial device [STOCK]. Both pins are free on this board (the extruder's enable is PB11).
+// The F103 has no internal D+ pull-up; the image supports a fixed one on the board (it pulls
+// D+ low for 10 ms at start, so the host sees a fresh attach). UNVERIFIED: that the board's
+// pull-up is fixed, not switched by a GPIO (a switched one would leave the device unseen).
 link "usb" {
     usb dp="PA12" dm="PA11"
 }
@@ -58,7 +61,8 @@ link "usb" {
 
 // The extruder: step PA8, dir PA9, enable PB11 active low [STOCK]. DIR polarity is a printer
 // fact. A soldered TMC2209 [STOCK] at address 3 on the single-wire line PB10, which is
-// USART3_TX ([DS] Table 5), so the line can be the USART's own half-duplex TX. The
+// USART3_TX without a remap ([DS] Table 5, p. 33), so the line is the USART's own half-duplex
+// TX (the image keeps it an input with pull-up between datagrams). The
 // sense resistor is not in [STOCK]: 0.110 ohm is UNVERIFIED (read the resistor).
 // UNVERIFIED: the driver answering (hardware test).
 uart-bus "TMC-E-UART-BUS" peripheral="USART3" tx="PB10" {
@@ -88,7 +92,7 @@ pwm-output "HOTEND-FAN" pin="PA7" active-low=#false
 
 // ---------------------------------------------------------------- Analog inputs
 
-// Hotend thermistor on PA5 = ADC12_IN5 ([DS] Table 5), 11 500 ohm pull-up [STOCK].
+// Hotend thermistor on PA5 = ADC12_IN5 ([DS] Table 5, p. 32), 11 500 ohm pull-up [STOCK].
 // The sensor curve is a printer-config fact. UNVERIFIED: the pull-up against the board.
 thermistor "TH" pin="PA5" pullup-ohm=11500
 
@@ -96,7 +100,7 @@ thermistor "TH" pin="PA5" pullup-ohm=11500
 
 // A LIS2DW on chip select PB8, SCLK PB9, MOSI PB12, MISO PA10 [STOCK, run by software SPI].
 // No SPI peripheral of the F103 has those pins: SPI1 is PA5/PA6/PA7 (remapped PB3/PB4/PB5),
-// SPI2 PB13/PB14/PB15 ([DS] Table 5; [RM] section 9.3, "SPI1 alternate function remapping"),
+// SPI2 PB13/PB14/PB15 ([DS] Table 5; [RM] section 9.3.10, "SPI1 alternate function remapping"),
 // so the bus is bit-banged (`peripheral="none"`). The firmware reads an accelerometer on a
 // hardware SPI only (docs/board-definition.md), so no image can read this one yet, and the
 // printer config does not declare it.

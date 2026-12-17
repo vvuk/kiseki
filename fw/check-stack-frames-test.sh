@@ -48,6 +48,9 @@ case_() {
                   e = (i < n) ? at[i + 1] : sprintf("%08x", hex(last) + 4)
                   printf "%s %08x T %s\n", at[i], hex(e) - hex(at[i]), name[i] } }
     ' "$tmp/dis" >"$tmp/nm"
+    # The stack's lowest address (an absolute symbol, no size).
+    printf '%s A _stack_end\n' "${STACK_END:-20000000}" >>"$tmp/nm"
+    printf '%s A _stack_start\n' "${STACK_START:-20004ff8}" >>"$tmp/nm"
     rc=0
     OBJDUMP="$tmp/objdump" NM="$tmp/nm-tool" READOBJ="${READOBJ_CASE:-$tmp/readobj}" \
         sh "$here/check-stack-frames.sh" image.elf >"$tmp/out" 2>&1 || rc=$?
@@ -271,6 +274,24 @@ else
 fi
 
 READOBJ_CASE="$tmp/readobj-none" case_ 'an image without .kiseki_stack is refused' 2 <<'EOF'
+EOF
+
+# The F103xE behind Katapult: the stack below the Katapult slot, no
+# .kiseki_stack, `_stack_end` at the start of the SRAM.
+printf '#!/bin/sh\nprintf "  Name: .kiseki_bootreq (42)\\n    Type: SHT_NOBITS (0x8)\\n    Address: 0x20004FF8\\n  Section {\\n    Name: .data (7)\\n    Address: 0x20005000\\n"\n' >"$tmp/readobj-split"
+chmod +x "$tmp/readobj-split"
+READOBJ_CASE="$tmp/readobj-split" case_ 'the stack below the Katapult slot is checked' 1 'a::big: frame 3084 bytes' <<'EOF'
+08000100 <a::big>:
+ 8000100:      	push	{r7, lr}
+ 8000102:      	subw	sp, sp, #0xc04
+EOF
+STACK_END=20000100 case_ 'a stack not starting the SRAM is refused' 2 'starting the SRAM' <<'EOF'
+EOF
+STACK_END=2400000 READOBJ_CASE="$tmp/readobj-split" case_ 'a Katapult image with its stack elsewhere is refused' 2 'starting the SRAM' <<'EOF'
+EOF
+# An H7 behind Katapult: a request slot, the DTCM stack from 0x2000_0000,
+# its top not the slot.
+STACK_START=20020000 READOBJ_CASE="$tmp/readobj-split" case_ 'a stack from the SRAM start whose top is not the slot is refused' 2 'starting the SRAM' <<'EOF'
 EOF
 
 exit $failed

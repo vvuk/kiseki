@@ -5,7 +5,9 @@
 //! STM32F103 (Cortex-M3, thumbv7m): the Sovol Zero toolhead (bean
 //! ksk-ve3r), built as the STM32F103CB (128 KiB flash, 20 KiB RAM; the
 //! toolhead's flash size register reads 128 KiB, hwtest 333, K-549; its
-//! package is not read). CAN link (bxCAN, `can_link/bxcan.rs`) or USB link
+//! package is not read), and the Sovol SV06 ACE toolhead, built as the
+//! high-density STM32F103RE (512 KiB, 64 KiB; feature `stm32f103re`: the
+//! same code, its own NVIC line count). CAN link (bxCAN, `can_link/bxcan.rs`) or USB link
 //! (the USB FS device, CDC-ACM like the other STM32 images; ksk-pirk), one
 //! per image: the USB device and the bxCAN share their 512-byte packet SRAM
 //! and cannot run together (RM0008 Rev 21, section 23.2, p. 622;
@@ -700,8 +702,19 @@ pub fn usb_bus_reset() {}
 /// NVIC lines on the STM32F103CB (medium density): positions 0 to 42
 /// (stm32-metapac 21.0.0 `stm32f103cb` `Interrupt`, last `USBWAKEUP = 42`;
 /// RM0008 Rev 21, Table 63, pp. 204-205).
+#[cfg(feature = "stm32f103cb")]
 pub const NVIC_LINES: u16 = 43;
+#[cfg(feature = "stm32f103cb")]
 const _: () = assert!(embassy_stm32::interrupt::Interrupt::USBWAKEUP as u16 + 1 == NVIC_LINES);
+
+/// NVIC lines on the STM32F103RE (high density): positions 0 to 59
+/// (stm32-metapac 21.0.0 `stm32f103re` `Interrupt`, last
+/// `DMA2_CHANNEL4_5 = 59`; RM0008 Rev 21, Table 63, pp. 204-205).
+#[cfg(feature = "stm32f103re")]
+pub const NVIC_LINES: u16 = 60;
+#[cfg(feature = "stm32f103re")]
+const _: () =
+    assert!(embassy_stm32::interrupt::Interrupt::DMA2_CHANNEL4_5 as u16 + 1 == NVIC_LINES);
 
 /// Implemented priority bits (4 on the STM32F103: 16 levels; the scheme
 /// uses the top four, `kiseki_fw_support::irq_prio`).

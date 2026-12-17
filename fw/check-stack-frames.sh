@@ -16,12 +16,15 @@
 # LLVM tool missing (`rustup component add llvm-tools`).
 #
 # Why. In those images the stack starts at the bottom of the SRAM
-# (0x2000_0000) and an overflow is caught only because its first write
-# below the SRAM faults. Below the SRAM of the STM32F103x8/xB lie
+# (0x2000_0000: `.kiseki_stack`, or on an F103xE behind Katapult the
+# stack below the Katapult slot, build.rs) and an overflow is caught only
+# because its first write below the SRAM faults. Below the SRAM of every
+# STM32F103 here lie
 # 0x1FFF_F810..0x1FFF_FFFF, reserved (2032 bytes), then the option bytes
 # (0x1FFF_F800..0x1FFF_F80F) and the system memory (0x1FFF_F000..
 # 0x1FFF_F7FF, the ROM bootloader) (RM0008 Rev 21, section 3.3, p. 50, and
-# Table 5, p. 55; DS5319 Rev 20, Figure 11, p. 34). What a data write to
+# Table 5, p. 55; DS5319 Rev 20, Figure 11, p. 34, the x8/xB; DS5792 Rev
+# 13, Figure 9, p. 40, the xC/xD/xE). What a data write to
 # the reserved range does is not stated by ST (hwtest 363, K-619, measures
 # it); what a write to the option bytes or the system memory does is not
 # stated either, and if it is ignored the function runs on with ROM bytes
@@ -108,13 +111,36 @@ trap 'rm -rf "$tmp"' EXIT
 # Captured, not piped into `grep -q` (an early exit of grep must not make
 # the test fail open).
 "$READOBJ" --sections "$ELF" >"$tmp/sections"
-if ! grep 'Name: \.kiseki_stack ' "$tmp/sections" >/dev/null; then
-    echo "check-stack-frames: $ELF has no .kiseki_stack section (not an image with the stack below the statics)" >&2
+"$NM" -C -S --defined-only "$ELF" >"$tmp/nm.raw"
+# The layout, identified exactly (build.rs): the stack's lowest address
+# (`_stack_end`) is the start of the SRAM, and either the stack is the
+# `.kiseki_stack` section, or (the split layout behind Katapult) the
+# stack's top (`_stack_start`) is the Katapult slot, `.kiseki_bootreq`.
+# Another image with a request slot (an H7 behind Katapult, its stack in
+# the DTCM) is refused.
+sym() {
+    awk -v n="$1" '$NF == n { s = tolower($1); sub(/^0+/, "", s); print s }' "$tmp/nm.raw"
+}
+stack_end=$(sym _stack_end)
+stack_start=$(sym _stack_start)
+bootreq=$(awk '/Name: \.kiseki_bootreq / { f = 1; next }
+    f && /Name:/ { f = 0 }
+    f && $1 == "Address:" { s = tolower($2); sub(/^0x0*/, "", s); print s; exit }' "$tmp/sections")
+if [ "$stack_end" != 20000000 ]; then
+    layout=
+elif grep 'Name: \.kiseki_stack ' "$tmp/sections" >/dev/null; then
+    layout=stack
+elif [ -n "$bootreq" ] && [ "$bootreq" = "$stack_start" ]; then
+    layout=split
+else
+    layout=
+fi
+if [ -z "$layout" ]; then
+    echo "check-stack-frames: $ELF has neither .kiseki_stack nor a stack below the Katapult slot starting the SRAM (not an image with the stack below the statics)" >&2
     exit 2
 fi
 "$OBJDUMP" -d -C --no-show-raw-insn "$ELF" >"$tmp/dis"
 # Sized code symbols, address (Thumb bit cleared) and end, sorted.
-"$NM" -C -S --defined-only "$ELF" >"$tmp/nm.raw"
 awk 'NF >= 4 && $3 ~ /^[tT]$/ {
         s = $0; sub(/^[0-9a-fA-F]+ [0-9a-fA-F]+ [tT] /, "", s)
         printf "%s %s %s\n", $1, $2, s }' "$tmp/nm.raw" | sort >"$tmp/nm"

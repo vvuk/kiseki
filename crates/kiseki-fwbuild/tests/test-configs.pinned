@@ -86,6 +86,13 @@
     neopixel "off"
     log "off"
 
+[f1-xe-usb-katapult] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x01d40544288b7d22
+    board "fw/test-configs/boards/stm32f103re-usb-check.board.kdl"
+    link "usb"
+    status-pin "PC13"
+    neopixel "off"
+    log "on"
+
 [g0-lis2dw] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x03b808851ba1dc89
     board "fw/test-configs/boards/stm32g0b1-lis2dw-check.board.kdl"
     link "can"
@@ -316,6 +323,13 @@
     link "uart"
     device-id "sv06-main"
     uart-baud "250000"
+    neopixel "off"
+    log "on"
+
+[sv06-ace-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x02600540a90083c0
+    board "sovol-sv06-ace-toolhead"
+    link "usb"
+    device-id "sv06-toolhead"
     neopixel "off"
     log "on"
 

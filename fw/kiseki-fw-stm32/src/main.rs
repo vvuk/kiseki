@@ -688,9 +688,12 @@ async fn main(_spawner: Spawner) {
             // internal pull-up (RM0444, USART single-wire half-duplex: TX is
             // released when idle and must be open drain), own bytes read back
             // so the echo check works as on the resistor wiring.
-            #[cfg(any(
-                driver_bus_wiring = "half_duplex_rx",
-                driver_bus_wiring = "half_duplex_tx"
+            #[cfg(all(
+                not(chip_family = "f1"),
+                any(
+                    driver_bus_wiring = "half_duplex_rx",
+                    driver_bus_wiring = "half_duplex_tx"
+                )
             ))]
             let uart = {
                 let (periph, pin) = board::driver_uart!(p);
@@ -708,6 +711,24 @@ async fn main(_spawner: Spawner) {
                     cfg,
                     embassy_stm32::usart::HalfDuplexReadback::Readback,
                 )
+            };
+            // The F103's single wire: half duplex on the USART's TX pin, the
+            // pin switched between input with pull-up and push-pull output
+            // around each datagram (driver_bus.rs, `F1HalfDuplex`).
+            #[cfg(all(chip_family = "f1", driver_bus_wiring = "half_duplex_tx"))]
+            let uart = {
+                let (periph, pin) = board::driver_uart!(p);
+                cfg.tx_config = embassy_stm32::usart::OutputConfig::PushPull;
+                embassy_stm32::usart::BufferedUart::new_half_duplex(
+                    periph,
+                    pin,
+                    board::DriverIrqs,
+                    &mut bus_tx_buf,
+                    &mut bus_rx_buf,
+                    cfg,
+                    embassy_stm32::usart::HalfDuplexReadback::Readback,
+                )
+                .map(driver_bus::F1HalfDuplex::new)
             };
             // Every job on the bus is then answered with `Bus`.
             if uart.is_err() {

@@ -3163,7 +3163,8 @@ cargo fw build --board sovol-zero-toolhead
   this layout (`kiseki_fw_support::chip::stack_below_statics`), the
   Katapult-less fixture images too; the split layout, statics above the
   slot and the stack below it, ksk-151w, applies instead to a part with
-  more RAM than Katapult's (an xE, no build row now). The stack has what
+  more RAM than Katapult's (the STM32F103RE behind Katapult: "Sovol SV06
+  ACE toolhead" below). The stack has what
   the statics leave, measured 2026-12-10 on the crankyfrank toolhead
   (`configs/machines/crankyfrank.kdl --device toolhead`, the LDC1612 and
   the LIS2DW12, after K-615 and its tasks-future change): 6 792 bytes
@@ -3330,8 +3331,8 @@ cargo fw build --board sovol-zero-toolhead
   config (`kiseki_board::build_target::usb_can_refusal`, through
   `can_bridge_refusal`: a USB link with a `bridge`), build.rs
   (`link "usb"` with `can-bridge`), and a `compile_error!` in
-  `main.rs`. No F103 board with its USB wired is known yet, so the USB
-  path is proven by builds of a fixture board only,
+  `main.rs`. The Sovol SV06 ACE toolhead (an STM32F103RE, below) is the
+  one F103 board on USB; the USB path is also built on a fixture board,
   `fw/test-configs/boards/stm32f103-usb-check.board.kdl` (the toolhead's MCU
   facts, the chip's only USB pins PA12/PA11, no other pin; never flash
   it):
@@ -3370,10 +3371,82 @@ cargo fw build --board sovol-zero-toolhead
     the client accepts for an STM32F103CB. The request slot stays at
     0x2000_4FF8.
   * Hardware tests: hwtest 343 (USB link on an F103 board) and 344 (the
-    exclusion on hardware); there is no F103 USB board to run them on yet.
+    exclusion on hardware); the SV06 ACE toolhead's own are below.
 * Hardware tests: the Sovol Zero toolhead hwtest epic (part number and
   sizing first, then boot and clocks, CAN at 1 Mbit/s with Katapult
   flashing, ADC/thermistor, IWDG and reset cause, safe pins).
+
+## Sovol SV06 ACE toolhead (STM32F103RE) -- not run on hardware
+
+Board file `configs/boards/sovol-sv06-ace-toolhead.board.kdl`; the same
+chip module as the Sovol Zero toolhead (`src/chip/f1.rs`, above), built
+for the high-density die. References: RM0008 Rev 21 and DS5792 Rev 13
+(F103xC/D/E), in `~/proj/kiseki-docs/`.
+
+```sh
+cargo fw build --config configs/printers/sovol-sv06-ace.kdl --device toolhead
+cargo fw build --board sovol-sv06-ace-toolhead
+```
+
+* **The part.** An STM32F103xE by the stock firmware's USB id, confirmed
+  by the owner; built as the STM32F103RE (LQFP64, feature `stm32f103re`,
+  its own embassy chip: more timers, DMA2, UART4/5, 60 NVIC lines
+  against the xB's 43, `chip::NVIC_LINES`). 512 KiB of flash and 64 KiB
+  of SRAM (DS5792 Rev 13, Table 2, p. 11; `kiseki_fw_support::chip::ram`
+  takes the RAM from the part's size letter). Its flash pages are 2 KiB
+  (RM0008 Rev 21, section 3.3.3, p. 54), which nothing here writes. The
+  memory below the SRAM is the xB's (system memory, option bytes, then
+  2032 reserved bytes; DS5792 Figure 9, p. 40), so the stack below the
+  statics and its frame check ("RAM and the Katapult request slot" above)
+  hold unchanged. With 512 KiB the image builds at opt-level 2
+  (`release`), logging on by default. Not read on the board yet: F_SIZE,
+  DEV_ID, the package (hwtest 417).
+* **Size.** 2026-12-17, the printer config's toolhead image (USB, the
+  extruder's driver bus, heater, thermistor, two fans, the probe input,
+  logging on): 127 580 bytes of flash (24.3 % of 512 KiB), 12.6 KiB of
+  statics and a 51.4 KiB stack; boot chain 3 160 bytes.
+* **USB link.** The F103 USB device on PA12/PA11 ("USB link (ksk-pirk)"
+  above): 48 MHz from the 72 MHz PLL / 1.5, the 10 ms SE0 at start for a
+  fixed D+ pull-up, so a reset, a watchdog reset or a power cycle each
+  look like a fresh attach to the host. Whether the board's pull-up is
+  fixed is not known (no schematic read); a GPIO-switched one is not
+  supported and would leave the device unseen. A lost host link is the
+  host-loss timeout's, as on every USB device (`docs/protocol.md`).
+* **Bootloader.** Not known (hwtest 417 reads it). The board file says
+  `bootloader "none"`: the image is linked at 0x0800_0000 and flashed over
+  SWD with a debug probe (`cargo fw flash` takes probe-rs), and the
+  `kiseki/bootloader/enter` request is ignored. Once the board is read the
+  board file's one `bootloader` line changes. Behind Katapult the image
+  takes the split layout: Katapult's F103 build uses 20 KiB of RAM, so its
+  request slot is 0x2000_4FF8, the stack is the 20 KiB below it and the
+  statics are above it, up to 64 KiB (`build.rs`;
+  `fw/test-configs/full/f1-xe-usb-katapult.kdl` builds that layout on a
+  fixture board; `fw/check-stack-frames.sh` checks it too). Katapult's
+  F103 flash window of 64 KiB ("Katapult's flash window" above) would
+  apply there as well: this image is about twice that.
+* **The extruder's driver bus.** The soldered TMC2209 (address 3) sits on
+  PB10, USART3_TX without a remap: a single-wire UART bus
+  (`uart-bus ... mode "single-wire"`), run by the USART in half-duplex
+  mode (`src/driver_bus.rs`, `F1HalfDuplex`), not a socket line (the F1
+  line needs PA12 as TIM1_ETR). RM0008 wants the pin released when the
+  USART does not send, and an F1 output has no pull-up, so the pin is an
+  input with pull-up between datagrams and alternate-function push-pull
+  only while one goes out. The driver task does not yield between
+  queueing a datagram and the release: thread mode polls the
+  transmission until it is complete (TC), with interrupts enabled, so
+  only interrupts delay the release (a motion tick, at most 87.5 us;
+  the driver's reply comes 69 us after our stop bit at the reset
+  SENDDELAY, 208 us at the 2 the host writes first; figures in
+  `docs/tmc2209.md` "Single wire on the STM32F103"). The USART's
+  receiver reads the pin throughout (UNVERIFIED, hwtest 443), so
+  the datagram's own bytes come back as the echo. The single wire on the
+  F103 is built on the default TX pins of USART1 (PA9), USART2 (PA2) and
+  USART3 (PB10) only (`kiseki_fw_support::tables::stm32f103_usart_tx`);
+  a two-pin bus, a remapped pin or UART4/5 is refused.
+* **Not built.** The LIS2DW on its bit-banged SPI bus and the HX711 load
+  cell front end have no reader (the probe trigger PB6 is an ordinary
+  input); hardware PWM is not built for the F1.
+* Hardware tests: under "Hardware tests" in the SV06 ACE bring-up plan.
 
 ## RP2040 (`kiseki-fw-rp`, BTT Eddy USB) -- not run on hardware
 
