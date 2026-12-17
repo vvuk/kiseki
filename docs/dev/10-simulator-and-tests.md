@@ -491,6 +491,11 @@ the image's stack.
 stack and the motion statics, and nothing else, are in the H7's DTCM,
 where no DMA can reach.
 
+**The RP2040 SRAM placement guard.** `fw/check-rp-ram.sh` checks that an
+RP2040 image leaves only its boot path in flash (no other function, no
+read-only data, no branch or function pointer from the SRAM image into
+flash) and that its stack starts the SRAM, right below the image.
+
 ## The bench image
 
 The cargo feature `bench-stream` builds an image for measuring the motion

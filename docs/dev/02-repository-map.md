@@ -214,6 +214,7 @@ out: the daemon uses `kiseki-api`,
 | `fw/check-stack-frames.sh` | Run by `cargo fw` on an STM32F103 image, whose stack sits below its statics. It fails on a function frame too large for an overflow to be caught, or one it cannot size. `check-stack-frames-test.sh` is its self-test. |
 | `fw/check-boot-stack.sh` | Walks the deepest call chain at boot of an STM32F103 image and fails if it exceeds the stack. |
 | `fw/check-h7-ram.sh` | Checks that an STM32H7 image places in the DTCM only the statics that DMA never touches. |
+| `fw/check-rp-ram.sh` | Checks that an RP2040 image runs from SRAM: only the boot path in flash, the stack at the start of the SRAM. `check-rp-ram-test.sh` is its self-test. |
 | `fw/llvm-tools.sh` | Finds the LLVM tools for these guards, on `PATH` or in the Rust toolchain. |
 | `fw/rustc-remap.sh` | A compiler wrapper that keeps the build machine's paths out of the image, so the image size does not depend on where the tree is. |
 | [`fw/README.md`](../../fw/README.md) | The firmware reference: every build option, the images and their size budgets, flashing. |

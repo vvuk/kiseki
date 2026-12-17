@@ -216,7 +216,7 @@ frame over the budget that keeps an overflow's first write in the
 reserved range below the SRAM, K-618) is part of `cargo fw` itself
 (`fw/check-stack-frames.sh` after the link; the build fails with it), so
 the build step covers it; its self-test `fw/check-stack-frames-test.sh`
-runs with fmt and the fw-support tests. Both guards find
+runs with fmt and the fw-support tests, as does `fw/check-rp-ram-test.sh` for the RP2040 image guard. Both guards find
 `llvm-objdump`, `llvm-nm` and `llvm-readobj` on PATH or in the Rust
 toolchain (`rustup component add llvm-tools`; `fw/llvm-tools.sh`). `scripts/check-fw.sh full`
 adds `fw/test-configs/full/`: other boards of a family (Octopus H723), a

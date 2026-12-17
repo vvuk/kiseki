@@ -308,8 +308,42 @@ the tick statistics. Kept in stage (a) (two register accesses); it
 proves the placement on hardware (hwtest 428). In stage (b) core 0's
 accesses would mix in, so it becomes a bench-image check only.
 
-Boot copy time: about 150 KB from XIP at the 03h rate, some 30 ms
-(ESTIMATE). The pins are already safe (4.6) during it.
+Boot copy time: the copy runs before the clocks are set up, on the ring
+oscillator (nominal 6.5 MHz, 1.8 to 12 MHz; DS 2.17.1, printed p. 216),
+with the flash at half that. Copy and read-back read the image twice, at
+48 to 64 flash clocks per word: for 150 KB about 1.5 s nominal, up to
+5.3 s at the slowest guaranteed oscillator (ESTIMATE; the arithmetic is
+in `docs/rp2040.md` "Image in SRAM"). The pins are already safe (4.6)
+during it.
+
+*As built (A3a).* The whole image runs from SRAM as designed, with these
+differences:
+
+* The stack is at the bottom of the SRAM, below the image, not at the
+  top: an overflow faults below 0x2000_0000 instead of running through
+  the statics into the code and the vector table copy. The HardFault entry
+  takes a fresh stack pointer, as the STM32F103's and H7's do, and is in
+  the SRAM image. No MPU region is used. The cap is a 16 KiB stack floor,
+  which is the same 240 KiB of static RAM.
+* The vector table is copied to SRAM too and VTOR points at the copy.
+* embassy-rp's `__pre_init` is replaced through `--wrap=__pre_init`
+  (`rt` cannot be dropped: it carries the time driver's interrupt
+  handler); the boot code does its PSM reset of SIO and core 1 itself.
+* The boot code stops the watchdog as its first store: the watchdog block
+  survives every reset but power-on and RUN, and a watchdog a previous
+  image left counting could cut the copy short on every boot.
+* A read-back that differs halts in flash with interrupts masked, the
+  pins at their safe levels and the watchdog stopped, instead of a
+  `RAM_CODE` lock-out with the link up: the link's own code is in the
+  copy that failed. The board stays dead until its power is cycled.
+* The boot copy is far slower than the 30 ms first estimated (above). No
+  faster copy is built.
+* The XIP access count is logged by the supervisor at most once a second
+  when it changes, and readable as `motion::XIP_TICKS`/`XIP_MAX` with a
+  debug probe. It is not in the tick statistics: the RP2040 image has no
+  tick statistics report yet.
+* `fw/check-rp-ram.sh` checks every RP2040 image: only the boot path in
+  flash.
 
 ### 4.4 Motion tick rate and the step limit (question 3)
 
@@ -402,6 +436,22 @@ armed by other code than embassy's `start` would reset only the cores,
 leaving pads and peripherals as they were. The read-back check above
 guards against a future HAL change.
 
+*As built (A3a).* The forces, the masks (`tables::rp2040_safe_words`), the
+handlers, the bootloader entry, the WDSEL read-back and both stall
+layers are built as in the table. Differences:
+
+* `embassy_rp::init` resets IO_BANK0 and PADS_BANK0 a second time: the
+  pins are in their reset state again for the milliseconds of the crystal
+  start and the PLL locks, then `safe::after_init` selects SIO on the safe
+  pins again (the SIO values survive). The table in `docs/rp2040.md`
+  "Safe states" has both windows; hwtest 429 captures them.
+* A system clock other than the build's is a `BootCheck` lock-out
+  (`TICK_CLOCK`) instead of a log line. The value checked is embassy-rp's
+  computed frequency, not a measurement.
+* The WDSEL lock-out is `InternalError` with cause
+  `INTERNAL_WATCHDOG_SCOPE` (WDSEL bits 0..15 in the detail), decoded by
+  the host.
+
 **Thermal safety argument restated for the RP2040.** Every row of
 [thermal.md](../thermal.md) "Safety argument" that is fw-core holds
 unchanged (command deadline 2 s, host-loss 5 s, `host_link_lost` on USB
@@ -413,12 +463,13 @@ become:
 |---|---|---|
 | host loss, link loss | fw-core, unchanged | as thermal.md |
 | panic | `force_safe_terminal` (OUTOVER), then the watchdog | at once; reset in 0.5 s |
-| HardFault, unhandled exception | `HardFault` and `DefaultHandler` handlers (new in this crate, `unsafe` by signature, as the STM32's) force the same | at once |
+| HardFault, unhandled exception | `DefaultHandler` (`unsafe` by signature) and the assembly `HardFault` entry (a fresh SP, reads a frame only from inside the stack) force the same | at once |
+| stack overflow | the stack starts the SRAM: the first access below 0x2000_0000 faults (UNVERIFIED on the part, hwtest 441), HardFault takes a fresh SP and forces the pins, the watchdog follows | at once; reset in 0.5 s |
 | motion interrupt dead | layer 1: watchdog not fed (the supervisor feeds only while `MOTION_TICKS` moves); layer 2: `kiseki_fw_support::stall`, recoverable force + `MotionStalled` | 0.5 s; 100-150 ms |
 | executor dead | the motion interrupt sees the supervisor beat frozen: `SupervisorLost`; watchdog | 350 ms; 0.5 s |
 | tick over budget | `TickGuard`, as today | 8 ticks or a 64-tick window |
 | flash stall delaying the tick | none possible: the image runs from SRAM (4.3) | - |
-| reset hi-Z window | pad pull-downs and the board's buffer-input and gate pull-downs hold every gate low; EN at 2.4-2.6 V (hwtest 429) | reset to `__pre_init`: boot2 plus a few µs |
+| reset hi-Z window | pad pull-downs and the board's buffer-input and gate pull-downs hold every gate low; EN at 2.4-2.6 V (hwtest 429) | reset to `__pre_init`: boot2 plus a few µs; again during `embassy_rp::init`: milliseconds |
 | watchdog reset leaves pins driven | PSM WDSEL read back (above) | boot lock-out |
 | bootloader entry | fw-core `all_off`, terminal force, ROM call | at once |
 

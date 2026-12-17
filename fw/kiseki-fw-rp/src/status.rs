@@ -8,10 +8,11 @@
 //! RP2040 watchdog, datasheet section 4.7) is fed every [`PERIOD_MS`] by
 //! this task only while the motion interrupt keeps ticking, so a stuck
 //! executor or a stopped motion tick resets the chip within
-//! [`WATCHDOG_TIMEOUT_MS`]. There is no power output to make safe on a
-//! eddy-probe-only device; a reset ends the session and the host sees the
-//! device vanish (its triggered stops then fault by keepalive on the
-//! device that owns the motors, `docs/triggered-stops.md`).
+//! [`WATCHDOG_TIMEOUT_MS`]. `__pre_init` stops the watchdog at boot
+//! (ramimage.rs); `main` arms it ([`start_watchdog`]) before the motion
+//! interrupt starts. A reset ends the session and the host sees the device
+//! vanish (its triggered stops then fault by keepalive on the device that
+//! owns the motors, `docs/triggered-stops.md`).
 //!
 //! LED (`kiseki_fw_support::status_led`, as on the STM32): fast blink,
 //! 100 ms on / 100 ms off, with a fault latched; slow blink, 1 s on / 1 s
@@ -24,19 +25,28 @@
 //! task waits `BOOTLOADER_REBOOT_DELAY_MS` for the reply to leave, then
 //! calls the ROM's `reset_to_usb_boot` (RP2040 datasheet 2.8.3.1.5): the
 //! chip resets through the watchdog into BOOTSEL mode (USB mass storage,
-//! UF2). The eddy-probe-only Eddy USB has no outputs; a future RP2040 board
-//! with motors or heaters relies on the same fw-core refusal while a
-//! stream runs and on fw-core's outputs-off step before the flag is set.
+//! UF2). fw-core refuses the request while a stream runs and turns every
+//! output off before it sets the flag; the terminal force
+//! (`safe::force_terminal`) then holds the safe levels up to the reset.
+//!
+//! Stall layer 2 (`kiseki_fw_support::stall`, as on the STM32): when the
+//! motion interrupt stops ticking, this task forces the safe levels
+//! (`safe::force_recoverable`) every period and latches `MotionStalled`;
+//! the motion interrupt in turn watches [`SUPERVISOR_BEAT`].
 
 use crate::motion::MOTION_TICKS;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_rp::watchdog::{ResetReason, Watchdog};
 use embassy_time::{Duration, Timer};
+use kiseki_fw_support::stall::StallWatch;
 use kiseki_fw_support::status_led::{Blinker, Pattern, STEP_MS};
 use kiseki_proto::ResetCause;
 
 /// Supervisor period, one status LED step.
 pub const PERIOD_MS: u64 = STEP_MS;
+
+/// Periods between two looks at the motion tick's flash reads (1 s).
+const XIP_LOG_PERIODS: u32 = (1000 / PERIOD_MS) as u32;
 
 /// Watchdog timeout (the STM32 IWDG's). PROPOSED.
 pub const WATCHDOG_TIMEOUT_MS: u32 = 500;
@@ -85,19 +95,80 @@ pub fn reset_cause(wd: &Watchdog) -> ResetCause {
     c
 }
 
-/// The supervisor loop (never returns).
+/// The supervisor's beat: advanced every period; the motion interrupt
+/// latches `SupervisorLost` when it stops (`motion.rs`).
+pub static SUPERVISOR_BEAT: AtomicU32 = AtomicU32::new(0);
+
+/// PSM WDSEL bit of RESETS (RP2040 datasheet 2.13.5, Table 200, printed
+/// p. 168): with it set, a watchdog reset also resets the reset controller,
+/// which puts IO_BANK0 and PADS_BANK0 back in reset (every pad to its reset
+/// state) and, by the power-on order, every block after it (DS 2.13.4).
+pub const WDSEL_RESETS: u32 = 1 << 3;
+
+/// Arm the watchdog (`board::WATCHDOG`; before the motion interrupt
+/// starts) and read PSM WDSEL back: `Ok(wdsel)`, or `Err(wdsel)` when a
+/// watchdog reset would not reset the pads (RESETS not selected; embassy-rp
+/// 0.10.0's `Watchdog::start` selects every block but ROSC and XOSC): the
+/// caller latches a boot lock-out.
+///
+/// Only bit 3 (RESETS) passes. Bits 0-2 (ROSC, XOSC, CLOCKS) would restart
+/// RESETS too, since a PSM restart resets every block after it in the
+/// power-on order (DS 2.13.4, printed p. 166), but the check stays on the
+/// one block whose reset puts the pads in reset: stricter, it cannot pass
+/// a scope that misses them, and embassy-rp's value has bit 3.
+pub fn start_watchdog(wd: &mut Watchdog) -> Result<u32, u32> {
+    wd.pause_on_debug(true);
+    wd.set_scratch(ARMED_SCRATCH, ARMED_MAGIC);
+    wd.start(Duration::from_millis(u64::from(WATCHDOG_TIMEOUT_MS)));
+    let wdsel = embassy_rp::pac::PSM.wdsel().read().0;
+    if wdsel & WDSEL_RESETS == 0 {
+        Err(wdsel)
+    } else {
+        Ok(wdsel)
+    }
+}
+
+/// The supervisor loop (never returns). `watchdog`: [`start_watchdog`] ran.
 pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) -> ! {
     let timeout = Duration::from_millis(u64::from(WATCHDOG_TIMEOUT_MS));
-    if watchdog {
-        wd.pause_on_debug(true);
-        wd.set_scratch(ARMED_SCRATCH, ARMED_MAGIC);
-        wd.start(timeout);
-    }
     let mut last = MOTION_TICKS.load(Ordering::Relaxed);
+    // Layer 2: motion tick stalled (SysTick dead, fw-core wedged): force
+    // the safe levels from here, every period, and latch `MotionStalled`.
+    let mut motion = StallWatch::new(last, kiseki_fw_support::stall::MOTION_STALL_MS);
+    let mut forced = false;
     let mut blinker = Blinker::default();
+    // Motion ticks that read flash (`motion::XIP_TICKS`), as last logged,
+    // and the periods until the next look (at most one line a second).
+    let mut xip_logged = 0u32;
+    let mut xip_wait = 0u32;
     loop {
         Timer::after_millis(PERIOD_MS).await;
+        xip_wait = xip_wait.saturating_sub(1);
+        if xip_wait == 0 {
+            xip_wait = XIP_LOG_PERIODS;
+            let n = crate::motion::XIP_TICKS.load(Ordering::Relaxed);
+            if n != xip_logged {
+                xip_logged = n;
+                defmt::error!(
+                    "motion tick read flash (XIP) in {=u32} ticks so far, at most {=u32} accesses in one: code or data outside the SRAM image",
+                    n,
+                    crate::motion::XIP_MAX.load(Ordering::Relaxed)
+                );
+            }
+        }
+        let b = SUPERVISOR_BEAT.load(Ordering::Relaxed);
+        SUPERVISOR_BEAT.store(b.wrapping_add(1), Ordering::Relaxed);
         let ticks = MOTION_TICKS.load(Ordering::Relaxed);
+        if motion.check(ticks, PERIOD_MS as u32) {
+            crate::safe::force_recoverable();
+            if !forced {
+                defmt::error!("motion tick stalled: drivers, heaters and fans forced off");
+                forced = true;
+            }
+            let _ = crate::motion::with_link(|l| l.ctx.motion_stalled(&mut l.hal));
+        } else {
+            forced = false;
+        }
         if watchdog && ticks != last {
             wd.feed(timeout);
         }
@@ -115,6 +186,11 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
             }
             // A reboot that was asked for, not a timeout (`reset_cause`).
             wd.set_scratch(ARMED_SCRATCH, 0);
+            // Every output off once more, by the pad overrides, with
+            // nothing able to run in between (fw-core already turned them
+            // off before setting the flag).
+            cortex_m::interrupt::disable();
+            crate::safe::force_terminal();
             embassy_rp::rom_data::reset_to_usb_boot(0, 0);
         }
         if let Some(led) = led.as_mut() {

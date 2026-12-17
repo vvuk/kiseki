@@ -33,6 +33,7 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use kiseki_fw_core::{LinkCtx, MotionCtx, Shared};
 use kiseki_fw_support::irq_cell::{Entry, IrqCell, TickHold};
+use kiseki_fw_support::stall::StallWatch;
 use kiseki_fw_support::tick_guard::{TickGuard, Verdict};
 use kiseki_proto::Fault;
 
@@ -79,7 +80,19 @@ pub struct MotionSide {
     hal: Hal,
     /// Overrun guard (`kiseki_fw_support::tick_guard`).
     guard: TickGuard,
+    /// The supervisor's beat watch and the ticks since its last check.
+    watch: Option<(StallWatch, u32)>,
 }
+
+/// Motion ticks between two supervisor beat checks (50 ms).
+const BEAT_CHECK_TICKS: u32 = MOTION_HZ / 20;
+
+/// Ticks whose body read XIP (flash) at least once (`docs/rp2040.md`,
+/// "Image in SRAM": the image runs from SRAM, so this stays 0), and the
+/// most accesses seen in one tick.
+pub static XIP_TICKS: AtomicU32 = AtomicU32::new(0);
+/// See [`XIP_TICKS`].
+pub static XIP_MAX: AtomicU32 = AtomicU32::new(0);
 
 /// The motion interrupt's state (installed once before SysTick starts).
 static MOTION: IrqCell<MotionSide> = IrqCell::new();
@@ -208,6 +221,7 @@ pub fn install(
             ctx: m,
             hal: h,
             guard: TickGuard::new(),
+            watch: None,
         }
     });
     let (true, Some(link)) = (installed, link) else {
@@ -226,18 +240,40 @@ pub fn install(
 }
 
 impl MotionSide {
+    /// The supervisor task stalled (executor stuck): `true` once its beat
+    /// has not advanced for `SUPERVISOR_STALL_MS` (checked every 50 ms).
+    fn supervisor_stalled(&mut self) -> bool {
+        let beat = crate::status::SUPERVISOR_BEAT.load(Ordering::Relaxed);
+        let (w, n) = self.watch.get_or_insert((
+            StallWatch::new(beat, kiseki_fw_support::stall::SUPERVISOR_STALL_MS),
+            0,
+        ));
+        *n = n.wrapping_add(1);
+        if *n < BEAT_CHECK_TICKS {
+            return false;
+        }
+        *n = 0;
+        w.check(beat, 1000 / 20)
+    }
+
     /// One tick's body: fw-core's tick (fast path, one chore), the wake
-    /// of L, then the overrun guard.
+    /// of L, the supervisor's beat, then the overrun guard.
     fn run(&mut self, start: u32) {
         let done = self.ctx.tick(&mut self.hal);
         if done.link || done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
             LINK_WORK.signal(());
         }
+        if self.supervisor_stalled() {
+            self.ctx.supervisor_lost(&mut self.hal);
+            LINK_WORK.signal(());
+        }
         let end = crate::hal::TickTimer::now_raw();
         if self.guard.tick_split(start, end, 0, MOTION_TICK_TICKS) == Verdict::Trip {
+            crate::safe::force_recoverable();
             TICK_HOLD.trip();
             self.ctx
                 .tick_overrun(&mut self.hal, end.wrapping_sub(start));
+            crate::safe::force_recoverable();
             LINK_WORK.signal(());
             defmt::error!(
                 "motion tick over budget: TickOverrun, motion interrupt reduced to intake until reset"
@@ -267,6 +303,11 @@ fn latch_refused(m: &mut MotionSide, refusals: u8) {
 #[cortex_m_rt::exception]
 fn SysTick() {
     let start = crate::hal::TickTimer::now_raw();
+    // XIP accesses during the body (RP2040 datasheet 2.6.3, CTR_ACC,
+    // printed p. 128: saturating, cleared by any write). One core, and
+    // the body cannot be preempted (level 0), so the count is this body's.
+    let xip = embassy_rp::pac::XIP_CTRL;
+    xip.ctr_acc().write_value(0);
     // Only this interrupt writes it: plain load and store (no RMW on the M0+).
     MOTION_TICKS.store(
         MOTION_TICKS.load(Ordering::Relaxed).wrapping_add(1),
@@ -275,9 +316,22 @@ fn SysTick() {
     match TICK_HOLD.run(&MOTION, latch_refused, |m| m.run(start)) {
         Entry::Ran | Entry::Refused => {}
         Entry::Tripped => {
+            // Locked out for good: the levels again every period.
+            crate::safe::force_recoverable();
             if MOTION.with(|m| m.ctx.intake_only(&mut m.hal)) == Some(true) {
                 LINK_WORK.signal(());
             }
+        }
+    }
+    let n = xip.ctr_acc().read();
+    if n != 0 {
+        // Only this interrupt writes them: plain load and store.
+        XIP_TICKS.store(
+            XIP_TICKS.load(Ordering::Relaxed).wrapping_add(1),
+            Ordering::Relaxed,
+        );
+        if n > XIP_MAX.load(Ordering::Relaxed) {
+            XIP_MAX.store(n, Ordering::Relaxed);
         }
     }
 }

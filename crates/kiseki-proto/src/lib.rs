@@ -2902,10 +2902,10 @@ pub enum FaultCode {
     /// known path leads here): `Motor(i)`, `StopMotion`, `detail` the
     /// segment's sequence number. The segment is not loaded.
     PositionMismatch,
-    /// A firmware self-check found an internal error (a bug, never an
-    /// input): `System`, `Shutdown`, `detail` = cause in bits 31..16
-    /// ([`INTERNAL_TICK_REFUSED`], [`INTERNAL_STEPS_LOST`]), a cause value
-    /// in 15..0. Latched like
+    /// A firmware self-check found an internal error (a bug or a HAL
+    /// change, never an input): `System`, `Shutdown`, `detail` = cause in
+    /// bits 31..16 ([`INTERNAL_TICK_REFUSED`], [`INTERNAL_STEPS_LOST`],
+    /// [`INTERNAL_WATCHDOG_SCOPE`]), a cause value in 15..0. Latched like
     /// [`FaultCode::InterruptPriority`] (until reset; motion, enables,
     /// heating and configuration refused), link up.
     InternalError,
@@ -2945,6 +2945,13 @@ pub const INTERNAL_TICK_REFUSED: u32 = 1 << 16;
 /// Low 16 bits: steps lost (saturated). Not a format change (a `detail`
 /// value).
 pub const INTERNAL_STEPS_LOST: u32 = 2 << 16;
+
+/// [`FaultCode::InternalError`] cause, a boot lock-out (RP2040): the
+/// watchdog was armed but a watchdog reset would not reset the pins (PSM
+/// WDSEL without RESETS), so a hang could leave them driven. Low 16 bits:
+/// WDSEL bits 0..15 as read back (bit 16, PROC1, does not bear on the
+/// pins and is dropped). Not a format change (a `detail` value).
+pub const INTERNAL_WATCHDOG_SCOPE: u32 = 3 << 16;
 
 /// [`FaultCode::StepStreamStopped`] `detail`: the stream's GPIO port
 /// (A = 0) and the steps dropped (saturated to 24 bits).

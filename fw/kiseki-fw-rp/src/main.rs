@@ -46,6 +46,8 @@ mod motion;
 #[path = "../../kiseki-fw-stm32/src/outbox.rs"]
 mod outbox;
 mod panic;
+mod ramimage;
+mod safe;
 mod status;
 mod usb_link;
 
@@ -105,7 +107,8 @@ impl Led {
 /// flash --elf` finds by name in the ELF's symbol table and reads, so a
 /// prebuilt image is checked against the config it is flashed for before any
 /// board is touched (`docs/user/05-flashing.md`, "Flashing a prebuilt
-/// image"). Read through `black_box` below so it stays in flash, no `unsafe`.
+/// image"). Read through `black_box` below so the static stays in the
+/// image (it is in the SRAM copy; the host finds it by address), no `unsafe`.
 static IMAGE_BUILD_HASH: u64 = board::BOARD_HASH;
 
 // The identify reply's 64-byte bound (`kiseki_proto::identity::
@@ -163,19 +166,43 @@ async fn main(_spawner: Spawner) {
     let config =
         embassy_rp::config::Config::new(embassy_rp::clocks::ClockConfig::crystal(board::XOSC_HZ));
     let p = embassy_rp::init(config);
+    // `init` reset IO_BANK0 and PADS_BANK0: the safe pins back to SIO at
+    // their safe levels (ramimage.rs, safe.rs).
+    safe::after_init();
     let mut cp = cortex_m::Peripherals::take();
     if let Some(cp) = cp.as_mut() {
         set_interrupt_priorities(cp);
     }
-    let wd = embassy_rp::watchdog::Watchdog::new(p.WATCHDOG);
+    let mut wd = embassy_rp::watchdog::Watchdog::new(p.WATCHDOG);
     let reset_cause = status::reset_cause(&wd);
-    // The SysTick reload (motion.rs) assumes this system clock.
+    // Boot checks: a failure locks the device out with its link up
+    // (`kiseki_fw_support::boot_check`).
+    // The SysTick reload (motion.rs) and the step pulse waits (cycle
+    // counted) assume this system clock: a different one locks out.
     let sys = embassy_rp::clocks::clk_sys_freq();
-    if sys != board::SYSCLK_HZ {
+    let clock_check = if sys == board::SYSCLK_HZ {
+        Ok(())
+    } else {
+        Err(kiseki_fw_support::boot_check::Fail::new(
+            kiseki_proto::boot_check::TICK_CLOCK,
+            sys / 1000,
+            "system clock differs from the build's: motion tick and step pulse timing wrong",
+        ))
+    };
+    // The watchdog, armed before the motion interrupt; its reset must
+    // reset the pads too (PSM WDSEL read back, status.rs).
+    let wdsel_check = if board::WATCHDOG {
+        status::start_watchdog(&mut wd).map(Some)
+    } else {
+        Ok(None)
+    };
+    if let Ok(Some(w)) = wdsel_check {
+        info!("watchdog armed, PSM WDSEL {=u32:#07x}", w);
+    }
+    if let Err(w) = wdsel_check {
         defmt::error!(
-            "system clock {} Hz, built for {} Hz: the motion tick rate is wrong",
-            sys,
-            board::SYSCLK_HZ
+            "PSM WDSEL {=u32:#07x} does not select RESETS: a watchdog reset would leave the pins driven; locked out",
+            w
         );
     }
 
@@ -219,6 +246,12 @@ async fn main(_spawner: Spawner) {
         }
     );
     info!(
+        "image in SRAM: {} bytes of code and read-only data; safe levels high {=u32:#010x} low {=u32:#010x}",
+        ramimage::bytes(),
+        board::SAFE_HIGH,
+        board::SAFE_LOW
+    );
+    info!(
         "status LED {}, device tick {} Hz (system timer), motion tick {} Hz ({} device ticks), reset cause {}, watchdog {}",
         board::STATUS_LED_PIN,
         hal::TICK_HZ,
@@ -242,8 +275,30 @@ async fn main(_spawner: Spawner) {
         watchdog: board::WATCHDOG,
         bench: false,
     };
+    let boot = kiseki_fw_support::boot_check::decide(&[clock_check]);
+    if let Some(f) = boot.lock_out {
+        defmt::error!("boot check failed: {=str}; locked out", f.why);
+    }
+    let lock_outs = [
+        boot.lock_out.map(|f| kiseki_proto::Fault {
+            source: kiseki_proto::FaultSource::System,
+            code: kiseki_proto::FaultCode::BootCheck,
+            severity: kiseki_proto::Severity::Shutdown,
+            tick: hal::TickTimer::now_raw(),
+            detail: f.detail(),
+        }),
+        wdsel_check.err().map(|w| kiseki_proto::Fault {
+            source: kiseki_proto::FaultSource::System,
+            code: kiseki_proto::FaultCode::InternalError,
+            severity: kiseki_proto::Severity::Shutdown,
+            tick: hal::TickTimer::now_raw(),
+            // WDSEL bits 0..15: every bit that decides whether the pads
+            // are reset (bits 0-3); bit 16 (PROC1) does not.
+            detail: kiseki_proto::INTERNAL_WATCHDOG_SCOPE | (w & 0xFFFF),
+        }),
+    ];
     match cp.take() {
-        Some(cp) => motion::install(hal, link_hal, cfg, &[], cp.SYST),
+        Some(cp) => motion::install(hal, link_hal, cfg, &lock_outs, cp.SYST),
         None => defmt::error!("core peripherals already taken: no motion interrupt"),
     }
 

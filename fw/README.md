@@ -3465,7 +3465,22 @@ sets the option itself.
 
 Toolchain: stable Rust with the `thumbv6m-none-eabi` target (the same as
 the G0). Flash budget 512 KiB (user decision 2026-12-01; the link fails
-above it); the Eddy USB image is about 100 KB. `device-id`,
+above it); the Eddy USB image is about 105 KiB.
+
+The whole image runs from SRAM: the boot code copies code and read-only
+data there before anything else runs, and the stack sits at the bottom of
+the SRAM below them (`docs/rp2040.md` "Image in SRAM"). RAM budget: the
+link fails when the stack would be smaller than 16 KiB, i.e. above
+240 KiB of static RAM (code, read-only data, the vector table copy and the
+statics). Eddy USB, `--board btt-eddy-usb`: 107 288 bytes of code and
+read-only data, 252 of `.data`, 9 356 of `.bss`, 144 640 bytes of stack;
+the flash image ends at 0x1001_a800. The boot copy takes about a second
+on the ring oscillator, before USB enumerates. `fw/check-rp-ram.sh` (run by
+the firmware check) fails an image that leaves anything but the boot path
+in flash (self-test `fw/check-rp-ram-test.sh`, run with the fixed steps; a
+parser that finds no branch or literal word fails). Pins: the board's safe levels are driven from the first
+microseconds of the boot and forced on every fault path
+(`docs/rp2040.md` "Safe states"; the Eddy USB has none). `device-id`,
 `watchdog "on|off"` (default on) work as on the STM32 images; a board
 file with `placeholder` is refused unless `--set allow-placeholder=1`
 (test image, never flash it).

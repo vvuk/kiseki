@@ -5,8 +5,9 @@
 
 # Firmware checks (the `fw/` workspace): every test config's image (each
 # link fails above its flash budget, and the F103 boot stack guard,
-# fw/check-boot-stack.sh, and the H7 RAM placement guard,
-# fw/check-h7-ram.sh, check it), the tick-code guard and clippy
+# fw/check-boot-stack.sh, the H7 RAM placement guard,
+# fw/check-h7-ram.sh, and the RP2040 SRAM placement guard,
+# fw/check-rp-ram.sh, check it), the tick-code guard and clippy
 # where its header asks, fmt, the fw-support tests. Run when a change
 # touches what `fw/` builds.
 #
@@ -32,11 +33,12 @@
 # Each file is one image: `cargo fw plan
 # <file>` names its checks (`test:` line) and ELF, then the build,
 # then `fw/check-tick-code.sh <elf>` at once if the header has `tick-code`,
-# `fw/check-boot-stack.sh <elf>` and `fw/check-h7-ram.sh <elf>` (before
-# another build overwrites the ELF), then `cargo fw clippy` if it has `clippy`. The stack frame check of the
+# `fw/check-boot-stack.sh <elf>`, `fw/check-h7-ram.sh <elf>` and
+# `fw/check-rp-ram.sh <elf>` (before another build overwrites the ELF), then `cargo fw clippy` if it has `clippy`. The stack frame check of the
 # images with the stack below the statics (every STM32F103 image, K-618)
 # is part of `cargo fw build` itself, so the build step fails on it; the
-# fixed steps run its self-test (fw/check-stack-frames-test.sh). All four
+# fixed steps run its self-test (fw/check-stack-frames-test.sh) and the one of
+# check-rp-ram.sh (fw/check-rp-ram-test.sh). All five
 # image guards find the LLVM tools on PATH or in the Rust toolchain
 # (fw/llvm-tools.sh).
 #
@@ -112,6 +114,7 @@ if [ ${#names[@]} -eq 0 ]; then
     step cargo fmt --check
     step cargo test -p kiseki-fw-support --features build --target x86_64-unknown-linux-gnu
     step sh "$ROOT/fw/check-stack-frames-test.sh"
+    step sh "$ROOT/fw/check-rp-ram-test.sh"
 fi
 cd "$ROOT"
 
@@ -136,6 +139,9 @@ for f in "${files[@]}"; do
     # Every image: it checks the H7 ones' RAM placement (K-665), passes the
     # others with a note.
     step fw/check-h7-ram.sh "$elf"
+    # Every image: it checks the RP2040 ones' SRAM placement (K-1024),
+    # passes the others with a note.
+    step fw/check-rp-ram.sh "$elf"
     case " $checks " in *" clippy "*) step cargo fw clippy --test-config "$rel" ;; esac
 done
 

@@ -749,7 +749,12 @@ Design and safety argument: [thermal.md](thermal.md).
     clock, 6 HSI timer did not count, 7 crystal after init, 8 USB supply).
   - `InternalError` (cause in 31..16, value in 15..0): a self-check found
     a bug. Cause 1 (`INTERNAL_TICK_REFUSED`): a motion tick was refused its
-    state, so its work was skipped; value = refusals so far.
+    state, so its work was skipped; value = refusals so far. Cause 2
+    (`INTERNAL_STEPS_LOST`): a timed step output could not place steps it
+    was handed; value = steps lost (saturated). Cause 3
+    (`INTERNAL_WATCHDOG_SCOPE`, RP2040, at boot): the armed watchdog's
+    reset would not reset the pins (PSM WDSEL without RESETS); value =
+    WDSEL bits 0..15.
   - DMA step playback (`step-output "precise-dma"`, STM32H7):
     `StepGateClosed` (detail = steps dropped: the dead-man gate closed with
     motion in flight; an idle trip re-arms silently), `StepStreamStopped`

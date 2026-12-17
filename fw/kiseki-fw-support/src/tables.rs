@@ -270,6 +270,70 @@ pub fn bank_pin(pin: &str) -> Option<u8> {
     (n.to_string() == digits).then_some(n)
 }
 
+/// The RP2040's safe levels as two SIO masks (bit n = `GPIOn`): `high`
+/// for `GPIO_OUT_SET`, `low` for `GPIO_OUT_CLR`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SafeWords {
+    /// Pins whose safe level is high.
+    pub high: u32,
+    /// Pins whose safe level is low.
+    pub low: u32,
+}
+
+/// The RP2040 board's safe levels from its board file: every stepper's
+/// ENABLE and STEP inactive, every heater and pwm-output inactive, every
+/// neopixel data line low (`kiseki-fw-rp`'s `__pre_init` and its forcing
+/// paths drive exactly these pins). DIR, inputs, `output`s and the status
+/// LED are not in it. Errors: a pin that is not `GPIO0`..`GPIO29`, or one
+/// pin at both levels.
+pub fn rp2040_safe_words(board: &kiseki_board::Board) -> Result<SafeWords, String> {
+    rp2040_safe_words_of(rp2040_safe_pins(board))
+}
+
+/// The pins [`rp2040_safe_words`] drives, as (resource name, pin name,
+/// safe level high), in board-file order.
+pub fn rp2040_safe_pins(board: &kiseki_board::Board) -> Vec<(&str, &str, bool)> {
+    let mut v = Vec::new();
+    for r in &board.resources {
+        match &r.kind {
+            ResourceKind::Stepper(s) => {
+                // Inactive level: high when active-low.
+                v.push((r.name.as_str(), s.enable.pin.as_str(), s.enable.active_low));
+                v.push((r.name.as_str(), s.step.pin.as_str(), s.step.active_low));
+            }
+            ResourceKind::Heater(o) | ResourceKind::PwmOutput(o) => {
+                v.push((r.name.as_str(), o.pin.as_str(), o.active_low));
+            }
+            ResourceKind::Neopixel { pin, .. } => v.push((r.name.as_str(), pin.as_str(), false)),
+            _ => {}
+        }
+    }
+    v
+}
+
+/// The two SIO masks of (resource name, pin name, safe level high)
+/// triples. Errors: a pin that is not `GPIO0`..`GPIO29`, or one pin at
+/// both levels.
+pub fn rp2040_safe_words_of<'a>(
+    pins: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
+) -> Result<SafeWords, String> {
+    let mut w = SafeWords::default();
+    for (name, pin, high) in pins {
+        let n = bank_pin(pin).ok_or_else(|| format!("`{name}`: {pin} is not GPIO0..GPIO29"))?;
+        let bit = 1u32 << n;
+        let (same, other) = if high {
+            (&mut w.high, w.low)
+        } else {
+            (&mut w.low, w.high)
+        };
+        if other & bit != 0 {
+            return Err(format!("`{name}`: {pin} is safe at both levels"));
+        }
+        *same |= bit;
+    }
+    Ok(w)
+}
+
 /// Pins the panic handler forces to their safe level: (port, pin, high).
 /// Driver enables and STEP inactive, heaters and PWM outputs inactive.
 pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
@@ -3711,6 +3775,131 @@ mod tests {
     use super::*;
     use crate::chip::Family;
     use kiseki_board::{Board, DeviceChoices};
+
+    fn rp_board(id: &str) -> Board {
+        let p = format!(
+            "{}/../../configs/boards/{id}.board.kdl",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        Board::load(&p).unwrap()
+    }
+
+    fn bits(pins: &[u8]) -> u32 {
+        pins.iter().fold(0, |w, n| w | 1 << n)
+    }
+
+    #[test]
+    fn rp2040_safe_words_of_the_skr_pico() {
+        let w = rp2040_safe_words(&rp_board("btt-skr-pico-v1.0")).unwrap();
+        // ENABLE X/Y/Z/E (active low): high.
+        assert_eq!(w.high, bits(&[12, 7, 2, 15]));
+        // STEP X/Y/Z/E, HB, HE, FAN1-3, RGB: low.
+        assert_eq!(w.low, bits(&[11, 6, 19, 14, 21, 23, 17, 18, 20, 24]));
+        // DIR, the driver UART, inputs and thermistors are not driven.
+        for n in [10, 5, 28, 13, 8, 9, 4, 3, 25, 16, 22, 26, 27, 0, 1, 29] {
+            assert_eq!((w.high | w.low) & 1 << n, 0, "GPIO{n}");
+        }
+    }
+
+    #[test]
+    fn rp2040_safe_words_of_the_eddy_are_empty() {
+        let w = rp2040_safe_words(&rp_board("btt-eddy-usb")).unwrap();
+        assert_eq!(w, SafeWords::default());
+    }
+
+    #[test]
+    fn rp2040_safe_words_refuse_two_levels_and_stm32_pins() {
+        let skr = skr();
+        let e = rp2040_safe_words(&skr).unwrap_err();
+        assert!(e.contains("is not GPIO0..GPIO29"), "{e}");
+        // One pin at both levels, in either order (the board loader
+        // refuses a pin two resources share, so the triples are built
+        // here, not from a board file).
+        for pins in [
+            [("X", "GPIO12", true), ("HE", "GPIO12", false)],
+            [("HE", "GPIO12", false), ("X", "GPIO12", true)],
+        ] {
+            let e = rp2040_safe_words_of(pins).unwrap_err();
+            assert!(e.contains("GPIO12 is safe at both levels"), "{e}");
+        }
+        // The same pin twice at one level is one bit.
+        let w = rp2040_safe_words_of([("A", "GPIO3", false), ("B", "GPIO3", false)]).unwrap();
+        assert_eq!(
+            w,
+            SafeWords {
+                high: 0,
+                low: 1 << 3
+            }
+        );
+        // Pins outside the bank or not canonical.
+        for p in ["GPIO30", "GPIO05", "PA1"] {
+            let e = rp2040_safe_words_of([("X", p, true)]).unwrap_err();
+            assert!(e.contains("is not GPIO0..GPIO29"), "{p}: {e}");
+        }
+        // Both ends of the bank.
+        let w = rp2040_safe_words_of([("A", "GPIO0", true), ("B", "GPIO29", false)]).unwrap();
+        assert_eq!(
+            w,
+            SafeWords {
+                high: 1,
+                low: 1 << 29
+            }
+        );
+    }
+
+    /// The SKR Pico's board file with one line changed, loaded.
+    fn skr_pico_with(from: &str, to: &str) -> Board {
+        let src = std::fs::read_to_string(format!(
+            "{}/../../configs/boards/btt-skr-pico-v1.0.board.kdl",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        assert_eq!(src.matches(from).count(), 1, "{from}");
+        let src = src.replacen(from, to, 1);
+        let dir = std::env::temp_dir().join(format!(
+            "kiseki-safe-words-{}-{}",
+            std::process::id(),
+            to.len()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("btt-skr-pico-v1.0.board.kdl");
+        std::fs::write(&f, src).unwrap();
+        let b = Board::load(&f);
+        let _ = std::fs::remove_dir_all(&dir);
+        b.unwrap()
+    }
+
+    /// Every pin class follows its `active-low`: a heater, a pwm-output and
+    /// a STEP line marked active-low go to the high mask (no current board
+    /// has one), an active-high ENABLE to the low mask.
+    #[test]
+    fn rp2040_safe_words_follow_active_low_per_class() {
+        let base = rp2040_safe_words(&rp_board("btt-skr-pico-v1.0")).unwrap();
+        for (from, to, n) in [
+            (
+                "heater \"HB\" pin=\"GPIO21\" active-low=#false",
+                "heater \"HB\" pin=\"GPIO21\" active-low=#true",
+                21,
+            ),
+            (
+                "pin=\"GPIO17\" active-low=#false",
+                "pin=\"GPIO17\" active-low=#true",
+                17,
+            ),
+            ("step \"GPIO11\"", "step \"GPIO11\" active-low=#true", 11),
+        ] {
+            let w = rp2040_safe_words(&skr_pico_with(from, to)).unwrap();
+            assert_eq!(w.high, base.high | 1 << n, "{to}");
+            assert_eq!(w.low, base.low & !(1 << n), "{to}");
+        }
+        let w = rp2040_safe_words(&skr_pico_with(
+            "enable \"GPIO12\" active-low=#true",
+            "enable \"GPIO12\" active-low=#false",
+        ))
+        .unwrap();
+        assert_eq!(w.high, base.high & !(1 << 12));
+        assert_eq!(w.low, base.low | 1 << 12);
+    }
 
     fn skr() -> Board {
         let p = concat!(

@@ -7539,6 +7539,14 @@ pub fn lock_out_cause(f: &kiseki_proto::Fault) -> Option<String> {
         FaultCode::InternalError if f.detail >> 16 == kiseki_proto::INTERNAL_STEPS_LOST >> 16 => {
             s("a firmware internal error: the timed step output lost steps")
         }
+        FaultCode::InternalError
+            if f.detail >> 16 == kiseki_proto::INTERNAL_WATCHDOG_SCOPE >> 16 =>
+        {
+            Some(format!(
+                "a firmware internal error at boot: a watchdog reset would not reset the pins (PSM WDSEL {:#07x} without RESETS, bit 3), so a hang could leave them driven",
+                f.detail & 0xFFFF
+            ))
+        }
         FaultCode::InternalError => s("a firmware internal error"),
         FaultCode::StepGateClosed => Some(format!(
             "the motion tick stopped with motion in flight: the step playback's dead-man gate closed ({} placed steps not played, dropped)",
@@ -7589,6 +7597,36 @@ mod lock_out_cause_tests {
         let o = lock_out_cause(&f(FaultCode::StepRingOverflow, 5)).unwrap();
         assert!(o.contains("could not place 5 steps"), "{o}");
         assert_eq!(lock_out_cause(&f(FaultCode::Late, 0)), None);
+    }
+
+    /// Each `InternalError` cause in words; an unknown one stays generic.
+    #[test]
+    fn internal_error_causes_are_named() {
+        let w = lock_out_cause(&f(
+            FaultCode::InternalError,
+            kiseki_proto::INTERNAL_WATCHDOG_SCOPE | 0x1_fff4 & 0xFFFF,
+        ))
+        .unwrap();
+        assert!(
+            w.contains("watchdog reset would not reset the pins") && w.contains("WDSEL 0x0fff4"),
+            "{w}"
+        );
+        let r = lock_out_cause(&f(
+            FaultCode::InternalError,
+            kiseki_proto::INTERNAL_TICK_REFUSED | 2,
+        ))
+        .unwrap();
+        assert!(r.contains("refused its state"), "{r}");
+        let l = lock_out_cause(&f(
+            FaultCode::InternalError,
+            kiseki_proto::INTERNAL_STEPS_LOST | 9,
+        ))
+        .unwrap();
+        assert!(l.contains("lost steps"), "{l}");
+        assert_eq!(
+            lock_out_cause(&f(FaultCode::InternalError, 77 << 16)).as_deref(),
+            Some("a firmware internal error")
+        );
     }
 }
 

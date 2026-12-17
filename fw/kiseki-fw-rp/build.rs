@@ -218,6 +218,12 @@ fn main() {
 
     log_cfg(&opts, &board.id, mcu.window_kib());
 
+    // Safe levels (`__pre_init` in ramimage.rs, the forcing in safe.rs):
+    // driver enables and STEP inactive, heaters, PWM outputs and LED data
+    // lines low, as two SIO masks.
+    let safe = kiseki_fw_support::tables::rp2040_safe_words(&board)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+
     // memory.x
     let flash_len = mcu
         .flash_kib
@@ -229,14 +235,17 @@ fn main() {
         "MEMORY\n{{\n  BOOT2 : ORIGIN = {FLASH_ORIGIN:#010x}, LENGTH = {BOOT2_BYTES:#x}\n  \
          FLASH : ORIGIN = {:#010x}, LENGTH = {flash_len:#x}\n  \
          RAM   : ORIGIN = {RAM_ORIGIN:#010x}, LENGTH = {}K\n}}\n\n\
-         SECTIONS {{\n  .boot2 ORIGIN(BOOT2) :\n  {{\n    KEEP(*(.boot2));\n  }} > BOOT2\n}} INSERT BEFORE .text;\n",
+         SECTIONS {{\n  .boot2 ORIGIN(BOOT2) :\n  {{\n    KEEP(*(.boot2));\n  }} > BOOT2\n}} INSERT BEFORE .text;\n{}",
         FLASH_ORIGIN + BOOT2_BYTES,
-        RAM_KIB
+        RAM_KIB,
+        ram_image_sections()
     );
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());
     std::fs::write(out.join("memory.x"), memory).unwrap_or_else(|e| fail(e.to_string()));
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rustc-link-arg-bins=--nmagic");
+    // `Reset` calls our `__pre_init` (ramimage.rs), not embassy-rp's.
+    println!("cargo:rustc-link-arg-bins=--wrap=__pre_init");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
     println!("cargo:rustc-link-arg-bins=-Tsize_budget.x");
@@ -272,6 +281,11 @@ fn main() {
                 .unwrap_or_else(|e| fail(e))
                 .image_build_hash(device.build_hash(), &features)
         }
+    );
+    let _ = writeln!(
+        rs,
+        "/// Safe levels (bit n = GPIOn): driven high (driver enables).\npub const SAFE_HIGH: u32 = {:#010x};\n/// Safe levels: driven low (STEP, heaters, PWM outputs, LED data).\npub const SAFE_LOW: u32 = {:#010x};",
+        safe.high, safe.low
     );
     let _ = writeln!(
         rs,
@@ -477,6 +491,65 @@ fn main() {
         );
     }
     std::fs::write(out.join("board.rs"), rs).unwrap_or_else(|e| fail(e.to_string()));
+}
+
+/// The stack's floor, bytes: the link fails when the image (code and
+/// read-only data in SRAM, the vector table copy, `.data`, `.bss`,
+/// `.uninit`) leaves less of the 256 KiB, i.e. above 240 KiB of static RAM
+/// (`docs/rp2040.md`, "Image in SRAM").
+const STACK_MIN_BYTES: u32 = 16 * 1024;
+
+/// The whole image in SRAM, the stack below it (`docs/rp2040.md`, "Image
+/// in SRAM"):
+///
+/// * `.kiseki_boot` (FLASH): `__pre_init` (ramimage.rs), the only code
+///   besides cortex-m-rt's `Reset` (and lld's long-branch thunks from it)
+///   that runs from flash;
+/// * `.kiseki_stack` (RAM, NOLOAD, at the start of RAM): the stack, as
+///   large as the RAM the image leaves; an overflow runs off the bottom of
+///   the SRAM (below 0x2000_0000, no memory: a bus error, RP2040 datasheet
+///   2.2) and faults instead of writing over the statics, the vector
+///   table copy or the code above it. Its size is the region's length less
+///   the span from `.kiseki_ram` to `__euninit`, rounded down to the
+///   largest alignment among the sections above it (at least 256, the
+///   vector table copy's), so the span does not depend on where it starts;
+///   it refers forward to symbols placed after it, and lld repeats its
+///   address assignment until they stop changing (as the STM32F103's
+///   `.kiseki_stack`, `kiseki-fw-stm32/build.rs`). `_stack_start` (the
+///   initial SP) and `_stack_end` are set here, before link.x's PROVIDEs.
+///   The HardFault entry (panic.rs) takes a fresh SP when SP is below it;
+/// * `.kiseki_ram` (VMA right above the stack, load image in FLASH right
+///   after `.kiseki_boot`): every `.text` and `.rodata` input section and
+///   the HardFault entry (`.HardFault.*`, before link.x's `.text` takes
+///   it), so the `.text` and `.rodata` output sections keep only `Reset`;
+///   copied and read back by `__pre_init`;
+/// * `.kiseki_vectors` (RAM, NOLOAD, 256-byte aligned for VTOR): the copy
+///   of the vector table `__pre_init` makes and points VTOR at.
+///
+/// ASSERTs: the copy region is not empty, the stack starts the RAM and
+/// the image follows it, every static is above it and inside the RAM, and
+/// the stack has at least [`STACK_MIN_BYTES`]. `fw/check-rp-ram.sh` checks
+/// the linked image from the outside.
+fn ram_image_sections() -> String {
+    format!(
+        "SECTIONS\n{{\n  .kiseki_boot : ALIGN(4)\n  {{\n    KEEP(*(.kiseki_boot .kiseki_boot.*));\n    . = ALIGN(8);\n  }} > FLASH\n\
+         \x20 .kiseki_stack (NOLOAD) : ALIGN(256)\n  {{\n    . += (LENGTH(RAM) - (__euninit - __kiseki_ram_start)) & ~(__kiseki_ram_align - 1);\n  }} > RAM\n\
+         \x20 .kiseki_ram : ALIGN(8)\n  {{\n    __kiseki_ram_start = .;\n    *(.text .text.*);\n    *(.HardFaultTrampoline);\n    *(.HardFault.*);\n    *(.rodata .rodata.*);\n    . = ALIGN(4);\n    __kiseki_ram_end = .;\n  }} > RAM AT> FLASH\n\
+         \x20 .kiseki_vectors (NOLOAD) : ALIGN(256)\n  {{\n    __kiseki_vectors = .;\n    . += SIZEOF(.vector_table);\n    __kiseki_vectors_end = .;\n  }} > RAM\n}}\n\
+         INSERT BEFORE .text;\n\
+         __kiseki_ram_align = MAX(256, MAX(ALIGNOF(.kiseki_ram), MAX(ALIGNOF(.data), MAX(ALIGNOF(.bss), ALIGNOF(.uninit)))));\n\
+         __kiseki_ram_load = LOADADDR(.kiseki_ram);\n\
+         _stext = ALIGN(__kiseki_ram_load + SIZEOF(.kiseki_ram), ALIGNOF(.text));\n\
+         _stack_end = ADDR(.kiseki_stack);\n\
+         _stack_start = ADDR(.kiseki_stack) + SIZEOF(.kiseki_stack);\n\
+         ASSERT(__kiseki_ram_end > __kiseki_ram_start, \"kiseki-fw-rp: no code in the SRAM image\");\n\
+         ASSERT(_stack_end == ORIGIN(RAM), \"kiseki-fw-rp: stack not at the start of RAM\");\n\
+         ASSERT(_stack_start % 8 == 0, \"kiseki-fw-rp: stack top not 8-byte aligned\");\n\
+         ASSERT(__kiseki_ram_start == _stack_start, \"kiseki-fw-rp: SRAM image not right above the stack\");\n\
+         ASSERT(__sdata >= __kiseki_vectors_end && __sbss >= __kiseki_vectors_end && __suninit >= __kiseki_vectors_end, \"kiseki-fw-rp: .data/.bss/.uninit not above the SRAM image\");\n\
+         ASSERT(__euninit <= ORIGIN(RAM) + LENGTH(RAM), \"kiseki-fw-rp: statics past the end of RAM\");\n\
+         ASSERT(SIZEOF(.kiseki_stack) >= {STACK_MIN_BYTES}, \"kiseki-fw-rp: stack below {STACK_MIN_BYTES} bytes: static RAM above its budget (docs/rp2040.md, Image in SRAM)\");\n"
+    )
 }
 
 /// defmt logging (user decision 2026-12-05): off by default when the

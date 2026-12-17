@@ -91,6 +91,7 @@ Image sizes and their budgets are in "Size" in
 | TMC5160 socket modules (Manta, Octopus) | built | `docs/tmc5160.md` |
 | driver current changed on an enabled motor | built | `docs/tmc2209.md` |
 | hardware watchdog | tested | [chapter 5](05-firmware-architecture.md) |
+| RP2040 image run from SRAM, stack below it; safe pin levels from the first microseconds of the boot and on every fault path; watchdog reset scope checked | built | `docs/rp2040.md` "Image in SRAM", "Safe states" |
 | motors released when the host is lost | tested | `docs/protocol.md` "Host liveness" |
 | overrun guard, lock-outs, panic handling | built | [chapter 5](05-firmware-architecture.md) |
 | one host process per device, by lock file | built | `docs/protocol.md` |
@@ -202,7 +203,7 @@ Image sizes and their budgets are in "Size" in
 | the rest of `ks-tui`: graphics | `docs/proposals/tui-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
-| an RP2040 main board that drives motors (BTT SKR Pico V1.0; its board file, build options and simulated printer are built): `burst` on one core, the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
+| an RP2040 main board that drives motors (BTT SKR Pico V1.0; its board file, build options, simulated printer, the SRAM image and the safe levels are built): `burst` on one core, the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 

@@ -1,0 +1,82 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The safe levels of the board's pins (`board::SAFE_HIGH`,
+//! `board::SAFE_LOW`: driver enables high, STEP, heater and fan gates and
+//! LED data low; `docs/rp2040.md`, "Safe states").
+//!
+//! Two ways to force them, both plain register writes that need no lock
+//! and no state:
+//!
+//! * [`force_recoverable`]: SIO `GPIO_OUT_SET`/`GPIO_OUT_CLR` (RP2040
+//!   datasheet 2.3.1.7, Table 17, printed p. 40), for the pins SIO drives.
+//!   The outputs can run again afterwards (stall layer 2, lock-outs).
+//! * [`force_terminal`]: `GPIOn_CTRL` OUTOVER = the safe level and OEOVER =
+//!   enable for every safe pin (DS 2.19.6.1, Table 286, printed
+//!   pp. 240-241): the pad drives that level whatever FUNCSEL selects (SIO,
+//!   PWM, PIO) and whatever is written to SIO later. For the panic,
+//!   HardFault, unhandled exception and bootloader entry paths; it holds
+//!   until a reset puts IO_BANK0 back in its reset state.
+//!
+//! The SIO masks are written first in [`force_terminal`] too, so a pin is
+//! at its level both before and after the override takes effect.
+
+use crate::board::{SAFE_HIGH, SAFE_LOW};
+use embassy_rp::pac;
+
+/// Every safe pin.
+const SAFE: u32 = SAFE_HIGH | SAFE_LOW;
+
+/// FUNCSEL of SIO (DS 2.19.2, Table 280: F5).
+const FUNCSEL_SIO: u8 = 5;
+
+/// The safe levels through SIO (recoverable).
+#[inline(always)]
+pub fn force_recoverable() {
+    pac::SIO.gpio_out(0).value_set().write_value(SAFE_HIGH);
+    pac::SIO.gpio_out(0).value_clr().write_value(SAFE_LOW);
+}
+
+/// The safe levels through the pad overrides (terminal; see the module).
+// The masks are board constants, zero on a board without driven outputs
+// (the Eddy USB): clippy then sees every bit test as constant.
+#[allow(clippy::bad_bit_mask)]
+pub fn force_terminal() {
+    force_recoverable();
+    for n in 0..30usize {
+        let bit = 1u32 << n;
+        if SAFE & bit == 0 {
+            continue;
+        }
+        let high = SAFE_HIGH & bit != 0;
+        pac::IO_BANK0.gpio(n).ctrl().modify(|w| {
+            w.set_outover(if high {
+                pac::io::vals::Outover::HIGH
+            } else {
+                pac::io::vals::Outover::LOW
+            });
+            w.set_oeover(pac::io::vals::Oeover::ENABLE);
+        });
+    }
+}
+
+/// After `embassy_rp::init` (which resets IO_BANK0 and PADS_BANK0, so the
+/// safe pins are back in their pad reset state, input with pull-down):
+/// the levels and output enables in SIO again, then FUNCSEL SIO for each
+/// safe pin, as `__pre_init` did (ramimage.rs). Thread mode, before any
+/// interrupt of this firmware is enabled.
+// As `force_terminal`: the masks may be zero.
+#[allow(clippy::bad_bit_mask)]
+pub fn after_init() {
+    force_recoverable();
+    pac::SIO.gpio_oe(0).value_set().write_value(SAFE);
+    for n in 0..30usize {
+        if SAFE & (1u32 << n) != 0 {
+            pac::IO_BANK0
+                .gpio(n)
+                .ctrl()
+                .write(|w| w.set_funcsel(FUNCSEL_SIO));
+        }
+    }
+}
