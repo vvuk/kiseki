@@ -82,7 +82,7 @@ fn main() {
     // Chip family (kiseki_fw_support::chip): the code in src/chip/<family>.rs.
     let Some(family) = Family::of_chip(&mcu.chip) else {
         fail(format!(
-            "board {}: mcu \"{}\" is not a chip family this crate supports (STM32G0B1, STM32H723, STM32H750, STM32F103; F4 is bean ksk-rm47)",
+            "board {}: mcu \"{}\" is not a chip family this crate supports (STM32G0B1, STM32H723, STM32H750, STM32F103, STM32F407, STM32F446, STM32F429, GD32F425)",
             board.id, mcu.chip
         ))
     };
@@ -91,13 +91,18 @@ fn main() {
     // below (kiseki_fw_support::chip::can_bridge_link).
     kiseki_fw_support::chip::can_bridge_refusal(&mcu.chip, opts.get(OptionKey::CanBridge))
         .unwrap_or_else(|e| fail(e));
-    println!("cargo::rustc-check-cfg=cfg(chip_family, values(\"g0\", \"h7\", \"f1\"))");
+    println!("cargo::rustc-check-cfg=cfg(chip_family, values(\"g0\", \"h7\", \"f1\", \"f4\"))");
     println!("cargo::rustc-cfg=chip_family=\"{}\"", family.name());
     // The H7 part (`chip/h7.rs` differs per part in a few places).
     println!("cargo::rustc-check-cfg=cfg(h7_part, values(\"h723\", \"h750\"))");
     let h7_part = kiseki_fw_support::chip::H7Part::of_chip(&mcu.chip);
     if let Some(part) = h7_part {
         println!("cargo::rustc-cfg=h7_part=\"{}\"", part.cfg());
+    }
+    // The F4 part (`chip/f4.rs`: the GD32F425 differs in a few places).
+    println!("cargo::rustc-check-cfg=cfg(f4_part, values(\"stm32\", \"gd32f425\"))");
+    if let Some(part) = kiseki_fw_support::chip::F4Part::of_chip(&mcu.chip) {
+        println!("cargo::rustc-cfg=f4_part=\"{}\"", part.cfg());
     }
     // The target and the chip feature are fixed before this script runs:
     // check both (a mismatch only happens to a cargo run by hand).
@@ -580,6 +585,26 @@ fn main() {
             }
             (1, mul)
         }
+        Family::F4 => {
+            // 144 MHz from the crystal: / M to the 2 MHz PLL input, x 144 =
+            // 288 MHz VCO, / 2 (P) = 144 MHz, / 6 (Q) = 48 MHz for USB
+            // (chip/f4.rs). The USB clock needs the crystal (no HSI48), so
+            // an F4 image needs one too.
+            let Some(src_hz) = mcu.hse_hz else {
+                fail(format!(
+                    "board {}: an STM32F4 image needs a crystal (`hse-hz`): its USB clock and 144 MHz tree are built from it",
+                    board.id
+                ))
+            };
+            let m = src_hz / 2_000_000;
+            if !src_hz.is_multiple_of(2_000_000) || !(2..=13).contains(&m) {
+                fail(format!(
+                    "board {}: crystal {src_hz} Hz: not a multiple of 2 MHz in 4..=26 MHz (the F4 tree divides it to a 2 MHz PLL input)",
+                    board.id
+                ));
+            }
+            (m, 144)
+        }
     };
 
     // Status LED.
@@ -840,6 +865,12 @@ fn main() {
             );
         }
         LinkKind::Can { periph, rx, tx } => {
+            if family == Family::F4 {
+                fail(format!(
+                    "link \"{}\" of board {}: the CAN link (bxCAN) is not built for the STM32F4 yet ({}); build it with `link \"usb\"`",
+                    device.link.name, board.id, mcu.chip
+                ));
+            }
             if family != Family::G0 {
                 fail(format!(
                     "link \"{}\" of board {}: the CAN link is built for the STM32G0 only so far (FDCAN on {}: bean ksk-no9u); build it with `link \"usb\"`",
@@ -1109,6 +1140,11 @@ fn main() {
     // player writes one STEP port, refused here as for burst.
     let Some(max_steps) = (if precise_dma || (precise_ring && family == Family::H7) {
         Some(0)
+    } else if family == Family::F4 {
+        // The F4 burst output on any number of STEP ports, from the
+        // estimated slot cost (kiseki_fw_support::step::F4_SLOT_COST).
+        (step_ports.len() <= kiseki_fw_support::step::PORTS)
+            .then(|| kiseki_fw_support::step::F4_SLOT_COST.limit((step_ports.len() as u32).max(1)))
     } else {
         kiseki_fw_support::step::max_steps_per_tick(
             family == Family::H7,
@@ -1304,6 +1340,12 @@ fn main() {
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
         }
     }
+    if i2c_spec.as_deref().is_some_and(|v| v.trim() != "off") && family == Family::F4 {
+        fail(format!(
+            "`i2c-bus`: the I2C bus (the eddy probe's) is built for the STM32G0 and the STM32F103 only so far (not the STM32F4, {})",
+            mcu.chip
+        ));
+    }
     if i2c_spec.as_deref().is_some_and(|v| v.trim() != "off") && family == Family::H7 {
         fail(format!(
             "`i2c-bus`: the I2C bus (the eddy probe's) is built for the STM32G0 and the STM32F103 only so far (I2C/DMA on {}: bean ksk-19g5; its DMA buffers must not be on the stack or in the DTCM statics, fw/README.md \"H7 memory\")",
@@ -1318,7 +1360,7 @@ fn main() {
             family,
         )
         .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id))),
-        Family::H7 => None,
+        Family::H7 | Family::F4 => None,
     };
     // The F103's eddy-probe I2C2 has its DMA requests on DMA1 channels 4
     // and 5, the accelerometer's SPI2's too (RM0008 Rev 21, Table 78,
@@ -1408,7 +1450,7 @@ fn main() {
                         "DMA1_CHANNEL4 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH4>; DMA1_CHANNEL5 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH5>;",
                     )
                 }
-                Family::H7 => bus_err(),
+                Family::H7 | Family::F4 => bus_err(),
             };
             let built = pb.built().unwrap_or_else(|| {
                 fail(format!(
@@ -1744,6 +1786,14 @@ fn main() {
         &kiseki_fw_support::chip::adc_parts(&mcu.chip, &res.adc)
             .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id))),
     );
+    // F4: the thermistor ADC (ADC1 or ADC3) from the pins (adc_parts has
+    // refused a mix above).
+    println!("cargo::rustc-check-cfg=cfg(f4_adc, values(\"adc1\", \"adc3\"))");
+    if family == Family::F4 {
+        let (which, _) = kiseki_fw_support::chip::f4_thermistor_adc(&res.adc)
+            .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+        println!("cargo::rustc-cfg=f4_adc=\"{}\"", which.cfg());
+    }
     // H7: the thermistor ADC (ADC3 or ADC1 on the H723, ADC1 on the H750)
     // from the pins (adc_parts has refused a mix above).
     println!("cargo::rustc-check-cfg=cfg(h7_adc, values(\"adc1\", \"adc3\"))");

@@ -101,6 +101,12 @@
     neopixel "off"
     log "on"
 
+[gd32f425-usb] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x01d4000822ed1f32
+    board "fw/test-configs/boards/gd32f425-usb-check.board.kdl"
+    link "usb"
+    neopixel "off"
+    log "on"
+
 [manta] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x00740d5839645f8c
     board "btt-manta-m8p-v2.0"
     link "usb"
@@ -156,6 +162,24 @@
 
 [octopus] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32h723ze hash=0x03700d585321036b
     board "btt-octopus-v1.1-h723"
+    link "usb"
+    neopixel "off"
+    log "on"
+
+[octopus-f407] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f407ze hash=0x02101d503aec1933
+    board "btt-octopus-v1.1-f407"
+    link "usb"
+    neopixel "off"
+    log "on"
+
+[octopus-f429] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f429zg hash=0x00cc21d0413116ce
+    board "btt-octopus-v1.1-f429"
+    link "usb"
+    neopixel "off"
+    log "on"
+
+[octopus-f446] kiseki-fw-stm32 thumbv7em-none-eabihf release features=stm32f446ze hash=0x037c2550e5f8a356
+    board "btt-octopus-v1.1-f446"
     link "usb"
     neopixel "off"
     log "on"

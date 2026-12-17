@@ -20,7 +20,7 @@
 // listed in the `unsafe` register in docs/decisions.md (the exception
 // handlers in panic.rs, the defmt logger and ring in logger.rs, the
 // step-event players in step_events.rs and precise_ring.rs, the chip priority switches in
-// chip/g0.rs, chip/h7.rs and chip/f1.rs, the RAM copy in ramtext.rs, and the
+// chip/g0.rs, chip/h7.rs, chip/f1.rs and chip/f4.rs, the RAM copy in ramtext.rs, and the
 // CAN bridge's CCU register and interrupt unmask in can_bridge.rs).
 #![deny(unsafe_code)]
 
@@ -269,7 +269,9 @@ async fn main(_spawner: Spawner) {
         // explicitly hi-Z, before anything else runs. Until this line every pin
         // but the early safe ones (`hal::safe_outputs_early`) is in its reset
         // state (G0/H7: analog, hi-Z; F1: floating input, the JTAG pins
-        // released to the GPIO before that, `chip::release_jtag_pins`).
+        // released to the GPIO before that, `chip::release_jtag_pins`; F4:
+        // floating input, the debug pins PA13, PA15 and PB4 pulled up and
+        // PA14 pulled down).
         let held = board::hold_power_outputs!(p);
         let hiz = board::hiz_outputs!(p);
         // The stepper drivers' pins (drivers.rs), before any driver traffic and

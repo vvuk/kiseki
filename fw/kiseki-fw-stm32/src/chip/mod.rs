@@ -42,7 +42,7 @@
 //! The Katapult request slot is placed by `build.rs` (memory.x) from the
 //! family's RAM (`kiseki_fw_support::chip::ram`); the CAN link exists for
 //! the G0 (FDCAN) and the F1 (bxCAN; an F1 image has USB or CAN, never
-//! both), the eddy probe bus for the G0 only
+//! both), the eddy probe bus for the G0 and the F1
 //! (build.rs refuses them elsewhere).
 
 #[cfg(chip_family = "g0")]
@@ -60,21 +60,27 @@ mod f1;
 #[cfg(chip_family = "f1")]
 pub use f1::*;
 
+#[cfg(chip_family = "f4")]
+mod f4;
+#[cfg(chip_family = "f4")]
+pub use f4::*;
+
 /// Whether the clock tree the image runs can clock the USB device: always
 /// on the G0 (HSI48 with the CRS) and the H7 (the fallback tree keeps the
-/// USB clock); the F1 has its own (`f1.rs`: no USB on its fallback tree).
-#[cfg(all(link_usb, not(chip_family = "f1")))]
+/// USB clock); the F1 and the F4 have their own (`f1.rs`, `f4.rs`: no USB
+/// on their fallback trees).
+#[cfg(all(link_usb, not(any(chip_family = "f1", chip_family = "f4"))))]
 pub fn usb_clock_ok() -> bool {
     true
 }
 
 /// The drive speed of the firmware's outputs (`hal::OutPin`): OSPEEDR
-/// "high" on the G0 and H7.
+/// "high" on the G0, H7 and F4.
 #[cfg(not(chip_family = "f1"))]
 pub const OUT_SPEED: embassy_stm32::gpio::Speed = embassy_stm32::gpio::Speed::High;
 
 /// Pin `n` of `g` a general-purpose output (MODER; the output data
-/// register keeps its level). G0 and H7: the same GPIO block.
+/// register keeps its level). G0, H7 and F4: the same GPIO block.
 #[cfg(not(chip_family = "f1"))]
 #[inline(always)]
 pub fn pin_output(g: embassy_stm32::pac::gpio::Gpio, n: usize) {

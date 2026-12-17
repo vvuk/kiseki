@@ -11,7 +11,7 @@
 //! `cargo fw` picks both), the RAM the linker may use, and the bits
 //! of per-family code generation (ADC channels) that depend on it.
 //!
-//! Adding a family (F4 next, bean ksk-rm47): a row in `kiseki-board`'s
+//! Adding a family: a row in `kiseki-board`'s
 //! chip -> build table (`build_target`: crate, target, chip feature,
 //! profile), a variant here, its RAM and ports, a Cargo feature (the test
 //! `table_agrees_with_the_fw_config_and_features` in `kiseki-board` pins
@@ -32,6 +32,44 @@ pub enum Family {
     H7,
     /// STM32F103 (Cortex-M3): the Sovol Zero toolhead (CAN through bxCAN).
     F1,
+    /// STM32F407, STM32F446, STM32F429 and the GD32F425 (Cortex-M4F): the
+    /// Octopus V1.1 F4 variants, the Sovol SV06 ACE main board. The parts
+    /// differ in a few places ([`F4Part`], `cfg(f4_part)`).
+    F4,
+}
+
+/// A part of the F4 family: what `chip/f4.rs` does differently per part
+/// (`cfg(f4_part = "stm32" | "gd32f425")`, set by `build.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum F4Part {
+    /// An STM32F407, STM32F446 or STM32F429.
+    Stm32,
+    /// The GigaDevice GD32F425, an STM32F407 clone, built with embassy's
+    /// STM32F407 (GD32F4xx User Manual Rev 2.8; GD32F425xx datasheet
+    /// Rev 1.7): its flash has no ART accelerator bits and its ADC wants a
+    /// calibration (`chip/f4.rs` module docs).
+    Gd32f425,
+}
+
+impl F4Part {
+    /// The part of a board file `mcu` chip name; `None` outside the F4 family.
+    pub fn of_chip(chip: &str) -> Option<F4Part> {
+        match Family::of_chip(chip)? {
+            Family::F4 if chip.to_ascii_uppercase().starts_with("GD32F425") => {
+                Some(F4Part::Gd32f425)
+            }
+            Family::F4 => Some(F4Part::Stm32),
+            _ => None,
+        }
+    }
+
+    /// The `cfg(f4_part = "...")` value.
+    pub fn cfg(self) -> &'static str {
+        match self {
+            F4Part::Stm32 => "stm32",
+            F4Part::Gd32f425 => "gd32f425",
+        }
+    }
 }
 
 /// A part of the H7 family: what `chip/h7.rs` does differently per part
@@ -87,6 +125,7 @@ impl Family {
             ChipFamily::G0 => Some(Family::G0),
             ChipFamily::H7 => Some(Family::H7),
             ChipFamily::F1 => Some(Family::F1),
+            ChipFamily::F4 => Some(Family::F4),
             ChipFamily::Rp2040 => None,
         }
     }
@@ -97,6 +136,7 @@ impl Family {
             Family::G0 => ChipFamily::G0,
             Family::H7 => ChipFamily::H7,
             Family::F1 => ChipFamily::F1,
+            Family::F4 => ChipFamily::F4,
         }
     }
 
@@ -134,6 +174,13 @@ impl Family {
                     "Embassy time driver (`time-driver-tim4` from the chip feature)",
                 ),
             ],
+            Family::F4 => &[
+                (2, "device tick (32-bit)"),
+                (
+                    3,
+                    "Embassy time driver (`time-driver-tim3` from the chip feature)",
+                ),
+            ],
         }
     }
 
@@ -151,12 +198,17 @@ impl Family {
     /// A..F (E only on the 100-pin package, never named by a board file
     /// here), the H723 A..H in LQFP144 (RM0468 memory map; J and K are
     /// not bonded on LQFP144), the F103 A..E (RM0008 Rev 21, memory map:
-    /// GPIOA..GPIOE on every F103; F and G only on high density parts).
+    /// GPIOA..GPIOE on every F103; F and G only on high density parts),
+    /// the F4 A..H (GPIOA..GPIOH on the STM32F407, F446 and F429, stm32-
+    /// metapac 21.0.0; on the GD32F425 too, GD32F4xx User Manual Rev 2.8,
+    /// Table 1-2 "Memory map of GD32F4xx devices", p. 39; its LQFP64 bonds
+    /// only A..D and H, the others are clocked and never named).
     pub fn ports(self) -> &'static [u8] {
         match self {
             Family::G0 => &[0, 1, 2, 3, 5],
             Family::H7 => &[0, 1, 2, 3, 4, 5, 6, 7],
             Family::F1 => &[0, 1, 2, 3, 4],
+            Family::F4 => &[0, 1, 2, 3, 4, 5, 6, 7],
         }
     }
 }
@@ -171,6 +223,9 @@ pub fn usb_periph(chip: &str) -> Option<&'static str> {
         // The F103's USB device (exclusive with the bxCAN: they share
         // their packet SRAM, `kiseki_board::build_target::usb_can_refusal`).
         Family::F1 => Some("USB"),
+        // OTG_FS on PA11/PA12 (AF10); the GD32F425's USBFS on the same
+        // pins (GD32F425xx datasheet Rev 1.7, Table 2-7, p. 46).
+        Family::F4 => Some("USB_OTG_FS"),
     }
 }
 
@@ -198,11 +253,23 @@ pub fn usb_periph(chip: &str) -> Option<&'static str> {
 ///   x8/xB parts), the Sovol Zero toolhead (hwtest 333, K-549). The
 ///   high-density xE parts have 64 KiB (DS5792 Rev 13, Table 2, p. 11) and
 ///   no build row.
+/// * STM32F4: 128 KiB at 0x2000_0000 on every part, which is what
+///   Katapult builds for the F407, F429 and F446 with (`RAM_START`
+///   0x20000000, `RAM_SIZE` 0x20000, its `src/stm32/Kconfig`;
+///   docs/katapult-interface.md), so the request slot is 0x2001_FFF8.
+///   STM32F407: SRAM1 112 KiB and SRAM2 16 KiB, contiguous; the F446 has
+///   128 KiB; the F429 has 64 KiB more (SRAM3) above, unused here. The
+///   GD32F425: SRAM0 112 KiB, SRAM1 16 KiB and SRAM2 64 KiB from
+///   0x2000_0000 (GD32F425xx datasheet Rev 1.7, Table 2-2 "GD32F425xx
+///   memory map", pp. 14-16), the first 128 KiB used. Every DMA master
+///   reaches it; the 64 KiB CCM/TCM RAM at 0x1000_0000 (CPU only) is not
+///   used.
 pub fn ram(chip: &str) -> Option<(u32, u32)> {
     match Family::of_chip(chip)? {
         Family::G0 => Some((0x2000_0000, 144)),
         Family::H7 => Some((0x2400_0000, 128)),
         Family::F1 => Some((0x2000_0000, 20)),
+        Family::F4 => Some((0x2000_0000, 128)),
     }
 }
 
@@ -250,7 +317,7 @@ pub fn ram(chip: &str) -> Option<(u32, u32)> {
 pub fn dtcm(chip: &str) -> Option<(u32, u32)> {
     match Family::of_chip(chip)? {
         Family::H7 => Some((0x2000_0000, 128)),
-        Family::G0 | Family::F1 => None,
+        Family::G0 | Family::F1 | Family::F4 => None,
     }
 }
 
@@ -337,7 +404,78 @@ pub fn h723_adc12_channel(pin: &str) -> Option<u8> {
     })
 }
 
-/// The ADC an H723 image reads its thermistors with (`cfg(h7_adc)`).
+/// ADC1 input channel of a pin on the STM32F4 (ADC123_INx / ADC12_INx):
+/// PA0..PA7 IN0..IN7, PB0 IN8, PB1 IN9, PC0..PC5 IN10..IN15 (DS8626
+/// Rev 12, Table 7 "STM32F40xxx pin and ball definitions", from p. 49).
+/// The GD32F425 numbers them the same (ADC012_INx; its PA1 is ADC012_IN1,
+/// GD32F425xx datasheet Rev 1.7, Table 2-6, p. 41).
+pub fn f4_adc1_channel(pin: &str) -> Option<u8> {
+    let (port, n) = (pin.get(..2)?, pin.get(2..)?.parse::<u8>().ok()?);
+    match (port, n) {
+        ("PA", 0..=7) => Some(n),
+        ("PB", 0..=1) => n.checked_add(8),
+        ("PC", 0..=5) => n.checked_add(10),
+        _ => None,
+    }
+}
+
+/// ADC3 input channel of a port F pin on the STM32F4 (the Octopus V1.1's
+/// thermistors): PF3 IN9, PF4 IN14, PF5 IN15, PF6 IN4, PF7 IN5, PF8 IN6,
+/// PF9 IN7, PF10 IN8 (DS8626 Rev 12, Table 7, p. 49; ST's pin data in
+/// stm32-metapac 21.0.0 gives the F446 and F429 the same).
+pub fn f4_adc3_channel(pin: &str) -> Option<u8> {
+    Some(match pin {
+        "PF3" => 9,
+        "PF4" => 14,
+        "PF5" => 15,
+        "PF6" => 4,
+        "PF7" => 5,
+        "PF8" => 6,
+        "PF9" => 7,
+        "PF10" => 8,
+        _ => return None,
+    })
+}
+
+/// An F4 image's thermistor ADC (ADC1 or ADC3, `cfg(f4_adc)`) and each
+/// thermistor's channel (board order): all on ADC1 inputs
+/// ([`f4_adc1_channel`]), else all on port F ADC3 inputs
+/// ([`f4_adc3_channel`]); a mix is refused (one ADC per image). No
+/// thermistors: ADC1. The GD32F425's LQFP64 has no port F, so its pins are
+/// ADC1's.
+pub fn f4_thermistor_adc(adc: &[(String, String)]) -> Result<(H7Adc, Vec<u8>), String> {
+    if let Some(v) = adc
+        .iter()
+        .map(|(_, pin)| f4_adc1_channel(pin))
+        .collect::<Option<Vec<u8>>>()
+    {
+        return Ok((H7Adc::Adc1, v));
+    }
+    if let Some(v) = adc
+        .iter()
+        .map(|(_, pin)| f4_adc3_channel(pin))
+        .collect::<Option<Vec<u8>>>()
+    {
+        return Ok((H7Adc::Adc3, v));
+    }
+    let on = |f: fn(&str) -> Option<u8>| adc.iter().find(|(_, p)| f(p).is_some());
+    if let (Some(a), Some(b)) = (on(f4_adc1_channel), on(f4_adc3_channel)) {
+        return Err(format!(
+            "thermistors on two ADCs (`{}` on {}: ADC1, `{}` on {}: ADC3): one ADC per STM32F4 image is supported",
+            a.0, a.1, b.0, b.1
+        ));
+    }
+    let (name, pin) = adc
+        .iter()
+        .find(|(_, p)| f4_adc1_channel(p).is_none() && f4_adc3_channel(p).is_none())
+        .map_or(("?", "?"), |(n, p)| (n.as_str(), p.as_str()));
+    Err(format!(
+        "thermistor `{name}` on {pin}: not an ADC input this build supports on the STM32F4 (ADC1: PA0..PA7, PB0, PB1, PC0..PC5; ADC3: PF3..PF10)"
+    ))
+}
+
+/// The ADC an H723 or F4 image reads its thermistors with (`cfg(h7_adc)`,
+/// `cfg(f4_adc)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum H7Adc {
     /// ADC1 (16 bit; the ADC12_INPx pins: Manta M8P V2.0).
@@ -440,6 +578,15 @@ pub fn adc_parts(chip: &str, adc: &[(String, String)]) -> Result<String, String>
                 .collect();
             (which.name(), v)
         }
+        Family::F4 => {
+            let (which, chs) = f4_thermistor_adc(adc)?;
+            let v = adc
+                .iter()
+                .zip(chs)
+                .map(|((_, pin), ch)| format!("crate::chip::AnalogIn::new($p.{pin}, {ch})"))
+                .collect();
+            (which.name(), v)
+        }
         Family::F1 => {
             let mut v = Vec::new();
             for (name, pin) in adc {
@@ -468,11 +615,17 @@ mod tests {
         assert_eq!(Family::of_chip("STM32G0B1RE"), Some(Family::G0));
         assert_eq!(Family::of_chip("STM32G0B1CB"), Some(Family::G0));
         assert_eq!(Family::of_chip("STM32H723ZE"), Some(Family::H7));
-        assert_eq!(Family::of_chip("STM32F446ZE"), None);
+        assert_eq!(Family::of_chip("STM32F446ZE"), Some(Family::F4));
+        assert_eq!(Family::of_chip("GD32F425RE"), Some(Family::F4));
+        assert_eq!(Family::F4.target(), "thumbv7em-none-eabihf");
+        for c in ["STM32F407ZE", "STM32F446ZE", "STM32F429ZG", "GD32F425RE"] {
+            assert_eq!(ram(c), Some((0x2000_0000, 128)), "{c}");
+            assert_eq!(katapult_ram_kib(c), Some(128), "{c}");
+            assert_eq!(usb_periph(c), Some("USB_OTG_FS"), "{c}");
+        }
         assert_eq!(Family::H7.target(), "thumbv7em-none-eabihf");
         assert_eq!(ram("STM32H723ZE"), Some((0x2400_0000, 128)));
         assert_eq!(ram("STM32G0B1CB"), Some((0x2000_0000, 144)));
-        assert_eq!(ram("STM32F407ZE"), None);
         assert_eq!(Family::of_chip("STM32F103CB"), Some(Family::F1));
         assert_eq!(Family::F1.target(), "thumbv7m-none-eabi");
         assert_eq!(ram("STM32F103CB"), Some((0x2000_0000, 20)));
@@ -483,7 +636,6 @@ mod tests {
         assert_eq!(katapult_ram_kib("STM32G0B1CB"), Some(144));
         assert_eq!(katapult_ram_kib("STM32H723ZE"), Some(128));
         assert_eq!(katapult_ram_kib("STM32F103CB"), Some(20));
-        assert_eq!(katapult_ram_kib("STM32F407ZE"), None);
     }
 
     #[test]
@@ -540,6 +692,66 @@ mod tests {
         ));
         let e = adc_parts("STM32F103CB", &named(&[("T", "PB5")])).unwrap_err();
         assert!(e.contains("`T` on PB5"), "{e}");
+    }
+
+    #[test]
+    fn f4_parts_and_thermistor_adcs() {
+        assert_eq!(F4Part::of_chip("GD32F425RE"), Some(F4Part::Gd32f425));
+        assert_eq!(F4Part::of_chip("stm32f407ze"), Some(F4Part::Stm32));
+        assert_eq!(F4Part::of_chip("STM32H723ZE"), None);
+        assert_eq!(F4Part::Gd32f425.cfg(), "gd32f425");
+        // The SV06 ACE's bed thermistor on PA1: ADC1 channel 1.
+        let sv06 = named(&[("TB", "PA1")]);
+        assert_eq!(f4_thermistor_adc(&sv06).unwrap(), (H7Adc::Adc1, vec![1]));
+        let s = adc_parts("GD32F425RE", &sv06).unwrap();
+        assert!(
+            s.contains("($p.ADC1, [crate::chip::AnalogIn::new($p.PA1, 1)])"),
+            "{s}"
+        );
+        // The Octopus V1.1's PF3..PF7 on ADC3.
+        let octo = named(&[
+            ("TB", "PF3"),
+            ("T0", "PF4"),
+            ("T1", "PF5"),
+            ("T2", "PF6"),
+            ("T3", "PF7"),
+        ]);
+        assert_eq!(
+            f4_thermistor_adc(&octo).unwrap(),
+            (H7Adc::Adc3, vec![9, 14, 15, 4, 5])
+        );
+        let s = adc_parts("STM32F446ZE", &octo).unwrap();
+        assert!(
+            s.contains("($p.ADC3, [crate::chip::AnalogIn::new($p.PF3, 9), "),
+            "{s}"
+        );
+        assert_eq!(f4_thermistor_adc(&[]).unwrap(), (H7Adc::Adc1, vec![]));
+        let ch: Vec<Option<u8>> = ["PA0", "PA7", "PB0", "PB1", "PC0", "PC5", "PB2", "PC6"]
+            .iter()
+            .map(|p| f4_adc1_channel(p))
+            .collect();
+        assert_eq!(
+            ch,
+            [
+                Some(0),
+                Some(7),
+                Some(8),
+                Some(9),
+                Some(10),
+                Some(15),
+                None,
+                None
+            ]
+        );
+        // A mix and an unknown pin are refused, naming the pins.
+        let e = f4_thermistor_adc(&named(&[("A", "PA1"), ("B", "PF3")])).unwrap_err();
+        assert!(
+            e.contains("two ADCs") && e.contains("PA1") && e.contains("PF3"),
+            "{e}"
+        );
+        let e = f4_thermistor_adc(&named(&[("A", "PA1"), ("X", "PD3")])).unwrap_err();
+        assert!(e.contains("`X` on PD3"), "{e}");
+        assert!(adc_parts("STM32F407ZE", &named(&[("X", "PD3")])).is_err());
     }
 
     #[test]
@@ -624,7 +836,6 @@ mod tests {
         assert_eq!(usb_periph("STM32H723ZE"), Some("USB_OTG_HS"));
         assert_eq!(usb_periph("STM32H750VB"), Some("USB_OTG_FS"));
         assert_eq!(usb_periph("STM32G0B1CB"), Some("USB"));
-        assert_eq!(usb_periph("STM32F446ZE"), None);
         assert_eq!(Family::of_chip("STM32H750VB"), Some(Family::H7));
         assert_eq!(ram("STM32H750VB"), Some((0x2400_0000, 128)));
     }

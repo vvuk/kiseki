@@ -1,0 +1,50 @@
+// Board definition: GD32F425 USB build check (NOT A REAL BOARD).
+// Format: Kiseki board definition (docs/board-definition.md). KDL v2.
+//
+// A build-check fixture for the GD32F425 part of the STM32F4 family
+// (fw/kiseki-fw-stm32/src/chip/f4.rs, `cfg(f4_part = "gd32f425")`): the
+// Sovol SV06 ACE main board, the only GD32F425 board known to the project,
+// talks to its host over a UART, which the firmware does not build yet, so
+// its own board file cannot be built. This file has the SV06 ACE's MCU
+// facts (crystal, Katapult layout) and some of its outputs, and adds the
+// chip's USB pins (USBFS D+ PA12, D- PA11; GD32F425xx datasheet Rev 1.7,
+// Table 2-7, p. 46) as the link. Its stepper drivers (single-wire lines,
+// not built on the F4) are left out. Never flash such an image; it exists
+// to compile and size the GD32F425 code.
+
+format-version 1
+
+board {
+    name "GD32F425 USB build check (no real board)"
+    vendor "none"
+    revision "none"
+}
+
+mcu "GD32F425RE" {
+    hse-hz 8_000_000
+    bootloader "katapult" offset=0x4000
+    flash-kib 512
+    swd swdio="PA13" swclk="PA14"
+}
+
+link "usb" {
+    usb dp="PA12" dm="PA11"
+}
+
+// Two motors on two STEP ports (C and B), the SV06 ACE's X and Y pins.
+stepper "X" connector="X" {
+    step "PC2"
+    dir "PC1"
+    enable "PC3" active-low=#true
+}
+
+stepper "Y" connector="Y" {
+    step "PB4"
+    dir "PB3"
+    enable "PB6" active-low=#true
+}
+
+heater "BED" pin="PC9" active-low=#false
+pwm-output "BOARD-FAN" pin="PA2" active-low=#false
+thermistor "TB" pin="PA1" pullup-ohm=4700
+input "FIL-DET" pin="PC8" external-pull="none"

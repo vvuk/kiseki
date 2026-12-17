@@ -57,6 +57,20 @@ fn table_rows_are_what_the_aliases_build() {
     assert_eq!(rp.feature, "rp2040");
     assert!(build_target("stm32g0b1re").is_some(), "case is ignored");
     assert!(build_target("STM32F407").is_none());
+    // Each F4 part builds with its own feature (no shared die feature).
+    for (chip, feat) in [
+        ("STM32F407ZE", "stm32f407ze"),
+        ("STM32F446ZE", "stm32f446ze"),
+        ("STM32F429ZG", "stm32f429zg"),
+        ("GD32F425RE", "gd32f425re"),
+    ] {
+        let t = row(chip);
+        assert_eq!(t.family, ChipFamily::F4);
+        assert_eq!(t.crate_name(), "kiseki-fw-stm32");
+        assert_eq!(t.build_feature(), feat, "{chip}");
+        assert_eq!(t.profile.profile(512), "release");
+    }
+    assert!(can_bridge_refusal("GD32F425RE").is_some());
 }
 
 #[test]
@@ -119,6 +133,14 @@ fn family_is_by_prefix_and_agrees_with_the_rows() {
     assert_eq!(ChipFamily::of_chip("RP2040"), Some(ChipFamily::Rp2040));
     assert_eq!(ChipFamily::of_chip("RP2350"), None);
     assert_eq!(ChipFamily::of_chip("STM32F4"), None);
+    // The F4 family: the Octopus V1.1 variants and the SV06 ACE's clone.
+    for c in ["STM32F407ZE", "stm32f446ze", "STM32F429ZG", "GD32F425RE"] {
+        assert_eq!(ChipFamily::of_chip(c), Some(ChipFamily::F4), "{c}");
+    }
+    assert_eq!(ChipFamily::of_chip("STM32F401CC"), None);
+    assert_eq!(ChipFamily::of_chip("GD32F303RC"), None);
+    assert_eq!(ChipFamily::F4.target(), "thumbv7em-none-eabihf");
+    assert_eq!(ChipFamily::F4.uid_address(), Some(0x1FFF_7A10));
     assert_eq!(ChipFamily::of_chip("stm32f103c8"), Some(ChipFamily::F1));
     assert_eq!(ChipFamily::of_chip("STM32F103CB"), Some(ChipFamily::F1));
     assert_eq!(ChipFamily::of_chip("STM32F105RC"), None);
@@ -149,7 +171,11 @@ fn chip_features_per_crate_and_fits() {
             "stm32g0b1cb",
             "stm32h723ze",
             "stm32h750vb",
-            "stm32f103cb"
+            "stm32f103cb",
+            "stm32f407ze",
+            "stm32f446ze",
+            "stm32f429zg",
+            "gd32f425re"
         ]
     );
     assert_eq!(

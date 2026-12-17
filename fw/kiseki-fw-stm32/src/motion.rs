@@ -59,17 +59,23 @@ pub const SYSCLK_HZ: u32 = crate::chip::SYSCLK_HZ;
 /// (`kiseki_fw_support::step::G0_BURST_PERIOD`, 800 device ticks; user
 /// decision 2026-11-30, replacing 20 kHz so that four motors fit, hardware
 /// test #73). G0 timed (`step-output "precise-interrupt"` or `"precise-ring"`): 5 kHz
-/// (`step_interval::G0_TIMED_PERIOD`; user decision 2026-11-30). F103 burst: 10 kHz, the
-/// G0's (unmeasured on the F103; hardware test beans of ksk-ve3r). H7
+/// (`step_interval::G0_TIMED_PERIOD`; user decision 2026-11-30). F103 and F4 burst:
+/// 10 kHz, the G0's (unmeasured on both; their hardware tests). H7
 /// burst and precise-dma: 20 kHz. H7 precise-ring: 10 kHz
 /// (`step_event_ring::H7_RING_PERIOD`; user decision 2026-12-14,
 /// `docs/proposals/h7-precise-ring-proposal.md` decision 2). The
 /// housekeeping rotation's rates follow the motion tick (so an H7
 /// precise-ring image runs every chore at half the burst image's rate).
-#[cfg(all(any(chip_family = "g0", chip_family = "f1"), not(step_event_irq)))]
+#[cfg(all(
+    any(chip_family = "g0", chip_family = "f1", chip_family = "f4"),
+    not(step_event_irq)
+))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::G0_BURST_PERIOD;
 /// Motion tick rate (H723 burst: 20 kHz).
-#[cfg(all(not(any(chip_family = "g0", chip_family = "f1")), not(step_event_irq)))]
+#[cfg(all(
+    not(any(chip_family = "g0", chip_family = "f1", chip_family = "f4")),
+    not(step_event_irq)
+))]
 pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step::H7_BURST_PERIOD;
 /// Motion tick rate (G0 timed step output: 5 kHz).
 #[cfg(all(step_event_irq, not(chip_family = "h7")))]
@@ -82,9 +88,15 @@ pub const MOTION_HZ: u32 = TICK_HZ / kiseki_fw_support::step_event_ring::H7_RING
 /// 800, G0 timed 1600, H7 burst and precise-dma 400, H7 precise-ring 800).
 pub const MOTION_TICK_TICKS: u32 = TICK_HZ / MOTION_HZ;
 
-#[cfg(all(any(chip_family = "g0", chip_family = "f1"), not(step_event_irq)))]
+#[cfg(all(
+    any(chip_family = "g0", chip_family = "f1", chip_family = "f4"),
+    not(step_event_irq)
+))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::G0_BURST_PERIOD);
-#[cfg(all(not(any(chip_family = "g0", chip_family = "f1")), not(step_event_irq)))]
+#[cfg(all(
+    not(any(chip_family = "g0", chip_family = "f1", chip_family = "f4")),
+    not(step_event_irq)
+))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step::H7_BURST_PERIOD);
 #[cfg(all(step_event_irq, not(chip_family = "h7")))]
 const _: () = assert!(MOTION_TICK_TICKS == kiseki_fw_support::step_interval::G0_TIMED_PERIOD);

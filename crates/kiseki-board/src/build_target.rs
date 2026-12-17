@@ -19,6 +19,9 @@ pub enum ChipFamily {
     H7,
     /// STM32F103 (Cortex-M3): `kiseki-fw-stm32`.
     F1,
+    /// STM32F407, STM32F446, STM32F429 and the GigaDevice GD32F425, an
+    /// STM32F407 clone (Cortex-M4F): `kiseki-fw-stm32`.
+    F4,
     /// RP2040 (dual Cortex-M0+): `kiseki-fw-rp`.
     Rp2040,
 }
@@ -34,6 +37,11 @@ impl ChipFamily {
             Some(ChipFamily::H7)
         } else if c.starts_with("STM32F103") {
             Some(ChipFamily::F1)
+        } else if ["STM32F407", "STM32F446", "STM32F429", "GD32F425"]
+            .iter()
+            .any(|p| c.starts_with(p))
+        {
+            Some(ChipFamily::F4)
         } else if c == "RP2040" {
             Some(ChipFamily::Rp2040)
         } else {
@@ -47,6 +55,7 @@ impl ChipFamily {
             ChipFamily::G0 => "g0",
             ChipFamily::H7 => "h7",
             ChipFamily::F1 => "f1",
+            ChipFamily::F4 => "f4",
             ChipFamily::Rp2040 => "rp2040",
         }
     }
@@ -64,12 +73,16 @@ impl ChipFamily {
     /// 0x1FF1 E800. STM32H750: RM0433 Rev 9, section 61.1 "Unique device
     /// ID register (96 bits)", p. 3276: the same base. STM32F103: RM0008
     /// Rev 21, section 30.2 "Unique device ID register (96 bits)", p. 1077:
-    /// base 0x1FFF F7E8.
+    /// base 0x1FFF F7E8. STM32F4: base 0x1FFF 7A10 (stm32-metapac 21.0.0's
+    /// `UID` for the STM32F407, F446 and F429); the GD32F425 the same
+    /// (GD32F4xx User Manual Rev 2.8, section 1.6.2 "Unique device ID (96
+    /// bits)", p. 52).
     pub fn uid_address(self) -> Option<u32> {
         match self {
             ChipFamily::G0 => Some(0x1FFF_7590),
             ChipFamily::H7 => Some(0x1FF1_E800),
             ChipFamily::F1 => Some(0x1FFF_F7E8),
+            ChipFamily::F4 => Some(0x1FFF_7A10),
             // The RP2040 has no unique id in its memory map (its firmware
             // reports the flash chip's, read by a flash command): no probe
             // read, so the flash step cannot check the identity.
@@ -80,7 +93,7 @@ impl ChipFamily {
     /// The firmware crate that builds the family.
     pub fn crate_name(self) -> &'static str {
         match self {
-            ChipFamily::G0 | ChipFamily::H7 | ChipFamily::F1 => "kiseki-fw-stm32",
+            ChipFamily::G0 | ChipFamily::H7 | ChipFamily::F1 | ChipFamily::F4 => "kiseki-fw-stm32",
             ChipFamily::Rp2040 => "kiseki-fw-rp",
         }
     }
@@ -89,7 +102,7 @@ impl ChipFamily {
     pub fn target(self) -> &'static str {
         match self {
             ChipFamily::G0 | ChipFamily::Rp2040 => "thumbv6m-none-eabi",
-            ChipFamily::H7 => "thumbv7em-none-eabihf",
+            ChipFamily::H7 | ChipFamily::F4 => "thumbv7em-none-eabihf",
             ChipFamily::F1 => "thumbv7m-none-eabi",
         }
     }
@@ -128,6 +141,9 @@ pub fn can_bridge_refusal(chip: &str) -> Option<String> {
         )),
         // A bridge is USB and CAN at once, which the F103 cannot run.
         Some(ChipFamily::F1) => usb_can_refusal(chip, true, true),
+        Some(ChipFamily::F4) => Some(format!(
+            "the USB-to-CAN bridge is built for the STM32H723 and STM32H750 only ({chip} is an STM32F4: no CAN in its firmware yet)"
+        )),
         Some(ChipFamily::Rp2040) => {
             Some("the RP2040 has no CAN controller; no RP2040 image bridges CAN".to_string())
         }
@@ -273,6 +289,35 @@ pub const BUILD_TARGETS: &[BuildTarget] = &[
         family: ChipFamily::F1,
         feature: "stm32f103cb",
         profile: ProfileRule::SmallAtMost128Kib,
+    },
+    // The STM32F4 (`chip/f4.rs`): the Octopus V1.1 variants. Each its own
+    // die and its own embassy chip feature.
+    BuildTarget {
+        chip: "STM32F407ZE",
+        family: ChipFamily::F4,
+        feature: "stm32f407ze",
+        profile: ProfileRule::Release,
+    },
+    BuildTarget {
+        chip: "STM32F446ZE",
+        family: ChipFamily::F4,
+        feature: "stm32f446ze",
+        profile: ProfileRule::Release,
+    },
+    BuildTarget {
+        chip: "STM32F429ZG",
+        family: ChipFamily::F4,
+        feature: "stm32f429zg",
+        profile: ProfileRule::Release,
+    },
+    // GigaDevice GD32F425RE (Sovol SV06 ACE main board), an STM32F407
+    // clone: built with embassy's STM32F407VE (512 KiB, LQFP100, whose pins
+    // include every LQFP64 pin) and the GD32 differences in `chip/f4.rs`.
+    BuildTarget {
+        chip: "GD32F425RE",
+        family: ChipFamily::F4,
+        feature: "gd32f425re",
+        profile: ProfileRule::Release,
     },
     BuildTarget {
         chip: "RP2040",

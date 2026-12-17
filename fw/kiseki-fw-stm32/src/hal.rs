@@ -476,8 +476,11 @@ fn write_level(port: u8, n: u8, high: bool) {
 /// Before `embassy_stm32::init` (which may wait forever on a dead HSE):
 /// drive every `SAFE_LEVELS` pin (driver enables, STEP, heaters, PWM outputs) to
 /// its inactive level as a push-pull output, by register writes. Until
-/// here the pins are in their reset state (analog, hi-Z: a heater gate is
-/// then held only by the board's pull-down, if any). Embassy's init only
+/// here the pins are in their reset state (G0/H7: analog, hi-Z; F1 and
+/// F4: floating input, but on the F4 the debug pins keep their pulls,
+/// PA13, PA15 and PB4 up and PA14 down, RM0090 Rev 23, GPIOx_MODER and
+/// GPIOx_PUPDR reset values, pp. 283-284; a heater gate is then held only
+/// by the board's pull-down, if any). Embassy's init only
 /// enables the GPIO clocks again (no port reset, `gpio-init-analog` is
 /// off), and every later `Output::new` drives the same inactive level.
 pub fn safe_outputs_early() {

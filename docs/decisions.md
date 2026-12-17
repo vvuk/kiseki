@@ -667,7 +667,7 @@ comment.
 | `fw/kiseki-fw-stm32/src/panic.rs` | `hard_fault_vector` (`global_asm!`, F103 and H7 images): moves SP to the stack top before the Rust handler | after a stack overflow SP is outside the SRAM and a Rust prologue would lock the core up |
 | `fw/kiseki-fw-stm32/src/logger.rs` | `_SEGGER_RTT`, `Sync` impls, the `&mut` in `with_frame`, `impl defmt::Logger` | a global logger cannot be written without them |
 | `fw/kiseki-fw-stm32/src/ramtext.rs` | the `tick-in-ram` boot copy | code must be in RAM before it runs |
-| `fw/kiseki-fw-stm32/src/chip/{g0,h7,f1}.rs`, `fw/kiseki-fw-rp/src/main.rs` | NVIC and SysTick priority stores | no safe API sets priorities |
+| `fw/kiseki-fw-stm32/src/chip/{g0,h7,f1,f4}.rs`, `fw/kiseki-fw-rp/src/main.rs` | NVIC and SysTick priority stores | no safe API sets priorities |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request`: one `STRD` | the AXI SRAM's 64-bit ECC word needs one 64-bit store; no `AtomicU64` on the M7 |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request_dtcm` (H750): stores to fixed DTCM addresses | the installed Katapult may read its slot there, where no Rust object exists |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `dtcm_clear` (`__pre_init`, `global_asm!`) | DTCM words must be written whole before any read; only pre-Rust code can zero the statics there |

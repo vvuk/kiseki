@@ -98,6 +98,7 @@ pub mod chip;
 pub mod clock;
 pub mod driver_route;
 pub mod entropy;
+pub mod f4_clock;
 pub mod fdcan_bridge;
 pub mod gs_usb;
 pub mod i2c;

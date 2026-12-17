@@ -45,12 +45,15 @@ the next target. Its config runs on the simulator and its images build.
 | BTT EBB36 CAN V1.2 | STM32G0B1 | CAN or USB | built |
 | BTT Manta M8P V2.0 | STM32H723 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32H723 | USB, with a CAN bridge | built |
+| BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
 | Sovol SV06 ACE main board | GD32F425 | UART | board file only |
 | Sovol SV06 ACE toolhead | STM32F103xE | USB | board file only |
 
 The two SV06 ACE boards have board files and a printer config that runs
-on the simulator. No firmware builds for them yet: the STM32F4 family and
-the UART host link are not built.
+on the simulator. No firmware builds for them yet. The main board's
+GD32F425 is built as part of the STM32F4 family, but its UART host link
+and its drivers' single-wire lines are not built for the F4; the
+toolhead's STM32F103xE has no build.
 
 Image sizes and their budgets are in "Size" in
 [`fw/README.md`](../../fw/README.md).
@@ -228,7 +231,9 @@ the complete list under the label `bug`.
 | K-378 | The EBB36 image with the eddy probe bus does not fit beside Katapult. |
 | K-514 | A Manta reset into Katapult sometimes does not enumerate on USB. |
 | K-597 | On the H750 the clock recovery system never locks to USB start-of-frame. |
-| K-62 | No STM32F4 family, so no firmware for F4 boards. |
+| K-952 | The STM32F4 builds no driver single-wire lines, so the SV06 ACE main board's drivers have no register access. |
+| K-953 | The STM32F4 has no CAN link (bxCAN); the Octopus V1.1 F4 runs on USB only. |
+| K-954 | The STM32F4 does not measure its crystal; a wrong `hse-hz` shows only as a wrong tick rate. |
 | K-74, K-76, K-120 | The H723 has no CAN device link, no eddy probe bus and no addressable-LED driver. |
 | K-77 | A device has at most 4 heaters, 4 thermistors, and 4 PWM outputs that its fans and single-colour LEDs share (`MAX_WIRE_HEATERS`, `MAX_WIRE_ADC`, `MAX_PWM_OUTPUTS`). |
 

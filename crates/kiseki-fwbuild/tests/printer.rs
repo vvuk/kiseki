@@ -750,12 +750,14 @@ fn bench_options_work_in_printer_mode() {
     );
 }
 
-/// A representative printer whose devices' chips have no firmware crate yet:
-/// only the SV06 ACE (K-62, K-905), and only with that refusal. Any other
-/// failure, or another printer refused, still fails the caller.
+/// A representative printer whose devices have no firmware yet: only the
+/// SV06 ACE, and only with these refusals: its toolhead's chip has no
+/// firmware crate (K-905), its main board's drivers sit on single-wire
+/// lines the STM32F4 firmware does not build. Any other failure, or
+/// another printer refused, still fails the caller.
 fn no_firmware_yet(path: &std::path::Path, err: &str) -> bool {
     path.file_name().is_some_and(|n| n == "sovol-sv06-ace.kdl")
-        && err.contains("has no firmware crate")
+        && (err.contains("has no firmware crate") || err.contains("a driver on its own line"))
 }
 
 #[test]
@@ -784,8 +786,8 @@ fn every_device_of_every_example_printer_resolves() {
         for d in &view.devices {
             let p = match plan_file(&path, &format!("--device {}", d.name)) {
                 Ok(p) => p,
-                // Printers whose chips have no firmware yet (the SV06 ACE:
-                // K-62, K-905) run on the simulator only.
+                // Printers with no firmware yet (the SV06 ACE) run on the
+                // simulator only.
                 Err(e) if no_firmware_yet(&path, &e) => continue,
                 Err(e) => panic!("{} {}: {e}", path.display(), d.name),
             };
@@ -1354,8 +1356,15 @@ fn the_writable_window_is_the_same_in_plan_print_and_flash_target() {
         }
         let plan = match plan_of(&format!("{id} --board")) {
             Ok(p) => p,
-            // Boards whose chip has no firmware crate yet cannot be planned.
-            Err(e) if e.contains("has no firmware crate") => continue,
+            // Boards whose chip has no firmware crate yet cannot be planned,
+            // nor the SV06 ACE main board (its drivers' lines are not built
+            // on the STM32F4).
+            Err(e)
+                if e.contains("has no firmware crate")
+                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line")) =>
+            {
+                continue;
+            }
             Err(e) => panic!("{id}: {e}"),
         };
         n += 1;

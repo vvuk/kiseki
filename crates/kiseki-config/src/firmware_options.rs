@@ -183,11 +183,16 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         let node = format!("i2c-bus \"{}\" ({})", b.name, at(&b.origin));
         match family {
             ChipFamily::G0 => {}
-            ChipFamily::H7 => {
+            ChipFamily::H7 | ChipFamily::F4 => {
                 return Err(format!(
-                    "device `{}`: {node} is on an STM32H7 device: the I2C bus (the eddy probe's) is built \
-                     for the STM32G0, the STM32F103 and the RP2040 only so far (bean ksk-19g5)",
-                    d.name
+                    "device `{}`: {node} is on an {} device: the I2C bus (the eddy probe's) is built \
+                     for the STM32G0, the STM32F103 and the RP2040 only so far",
+                    d.name,
+                    if family == ChipFamily::H7 {
+                        "STM32H7"
+                    } else {
+                        "STM32F4"
+                    }
                 ));
             }
             // The F103 builds I2C2 (the firmware build checks the
@@ -236,6 +241,7 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
                 at(&a.origin),
                 match family {
                     ChipFamily::Rp2040 => "RP2040",
+                    ChipFamily::F4 => "STM32F4",
                     _ => "STM32H7",
                 }
             ));

@@ -210,6 +210,43 @@ impl Sequencer {
     }
 }
 
+/// Rule 5 on its own, for a chip module that drives an ADC of another
+/// register model (the STM32F4's SR/CR2 ADC, `chip/f4.rs`): after
+/// [`MAX_CONSECUTIVE_FAILURES`] failed conversions in a row the ADC is
+/// out of service for good and is not started again, so a dead ADC costs
+/// its bounded wait only that many times, not on every read for the life
+/// of the image.
+#[derive(Debug, Default)]
+pub struct FailureStreak {
+    failures: u8,
+}
+
+impl FailureStreak {
+    /// A fresh count (the ADC in service).
+    pub const fn new() -> Self {
+        Self { failures: 0 }
+    }
+
+    /// Whether conversions still run.
+    pub fn in_service(&self) -> bool {
+        self.failures < MAX_CONSECUTIVE_FAILURES
+    }
+
+    /// Count one conversion's outcome; `true` exactly when this failure
+    /// took the ADC out of service (for a single log line).
+    pub fn record(&mut self, ok: bool) -> bool {
+        if !self.in_service() {
+            return false;
+        }
+        if ok {
+            self.failures = 0;
+            return false;
+        }
+        self.failures = self.failures.saturating_add(1);
+        !self.in_service()
+    }
+}
+
 /// H723 ADC1/ADC2 CR bits the bring-up checks (RM0468 Rev 3, 28.6.3
 /// ADC_CR, pp. 1062-1064), and the STM32H750's per revision (RM0433 Rev
 /// 9 §25.6.3: the same bits but BOOST).
@@ -579,5 +616,27 @@ mod tests {
     fn not_ready_from_init() {
         let (mut s, mut q) = (Sim::new(), Sequencer::new(false, EOC, STOP));
         assert_eq!(q.convert(&mut s, 3), Err(Failure::NotReady));
+    }
+
+    #[test]
+    fn failure_streak_takes_the_adc_out_of_service_for_good() {
+        let mut f = FailureStreak::new();
+        // A success resets the count: transients never add up.
+        for _ in 0..3 {
+            for _ in 1..MAX_CONSECUTIVE_FAILURES {
+                assert!(!f.record(false));
+            }
+            assert!(f.in_service());
+            assert!(!f.record(true));
+        }
+        for _ in 1..MAX_CONSECUTIVE_FAILURES {
+            assert!(!f.record(false));
+        }
+        // The limit-th failure in a row: reported once, then out for good.
+        assert!(f.record(false));
+        assert!(!f.in_service());
+        assert!(!f.record(false));
+        assert!(!f.record(true));
+        assert!(!f.in_service());
     }
 }

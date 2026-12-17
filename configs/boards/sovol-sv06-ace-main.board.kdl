@@ -8,6 +8,7 @@
 //         PA9 (TX) / PA10 (RX), the host's /dev/ttyS1, 250 000 baud.
 //   [STOCK] The owner's stock printer configuration, read for printer facts only (pins,
 //         polarities, pulls, driver lines; read 2026-12-16, not committed).
+//   [UM]  GD32F4xx User Manual Rev 2.8 (GigaDevice).
 //   [DS]  GD32F425xx datasheet Rev 1.7 (GigaDevice): Table 2-6 "GD32F425Rx LQFP64 pin
 //         definitions" pp. 40-45, Table 2-7..2-9 "Port A/B/C alternate functions summary"
 //         pp. 46-48, Table 6-1 "Part ordering code" p. 105.
@@ -19,9 +20,23 @@
 // those names): GigaDevice numbers its USARTs and timers from 0, so the host link's "USART1"
 // here is the datasheet's USART0 ([DS] Table 2-7, p. 46).
 //
-// What the firmware does with this board today: nothing. The F4 family has no firmware target
-// yet (K-62) and the STM32 firmware has no UART host link (K-904); `cargo fw` refuses the chip.
-// The printer config runs on the simulator only.
+// What the firmware does with this board today: nothing. The GD32F425 is built as part of the
+// STM32F4 family (fw/kiseki-fw-stm32/src/chip/f4.rs, with embassy's STM32F407), but the STM32
+// firmware has no UART host link and builds no driver single-wire lines on the F4, so this board's
+// image does not build; `cargo fw` refuses it on its drivers. The printer config runs on the
+// simulator only.
+//
+// GD32F425 against the STM32F407 the firmware is built for ([UM] GD32F4xx User Manual Rev 2.8;
+// fw/README.md "STM32F4 and GD32F425" has the full list): the same register maps for what the
+// firmware touches (clocks, debug freeze, reset flags, watchdog, ADC, USB) except: the flash wait
+// states count only with FMC_WSEN set and there are no prefetch or cache bits ([UM] pp. 69, 76);
+// the ADC wants a calibration before converting ([UM] p. 277; done on the GD32 only); the LDO
+// voltage choice is to be written with the PLL off ([UM] p. 87). Clock limits: 200 MHz core, PLL
+// input 1..4 MHz, VCO 64..500 MHz ([DS] Table 4-20, p. 77); the firmware runs 144 MHz from a
+// 2 MHz PLL input. RAM: 112 + 16 + 64 KiB from 0x2000_0000 ([DS] Table 2-2, pp. 14-16), the
+// first 128 KiB used, Katapult's request slot at 0x2001_FFF8 (a Katapult built for the
+// STM32F407). The device id value is not documented ([UM] p. 268). Timer alternate functions are
+// not checked: this board names no hardware PWM.
 
 format-version 1
 

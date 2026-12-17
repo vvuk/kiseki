@@ -500,8 +500,8 @@ fn diagnostics_for_board_mcu_and_link() {
     assert!(e.contains("no board file"), "{e}");
     let e = plan_nodes("btt-skr-mini-e3-v3.0", &[r#"link "can""#], &[]).unwrap_err();
     assert!(e.contains("can") && e.contains("usb, tft-uart"), "{e}");
-    // an mcu the firmware has no crate for (the F4 Octopus boards)
-    let e = plan_of("btt-octopus-v1.1-f407 --board").unwrap_err();
+    // an mcu the firmware has no crate for (the SV06 ACE toolhead's F103xE)
+    let e = plan_of("sovol-sv06-ace-toolhead --board").unwrap_err();
     assert!(
         e.contains("has no firmware crate") && e.contains("STM32G0B1RE"),
         "{e}"
@@ -532,7 +532,9 @@ fn every_real_board_resolves_or_says_why() {
         match plan_of(&format!("{id} --board")) {
             Ok(p) => assert!(p.cargo_args.join(" ").contains("-p kiseki-fw-"), "{id}"),
             Err(e) => assert!(
-                e.contains("has no firmware crate") || e.contains("abstract base"),
+                e.contains("has no firmware crate")
+                    || e.contains("abstract base")
+                    || (id == "sovol-sv06-ace-main" && e.contains("a driver on its own line")),
                 "{id}: {e}"
             ),
         }

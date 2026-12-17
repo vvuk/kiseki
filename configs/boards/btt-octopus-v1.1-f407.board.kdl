@@ -20,7 +20,7 @@ board {
 mcu "STM32F407ZE" {
     // 512 KiB flash per Firmware/README.md ("512KB flash").
     // UNVERIFIED: same PCB and 12 MHz crystal as the F446 schematic (no F407 document).
-    // UNVERIFIED: 32 KiB bootloader (from the image name only). The F407 runs at 168 MHz.
+    // UNVERIFIED: 32 KiB bootloader (from the image name only).
     hse-hz 12_000_000
     // Katapult is assumed installed (user decision 2026-11-27): application offset 0x8000
     // (32 KiB, the first of the two F4 choices (32 KiB / 16 KiB)) per Katapult src/stm32/Kconfig (github.com/Arksine/katapult, read 2026-11-27; docs/katapult-interface.md); no explicit Kconfig default. It equals the vendor SD-card

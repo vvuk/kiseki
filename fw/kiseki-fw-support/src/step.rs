@@ -107,6 +107,28 @@ pub const H7_SLOT_COST: SlotCost = SlotCost {
     budget_ns: 35_000,
 };
 
+/// STM32F4 at 144 MHz (`chip/f4.rs`; the STM32F407, F446, F429 and the
+/// GD32F425), burst output at 10 kHz ([`G0_BURST_PERIOD`]): ESTIMATES,
+/// upper end, none measured (the F4 hardware tests measure the tick). TIM2
+/// on APB1 (36 MHz) behind the AHB-APB1 bridge: 20 core cycles per read;
+/// a BSRR store on AHB1 issues in about 2 cycles through the M4's write
+/// buffer, taken as 4; the settle is an ODR read on AHB1 and a DSB, 10;
+/// 24 cycles of other loop work per edge (about 10 instructions, SRAM
+/// without wait states). Budget 60 us of the 100 us tick: the evaluation
+/// of eight motors and the rest of the tick estimated at 30 us (the G0's
+/// measured 14 us fixed part and 4 us per motor at 64 MHz on an M0+, at
+/// least twice as fast here), 10 us margin. Every STEP port count up to
+/// four reaches [`MAX_STEPS_PER_TICK`].
+pub const F4_SLOT_COST: SlotCost = SlotCost {
+    core_hz: 144_000_000,
+    tick_hz: 8_000_000,
+    timer_read: 20,
+    port_write: 4,
+    settle: 10,
+    loop_overhead: 24,
+    budget_ns: 60_000,
+};
+
 /// `units` periods of a `hz` clock in ns, rounded up and saturating
 /// (`u32::MAX` for a zero clock).
 const fn ns_of(units: u64, hz: u32) -> u32 {
@@ -1914,5 +1936,11 @@ mod tests {
             assert!(H7_SLOT_COST.dir_setup_ns() + n * H7_SLOT_COST.slot_ns(p) <= 35_000);
         }
         assert_eq!(max_steps_per_tick(true, PORTS as u32 + 1, 8), None);
+        // The F4's estimate: 25 (the cap) for one to four STEP ports (the
+        // SV06 ACE has two, the Octopus V1.1 four); a slot within 3 us.
+        for ports in 1..=4 {
+            assert_eq!(F4_SLOT_COST.limit(ports), MAX_STEPS_PER_TICK, "{ports}");
+            assert!(F4_SLOT_COST.slot_ns(ports) < 3_000, "{ports}");
+        }
     }
 }

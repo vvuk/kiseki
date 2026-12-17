@@ -6,9 +6,9 @@
 # RAM placement guard for the STM32H7 images (K-665), no hardware needed.
 #
 # Usage: fw/check-h7-ram.sh <ELF> (scripts/check-fw.sh passes the ELF of
-# every test config). Only ARMv7E-M images (the H723 and H750, the only
-# such family in kiseki-fw-stm32) are checked; ARMv6-M (G0) and ARMv7-M
-# (F103) images pass with a note.
+# every test config). Only ARMv7E-M images with the H7 layout (the H723
+# and H750) are checked; ARMv6-M (G0), ARMv7-M (F103) and STM32F4
+# (ARMv7E-M without that layout) images pass with a note.
 #
 # Why. The H7 images link the stack and three motion statics in the DTCM
 # (0x2000_0000), which DMA1, DMA2 and the USB OTG cores cannot reach
@@ -69,6 +69,16 @@ case $arch in
     "") fail "$ELF: no CPU_arch attribute, cannot tell whether it is an STM32H7 image" ;;
     *) fail "$ELF: CPU_arch '$arch' not known to this script" ;;
 esac
+
+# The STM32F4 is ARMv7E-M too. An H7 image always has the DTCM layout's
+# symbols and its statics in the AXI SRAM (0x2400_0000..); an F4 image has
+# neither (its RAM is at 0x2000_0000, kiseki_fw_support::chip::ram).
+h7syms=$("$NM" "$ELF") || fail "$NM $ELF failed"
+if ! printf '%s\n' "$h7syms" | grep -q ' __kiseki_dtcm_start$' &&
+    ! printf '%s\n' "$h7syms" | grep -qiE '^2401?[0-9a-f]{4} [bBdD] '; then
+    echo "check-h7-ram: ARMv7E-M image without the H7 layout (no DTCM region, no static in the AXI SRAM): an STM32F4 image, nothing to check"
+    exit 0
+fi
 
 # Any FP instruction: a VFP mnemonic (v...: vldr, vadd.f32, vmov, vpush,
 # vmrs, ...). Disassembly lines are "addr: bytes mnemonic operands"; the

@@ -10,7 +10,8 @@ license.workspace = true
 [features]
 # Embassy's time driver timer is tied to the chip feature (ksk-8syf): TIM4
 # on the G0B1 (frees TIM3_CH1/CH2 on PC6/PC7 for the SKR fans), TIM3 on the
-# H723 (the Octopus fans use TIM4). `Family::reserved_timers` says the same.
+# H723 (the Octopus H723's fans use TIM4) and the F4. `Family::reserved_timers`
+# says the same.
 # Exactly one chip feature. It must match the board file's `mcu` (checked by
 # build.rs); Cargo cannot derive features from the board file. There is no
 # default: `cargo fw` picks the feature and the target from the board
@@ -34,6 +35,20 @@ stm32h750vb = ["dep:embassy-stm32", "embassy-stm32/stm32h750vb", "embassy-stm32/
 # TIM2 and TIM3 are the device tick (cascaded 16-bit
 # pair), so the time driver is on TIM4.
 stm32f103cb = ["dep:embassy-stm32", "embassy-stm32/stm32f103cb", "embassy-stm32/time-driver-tim4"]
+# STM32F4 (Octopus V1.1 F407/F446/F429), thumbv7em-none-eabihf, `src/chip/f4.rs`.
+# TIM2 (32-bit) is the device tick; the time driver is on TIM3 as on the
+# H723. Fans run software PWM on the F4: kiseki-board has no F4
+# timer-channel table, so a board's `pwm=` is refused.
+stm32f407ze = ["dep:embassy-stm32", "embassy-stm32/stm32f407ze", "embassy-stm32/time-driver-tim3"]
+stm32f446ze = ["dep:embassy-stm32", "embassy-stm32/stm32f446ze", "embassy-stm32/time-driver-tim3"]
+# The 1 MiB F429 can map its flash as one or two banks (option bit DB1M);
+# embassy-stm32 needs the choice. It only affects the flash driver, which
+# is unused; single bank is the option byte's factory value.
+stm32f429zg = ["dep:embassy-stm32", "embassy-stm32/stm32f429zg", "embassy-stm32/single-bank", "embassy-stm32/time-driver-tim3"]
+# GigaDevice GD32F425RE (Sovol SV06 ACE main board), an STM32F407 clone:
+# embassy's STM32F407VE plus the GD32 differences of `src/chip/f4.rs`
+# (`cfg(f4_part = "gd32f425")`).
+gd32f425re = ["dep:embassy-stm32", "embassy-stm32/stm32f407ve", "embassy-stm32/time-driver-tim3"]
 
 # Hardware test only (docs/hardware-test-queue.md): panic in the motion
 # tick 0.1 s after a driver is enabled, to check the panic safe state.

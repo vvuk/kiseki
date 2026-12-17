@@ -61,8 +61,9 @@ would get its own crate, e.g. `kiseki-fw-rp2040`), not per board: boards
 differ in data, and the data comes from the board file (`board`)
 through `kiseki-board` in `build.rs`. `build.rs` maps the board's `mcu` to a
 family (`kiseki_fw_support::chip::Family`: G0 = STM32G0B1, H7 = STM32H723
-and STM32H750, told apart by `cfg(h7_part)`, F1 = STM32F103)
-and sets `cfg(chip_family = "g0" | "h7" | "f1")`; everything chip-specific is in
+and STM32H750, told apart by `cfg(h7_part)`, F1 = STM32F103, F4 =
+STM32F407, F446, F429 and the GD32F425, told apart by `cfg(f4_part)`)
+and sets `cfg(chip_family = "g0" | "h7" | "f1" | "f4")`; everything chip-specific is in
 `src/chip/<family>.rs` behind the items listed in `src/chip/mod.rs` (clock
 tree, GPIO clocks and blocks for the safe-pins-first sequence, IWDG, reset
 cause, USB driver, thermistor ADC, post-init checks), the rest is shared.
@@ -71,14 +72,15 @@ runs, so `cargo fw` picks them from the board's `mcu`
 (`kiseki_board::build_target`): G0 `thumbv6m-none-eabi` with `stm32g0b1re`,
 H7 `thumbv7em-none-eabihf` with `stm32h723ze` or `stm32h750vb`, F1
 `thumbv7m-none-eabi` with `stm32f103cb` ("Sovol Zero toolhead (STM32F103)"
-below). `build.rs` checks target and feature against the board file and, if
+below), F4 `thumbv7em-none-eabihf` with `stm32f407ze`, `stm32f446ze`,
+`stm32f429zg` or `gd32f425re` ("STM32F4 and GD32F425" below). `build.rs` checks target and feature against the board file and, if
 they do not fit, fails naming `cargo fw`.
 G0 chip features: `stm32g0b1re` (the base feature, builds every STM32G0B1 package:
 one die; memory.x takes the flash size from the board file; a cargo warning
-names the exact feature), `stm32g0b1rc`, `stm32g0b1cb`. Adding a family
-(F4 next): `kiseki_fw_support::chip` (family, target, RAM, ports), a row
+names the exact feature), `stm32g0b1rc`, `stm32g0b1cb`. Adding a family:
+`kiseki_fw_support::chip` (family, target, RAM, ports), a row
 of `kiseki_board::build_target`, a feature, a test config, and
-`src/chip/f4.rs` with the same items.
+`src/chip/<family>.rs` with the same items.
 HAL-independent logic stays in `crates/kiseki-fw-core`.
 
 ## Status
@@ -3862,6 +3864,83 @@ past `0x0804_0000`. That region is what hardware test 327 is about, and
 the first boot (hardware test 324) now writes it first. The
 hardware tests are 323 to 328 (epic `hwtest: Sovol Zero main board
 (H750)`), the way back to the stock firmware first.
+
+## STM32F4 and GD32F425 -- not run on hardware
+
+`src/chip/f4.rs` builds the STM32F407ZE, STM32F446ZE and STM32F429ZG (the
+Octopus V1.1 F4 variants, `configs/boards/btt-octopus-v1.1-f4*.board.kdl`)
+and the GigaDevice GD32F425RE, an STM32F407 clone (the Sovol SV06 ACE main
+board), each with its own chip feature (`stm32f407ze`, `stm32f446ze`,
+`stm32f429zg`, `gd32f425re`; the last is embassy's STM32F407VE). Target
+`thumbv7em-none-eabihf`. The module docs have the sources; this is the
+summary. The F407 and F429 board files take the F446's 12 MHz crystal
+without a document for those variants, and nothing measures it (below).
+
+* **Link**: USB, the OTG_FS core on PA11/PA12, no VBUS sensing. The
+  structure is the other families': a UART host link slots in through
+  `build.rs`'s link kinds and needs nothing from the chip module but the
+  clock tree. CAN (bxCAN), the I2C bus, the accelerometer, hardware SPI,
+  driver single-wire lines, the UART driver bus and the timed step
+  outputs are not built for the F4: `build.rs` and the printer config
+  refuse them.
+* **Clock tree**: 144 MHz from the crystal (/ M to 2 MHz, x 144, / 2),
+  USB's 48 MHz from PLLQ (/ 6), APB1 36 MHz, TIM2 72 MHz (the 8 MHz device
+  tick exact), APB2 72 MHz. Not 168 or 180 MHz: neither gives TIM2 a
+  multiple of 8 MHz together with an exact 48 MHz. An F4 image needs a
+  crystal of 4..26 MHz in steps of 2 MHz (`build.rs`). The crystal's start
+  is waited for with a bound (16..160 ms, under half the IWDG's shortest
+  period); its frequency is not measured (no LPTIM), so a crystal faster
+  than `hse-hz` overclocks the chip unnoticed. A crystal that does not
+  start leaves the image on the same tree from the HSI, locked out, with
+  no USB link (the HSI is far from USB's 0.25 %): the LED says why, as on
+  the F103.
+* **Bootloader state**: before init the boot resets the USB core (a
+  bootloader's own USB device and its D+ pull-up are gone, so on the
+  fallback tree the host sees no device), stops the PLL and clears the
+  timer-clock multiplier (TIMPRE on the F446 and F429, TIMERSEL on the
+  GD32F425). After init a boot check compares TIM2's clock as the RCC
+  registers give it with 72 MHz (`TICK_CLOCK`).
+* **Motion tick** 10 kHz, burst step output on any number of STEP ports,
+  25 steps per motor per tick from an estimated slot cost
+  (`kiseki_fw_support::step::F4_SLOT_COST`, not measured).
+* **IWDG** 500 ms (LSI 17..47 kHz: 340..941 ms), frozen in debug halt with
+  TIM2. **Reset cause** from RCC_CSR, `pin` only alone (the F4 drives NRST
+  on every internal reset).
+* **ADC**: ADC1 (PA0..PA7, PB0, PB1, PC0..PC5) or ADC3 (PF3..PF10, the
+  Octopus) by register writes, 12 bit, 480-cycle sample time at 18 MHz,
+  software start, every wait bounded; a conversion that does not end
+  power-cycles the ADC so it cannot be read as the next channel's (and
+  calibrates the GD32 again). After 16 such failures in a row the ADC is
+  out of service until reset, as on the G0 and H7.
+* **RAM**: 128 KiB at 0x2000_0000 on every part, Katapult's F4 layout
+  (request slot 0x2001_FFF8); the stack at its top, as on the G0, so an
+  overflow runs into the statics without a fault (93 KiB of headroom).
+* **PWM**: software PWM only. `kiseki-board` has no timer-channel table
+  for the F4 chips, so a board or config that asks for hardware PWM
+  (`pwm=`) is refused; the Octopus F4 board files name none.
+
+**GD32F425.** Checked against the GD32F4xx User Manual Rev 2.8 and the
+GD32F425xx datasheet Rev 1.7 (`~/proj/kiseki-docs/`):
+
+| what | finding |
+|---|---|
+| maximum clock | 200 MHz core, PLL input 1..4 MHz, VCO 64..500 MHz (datasheet Table 4-20, p. 77): the 144 MHz tree is inside, with a 2 MHz input and a 288 MHz VCO, as for the STM32F407 |
+| flash wait states | FMC_WS holds a wait-state count where FLASH_ACR has LATENCY, used only with FMC_WSEN set (reset: none); no prefetch or cache bits (manual pp. 69, 76). embassy's LATENCY write is harmless; the ART bits are written on STM32 parts only |
+| supply | PMU_CTL LDOVS where ST has VOS, reset 11 = what embassy writes; to be written with the PLL off (p. 87), which the boot does. High-driver mode (p. 84) not entered at 144 MHz |
+| device id | DBG_ID at the DBGMCU_IDCODE address, value not documented (p. 268); not read |
+| RAM and Katapult slot | 112 + 16 + 64 KiB from 0x2000_0000 (datasheet Table 2-2, pp. 14-16); the first 128 KiB used, slot 0x2001_FFF8 as for a Katapult built for the STM32F407 |
+| IWDG | FWDGT: the same registers, keys and prescaler codes (pp. 324-326); IRC32K 32 kHz typical, no range given |
+| ADC | the same registers, sample-time codes and clock prescaler codes (pp. 295-297, 304); a calibration (ADC_CTL1 CLB, reserved on ST) is asked for before converting (p. 277): done on the GD32 only |
+| USB | USBFS with ST's OTG_FS registers, core id 0x0000_1000 (p. 955), 4 IN and 4 OUT endpoints (p. 919); PA11/PA12 |
+| debug freeze, reset flags, UID | the same bits and addresses (pp. 269, 138, 52) |
+| interrupt lines | more than the STM32F407's 82; the image sets the F407's and unmasks no other |
+
+The SV06 ACE main board's own image cannot be built yet: its host link is a
+UART and its four TMC2209s are on single-wire lines, neither built for the
+F4. `fw/test-configs/gd32f425-usb.kdl` builds the GD32F425 code on a
+build-check board with a USB link instead (never flash it). The Octopus F4
+variants build with `link "usb"` (`fw/test-configs/octopus-f446.kdl`, the
+F407 and F429 in `full/`).
 
 ## CAN bridge (`can-bridge`, H723 and H750) -- not run on hardware
 

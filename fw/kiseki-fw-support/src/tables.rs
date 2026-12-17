@@ -1548,7 +1548,7 @@ pub fn i2c_for_pins(family: crate::chip::Family, scl: &str, sda: &str) -> Option
     let table = match family {
         Family::G0 => &STM32G0B1_I2C[..],
         Family::F1 => STM32F103_I2C,
-        Family::H7 => return None,
+        Family::H7 | Family::F4 => return None,
     };
     table
         .iter()
@@ -1800,6 +1800,10 @@ pub fn spi_table(family: crate::chip::Family) -> (&'static [SpiPins], &'static s
         Family::G0 => (&STM32G0B1_SPI, "STM32G0B1_SPI"),
         Family::H7 => (&STM32H723_SPI, "STM32H723_SPI"),
         Family::F1 => (&STM32F103_SPI, "STM32F103_SPI"),
+        // No hardware SPI is built for the F4 yet: every hardware bus is
+        // refused before the table is looked at (`take_spi_pins`; a
+        // bit-banged `gpio` bus needs no table).
+        Family::F4 => (&[], "STM32F4_SPI"),
     }
 }
 
@@ -1862,6 +1866,12 @@ pub fn f1_swd_bus_pins(what: &str, pins: &[String]) -> Result<(), String> {
 pub fn socket_lines(r: &Resources, family: crate::chip::Family) -> Result<(), String> {
     use crate::chip::Family;
     if family == Family::H7 {
+        return Ok(());
+    }
+    // The F4 builds no line: a driver routed to one is refused by
+    // `driver_table`; a socket's comm pin with no module stays idle
+    // (`comm_pin_idle`), as on the H7, so the Octopus F4 builds.
+    if family == Family::F4 {
         return Ok(());
     }
     let used: Vec<(&str, &str)> = r
@@ -2008,6 +2018,12 @@ fn take_spi_pins(
 ) -> Result<(), String> {
     let (sck, miso, mosi) = (b.sck.as_str(), b.miso.as_str(), b.mosi.as_str());
     if let Some(periph) = &b.periph {
+        if family == crate::chip::Family::F4 {
+            return Err(format!(
+                "{what} `{}` ({periph}): no hardware SPI bus is built for the STM32F4 yet; a bus written `gpio sck= miso= mosi=` is bit-banged",
+                b.name,
+            ));
+        }
         let (table, table_name) = spi_table(family);
         let fits = table.iter().any(|(p, k, i, o)| {
             p == periph && k.contains(&sck) && i.contains(&miso) && o.contains(&mosi)
@@ -2233,14 +2249,14 @@ pub fn driver_table(
             ));
         }
         let refusal = match (route, family) {
-            (Route::Line, Family::G0) => Some(
+            (Route::Line, Family::G0 | Family::F4) => Some(
                 "a driver on its own line (`comm-pin`) is built for the STM32H7 and the STM32F103 only (its line is moved by timer-paced DMA to and from the GPIO port)",
             ),
             // One timer re-synchronised on TIM1_ETR (socket_bus_f1.rs).
             (Route::Line, Family::F1) if motor.comm_pin.as_deref() != Some("PA12") => Some(
                 "a driver on its own line (`comm-pin`) is built on the STM32F103 on PA12 only (TIM1_ETR: the line's receiver re-synchronises on it)",
             ),
-            (Route::Uart, Family::H7 | Family::F1) => {
+            (Route::Uart, Family::H7 | Family::F1 | Family::F4) => {
                 Some("a UART driver bus is built for the STM32G0 only so far")
             }
             (Route::Spi, Family::F1)
@@ -2664,9 +2680,14 @@ pub fn accelerometer(
     use kiseki_board::model::{DeviceBus, ResourceKind};
     let board = device.board;
     let name = spec.trim();
-    if family == Family::H7 {
+    if matches!(family, Family::H7 | Family::F4) {
         return Err(format!(
-            "accelerometer `{name}`: the accelerometer is read by the STM32G0 and STM32F103 firmware only so far (not the STM32H7)"
+            "accelerometer `{name}`: the accelerometer is read by the STM32G0 and STM32F103 firmware only so far (not the {})",
+            if family == Family::H7 {
+                "STM32H7"
+            } else {
+                "STM32F4"
+            }
         ));
     }
     let list = || {
@@ -2795,8 +2816,8 @@ pub fn accelerometer_render(a: &AccelBus, shared_dma: bool) -> String {
             "DMA1_CH4",
             "DMA1_CHANNEL4 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH4>; DMA1_CHANNEL5 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH5>;",
         ),
-        // The H7 is refused by `accelerometer`.
-        Family::G0 | Family::H7 => (
+        // The H7 and the F4 are refused by `accelerometer`.
+        Family::G0 | Family::H7 | Family::F4 => (
             "DMA1_CH4",
             "DMA1_CH5",
             "DMA1_CH4_7_DMA2_CH1_5_DMAMUX1_OVR => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH4>, embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA1_CH5>;",
@@ -3759,6 +3780,13 @@ mod tests {
             driver_spi(&mut bad, crate::chip::Family::H7)
                 .unwrap_err()
                 .contains("gpio")
+        );
+        // The F4 builds no hardware SPI bus: refused by name, before the
+        // (empty) table.
+        let e = driver_spi(&mut r.clone(), crate::chip::Family::F4).unwrap_err();
+        assert_eq!(
+            e,
+            "driver spi-bus `SPI1` (SPI1): no hardware SPI bus is built for the STM32F4 yet; a bus written `gpio sck= miso= mosi=` is bit-banged"
         );
 
         let p = concat!(

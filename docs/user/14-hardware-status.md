@@ -31,9 +31,10 @@ simple test objects. Both home Z with an eddy probe.
 | BTT EBB36 CAN V1.2 | STM32G0B1 | not tested |
 | BTT Manta M8P V2.0 | STM32H723 | not tested |
 | BTT Octopus V1.1 | STM32H723 | not tested |
+| BTT Octopus V1.1 | STM32F407, F446, F429 | not tested; F407 and F429 crystal unverified |
 | Sovol SV06 ACE main board and toolhead | GD32F425, STM32F103xE | no firmware yet |
 
-Three notes on these boards:
+Four notes on these boards:
 
 * The Eddy USB has a thermistor beside its coil. It reads about 11 °C
   above room temperature, and the cause is not known. Do not use it.
@@ -41,8 +42,15 @@ Three notes on these boards:
   probe, the accelerometer and logging all turned on has no room for the
   extruder. The eddy probe and the accelerometer share hardware on this
   board and work one at a time.
+* The Octopus V1.1 F407 and F429 board files assume the F446's 12 MHz
+  crystal; no document for those variants confirms it, and the firmware
+  does not measure it. A faster crystal than the board file says runs
+  the chip beyond its rating. Check the crystal on the board before
+  flashing.
 * The SV06 ACE has board files and a printer config for the simulator.
-  Firmware for its chips is not built.
+  Its images do not build yet: the main board needs a UART link and
+  single-wire driver lines on its GD32F425, the toolhead an STM32F103xE
+  build.
 
 ## Features
 
