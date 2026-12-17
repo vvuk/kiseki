@@ -50,16 +50,27 @@ pub(crate) fn app(f: DashFixture, size: (u16, u16)) -> (Tui, Clock) {
     }
     // No upload leaves the test: an upload is refused before it starts.
     a.port.addr = String::new();
+    // The Monitor tab holds the recorded stream (no feed thread: none is
+    // started without a connector's address), but not when disconnected.
+    if f != DashFixture::Disconnected {
+        let m = &mut a.screen.extra.mon;
+        m.url = Some("ws://127.0.0.1:8780/monitor/ws".into());
+        for r in crate::tests_feed::sample().iter().take(3000) {
+            m.push(r.clone(), std::sync::Arc::from(r.to_line().as_str()), now);
+        }
+        m.link = crate::feed::Link::Live { since: now };
+    }
     a.draw();
     (a, clock)
 }
 
 /// The tabs of panels.
-pub(crate) const BOARDS: [Tab; 5] = [
+pub(crate) const BOARDS: [Tab; 6] = [
     Tab::Dashboard,
     Tab::Tune,
     Tab::Files,
     Tab::Calibrate,
+    Tab::Monitor,
     Tab::Machine,
 ];
 

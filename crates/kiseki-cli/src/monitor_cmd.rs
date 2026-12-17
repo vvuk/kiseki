@@ -3,24 +3,24 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `ks monitor`:
-//! the monitor's terminal UI, a one-line-per-second summary (`--plain`)
-//! and recording (`--record FILE[.gz]`), all over the daemon's TCP port at
+//! on a terminal, `ks-tui`'s Monitor tab (`ks-tui --tab monitor`, which
+//! replaces this process: [`crate::tui::monitor_args`]); otherwise, or
+//! with `--plain`, a one-line-per-second summary, and recording
+//! (`--record FILE[.gz]`), all over the daemon's TCP port at
 //! `/monitor/ws` (`ks-printer replay` serves the same path). `--token T`
 //! (else `$KISEKI_TOKEN`, else the default password; a password is hashed
 //! first; an empty value sends none) goes as `Authorization: Bearer`: the
 //! daemon listens on every address by default and wants one (K-938).
 //!
 //! One thread reads the WebSocket, reconnecting every second while the
-//! daemon is away, and sends [`Msg`]s on a channel; the UI or the plain
-//! loop applies them to a [`History`] that keeps parsed snapshots (the UI
-//! draws them). A real-time tool: it reads the system clock, sleeps and
+//! daemon is away, and sends [`Msg`]s on a channel; the plain loop
+//! applies them to a [`History`] that keeps parsed snapshots. A real-time tool: it reads the system clock, sleeps and
 //! spawns threads directly.
 #![allow(clippy::disallowed_methods)]
 
-use crate::client::{EXIT_FAILED, EXIT_OK, Fail, Res};
-use crate::monitor_tui::{self as tui, App, Key};
+use crate::client::{EXIT_OK, Fail, Res};
 use kiseki_monitor::feed::{MonitorStatus, WS_PATH};
-use kiseki_monitor::history::MAX_LINE;
+use kiseki_monitor::history::{History, MAX_LINE};
 use kiseki_monitor::recording::Recorder;
 use kiseki_telemetry::Record;
 use std::io::IsTerminal;
@@ -62,6 +62,15 @@ impl Target {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, WS_PATH),
         };
+        // `user:secret@host`: refused, and not repeated (it would be shown
+        // on the screen).
+        if addr.contains('@') {
+            return Err(
+                "a user or password in the address is not taken: give HOST:PORT (the token goes \
+                 in --token-file or KISEKI_TOKEN)"
+                    .into(),
+            );
+        }
         if !addr.contains(':') || addr.starts_with(':') || addr.ends_with(':') {
             return Err(format!("{s}: not HOST:PORT"));
         }
@@ -348,9 +357,40 @@ fn apply(m: Msg, app: &mut App, target: &Target) {
     }
 }
 
-/// `ks monitor ...`: the exit code.
-pub fn main(o: &crate::cli::MonitorArgs) -> Res<u8> {
+/// What the plain loop knows of the stream.
+#[derive(Default)]
+pub struct App {
+    /// The stream so far.
+    pub hist: History,
+    /// Connection / replay status.
+    pub status: String,
+    /// A replay ended.
+    pub ended: bool,
+}
+
+/// `ks monitor ...`: the exit code. On a terminal, without `--plain` or
+/// `--record`, `ks-tui --tab monitor` replaces this process (`sock`:
+/// `ks`'s `--socket`, passed on).
+pub fn main(sock: Option<&std::path::Path>, o: &crate::cli::MonitorArgs) -> Res<u8> {
     let url = Target::parse(&o.url).map_err(Fail::usage)?;
+    let tty = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
+    if !o.plain && o.record.is_none() && tty {
+        // `ks-tui` also opens a session (its top bar and the stop): on
+        // `--socket`, else the default socket. Without one, or without a
+        // `ks-tui` of this version, the plain summary, with one line why.
+        let why = match fallback_why(sock, kiseki_api::default_socket().is_some()) {
+            Some(why) => why,
+            None => {
+                crate::tui::launch(&crate::tui::monitor_args(sock, &o.url, o.token.as_deref())).msg
+            }
+        };
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "ks monitor: {}; the plain summary follows (--plain)",
+            kiseki_api::text::escape_controls(&why)
+        );
+    }
     // A password is hashed; a token passes unchanged.
     let token = kiseki_api::credential_or_default_from_env(o.token.as_deref());
     let stop = Arc::new(AtomicBool::new(false));
@@ -377,12 +417,7 @@ pub fn main(o: &crate::cli::MonitorArgs) -> Res<u8> {
         rec.clone(),
         stop.clone(),
     )?;
-    let tty = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
-    let r = if o.plain || !tty {
-        plain(&rx, &url, &stop)
-    } else {
-        ui(&rx, &url, &stop)
-    };
+    let r = plain(&rx, &url, &stop);
     stop.store(true, Ordering::Relaxed);
     drop(rx);
     let _ = reader.join();
@@ -390,6 +425,17 @@ pub fn main(o: &crate::cli::MonitorArgs) -> Res<u8> {
         w.flush();
     }
     r.map(|()| EXIT_OK)
+}
+
+/// Why `ks monitor` on a terminal cannot start `ks-tui` before looking for
+/// it: no session socket (`sock`: `ks`'s `--socket`; `default`: the
+/// default socket can be named).
+pub fn fallback_why(sock: Option<&std::path::Path>, default: bool) -> Option<String> {
+    (sock.is_none() && !default).then(|| {
+        "XDG_RUNTIME_DIR is not set, so ks-tui has no session socket: give ks --socket SOCK \
+         for the full-screen view"
+            .to_string()
+    })
 }
 
 /// The summary line of the latest snapshot.
@@ -466,46 +512,6 @@ fn plain(rx: &Receiver<Msg>, target: &Target, stop: &AtomicBool) -> Res<()> {
     Ok(())
 }
 
-fn ui(rx: &Receiver<Msg>, target: &Target, stop: &AtomicBool) -> Res<()> {
-    use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-    let mut term = ratatui::init();
-    let mut app = App::default();
-    let r = (|| -> std::io::Result<()> {
-        while !stop.load(Ordering::SeqCst) {
-            // Take everything that arrived, then draw once.
-            while let Ok(m) = rx.try_recv() {
-                apply(m, &mut app, target);
-            }
-            term.draw(|f| tui::draw(f, &app))?;
-            if event::poll(Duration::from_millis(100))?
-                && let Event::Key(k) = event::read()?
-                && k.kind == KeyEventKind::Press
-            {
-                let key = match k.code {
-                    KeyCode::Char(' ' | 'p') => Some(Key::Pause),
-                    KeyCode::Char('+' | '=' | ']') => Some(Key::Wider),
-                    KeyCode::Char('-' | '[') => Some(Key::Narrower),
-                    KeyCode::Tab | KeyCode::Char('d') => Some(Key::NextDevice),
-                    KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                        Some(Key::Quit)
-                    }
-                    KeyCode::Char('q') | KeyCode::Esc => Some(Key::Quit),
-                    _ => None,
-                };
-                if key.is_some_and(|k| app.key(k)) {
-                    return Ok(());
-                }
-            }
-        }
-        Ok(())
-    })();
-    ratatui::restore();
-    r.map_err(|e| Fail {
-        code: EXIT_FAILED,
-        msg: e.to_string(),
-    })
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -532,6 +538,26 @@ mod tests {
         for bad in ["host", "wss://h:1", "https://h:1/", ":80", "h:"] {
             assert!(Target::parse(bad).is_err(), "{bad}");
         }
+        // TUI stage 4 review note 14: a user and password in the address
+        // are refused, and not repeated in the error.
+        for bad in ["ws://user:s3cret@h:1", "user:s3cret@h:1/x"] {
+            let e = Target::parse(bad).unwrap_err();
+            assert!(!e.contains("s3cret") && e.contains("HOST:PORT"), "{e}");
+        }
+    }
+
+    /// TUI stage 4 review finding 5: without a session socket, `ks
+    /// monitor` on a terminal shows the plain summary and says why; with
+    /// `--socket` or a default socket, it starts ks-tui.
+    #[test]
+    fn no_session_socket_falls_back_to_the_plain_summary() {
+        let why = fallback_why(None, false).unwrap();
+        assert!(
+            why.contains("XDG_RUNTIME_DIR") && why.contains("--socket"),
+            "{why}"
+        );
+        assert!(fallback_why(Some(std::path::Path::new("/run/k.sock")), false).is_none());
+        assert!(fallback_why(None, true).is_none());
     }
 
     /// `ks monitor ARGS` as the console and the command line parse it.
@@ -560,7 +586,7 @@ mod tests {
         // A malformed URL is a usage error of the command (exit 64).
         let m = parse(&["--url", "nope"]).unwrap();
         assert_eq!(
-            main(&m).err().map(|f| f.code),
+            main(None, &m).err().map(|f| f.code),
             Some(crate::client::EXIT_USAGE)
         );
     }
@@ -581,7 +607,7 @@ mod tests {
         let args = parse(&["--plain", "--url", &addr, "--record", out.to_str().unwrap()]).unwrap();
         // Bounded: a missed end fails here, not at nextest's time limit.
         let (done_tx, done) = channel();
-        std::thread::spawn(move || done_tx.send(main(&args).map_err(|f| f.msg)));
+        std::thread::spawn(move || done_tx.send(main(None, &args).map_err(|f| f.msg)));
         let code = done
             .recv_timeout(Duration::from_secs(30))
             .expect("the monitor did not see the replay end")

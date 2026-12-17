@@ -48,6 +48,42 @@ pub const BUDGET_MAX: usize = 1024 << 20;
 /// The daemon's default byte budget (32 MB).
 pub const BUDGET_DEFAULT: usize = 32 << 20;
 
+/// Bytes counted per heap allocation on top of what it holds (the
+/// allocator's header and rounding).
+pub const ALLOC_OVERHEAD: usize = 16;
+
+/// Bytes a parsed snapshot holds: the struct, and what its vectors and
+/// strings hold (their capacity, plus [`ALLOC_OVERHEAD`] each).
+pub fn snapshot_bytes(s: &Snapshot) -> usize {
+    use kiseki_telemetry::{DeviceSnap, FanSnap, HeaterSnap, MotorSnap};
+    use std::mem::size_of;
+    let st = |x: &String| {
+        if x.capacity() > 0 {
+            x.capacity() + ALLOC_OVERHEAD
+        } else {
+            0
+        }
+    };
+    let ost = |x: &Option<String>| x.as_ref().map_or(0, st);
+    let vec = |cap: usize, size: usize| {
+        if cap > 0 {
+            cap * size + ALLOC_OVERHEAD
+        } else {
+            0
+        }
+    };
+    let mut n = size_of::<Snapshot>() + st(&s.state) + ost(&s.motion.last_fault);
+    if let Some(j) = &s.job {
+        n += st(&j.name) + st(&j.state) + ost(&j.waiting);
+    }
+    n += vec(s.devices.capacity(), size_of::<DeviceSnap>());
+    for d in &s.devices {
+        n += vec(d.motors.capacity(), size_of::<MotorSnap>()) + ost(&d.link.failed);
+    }
+    n + vec(s.heaters.capacity(), size_of::<HeaterSnap>())
+        + vec(s.fans.capacity(), size_of::<FanSnap>())
+}
+
 /// A snapshot as the line it arrived as. The line is shared (`Arc`): the
 /// web clients hold pointers, never copies, and the history lock is held
 /// only to copy those pointers. The parsed snapshot is optional: the
@@ -76,9 +112,15 @@ impl Entry {
         }
     }
 
-    /// What the history counts against its byte budget.
+    /// What the history counts against its byte budget: the line, the
+    /// entry, and the parsed snapshot when it holds one.
     fn cost(&self) -> usize {
-        self.line.len() + ENTRY_OVERHEAD
+        self.line.len()
+            + ENTRY_OVERHEAD
+            + self
+                .snap
+                .as_deref()
+                .map_or(0, |s| snapshot_bytes(s) + 2 * ALLOC_OVERHEAD)
     }
 
     /// The snapshot as a JSON value (parsed from the line when the entry
@@ -259,8 +301,9 @@ pub struct History {
     /// Keep the parsed snapshot in each entry (the terminal UI draws from
     /// them); `false`: lines only.
     pub parsed: bool,
-    /// Byte budget of the snapshots (lines plus [`ENTRY_OVERHEAD`] each),
-    /// both tiers together; `None`: bounded by counts only. The full-rate
+    /// Byte budget of the snapshots (lines plus [`ENTRY_OVERHEAD`] each,
+    /// and [`snapshot_bytes`] of each parsed snapshot kept), both tiers
+    /// together; events are not in it; `None`: bounded by counts only. The full-rate
     /// tier keeps at most half of it.
     pub budget: Option<usize>,
     recent_bytes: usize,
@@ -503,6 +546,14 @@ impl History {
     /// The hello line (what a web client starts with).
     pub fn hello_line(&self) -> Option<&Arc<str>> {
         self.hello_line.as_ref()
+    }
+
+    /// The line of the full-rate snapshot numbered `seq`, as it was
+    /// received (`None`: not held at full rate; a thinned one is not the
+    /// line received).
+    pub fn recent_line(&self, seq: u64) -> Option<&Arc<str>> {
+        let i = self.recent.partition_point(|e| e.seq < seq);
+        self.recent.get(i).filter(|e| e.seq == seq).map(|e| &e.line)
     }
 
     /// The newest snapshot.

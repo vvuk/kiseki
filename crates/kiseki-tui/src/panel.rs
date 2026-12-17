@@ -61,6 +61,34 @@ pub enum PanelId {
     Probe,
     /// Each heater's control and its calibration (Calibrate).
     Models,
+    /// Queued motion against the guarantee (Monitor).
+    MonQueue,
+    /// Toolhead speed and planning (Monitor).
+    MonMotion,
+    /// Segment queues per motor (Monitor).
+    MonSegments,
+    /// Heater traces (Monitor).
+    MonHeaters,
+    /// Links, clocks, host timing (Monitor).
+    MonLinks,
+    /// The stream's events (Monitor).
+    MonEvents,
+}
+
+impl PanelId {
+    /// A Monitor panel: it draws the monitor feed, whose staleness is its
+    /// own (the session's is not).
+    pub fn monitor(self) -> bool {
+        matches!(
+            self,
+            PanelId::MonQueue
+                | PanelId::MonMotion
+                | PanelId::MonSegments
+                | PanelId::MonHeaters
+                | PanelId::MonLinks
+                | PanelId::MonEvents
+        )
+    }
 }
 
 /// Basic or zoomed (the advanced form, the whole content area).
@@ -207,6 +235,8 @@ pub enum Effect {
     StopUpload,
     /// The field stays open with this refusal (nothing sent).
     Refuse(String),
+    /// Change the Monitor tab's display (nothing sent).
+    Monitor(crate::monitor::MonAct),
 }
 
 /// A request a panel makes: a call on the session, or an upload over
@@ -257,6 +287,8 @@ pub struct Extra {
     pub resonance: Option<Result<kiseki_api::ResonanceLastResult, String>>,
     /// The last `resonance.check`: its axis and its lines (or why not).
     pub check: Option<(String, Result<Vec<String>, String>)>,
+    /// The monitor feed as the Monitor tab knows it.
+    pub mon: crate::monitor::Mon,
 }
 
 /// The running job's labelled objects as `job.objects` gave them.

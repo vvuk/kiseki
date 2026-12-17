@@ -5,7 +5,8 @@
 //! The screens for reviewers (docs/proposals/tui-proposal.md section 11):
 //! the Dashboard in every fixture state and its extra screens (zoom, the
 //! question line, a number field, the `:` line with its popup, the key
-//! reference), and the Console tab of stage 0, at the sizes of the
+//! reference), the Tune, Files, Machine, Calibrate and Monitor tabs, and
+//! the Console tab of stage 0, at the sizes of the
 //! proposal, in colour and without, drawn exactly as `ks-tui` draws them,
 //! into `DIR` as `.ans` (ANSI, for `cat` in a terminal) and `.html`, with
 //! an `index.html` holding them all.
@@ -140,6 +141,12 @@ fn run(dir: &Path) -> Result<usize, String> {
         for (name, s) in dump::stage3_variants(fx, th, now)? {
             for (w, h) in DASH_SIZES {
                 o.shot(&format!("s3-{name}-{w}x{h}-dark-{depth}"), &s, w, h, colour)?;
+            }
+        }
+        o.index += &format!("<h2>Monitor tab (stage 4), colour: {depth}</h2>\n");
+        for (name, s) in dump::stage4_variants(fx, th, now)? {
+            for (w, h) in SIZES {
+                o.shot(&format!("s4-{name}-{w}x{h}-dark-{depth}"), &s, w, h, colour)?;
             }
         }
         o.index += &format!("<h2>Console tab, colour: {depth}</h2>\n");

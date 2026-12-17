@@ -128,6 +128,11 @@ pub fn heater_role(name: &str) -> Option<HeaterRole> {
     None
 }
 
+/// The `i`-th series colour (`--ser-N`, repeating after eight).
+pub fn series(i: usize) -> Token {
+    SERIES[i % SERIES.len()]
+}
+
 /// A heater's colour (the `index`-th heater in the daemon's order), as
 /// `heaterColor` in `web/src/lib/shell/status.ts`.
 pub fn heater_token(name: &str, index: usize) -> Token {

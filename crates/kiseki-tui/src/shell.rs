@@ -105,8 +105,8 @@ impl Tab {
             | Tab::Tune
             | Tab::Files
             | Tab::Calibrate
+            | Tab::Monitor
             | Tab::Machine => None,
-            Tab::Monitor => Some((4, "K-913")),
         }
     }
 }
@@ -241,6 +241,7 @@ impl Screen {
                 Dash::of(Tab::Tune),
                 Dash::of(Tab::Files),
                 Dash::of(Tab::Calibrate),
+                Dash::of(Tab::Monitor),
                 Dash::of(Tab::Machine),
             ],
             extra: Extra::default(),
@@ -1046,13 +1047,21 @@ fn tab_strip(buf: &mut Buffer, s: &Screen, r: Rect) {
     let left = Line::from(v);
     let lw = left.width();
     Paragraph::new(left).render(r, buf);
-    // Right: how the TUI is connected (the mock-ups' place for it).
-    let right = match &s.daemon {
-        Some(d) => format!("unix socket · daemon {d} "),
-        None => "unix socket ".to_string(),
+    // Right: how the TUI is connected (the mock-ups' place for it); on
+    // the Monitor tab, the feed's address (a credential sent in clear to
+    // another computer is said here).
+    let rights = match (s.tab, s.extra.mon.conn_text()) {
+        (Tab::Monitor, Some((long, short))) => vec![long, short],
+        _ => vec![match &s.daemon {
+            Some(d) => format!("unix socket · daemon {d} "),
+            None => "unix socket ".to_string(),
+        }],
     };
-    let rw = right.chars().count();
-    if lw + rw < r.width as usize {
+    if let Some(right) = rights
+        .into_iter()
+        .find(|t| lw + t.chars().count() < r.width as usize)
+    {
+        let rw = right.chars().count();
         let rr = Rect::new(r.right() - rw as u16, r.y, rw as u16, 1);
         Paragraph::new(Span::styled(right, th.dim())).render(rr, buf);
     }
@@ -1159,7 +1168,7 @@ fn not_built(buf: &mut Buffer, s: &Screen, area: Rect, stage: u8, issue: &str) {
             format!(" {name} "),
             th.bold(th.fg(theme::TEXT_2)),
         ));
-    let mut lines = vec![
+    let lines = vec![
         Line::raw(""),
         Line::styled(
             format!("{name} is not built yet."),
@@ -1175,12 +1184,6 @@ fn not_built(buf: &mut Buffer, s: &Screen, area: Rect, stage: u8, issue: &str) {
             th.fg(theme::TEXT_2),
         ),
     ];
-    if s.tab == Tab::Monitor {
-        lines.push(Line::styled(
-            "`ks monitor` shows the full-screen monitor today.",
-            th.fg(theme::TEXT_2),
-        ));
-    }
     Paragraph::new(lines)
         .alignment(Alignment::Center)
         .wrap(Wrap { trim: true })

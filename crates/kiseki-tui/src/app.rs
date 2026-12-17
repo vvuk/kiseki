@@ -122,7 +122,19 @@ pub struct App<B: Backend> {
     /// The run of the key (Ctrl-C or `x`) that aborted our operation
     /// ([`App::key`], rule 3).
     abort_run: Option<AbortRun>,
+    /// Where the Monitor tab's feed is (`None`: no monitor configured).
+    mon_cfg: Option<crate::feed::FeedConfig>,
+    /// The feed's waits.
+    pub feed_timing: crate::feed::Timing,
+    /// How the feed connects (TCP; tests: in memory).
+    pub feed_connector: crate::feed::Connector,
+    /// The feed's thread, from the first time the Monitor tab is shown.
+    feed: Option<crate::feed::Feed>,
 }
+
+/// Records taken from the feed per poll at most (the feed thread takes
+/// at most [`crate::feed::MAX_RATE`] a second once its backlog is in).
+pub const FEED_DRAIN: usize = 400;
 
 impl<B: Backend> App<B> {
     /// Over a terminal and an inbox (tests: a `TestBackend`).
@@ -162,12 +174,85 @@ impl<B: Backend> App<B> {
             last_abort: None,
             abort_for: HashMap::new(),
             abort_run: None,
+            mon_cfg: None,
+            feed_timing: crate::feed::Timing::default(),
+            feed_connector: crate::feed::tcp(),
+            feed: None,
         }
+    }
+
+    /// Where the Monitor tab's feed is (`None`: no monitor configured).
+    /// Its connection starts the first time the tab is shown.
+    /// Set [`App::port`] first: a feed at another address than its own is
+    /// said on the tab.
+    pub fn set_monitor(&mut self, cfg: Option<crate::feed::FeedConfig>) {
+        let mon = &mut self.screen.extra.mon;
+        mon.url = cfg.as_ref().map(|c| c.target.to_string());
+        mon.other_addr = cfg.as_ref().is_some_and(|c| {
+            !self.port.addr.is_empty()
+                && kiseki_cli::monitor_cmd::Target::parse(&self.port.addr)
+                    .map_or(true, |t| t.addr != c.target.addr)
+        });
+        mon.cred = match cfg.as_ref().and_then(|c| c.credential.as_deref()) {
+            None => crate::monitor::Cred::None,
+            Some(c) if kiseki_api::is_default_credential(c) => crate::monitor::Cred::Default,
+            Some(_) => crate::monitor::Cred::Given,
+        };
+        self.mon_cfg = cfg;
+        self.feed = None;
+    }
+
+    /// Start the feed once the Monitor tab is shown; take what it gave.
+    /// Never blocks: the feed's thread connects and reads.
+    fn sync_feed(&mut self) {
+        let now = self.clock.now();
+        if self.feed.is_none()
+            && self.screen.tab == Tab::Monitor
+            && let Some(cfg) = self.mon_cfg.clone()
+        {
+            match crate::feed::spawn_with(
+                &self.clock,
+                cfg,
+                self.feed_timing,
+                self.feed_connector.clone(),
+            ) {
+                Ok(f) => self.feed = Some(f),
+                Err(e) => {
+                    self.screen.extra.mon.link = crate::feed::Link::Retrying {
+                        why: format!("the monitor's thread did not start: {e}"),
+                        next: now,
+                    };
+                    self.mon_cfg = None;
+                }
+            }
+        }
+        let Some(f) = &self.feed else { return };
+        let mon = &mut self.screen.extra.mon;
+        for _ in 0..FEED_DRAIN {
+            let Some((r, l)) = f.next() else { break };
+            mon.push(r, l, now);
+        }
+        mon.link = f.link();
+        mon.status = f.status();
+        mon.dropped = f.counters.dropped.load(Ordering::Relaxed);
+        mon.garbage = f.counters.garbage.load(Ordering::Relaxed);
+    }
+
+    /// The feed thread's counters (`None`: not started).
+    #[cfg(test)]
+    pub(crate) fn feed_counters(&self) -> Option<Arc<crate::feed::Counters>> {
+        self.feed.as_ref().map(|f| f.counters.clone())
     }
 
     /// The terminal (tests read its buffer).
     pub fn terminal(&self) -> &Terminal<B> {
         &self.term
+    }
+
+    /// The terminal (tests resize it).
+    #[cfg(test)]
+    pub(crate) fn terminal_mut(&mut self) -> &mut Terminal<B> {
+        &mut self.term
     }
 
     /// The clock the app is timed on.
@@ -1286,6 +1371,10 @@ impl<B: Backend> App<B> {
                 self.screen.line_open = true;
                 None
             }
+            Effect::Monitor(a) => {
+                self.screen.extra.mon.act(a);
+                None
+            }
             Effect::Scroll(n) => {
                 let m = &mut self.screen.model;
                 m.scroll = match n {
@@ -2008,6 +2097,7 @@ impl<B: Backend> App<B> {
         if got.is_none() {
             got = self.fetch_due();
         }
+        self.sync_feed();
         self.sync_boards();
         self.draw();
         got

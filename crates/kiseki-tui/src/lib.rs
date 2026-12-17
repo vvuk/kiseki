@@ -12,7 +12,9 @@
 //! Threads: the input thread (`input.rs`) reads the terminal, recognises
 //! the stop and sends it (`stop.rs`); the main thread runs the console
 //! runner of `kiseki_cli::console` with the [`app::App`] as its front end
-//! and reconnects (`session.rs`).
+//! and reconnects (`session.rs`); the Monitor tab's feed has a thread and
+//! a TCP connection of its own (`feed.rs`), started when the tab is first
+//! shown.
 #![forbid(unsafe_code)]
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
@@ -23,11 +25,13 @@ pub mod calib;
 pub mod console_tab;
 pub mod dashboard;
 pub mod dump;
+pub mod feed;
 pub mod field;
 pub mod held;
 pub mod history;
 pub mod input;
 pub mod macros;
+pub mod monitor;
 pub mod numbers;
 pub mod oper;
 pub mod panel;
@@ -44,6 +48,8 @@ pub mod upload;
 mod tests_dash;
 #[cfg(test)]
 mod tests_e2e;
+#[cfg(test)]
+mod tests_feed;
 #[cfg(test)]
 mod tests_gate;
 #[cfg(test)]

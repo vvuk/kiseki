@@ -7,7 +7,8 @@
 //!
 //! ```text
 //! ks-tui [--socket SOCK] [--tab dashboard|tune|files|calibrate|monitor|console|machine]
-//!        [--http ADDR:PORT] [--token TOKEN|PASSWORD | --token-file FILE]
+//!        [--http ADDR:PORT] [--monitor-url [ws://]HOST:PORT[/PATH]|none]
+//!        [--token TOKEN|PASSWORD | --token-file FILE]
 //! ```
 //!
 //! Exit codes as `ks`: 0 left with `q`, `quit` or Ctrl-D, 64 usage or no
@@ -47,14 +48,24 @@ struct Args {
     /// session itself stays on the Unix socket).
     #[arg(long, value_name = "ADDR:PORT", default_value = kiseki_api::DEFAULT_ADDR)]
     http: String,
-    /// The API token or password for uploads, when the TCP port needs one
-    /// (default $KISEKI_TOKEN; a password is hashed before it is sent).
+    /// The monitor feed the Monitor tab shows (default: the --http
+    /// address, path /monitor/ws; `none`: no Monitor feed). It has its own
+    /// connection, opened the first time the tab is shown. The token, or
+    /// the default password, is sent to that host, in clear (ws:// has no
+    /// TLS; across a network use an SSH tunnel).
+    #[arg(long, value_name = "[ws://]HOST:PORT[/PATH]|none")]
+    monitor_url: Option<String>,
+    /// The API token or password for uploads and the monitor feed, when
+    /// the TCP port needs one (default $KISEKI_TOKEN; the monitor feed
+    /// then sends the default password; a password is hashed before it is
+    /// sent).
     /// It shows in the process list for as long as ks-tui runs: prefer
     /// --token-file or $KISEKI_TOKEN.
     #[arg(long, value_name = "TOKEN|PASSWORD", conflicts_with = "token_file")]
     token: Option<String>,
-    /// Read the API token or password for uploads from the first line of
-    /// FILE (preferred over --token).
+    /// Read the API token or password for uploads and the monitor feed
+    /// from the first line of FILE (preferred over --token). It goes to
+    /// the --monitor-url host too, in clear.
     #[arg(long, value_name = "FILE")]
     token_file: Option<PathBuf>,
 }
@@ -99,6 +110,24 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(code)
 }
 
+/// The Monitor tab's feed: `--monitor-url` (`none`: no feed), else the
+/// `--http` address at the feed's path.
+fn monitor_target(
+    url: Option<&str>,
+    http: &str,
+) -> Result<Option<kiseki_cli::monitor_cmd::Target>, Fail> {
+    use kiseki_cli::monitor_cmd::Target;
+    match url {
+        Some("none") => Ok(None),
+        Some(u) => Target::parse(u)
+            .map(Some)
+            .map_err(|e| Fail::usage(format!("--monitor-url {e}"))),
+        None => Target::parse(http)
+            .map(Some)
+            .map_err(|e| Fail::usage(format!("--http {e}"))),
+    }
+}
+
 fn real_main() -> Result<u8, Fail> {
     let args = match Args::try_parse() {
         Ok(a) => a,
@@ -131,6 +160,7 @@ fn real_main() -> Result<u8, Fail> {
         Some(p) => Some(kiseki_cli::client::token_file(p)?),
         None => args.token.clone(),
     };
+    let monitor = monitor_target(args.monitor_url.as_deref(), &args.http)?;
     let clock = kiseki_time::Clock::real();
     // The stop's own connection and thread, started before anything that
     // can block on the daemon (and nothing on them blocks: the connect
@@ -142,10 +172,17 @@ fn real_main() -> Result<u8, Fail> {
     let (tx, rx) = std::sync::mpsc::channel();
     let screen = Screen::new("", Theme::from_env(), args.tab.into());
     let mut app = RealApp::open(Box::new(rx), screen)?;
+    let credential = kiseki_api::credential_or_default_from_env(token.as_deref());
     app.port = kiseki_tui::upload::Port {
         addr: args.http.clone(),
         token,
     };
+    app.set_monitor(monitor.map(|target| kiseki_tui::feed::FeedConfig {
+        target,
+        // As `ks monitor`: a password hashed, the default password's when
+        // none is given (an empty value sends none).
+        credential,
+    }));
     kiseki_tui::input::spawn(&clock, Box::new(kiseki_tui::input::Crossterm), line, tx)
         .map_err(|e| Fail::failed(format!("input thread: {e}")))?;
     let app = Rc::new(RefCell::new(app));
@@ -169,4 +206,39 @@ fn real_main() -> Result<u8, Fail> {
         )));
     }
     Ok(code)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_url_defaults_to_the_http_address() {
+        let t = monitor_target(None, "127.0.0.1:7125").unwrap().unwrap();
+        assert_eq!(t.to_string(), "ws://127.0.0.1:7125/monitor/ws");
+        let t = monitor_target(Some("ws://h:1/x"), "127.0.0.1:7125")
+            .unwrap()
+            .unwrap();
+        assert_eq!(t.to_string(), "ws://h:1/x");
+        assert!(
+            monitor_target(Some("none"), "127.0.0.1:7125")
+                .unwrap()
+                .is_none()
+        );
+        for bad in ["nope", "wss://h:1"] {
+            let e = monitor_target(Some(bad), "h:1").unwrap_err();
+            assert_eq!(e.code, EXIT_USAGE, "{bad}");
+            assert!(e.msg.starts_with("--monitor-url"), "{}", e.msg);
+        }
+        assert_eq!(monitor_target(None, "nope").unwrap_err().code, EXIT_USAGE);
+    }
+
+    #[test]
+    fn the_flags_parse() {
+        let a = Args::try_parse_from(["ks-tui", "--monitor-url", "none"]).unwrap();
+        assert_eq!(a.monitor_url.as_deref(), Some("none"));
+        let a = Args::try_parse_from(["ks-tui"]).unwrap();
+        assert!(a.monitor_url.is_none());
+    }
 }

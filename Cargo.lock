@@ -1480,11 +1480,14 @@ dependencies = [
  "kiseki-cli",
  "kiseki-config",
  "kiseki-machine",
+ "kiseki-monitor",
  "kiseki-printer",
+ "kiseki-telemetry",
  "kiseki-term",
  "kiseki-time",
  "ratatui",
  "serde_json",
+ "tungstenite",
 ]
 
 [[package]]

@@ -786,7 +786,7 @@ pub fn main(args: &[String], out: &mut dyn Write) -> Res<u8> {
         .map(|_| EXIT_OK),
         Cmd::Console => crate::console::main(&sock()?),
         Cmd::Tui(a) => crate::tui::main(cli.socket.as_deref(), a),
-        Cmd::Monitor(m) => crate::monitor_cmd::main(m),
+        Cmd::Monitor(m) => crate::monitor_cmd::main(cli.socket.as_deref(), m),
         cmd => {
             let mut c = Conn::open(&sock()?)?;
             run(&mut c, cmd, out, false)

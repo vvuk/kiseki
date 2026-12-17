@@ -20,9 +20,6 @@ pub mod client;
 pub mod console;
 pub mod editor;
 pub mod monitor_cmd;
-pub mod monitor_tui;
-#[cfg(test)]
-mod monitor_tui_render_test;
 pub mod term;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

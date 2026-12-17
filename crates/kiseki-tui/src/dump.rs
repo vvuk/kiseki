@@ -1107,3 +1107,139 @@ pub fn stage3_variants(
     v.push(("models-halted".into(), s));
     Ok(v)
 }
+
+/// The Monitor tab (stage 4) over the recorded stream of a simulated
+/// print (`kiseki-monitor`'s sample): live, each panel zoomed, paused
+/// with the cursor, stale, connecting, refused, no monitor configured.
+pub fn stage4_variants(
+    dir: &Path,
+    theme: Theme,
+    now: Instant,
+) -> Result<Vec<(String, Screen)>, String> {
+    use crate::feed::Link;
+    use crate::monitor::MonAct;
+    let rec = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../kiseki-monitor/testdata/trident-sim-print.jsonl.gz");
+    let records = kiseki_monitor::recording::read_recording(&rec)
+        .map_err(|e| format!("{}: {e}", rec.display()))?;
+    let base = |link: Link, fed: bool, url: bool| -> Result<Screen, String> {
+        let mut s = dash(DashFixture::Printing, dir, theme, now)?;
+        s.tab = Tab::Monitor;
+        let m = &mut s.extra.mon;
+        m.url = url.then(|| "ws://127.0.0.1:8780/monitor/ws".to_string());
+        if fed {
+            // The hello, then the rest as live records.
+            for (i, r) in records.iter().enumerate() {
+                m.push(r.clone(), std::sync::Arc::from(r.to_line().as_str()), now);
+                if i == 0 {
+                    let end = kiseki_telemetry::Record::BacklogEnd;
+                    m.push(
+                        end.clone(),
+                        std::sync::Arc::from(end.to_line().as_str()),
+                        now,
+                    );
+                }
+            }
+        }
+        m.link = link;
+        // The session's printer is the feed's (the fixture's top bar is
+        // another printer's).
+        if let Some(h) = &m.hist.hello {
+            s.model.printer = h.printer.clone();
+        }
+        Ok(s)
+    };
+    let live = || base(Link::Live { since: now }, true, true);
+    let mut v = Vec::new();
+    v.push(("monitor-live".into(), live()?));
+    // The feed is another printer than the session's: said on every
+    // panel, with what the stop acts on.
+    let mut s = live()?;
+    s.model.printer = "ender3-skr-mini".into();
+    v.push(("monitor-other-printer".into(), s));
+    // A recording (`ks-printer replay`): never "live".
+    let mut s = live()?;
+    s.extra.mon.status = Some(kiseki_monitor::feed::MonitorStatus {
+        mode: "replay".into(),
+        status: "playing".into(),
+        ..Default::default()
+    });
+    v.push(("monitor-recording".into(), s));
+    // Another computer's feed with a token: said in the tab strip.
+    let mut s = live()?;
+    s.extra.mon.url = Some("ws://10.0.0.2:8780/monitor/ws".into());
+    s.extra.mon.cred = crate::monitor::Cred::Given;
+    v.push(("monitor-remote".into(), s));
+    // A reconnect whose backlog does not continue the history held.
+    let mut s = live()?;
+    s.extra.mon.reset_note = Some(
+        "feed reconnected: the feed's sequence went back, so the history held was cleared (it \
+         may have been another run)"
+            .into(),
+    );
+    if let Some(b) = s.board_mut() {
+        b.focus = 5;
+    }
+    v.push(("monitor-reconnected".into(), s));
+    v.push((
+        "monitor-waiting".into(),
+        base(Link::Live { since: now }, false, true)?,
+    ));
+    for (i, name) in ["queue", "speed", "segments", "heaters", "links", "events"]
+        .iter()
+        .enumerate()
+    {
+        let mut s = live()?;
+        if let Some(b) = s.board_mut() {
+            b.focus = i;
+            b.zoom = true;
+        }
+        v.push((format!("monitor-zoom-{name}"), s));
+    }
+    let mut s = live()?;
+    s.extra.mon.act(MonAct::Wider);
+    for _ in 0..12 {
+        s.extra.mon.act(MonAct::Back);
+    }
+    v.push(("monitor-paused-cursor".into(), s));
+    // Stale: the last record 7 s ago, the feed reconnecting.
+    let mut s = base(
+        Link::Retrying {
+            why: "127.0.0.1:8780: Connection refused (os error 111)".into(),
+            next: now + Duration::from_secs(2),
+        },
+        true,
+        true,
+    )?;
+    s.extra.mon.last_rx = now.checked_sub(Duration::from_secs(7));
+    v.push(("monitor-stale".into(), s));
+    v.push((
+        "monitor-connecting".into(),
+        base(
+            Link::Retrying {
+                why: "127.0.0.1:8780: Connection refused (os error 111)".into(),
+                next: now + Duration::from_secs(4),
+            },
+            false,
+            true,
+        )?,
+    ));
+    v.push((
+        "monitor-refused".into(),
+        base(
+            Link::Refused {
+                why: "401: the daemon refused the token or password: start ks-tui with \
+                      --token-file FILE (or KISEKI_TOKEN)"
+                    .into(),
+                next: now + Duration::from_secs(28),
+            },
+            false,
+            true,
+        )?,
+    ));
+    v.push((
+        "monitor-not-configured".into(),
+        base(Link::Connecting, false, false)?,
+    ));
+    Ok(v)
+}

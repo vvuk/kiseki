@@ -12,6 +12,10 @@ kiseki-cli = { path = "../kiseki-cli" }
 kiseki-api.workspace = true
 kiseki-time.workspace = true
 kiseki-term.workspace = true
+kiseki-monitor = { path = "../kiseki-monitor" }
+kiseki-telemetry.workspace = true
+# The same version and features as kiseki-cli.
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 clap.workspace = true
 serde_json.workspace = true
 # MIT. The same version as kiseki-cli (crossterm re-exported as

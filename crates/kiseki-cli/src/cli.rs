@@ -266,7 +266,7 @@ z) in one form. No argument: show it.",
     Console,
     /// Full-screen session: starts ks-tui (Ctrl-\ twice is the emergency stop).
     Tui(TuiArgs),
-    /// The telemetry monitor over the daemon's TCP port.
+    /// The telemetry monitor over the daemon's TCP port (on a terminal: ks-tui's Monitor tab).
     Monitor(MonitorArgs),
 }
 
@@ -451,13 +451,15 @@ pub enum EddyCmd {
 /// `monitor`.
 #[derive(Args, Debug, Clone, PartialEq)]
 pub struct MonitorArgs {
-    /// Plain text lines instead of the full-screen view.
+    /// Plain text lines instead of the full-screen view (the full-screen
+    /// view is ks-tui's Monitor tab, started on a terminal).
     #[arg(long)]
     pub plain: bool,
     /// Record the feed to FILE (gzip with .gz), for `ks-printer replay`.
     #[arg(long, value_name = "FILE[.gz]")]
     pub record: Option<PathBuf>,
-    /// The daemon (or replay) to watch.
+    /// The daemon (or replay) to watch. The token or the default password
+    /// is sent to it, in clear (ws:// has no TLS).
     #[arg(long, value_name = "[ws://]HOST:PORT[/PATH]", default_value = kiseki_api::DEFAULT_ADDR)]
     pub url: String,
     /// The API token or password (default: $KISEKI_TOKEN, else the default password "kiseki"; empty: none).
@@ -472,12 +474,19 @@ pub struct TuiArgs {
     /// default when not given).
     #[arg(long, value_name = "ADDR:PORT")]
     pub http: Option<String>,
-    /// The API token or password for uploads (default: $KISEKI_TOKEN). It
-    /// shows in the process list while ks-tui runs: prefer --token-file.
+    /// The monitor feed of the Monitor tab (ks-tui's default, the --http
+    /// address, when not given; `none`: no feed). The token or the default
+    /// password is sent to that host, in clear (ws:// has no TLS).
+    #[arg(long, value_name = "[ws://]HOST:PORT[/PATH]|none")]
+    pub monitor_url: Option<String>,
+    /// The API token or password for uploads and the monitor feed
+    /// (default: $KISEKI_TOKEN). Handed to ks-tui in its environment, not
+    /// its command line; --token-file keeps it off this one too.
     #[arg(long, value_name = "TOKEN|PASSWORD", conflicts_with = "token_file")]
     pub token: Option<String>,
-    /// Read the API token or password for uploads from the first line of
-    /// FILE.
+    /// Read the API token or password for uploads and the monitor feed
+    /// from the first line of FILE. It goes to the --monitor-url host too,
+    /// in clear.
     #[arg(long, value_name = "FILE")]
     pub token_file: Option<PathBuf>,
 }

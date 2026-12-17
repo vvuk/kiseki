@@ -5,8 +5,11 @@
 //! `ks tui`: starts `ks-tui` (crate `kiseki-tui`), the full-screen front
 //! end, in place of `ks` (docs/proposals/tui-proposal.md section 3.5). It
 //! is looked for next to `ks`, then on `PATH`; `--socket` is passed on
-//! when `ks` was given one, and `--http`, `--token`, `--token-file` when
-//! `ks tui` was.
+//! when `ks` was given one, and `--http`, `--monitor-url`, `--token-file`
+//! when `ks tui` was. A `--token` is handed over in the child's
+//! environment (`KISEKI_TOKEN`), never on its command line, where the
+//! process list would show it for as long as `ks-tui` runs. `ks monitor`
+//! on a terminal starts `ks-tui --tab monitor` the same way.
 
 use crate::cli::TuiArgs;
 use crate::client::{Fail, Res};
@@ -39,9 +42,20 @@ pub fn find(exe: Option<&Path>, path: Option<&OsStr>) -> Option<PathBuf> {
     })
 }
 
-/// The arguments `ks-tui` gets: `--socket` when `ks` was given one, and
-/// `--http`, `--token`, `--token-file` when `ks tui` was.
-pub fn args(sock: Option<&Path>, a: &TuiArgs) -> Vec<OsString> {
+/// How `ks-tui` is started: its arguments, and the credential put in its
+/// environment as [`kiseki_api::TOKEN_ENV`] (never an argument).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// The arguments.
+    pub args: Vec<OsString>,
+    /// `KISEKI_TOKEN` for the child (`None`: its own environment's).
+    pub token: Option<String>,
+}
+
+/// `ks tui`: `--socket` when `ks` was given one, and `--http`,
+/// `--monitor-url`, `--token-file` when `ks tui` was; `--token` goes in
+/// the environment.
+pub fn args(sock: Option<&Path>, a: &TuiArgs) -> Launch {
     let mut v: Vec<OsString> = Vec::new();
     if let Some(s) = sock {
         v.extend(["--socket".into(), s.as_os_str().to_owned()]);
@@ -49,13 +63,35 @@ pub fn args(sock: Option<&Path>, a: &TuiArgs) -> Vec<OsString> {
     if let Some(h) = &a.http {
         v.extend(["--http".into(), h.into()]);
     }
-    if let Some(t) = &a.token {
-        v.extend(["--token".into(), t.into()]);
+    if let Some(m) = &a.monitor_url {
+        v.extend(["--monitor-url".into(), m.into()]);
     }
     if let Some(f) = &a.token_file {
         v.extend(["--token-file".into(), f.as_os_str().to_owned()]);
     }
-    v
+    Launch {
+        args: v,
+        token: a.token.clone(),
+    }
+}
+
+/// `ks monitor` on a terminal: `ks-tui --tab monitor --monitor-url URL`,
+/// `--socket` when `ks` was given one; `--token` in the environment.
+pub fn monitor_args(sock: Option<&Path>, url: &str, token: Option<&str>) -> Launch {
+    let mut v: Vec<OsString> = Vec::new();
+    if let Some(s) = sock {
+        v.extend(["--socket".into(), s.as_os_str().to_owned()]);
+    }
+    v.extend([
+        "--tab".into(),
+        "monitor".into(),
+        "--monitor-url".into(),
+        url.into(),
+    ]);
+    Launch {
+        args: v,
+        token: token.map(str::to_string),
+    }
 }
 
 /// The `ks-tui` at `p` is this build's version: its `--version` says
@@ -92,22 +128,45 @@ pub fn check_version(p: &Path) -> Res {
 /// this process (exit 1 when it is not found, is of another version, or
 /// cannot start).
 pub fn main(sock: Option<&Path>, a: &TuiArgs) -> Res<u8> {
-    use std::os::unix::process::CommandExt as _;
     if !crate::console::editor_terminal() {
         return Err(Fail::usage(
             "tui: needs a terminal on stdin and stdout (and TERM other than dumb); \
              use `ks console` instead",
         ));
     }
+    exec(&args(sock, a), "")
+}
+
+/// Replace this process by `ks-tui` with `l` (returns only on failure;
+/// `hint` is added to the not-found error).
+pub fn exec(l: &Launch, hint: &str) -> Res<u8> {
+    let mut e = launch(l);
+    if e.msg == NOT_FOUND {
+        e.msg.push_str(hint);
+    }
+    Err(e)
+}
+
+/// Replace this process by `ks-tui` with `l`; returns only why it could
+/// not ([`NOT_FOUND`], another version, or the exec's error).
+pub fn launch(l: &Launch) -> Fail {
+    use std::os::unix::process::CommandExt as _;
     let exe = std::env::current_exe().ok();
     let path = std::env::var_os("PATH");
     let Some(p) = find(exe.as_deref(), path.as_deref()) else {
-        return Err(Fail::failed(NOT_FOUND));
+        return Fail::failed(NOT_FOUND);
     };
-    check_version(&p)?;
+    if let Err(e) = check_version(&p) {
+        return e;
+    }
+    let mut c = std::process::Command::new(&p);
+    c.args(&l.args);
+    if let Some(t) = &l.token {
+        c.env(kiseki_api::TOKEN_ENV, t);
+    }
     // Only returns on failure.
-    let e = std::process::Command::new(&p).args(args(sock, a)).exec();
-    Err(Fail::failed(format!("{}: {e}", p.display())))
+    let e = c.exec();
+    Fail::failed(format!("{}: {e}", p.display()))
 }
 
 #[cfg(test)]
@@ -183,9 +242,9 @@ mod tests {
     #[test]
     fn the_socket_is_passed_on_when_given() {
         let none = TuiArgs::default();
-        assert!(args(None, &none).is_empty());
+        assert_eq!(args(None, &none), Launch::default());
         assert_eq!(
-            args(Some(Path::new("/run/k.sock")), &none),
+            args(Some(Path::new("/run/k.sock")), &none).args,
             vec![OsString::from("--socket"), OsString::from("/run/k.sock")]
         );
     }
@@ -200,6 +259,8 @@ mod tests {
             "tui",
             "--http",
             "10.0.0.2:8780",
+            "--monitor-url",
+            "none",
             "--token-file",
             "/etc/k/token",
         ])
@@ -210,24 +271,75 @@ mod tests {
         };
         assert_eq!(
             args(None, &a),
-            ["--http", "10.0.0.2:8780", "--token-file", "/etc/k/token"]
+            Launch {
+                args: [
+                    "--http",
+                    "10.0.0.2:8780",
+                    "--monitor-url",
+                    "none",
+                    "--token-file",
+                    "/etc/k/token"
+                ]
                 .map(OsString::from)
-                .to_vec()
+                .to_vec(),
+                token: None,
+            }
         );
+        // A token goes in the child's environment, never its command
+        // line (the process list shows that).
         let a = TuiArgs {
             token: Some("t0k".into()),
             ..TuiArgs::default()
         };
-        assert_eq!(
-            args(Some(Path::new("/s")), &a),
-            ["--socket", "/s", "--token", "t0k"]
-                .map(OsString::from)
-                .to_vec()
-        );
+        let l = args(Some(Path::new("/s")), &a);
+        assert_eq!(l.args, ["--socket", "/s"].map(OsString::from).to_vec());
+        assert_eq!(l.token.as_deref(), Some("t0k"));
+        assert!(!l.args.iter().any(|x| x.to_string_lossy().contains("t0k")));
         // One credential only.
         assert!(
             crate::cli::Cli::try_parse_from(["ks", "tui", "--token", "a", "--token-file", "b"])
                 .is_err()
         );
+    }
+
+    /// `ks monitor` on a terminal starts the Monitor tab with the URL and
+    /// the socket; its token goes in the environment.
+    #[test]
+    fn monitor_launches_the_monitor_tab() {
+        let l = monitor_args(Some(Path::new("/s")), "h:1", Some("t0k"));
+        assert_eq!(
+            l.args,
+            ["--socket", "/s", "--tab", "monitor", "--monitor-url", "h:1"]
+                .map(OsString::from)
+                .to_vec()
+        );
+        assert_eq!(l.token.as_deref(), Some("t0k"));
+        let l = monitor_args(None, "ws://h:1/x", None);
+        assert_eq!(l.args[0], OsString::from("--tab"));
+        assert_eq!(l.token, None);
+    }
+
+    /// The child gets the token in its environment and not in its
+    /// arguments (a stand-in `ks-tui` prints both).
+    #[test]
+    fn the_child_sees_the_token_only_in_its_environment() {
+        let d = dir("env");
+        let p = d.join("show");
+        std::fs::write(
+            &p,
+            "#!/bin/sh\necho \"args=$*\"\necho \"env=$KISEKI_TOKEN\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let l = monitor_args(None, "h:1", Some("s3cret"));
+        let mut c = std::process::Command::new(&p);
+        c.args(&l.args);
+        if let Some(t) = &l.token {
+            c.env(kiseki_api::TOKEN_ENV, t);
+        }
+        let o = String::from_utf8(c.output().unwrap().stdout).unwrap();
+        assert!(o.contains("args=--tab monitor --monitor-url h:1\n"), "{o}");
+        assert!(o.contains("env=s3cret\n"), "{o}");
+        let _ = std::fs::remove_dir_all(d);
     }
 }

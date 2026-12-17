@@ -343,6 +343,8 @@ struct Session {
     reachable: Arc<AtomicBool>,
     tab: Tab,
     port: Option<crate::upload::Port>,
+    /// The Monitor tab's feed: its connector and where it points.
+    feed: Option<(crate::feed::Connector, crate::feed::FeedConfig)>,
 }
 
 impl Session {
@@ -355,6 +357,7 @@ impl Session {
             reachable: Arc::new(AtomicBool::new(true)),
             tab: Tab::Console,
             port: None,
+            feed: None,
         }
     }
 
@@ -411,6 +414,10 @@ impl Rig {
             addr: String::new(),
             token: None,
         });
+        if let Some((c, cfg)) = s.feed {
+            app.feed_connector = c;
+            app.set_monitor(Some(cfg));
+        }
         let app = Rc::new(RefCell::new(app));
         Started {
             app,
@@ -614,6 +621,58 @@ fn two_presses_halt_the_machine_while_a_line_runs() {
     assert!(log.contains("STOP sent (Ctrl-\\ twice)"), "{log}");
     assert!(log.contains("STOP sent: halted"), "{log}");
     assert!(!o.app.borrow().screen.ed.line().contains('4'));
+}
+
+/// Stage 4: on the Monitor tab with its feed stalled (a server that takes
+/// the connection and never answers, then one that answers and goes
+/// silent), the stop still halts the machine at the second press, and
+/// the keys and quit work.
+#[test]
+fn the_stop_halts_with_the_monitor_feed_stalled() {
+    let r = Rig::up(23);
+    let seen = Arc::new(crate::tests_feed::Seen::default());
+    // Holds every connection open and silent.
+    let stall: Arc<dyn Fn(crate::tests_feed::End) + Send + Sync> = Arc::new(|mut e| {
+        use std::io::Read as _;
+        let mut b = [0u8; 4096];
+        while matches!(e.read(&mut b), Ok(n) if n > 0) {}
+    });
+    let mut keys = colon(0, "enable");
+    keys.extend(colon(100, "G4 S600"));
+    keys.push((3_000, stop_key()));
+    keys.push((3_300, stop_key()));
+    keys.push(at(4_000, KeyCode::Char(' ')));
+    keys.extend(colon(8_000, "quit"));
+    let mut s = Session::new((140, 42), keys, &[3_350, 6_000]);
+    s.tab = Tab::Monitor;
+    s.feed = Some((
+        crate::tests_feed::mem(&r.clock, stall, seen.clone()),
+        crate::feed::FeedConfig {
+            target: kiseki_cli::monitor_cmd::Target::parse("printer.local:8780").unwrap(),
+            credential: Some("tok".into()),
+        },
+    ));
+    let o = r.tui(s);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Faulted);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    let got = o.got.borrow();
+    let sent_at = got
+        .iter()
+        .find(|(_, m)| matches!(m, ToMain::Stop(StopNote::Sent { .. })))
+        .unwrap()
+        .0;
+    assert!(sent_at < Duration::from_millis(3_400), "{sent_at:?}");
+    drop(got);
+    assert!(seen.conns.load(Ordering::SeqCst) >= 1);
+    // The tab drew the stalled feed and the halt.
+    assert!(o.shots[0].contains("STOP sent"), "{}", o.shots[0]);
+    assert!(
+        o.shots[1].contains("Connecting to ws://printer.local:8780/monitor/ws"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(o.shots[1].contains("● HALTED "), "{}", o.shots[1]);
 }
 
 #[test]

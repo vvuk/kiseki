@@ -102,6 +102,20 @@ impl Dash {
                 arr(&[1, 1], &[&[(0, 5), (3, 2)], &[(1, 5), (2, 3)]]),
                 arr(&[1, 1], &[&[(0, 5), (3, 3)], &[(1, 5), (2, 3)]]),
             ),
+            Tab::Monitor => (
+                crate::monitor::monitor_tab(),
+                vec![],
+                // Queue health and Toolhead speed left; Segment queues and
+                // Heaters in the middle; Links and clocks and Events right.
+                arr(
+                    &[5, 4, 4],
+                    &[&[(0, 1), (1, 1)], &[(2, 1), (3, 1)], &[(4, 1), (5, 1)]],
+                ),
+                arr(
+                    &[1, 1],
+                    &[&[(0, 1), (1, 1), (3, 1)], &[(2, 1), (4, 1), (5, 1)]],
+                ),
+            ),
             Tab::Dashboard => (
                 panels::dashboard(),
                 vec![],
@@ -403,7 +417,9 @@ fn draw_panel(
         ..inner
     };
     p.draw(buf, content, cx, view);
-    if cx.stale {
+    // A Monitor panel dims its own stale data (the feed's, not the
+    // session's).
+    if cx.stale && !id.monitor() {
         buf.set_style(content, th.dim());
     }
     let low = Rect::new(inner.x, inner.bottom() - bottom, inner.width, bottom);
