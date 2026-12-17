@@ -20,7 +20,7 @@ You build one piece of work for Kiseki and hand it over finished: implemented, t
 
 ## Hand-over
 
-Write the handoff note the brief names: what is built and how it is structured, deviations from the brief or proposal, choices for the user, test list, exact check results, what is untested, what remains, commit ids. Reply with a short summary in that shape.
+Write the handoff note the brief names: what is built and how it is structured, deviations from the brief or proposal, choices for the user, the commits' `breaking:` lines (`AGENTS.md` "Breaking changes"), test list, exact check results, what is untested, what remains, commit ids. Reply with a short summary in that shape, the `breaking:` lines included.
 
 ## Rules for every Kiseki agent
 

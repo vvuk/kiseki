@@ -192,6 +192,12 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
   hardware. No file inventory, no check results, no `;`-joined titles.
   `jj commit -m "<title>" -m "<body>"`; when a squash changes what a commit
   does, `jj describe -r <c>`.
+- **Breaking changes.** A commit that breaks something a user has (a
+  printer config, a board file, saved data, CLI commands, flags or output
+  people script against, the daemon or Moonraker API, a reflash forced
+  by a host/device mismatch) carries one body line per break, at column
+  0, in the form `breaking: <what changed>; <what to do>`, on one line
+  even past 72 columns.
 
 **Checks**
 
