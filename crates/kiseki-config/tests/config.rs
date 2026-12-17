@@ -6099,3 +6099,76 @@ fn depends_on_in_printer_configs() {
         c.warnings
     );
 }
+
+/// A UART link's `baud=`: the default, a set rate, and what is refused
+/// (`bitrate=` on a UART link, `baud=` on USB and CAN, a rate out of range).
+#[test]
+fn uart_link_baud() {
+    let c =
+        PrinterConfig::load(root().join("configs/printers/sovol-sv06-ace.kdl"), &opts()).unwrap();
+    let main = c.devices.iter().find(|d| d.name == "main").unwrap();
+    assert_eq!(main.link.kind, kiseki_config::LinkClass::Uart);
+    assert_eq!(main.uart_baud, Some(250_000));
+    assert_eq!(main.can_bitrate, None);
+    let tool = c.devices.iter().find(|d| d.name == "toolhead").unwrap();
+    assert_eq!(tool.uart_baud, None);
+    let link = r#"link "uart" path="/dev/ttyS1" id="sv06-main""#;
+    let t = sv06_text().replace(
+        link,
+        r#"link "uart" path="/dev/ttyS1" id="sv06-main" baud=1000000"#,
+    );
+    let c = load("uart-1m", &[("printer.kdl", &t)]).unwrap();
+    let main = c.devices.iter().find(|d| d.name == "main").unwrap();
+    assert_eq!(main.uart_baud, Some(1_000_000));
+    for (test, node, msg) in [
+        (
+            "uart-bitrate",
+            r#"link "uart" path="/dev/ttyS1" bitrate=250000"#,
+            "it takes no `bitrate=`",
+        ),
+        (
+            "uart-slow",
+            r#"link "uart" path="/dev/ttyS1" baud=1200"#,
+            "`baud=1200` is outside 57600 to 12000000",
+        ),
+        // 38 400 baud: a 512-byte request and its reply take 153 ms of the
+        // 500 ms request timeout on the wire, more than the quarter allowed.
+        (
+            "uart-38400",
+            r#"link "uart" path="/dev/ttyS1" baud=38400"#,
+            "`baud=38400` is outside 57600 to 12000000",
+        ),
+    ] {
+        let e = sv06_errors(test, |t| t.replace(link, node));
+        assert!(has(&e, msg), "{test}: {e:?}");
+    }
+    let e = sv06_errors("usb-baud", |t| {
+        t.replace(
+            r#"link "usb" id="sv06-toolhead""#,
+            r#"link "usb" id="sv06-toolhead" baud=250000"#,
+        )
+    });
+    assert!(has(&e, "is not a UART link: it takes no `baud=`"), "{e:?}");
+}
+
+/// `host-loss-timeout "off"` on a UART device loads, with a warning: a
+/// restarted daemon would meet the old session (nothing on a UART ends it).
+#[test]
+fn uart_device_without_a_host_loss_timeout_warns() {
+    let link = r#"link "uart" path="/dev/ttyS1" id="sv06-main""#;
+    let t = sv06_text().replace(link, &format!("{link}\n    host-loss-timeout \"off\""));
+    let c = load("uart-off", &[("printer.kdl", &t)]).unwrap();
+    assert!(
+        c.warnings.iter().any(|w| w
+            .to_string()
+            .contains("`host-loss-timeout \"off\"` on a UART link")),
+        "{:?}",
+        c.warnings
+    );
+    let c = load("uart-5", &[("printer.kdl", &sv06_text())]).unwrap();
+    assert!(
+        !c.warnings
+            .iter()
+            .any(|w| w.to_string().contains("on a UART link"))
+    );
+}

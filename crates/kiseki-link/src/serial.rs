@@ -148,12 +148,24 @@ impl SerialLink {
     /// between is closed without a byte written and the claim retried).
     /// The link holds the claim until both halves are dropped.
     pub fn open(path: &str) -> Result<Self, SerialLinkError> {
+        Self::open_at(path, DEFAULT_BAUD)
+    }
+
+    /// [`SerialLink::open`] at `baud`: a UART link runs at the rate its
+    /// firmware was built with (the printer config's `baud=`); 8 data
+    /// bits, no parity, one stop bit, no flow control. Never 1200 on a
+    /// USB device (the bootloader touch, see [`DEFAULT_BAUD`]).
+    pub fn open_at(path: &str, baud: u32) -> Result<Self, SerialLinkError> {
         let (owner, port) = crate::owner::claim_and_open(
             path,
             &crate::owner::lock_dir(),
             &crate::owner::identity_roots(),
             |p| -> Result<_, SerialLinkError> {
-                let port = serialport::new(p, DEFAULT_BAUD)
+                let port = serialport::new(p, baud)
+                    .data_bits(serialport::DataBits::Eight)
+                    .parity(serialport::Parity::None)
+                    .stop_bits(serialport::StopBits::One)
+                    .flow_control(serialport::FlowControl::None)
                     .timeout(Duration::from_millis(10))
                     .open_native()?;
                 let key = crate::owner::NodeKey::of_fd(port.as_raw_fd())?;
@@ -164,6 +176,13 @@ impl SerialLink {
         l.tx._owner = owner.clone();
         l.rx._owner = owner;
         Ok(l)
+    }
+
+    /// The rate the port's driver reports it runs at (termios read back
+    /// after the open: a UART driver that rounds its divisor may report
+    /// the rate it set); `None` if it cannot be read.
+    pub fn baud_rate(&self) -> Option<u32> {
+        self.rx.port.baud_rate().ok()
     }
 
     /// Use an already open port (e.g. one side of a pty pair). Discards
@@ -412,6 +431,31 @@ mod tests {
             None
         );
         assert!(a.send(&vec![1; SERIAL_MTU + 1]).is_err());
+    }
+
+    /// A UART device's port opens at the link's baud rate (a pty takes
+    /// any rate; the line settings are read back from the open port).
+    #[test]
+    fn open_at_sets_the_baud_rate() {
+        let (m, s) = serialport::TTYPort::pair().unwrap();
+        let path = s.name().unwrap();
+        drop(s);
+        let mut a = SerialLink::new(m).unwrap();
+        let mut b = SerialLink::open_at(&path, 250_000).unwrap();
+        assert_eq!(b.rx.port.baud_rate().unwrap(), 250_000);
+        assert_eq!(b.baud_rate(), Some(250_000));
+        assert_eq!(b.rx.port.parity().unwrap(), serialport::Parity::None);
+        assert_eq!(
+            b.rx.port.flow_control().unwrap(),
+            serialport::FlowControl::None
+        );
+        a.send(b"at 250000").unwrap();
+        let mut buf = [0u8; 64];
+        let n = b
+            .recv_timeout(&mut buf, Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..n], b"at 250000");
     }
 
     #[test]

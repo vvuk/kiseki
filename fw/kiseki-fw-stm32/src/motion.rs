@@ -281,7 +281,9 @@ pub fn link_ready(site: crate::sites::Site) -> bool {
 /// raised its records), then clear [`TX`] and start a new session
 /// (`outbox::end_session`): nothing of the old session reaches the new
 /// one. A busy wait of two motion ticks (bounded at 2 ms by TIM2: the
-/// interrupt tripped or locked out still runs its intake).
+/// interrupt tripped or locked out still runs its intake). Not used on the
+/// UART link, which has no session end (`uart_link.rs`).
+#[cfg_attr(link_uart, allow(dead_code))]
 pub fn end_session(site: crate::sites::Site, f: impl FnOnce(&mut LinkSide)) {
     let _ = with_link_at(site, f);
     end_session_wait(site);
@@ -289,6 +291,7 @@ pub fn end_session(site: crate::sites::Site, f: impl FnOnce(&mut LinkSide)) {
 
 /// [`end_session`] after `f`: the bounded wait, then the new session.
 #[inline(never)]
+#[cfg_attr(link_uart, allow(dead_code))]
 fn end_session_wait(site: crate::sites::Site) {
     let t0 = crate::hal::TickTimer::now_raw();
     let n0 = crate::status::MOTION_TICKS.load(Ordering::Relaxed);

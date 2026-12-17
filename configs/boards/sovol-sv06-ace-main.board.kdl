@@ -21,10 +21,10 @@
 // here is the datasheet's USART0 ([DS] Table 2-7, p. 46).
 //
 // What the firmware does with this board today: nothing. The GD32F425 is built as part of the
-// STM32F4 family (fw/kiseki-fw-stm32/src/chip/f4.rs, with embassy's STM32F407), but the STM32
-// firmware has no UART host link and builds no driver single-wire lines on the F4, so this board's
-// image does not build; `cargo fw` refuses it on its drivers. The printer config runs on the
-// simulator only.
+// STM32F4 family (fw/kiseki-fw-stm32/src/chip/f4.rs, with embassy's STM32F407) with its UART
+// host link (fw/README.md "UART link"), but the F4 builds no driver single-wire lines, so this
+// board's image does not build; `cargo fw` refuses it on its drivers. The printer config runs on
+// the simulator only.
 //
 // GD32F425 against the STM32F407 the firmware is built for ([UM] GD32F4xx User Manual Rev 2.8;
 // fw/README.md "STM32F4 and GD32F425" has the full list): the same register maps for what the
@@ -68,8 +68,8 @@ mcu "GD32F425RE" {
 // [OWNER]: the host's /dev/ttyS1 on PA9 (TX) / PA10 (RX). PA9 and PA10 are USART0_TX and
 // USART0_RX in GigaDevice's numbering, AF7 ([DS] Table 2-7, p. 46): STM32F407 USART1. They are
 // also the pins of the chip's ROM bootloader's UART ([DS] section 3.4, p. 55). The baud rate is
-// not a board-file fact: 250 000 is what Katapult and the stock firmware run [OWNER]; the
-// firmware has no UART link yet (K-904).
+// not a board-file fact: the printer config's `link "uart" baud=`, default 250 000, what Katapult
+// and the stock firmware run [OWNER].
 link "uart" {
     uart "USART1" tx="PA9" rx="PA10"
 }

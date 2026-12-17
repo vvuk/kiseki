@@ -46,15 +46,16 @@ the next target. Its config runs on the simulator and its images build.
 | BTT Manta M8P V2.0 | STM32H723 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32H723 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
-| Sovol SV06 ACE main board | GD32F425 | UART | board file only |
+| Sovol SV06 ACE main board | GD32F425 | UART | UART link built with the drivers inert (test image); the board's image does not build |
 | Sovol SV06 ACE toolhead | STM32F103xE | USB | board file only |
 | BTT SKR Pico V1.0 | RP2040 | USB | board file only |
 
 The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. No firmware builds for them yet. The main board's
-GD32F425 is built as part of the STM32F4 family, but its UART host link
-and its drivers' single-wire lines are not built for the F4; the
-toolhead's STM32F103xE has no build. The SKR Pico has a board file, its
+GD32F425 is built as part of the STM32F4 family with its UART host link,
+but its drivers' single-wire lines are not built for the F4, so only a test
+image with the drivers inert builds; the toolhead's STM32F103xE has no
+build. The SKR Pico has a board file, its
 RP2040 build options and a simulated printer
 (`configs/sim/cartesian-skr-pico.kdl`); its firmware build is refused
 until the RP2040 image drives motors, heaters and fans
@@ -72,6 +73,7 @@ Image sizes and their budgets are in "Size" in
 | CAN link on the STM32F103 | tested | [chapter 3](03-wire-protocol.md) |
 | CAN link on the STM32G0 (EBB36) | built | [chapter 3](03-wire-protocol.md) |
 | USB link on the STM32F103 | built; no board uses it yet | `fw/README.md` |
+| UART link on the STM32F4 (SV06 ACE main board) | built | `fw/README.md` "UART link" |
 | CAN bridge in a main board, STM32H750 | tested | `docs/gs-usb-interface.md` |
 | CAN bridge in a main board, STM32H723 | built | `docs/gs-usb-interface.md` |
 | `burst` step output | tested | [chapter 6](06-step-output-and-drivers.md) |
@@ -238,6 +240,8 @@ the complete list under the label `bug`.
 | K-597 | On the H750 the clock recovery system never locks to USB start-of-frame. |
 | K-952 | The STM32F4 builds no driver single-wire lines, so the SV06 ACE main board's drivers have no register access. |
 | K-953 | The STM32F4 has no CAN link (bxCAN); the Octopus V1.1 F4 runs on USB only. |
+| K-991, K-992 | The UART host link is built for the STM32F4 only, and `ks-fw flash` cannot flash through Katapult over it (a debug probe only). |
+| K-994 | A UART has no session signal: each start, reload or reconnect of `ks-printer` waits the UART board's host-loss timeout plus 2 s (7 s by default) before bring-up, and with `host-loss-timeout "off"` a new host meets the old session. |
 | K-954 | The STM32F4 does not measure its crystal; a wrong `hse-hz` shows only as a wrong tick rate. |
 | K-74, K-76, K-120 | The H723 has no CAN device link, no eddy probe bus and no addressable-LED driver. |
 | K-77 | A device has at most 4 heaters, 4 thermistors, and 4 PWM outputs that its fans and single-colour LEDs share (`MAX_WIRE_HEATERS`, `MAX_WIRE_ADC`, `MAX_PWM_OUTPUTS`). |

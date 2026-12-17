@@ -157,6 +157,16 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             format!("bitrate= of {link_node} (default 1000000)"),
         );
     }
+    if let Some(baud) = d.uart_baud {
+        out.set(
+            OptionKey::UartBaud,
+            baud.to_string(),
+            format!(
+                "baud= of {link_node} (default {})",
+                kiseki_board::build_options::UART_BAUD_DEFAULT
+            ),
+        );
+    }
 
     // CAN bridge: the board's CAN link as a
     // gs_usb interface beside the USB link. No bit rate: the OS sets it.

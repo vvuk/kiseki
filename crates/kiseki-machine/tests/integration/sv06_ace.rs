@@ -445,3 +445,94 @@ fn sv06_ace_z_tilt_on_a_bed_that_is_not_flat_says_so() {
     drop(m);
     sim.stop();
 }
+
+/// A daemon killed and started again on a UART device (no session signal
+/// on a UART): the new host stays silent on the port for the quiet period
+/// (`devices::wait_out_uart_hosts`, what `open_links_with` runs after
+/// opening the ports), so it meets a device whose old session the
+/// host-loss timer ended: drivers released, the `HostLost` fault latched
+/// and reported at the new bring-up. Without the wait, a host starting at
+/// once would meet the old session still running (drivers enabled).
+#[test]
+fn a_restarted_host_waits_out_the_old_session_on_the_uart_device() {
+    use kiseki_machine::sim::Reattach;
+    use std::time::Duration;
+    let cfg = sv06();
+    let main = cfg.devices.iter().position(|d| d.name == "main").unwrap();
+    assert_eq!(cfg.devices[main].link.kind, kiseki_config::LinkClass::Uart);
+    let (sim, links) = SimPrinter::spawn(&cfg, &sim_opts([60.0, 80.0, 20.0])).unwrap();
+    let mut ports: Vec<Reattach> = links
+        .into_iter()
+        .map(|l| Reattach::new(l).expect("a virtual link"))
+        .collect();
+    let links = ports.iter_mut().map(Reattach::link).collect();
+    let m = Machine::start(cfg.clone(), links, MachineOptions::default()).unwrap();
+    m.enable().unwrap();
+    let on = |sim: &SimPrinter| sim.device(main).outputs().enabled.iter().any(|e| *e);
+    assert!(on(&sim), "the old session energised the motors");
+    // `kill -9`: the links die with the process, nothing is made safe.
+    for p in &ports {
+        p.sever();
+    }
+    let clk = sim.clock().clone();
+    let _ = clk.spawn_daemon("killed-host", move || drop(m));
+    // The restarted daemon opens the ports a second later. Had it started
+    // its bring-up now, the old session would still be running.
+    clk.sleep(Duration::from_secs(1));
+    assert!(
+        on(&sim),
+        "the old session is still up a second after the kill"
+    );
+    let quiet = kiseki_machine::devices::uart_quiet_period(&cfg, None).unwrap();
+    assert_eq!(quiet, Duration::from_secs(7));
+    let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let s2 = said.clone();
+    let progress = kiseki_host::can_discovery::Progress::new(move |m| {
+        *s2.lock().unwrap() = m.to_string();
+    });
+    let waited = kiseki_machine::devices::wait_out_uart_hosts(&cfg, None, &clk, Some(&progress));
+    assert_eq!(waited, quiet);
+    assert!(
+        said.lock().unwrap().contains("UART device `main`"),
+        "{said:?}"
+    );
+    assert!(!on(&sim), "the old session ended within the quiet period");
+    // The new bring-up finds the old session's end as a held `HostLost`.
+    let links = ports.iter_mut().map(Reattach::link).collect();
+    let mut held = Vec::new();
+    let m = Machine::start_with(cfg.clone(), links, MachineOptions::default(), &mut |f| {
+        held.push(f.clone())
+    })
+    .unwrap();
+    assert!(
+        held.iter()
+            .any(|f| f.device == "main" && f.fault.code == kiseki_proto::FaultCode::HostLost),
+        "{held:?}"
+    );
+    drop(m);
+    sim.stop();
+}
+
+/// The quiet period covers the longest host-loss timeout the UART devices
+/// may run: the previous session's (a reload), this config's, at least the
+/// default; plus 2 s. No UART device, no wait.
+#[test]
+fn the_uart_quiet_period_covers_the_previous_sessions_timeout() {
+    use kiseki_machine::devices::{longest_uart_host_loss, uart_quiet_period};
+    use std::time::Duration;
+    let s = Duration::from_secs;
+    let cfg = sv06();
+    assert_eq!(longest_uart_host_loss(&cfg), Some(s(5)));
+    assert_eq!(uart_quiet_period(&cfg, None), Some(s(7)));
+    assert_eq!(uart_quiet_period(&cfg, Some(s(10))), Some(s(12)));
+    let long = sv06_with("uart-loss-12", |t| {
+        t.replace(
+            r#"link "uart" path="/dev/ttyS1" id="sv06-main""#,
+            "link \"uart\" path=\"/dev/ttyS1\" id=\"sv06-main\"\n    host-loss-timeout 12",
+        )
+    });
+    assert_eq!(longest_uart_host_loss(&long), Some(s(12)));
+    assert_eq!(uart_quiet_period(&long, Some(s(3))), Some(s(14)));
+    let usb = config("corexy-4z-ebb36.kdl");
+    assert_eq!(uart_quiet_period(&usb, Some(s(10))), None);
+}

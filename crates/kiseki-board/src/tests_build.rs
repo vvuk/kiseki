@@ -682,6 +682,7 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
         (HardwarePwm, "on"),
         (CanBitrate, "1000000"),
         (CanBitrate, "01000000"),
+        (UartBaud, "250000"),
         (HeatWithoutWatchdog, "0"),
         (I2cBus, "off"),
         (SpiBus, "off"),
@@ -702,6 +703,7 @@ fn shaping_text_equates_context_free_defaults_with_unset() {
         (StepOutput, "precise-interrupt"),
         (HardwarePwm, "off"),
         (CanBitrate, "500000"),
+        (UartBaud, "1000000"),
         (HeatWithoutWatchdog, "1"),
     ] {
         assert_ne!(text_of(&[(k, v)]), "", "{k:?} {v}");

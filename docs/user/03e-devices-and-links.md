@@ -36,6 +36,7 @@ optional.
 | `link "usb" id="<device id>"` | USB, found by its device id |
 | `link "usb" path="/dev/serial/by-id/..."` | a serial port, by its path |
 | `link "can" interface="can0" id="<device id>"` | CAN, through a Linux SocketCAN interface, found by its device id |
+| `link "uart" path="/dev/ttyS1" baud=250000` | a serial line from the host's own UART to the board (a printer with a Linux host on board, such as the Sovol SV06 ACE) |
 | `link "usb" sim=#true` | a simulated device |
 
 The board file lists the links a board has, and the firmware for a
@@ -44,6 +45,24 @@ interface on the host. That is a USB CAN adapter, or a mainboard that
 carries the bus; see
 [A mainboard as the CAN adapter](03j-can-adapter.md). A CAN link also
 takes `bitrate=`, which must be the rate the interface is set to.
+
+A UART link needs `path=`: a UART cannot be searched for. `baud=` is its
+rate, 57600 to 12000000, default 250000. The firmware is built with that
+rate, so after changing `baud=` build and flash the board again; a board
+that runs another rate does not answer, and the error says so. The host
+checks the rate its serial port reports and refuses one more than 2 %
+off. Rates the board's clock divides exactly are best (250000, 500000,
+1000000, 1500000 on the SV06 ACE); the firmware build refuses a rate it
+misses by more than 1 %.
+
+A UART tells the board nothing when the host stops or starts. So each
+time `ks-printer` starts on a UART board, and at each config reload, it
+first waits without a word to the board for the board's host-loss
+timeout plus 2 s (7 s by default) before bringing it up. A board whose
+previous host died, crashed or was restarted has then stopped and
+released its motors and turned its heaters off, and the new session
+starts from that state. With `host-loss-timeout "off"` the board never
+ends the old session itself, and this wait does not help.
 
 ## Device ids
 

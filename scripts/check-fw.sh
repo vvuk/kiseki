@@ -158,6 +158,17 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
         env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/g0-precise-dma.options.kdl" DEFMT_LOG=info \
         cargo build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi \
         --features stm32g0b1re
+    # The UART host link on the STM32G0 (built for the F4 only so far).
+    expect_refusal 'the UART link is built for the STM32F4 family only so far' \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/g0-uart-link.options.kdl" DEFMT_LOG=info \
+        cargo build --profile release -p kiseki-fw-stm32 --target thumbv6m-none-eabi \
+        --features stm32g0b1re
+    # A UART baud rate on a USB link (only a hand-written options file can
+    # carry one there).
+    expect_refusal 'is not a UART link (only a UART link has a baud rate)' \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f4-usb-uart-baud.options.kdl" DEFMT_LOG=info \
+        cargo build --profile release -p kiseki-fw-stm32 --target thumbv7em-none-eabihf \
+        --features stm32f446ze
     # precise-ring on the STM32F103 (K-736, K-774: G0 and H7 only):
     # refused by build.rs as by the plan.
     expect_refusal 'step-output "precise-ring" is built for the STM32G0 and the STM32H7 only' \

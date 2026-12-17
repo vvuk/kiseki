@@ -8,7 +8,8 @@
 //! TIM2, the board's steppers and exposed output pins, the motion interrupt
 //! (SysTick, `motion.rs`) and the board's link chosen at build time
 //! (`link`): USB as a CDC-ACM serial device carrying the Kiseki
-//! stream framing (`usb_link.rs`), or CAN, the FDCAN in classic mode or
+//! stream framing (`usb_link.rs`), a USART carrying the same framing
+//! (`uart_link.rs`, F4 only), or CAN, the FDCAN in classic mode or
 //! the F1's bxCAN carrying the Kiseki CAN framing and discovery
 //! (`can_link.rs`); only the
 //! chosen link is compiled in. A supervisor task
@@ -99,6 +100,8 @@ mod step_events;
 /// `motion.rs` and `chip/g0.rs`.
 #[cfg(step_precise_interrupt)]
 use step_events as step_irq;
+#[cfg(link_uart)]
+mod uart_link;
 #[cfg(link_usb)]
 mod usb_link;
 
@@ -148,6 +151,12 @@ mod link {
     pub const KIND: kiseki_proto::LinkKind = kiseki_proto::LinkKind::Can;
     pub const MAX_MESSAGE: usize = crate::can_link::MAX_MESSAGE;
     pub use crate::can_link::session_open;
+}
+#[cfg(link_uart)]
+mod link {
+    pub const KIND: kiseki_proto::LinkKind = kiseki_proto::LinkKind::Uart;
+    pub const MAX_MESSAGE: usize = crate::uart_link::MAX_MESSAGE;
+    pub use crate::uart_link::session_open;
 }
 
 /// Run `f`, a part of the synchronous boot, in a frame of its own: not
@@ -630,6 +639,16 @@ async fn main(_spawner: Spawner) {
             #[cfg(can_bxcan)]
             let can = embassy_stm32::can::Can::new(periph, rx_pin, tx_pin, board::CanIrqs);
             can_link::run(can, &port)
+        };
+        // UART (F4): a USART with DMA; every boot check leaves it runnable
+        // (on the crystal-free fallback tree its baud rate is only as good
+        // as the HSI: fw/README.md "UART link").
+        #[cfg(link_uart)]
+        let link_task = {
+            // The device id goes out in identify only (no USB serial number).
+            let _ = device_id;
+            let (periph, rx_pin, tx_pin, tx_dma, rx_dma) = board::uart_link_parts!(p);
+            uart_link::run(periph, rx_pin, tx_pin, tx_dma, rx_dma)
         };
 
         // Watchdog feed, status LED patterns, reboot into the bootloader after

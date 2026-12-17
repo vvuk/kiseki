@@ -194,7 +194,7 @@ with its config node, default and values.
 
 | group | options |
 |---|---|
-| the device instance | `board`, `link` (`usb` or `can`; one link per image), `bootloader` (`none` or `<kind>@<offset>`), `flash-kib`, `can-bitrate`, `can-bridge`, `device-id`, `device-id-suffix` |
+| the device instance | `board`, `link` (`usb`, `can` or `uart`; one link per image), `bootloader` (`none` or `<kind>@<offset>`), `flash-kib`, `can-bitrate`, `uart-baud`, `can-bridge`, `device-id`, `device-id-suffix` |
 | what the image drives | `i2c-bus`, `spi-bus`, `accelerometer`, `socket-modules`, `comm-pin-idle`, `unused-motors`, `motor-groups`, `spare-pins`, `status-pin`, `neopixel`, `hardware-pwm` |
 | how it runs | `step-output` (`burst`, `precise-interrupt`, `precise-ring`, `precise-dma`), `tick-in-ram`, `watchdog`, `heat-without-watchdog`, `log` |
 | bench and test images only, set with `--set` | `test-pwm-outputs`, `test-neopixel`, `boot-marker`, `step-mirror`, `steps-per-tick-limit`, `allow-placeholder`, `opt-level`, `size-budget-pct` |
@@ -205,6 +205,8 @@ A few rules are worth knowing when you add or change an option:
   config uses (not in board mode).
 * `can-bitrate` must be met exactly by the CAN bit timing derived at build
   time (`kiseki_fw_support::can_timing`), or the build fails.
+* `uart-baud` must be met within 1 % by the UART link's USART clock
+  (`kiseki_fw_support::uart_link::check_baud`), or the build fails.
 * `log` defaults to off on boards with 128 KiB of flash or less and on
   above. `DEFMT_LOG` must match, and the build checks it.
 * `socket-modules` gives, with the board file, the per-motor driver table

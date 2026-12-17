@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The UART host link on the GD32F425 (the Sovol SV06 ACE main board,
+// USART1 on PA9/PA10, 250 000 baud). Its four drivers are kept inert: the
+// F4 builds no driver single-wire lines yet, and the board has nothing
+// else to drive them.
+test-build board="sovol-sv06-ace-main" {
+    clippy
+}
+link "uart"
+firmware { unused-motors "X" "Y" "Z" "Z1"; }

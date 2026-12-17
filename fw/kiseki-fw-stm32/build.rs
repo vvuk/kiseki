@@ -789,8 +789,19 @@ fn main() {
     // Link pins and the link cfg (`link_usb` / `link_can`).
     println!("cargo::rustc-check-cfg=cfg(link_usb)");
     println!("cargo::rustc-check-cfg=cfg(link_can)");
+    println!("cargo::rustc-check-cfg=cfg(link_uart)");
     // The CAN controller: FDCAN (G0) unless `can_bxcan` (F1).
     println!("cargo::rustc-check-cfg=cfg(can_bxcan)");
+    // `uart-baud` belongs to a UART link: refused on any other (the
+    // printer config sets it only for one).
+    if !matches!(device.link.kind, LinkKind::Uart(_))
+        && let Some(v) = opt(OptionKey::UartBaud)
+    {
+        fail(format!(
+            "uart-baud \"{v}\": link \"{}\" of board {} is not a UART link (only a UART link has a baud rate)",
+            device.link.name, board.id
+        ));
+    }
     match &device.link.kind {
         LinkKind::Usb { dp, dm } => {
             // F1: USB beside a CAN bridge shares the packet SRAM (refused
@@ -920,10 +931,76 @@ fn main() {
                 t.tolerance_ppm()
             );
         }
-        LinkKind::Uart(_) => fail(format!(
-            "link \"{}\" of board {}: UART links are not implemented in kiseki-fw-stm32 yet",
-            device.link.name, board.id
-        )),
+        LinkKind::Uart(u) => {
+            let name = &device.link.name;
+            if family != Family::F4 {
+                fail(format!(
+                    "link \"{name}\" of board {}: the UART link is built for the STM32F4 family only so far ({}); build another of the board's links",
+                    board.id, mcu.chip
+                ));
+            }
+            let (Some(tx), Some(rx)) = (&u.tx, &u.rx) else {
+                fail(format!(
+                    "link \"{name}\" of board {}: a host link needs both `tx=` and `rx=` on its `uart`",
+                    board.id
+                ))
+            };
+            let Some(hw) = kiseki_fw_support::uart_link::stm32f4_uart_link(&u.periph) else {
+                fail(format!(
+                    "link \"{name}\" of board {}: {} cannot carry the UART link on the STM32F4 (USART1, USART2, USART3 or USART6)",
+                    board.id, u.periph
+                ))
+            };
+            let baud: u32 = opt(OptionKey::UartBaud)
+                .map(|v| {
+                    v.parse()
+                        .unwrap_or_else(|_| fail(format!("uart-baud \"{v}\": a baud rate")))
+                })
+                .unwrap_or(kiseki_board::build_options::UART_BAUD_DEFAULT);
+            let b = kiseki_fw_support::uart_link::check_baud(hw.kernel_hz, baud).unwrap_or_else(
+                |e| {
+                    use kiseki_fw_support::uart_link::{BaudError, MAX_BAUD_ERROR_PPM, MIN_BAUD};
+                    fail(match e {
+                        BaudError::TooLow => format!("uart-baud \"{baud}\": below {MIN_BAUD}"),
+                        BaudError::TooHigh => format!(
+                            "uart-baud \"{baud}\": above what {} runs from its {} Hz clock ({} baud at most)",
+                            u.periph,
+                            hw.kernel_hz,
+                            hw.kernel_hz / kiseki_fw_support::uart_link::MIN_BRR
+                        ),
+                        BaudError::Inexact(ppm) => format!(
+                            "uart-baud \"{baud}\": {} from its {} Hz clock misses it by {:.2} % (at most {:.2} %); rates {} Hz divides into evenly are exact (250000, 500000, 1000000, ...)",
+                            u.periph,
+                            hw.kernel_hz,
+                            f64::from(ppm) / 10_000.0,
+                            f64::from(MAX_BAUD_ERROR_PPM) / 10_000.0,
+                            hw.kernel_hz
+                        ),
+                    })
+                },
+            );
+            println!("cargo::rustc-cfg=link_uart");
+            let (periph, irq) = (hw.periph, hw.irq);
+            let (tx_dma, tx_irq) = hw.tx_dma;
+            let (rx_dma, rx_irq) = hw.rx_dma;
+            let (rx_ctl, rx_stream) = hw.rx_stream;
+            let kernel_hz = hw.kernel_hz;
+            let apb2 = kernel_hz == kiseki_fw_support::f4_clock::APB2_HZ;
+            let _ = writeln!(
+                rs,
+                "/// The UART link's receive stream, programmed by register (`uart_link.rs`): its DMA controller, stream number and interrupt, and the USART's registers.\npub const UART_RX_DMA: embassy_stm32::pac::dma::Dma = embassy_stm32::pac::DMA{rx_ctl};\npub const UART_RX_STREAM: usize = {rx_stream};\npub type UartLinkRxIrq = embassy_stm32::interrupt::typelevel::{rx_irq};\npub const UART_LINK_REGS: embassy_stm32::pac::usart::Usart = embassy_stm32::pac::{periph};\n\
+                 /// The USART's kernel clock the rate was checked against (APB2 if `UART_KERNEL_APB2`, else APB1).\npub const UART_KERNEL_HZ: u32 = {kernel_hz};\npub const UART_KERNEL_APB2: bool = {apb2};"
+            );
+            let _ = writeln!(
+                rs,
+                "/// USART of the UART link and its pins (for the log).\npub const UART_LINK: (&str, &str, &str) = ({periph:?}, \"{tx}\", \"{rx}\");\n\
+                 /// Baud rate of the UART link (`uart-baud`), the rate the USART really runs ({} from BRR {} of {} Hz) and its error in ppm.\npub const UART_BAUD: u32 = {baud};\npub const UART_BAUD_ACTUAL: u32 = {};\npub const UART_BAUD_ERROR_PPM: u32 = {};\n\
+                 /// The UART link's USART, pins and DMA channels as types.\npub type UartLinkPeriph = embassy_stm32::peripherals::{periph};\npub type UartLinkRx = embassy_stm32::peripherals::{rx};\npub type UartLinkTx = embassy_stm32::peripherals::{tx};\npub type UartLinkTxDma = embassy_stm32::peripherals::{tx_dma};\npub type UartLinkRxDma = embassy_stm32::peripherals::{rx_dma};\n\
+                 /// Takes the USART, its RX and TX pins and its TX and RX DMA channels.\nmacro_rules! uart_link_parts {{ ($p:ident) => {{ ($p.{periph}, $p.{rx}, $p.{tx}, $p.{tx_dma}, $p.{rx_dma}) }}; }}\npub(crate) use uart_link_parts;\n\
+                 embassy_stm32::bind_interrupts!(pub struct UartLinkIrqs {{ {irq} => embassy_stm32::usart::InterruptHandler<embassy_stm32::peripherals::{periph}>; {tx_irq} => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::{tx_dma}>; {rx_irq} => crate::uart_link::RxDmaIrq; }});",
+                b.actual, b.brr, hw.kernel_hz, b.actual, b.error_ppm
+            );
+        }
     }
     // The USB-to-CAN bridge: the board's CAN
     // link named by `can-bridge` as a gs_usb interface beside the USB

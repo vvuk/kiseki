@@ -52,7 +52,8 @@ pub mod model {
     /// Usable host-to-device bytes/s of a full-speed USB CDC-ACM link
     /// (12 Mbit/s bulk; a conservative third of the ~1.2 MB/s maximum).
     pub const USB_USABLE_BYTES_PER_S: f64 = 400_000.0;
-    /// UART baud when the config says nothing (none has a baud setting yet).
+    /// UART baud for a UART device without one (a config always gives
+    /// one: `baud=`, default 250 000).
     pub const UART_DEFAULT_BAUD: f64 = 250_000.0;
     /// Bytes per segment on a stream link: 9..11 B message, COBS, CRC and
     /// delimiter, plus the share of other traffic.

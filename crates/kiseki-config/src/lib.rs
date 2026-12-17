@@ -89,6 +89,7 @@ pub(crate) struct RawLink {
     pub id: Option<String>,
     pub id_suffix: Option<String>,
     pub bitrate: Option<u32>,
+    pub baud: Option<u32>,
     pub sim: bool,
     pub previous_id: Option<String>,
     pub origin: Origin,
@@ -418,6 +419,13 @@ pub const MERGE_TOLERANCE_CAN: f64 = 0.25;
 /// (PROPOSED 2026-11-27: 1.25 µm at 80 µsteps/mm).
 pub const MERGE_TOLERANCE_OTHER: f64 = 0.1;
 
+/// Lowest `baud=` of a UART link: the largest request and its reply fit a
+/// quarter of the request timeout on the wire.
+pub const UART_BAUD_MIN: u32 = kiseki_board::build_options::UART_BAUD_MIN;
+/// Highest `baud=` of a UART link (the firmware checks the rate against
+/// its USART clock on top).
+pub const UART_BAUD_MAX: u32 = kiseki_board::build_options::UART_BAUD_MAX;
+
 /// How the host reaches a device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transport {
@@ -647,6 +655,11 @@ pub struct DeviceConfig {
     /// CAN bit rate of its link (CAN devices, simulated ones included:
     /// `bitrate=`, default [`DEFAULT_CAN_BITRATE`]); `None` for other links.
     pub can_bitrate: Option<u32>,
+    /// Baud rate of its link (UART devices, simulated ones included:
+    /// `baud=`, default [`kiseki_board::build_options::UART_BAUD_DEFAULT`]);
+    /// `None` for other links. The image is built with it (`uart-baud`)
+    /// and the host opens the port at it.
+    pub uart_baud: Option<u32>,
     /// The `firmware` node (build options of this device's image).
     pub firmware: FirmwareConfig,
     /// `bridge "can" interface="can0"`: the device's image forwards the
@@ -3269,6 +3282,25 @@ fn build_devices(
                 Some(_) => {}
             }
         }
+        if let Some((l, baud)) = d.link.as_ref().and_then(|l| Some((l, l.baud?))) {
+            if class != LinkClass::Uart {
+                e.at(
+                    &lo,
+                    format!("link `{}` is not a UART link: it takes no `baud=`", l.name),
+                    Some(if class == LinkClass::Can {
+                        "a CAN link's speed is `bitrate=`".into()
+                    } else {
+                        "a USB link has no speed setting".into()
+                    }),
+                );
+            } else if !(UART_BAUD_MIN..=UART_BAUD_MAX).contains(&baud) {
+                e.at(
+                    &lo,
+                    format!("`baud={baud}` is outside {UART_BAUD_MIN} to {UART_BAUD_MAX}"),
+                    Some(format!("usually 250000 (what Katapult runs); below {UART_BAUD_MIN} the largest request and its reply take more than a quarter of the host's request timeout on the wire; the firmware is built with the rate and refuses one its USART clock misses by more than 1 %")),
+                );
+            }
+        }
         let transport = match &d.link {
             Some(l) if l.sim => {
                 if l.path.is_some() || l.interface.is_some() {
@@ -3278,6 +3310,20 @@ fn build_devices(
             }
             Some(l) => match class {
                 LinkClass::Usb | LinkClass::Uart => {
+                    if l.bitrate.is_some() {
+                        e.at(
+                            &lo,
+                            format!(
+                                "link `{}` is not a CAN link: it takes no `bitrate=`",
+                                l.name
+                            ),
+                            Some(if class == LinkClass::Uart {
+                                "a UART link's speed is `baud=` (default 250000)".into()
+                            } else {
+                                "a USB link has no speed setting".into()
+                            }),
+                        );
+                    }
                     if l.interface.is_some() {
                         e.at(
                             &lo,
@@ -3404,6 +3450,12 @@ fn build_devices(
                     .as_ref()
                     .and_then(|l| l.bitrate)
                     .unwrap_or(DEFAULT_CAN_BITRATE)
+            }),
+            uart_baud: (class == LinkClass::Uart).then(|| {
+                d.link
+                    .as_ref()
+                    .and_then(|l| l.baud)
+                    .unwrap_or(kiseki_board::build_options::UART_BAUD_DEFAULT)
             }),
             firmware: d.firmware.clone(),
             bridge,
@@ -3555,6 +3607,17 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         }
     }
     for d in &devices {
+        // A UART has no session signal: only the host-loss timer ends a
+        // dead host's session there, and a new host waits for it.
+        if d.link.kind == LinkClass::Uart && d.host_loss_timeout == HostLossTimeout::Off {
+            warnings.push(d.origin.diag(
+                format!(
+                    "device `{}`: `host-loss-timeout \"off\"` on a UART link: the board never ends a session itself, so a restarted or reloaded daemon meets the old one (its motors, outputs and streams as the old host left them)",
+                    d.name
+                ),
+                Some("give it a timeout (the default is 5 s); the daemon waits it out before each bring-up".into()),
+            ));
+        }
         if !d.shadowed_boards.is_empty() {
             warnings.push(d.origin.diag(
                 format!(

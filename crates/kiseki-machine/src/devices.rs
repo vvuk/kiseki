@@ -277,6 +277,69 @@ pub fn longest_host_loss(cfg: &PrinterConfig, interface: &str) -> Option<std::ti
     longest
 }
 
+/// The longest host-loss timeout of the UART devices of `cfg` (as
+/// [`longest_host_loss`] for a CAN interface). `None`: no UART device.
+pub fn longest_uart_host_loss(cfg: &PrinterConfig) -> Option<std::time::Duration> {
+    cfg.devices
+        .iter()
+        .filter(|d| d.link.kind == kiseki_config::LinkClass::Uart)
+        .map(|d| {
+            std::time::Duration::from_millis(u64::from(match d.host_loss_timeout {
+                kiseki_config::HostLossTimeout::Millis(ms) => ms,
+                kiseki_config::HostLossTimeout::Off => 0,
+            }))
+        })
+        .max()
+}
+
+/// How long a new host stays silent on the ports of `cfg`'s UART devices
+/// before its first request: the longest host-loss timeout they may be
+/// running (the previous session's config's, `previous`, if known; this
+/// config's; at least the default) plus 2 s, as the CAN bring-up's busy
+/// wait. A UART has no session signal: only this silence ends an old
+/// session (a daemon that crashed, was killed or reloaded) on the device
+/// (fw-core's host-loss timer: motion halted, drivers released, heaters
+/// off, `HostLost`) before the new one starts. `None`: no UART device.
+pub fn uart_quiet_period(
+    cfg: &PrinterConfig,
+    previous: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    let default =
+        std::time::Duration::from_millis(u64::from(kiseki_proto::HOST_TIMEOUT_DEFAULT_MS));
+    let longest = longest_uart_host_loss(cfg)?;
+    Some(longest.max(previous.unwrap_or_default()).max(default) + std::time::Duration::from_secs(2))
+}
+
+/// Wait [`uart_quiet_period`] with the UART devices' ports open and
+/// nothing sent, saying so through `progress`. Returns the time waited
+/// (zero without a UART device). A device whose host-loss timeout is
+/// `off` never ends its old session; the wait cannot help there.
+pub fn wait_out_uart_hosts(
+    cfg: &PrinterConfig,
+    previous: Option<std::time::Duration>,
+    clock: &kiseki_time::Clock,
+    progress: Option<&kiseki_host::can_discovery::Progress>,
+) -> std::time::Duration {
+    let Some(quiet) = uart_quiet_period(cfg, previous) else {
+        return std::time::Duration::ZERO;
+    };
+    if let Some(p) = progress {
+        let names: Vec<&str> = cfg
+            .devices
+            .iter()
+            .filter(|d| d.link.kind == kiseki_config::LinkClass::Uart)
+            .map(|d| d.name.as_str())
+            .collect();
+        (p.0)(&format!(
+            "UART device `{}`: silent for {:.0} s first, so that a previous host's session ends on it (its host-loss timeout) before this one starts",
+            names.join("`, `"),
+            quiet.as_secs_f64()
+        ));
+    }
+    clock.sleep(quiet);
+    quiet
+}
+
 /// Discovery options for CAN interface `interface`: timeouts for the bus
 /// bit rate the config gives (`bitrate=`), and a busy wait covering the
 /// longest host-loss timeout the devices may be running plus 2 s (a fresh

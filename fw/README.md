@@ -493,10 +493,11 @@ body); `cargo fw` writes them to the options file `build.rs` reads:
 | option | config node | default | meaning |
 |---|---|---|---|
 | `board` | the device's board; `<board-id> --board`; `test-build board=` | none (required) | board id (`btt-ebb36-v1.2` = `configs/boards/btt-ebb36-v1.2.board.kdl`) or board file path |
-| `link` | `link "usb"` | first `link` in the board file | link to build: `usb` or `can` (one link per image; `uart` links fail the build) |
+| `link` | `link "usb"` | first `link` in the board file | link to build: `usb`, `can` or `uart` (one link per image; `uart` on the STM32F4 only, other families fail the build) |
 | `bootloader` | `bootloader "none"`, `bootloader "katapult" offset=0x2000` | board file | `none` or `<kind>@<offset>`, e.g. `sd-card@0x2000`, `katapult@0x2000` |
 | `flash-kib` | `flash-kib 256` | board file | total flash in KiB (an RC part: `flash-kib 256`) |
 | `can-bitrate` | `link "can" ... bitrate=500000` | `1000000` | CAN bit rate for CAN links (10000..=1000000); must be hit exactly from the crystal with 8..25 quanta per bit (8 MHz: 1000000, 800000, 500000, 250000, 125000, ...; others fail the build); must match `ip link set <if> type can bitrate ...` |
+| `uart-baud` | `link "uart" ... baud=1000000` | `250000` | baud rate of a UART link (8N1, no flow control); the USART's clock must hit it within 1 % (`kiseki_fw_support::uart_link::check_baud`; the F4's 72 MHz USART1 and USART6 are exact at 72 MHz / n: 250000, 500000, 1000000, 1500000, ...), else the build fails; the host opens the port at the same rate |
 | `device-id` | `link "usb" id="eddy"` | derived from the MCU UID (12 base-32 characters) | device id: USB serial number and identify; 1 to 20 of `a-z 0-9 -` (checked); for boards whose UID is unusable or for readable names |
 | `device-id-suffix` | `link ... id="tool-0000" id-suffix="chip"` | none | `chip`: `device-id` is a prefix (at most 15 characters) and the id is `<prefix>-xxxx`, `xxxx` the first 4 hex digits of the chip's Katapult CAN UUID (`-none` on a chip without a usable unique id: none, or all 0x00 / all 0xFF bytes, as an RP2040 whose flash unique id cannot be read): one image for identical boards (`docs/config.md`) |
 | `status-pin` | `firmware { status-pin "PB9" }` | board's status `led` (named `STATUS`, else the first), else none | status LED pin instead of the board's `led` (or for a board without one, which otherwise has no status LED); must not be a pin used on-board (checked like spare pins) |
@@ -3876,10 +3877,9 @@ board), each with its own chip feature (`stm32f407ze`, `stm32f446ze`,
 summary. The F407 and F429 board files take the F446's 12 MHz crystal
 without a document for those variants, and nothing measures it (below).
 
-* **Link**: USB, the OTG_FS core on PA11/PA12, no VBUS sensing. The
-  structure is the other families': a UART host link slots in through
-  `build.rs`'s link kinds and needs nothing from the chip module but the
-  clock tree. CAN (bxCAN), the I2C bus, the accelerometer, hardware SPI,
+* **Link**: USB, the OTG_FS core on PA11/PA12, no VBUS sensing, or a
+  UART (USART1, USART2, USART3 or USART6 with DMA; "UART link" below).
+  CAN (bxCAN), the I2C bus, the accelerometer, hardware SPI,
   driver single-wire lines, the UART driver bus and the timed step
   outputs are not built for the F4: `build.rs` and the printer config
   refuse them.
@@ -3941,6 +3941,116 @@ F4. `fw/test-configs/gd32f425-usb.kdl` builds the GD32F425 code on a
 build-check board with a USB link instead (never flash it). The Octopus F4
 variants build with `link "usb"` (`fw/test-configs/octopus-f446.kdl`, the
 F407 and F429 in `full/`).
+
+## UART link (STM32F4) -- not run on hardware
+
+A board's `link` with a `uart` child (`uart "USART1" tx="PA9" rx="PA10"`)
+is built as the host link on the STM32F4 family (`src/uart_link.rs`; the
+Sovol SV06 ACE main board, whose Linux host talks to it on its
+`/dev/ttyS1`). Other families refuse it at build time. The link carries
+the same stream framing as USB (`kiseki_link::cobs`), so fw-core, the
+outbox and the host see no difference beyond the link kind reported at
+identify (`Uart`).
+
+* **Line**: 8 data bits, no parity, one stop bit, no flow control, at the
+  `uart-baud` rate (the printer config's `link "uart" baud=`, default
+  250 000: Katapult's rate on the SV06 ACE, so bootloader and application
+  share one). The board file names the USART and the pins only; the rate is
+  the config's. The RX pin has the MCU pull-up, so an undriven line reads
+  idle.
+* **Baud rate error**: the USART runs at `f_ck / BRR`, `BRR =
+  round(f_ck / baud)` with 16x oversampling. On the F4 tree USART1 and
+  USART6 run from APB2 (72 MHz), USART2 and USART3 from APB1 (36 MHz).
+  From 72 MHz every rate that divides it is exact: 115 200 (BRR 625),
+  250 000 (288), 500 000 (144), 1 000 000 (72), 1 500 000 (48),
+  2 000 000 (36), 3 000 000 (24), 4 500 000 (16, the top). 230 400 is off
+  by 0.16 %, 921 600 by 0.16 % from 36 MHz. The build refuses a rate off
+  by more than 1 % (a 16x receiver tolerates about 3.75 % between both
+  ends; the rest is the host's). On the crystal-free fallback tree (a
+  crystal that did not start) the rate is only as good as the HSI (1 % at
+  25 degC, several per cent over temperature): the device is locked out
+  then anyway and the link may not work.
+* **Host side**: the host opens the port at the same rate (termios, any
+  rate through the kernel's arbitrary-rate interface). How close the
+  host's UART comes to the rate depends on its clock and divider, which
+  the firmware cannot see: a Linux UART clocked at 24 MHz with a 16x
+  divider hits 250 000 (divisor 6), 500 000 (3) and 1 500 000 (1)
+  exactly, but not 1 000 000 (1.5). Which rate the SV06 ACE's host
+  really runs is a hardware test; 250 000 is the default because the
+  stock firmware and Katapult run it there.
+* **Throughput**: 10 bits per byte, so 25 000 bytes/s at 250 000 baud in
+  each direction, against roughly 400 000 bytes/s usable on USB. The
+  host's planner limits the segment rate to the link's
+  (`docs/host-architecture.md`, "Segment rate limits", from the config's
+  `baud=`).
+* **Receive** (`src/uart_link.rs`; the index logic and its tests in
+  `kiseki_fw_support::uart_rx`): the USART's receive DMA stream runs
+  circular into a static ring of 16 KiB in main SRAM (never the CCM RAM,
+  which the F4's DMA cannot reach), programmed by register. embassy builds
+  a transmit-only USART and transmits; the RX pin, RE and the stream are
+  set up by register, so no embassy handler is bound on the receive
+  stream's interrupt line. The stream's interrupt counts each
+  half-transfer and transfer-complete flag as half a ring and clears it;
+  NDTR gives the place in the ring; together they give the bytes written
+  since the stream started, which only grows. The receive task takes the
+  bytes from its own count to that one, every 1 ms while the line is
+  quiet and at once while bytes keep coming, decodes frames and hands each
+  request to fw-core exactly as the USB link does (room for the reply
+  first, then the link side ready). It never reads the USART's data
+  register, which the DMA owns. DMA streams: USART1 receives on DMA2
+  stream 2, transmits on DMA2 stream 7 (USART6: 2 and 6; USART2: DMA1 5
+  and 6; USART3: DMA1 1 and 3), the same requests on the GD32F425 (its
+  manual's Tables 10-2 and 10-3); DMA2 streams 1 and 5 stay free for the
+  driver lines' timers.
+* **Read latency**: at most 1 ms after a request's last byte, plus the
+  time other tasks hold the executor, whatever follows on the line.
+* **Back-pressure**: there is no flow control. The device never stalls
+  the line: while the receive task waits for room to reply, the DMA keeps
+  writing the ring. Every unread byte is a request or topic the host has
+  no answer to. The host's queue runner keeps at most 128 tracked
+  requests in flight per device; a triggered move (homing, probing) keeps
+  at most the queue depth, 64, per motor, for every motor of the board at
+  once (four on the SV06 ACE; a UART board with more is refused at build
+  time). Each is a segment enqueue of at most 45 bytes framed; with one
+  request of the largest size and half a second of topics beside them
+  that is at most 12 551 bytes unanswered (triggered moves; 6791 for the
+  queue runner): the ring holds that (a test checks the sums and the
+  receiver at that fill). RAM: the ring takes 16 KiB; the UART test
+  image's statics are 37.7 KB of the 128 KiB used.
+* **Errors**: a line error (framing, noise, overrun, parity) is counted and
+  logged (the first 16, then every 1024th) and nothing else: the DMA keeps
+  receiving, the framing's CRC drops the one frame the bad byte is in, and
+  the next delimiter resynchronises. A break is a zero byte with a framing
+  error, which ends the frame in progress. A ring overrun (the receive
+  task more than a ring behind) skips what was overwritten, drops the
+  frame in progress and the bytes up to the next delimiter. A stream that
+  stopped (a transfer error) is stopped for good, its flags cleared, its
+  count zeroed and its address and length written again before it is
+  enabled, and what it held is dropped. A write count that reads behind
+  the reader's (a half pass whose flag was cleared uncounted, which
+  nothing on the line should do) restarts the stream the same way, so the
+  reader never moves back. No byte is delivered twice in any of these:
+  the counts only grow, and a stream restart starts both at 0 (a disabled
+  stream's transfer-complete flag, RM0090 10.3.14, cannot be taken for a
+  wrap). The tests run each case against a model of the DMA that follows
+  RM0090 and the GD32F4xx manual, uncounted flags included.
+* **Transmit**: each datagram is framed and written by DMA. The line
+  drains at its own rate whatever the host does, so a host that stops
+  reading never blocks the device; what it does not read is lost on its
+  side.
+* **Link loss**: a UART has no connect, disconnect or port-open signal,
+  and nothing ends a session on the device's side. A host that stops
+  talking is found by fw-core's host-loss timer (motion halted, drivers
+  released, heaters off, a `HostLost` fault) and the heater deadlines. A
+  new host (`ks-printer` started again or reloaded) stays silent on the
+  port for the longest host-loss timeout the device may run plus 2 s
+  before its first request, so the old session has always ended when it
+  starts; it then discards what the old session left. With the timeout
+  `off` the old session never ends and the new host meets it. The status
+  LED shows a host session while the host-loss timer runs.
+* **Flashing**: `ks-fw flash` refuses Katapult on a UART link; the SV06
+  ACE main board is flashed with a debug probe (`--flash-method
+  probe-rs`) until Katapult over UART is built.
 
 ## CAN bridge (`can-bridge`, H723 and H750) -- not run on hardware
 

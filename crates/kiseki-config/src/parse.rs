@@ -627,6 +627,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                         "id-suffix",
                         "previous-id",
                         "bitrate",
+                        "baud",
                         "node-id",
                         "sim",
                     ],
@@ -642,6 +643,10 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                     None => Some(None),
                     Some(e) => v_int::<u32>(ctx, e).map(Some),
                 };
+                let baud = match prop(c, "baud") {
+                    None => Some(None),
+                    Some(e) => v_int::<u32>(ctx, e).map(Some),
+                };
                 if let Some(e) = prop(c, "node-id") {
                     ctx.err(
                         e.span().offset(),
@@ -649,13 +654,22 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                     );
                 }
                 let sim = opt_bool(ctx, c, "sim");
-                match (lname, path, iface, id, bitrate, sim, previous_id, id_suffix) {
+                match (
+                    lname,
+                    path,
+                    iface,
+                    id,
+                    bitrate.zip(baud),
+                    sim,
+                    previous_id,
+                    id_suffix,
+                ) {
                     (
                         Some(lname),
                         Some(path),
                         Some(interface),
                         Some(id),
-                        Some(bitrate),
+                        Some((bitrate, baud)),
                         Some(sim),
                         Some(previous_id),
                         Some(id_suffix),
@@ -667,6 +681,7 @@ fn device(ctx: &mut Ctx<'_>, node: &KdlNode, name: String) -> Option<RawDevice> 
                             id,
                             id_suffix,
                             bitrate,
+                            baud,
                             sim,
                             previous_id,
                             origin: ctx.origin(c.span().offset()),

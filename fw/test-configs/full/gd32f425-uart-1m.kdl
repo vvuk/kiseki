@@ -1,0 +1,8 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The UART host link at 1 000 000 baud (72 MHz / 72: exact).
+test-build board="sovol-sv06-ace-main"
+link "uart" baud=1000000
+firmware { unused-motors "X" "Y" "Z" "Z1"; }

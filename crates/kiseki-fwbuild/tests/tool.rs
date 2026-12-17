@@ -1751,3 +1751,33 @@ fn motor_groups_reach_the_options() {
     .unwrap_err();
     assert!(e.contains("motor `M4` is left unused"), "{e}");
 }
+
+/// The UART link's rate goes into the image as `uart-baud`: left out at
+/// its default (250 000, so the hash is that of an image without it),
+/// written when set.
+#[test]
+fn uart_link_baud_is_a_build_option() {
+    let inert = "firmware { unused-motors \"X\" \"Y\" \"Z\" \"Z1\"; }";
+    let dflt = plan_nodes("sovol-sv06-ace-main", &["link \"uart\"", inert], &[]).unwrap();
+    assert_eq!(dflt.link, "uart");
+    assert!(
+        dflt.options_text.contains("uart-baud \"250000\""),
+        "{}",
+        dflt.options_text
+    );
+    let fast = plan_nodes(
+        "sovol-sv06-ace-main",
+        &["link \"uart\" baud=1000000", inert],
+        &[],
+    )
+    .unwrap();
+    assert!(fast.options_text.contains("uart-baud \"1000000\""));
+    assert_ne!(dflt.options_text, fast.options_text);
+    // Only a UART link carries it. Nothing in a config or on the command
+    // line sets it on another link (`baud=` is refused there, `--set` and
+    // `firmware { }` do not take it); a hand-written options file that does
+    // is refused by the build scripts (`scripts/check-fw.sh full`).
+    let usb = plan_of("btt-octopus-v1.1-f446 --board").unwrap();
+    assert!(!usb.options_text.contains("uart-baud"));
+    assert!(plan_of("btt-octopus-v1.1-f446 --board --set uart-baud=250000").is_err());
+}

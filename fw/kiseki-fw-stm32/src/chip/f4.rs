@@ -101,16 +101,32 @@ use embassy_stm32::{Peri, gpio::Pin};
 #[cfg(link_usb)]
 use embassy_stm32::{bind_interrupts, peripherals, usb};
 use kiseki_fw_support::boot_check::Fail;
+use kiseki_fw_support::f4_clock::{APB1_DIV, APB2_DIV};
 use kiseki_proto::ResetCause;
 
-/// Core clock (SYSCLK), set by [`rcc_config`] and [`fallback_rcc_config`].
-pub const SYSCLK_HZ: u32 = 144_000_000;
+/// Core clock (SYSCLK), set by [`rcc_config`] and [`fallback_rcc_config`]
+/// (`kiseki_fw_support::f4_clock`, the one source of the tree: the UART
+/// link's baud check uses its APB clocks).
+pub const SYSCLK_HZ: u32 = kiseki_fw_support::f4_clock::SYSCLK_HZ;
 
 /// TIM2's clock: APB1 36 MHz (/ 4), timers on an APB with a prescaler
 /// other than 1 at twice it.
 pub const TIM2_CLOCK_HZ: u32 = 72_000_000;
 const _: () = assert!(TIM2_CLOCK_HZ.is_multiple_of(crate::hal::TICK_HZ));
-const _: () = assert!(SYSCLK_HZ / 4 * 2 == TIM2_CLOCK_HZ);
+const _: () = assert!(SYSCLK_HZ / APB1_DIV * 2 == TIM2_CLOCK_HZ);
+
+/// embassy's APB prescaler for a divider of the tree.
+const fn apb_pre(div: u32) -> APBPrescaler {
+    match div {
+        2 => APBPrescaler::DIV2,
+        4 => APBPrescaler::DIV4,
+        8 => APBPrescaler::DIV8,
+        16 => APBPrescaler::DIV16,
+        _ => APBPrescaler::DIV1,
+    }
+}
+const _: () =
+    assert!(matches!(APB1_DIV, 1 | 2 | 4 | 8 | 16) && matches!(APB2_DIV, 1 | 2 | 4 | 8 | 16));
 
 /// The PLL's multiplier and P and Q dividers (the input is 2 MHz on both
 /// trees): 2 MHz x 144 / 2 = 144 MHz, / 6 = 48 MHz.
@@ -240,8 +256,8 @@ fn timer_multiplier_set() -> bool {
     false
 }
 
-/// TIM2's clock from the RCC registers as they are now.
-fn tim2_clock_from_registers() -> Option<u32> {
+/// The RCC registers as they are now, and the HSE the tree runs from.
+fn clock_regs() -> (kiseki_fw_support::f4_clock::Regs, Option<u32>) {
     let regs = kiseki_fw_support::f4_clock::Regs {
         cfgr: pac::RCC.cfgr().read().0,
         pllcfgr: pac::RCC.pllcfgr().read().0,
@@ -252,7 +268,22 @@ fn tim2_clock_from_registers() -> Option<u32> {
     } else {
         board::HSE_HZ
     };
+    (regs, hse)
+}
+
+/// TIM2's clock from the RCC registers as they are now.
+fn tim2_clock_from_registers() -> Option<u32> {
+    let (regs, hse) = clock_regs();
     kiseki_fw_support::f4_clock::apb1_timer_hz(&regs, hse)
+}
+
+/// The APB2 clock (`apb2`) or the APB1 clock from the RCC registers as
+/// they are now: a USART's kernel clock (the UART link checks it against
+/// the one its baud rate was built for).
+#[cfg(link_uart)]
+pub fn apb_clock_from_registers(apb2: bool) -> Option<u32> {
+    let (regs, hse) = clock_regs();
+    kiseki_fw_support::f4_clock::apb_hz(&regs, hse, apb2)
 }
 
 /// SYSCLK to the HSI and the main PLL off, each step bounded. The PLL's
@@ -304,8 +335,8 @@ fn tree(source: PllSource, m: u8) -> embassy_stm32::rcc::Config {
     });
     rcc.sys = Sysclk::PLL1_P;
     rcc.ahb_pre = AHBPrescaler::DIV1;
-    rcc.apb1_pre = APBPrescaler::DIV4;
-    rcc.apb2_pre = APBPrescaler::DIV2;
+    rcc.apb1_pre = apb_pre(APB1_DIV);
+    rcc.apb2_pre = apb_pre(APB2_DIV);
     // The F446's 48 MHz mux (RCC_DCKCFGR2.CK48MSEL): PLLQ, its reset
     // value, set explicitly. The F407, F429 and GD32F425 have PLLQ fixed
     // (the GD32's RCU_ADDCTL keeps its reset value, PLLQ).

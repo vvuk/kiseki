@@ -1,0 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// An options file (not a test config) for scripts/check-fw.sh full: the
+// SKR Mini E3 V3.0's `tft-uart` link (STM32G0), which the firmware's
+// build.rs refuses (the UART link is built for the STM32F4 only).
+board "configs/boards/btt-skr-mini-e3-v3.0.board.kdl"
+link "tft-uart"

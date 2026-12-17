@@ -63,6 +63,13 @@ pub const SEMANTIC_REVISION: u16 = 1;
 /// calls) is sized by the host against `min(link, device)`.
 pub const MIN_LINK_MESSAGE: usize = 64;
 
+/// Most tracked requests (segment enqueues) a host keeps outstanding to one
+/// device at a time (`kiseki_host::inflight`). Not on the wire: a device
+/// without flow control on its link (the UART link) sizes its receive
+/// buffer from it, since every unread byte is a request the host has no
+/// answer to yet.
+pub const MAX_REQUESTS_IN_FLIGHT: usize = 128;
+
 /// Largest per-motor queue depth a device may advertise. Segment sequence
 /// numbers and completion counts are 8-bit and wrap; the host never has more
 /// than `queue_depth` segments outstanding, so a window of 127 keeps both

@@ -77,11 +77,13 @@ use std::sync::{Arc, Mutex};
 /// held set, so a reload that drops a device releases it.
 ///
 /// The CAN bring-up waits for the devices' previous host to time out
-/// (K-638); the devices run the host-loss timeout the previous session
-/// set, so the source remembers the longest one of the last config that
-/// came up and bounds the wait by the larger of it and the new config's.
-/// After a restart that is unknown: the new config's (and the default)
-/// bound it.
+/// (K-638), and the bring-up of UART devices stays silent on their ports
+/// for as long (`kiseki_machine::devices::uart_quiet_period`: a UART has
+/// no session signal); the devices run the host-loss timeout the previous
+/// session set, so the source remembers the longest one of the last config
+/// that came up and bounds the wait by the larger of it and the new
+/// config's. After a restart that is unknown: the new config's (and the
+/// default) bound it.
 pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
     let mut held: Vec<kiseki_machine::Ownership> = Vec::new();
     // Per CAN interface: the longest timeout of the last config that came up.
@@ -107,6 +109,12 @@ pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
                 .into_iter()
                 .filter_map(|i| kiseki_machine::devices::longest_host_loss(cfg, &i).map(|t| (i, t)))
                 .collect();
+            // The UART devices too: a reload's quiet period covers what
+            // they run.
+            previous.extend(
+                kiseki_machine::devices::longest_uart_host_loss(cfg)
+                    .map(|t| ("uart".to_string(), t)),
+            );
         }
         held.clear();
         held.extend(claimed.into_iter().filter(|o| o.persistent()));

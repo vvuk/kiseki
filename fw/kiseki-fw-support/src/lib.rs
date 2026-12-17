@@ -66,6 +66,12 @@
 //!   one of the two `unsafe` modules (with [`irq_cell`]).
 //! * `tx_room` (feature `tx-room`, no_std): waiting for a free transmit
 //!   slot, ended by the host session's end (wakers, no polling).
+//! * [`uart_link`] (no_std): the UART host link's USART and DMA per chip,
+//!   the baud rate check, the receive ring size.
+//! * [`uart_rx`] (no_std): the UART host link's receiver without the
+//!   hardware: where a circular receive DMA is (NDTR and the half-ring
+//!   count), the reader (no byte twice, overrun and restart), line errors
+//!   counted once.
 //! * [`tables`] (feature `build`, std): maps a resolved board file to the
 //!   firmware's resource tables (motors, exposed output pins) and renders them
 //!   as Rust source for `build.rs`.
@@ -137,6 +143,8 @@ pub mod tick_grid;
 pub mod tick_guard;
 #[cfg(any(feature = "tx-room", test))]
 pub mod tx_room;
+pub mod uart_link;
+pub mod uart_rx;
 
 #[cfg(feature = "build")]
 pub mod tables;

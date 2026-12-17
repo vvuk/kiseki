@@ -57,9 +57,9 @@ Six notes on these boards:
   `cargo fw plan` works for it; `cargo fw build` refuses it, because the
   RP2040 firmware does not yet drive its motors, heaters and fans.
 * The SV06 ACE has board files and a printer config for the simulator.
-  Its images do not build yet: the main board needs a UART link and
-  single-wire driver lines on its GD32F425, the toolhead an STM32F103xE
-  build.
+  Its images do not build yet: the main board needs single-wire driver
+  lines on its GD32F425 (its UART link builds, not run on hardware), the
+  toolhead an STM32F103xE build.
 
 ## Features
 
@@ -70,6 +70,8 @@ Six notes on these boards:
 | USB | tested |
 | CAN through a mainboard's CAN bridge | tested on the Sovol Zero |
 | CAN through another adapter | not tested |
+| UART to the printer's own Linux host (STM32F4 only) | not tested |
+| flashing through Katapult over UART | not built: use a debug probe |
 | flashing through Katapult over USB | tested |
 | flashing through Katapult over CAN, a board already waiting in Katapult | tested |
 | flashing through Katapult over CAN, the reset into Katapult from a running Kiseki image | not tested |

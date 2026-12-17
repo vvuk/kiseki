@@ -21,6 +21,19 @@
 /// The HSI: 16 MHz on every part.
 pub const HSI_HZ: u32 = 16_000_000;
 
+/// The image's core clock (SYSCLK = HCLK, AHB not divided), on the crystal
+/// tree and the HSI fallback tree alike (`kiseki-fw-stm32/src/chip/f4.rs`
+/// builds both from these constants).
+pub const SYSCLK_HZ: u32 = 144_000_000;
+/// The image's APB1 divider (PPRE1).
+pub const APB1_DIV: u32 = 4;
+/// The image's APB2 divider (PPRE2).
+pub const APB2_DIV: u32 = 2;
+/// APB1 clock: USART2 and USART3 run from it.
+pub const APB1_HZ: u32 = SYSCLK_HZ / APB1_DIV;
+/// APB2 clock: USART1 and USART6 run from it.
+pub const APB2_HZ: u32 = SYSCLK_HZ / APB2_DIV;
+
 /// The raw register words the decoding needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Regs {
@@ -97,6 +110,23 @@ fn apb1_div(cfgr: u32) -> u32 {
     }
 }
 
+/// APB2 divider of the PPRE2 field (RCC_CFGR bits 15:13).
+fn apb2_div(cfgr: u32) -> u32 {
+    apb1_div(cfgr >> 3)
+}
+
+/// The APB clock (PCLK1 for `apb2 = false`, PCLK2 otherwise) the
+/// registers give: the USARTs' kernel clock. `None` where [`sysclk_hz`]
+/// has none.
+pub fn apb_hz(r: &Regs, hse_hz: Option<u32>, apb2: bool) -> Option<u32> {
+    let hclk = sysclk_hz(r, hse_hz)?.checked_div(ahb_div(r.cfgr))?;
+    hclk.checked_div(if apb2 {
+        apb2_div(r.cfgr)
+    } else {
+        apb1_div(r.cfgr)
+    })
+}
+
 /// The APB1 timers' clock (TIM2's) the registers give, `None` where
 /// [`sysclk_hz`] has none.
 pub fn apb1_timer_hz(r: &Regs, hse_hz: Option<u32>) -> Option<u32> {
@@ -148,6 +178,29 @@ mod tests {
             ..r
         };
         assert_eq!(apb1_timer_hz(&r, None), Some(72_000_000));
+    }
+
+    /// The constants the image is built from are the tree the registers
+    /// decode to (`cfgr` writes PPRE1 /4 and PPRE2 /2, as `chip/f4.rs`
+    /// does from [`APB1_DIV`] and [`APB2_DIV`]).
+    #[test]
+    fn the_apb_clocks_are_the_built_ones() {
+        assert_eq!((APB1_HZ, APB2_HZ), (36_000_000, 72_000_000));
+        let r = Regs {
+            cfgr: cfgr(0b10),
+            pllcfgr: pll(true, 4, 144, 2),
+            timer_x4: false,
+        };
+        assert_eq!(sysclk_hz(&r, Some(8_000_000)), Some(SYSCLK_HZ));
+        assert_eq!(apb_hz(&r, Some(8_000_000), false), Some(APB1_HZ));
+        assert_eq!(apb_hz(&r, Some(8_000_000), true), Some(APB2_HZ));
+        // PPRE2 /4 instead: the USART1 clock halves.
+        let r = Regs {
+            cfgr: (r.cfgr & !(0b111 << 13)) | (0b101 << 13),
+            ..r
+        };
+        assert_eq!(apb_hz(&r, Some(8_000_000), true), Some(36_000_000));
+        assert_eq!(apb_hz(&r, None, true), None);
     }
 
     #[test]

@@ -1,0 +1,10 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// An options file (not a test config) for scripts/check-fw.sh full: a
+// UART baud rate on the Octopus F446's USB link, which the firmware's
+// build.rs refuses (only a UART link has a baud rate; no config makes this).
+board "configs/boards/btt-octopus-v1.1-f446.board.kdl"
+link "usb"
+uart-baud "1000000"

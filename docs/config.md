@@ -140,6 +140,7 @@ machine".
 |---|---|
 | `link "usb" id="<id>"` | finds `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00` (`-if01` for an image with a CAN bridge) |
 | `link "usb" path="..." [id="..."]` | any serial path (USB or UART); `id=` checks the device |
+| `link "uart" path="/dev/ttyS1" [id="..."] [baud=250000]` | a board's UART link: `path=` required (no discovery on a UART); `baud=` 57600..12000000, default 250000, opens the port at that rate (8N1, no flow control; a rate the port reports more than 2 % off is refused) and builds the image with it (`uart-baud`; the firmware refuses a rate its USART clock misses by more than 1 %, [fw/README.md](../fw/README.md) "UART link"). Every bring-up (start, reload, reconnect) first stays silent on the port for the longest host-loss timeout the board may run plus 2 s (7 s by default), so that a previous host's session has ended on the board ([protocol.md](protocol.md) "Stream framing"). `baud=` only on a UART link, `bitrate=` only on a CAN link |
 | `link "can" interface="can0" id="<id>"` | both required; node ids are assigned by discovery at every start ([protocol.md](protocol.md) "CAN discovery"); `node-id=` is refused |
 | `link "usb" sim=#true [id=]` | simulated device; reports `id=` or the device name |
 

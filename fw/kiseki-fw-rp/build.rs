@@ -209,6 +209,12 @@ fn main() {
             board.id, device.link.name
         ));
     }
+    if let Some(v) = opt(OptionKey::UartBaud) {
+        fail(format!(
+            "uart-baud \"{v}\": link \"{}\" of board {} is not a UART link (only a UART link has a baud rate)",
+            device.link.name, board.id
+        ));
+    }
 
     log_cfg(&opts, &board.id, mcu.window_kib());
 
@@ -318,6 +324,7 @@ fn main() {
     // parts: this crate's only link is USB.
     println!("cargo::rustc-check-cfg=cfg(link_usb)");
     println!("cargo::rustc-check-cfg=cfg(link_can)");
+    println!("cargo::rustc-check-cfg=cfg(link_uart)");
     println!("cargo::rustc-cfg=link_usb");
     println!("cargo::rustc-check-cfg=cfg(eddy_probe_bus)");
     println!("cargo::rustc-check-cfg=cfg(adc)");

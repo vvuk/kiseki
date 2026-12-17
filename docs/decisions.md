@@ -675,6 +675,7 @@ comment.
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request_dtcm` (H750): stores to fixed DTCM addresses | the installed Katapult may read its slot there, where no Rust object exists |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `dtcm_clear` (`__pre_init`, `global_asm!`) | DTCM words must be written whole before any read; only pre-Rust code can zero the statics there |
 | `fw/kiseki-fw-stm32/src/can_link/bxcan.rs` | `FovrLatch::on_interrupt` (embassy `Handler`) | the FIFO overrun flag must be read before embassy's handler clears it |
+| `fw/kiseki-fw-stm32/src/uart_link.rs` | `RxDmaIrq::on_interrupt` (embassy `Handler`) | the UART link's receive stream: the only handler on its line, it counts and clears the half and end flags; embassy's `Handler` trait method is `unsafe fn`. The index logic it feeds is `kiseki-fw-support`'s `uart_rx` (Miri-tested) |
 | `fw/kiseki-fw-stm32/src/step_events.rs` | `NVIC::unmask(TIM2)`; the handler's `UnsafeCell` state | no safe unmask; an `IrqCell` claim would cost every handler entry |
 | `fw/kiseki-fw-stm32/src/precise_ring.rs` | `NVIC::unmask(TIM2)`; the player's `UnsafeCell` state | as `step_events.rs` |
 | `fw/kiseki-fw-stm32/src/can_bridge.rs` | `ccu_ccfg` register by address; `NVIC::unmask(FDCAN1_IT0)` | `stm32-metapac` has no CCU block; no safe unmask |

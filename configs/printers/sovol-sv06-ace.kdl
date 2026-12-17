@@ -12,9 +12,9 @@
 // are Kiseki choices. UNVERIFIED marks every value not confirmed on this
 // printer with Kiseki: as of this file, that is all of them.
 //
-// SIMULATOR ONLY. Neither board has firmware yet: the F4 family (K-62),
-// the STM32 UART host link (K-904), the F103's USB link and xE part (K-905).
-// `cargo fw` refuses both devices. Run it on the simulator:
+// SIMULATOR ONLY. Neither board has firmware yet: the main board's
+// drivers need the F4's single-wire lines (K-952), the toolhead the F103's
+// USB link and xE part (K-905). `cargo fw` refuses both devices. Run it on the simulator:
 //   ks-printer check --config configs/printers/sovol-sv06-ace.kdl --sim
 //   ks-printer serve --config configs/printers/sovol-sv06-ace.kdl --sim
 //
@@ -23,9 +23,10 @@
 // extruder's rotation distance need checking on the machine first.
 format-version 1
 
-// The main board on the host's UART. The link's speed is the firmware's (K-904;
-// 250 000 baud under Katapult and the stock firmware). A placeholder id:
-// each machine's file gives its own (configs/machines/).
+// The main board on the host's UART at the default 250 000 baud (`baud=`;
+// what Katapult and the stock firmware run, UNVERIFIED with Kiseki). The
+// image is built with the same rate. A placeholder id: each machine's file
+// gives its own (configs/machines/).
 device "main" board="sovol-sv06-ace-main" {
     link "uart" path="/dev/ttyS1" id="sv06-main"
 }

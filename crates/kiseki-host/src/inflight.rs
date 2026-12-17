@@ -23,8 +23,10 @@
 
 use std::collections::VecDeque;
 
-/// Most tracked requests outstanding at once.
-pub const MAX_IN_FLIGHT: usize = 128;
+/// Most tracked requests outstanding at once (the protocol's
+/// [`kiseki_proto::MAX_REQUESTS_IN_FLIGHT`]: a UART device's receive ring
+/// is sized from it).
+pub const MAX_IN_FLIGHT: usize = kiseki_proto::MAX_REQUESTS_IN_FLIGHT;
 
 /// Outstanding tracked requests, oldest first, each with a tag (the
 /// stream it belongs to).

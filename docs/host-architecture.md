@@ -336,9 +336,15 @@ steppers in driver setup; a fire-and-forget `Client::send_alive` every
 `HOST_ALIVE_INTERVAL` (250 ms) in triggered moves and raw streaming.
 Identify and describe in connect pass 1 do not restart a timer, so a
 device left enabled by a dead host may release then; pass 2 reports its
-`HostLost`. Residuals: a dead host's `"off"` survives with no backstop on
-a board the cleanup cannot reach; a kill mid bring-up leaves only the
-device timeout. Tests: `crates/kiseki-machine/tests/integration/host_loss.rs`,
+`HostLost`. A new host's bring-up never meets an old session where the
+link cannot end one: CAN discovery waits until no device reports a live
+host, and on UART devices `open_links_with` stays silent on the opened
+ports for the longest host-loss timeout they may run plus 2 s
+(`devices::uart_quiet_period`; the previous config's timeout is
+remembered across reloads by the daemon's link source). Residuals: a dead
+host's `"off"` survives with no backstop on a board the cleanup cannot
+reach (and a UART board with `"off"` keeps the old session); a kill mid
+bring-up leaves only the device timeout. Tests: `crates/kiseki-machine/tests/integration/host_loss.rs`,
 `liveness.rs`, `crates/kiseki-host/tests/host_loss.rs`.
 
 ### Position convention
@@ -971,8 +977,9 @@ underruns: `QueueUnderrun`, a fault.
 `Inner::link_limit`, constants in `queue::model`. Per device a link
 capacity in segments/s times `link_fraction` (0.6): CAN bit rate / 125
 bits per frame / 3.5 frames per segment, shared by the CAN devices of one
-bus; USB CDC full speed 400 kB/s usable; UART 250 kbaud / 10; 20 bytes per
-segment on stream links. With each motor's learned density `d_m`: `v <= L
+bus; USB CDC full speed 400 kB/s usable; UART the link's `baud=` / 10
+bytes/s (25 000 at the default 250 000); 20 bytes per segment on stream
+links. With each motor's learned density `d_m`: `v <= L
 rate_link / Σ d_m` and `v <= L rate_queue / d_m`, quantised down in 5 %
 steps so neighbouring moves cruise.
 

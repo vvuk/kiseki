@@ -468,3 +468,48 @@ fn allow_firmware_mismatch_keeps_the_other_checks() {
     }
     sim.stop();
 }
+
+/// A UART device that does not answer: silence is also what a rate other
+/// than the image's gives, so the error says to check `baud=`.
+#[test]
+fn a_silent_uart_device_points_at_the_baud_rate() {
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        kiseki_config::PrinterConfig::load(
+            root().join("configs/printers/sovol-sv06-ace.kdl"),
+            &opts(),
+        )
+        .unwrap(),
+    );
+    let main = cfg.devices.iter().position(|d| d.name == "main").unwrap();
+    let (sim, mut links) = SimPrinter::spawn(&cfg, &sim_opts([60.0, 80.0, 20.0])).unwrap();
+    let (h, _far) = kiseki_link::vlink::link_pair(sim.clock(), 255, 9);
+    links[main] = MachineLink::Virtual(h);
+    match Machine::connect(cfg, links, MachineOptions::default()) {
+        Err(e @ MachineError::NoAnswer { .. }) => {
+            let t = e.to_string();
+            assert!(t.contains("device `main` does not answer"), "{t}");
+            assert!(t.contains("`baud=250000` (`uart-baud`)"), "{t}");
+        }
+        r => panic!("{r:?}"),
+    }
+    sim.stop();
+}
+
+/// The rate a UART port reports against the config's: close is fine, a
+/// percent off is a note, past 2 % a refusal (and an unreadable rate a
+/// note).
+#[test]
+fn a_uart_ports_reported_rate_is_checked() {
+    assert_eq!(check_port_baud("main", 250_000, Some(250_000)), Ok(None));
+    assert_eq!(
+        check_port_baud("main", 1_000_000, Some(1_005_000)),
+        Ok(None)
+    );
+    let n = check_port_baud("main", 1_000_000, Some(1_015_000))
+        .unwrap()
+        .unwrap();
+    assert!(n.contains("1.5 % off"), "{n}");
+    let e = check_port_baud("main", 1_000_000, Some(1_043_478)).unwrap_err();
+    assert!(e.contains("not the 1000000 of `baud=`"), "{e}");
+    assert!(check_port_baud("main", 250_000, None).unwrap().is_some());
+}

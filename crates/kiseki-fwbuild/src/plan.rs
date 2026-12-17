@@ -486,6 +486,16 @@ pub fn assemble(
     let device = board
         .resolve(&choices)
         .map_err(|e| format!("board {}: {e}", board.id))?;
+    // A baud rate belongs to a UART link (the firmware build scripts refuse
+    // it on any other as well).
+    if let Some(v) = options.get(OptionKey::UartBaud)
+        && !matches!(device.link.kind, kiseki_board::model::LinkKind::Uart(_))
+    {
+        return Err(format!(
+            "uart-baud \"{v}\": link \"{}\" of board {} is not a UART link (only a UART link has a baud rate)",
+            device.link.name, board.id
+        ));
+    }
     // The RP2040 image starts at the beginning of flash (the ROM boots it;
     // `fw/kiseki-fw-rp/build.rs` refuses an offset too): refused here so
     // that `plan` and the flash step never plan one.

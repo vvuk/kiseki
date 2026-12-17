@@ -801,8 +801,9 @@ a full queue, retried until `send_timeout`, 100 ms).
 ### Stream framing (frozen)
 
 USB is a standard CDC-ACM serial interface (a plain serial port on every
-OS, and the 1200-baud reboot convention), so datagrams are framed on the
-byte stream (`kiseki_link::cobs`, no_std):
+OS, and the 1200-baud reboot convention), and a UART link is a plain
+serial line, so datagrams are framed on the byte stream
+(`kiseki_link::cobs`, no_std):
 
 ```
 0x00  COBS(message ++ crc16_le(message))  0x00
@@ -819,16 +820,37 @@ byte stream (`kiseki_link::cobs`, no_std):
   (`SerialLinkStats`); no retransmission, and no request retry: a lost
   frame costs the 500 ms request timeout with its effect unknown.
 - Max message: the decoder's (`Decoder::new(max)` delivers at most `max`).
-  Host `SERIAL_MTU` 4096; the STM32 and RP2040 USB firmware accept 512.
-  Device -> host messages are fixed-size (<= 64 B).
+  Host `SERIAL_MTU` 4096; the STM32 and RP2040 USB firmware and the STM32
+  UART firmware accept 512. Device -> host messages are fixed-size
+  (<= 64 B).
 - The firmware writes each frame as 64-byte USB packets plus a short or
   zero-length last packet, so the host's CDC driver passes it on at once.
-- The host opens the port at 115200 baud (ignored by CDC-ACM), never 1200.
+  On a UART each frame is one DMA write.
+- Rate: the host opens a USB port at 115200 baud (ignored by CDC-ACM),
+  never 1200. A UART runs 8N1 without flow control at the printer
+  config's `baud=` (default 250 000, at least 57 600), which the image is
+  built with (`uart-baud`); the host checks the rate the port reports
+  and refuses one more than 2 % off.
+- A receiver that lost bytes (a UART receive ring that overran) drops the
+  frame in progress and the bytes up to the next delimiter
+  (`Decoder::skip_to_delimiter`).
 - Sessions: the firmware clears its outgoing queue and decoder on USB
-  disconnect and whenever DTR changes. The host starts sequence numbers at
-  a random value per `Client` and, before `identify`, discards input until
+  disconnect and whenever DTR changes. A UART has no such signal and the
+  device never ends a session on its own there: a host that stops talking
+  is ended by the device's host-loss timer, and a new host first stays
+  silent on the port for longer than that timer (the longest host-loss
+  timeout the device may run, at least the 5 s default, plus 2 s), so it
+  never meets the old session. The host starts sequence numbers at a
+  random value per `Client` and, before `identify`, discards input until
   the link is quiet for 20 ms (at most 500 ms). Unsolicited messages become
   events, at most `MAX_EVENTS` (1024) queued.
+- No flow control on either link: a device reads a request only once it
+  has room for the reply. On USB the host's writes wait; on a UART the
+  bytes wait in the device's receive ring, which holds everything the
+  host can have in flight: `MAX_REQUESTS_IN_FLIGHT` (128) tracked
+  requests from the queue runner, or a triggered move's queue depth per
+  motor for every motor of the board, each at most 45 bytes framed, plus
+  the untracked traffic.
 
 ### CAN framing (frozen)
 

@@ -38,7 +38,8 @@ use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 pub enum Site {
     /// Nothing marked.
     Unmarked = 0,
-    /// `LinkCtx::handle` from the USB receive task. Under the link lock: header
+    /// `LinkCtx::handle` from the USB or UART receive task (the stream
+    /// links; the name is kept for the statistics). Under the link lock: header
     /// split, body decode, the request's action, reply encode and queueing
     /// (all fw-core state; decoding outside would need a fw-core API
     /// change, bean ksk-dhie); session start: cancel jobs, host lost.

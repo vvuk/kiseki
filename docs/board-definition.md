@@ -315,7 +315,10 @@ firmware) reads the file in `build.rs` and generates the following:
    other device-instance choices. It is not in the board hash. Details:
    `fw/README.md` "Tick from SRAM".
 4. **Link init** for the chosen `link` (a build option, defaulting to the first
-   listed): the USB driver on the given pins, FDCAN with its pins, or a UART.
+   listed): the USB driver on the given pins, FDCAN with its pins, or a UART
+   (a host link needs both `tx=` and `rx=`; its baud rate is not a board fact:
+   the printer config's `link "uart" baud=`, default 250 000; built on the
+   STM32F4 only, `fw/README.md` "UART link").
 5. **Bus init** for the declared buses, such as the single-wire USART for the TMC
    drivers. Pin validity is left to the HAL's type checks (the chip database
    does not exist yet).

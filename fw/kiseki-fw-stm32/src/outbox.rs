@@ -35,7 +35,7 @@ pub const TX_MESSAGE: usize = MIN_LINK_MESSAGE;
 pub const TX_SLOTS: usize = 8;
 const _: () = assert!(TX_SLOTS > REPLY_RESERVE + 1);
 
-/// Tasks that may wait for room at once: USB or CAN receive loop, USB
+/// Tasks that may wait for room at once: USB, UART or CAN receive loop, USB
 /// transmit loop (session end), driver bus, socket lines, eddy probe. More only
 /// cost a wake-all.
 const WAITERS: usize = 6;
@@ -56,7 +56,8 @@ pub fn session() -> u32 {
 /// id forgotten): drop every queued datagram, start a new session number
 /// and wake every task waiting for room (their waits end with
 /// [`SessionEnded`]). Nested critical sections are fine, so this may run
-/// inside the device lock.
+/// inside the device lock. Never on the UART link (no session end).
+#[cfg_attr(link_uart, allow(dead_code))]
 pub fn end_session(ch: &TxChannel) {
     ROOM.end_session(|| ch.clear());
 }

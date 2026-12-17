@@ -62,6 +62,7 @@ option_keys! {
     DeviceId, "device-id", false;
     DeviceIdSuffix, "device-id-suffix", false;
     CanBitrate, "can-bitrate", false;
+    UartBaud, "uart-baud", false;
     CanBridge, "can-bridge", false;
     I2cBus, "i2c-bus", false;
     SpiBus, "spi-bus", false;
@@ -88,6 +89,21 @@ option_keys! {
     OptLevel, "opt-level", true;
     SizeBudgetPct, "size-budget-pct", true;
 }
+
+/// Baud rate of a UART host link when the printer config's `link` gives
+/// none (`baud=`): what Katapult and the stock firmware of the Sovol SV06
+/// ACE run, so the application and the bootloader share one rate.
+pub const UART_BAUD_DEFAULT: u32 = 250_000;
+
+/// Lowest baud rate of a UART host link: the device's largest request and
+/// its reply take at most a quarter of the host's 500 ms request timeout on
+/// the wire (the firmware's `kiseki_fw_support::uart_link::MIN_BAUD`,
+/// tested there).
+pub const UART_BAUD_MIN: u32 = 57_600;
+
+/// Highest baud rate of a UART host link in a printer config (the firmware
+/// checks the rate against its USART clock on top).
+pub const UART_BAUD_MAX: u32 = 12_000_000;
 
 /// Boards with at most this much flash (KiB) are "small": the size profile
 /// (the `release-small` profile, opt-level `s`) and no defmt logging by default
@@ -216,6 +232,7 @@ impl OptionKey {
             self,
             OptionKey::FlashKib
                 | OptionKey::CanBitrate
+                | OptionKey::UartBaud
                 | OptionKey::HeatWithoutWatchdog
                 | OptionKey::StepsPerTickLimit
                 | OptionKey::AllowPlaceholder
@@ -1005,7 +1022,7 @@ pub fn render_comm_pin_idle(entries: &[(String, CommPinIdle)]) -> String {
 /// hash: whitespace, list separators, numbers (`01000000`), the bootloader
 /// offset (`0x2000` or `8192`), the socket modules (`M1=tmc2209@0` is
 /// `M1=tmc2209`), and the context-free defaults (`step-output burst`, `hardware-pwm
-/// on`, `can-bitrate 1000000`, `heat-without-watchdog 0`, `watchdog on`, `spi-bus off`,
+/// on`, `can-bitrate 1000000`, `uart-baud 250000`, `heat-without-watchdog 0`, `watchdog on`, `spi-bus off`,
 /// `i2c-bus off`). The values the build scripts match are case-sensitive, so
 /// case is not folded. NOT folded: `neopixel off` (equal to unset only on
 /// some boards), which is kept as written.
@@ -1060,6 +1077,11 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
         }
         OptionKey::CanBitrate => match v.trim().parse::<u32>() {
             Ok(1_000_000) => None,
+            Ok(n) => Some(n.to_string()),
+            Err(_) => Some(v.trim().to_string()),
+        },
+        OptionKey::UartBaud => match v.trim().parse::<u32>() {
+            Ok(UART_BAUD_DEFAULT) => None,
             Ok(n) => Some(n.to_string()),
             Err(_) => Some(v.trim().to_string()),
         },

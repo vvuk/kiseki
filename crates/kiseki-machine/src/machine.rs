@@ -253,7 +253,6 @@ pub fn open_links_with(
     // Every device's lock before any device is touched (the links take
     // their own handles of the same locks as they open).
     let _claims = claim_devices(cfg)?;
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut notes = Vec::new();
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut can: Vec<Option<MachineLink>> = cfg.devices.iter().map(|_| None).collect();
@@ -261,7 +260,7 @@ pub fn open_links_with(
     // that interface: its tty is opened first.
     for (i, d) in cfg.devices.iter().enumerate() {
         if d.bridge.is_some() {
-            can[i] = Some(open_serial(d)?);
+            can[i] = Some(open_serial(d, &mut notes)?);
         }
     }
     #[cfg(target_os = "linux")]
@@ -329,7 +328,7 @@ pub fn open_links_with(
             // Opened already (a bridging device), or now.
             Transport::Serial { .. } | Transport::UsbId { .. } => match slot.take() {
                 Some(l) => Ok(l),
-                None => open_serial(d),
+                None => open_serial(d, &mut notes),
             },
             #[cfg(target_os = "linux")]
             Transport::Can { interface, .. } => slot.take().ok_or_else(|| MachineError::Open {
@@ -353,19 +352,73 @@ pub fn open_links_with(
             }),
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // A UART has no session signal: the ports stay silent until a previous
+    // host's session ended on each device (`devices::uart_quiet_period`).
+    crate::devices::wait_out_uart_hosts(
+        cfg,
+        opts.previous_host_loss,
+        &Clock::real(),
+        opts.progress.as_ref(),
+    );
     Ok((links, notes))
 }
 
-/// Open the serial link of a device on a `path=` or `id=` link.
-fn open_serial(d: &DeviceConfig) -> Result<MachineLink, MachineError> {
+/// How far the rate a UART port reports may be from the config's `baud=`:
+/// a note above [`BAUD_NOTE_PPM`], a refusal above [`BAUD_REFUSE_PPM`]
+/// (the device's USART is within 1 % of its rate; a 16x receiver
+/// tolerates about 3.75 % between both ends).
+pub const BAUD_NOTE_PPM: u64 = 10_000;
+/// See [`BAUD_NOTE_PPM`].
+pub const BAUD_REFUSE_PPM: u64 = 20_000;
+
+/// The port's reported rate `got` against `want`: `Ok(None)` close
+/// enough, `Ok(Some(note))` noticeably off, `Err` too far off for the
+/// link to work.
+pub fn check_port_baud(
+    device: &str,
+    want: u32,
+    got: Option<u32>,
+) -> Result<Option<String>, String> {
+    let Some(got) = got else {
+        return Ok(Some(format!(
+            "UART device `{device}`: the port's baud rate cannot be read back; it should be {want}"
+        )));
+    };
+    let ppm = u64::from(want.abs_diff(got)) * 1_000_000 / u64::from(want.max(1));
+    let pct = ppm as f64 / 10_000.0;
+    if ppm > BAUD_REFUSE_PPM {
+        Err(format!(
+            "the port runs at {got} baud, not the {want} of `baud=` ({pct:.1} % off): the serial driver cannot make that rate; choose a `baud=` the host's UART can make (and rebuild the image with it)"
+        ))
+    } else if ppm > BAUD_NOTE_PPM {
+        Ok(Some(format!(
+            "UART device `{device}`: the port runs at {got} baud, {pct:.1} % off the {want} of `baud=`; the link may see line errors"
+        )))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Open the serial link of a device on a `path=` or `id=` link; a note
+/// about a UART port's rate goes to `notes`.
+fn open_serial(d: &DeviceConfig, notes: &mut Vec<String>) -> Result<MachineLink, MachineError> {
     match &d.link.transport {
-        Transport::Serial { path } => kiseki_link::serial::SerialLink::open(path)
-            .map(MachineLink::Serial)
-            .map_err(|e| MachineError::Open {
+        Transport::Serial { path } => {
+            let err = |msg: String| MachineError::Open {
                 device: d.name.clone(),
                 link: path.clone(),
-                msg: e.to_string(),
-            }),
+                msg,
+            };
+            let l = kiseki_link::serial::SerialLink::open_at(
+                path,
+                d.uart_baud.unwrap_or(kiseki_link::serial::DEFAULT_BAUD),
+            )
+            .map_err(|e| err(e.to_string()))?;
+            if let Some(want) = d.uart_baud {
+                notes.extend(check_port_baud(&d.name, want, l.baud_rate()).map_err(err)?);
+            }
+            Ok(MachineLink::Serial(l))
+        }
         Transport::UsbId { id } => crate::devices::find_usb_for(
             &kiseki_link::owner::identity_roots().by_id,
             &d.name,
@@ -1177,16 +1230,26 @@ impl Machine {
             Transport::Can { interface, id, .. } => format!("CAN {interface} device `{id}`"),
             Transport::Sim => "the simulator".into(),
         };
-        let map_err = |d: &DeviceConfig, e: HostError| match e {
-            HostError::Timeout(_) | HostError::Link(_) => MachineError::NoAnswer {
-                device: d.name.clone(),
-                link: desc_of(d),
-                source: e,
-            },
-            e => MachineError::Device {
-                device: d.name.clone(),
-                source: e,
-            },
+        let map_err = |d: &DeviceConfig, e: HostError| {
+            match e {
+                HostError::Timeout(_) | HostError::Link(_) => MachineError::NoAnswer {
+                    device: d.name.clone(),
+                    // A UART at the wrong rate is silence too: nothing tells
+                    // the host what rate the image runs.
+                    link: match d.uart_baud {
+                        Some(b) => format!(
+                            "{} at {b} baud (the image must be built with `baud={b}` (`uart-baud`); reflash after changing `baud=`)",
+                            desc_of(d)
+                        ),
+                        None => desc_of(d),
+                    },
+                    source: e,
+                },
+                e => MachineError::Device {
+                    device: d.name.clone(),
+                    source: e,
+                },
+            }
         };
         // Pass 1, for EVERY device before anything is cleared, armed or
         // enabled on any of them: identify, then the id, the build hash
@@ -4844,8 +4907,10 @@ impl Inner {
                 .max(1);
             f64::from(br) / CAN_BITS_PER_FRAME / CAN_FRAMES_PER_SEGMENT * frac / sharing as f64
         } else {
-            let bytes = match dc.link.kind {
-                kiseki_config::LinkClass::Uart => UART_DEFAULT_BAUD / 10.0,
+            // 10 bits per byte on the wire (start, 8 data, stop).
+            let bytes = match (dc.link.kind, dc.uart_baud) {
+                (kiseki_config::LinkClass::Uart, Some(b)) => f64::from(b) / 10.0,
+                (kiseki_config::LinkClass::Uart, None) => UART_DEFAULT_BAUD / 10.0,
                 _ => USB_USABLE_BYTES_PER_S,
             };
             bytes / SERIAL_BYTES_PER_SEGMENT * frac
@@ -4866,7 +4931,7 @@ impl Inner {
     /// * Link: per device `rate_link = capacity x link_fraction` in
     ///   segments/s (CAN: bit rate / `CAN_BITS_PER_FRAME` /
     ///   `CAN_FRAMES_PER_SEGMENT`, shared by the devices on the bus; USB:
-    ///   `USB_USABLE_BYTES_PER_S`; UART: `UART_DEFAULT_BAUD` / 10, both over
+    ///   `USB_USABLE_BYTES_PER_S`; UART: the link's `baud=` / 10, both over
     ///   `SERIAL_BYTES_PER_SEGMENT`), `v <= L rate_link / Σ d_m`.
     ///
     /// * Corner floor: `d_m` is learned from moves committed up to

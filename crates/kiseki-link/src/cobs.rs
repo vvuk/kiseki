@@ -186,6 +186,9 @@ pub struct Decoder<const N: usize> {
     buf: [u8; N],
     len: usize,
     overflow: bool,
+    /// Dropping bytes up to the next delimiter
+    /// ([`Decoder::skip_to_delimiter`]).
+    skip: bool,
     max: usize,
 }
 
@@ -197,6 +200,7 @@ impl<const N: usize> Decoder<N> {
             buf: [0; N],
             len: 0,
             overflow: false,
+            skip: false,
             max,
         }
     }
@@ -208,19 +212,34 @@ impl<const N: usize> Decoder<N> {
 
     /// A partial frame is buffered (bytes since the last delimiter).
     pub const fn partial(&self) -> bool {
-        self.len != 0 || self.overflow
+        self.len != 0 || self.overflow || self.skip
     }
 
     /// Drop any partial frame.
     pub fn reset(&mut self) {
         self.len = 0;
         self.overflow = false;
+        self.skip = false;
+    }
+
+    /// Drop any partial frame and every byte up to the next delimiter,
+    /// reporting nothing: the stream lost bytes here (a receive ring that
+    /// overran), so what follows until then is the tail of a frame whose
+    /// start is gone.
+    pub fn skip_to_delimiter(&mut self) {
+        self.len = 0;
+        self.overflow = false;
+        self.skip = true;
     }
 
     /// Feed one byte. At a delimiter that ends a non-empty frame, returns the
     /// decoded message (CRC stripped) or why the frame was dropped. The
     /// message borrows the decoder until the next call.
     pub fn push(&mut self, byte: u8) -> Option<Result<&[u8], FrameError>> {
+        if self.skip {
+            self.skip = byte != 0;
+            return None;
+        }
         if byte != 0 {
             if self.overflow {
                 return None;
@@ -317,6 +336,30 @@ mod tests {
         assert_eq!(f.first(), Some(&0));
         assert_eq!(f.last(), Some(&0));
         assert!(!f[1..f.len() - 1].contains(&0));
+    }
+
+    /// After lost bytes the tail of a frame up to its delimiter is dropped
+    /// silently, the frame in progress too, and the next frame decodes.
+    #[test]
+    fn skip_to_delimiter_drops_the_tail_silently() {
+        let mut d = Dec::new(MAX);
+        let a = enc(b"first");
+        // Half of a frame, then bytes lost: skip.
+        let _ = feed(&mut d, &a[..4]);
+        d.skip_to_delimiter();
+        assert!(d.partial());
+        // The tail of another frame (no leading delimiter), then a whole one.
+        let b = enc(b"second");
+        let mut s = b[3..].to_vec();
+        s.extend_from_slice(&enc(b"third"));
+        let (ok, err) = feed(&mut d, &s);
+        assert_eq!(ok, vec![b"third".to_vec()]);
+        assert!(err.is_empty());
+        // Skipping when the next byte is a delimiter costs nothing.
+        d.skip_to_delimiter();
+        assert_eq!(feed(&mut d, &enc(b"x")).0, vec![b"x".to_vec()]);
+        d.reset();
+        assert!(!d.partial());
     }
 
     #[test]

@@ -33,13 +33,15 @@ expect_refusal 'built for the STM32 only' \
 bfw --board sovol-zero-main
 bfw --board sovol-zero-toolhead
 # The STM32F4 family (chip/f4.rs): the Octopus V1.1 F4 variants on USB, the
-# GD32F425 on its build-check board. The SV06 ACE main board (GD32F425) is
-# refused: its drivers' single-wire lines are not built on the F4 (and its
-# UART host link is not built at all yet).
+# GD32F425 on its build-check board, the SV06 ACE main board's UART link
+# with its drivers inert. The whole SV06 ACE main board (GD32F425) is
+# refused: its drivers' single-wire lines are not built on the F4.
 bfw --board btt-octopus-v1.1-f446
 bfw --board btt-octopus-v1.1-f407
 bfw --board btt-octopus-v1.1-f429
 bfw --test-config fw/test-configs/gd32f425-usb.kdl
+bfw --test-config fw/test-configs/gd32f425-uart.kdl
+bfw --test-config fw/test-configs/full/gd32f425-uart-1m.kdl
 expect_refusal 'a driver on its own line' cargo fw plan --board sovol-sv06-ace-main
 
 # Every device of the representative printer configs.
