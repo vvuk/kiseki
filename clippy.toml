@@ -25,6 +25,13 @@ disallowed-methods = [
     { path = "std::thread::park", reason = "use kiseki_time::Monitor" },
     { path = "std::thread::park_timeout", reason = "use kiseki_time::Monitor" },
     { path = "std::thread::yield_now", reason = "a yield does not let a virtual world run; block through kiseki_time" },
+    # The kdl parser recurses without bound on some text and overflows the
+    # stack (an abort): parse through kiseki_kdl::parse_kdl, which checks first.
+    { path = "kdl::KdlDocument::parse", reason = "use kiseki_kdl::parse_kdl" },
+    { path = "kdl::KdlDocument::parse_v2", reason = "use kiseki_kdl::parse_kdl" },
+    { path = "kdl::KdlNode::parse", reason = "use kiseki_kdl::parse_kdl" },
+    { path = "kdl::KdlEntry::parse", reason = "use kiseki_kdl::parse_kdl" },
+    { path = "kdl::KdlIdentifier::parse", reason = "use kiseki_kdl::parse_kdl" },
 ]
 # Not lintable: a `std::sync::Mutex` held across a clock block (another
 # participant taking it stalls the world). The virtual world's real-time

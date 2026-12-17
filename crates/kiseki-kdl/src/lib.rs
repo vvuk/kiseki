@@ -18,7 +18,8 @@
 //! * [`Ctx`]: collects errors and warnings for one file or a source map.
 //! * [`Spots`]: where each value of a merged node was written, for checks
 //!   made after the parse.
-//! * [`parse_document`]: depth check, then KDL v2 parse.
+//! * [`parse_kdl`], [`parse_document`]: the one guarded way to parse KDL
+//!   text ([`scan`] first, then the `kdl` crate's KDL v2 parser).
 //! * shape and value helpers ([`shape`], [`arg`], [`req`], [`v_str`], ...).
 //! * [`suggest`]: closest candidate for a misspelt word.
 //! * [`MergeRules`], [`merge_layer`]: the merge/remove layering.
@@ -41,9 +42,10 @@ pub mod effective;
 mod merge;
 mod overrides;
 pub mod recorder;
+pub mod scan;
 pub mod schema;
 pub use merge::{ChildKind, DEPENDS_ON, MergeRules, merge_layer};
-pub use overrides::{Overrides, normalize as normalize_path};
+pub use overrides::{Limits, Overrides, normalize as normalize_path};
 
 // ------------------------------------------------------------------ errors
 
@@ -623,17 +625,79 @@ pub fn too_deep(src: &str) -> Option<usize> {
     None
 }
 
-/// Parse `ctx.src()` as KDL v2 after the depth check; syntax errors go to
-/// `ctx` and give `None`.
-pub fn parse_document(ctx: &mut Ctx<'_>) -> Option<KdlDocument> {
-    if let Some(off) = too_deep(ctx.src()) {
-        ctx.err(off, format!("nesting deeper than {MAX_DEPTH} levels"));
-        return None;
+/// Why [`parse_kdl`] gave no document.
+#[derive(Debug)]
+pub enum ParseError {
+    /// Nesting deeper than [`MAX_DEPTH`] at this byte offset. The text was
+    /// not given to the parser.
+    TooDeep(usize),
+    /// Refused by [`scan::scan`] at this byte offset, with why. The text
+    /// was not given to the parser.
+    Refused(usize, String),
+    /// The parser's syntax errors (text [`scan::scan`] accepted).
+    Syntax(kdl::KdlError),
+}
+
+impl ParseError {
+    /// The first problem as one line.
+    pub fn message(&self) -> String {
+        match self {
+            ParseError::TooDeep(_) => format!("nesting deeper than {MAX_DEPTH} levels"),
+            ParseError::Refused(_, m) => m.clone(),
+            ParseError::Syntax(e) => e
+                .diagnostics
+                .first()
+                .and_then(|d| d.message.clone())
+                .unwrap_or_else(|| "KDL syntax error".into()),
+        }
     }
-    let parsed = KdlDocument::parse_v2(ctx.src());
-    match parsed {
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// The one way Kiseki parses KDL text: [`scan::scan`] first, then the
+/// `kdl` crate's KDL v2 parser on what it accepts. The parser is
+/// recursive (child blocks, `/-`, block comments, and every resumption
+/// after a syntax error), so some text would overflow the stack, which
+/// aborts the process with no unwinding and no fault handling; the scan
+/// refuses that text without recursion. Every parse of text from a file
+/// or a client goes through here (clippy refuses the `kdl` crate's own
+/// parse functions elsewhere).
+///
+/// A document parsed here is at most [`MAX_DEPTH`] levels deep, which
+/// bounds every recursion over it (merge, outline, render).
+#[allow(clippy::disallowed_methods)] // the one guarded call
+pub fn parse_kdl(src: &str) -> Result<KdlDocument, ParseError> {
+    if let Err(e) = scan::scan(src) {
+        return Err(if e.too_deep {
+            ParseError::TooDeep(e.offset)
+        } else {
+            ParseError::Refused(e.offset, e.message)
+        });
+    }
+    KdlDocument::parse_v2(src).map_err(ParseError::Syntax)
+}
+
+/// Parse `ctx.src()` through [`parse_kdl`];
+/// syntax errors go to `ctx` and give `None`.
+pub fn parse_document(ctx: &mut Ctx<'_>) -> Option<KdlDocument> {
+    match parse_kdl(ctx.src()) {
         Ok(d) => Some(d),
-        Err(e) => {
+        Err(ParseError::TooDeep(off)) => {
+            ctx.err(off, format!("nesting deeper than {MAX_DEPTH} levels"));
+            None
+        }
+        Err(ParseError::Refused(off, m)) => {
+            ctx.err(off, format!("KDL v2 syntax: {m}"));
+            None
+        }
+        Err(ParseError::Syntax(e)) => {
             for d in e.diagnostics {
                 let msg = d
                     .message

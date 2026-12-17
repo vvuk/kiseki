@@ -112,6 +112,11 @@ The rules, in short:
 * An included file is looked for beside the including file, then in each
   `--include-dir DIR`, and last, for a program run from a release
   package, in the package's `configs/`.
+* Each file may be included once in a config. When two of your files
+  both include `common.kdl`, the second include is an error: include it
+  from one place only.
+* The daemon reads at most 128 files and 8 MiB for one config, its
+  includes and boards together.
 * Errors name the file and line that wrote the value, also when it came
   from an included file.
 

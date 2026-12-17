@@ -70,6 +70,11 @@
     </nav>
     <span class="sp"></span>
     <span class="writes" data-testid="writes-notice">This page writes your config files</span>
+    {#if session.state?.default_password}
+      <a class="pwd" href="#/" data-testid="password-notice" title="The daemon's port opens with the default password: anyone on the network can change this printer's config. Set a password (see Home)."
+        >Default password in force</a
+      >
+    {/if}
     <span class="pill" role="status" data-testid="state-pill" title={pill.title}><span class="dot {pill.tone}"></span>{pill.text}</span>
     <button class="icon" onclick={() => theme.cycle()} title={`Colour scheme: ${theme.choice === 'system' ? 'auto' : SCHEME_NAMES[theme.scheme]} (click to change)`} aria-label="Change the colour scheme">
       <SchemeIcon class="size-4" aria-hidden="true" />
@@ -170,6 +175,17 @@
   .writes {
     font-size: var(--f-sm);
     color: color-mix(in srgb, var(--warn) var(--tone-ink), var(--text));
+  }
+  .pwd {
+    font-size: var(--f-sm);
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+    border: 1px solid color-mix(in srgb, var(--fault) 50%, var(--border));
+    background: color-mix(in srgb, var(--fault) 12%, var(--surface));
+    color: color-mix(in srgb, var(--fault) var(--tone-ink), var(--text));
+    text-decoration: none;
+    white-space: nowrap;
   }
   .pill {
     display: inline-flex;

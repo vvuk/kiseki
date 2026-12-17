@@ -112,14 +112,11 @@ fn read(path: &Path) -> Result<(String, KdlDocument), String> {
             ));
         }
     };
-    let doc = KdlDocument::parse_v2(&text).map_err(|e| {
+    let doc = kiseki_kdl::parse_kdl(&text).map_err(|e| {
         format!(
             "the saved data {} is not valid KDL ({}): fix or delete it",
             path.display(),
-            e.diagnostics
-                .first()
-                .and_then(|d| d.message.clone())
-                .unwrap_or_else(|| "syntax error".into())
+            e.message()
         )
     })?;
     Ok((text, doc))
@@ -158,7 +155,7 @@ fn identity(n: &KdlNode) -> (String, Option<KdlValue>, Vec<String>) {
 /// atomically.
 pub fn save(path: &Path, block: &str) -> Result<(), String> {
     let new =
-        KdlDocument::parse_v2(block).map_err(|e| format!("bad result block ({e}): {block}"))?;
+        kiseki_kdl::parse_kdl(block).map_err(|e| format!("bad result block ({e}): {block}"))?;
     let [node] = new.nodes() else {
         return Err(format!("a result block is one node: {block}"));
     };
@@ -218,14 +215,14 @@ pub fn save(path: &Path, block: &str) -> Result<(), String> {
             let b = text[a..b]
                 .rmatch_indices('}')
                 .map(|(p, _)| a + p + 1)
-                .find(|&e| KdlDocument::parse_v2(&text[a..e]).is_ok())
+                .find(|&e| kiseki_kdl::parse_kdl(&text[a..e]).is_ok())
                 .unwrap_or(b);
             t.replace_range(a..b, block.trim());
             t
         }
     };
     // What is written must read back with the block in it.
-    let back = KdlDocument::parse_v2(&out).map_err(|e| {
+    let back = kiseki_kdl::parse_kdl(&out).map_err(|e| {
         format!(
             "saving to {}: the edited text does not parse ({e})",
             path.display()

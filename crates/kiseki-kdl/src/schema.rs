@@ -488,7 +488,7 @@ pub mod check {
     /// are skipped.
     pub fn file_coverage(schema: &Schema, file: &Path, src: &str) -> Vec<String> {
         let mut out = Vec::new();
-        match KdlDocument::parse_v2(src) {
+        match crate::parse_kdl(src) {
             Ok(doc) => walk(schema, file, src, "", doc.nodes(), &mut out),
             Err(e) => out.push(format!("{}: does not parse: {e}", file.display())),
         }
@@ -573,7 +573,7 @@ pub mod check {
             if !n.fixture {
                 continue;
             }
-            let Ok(mut d) = KdlDocument::parse_v2(&n.example) else {
+            let Ok(mut d) = crate::parse_kdl(&n.example) else {
                 continue;
             };
             if let Some(first) = d.nodes_mut().first_mut() {
@@ -602,7 +602,7 @@ pub mod check {
             if !c.fixture || have.contains(&c.name) {
                 continue;
             }
-            if let Ok(d) = KdlDocument::parse_v2(&c.example) {
+            if let Ok(d) = crate::parse_kdl(&c.example) {
                 for x in d.nodes() {
                     node.ensure_children().nodes_mut().push(x.clone());
                 }
@@ -931,7 +931,7 @@ node "homing" parent="stepper" {
     fn fixture_puts_children_and_probes_in() {
         let s = Schema::parse(Path::new("t.kdl"), S).unwrap();
         let f = check::fixture(&s, true);
-        let doc = kdl::KdlDocument::parse_v2(&f).unwrap();
+        let doc = crate::parse_kdl(&f).unwrap();
         let st = &doc.nodes()[0];
         let names: Vec<_> = children(st).iter().map(|c| c.name().value()).collect();
         assert_eq!(names, ["microsteps", "homing", check::PROBE]);

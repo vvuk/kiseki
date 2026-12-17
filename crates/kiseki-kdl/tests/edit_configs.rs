@@ -182,12 +182,7 @@ fn top_level_nodes_of_every_config_file_can_be_removed_and_added_back() {
 fn the_kdl_printer_is_not_lossless_on_every_file() {
     let differ: Vec<String> = configs()
         .into_iter()
-        .filter(|(_, t)| {
-            kiseki_kdl::kdl::KdlDocument::parse_v2(t)
-                .unwrap()
-                .to_string()
-                != *t
-        })
+        .filter(|(_, t)| kiseki_kdl::parse_kdl(t).unwrap().to_string() != *t)
         .map(|(p, _)| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
     assert!(differ.len() <= 1, "{differ:?}");

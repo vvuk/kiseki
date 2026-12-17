@@ -135,7 +135,7 @@
   });
   const comps = $derived(components(merged, topMarks));
   const bctx = $derived({ merged, boards: deviceBoards });
-  const items = $derived(bdata ? checklist(bctx, topMarks, { formatVersion: merged.some((m) => m.name === 'format-version') }) : []);
+  const items = $derived(bdata ? checklist(bctx, topMarks, { formatVersion: merged.some((m) => m.name === 'format-version'), text: draft.outlineText, nodes: draft.nodes }) : []);
   const includeErrors = $derived(bdata ? [...bdata.includes].filter(([, v]) => 'error' in v).map(([k, v]) => `${k}: ${'error' in v ? v.error : ''}`) : []);
   const boardFiles = $derived(session.files.filter((f) => f.kind === 'board').map((f) => ({ id: f.id.slice('board:'.length), title: f.title ?? null })));
   function pickIn(self: string | null) {
@@ -169,6 +169,10 @@
     if (a.kind === 'open') {
       const c = comps.find((x) => componentKey(x.name, x.arg) === a.key);
       if (c) openComponent(c);
+      return;
+    }
+    if (a.kind === 'text') {
+      draft.setText(a.text);
       return;
     }
     const err = await run(a.edits);

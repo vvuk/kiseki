@@ -199,6 +199,9 @@ fn serves_feed(o: &Opts) -> bool {
 
 struct Opts {
     config: PathBuf,
+    /// `config` was named (`--config`, `$KISEKI_CONFIG`, an existing XDG
+    /// file), not the place `serve` takes when there is none.
+    config_named: bool,
     board_dirs: Vec<PathBuf>,
     include_dirs: Vec<PathBuf>,
     sim: bool,
@@ -404,6 +407,7 @@ impl Opts {
     fn new(config: PathBuf, cmd: Cmd) -> Opts {
         Opts {
             config,
+            config_named: true,
             board_dirs: Vec::new(),
             include_dirs: Vec::new(),
             sim: false,
@@ -484,8 +488,8 @@ fn from_cli(c: cli::Cli, find: FindConfig<'_>) -> Result<Parsed, String> {
         }
         return Ok(Parsed::Replay(r));
     }
-    let config = match (find(config.as_deref()), &c.cmd) {
-        (Ok(p), _) => p,
+    let (config, named) = match (find(config.as_deref()), &c.cmd) {
+        (Ok(p), _) => (p, true),
         // The daemon with no config anywhere: it comes up with none
         // (`missing`) and the setup page writes the XDG file.
         (Err(e), Sub::Serve(_)) if config.is_none() => {
@@ -494,13 +498,17 @@ fn from_cli(c: cli::Cli, find: FindConfig<'_>) -> Result<Parsed, String> {
                 "no printer config yet: serving the setup page; it writes {}",
                 p.display()
             );
-            p
+            (p, false)
         }
         (Err(e), _) => return Err(e),
     };
     let o = match c.cmd {
         Sub::Replay(_) => unreachable!("handled above"),
-        Sub::Serve(d) => daemon(config, d)?,
+        Sub::Serve(d) => {
+            let mut o = daemon(config, d)?;
+            o.config_named = named;
+            o
+        }
         Sub::Check(a) => {
             let mut o = Opts::new(config, Cmd::Check);
             o.load(a.load);
@@ -768,6 +776,7 @@ fn run(o: Opts) -> Result<i32, String> {
                     std::env::current_exe().ok().as_deref(),
                 )
                 .is_some(),
+                named: o.config_named,
             },
             Box::new(move |c| if sim { sim_config(c) } else { c }),
         ))
@@ -1309,6 +1318,13 @@ fn run(o: Opts) -> Result<i32, String> {
             return Err(e);
         }
     };
+    // `setup.state` says when the default password opens the TCP port
+    // (the Setup page warns), as the startup line does.
+    if let Some(st) = &setup {
+        let required = srv.tcp_addr().is_some() && srv.token_required();
+        let tokens = tokens.clone();
+        st.set_default_password(Box::new(move || required && tokens.password_is_default()));
+    }
     errln!();
     errln!("Printer `{printer}`");
     errln!("Print files in {}", gcode_dir.display());

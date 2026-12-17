@@ -15,7 +15,7 @@
 //! thread-local read. The recording is per thread: a test turns it on,
 //! loads files and takes it on the same thread.
 
-use crate::{Ctx, KdlDocument, KdlEntry, KdlNode};
+use crate::{Ctx, KdlEntry, KdlNode};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -169,7 +169,7 @@ pub fn finish(keep: impl Fn(&Path) -> bool) -> Recording {
     let mut idx: BTreeMap<PathBuf, Index> = BTreeMap::new();
     for (f, src) in &st.files {
         let mut ix = Index::default();
-        if let Ok(doc) = KdlDocument::parse_v2(src) {
+        if let Ok(doc) = crate::parse_kdl(src) {
             index(doc.nodes(), "", &mut ix);
         }
         idx.insert(f.clone(), ix);

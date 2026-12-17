@@ -53,9 +53,10 @@ export function statePill(s: { link: Link; state: SetupState | null; error: stri
   return { text: SUMMARY_WORDS[sum] ?? sum, tone, title: `The config loads; the printer is ${SUMMARY_WORDS[sum]?.toLowerCase() ?? sum}` };
 }
 
-/** Whether applying a config ends a running session (the confirm). */
+/** Whether applying a config may end a running session (the confirm):
+ *  not known (no state yet, or it failed) asks too. */
 export function applyEndsSession(summary: Summary | undefined): boolean {
-  return summary !== undefined && summary !== 'config-error';
+  return summary !== 'config-error';
 }
 
 /** "1 error", "2 warnings". */

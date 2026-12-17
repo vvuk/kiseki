@@ -42,6 +42,9 @@ describe('doc references', () => {
     expect(linkTarget('thermal.md#y', 'config.md')).toEqual({ doc: 'thermal.md#y' });
     expect(linkTarget('https://a.b/', 'config.md')).toEqual({ url: 'https://a.b/' });
     expect(linkTarget('user/06-running-kiseki.md', 'config.md')).toBeNull();
+    // Only the config reference and what it links to are bundled.
+    expect(linkTarget('development.md', 'config.md')).toBeNull();
+    expect(linkTarget('board-definition.md#schema', 'config.md')).toEqual({ doc: 'board-definition.md#schema' });
   });
 
   it('every doc reference of the printer schema names a bundled section', async () => {

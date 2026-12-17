@@ -231,10 +231,19 @@ pub struct SetupConfig {
     /// Errors when it did not load, warnings when it did.
     pub diagnostics: Vec<Diagnostic>,
     /// The config file or a file it includes changed on disk since the
-    /// daemon last loaded it (`kind` and `diagnostics` are of that load):
-    /// a save not applied yet.
+    /// daemon loaded the config that runs (`kind` and `diagnostics` are of
+    /// that load, as `state.get` has it): a save not applied yet.
     #[serde(default)]
     pub changed: bool,
+    /// The errors of the last load when it failed while an older config
+    /// kept running (`config.reload` of a file that does not load); empty
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub load_errors: Vec<Diagnostic>,
+    /// The file was named (`--config`, `$KISEKI_CONFIG`), not the default
+    /// place: when it is `missing`, the path may be mistyped.
+    #[serde(default)]
+    pub named: bool,
 }
 
 /// `setup.state`'s result.
@@ -252,6 +261,10 @@ pub struct SetupState {
     pub user_board_dir: String,
     /// Whether the daemon can run `ks-fw`.
     pub fw_tool: bool,
+    /// The default password ([`crate::DEFAULT_PASSWORD`]) opens the
+    /// daemon's network port: anyone who reaches it can write the config.
+    #[serde(default)]
+    pub default_password: bool,
 }
 
 /// `setup.files`'s result.

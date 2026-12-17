@@ -677,13 +677,21 @@ fn dedent(body: &str, own: &str) -> String {
     out
 }
 
+/// The line ending of `text`: `\r\n` when its first line ends so.
+fn line_ending(text: &str) -> &'static str {
+    match text.find('\n') {
+        Some(p) if p > 0 && text.as_bytes()[p - 1] == b'\r' => "\r\n",
+        _ => "\n",
+    }
+}
+
 /// `body`'s lines after the first indented by `ind` (blank lines stay
-/// empty).
-fn indent(body: &str, ind: &str) -> String {
+/// empty), joined with `nl`.
+fn indent(body: &str, ind: &str, nl: &str) -> String {
     let mut out = String::new();
     for (i, l) in body.trim().split('\n').enumerate() {
         if i > 0 {
-            out.push('\n');
+            out.push_str(nl);
             if !l.trim().is_empty() {
                 out.push_str(ind);
             }
@@ -700,7 +708,7 @@ fn add_node(
     index: Option<usize>,
     body: &str,
 ) -> Result<String, String> {
-    match KdlDocument::parse_v2(body) {
+    match crate::parse_kdl(body) {
         Ok(d) if d.nodes().len() == 1 => {}
         Ok(d) => {
             return Err(format!(
@@ -708,14 +716,7 @@ fn add_node(
                 d.nodes().len()
             ));
         }
-        Err(e) => {
-            let m = e
-                .diagnostics
-                .first()
-                .and_then(|d| d.message.clone())
-                .unwrap_or_else(|| "KDL syntax error".into());
-            return Err(format!("the node text does not parse: {m}"));
-        }
+        Err(e) => return Err(format!("the node text does not parse: {e}")),
     }
     let (siblings, parent_node): (&[KdlNode], Option<&KdlNode>) = if parent.is_empty() {
         (doc.nodes(), None)
@@ -723,6 +724,7 @@ fn add_node(
         let p = node_at(doc, parent)?;
         (p.children().map(|c| c.nodes()).unwrap_or_default(), Some(p))
     };
+    let nl = line_ending(text);
     let index = index.unwrap_or(siblings.len());
     if index > siblings.len() {
         return Err(format!(
@@ -733,10 +735,14 @@ fn add_node(
     if let Some(next) = siblings.get(index) {
         let s = node_span(text, next);
         let ind = indent_at(text, s.start);
-        let new = indent(body, &ind);
+        let new = indent(body, &ind, nl);
         return Ok(if first_on_line(text, s.start) {
             let ls = line_start(text, s.start);
-            splice(text, Span { start: ls, end: ls }, &format!("{ind}{new}\n"))
+            splice(
+                text,
+                Span { start: ls, end: ls },
+                &format!("{ind}{new}{nl}"),
+            )
         } else {
             splice(
                 text,
@@ -751,13 +757,13 @@ fn add_node(
     if let Some(last) = siblings.last() {
         let s = node_span(text, last);
         let ind = indent_at(text, s.start);
-        let new = indent(body, &ind);
+        let new = indent(body, &ind, nl);
         return Ok(match line_tail_end(text, s.end) {
             Some(p) if first_on_line(text, s.start) => {
                 if p > 0 && text.as_bytes()[p - 1] == b'\n' {
-                    splice(text, Span { start: p, end: p }, &format!("{ind}{new}\n"))
+                    splice(text, Span { start: p, end: p }, &format!("{ind}{new}{nl}"))
                 } else {
-                    splice(text, Span { start: p, end: p }, &format!("\n{ind}{new}"))
+                    splice(text, Span { start: p, end: p }, &format!("{nl}{ind}{new}"))
                 }
             }
             _ => splice(
@@ -772,34 +778,39 @@ fn add_node(
     }
     match parent_node {
         None => {
-            let new = indent(body, "");
+            let new = indent(body, "", nl);
             Ok(if text.trim().is_empty() || text.ends_with('\n') {
-                format!("{text}{new}\n")
+                format!("{text}{new}{nl}")
             } else {
-                format!("{text}\n{new}\n")
+                format!("{text}{nl}{new}{nl}")
             })
         }
         Some(p) => {
             let ps = node_span(text, p);
             let ind = indent_at(text, ps.start);
             let inner = format!("{ind}{INDENT}");
-            let new = indent(body, &inner);
+            let new = indent(body, &inner, nl);
             match block_span(text, p) {
-                Some(b) => Ok(splice(
-                    text,
-                    Span {
-                        start: b.start + 1,
-                        end: b.end - 1,
-                    },
-                    &format!("\n{inner}{new}\n{ind}"),
-                )),
+                // A block with no nodes: what it holds (comments) stays,
+                // the node goes after it.
+                Some(b) => {
+                    let kept = text[b.start + 1..b.end - 1].trim_end();
+                    Ok(splice(
+                        text,
+                        Span {
+                            start: b.start + 1,
+                            end: b.end - 1,
+                        },
+                        &format!("{kept}{nl}{inner}{new}{nl}{ind}"),
+                    ))
+                }
                 None if p.children().is_some() => Err("cannot find the node's child block".into()),
                 None => {
                     let at = head_end(p);
                     Ok(splice(
                         text,
                         Span { start: at, end: at },
-                        &format!(" {{\n{inner}{new}\n{ind}}}"),
+                        &format!(" {{{nl}{inner}{new}{nl}{ind}}}"),
                     ))
                 }
             }
@@ -824,11 +835,15 @@ fn render(v: &NewValue, prop: bool) -> Result<String, String> {
             } else {
                 format!("n {r}")
             };
-            match KdlDocument::parse_v2(&probe) {
+            // Exactly one value: the entry ends where the probe does (a
+            // comment, a `/-` entry or a line continuation after the value
+            // would take the rest of the line with it).
+            match crate::parse_kdl(&probe) {
                 Ok(d)
                     if d.nodes().len() == 1
                         && d.nodes()[0].entries().len() == 1
-                        && d.nodes()[0].children().is_none() =>
+                        && d.nodes()[0].children().is_none()
+                        && span!(d.nodes()[0].entries()[0].span()).end == probe.len() =>
                 {
                     r.to_string()
                 }
@@ -845,7 +860,7 @@ fn render_key(k: &str) -> Result<String, String> {
     if k.is_empty() {
         return Err("an empty name".into());
     }
-    let bare = KdlDocument::parse_v2(&format!("{k} {k}=1")).is_ok_and(|d| {
+    let bare = crate::parse_kdl(&format!("{k} {k}=1")).is_ok_and(|d| {
         d.nodes().len() == 1
             && d.nodes()[0].name().value() == k
             && d.nodes()[0].entries().len() == 1
@@ -921,6 +936,26 @@ stepper \"x\" motor=\"main:X\" {
         assert_eq!(&DOC[kids[1].span.start..kids[1].span.end], "jumper \"j\"");
         assert_eq!(n[2].name, "stepper", "the slash-dashed node has no index");
         assert_eq!(n[0].children, None);
+    }
+
+    /// An entry's span ends at its last token: Setup's web page finds its
+    /// own trailing comments (`// SETUP CHECK:`) right after it.
+    #[test]
+    fn an_entry_span_ends_before_a_trailing_comment() {
+        let t = "h {\n    max-temp 275   // SETUP CHECK: x\n    e \"X\" t=\"low\" /* c */ // d\n    g #\"a // b\"#   // c\n}\n";
+        let n = o(t);
+        let kids = n[0].children.as_ref().unwrap();
+        let end = |k: &OutlineNode| {
+            k.args
+                .iter()
+                .chain(&k.props)
+                .map(|e| e.span.end)
+                .max()
+                .unwrap()
+        };
+        assert!(t[end(&kids[0])..].starts_with("   // SETUP CHECK: x\n"));
+        assert!(t[end(&kids[1])..].starts_with(" /* c */"));
+        assert!(t[end(&kids[2])..].starts_with("   // c\n"));
     }
 
     #[test]
@@ -1183,6 +1218,134 @@ stepper \"x\" motor=\"main:X\" {
         assert_eq!(render_key("motor").unwrap(), "motor");
         assert_eq!(render_key("has space").unwrap(), "\"has space\"");
         assert_eq!(render_key("#true").unwrap(), "\"#true\"");
+    }
+
+    #[test]
+    fn a_raw_value_is_exactly_one_value() {
+        // A comment, a line continuation or a `/-` entry after the value
+        // would take the rest of the line with it.
+        for raw in ["2 //", "1 \\", "2 /-3", "2 /* c */", "2;"] {
+            assert!(render(&NewValue::Raw(raw.into()), true).is_err(), "{raw}");
+            assert!(render(&NewValue::Raw(raw.into()), false).is_err(), "{raw}");
+        }
+        assert_eq!(
+            render(&NewValue::Raw("(u8)2".into()), true).unwrap(),
+            "(u8)2"
+        );
+        let t = "stepper \"x\" a=1 run-current=0.8\n";
+        let e = Edit::SetProp {
+            node: vec![0],
+            key: "a".into(),
+            value: NewValue::Raw("2 //".into()),
+        };
+        assert!(apply(t, &[e]).is_err());
+    }
+
+    #[test]
+    fn an_add_into_a_block_of_comments_keeps_them() {
+        let t = "a 1 {\n    // only a comment\n}\n";
+        let add = Edit::AddNode {
+            parent: vec![0],
+            index: None,
+            text: "n 1".into(),
+        };
+        assert_eq!(
+            apply(t, &[add]).unwrap(),
+            "a 1 {\n    // only a comment\n    n 1\n}\n"
+        );
+        let set = Edit::SetChildValue {
+            node: vec![0],
+            child: "zz".into(),
+            value: NewValue::Int(2),
+        };
+        let r = apply("a {\n    /-x 1\n}\n", &[set]).unwrap();
+        assert_eq!(r, "a {\n    /-x 1\n    zz 2\n}\n");
+    }
+
+    #[test]
+    fn crlf_text_keeps_its_line_endings() {
+        let t = "a 1\r\nb {\r\n    c 2\r\n}\r\n";
+        let edits = [
+            Edit::AddNode {
+                parent: vec![1],
+                index: None,
+                text: "n 1 {\n  m 2\n}".into(),
+            },
+            Edit::AddNode {
+                parent: vec![0],
+                index: Some(0),
+                text: "n 1".into(),
+            },
+            Edit::SetChildValue {
+                node: vec![1, 0],
+                child: "zz".into(),
+                value: NewValue::Float(1.5),
+            },
+            Edit::MoveNode {
+                node: vec![1],
+                to_parent: vec![],
+                index: 0,
+            },
+            Edit::AddNode {
+                parent: vec![],
+                index: None,
+                text: "z 1".into(),
+            },
+        ];
+        for e in edits {
+            let r = apply(t, std::slice::from_ref(&e)).unwrap();
+            assert!(!r.replace("\r\n", "").contains('\n'), "{e:?} -> {r:?}");
+        }
+    }
+
+    /// Run `f` on a thread with the daemon's 2 MiB stack.
+    #[allow(clippy::disallowed_methods)] // a plain thread, no virtual time
+    fn small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn deep_text_at_every_entry_point_is_an_error_not_an_overflow() {
+        let n = 20_000;
+        let deep = format!("{}{}", "a{".repeat(n), "}".repeat(n));
+        let chain = format!("a {}b", "/-".repeat(n));
+        for bad in [deep, chain] {
+            let b = bad.clone();
+            assert!(small_stack(move || outline(&b).is_err()));
+            let b = bad.clone();
+            assert!(small_stack(move || apply(&b, &[]).is_err()));
+            let b = bad.clone();
+            assert!(small_stack(move || {
+                apply(
+                    "x 1\n",
+                    &[Edit::AddNode {
+                        parent: vec![],
+                        index: None,
+                        text: b,
+                    }],
+                )
+                .is_err()
+            }));
+            let b = bad.clone();
+            assert!(small_stack(move || {
+                apply(
+                    "x 1\n",
+                    &[Edit::SetProp {
+                        node: vec![0],
+                        key: "k".into(),
+                        value: NewValue::Raw(b),
+                    }],
+                )
+                .is_err()
+            }));
+            let b = bad.clone();
+            assert!(small_stack(move || render_key(&b).is_ok()));
+        }
     }
 
     #[test]

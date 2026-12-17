@@ -584,6 +584,8 @@ struct Shared {
     config: Mutex<ConfigState>,
     /// The setup side, if the daemon has one.
     setup: Option<Arc<crate::setup::Setup>>,
+    /// A config file is being written: `job.start` is refused (`JobGate`).
+    config_writing: AtomicBool,
     /// A config loaded (at start or by a reload): a machine can come up.
     config_ok: AtomicBool,
     /// `macros.list`: the macros of the config in use.
@@ -1518,6 +1520,7 @@ impl Daemon {
             },
             config: Mutex::new(config),
             setup,
+            config_writing: AtomicBool::new(false),
             config_ok: AtomicBool::new(config_ok),
             macros: Mutex::new(cfg.as_ref().map(convert::macros).unwrap_or_default()),
             bed: Mutex::new(
@@ -2642,7 +2645,7 @@ fn files_loop(s: &Arc<Shared>) {
             }
             Call::Setup(sc) => match &s.setup {
                 Some(setup) => {
-                    let r = setup.handle(&sc, s.quick_summary());
+                    let r = setup.handle(&sc, s.quick_summary(), &JobGate(s));
                     if r.is_ok()
                         && let kiseki_api::setup::SetupCall::Write(p) = &sc
                     {
@@ -2672,6 +2675,40 @@ fn files_loop(s: &Arc<Shared>) {
             )),
         };
         s.respond(c, Some(id), r);
+    }
+}
+
+/// Holds job starts off while `setup.write` or `setup.delete` changes a
+/// file: [`crate::setup::Gate`]. The flag is set before the live state is
+/// read and checked by the intake under the same `live` lock when it takes
+/// a `job.start`, so a job either started before the check (and the change
+/// is refused) or is refused itself; the lock is not held across the file
+/// I/O (a slow disk must not hold the intake up).
+struct JobGate<'a>(&'a Shared);
+
+impl crate::setup::Gate for JobGate<'_> {
+    fn open(&self) -> Result<(), ApiError> {
+        let s = self.0;
+        s.config_writing.store(true, Ordering::SeqCst);
+        let busy = {
+            let l = lock(&s.live);
+            l.starting || l.job.is_some()
+        };
+        if busy {
+            s.config_writing.store(false, Ordering::SeqCst);
+            let summary = s.quick_summary();
+            return Err(ApiError::state(
+                summary,
+                format!(
+                    "not while a job runs ({summary}): a file changed under a job would be loaded by the next reload"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn close(&self) {
+        self.0.config_writing.store(false, Ordering::SeqCst);
     }
 }
 
@@ -3780,6 +3817,18 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                                     "`{}` is being uploaded; start it once the upload is done",
                                     p.file
                                 ),
+                            );
+                            return refuse(e);
+                        }
+                        // A config file being written (setup.write):
+                        // the job would run on a config that changes under
+                        // it (`JobGate`).
+                        if s.config_writing.load(Ordering::SeqCst) {
+                            drop(l);
+                            drop(q);
+                            let e = ApiError::state(
+                                s.quick_summary(),
+                                "a config file is being written; start the job again in a moment",
                             );
                             return refuse(e);
                         }

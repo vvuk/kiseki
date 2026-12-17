@@ -250,7 +250,7 @@ mod tests {
                 rewrite: &|_, _, _, _| None,
             },
         );
-        let back = kdl::KdlDocument::parse_v2(&text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+        let back = crate::parse_kdl(&text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
         (text, back)
     }
 

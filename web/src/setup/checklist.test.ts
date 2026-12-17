@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import shipped from 'virtual:setup-mock-files';
 import { applyEdits, parseKdl } from './mock/kdl';
 import { MockSetupApi } from './mock/api';
-import { mergeLayers, type BuildContext } from './builder';
+import { axisText, clearVerify, heaterText, mergeLayers, SETUP_CHECK, stepperNodes, verifyMarks, type BuildContext } from './builder';
 import { checklist, linkProblem, progress, type CheckItem, type Marks } from './checklist';
 import { builtPrinter, includingTemplate } from './start';
 import { layersOf, type Included } from './builder.svelte';
@@ -86,6 +86,74 @@ describe('checklist rules', () => {
     const inc = 'kinematics "cartesian" { max-velocity 1; max-accel 1; }\n';
     const ctx = ctxOf(`${DEV}include "printers/k.kdl"\n`, new Map([['printers/k.kdl', { nodes: outline(inc), text: inc }]]));
     expect(state(checklist(ctx, new Map(), { formatVersion: true })).kinematics).toBe('ok');
+  });
+});
+
+describe('values the presets cannot know', () => {
+  const ctx = ctxOf(DEV);
+  const limit = (t: string, k: string) => Number(new RegExp(`${k} (\\d+)`).exec(t)![1]);
+
+  it('heater limits are no higher than the shipped first-run values, every guess marked', () => {
+    const hot = heaterText(ctx, 'hotend');
+    const bed = heaterText(ctx, 'bed');
+    expect(limit(hot, 'max-temp')).toBeLessThanOrEqual(275);
+    expect(limit(hot, 'max-target')).toBeLessThanOrEqual(220);
+    expect(limit(bed, 'max-temp')).toBeLessThanOrEqual(120);
+    expect(limit(bed, 'max-target')).toBeLessThanOrEqual(70);
+    for (const t of [hot, bed]) for (const k of ['sensor-type', 'max-temp', 'max-target']) expect(t.split('\n').find((l) => l.includes(k))).toContain(SETUP_CHECK);
+    const st = stepperNodes(ctx, 'stepper-x', 'x').join('\n');
+    expect(st.split('\n').find((l) => l.includes('rotation-distance'))).toContain(SETUP_CHECK);
+    const ax = axisText(ctx, 'x').split('\n');
+    for (const k of ['position-max', 'endstop', 'direction']) expect(ax.find((l) => l.includes(k))).toContain(SETUP_CHECK);
+  });
+
+  it('a marked component stays to check until the user says so, then the comments go', () => {
+    const text = `${DEV}${heaterText(ctx, 'hotend', 'hotend')}\n`;
+    const its = checklist(ctxOf(text), new Map(), { formatVersion: true, text, nodes: outline(text) });
+    const v = its.find((i) => i.id === 'verify:heater:hotend')!;
+    expect(v).toMatchObject({ level: 'print', state: 'todo', action: { kind: 'text' } });
+    expect(v.detail).toContain('max-temp');
+    expect(progress(its).open).toBeGreaterThan(0);
+    const after = v.action?.kind === 'text' ? v.action.text : '';
+    expect(after).not.toContain(SETUP_CHECK);
+    expect(after).toContain('max-temp 275\n');
+    expect(parseKdl(after)).not.toHaveProperty('error');
+    expect(checklist(ctxOf(after), new Map(), { formatVersion: true, text: after, nodes: outline(after) }).some((i) => i.id.startsWith('verify:'))).toBe(false);
+  });
+
+  /** Setup's marks in `text`'s top-level nodes, and the text with them cleared. */
+  const marksOf = (text: string) => {
+    const nodes = outline(text);
+    let after = text;
+    for (const n of [...nodes].reverse()) after = clearVerify(after, n);
+    return { marks: nodes.flatMap((n) => verifyMarks(text, n)), after };
+  };
+
+  it("only Setup's own marks go, never a string, a block comment or a user's VERIFY note", () => {
+    const keep = [
+      // A raw string, a multi-line string (a macro's G-code), a block
+      // comment: the mark's wording inside them is text, not a mark.
+      `macro "m" {\n    gcode #"M118 say "hi ${SETUP_CHECK} later"#\n}`,
+      `macro "n" {\n    gcode """\n        G28 ${SETUP_CHECK} homing order\n        """\n}`,
+      `heater "h" {\n    /* old ${SETUP_CHECK} */ max-temp 275\n    max-target 220 /* ${SETUP_CHECK} x */\n}`,
+      `fan "part" output="main:FAN0" { name "x ${SETUP_CHECK} y"; }`,
+      // The user's own notes, the shipped configs' wording.
+      `axis "y" {\n    // VERIFY with a ruler: every millimetre the\n    // bed moves must be a millimetre on the scale.\n    position-max 220 // VERIFY: the travel\n}`,
+    ].join('\n') + '\n';
+    expect(marksOf(keep)).toEqual({ marks: [], after: keep });
+    // With Setup's marks among them, only those go, values kept.
+    const mixed = keep.replace('position-max 220 // VERIFY: the travel', `position-max 220 ${SETUP_CHECK} the travel\n    position-min 0 // VERIFY: mine`)
+      .replace('max-temp 275\n', `max-temp 275   ${SETUP_CHECK} what your hotend takes\r\n`);
+    const r = marksOf(mixed);
+    expect(r.marks).toEqual([`/* old ${SETUP_CHECK} */ max-temp 275   ${SETUP_CHECK} what your hotend takes`, `position-max 220 ${SETUP_CHECK} the travel`]);
+    expect(r.after).toBe(keep.replace('max-temp 275\n', 'max-temp 275\r\n').replace('position-max 220 // VERIFY: the travel', 'position-max 220\n    position-min 0 // VERIFY: mine'));
+    expect(parseKdl(r.after)).not.toHaveProperty('error');
+  });
+
+  it('a shipped config has no Setup marks: its VERIFY notes stay', () => {
+    const text = (shipped as Record<string, string>)['printers/ender3-skr-mini-eddy.kdl'];
+    expect(text).toContain('// VERIFY with a ruler');
+    expect(marksOf(text)).toEqual({ marks: [], after: text });
   });
 });
 

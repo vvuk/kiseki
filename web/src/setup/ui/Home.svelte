@@ -65,7 +65,17 @@
     <div class="banner fault" role="alert"><span class="dot fault"></span><p>Cannot read the daemon's setup state: {session.error}</p></div>
   {/if}
   {#if st}
-    {#if kind === 'missing' || kind === 'empty'}
+    {#if kind === 'missing' && st.config.named}
+      <div class="banner fault" data-testid="state-banner">
+        <span class="dot fault"></span>
+        <p>
+          <b>The config file named is not there:</b> <b class="mono">{st.config.path}</b>
+          <span class="muted"
+            >(given with <span class="mono">--config</span> or <span class="mono">$KISEKI_CONFIG</span>). Check the path first: a new printer made here is saved at exactly this path. Nothing is driven until a config is saved and applied.</span
+          >
+        </p>
+      </div>
+    {:else if kind === 'missing' || kind === 'empty'}
       <div class="banner" data-testid="state-banner">
         <span class="dot warn"></span>
         <p>
@@ -96,9 +106,22 @@
         <a class="btn sm" href="#/file/printer">Edit</a>
       </div>
     {/if}
+    {#if st.config.load_errors?.length}
+      <div class="banner fault" role="status" data-testid="reload-failed">
+        <span class="dot fault"></span>
+        <div class="grow">
+          <p><b>The last reload failed:</b> <span class="muted">the printer runs on the config it loaded before; the file on disk has {count(st.config.load_errors.length, 'problem')}.</span></p>
+          <ul class="errs">
+            {#each st.config.load_errors.slice(0, 4) as d, i (i)}<li><span class="mono">{d.line ? `${d.line}:${d.col ?? 1}` : ''}</span> {d.message}</li>{/each}
+            {#if st.config.load_errors.length > 4}<li class="dim">and {st.config.load_errors.length - 4} more</li>{/if}
+          </ul>
+        </div>
+        <a class="btn sm primary" href="#/file/printer">Fix in the editor</a>
+      </div>
+    {/if}
     {#if st.default_password}
-      <div class="banner" role="status" data-testid="password-warning">
-        <span class="dot warn"></span>
+      <div class="banner fault" role="status" data-testid="password-warning">
+        <span class="dot fault"></span>
         <p>
           <b>The default password is in force.</b>
           <span class="muted"

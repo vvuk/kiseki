@@ -528,6 +528,14 @@ impl Tokens {
         self.snap().password.is_some()
     }
 
+    /// The password set is the default one ([`kiseki_api::DEFAULT_PASSWORD`]).
+    pub fn password_is_default(&self) -> bool {
+        self.snap().password.as_deref()
+            == Some(&kiseki_api::password_credential(
+                kiseki_api::DEFAULT_PASSWORD,
+            ))
+    }
+
     /// Ask for a reload (SIGHUP): the watcher reads the file at once.
     pub fn request_reload(&self) {
         self.lock_wake().reload = true;

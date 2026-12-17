@@ -1,8 +1,9 @@
 # Setup: a configuration and flashing web interface
 
-Status: PROPOSED, nothing built. Every choice below is PROPOSED unless
-marked OPEN; nothing here is DECIDED until the user decides it
-("Decisions needed from the user" at the end).
+Status: stages S1a to S3 built on the `config-ui-join` branch, not
+landed ("As built" below); the rest PROPOSED. Every choice below is
+PROPOSED unless marked OPEN; nothing here is DECIDED until the user
+decides it ("Decisions needed from the user" at the end).
 
 Setup is a second page of the web front end, beside the printer page,
 for writing the printer config and board files and for flashing the

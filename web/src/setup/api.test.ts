@@ -149,7 +149,7 @@ describe('words', () => {
     expect(statePill({ link: 'open', state: changed(st('ok', 'idle')), error: null }).title).toContain('running: idle');
     expect(applyEndsSession('config-error')).toBe(false);
     expect(applyEndsSession('idle')).toBe(true);
-    expect(applyEndsSession(undefined)).toBe(false);
+    expect(applyEndsSession(undefined)).toBe(true);
   });
 });
 

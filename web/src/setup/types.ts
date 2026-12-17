@@ -86,17 +86,20 @@ export type Edit =
 export type ConfigKind = 'missing' | 'empty' | 'errors' | 'ok';
 
 export interface SetupState {
-  /** `kind` and `diagnostics` are of the daemon's last load; `changed`:
-   *  the config or a file it includes changed on disk since (a save not
-   *  applied yet; absent from a daemon before it). */
-  config: { kind: ConfigKind; file: FileId; path: string; diagnostics: Diagnostic[]; changed?: boolean };
+  /** `kind` and `diagnostics` are of the config that runs (the last load
+   *  that succeeded, as `state.get` has it; the last load while none
+   *  ran); `changed`: the config or a file it includes changed on disk
+   *  since (a save not applied yet); `load_errors`: the errors of a later
+   *  reload that failed; `named`: the file was named (`--config`), so a
+   *  `missing` one may be a mistyped path. */
+  config: { kind: ConfigKind; file: FileId; path: string; diagnostics: Diagnostic[]; changed?: boolean; load_errors?: Diagnostic[]; named?: boolean };
   summary: Summary;
   writable: boolean;
   why_not: string | null;
   user_board_dir: string;
   fw_tool: boolean;
-  /** Not in section 10: the default password is in force (section 9's
-   *  warning). Absent: not known, no warning. */
+  /** The default password opens the daemon's network port (section 9's
+   *  warning). Absent: a daemon before it; no warning. */
   default_password?: boolean;
 }
 

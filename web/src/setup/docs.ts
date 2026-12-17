@@ -19,7 +19,25 @@ export type Block =
   | { type: 'code'; text: string }
   | { type: 'table'; head: Inline[][]; rows: Inline[][][] };
 
-const DOCS = import.meta.glob('../../../docs/*.md', { query: '?raw', import: 'default' }) as Record<string, () => Promise<string>>;
+// The config reference and the docs its sections link to; not the
+// project's working docs (development, test queues, decisions).
+const DOCS = import.meta.glob(
+  [
+    '../../../docs/config.md',
+    '../../../docs/board-definition.md',
+    '../../../docs/thermal.md',
+    '../../../docs/eddy-probe.md',
+    '../../../docs/motion.md',
+    '../../../docs/triggered-stops.md',
+    '../../../docs/tmc2209.md',
+    '../../../docs/tmc5160.md',
+    '../../../docs/rp2040.md',
+  ],
+  { query: '?raw', import: 'default' },
+) as Record<string, () => Promise<string>>;
+
+/** The doc files bundled with the page. */
+export const BUNDLED: string[] = Object.keys(DOCS).map((p) => p.slice(p.lastIndexOf('/') + 1));
 
 /** The text of a doc by its file name (`config.md`), or null. */
 export async function loadDoc(file: string): Promise<string | null> {
@@ -149,6 +167,6 @@ export function linkTarget(href: string, file: string): { doc: string } | { url:
   if (/^https?:\/\//.test(href)) return { url: href };
   if (href.startsWith('#')) return { doc: `${file}${href}` };
   const m = /^(?:\.\/)?([A-Za-z0-9_.-]+\.md)(#.*)?$/.exec(href);
-  if (m) return { doc: `${m[1]}${m[2] ?? ''}` };
+  if (m && BUNDLED.includes(m[1])) return { doc: `${m[1]}${m[2] ?? ''}` };
   return null;
 }

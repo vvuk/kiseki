@@ -7,6 +7,7 @@
 // one-line summary and their diagnostics; the config merged with the
 // files it includes (what the loader sees); the catalogue of components
 // to add, and the KDL text a new one starts as.
+import { Offsets } from './text';
 import { renameFirstArg, schemaNodeFor, showValue } from './tree';
 import type { BoardResources, KdlValue, NodePath, OutlineNode, Resource, Schema } from './types';
 
@@ -501,14 +502,61 @@ export function stepperNodes(ctx: BuildContext, name: string, role: string | nul
   out.push(
     [
       `stepper ${q(name)}${motor ? ` motor=${q(motor)}` : ''} {`,
-      `    rotation-distance ${rd}`,
+      `    rotation-distance ${rd} ${SETUP_CHECK} the millimetres per motor turn of your drive`,
       '    microsteps 16',
-      ...(tmc ? ['    run-current 0.5'] : []),
+      ...(tmc ? [`    run-current 0.5 ${SETUP_CHECK} at most your motor's rated current (RMS)`] : []),
       ...(bus ? [`    driver bus=${q(bus)}`] : []),
       '}',
     ].join('\n'),
   );
   return out;
+}
+
+/** The comment the presets put on a value the page cannot know: the
+ *  checklist asks for the values marked so to be checked
+ *  ([`verifyMarks`]). A wording of Setup's own, used by no shipped
+ *  config, so that [`clearVerify`] takes out only what Setup wrote, never
+ *  a `// VERIFY` note of the user's or a shipped config's. */
+export const SETUP_CHECK = '// SETUP CHECK:';
+
+/** Setup's marks on `node` (a top-level node of this file, from the
+ *  outline of `text`) and its children: a [`SETUP_CHECK`] comment right after
+ *  a child's last token on the same line, with only spaces between. The
+ *  outline's token positions say where a value ends, so a mark is never
+ *  read inside a string or a block comment. `start`/`end` are string
+ *  indices of the comment and the spaces before it; `line` the line,
+ *  trimmed. */
+export function verifyMarkSpans(text: string, node: OutlineNode): { start: number; end: number; line: string }[] {
+  const o = new Offsets(text);
+  const out: { start: number; end: number; line: string }[] = [];
+  const walk = (n: OutlineNode) => {
+    const last = Math.max(n.name_span.end, ...n.args.map((a) => a.span.end), ...n.props.map((p) => p.span.end));
+    const at = o.index(last);
+    let eol = at;
+    while (eol < text.length && text[eol] !== '\n' && text[eol] !== '\r') eol++;
+    const m = /^[ \t]*/.exec(text.slice(at, eol))!;
+    if (text.startsWith(SETUP_CHECK, at + m[0].length)) {
+      const ls = text.lastIndexOf('\n', at - 1) + 1;
+      out.push({ start: at, end: eol, line: text.slice(ls, eol).trim() });
+    }
+    for (const c of n.children ?? []) walk(c);
+  };
+  for (const c of node.children ?? []) walk(c);
+  return out;
+}
+
+/** The lines Setup marked [`SETUP_CHECK`] in `node` (see [`verifyMarkSpans`]),
+ *  trimmed. */
+export function verifyMarks(text: string, node: OutlineNode): string[] {
+  return verifyMarkSpans(text, node).map((m) => m.line);
+}
+
+/** `text` with Setup's [`SETUP_CHECK`] comments in `node` taken out (the user
+ *  checked the values); every value, and every other comment, kept. */
+export function clearVerify(text: string, node: OutlineNode): string {
+  let t = text;
+  for (const m of verifyMarkSpans(text, node).reverse()) t = t.slice(0, m.start) + t.slice(m.end);
+  return t;
 }
 
 /** An axis with limits, an endstop on a free input and homing. */
@@ -518,13 +566,13 @@ export function axisText(ctx: BuildContext, name: string): string {
   return [
     `axis ${q(name)} {`,
     '    position-min 0',
-    `    position-max ${name === 'z' ? 200 : 220}`,
+    `    position-max ${name === 'z' ? 200 : 220} ${SETUP_CHECK} the travel of your printer`,
     // A leadscrew Z: the kinematics' max-velocity would ask more steps
     // per second of it than a device emits.
     ...(name === 'z' ? ['    max-velocity 10', '    max-accel 100'] : []),
-    ...(input ? [`    endstop ${q(input)} trigger="low" pull="up"`] : []),
+    ...(input ? [`    endstop ${q(input)} trigger="low" pull="up" ${SETUP_CHECK} your switch's wiring`] : []),
     '    homing {',
-    '        direction "min"',
+    `        direction "min" ${SETUP_CHECK} the end the endstop is at`,
     `        speed ${name === 'z' ? 10 : 50}`,
     '    }',
     '}',
@@ -540,9 +588,10 @@ export function heaterText(ctx: BuildContext, kind: 'hotend' | 'bed', name?: str
   return [
     `heater ${q(n)}${output ? ` output=${q(output)}` : ''}${sensor ? ` sensor=${q(sensor)}` : ''} {`,
     `    kind ${q(kind)}`,
-    '    sensor-type "epcos-b57560g104f"',
-    `    max-temp ${hot ? 285 : 130}`,
-    `    max-target ${hot ? 270 : 110}`,
+    // Limits no higher than the shipped configs' first-run values.
+    `    sensor-type "epcos-b57560g104f" ${SETUP_CHECK} your thermistor: a wrong type reads low when hot`,
+    `    max-temp ${hot ? 275 : 120} ${SETUP_CHECK} what your ${hot ? 'hotend (a PTFE-lined one: lower)' : 'bed'} takes`,
+    `    max-target ${hot ? 220 : 70} ${SETUP_CHECK} the hottest you print at, below max-temp`,
     ...(hot ? ['    min-extrude-temp 170'] : []),
     '    control "bang-bang" { hysteresis 2; }',
     '}',

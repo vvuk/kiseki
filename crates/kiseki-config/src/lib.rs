@@ -2097,6 +2097,21 @@ fn read_files(
             );
             return Err(Error(ctx.errors));
         }
+        // A file is one layer of a config: read twice, its nodes would
+        // merge over the files between, and a load could be made to read
+        // a large file thousands of times.
+        if map
+            .files()
+            .iter()
+            .any(|f| std::fs::canonicalize(&f.file).unwrap_or_else(|_| f.file.clone()) == pc)
+        {
+            ctx.err_help(
+                *off,
+                format!("`{inc}` is included a second time in this config"),
+                Some("include each file once"),
+            );
+            return Err(Error(ctx.errors));
+        }
         stack.push(canon.clone());
         let below = read_files(&p, stack, include_dirs, overrides, map, layers);
         stack.pop();

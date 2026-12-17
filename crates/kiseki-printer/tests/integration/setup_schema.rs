@@ -60,6 +60,7 @@ impl Rig {
                 package: None,
                 data: dir.join("data"),
                 fw_tool: false,
+                named: true,
             },
             Box::new(kiseki_machine::sim::with_model_calibration),
         )));

@@ -473,6 +473,26 @@ up without driving anything and serves the page; the first config you
 save and apply brings the printer up. With `--sim` the printer you
 define runs on the simulator.
 
+The daemon listens on every address of the host (`0.0.0.0:8780`) also
+when it has no config yet, and the password is `kiseki` until you set
+one: anyone on your network can then open Setup and write the config of
+a machine that drives heaters and motors. The page says so at its top
+and on Home (**Default password in force**). Set a password
+(`machine { password "…" }`) or make a token
+([Access](06-running-kiseki.md#access)), or start it with
+`--listen 127.0.0.1` until you have.
+
+The printer config is the file `--config` names, or
+`~/.config/kiseki/printer.kdl`. When it is a symbolic link, Setup
+writes the file the link points to, wherever that is. When the file
+`--config` names is not there, Home says so in red with its path: check
+the path before you start a new printer, which is saved at exactly that
+path. A config inside a directory Kiseki ships is opened read only:
+below the release package, or in `printers/` of an `--include-dir`
+that holds the config's directory (the repository's `configs/printers/`
+with `--include-dir configs`). The message names the directory and the
+option it came from.
+
 ### Home
 
 **Home** shows the state of the config: none yet, empty, with errors
@@ -522,6 +542,16 @@ A printer config opens in **Components**, the editor's first view
   that file; one of yours that changes an included one, **over** it.
   Nothing in the file is left out: a node without a guided page opens in
   the tree.
+* **The values Setup puts in are generic.** A new heater, stepper or
+  axis gets values Setup cannot know for your machine: the thermistor
+  type, `max-temp` and `max-target` (no higher than the shipped
+  configs' first-run values, 275/220 °C for a hotend and 120/70 °C for
+  a bed), the motor's travel per turn and current, the axis travel, the
+  endstop wiring and the homing end. Each such line ends in
+  `// SETUP CHECK: …`, and the checklist keeps a **Check the values
+  Setup guessed for …** item for each component until you press **I
+  checked these values**, which takes out those comments only: your own
+  comments, and the `// VERIFY` notes of the shipped configs, stay.
 * **Before it can print** lists what a minimal printer still lacks, from
   the config and the check: the format line; a device with its board and
   a complete link (a USB link needs `id=` or `path=`, a UART link

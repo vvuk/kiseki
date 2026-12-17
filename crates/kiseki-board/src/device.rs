@@ -10,7 +10,7 @@
 
 use crate::Board;
 use crate::model::*;
-use kdl::{KdlDocument, KdlValue};
+use kdl::KdlValue;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Per-device-instance choices on top of a board file.
@@ -212,7 +212,7 @@ pub(crate) enum PinOwner<'a> {
 /// fitted=#true` / `fitted=#false`. Returns the jumper name and whether it
 /// is fitted. Giving both forms on one node is an error.
 pub fn parse_jumper_setting(kdl: &str) -> Result<(String, bool), String> {
-    let doc = KdlDocument::parse_v2(kdl).map_err(|e| format!("KDL v2 syntax: {e}"))?;
+    let doc = kiseki_kdl::parse_kdl(kdl).map_err(|e| format!("KDL v2 syntax: {e}"))?;
     let [node] = doc.nodes() else {
         return Err("expected exactly one `jumper` node".into());
     };

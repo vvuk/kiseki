@@ -36,6 +36,9 @@ await page.goto(url('#/'));
 await page.getByTestId('home').waitFor();
 check((await page.getByTestId('state-pill').textContent()).includes('No printer defined'), 'home: no printer defined');
 check(await page.getByTestId('writes-notice').isVisible(), 'the "writes your config files" notice');
+// The mock says the default password is in force while no config loads.
+check(await page.getByTestId('password-notice').isVisible(), 'the default-password notice in the header');
+check(await page.getByTestId('password-warning').isVisible(), 'the default-password warning on Home');
 await page.getByTestId('start-new').click();
 await page.getByTestId('np-kin-none').check();
 await page.getByTestId('new-printer-create').click();

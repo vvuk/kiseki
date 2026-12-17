@@ -9,15 +9,20 @@
 //! config over the API").
 //!
 //! Files are named by file id ([`kiseki_api::setup`]); a path never comes
-//! from the client. Writes are atomic (a temporary file in the same
-//! directory, synced, renamed over the old one), back the old content up
-//! to `<data>/config-backups/<file id>/` (the newest [`BACKUPS_KEPT`]
+//! from the client, and a draft's `include` reads only files in the
+//! config's directory or an include directory, or files the saved config
+//! reads. Writes are atomic (a temporary file created anew in the same
+//! directory, synced, renamed over the old one; the old file's mode kept,
+//! `0600` for a new file and every backup), back the old content up to
+//! `<data>/config-backups/<file id>/` (the [`BACKUPS_KEPT`] made last
 //! kept), are refused when the file changed since the client read it
-//! (`conflict`, by SHA-256) and while a job prints or is paused.
+//! (`conflict`, by SHA-256) and while a job prints, is paused or is
+//! starting ([`Gate`]).
 //!
 //! One [`Setup`] per daemon. Its [`Setup::load`] is the daemon's config
 //! loader (start, `config.reload`, `SIGHUP`): every load records the
-//! state the API reports.
+//! state the API reports. Every load, and every check of drafts, reads at
+//! most [`LOAD_MAX_FILES`] files and [`LOAD_MAX_BYTES`] bytes.
 
 use kiseki_api::setup::{
     Backup, BackupsResult, ConfigFile, ConfigKind, ConflictData, DeleteParams, DeviceSummary,
@@ -32,10 +37,50 @@ use kiseki_kdl::edit;
 use serde_json::Value;
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Backups kept per file.
 pub const BACKUPS_KEPT: usize = 20;
+
+/// The most files one load reads (config, includes, boards, drafts).
+pub const LOAD_MAX_FILES: usize = 128;
+
+/// The most bytes one load reads.
+pub const LOAD_MAX_BYTES: u64 = 8 << 20;
+
+/// The mode of a new config file and of every backup.
+pub const NEW_FILE_MODE: u32 = 0o600;
+
+/// What the daemon does around a change to a file ([`Setup::write`],
+/// [`Setup::delete`]): no job may start between [`Gate::open`] and
+/// [`Gate::close`], and the change is refused when one runs or is
+/// starting.
+pub trait Gate {
+    /// From now on no job starts; `Err` (and nothing held) when one prints,
+    /// is paused or is starting.
+    fn open(&self) -> Result<(), ApiError>;
+    /// Jobs may start again.
+    fn close(&self);
+}
+
+/// A [`Gate`] that never refuses (tests, a daemon without jobs).
+pub struct NoGate;
+
+impl Gate for NoGate {
+    fn open(&self) -> Result<(), ApiError> {
+        Ok(())
+    }
+    fn close(&self) {}
+}
+
+/// Closes a [`Gate`] when dropped.
+struct Opened<'a>(&'a dyn Gate);
+
+impl Drop for Opened<'_> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
 
 /// The directory of the backups under the printer's data directory.
 pub const BACKUP_DIR: &str = "config-backups";
@@ -55,6 +100,10 @@ pub struct SetupOptions {
     pub data: PathBuf,
     /// Whether the daemon can run `ks-fw` (`setup.state`'s `fw_tool`).
     pub fw_tool: bool,
+    /// The config file was named (`--config`, `$KISEKI_CONFIG`) rather
+    /// than the default place taken because there was none: a missing
+    /// named file is more likely a mistyped path than a new printer.
+    pub named: bool,
 }
 
 /// Adjusts a loaded config before the daemon takes it (`--sim`: the
@@ -78,14 +127,24 @@ pub struct Setup {
     /// Its directory.
     dir: PathBuf,
     finish: Finish,
+    /// The last load's outcome.
     status: Mutex<Status>,
-    /// The files the last load read, each with its hash then (`None`:
-    /// not there): [`Setup::changed`] compares them with the disk.
+    /// The outcome of the last load that succeeded: the config that runs
+    /// (a failed reload keeps it). `None` before the first.
+    running: Mutex<Option<Status>>,
+    /// The files of the running config (of the last load while none
+    /// runs), each with its hash then (`None`: not there):
+    /// [`Setup::changed`] compares them with the disk.
     loaded: Mutex<Vec<(PathBuf, Option<String>)>>,
+    /// Whether the default password opens the daemon's port
+    /// ([`Setup::set_default_password`]).
+    default_password: Mutex<Option<Box<dyn Fn() -> bool + Send + Sync>>>,
     /// The printer's data directory ([`Setup::set_data`]).
     data: Mutex<PathBuf>,
     /// One write or delete at a time.
     writing: Mutex<()>,
+    /// Run while a write is between its gate's open and close (tests).
+    write_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl std::fmt::Debug for Setup {
@@ -166,8 +225,24 @@ impl Setup {
                 diagnostics: Vec::new(),
             }),
             writing: Mutex::new(()),
+            running: Mutex::new(None),
             loaded: Mutex::new(Vec::new()),
+            default_password: Mutex::new(None),
+            write_hook: Mutex::new(None),
         }
+    }
+
+    /// How `setup.state` learns whether the default password opens the
+    /// daemon's port now (`ks-printer`, once the server listens).
+    pub fn set_default_password(&self, f: Box<dyn Fn() -> bool + Send + Sync>) {
+        *lock(&self.default_password) = Some(f);
+    }
+
+    /// For tests: run `f` in every later `setup.write` while its gate is
+    /// open (job starts held off), before the file is written.
+    #[doc(hidden)]
+    pub fn set_write_hook(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.write_hook) = Some(f);
     }
 
     /// The printer's data directory, when it is known only after the
@@ -196,7 +271,7 @@ impl Setup {
         if !self.config.is_file() {
             return Vec::new();
         }
-        PrinterConfig::files(&self.config, &self.options(Default::default()))
+        PrinterConfig::files(&self.config, &self.disk_options())
             .into_iter()
             .map(|p| {
                 let h = std::fs::read(&p).ok().map(|b| hash(&b));
@@ -220,13 +295,27 @@ impl Setup {
         }
     }
 
+    /// The options of a load of the files on disk, within the load limits.
+    fn disk_options(&self) -> LoadOptions {
+        self.options(limited(kiseki_kdl::Overrides::default(), None, Vec::new()))
+    }
+
     /// Load the config file: the daemon's loader. The outcome is recorded
     /// for the API (`missing` when there is no file, `empty` when it has
-    /// no printer in it).
+    /// no printer in it); one that succeeds is the running config from
+    /// then on, one that fails leaves the running config as it was.
     pub fn load(&self) -> Result<PrinterConfig, kiseki_config::Error> {
-        let (r, status) = self.load_with(&kiseki_kdl::Overrides::default());
+        let (r, status) = self.load_with(&self.disk_options().overrides);
+        let fp = self.fingerprint();
+        let mut running = lock(&self.running);
+        if r.is_ok() || running.is_none() {
+            *lock(&self.loaded) = fp;
+        }
+        if r.is_ok() {
+            *running = Some(status.clone());
+        }
+        drop(running);
         *lock(&self.status) = status;
-        *lock(&self.loaded) = self.fingerprint();
         r.map(|c| (self.finish)(c))
     }
 
@@ -236,11 +325,25 @@ impl Setup {
         overrides: &kiseki_kdl::Overrides,
     ) -> (Result<PrinterConfig, kiseki_config::Error>, Status) {
         if !overrides.is_file(&self.config) {
-            let e = kiseki_config::Error(vec![kiseki_kdl::Diagnostic::file(
-                &self.config,
-                "there is no printer config file yet".into(),
-                Some("write one (the setup page at /setup/ does), then reload the config".into()),
-            )]);
+            let e = kiseki_config::Error(vec![if self.o.named {
+                kiseki_kdl::Diagnostic::file(
+                    &self.config,
+                    "the printer config named (--config or $KISEKI_CONFIG) is not there".into(),
+                    Some(
+                        "check the path; to start a new printer config at exactly this path, \
+                         write one (the setup page at /setup/ does), then reload the config"
+                            .into(),
+                    ),
+                )
+            } else {
+                kiseki_kdl::Diagnostic::file(
+                    &self.config,
+                    "there is no printer config file yet".into(),
+                    Some(
+                        "write one (the setup page at /setup/ does), then reload the config".into(),
+                    ),
+                )
+            }]);
             let status = Status {
                 kind: ConfigKind::Missing,
                 diagnostics: self.diagnostics(&e.0, Severity::Error),
@@ -354,18 +457,96 @@ impl Setup {
         }
     }
 
+    /// Why `path` (a file in the config's directory tree) is a shipped
+    /// file this page does not write, if it is one: below the release
+    /// package; below a `--board-dir` or `--include-dir` that lies apart
+    /// from the config's directory; or, for an `--include-dir` that
+    /// contains the config's directory, below its `printers/` (the shipped
+    /// printer configs and their includes: `--config
+    /// configs/printers/x.kdl --include-dir configs`). A search directory
+    /// inside the config's directory, or the user board directory, is the
+    /// user's own; one that contains the config's directory (`--include-dir
+    /// ~`) makes nothing else of it read-only.
+    fn shipped(&self, path: &Path) -> Option<String> {
+        let canon = |p: &Path| std::fs::canonicalize(p).ok();
+        let user = canon(&self.user_board_dir());
+        let keep = "this page does not change shipped files; keep your printer config and its includes in a directory of your own";
+        if let Some(pk) = &self.o.package {
+            let pk = kiseki_kdl::normalize_path(pk);
+            if Self::inside(path, &pk) {
+                return Some(format!(
+                    "a shipped file (below {}, the release package): {keep}",
+                    pk.display()
+                ));
+            }
+        }
+        let dirs = self
+            .o
+            .include_dirs
+            .iter()
+            .map(|d| (d, "--include-dir"))
+            .chain(self.o.board_dirs.iter().map(|d| (d, "--board-dir")));
+        for (d, flag) in dirs {
+            let d = kiseki_kdl::normalize_path(d);
+            let c = canon(&d);
+            // The user's own: their board directory, or a search place in
+            // the config's directory.
+            if (c.is_some() && c == user) || Self::inside(&d, &self.dir) {
+                continue;
+            }
+            let shipped_below = if Self::inside(&self.dir, &d) {
+                if flag != "--include-dir" {
+                    continue;
+                }
+                d.join("printers")
+            } else {
+                d.clone()
+            };
+            if Self::inside(path, &shipped_below) {
+                return Some(format!(
+                    "a shipped file (below {}, from `{flag} {}`): {keep}",
+                    shipped_below.display(),
+                    d.display()
+                ));
+            }
+        }
+        None
+    }
+
+    /// Why an include id may not name `path`, if it may not: the printer
+    /// config, a board in the user board directory and the data directory
+    /// (backups, saved state) each have their own ids or none.
+    fn include_alias(&self, path: &Path) -> Option<String> {
+        let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => kiseki_kdl::normalize_path(a) == kiseki_kdl::normalize_path(b),
+        };
+        if same(path, &self.config) {
+            return Some("the printer config itself: its id is `printer`".into());
+        }
+        if Self::inside(path, &self.user_board_dir()) {
+            return Some("in the user board directory: a board's id is `board:<id>`".into());
+        }
+        let data = lock(&self.data).clone();
+        if !data.as_os_str().is_empty() && Self::inside(path, &kiseki_kdl::normalize_path(&data)) {
+            return Some("in the printer's data directory, which this page does not write".into());
+        }
+        None
+    }
+
     /// Resolve a file id.
     fn resolve(&self, id: &str) -> Result<Target, ApiError> {
         let refused = |m: String| err(ErrorCode::Refused, m);
         if id == "printer" {
             // Through a symbolic link to the file it names.
             let path = std::fs::canonicalize(&self.config).unwrap_or_else(|_| self.config.clone());
+            let why_not = self.shipped(&path);
             return Ok(Target {
                 id: id.into(),
                 kind: FileKind::Printer,
                 path,
-                writable: true,
-                why_not: None,
+                writable: why_not.is_none(),
+                why_not,
                 shadows: None,
             });
         }
@@ -389,15 +570,25 @@ impl Setup {
                     self.dir.display()
                 )));
             }
+            if let Some(why) = self.include_alias(&path) {
+                return Err(refused(format!("`{id}`: {why}")));
+            }
+            // Found in an include directory: written only when that is in
+            // the config's directory tree (the user's own).
+            let why_not = if ours || Self::inside(&path, &self.dir) {
+                self.shipped(&path)
+            } else {
+                Some(format!(
+                    "found in an include directory outside the config's directory {}: this page writes only below it; copy what you need into your config",
+                    self.dir.display()
+                ))
+            };
             return Ok(Target {
                 id: id.into(),
                 kind: FileKind::Include,
                 path,
-                writable: ours,
-                why_not: (!ours).then(|| {
-                    "a shipped file (not in the config's directory): copy what you need into your config"
-                        .to_string()
-                }),
+                writable: why_not.is_none(),
+                why_not,
                 shadows: None,
             });
         }
@@ -450,6 +641,10 @@ impl Setup {
                     user_dir.display()
                 )));
             }
+            let (writable, why_not) = match (writable, self.shipped(&path)) {
+                (true, Some(why)) => (false, Some(why)),
+                (w, _) => (w, why_not),
+            };
             return Ok(Target {
                 id: id.into(),
                 kind: FileKind::Board,
@@ -503,10 +698,19 @@ impl Setup {
         }
     }
 
-    /// `setup.state`.
+    /// `setup.state`: the config that runs (the last load that
+    /// succeeded, as `state.get` has it), and the errors of a later load
+    /// that failed.
     pub fn state(&self, summary: Summary) -> SetupState {
-        let st = self.status();
+        let last = self.status();
+        let running = lock(&self.running).clone();
+        let (st, load_errors) = match running {
+            Some(r) if last.kind != ConfigKind::Ok => (r, last.diagnostics),
+            Some(r) => (r, Vec::new()),
+            None => (last, Vec::new()),
+        };
         let why_not = write_refusal(summary);
+        let default_password = lock(&self.default_password).as_ref().is_some_and(|f| f());
         SetupState {
             config: SetupConfig {
                 kind: st.kind,
@@ -514,12 +718,15 @@ impl Setup {
                 path: self.config.display().to_string(),
                 diagnostics: st.diagnostics,
                 changed: self.changed(),
+                load_errors,
+                named: self.o.named,
             },
             summary,
             writable: why_not.is_none(),
             why_not,
             user_board_dir: self.user_board_dir().display().to_string(),
             fw_tool: self.o.fw_tool,
+            default_password,
         }
     }
 
@@ -530,7 +737,7 @@ impl Setup {
             files.push(self.info(&t));
         }
         // The includes the printer config reads.
-        let read = PrinterConfig::files(&self.config, &self.options(Default::default()));
+        let read = PrinterConfig::files(&self.config, &self.disk_options());
         for p in read.iter().skip(1) {
             if let Some(id) = self.id_of(p)
                 && id.starts_with("include:")
@@ -642,7 +849,25 @@ impl Setup {
                 o.insert(&self.config, text.as_str());
             }
         }
-        Ok(o)
+        // A draft's includes name files the client chose: only the
+        // config's directory and the include directories, and what the
+        // saved config reads already (an include of `../shared.kdl` that
+        // loads today checks too).
+        let (roots, also) = self.draft_places();
+        Ok(limited(o, Some(roots), also))
+    }
+
+    /// Where a draft's includes may read: the config's directory, the
+    /// include and board directories; and, outside them, the files the
+    /// saved config reads already (an include of `../shared.kdl` that
+    /// loads today checks too).
+    fn draft_places(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut roots = self.include_roots();
+        roots.extend(self.board_dirs());
+        (
+            roots,
+            PrinterConfig::files(&self.config, &self.disk_options()),
+        )
     }
 
     /// `setup.validate`.
@@ -650,6 +875,33 @@ impl Setup {
         let ov = self.overrides(&p.drafts)?;
         let t = self.resolve(&p.target)?;
         match t.kind {
+            FileKind::Include if !self.reads(&t.path, &ov) => {
+                // Not part of the printer config: checked as KDL alone.
+                let text = match ov.get(&t.path) {
+                    Some(s) => s.to_string(),
+                    None => Self::read_text(&t.path)?,
+                };
+                let mut d = self.include_alone(&t.path, &text);
+                let loads = d.is_empty();
+                d.push(Diagnostic {
+                    severity: Severity::Warning,
+                    file: Some(t.id.clone()),
+                    path: t.path.display().to_string(),
+                    line: None,
+                    col: None,
+                    message:
+                        "the printer config does not include this file: only its KDL is checked"
+                            .into(),
+                    help: Some(
+                        "add `include \"<its path>\"` to the printer config to use it".into(),
+                    ),
+                });
+                Ok(ValidateResult {
+                    loads,
+                    diagnostics: d,
+                    summary: None,
+                })
+            }
             FileKind::Printer | FileKind::Include => {
                 let (r, status) = self.load_with(&ov);
                 Ok(ValidateResult {
@@ -698,6 +950,30 @@ impl Setup {
         }
     }
 
+    /// Whether the printer config (with the drafts of `ov`) reads `path`.
+    fn reads(&self, path: &Path, ov: &kiseki_kdl::Overrides) -> bool {
+        let p = kiseki_kdl::normalize_path(path);
+        // Its own budget: the check after it reads the files again.
+        let mut o = kiseki_kdl::Overrides::new();
+        for d in ov.paths() {
+            if let Some(t) = ov.get(d) {
+                o.insert(d, t);
+            }
+        }
+        let (roots, also) = self.draft_places();
+        let o = limited(o, Some(roots), also);
+        PrinterConfig::files(&self.config, &self.options(o))
+            .iter()
+            .any(|f| kiseki_kdl::normalize_path(f) == p)
+    }
+
+    /// The KDL problems of an include checked alone.
+    fn include_alone(&self, path: &Path, text: &str) -> Vec<Diagnostic> {
+        let mut ctx = kiseki_kdl::Ctx::new(path, text);
+        let _ = kiseki_kdl::parse_document(&mut ctx);
+        self.diagnostics(&ctx.errors, Severity::Error)
+    }
+
     fn backup_dir(&self, id: &str) -> PathBuf {
         lock(&self.data).join(BACKUP_DIR).join(encode_id(id))
     }
@@ -722,36 +998,44 @@ impl Setup {
                     .collect()
             })
             .unwrap_or_default();
-        backups.sort_by(|a, b| b.name.cmp(&a.name));
+        // Newest first, by the order they were made in.
+        backups.sort_by(|a, b| (seq_of(&b.name), &b.name).cmp(&(seq_of(&a.name), &a.name)));
         Ok(BackupsResult { backups })
     }
 
-    /// Back `old` up for `id`; its name. The oldest beyond
-    /// [`BACKUPS_KEPT`] are removed.
+    /// Back `old` up for `id`; its name. A backup's name starts with its
+    /// number in the order of making (the clock may be wrong, a board
+    /// without a real-time clock before NTP); the ones made first beyond
+    /// [`BACKUPS_KEPT`] are removed, never the one just made.
     fn backup(&self, id: &str, old: &[u8]) -> Result<String, ApiError> {
         let dir = self.backup_dir(id);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| err(ErrorCode::Io, format!("{}: {e}", dir.display())))?;
-        // `-NNN`: two backups in one millisecond still sort by age.
-        let stem = wall_stamp();
-        let mut n = 0;
-        let mut name = format!("{stem}-{n:03}.kdl");
-        while dir.join(&name).exists() {
-            n += 1;
-            name = format!("{stem}-{n:03}.kdl");
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|e| err(ErrorCode::Io, format!("{}: {e}", dir.display())))?;
         }
-        atomic_write(&dir.join(&name), old)?;
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            let mut names: Vec<String> = rd
-                .flatten()
-                .filter_map(|e| e.file_name().to_str().map(str::to_string))
-                .filter(|n| backup_name_ok(n))
-                .collect();
-            names.sort();
-            let excess = names.len().saturating_sub(BACKUPS_KEPT);
-            for old in &names[..excess] {
-                let _ = std::fs::remove_file(dir.join(old));
-            }
+        let names = |dir: &Path| -> Vec<String> {
+            std::fs::read_dir(dir)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                        .filter(|n| backup_name_ok(n))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let seq = names(&dir).iter().map(|n| seq_of(n)).max().unwrap_or(0) + 1;
+        let name = format!("{seq:08}-{}.kdl", wall_stamp());
+        atomic_write(&dir.join(&name), old, false)?;
+        let mut all = names(&dir);
+        all.retain(|n| *n != name);
+        all.sort_by(|a, b| (seq_of(a), a).cmp(&(seq_of(b), b)));
+        let excess = (all.len() + 1).saturating_sub(BACKUPS_KEPT);
+        for old in &all[..excess.min(all.len())] {
+            let _ = std::fs::remove_file(dir.join(old));
         }
         Ok(name)
     }
@@ -787,7 +1071,12 @@ impl Setup {
     }
 
     /// `setup.write`.
-    pub fn write(&self, p: &WriteParams, summary: Summary) -> Result<WriteResult, ApiError> {
+    pub fn write(
+        &self,
+        p: &WriteParams,
+        summary: Summary,
+        gate: &dyn Gate,
+    ) -> Result<WriteResult, ApiError> {
         if let Some(why) = write_refusal(summary) {
             return Err(ApiError::state(summary, format!("setup.write: {why}")));
         }
@@ -826,6 +1115,15 @@ impl Setup {
             return Err(e);
         }
         let _w = lock(&self.writing);
+        // Checked again, from the live state, with job starts held off
+        // until the file is written (the summary above was read before
+        // the check, which takes a while).
+        gate.open()?;
+        let _g = Opened(gate);
+        let hook = lock(&self.write_hook).clone();
+        if let Some(h) = hook {
+            h();
+        }
         let old = Self::check_base(&t.path, p.base_hash.as_deref())?;
         let backup = match &old {
             Some(b) => Some(self.backup(&t.id, b)?),
@@ -835,7 +1133,7 @@ impl Setup {
             std::fs::create_dir_all(parent)
                 .map_err(|e| err(ErrorCode::Io, format!("{}: {e}", parent.display())))?;
         }
-        atomic_write(&t.path, p.text.as_bytes())?;
+        atomic_write(&t.path, p.text.as_bytes(), true)?;
         Ok(WriteResult {
             info: self.info(&t),
             hash: hash(p.text.as_bytes()),
@@ -845,7 +1143,12 @@ impl Setup {
     }
 
     /// `setup.delete`.
-    pub fn delete(&self, p: &DeleteParams, summary: Summary) -> Result<(), ApiError> {
+    pub fn delete(
+        &self,
+        p: &DeleteParams,
+        summary: Summary,
+        gate: &dyn Gate,
+    ) -> Result<(), ApiError> {
         if let Some(why) = write_refusal(summary) {
             return Err(ApiError::state(summary, format!("setup.delete: {why}")));
         }
@@ -860,6 +1163,8 @@ impl Setup {
             ));
         }
         let _w = lock(&self.writing);
+        gate.open()?;
+        let _g = Opened(gate);
         let old = Self::check_base(&t.path, Some(&p.base_hash))?;
         if let Some(b) = old {
             self.backup(&t.id, &b)?;
@@ -868,16 +1173,22 @@ impl Setup {
             .map_err(|e| err(ErrorCode::Io, format!("{}: {e}", t.path.display())))
     }
 
-    /// One `setup.*` request; `summary` is the daemon's now.
-    pub fn handle(&self, call: &SetupCall, summary: Summary) -> Result<Value, ApiError> {
+    /// One `setup.*` request; `summary` is the daemon's now, `gate` holds
+    /// job starts off while a file changes.
+    pub fn handle(
+        &self,
+        call: &SetupCall,
+        summary: Summary,
+        gate: &dyn Gate,
+    ) -> Result<Value, ApiError> {
         match call {
             SetupCall::State => to_value(&self.state(summary)),
             SetupCall::Files => to_value(&self.files()),
             SetupCall::Read(p) => to_value(&self.read(p)?),
             SetupCall::Validate(p) => to_value(&self.validate(p)?),
-            SetupCall::Write(p) => to_value(&self.write(p, summary)?),
+            SetupCall::Write(p) => to_value(&self.write(p, summary, gate)?),
             SetupCall::Delete(p) => {
-                self.delete(p, summary)?;
+                self.delete(p, summary, gate)?;
                 Ok(Value::Object(serde_json::Map::new()))
             }
             SetupCall::Backups(p) => to_value(&self.backups(&p.id)?),
@@ -890,6 +1201,21 @@ impl Setup {
             )?),
         }
     }
+}
+
+/// `o` within the load limits; `roots`, `also`: see [`kiseki_kdl::Limits`].
+fn limited(
+    mut o: kiseki_kdl::Overrides,
+    roots: Option<Vec<PathBuf>>,
+    also: Vec<PathBuf>,
+) -> kiseki_kdl::Overrides {
+    o.limit(kiseki_kdl::Limits {
+        max_files: LOAD_MAX_FILES,
+        max_bytes: LOAD_MAX_BYTES,
+        roots,
+        also,
+    });
+    o
 }
 
 /// Why files may not be written in `summary`, if they may not.
@@ -1102,7 +1428,18 @@ fn encode_id(id: &str) -> String {
         .collect()
 }
 
-/// A backup file name: `YYYYMMDDTHHMMSS.mmmZ-NNN.kdl`.
+/// A backup's number in the order of making: the eight digits before the
+/// first `-` (0 for any other name).
+fn seq_of(name: &str) -> u64 {
+    match name.split_once('-') {
+        Some((n, _)) if n.len() == 8 && n.bytes().all(|b| b.is_ascii_digit()) => {
+            n.parse().unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
+/// A backup file name: `NNNNNNNN-YYYYMMDDTHHMMSS.mmmZ.kdl`.
 fn backup_name_ok(n: &str) -> bool {
     n.len() <= 40
         && n.ends_with(".kdl")
@@ -1113,6 +1450,7 @@ fn backup_name_ok(n: &str) -> bool {
 
 /// The UTC time of a backup name, RFC 3339.
 fn time_of(name: &str) -> String {
+    let name = if seq_of(name) > 0 { &name[9..] } else { name };
     let b = name.as_bytes();
     if b.len() < 20 {
         return String::new();
@@ -1164,17 +1502,67 @@ fn civil(z: i64) -> (i64, i64, i64) {
     (y, m, d)
 }
 
-/// Write `bytes` to `path` atomically: a temporary file in the same
-/// directory, synced, renamed over `path`, the directory synced.
-pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), ApiError> {
+/// The number in the next temporary file's name ([`atomic_write`]).
+static TEMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// For tests: the temporary file names [`atomic_write`] of `path` tries
+/// next, in order (it tries up to [`TEMP_TRIES`]).
+#[doc(hidden)]
+pub fn next_temp_names(path: &Path, n: usize) -> Vec<PathBuf> {
+    let seq = TEMP_SEQ.load(std::sync::atomic::Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    (seq..seq + n as u64)
+        .map(|k| path.with_file_name(format!(".{name}.{}.{k}.tmp", std::process::id())))
+        .collect()
+}
+
+/// How many temporary names [`atomic_write`] tries before it gives up.
+pub const TEMP_TRIES: usize = 9;
+
+/// Write `bytes` to `path` atomically: a temporary file created anew in
+/// the same directory (never through a link someone put at its name),
+/// synced, renamed over `path`, the directory synced. Its mode is the old
+/// file's when `keep_mode` and there is one, else [`NEW_FILE_MODE`].
+pub fn atomic_write(path: &Path, bytes: &[u8], keep_mode: bool) -> Result<(), ApiError> {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     let io = |e: std::io::Error| err(ErrorCode::Io, format!("{}: {e}", path.display()));
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| err(ErrorCode::Io, format!("{}: no file name", path.display())))?;
-    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    let mode = match std::fs::metadata(path) {
+        Ok(m) if keep_mode => m.permissions().mode() & 0o7777,
+        _ => NEW_FILE_MODE,
+    };
+    // A fresh name each time, created exclusively (`O_EXCL`: an existing
+    // file or link at the name is an error, not followed).
+    let (tmp, mut f) = {
+        let mut tries = 0;
+        loop {
+            let n = TEMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(&tmp)
+            {
+                Ok(f) => break (tmp, f),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::AlreadyExists && tries + 1 < TEMP_TRIES =>
+                {
+                    tries += 1
+                }
+                Err(e) => return Err(io(e)),
+            }
+        }
+    };
     let r = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        // The umask may have cut bits of the old mode.
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -1203,7 +1591,7 @@ fn title_of(kind: FileKind, bytes: &[u8]) -> Option<String> {
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty()),
         FileKind::Board => {
-            let doc = kiseki_kdl::kdl::KdlDocument::parse_v2(text).ok()?;
+            let doc = kiseki_kdl::parse_kdl(text).ok()?;
             let board = doc.nodes().iter().find(|n| n.name().value() == "board")?;
             let name = board
                 .children()?
@@ -1233,7 +1621,13 @@ mod tests {
             time_of("20261217T001500.123Z.kdl"),
             "2026-12-17T00:15:00.123Z"
         );
-        assert!(backup_name_ok(&format!("{}.kdl", wall_stamp())));
+        assert_eq!(
+            time_of("00000042-20261217T001500.123Z.kdl"),
+            "2026-12-17T00:15:00.123Z"
+        );
+        assert_eq!(seq_of("00000042-20261217T001500.123Z.kdl"), 42);
+        assert_eq!(seq_of("20261217T001500.123Z-000.kdl"), 0);
+        assert!(backup_name_ok(&format!("00000001-{}.kdl", wall_stamp())));
         assert!(!backup_name_ok("../x.kdl"));
         assert!(!backup_name_ok("a/b.kdl"));
     }

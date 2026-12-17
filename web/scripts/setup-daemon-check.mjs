@@ -13,7 +13,10 @@
 // form and the raw view, a diagnostic, save, save and apply until idle;
 // open a shipped board read-only, and save a user board made as a copy.
 // The daemon's config directory must start empty (an empty printer.kdl or
-// none); CONFIG_DIR, when given, is checked for the written files.
+// none); CONFIG_DIR, when given, is checked for the written files. A
+// daemon that asks for a login (`--require-token`) is logged in to with
+// PASSWORD (default: the default password), and the page must then warn
+// that the default password is in force (DEFAULT_PASSWORD=0: it must not).
 // Needs a Chromium: CHROMIUM=/path/to/chrome (default: /snap/bin/chromium
 // when present, else playwright's own). Screenshots go to SHOTS, if set.
 //   CONFIG_DIR=/path/to/cfg node scripts/setup-daemon-check.mjs http://127.0.0.1:8780/setup/
@@ -61,9 +64,23 @@ async function confirmReplace() {
 }
 const message = async () => ((await page.getByTestId('save-message').count()) ? ((await page.getByTestId('save-message').textContent()) ?? '') : '');
 
-// 1. Home on an empty config.
+// 1. Home on an empty config, after a login if one is asked for.
 await page.goto(`${base}#/`);
+await until(async () => (await page.getByTestId('home').count()) > 0 || (await page.getByTestId('login').count()) > 0);
+let loggedIn = false;
+if (await page.getByTestId('login').count()) {
+  await page.getByTestId('login-token').fill(process.env.PASSWORD ?? 'kiseki');
+  await page.getByTestId('login-submit').click();
+  loggedIn = true;
+}
 await page.getByTestId('home').waitFor();
+// The connection refused before the login is expected.
+if (loggedIn) errors.splice(0, errors.length, ...errors.filter((e) => !e.includes('Authentication failed')));
+if (loggedIn) {
+  const want = process.env.DEFAULT_PASSWORD !== '0';
+  const warned = await until(async () => (await page.getByTestId('password-warning').count()) > 0 && (await page.getByTestId('password-notice').count()) > 0, 5000);
+  check(!!warned === want, `home: the default-password warning ${want ? 'shows' : 'does not show'} (banner and header)`);
+}
 check(await until(async () => (await pill()).includes('No printer defined')), `home: "${(await pill()).trim()}"`);
 check(await page.getByTestId('state-banner').isVisible(), 'home: the banner offers a start');
 await shot('1-home-empty');
@@ -88,7 +105,7 @@ let states = await until(async () => {
 check(states?.device === 'ok' && states?.link === 'ok' && states?.kinematics === 'ok' && states?.roles === 'todo', `builder: device, link and kinematics done, roles open (${JSON.stringify(states)})`);
 let clicks = 0;
 const labels = [];
-for (; clicks < 15; clicks++) {
+for (; clicks < 40; clicks++) {
   if (await page.getByTestId('component-page').count()) await page.getByTestId('comp-back').click();
   const act = page.locator('[data-testid=check-item][data-state=todo] [data-testid=check-action], [data-testid=check-item][data-state=error] [data-testid=check-action]');
   if (!(await until(async () => (await act.count()) > 0 || (await page.getByTestId('valid').isVisible()), 5000)) || !(await act.count())) break;

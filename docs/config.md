@@ -225,6 +225,12 @@ the package's `configs/boards/`.
 **Includes.** `include "<file>"` is a file name relative to the including
 file, then each `--include-dir DIR`, then a release package's `configs/`
 (above); absolute paths are refused. Cycles and a depth above 16 are refused.
+A file may be included once per config: a second `include` of the same
+file, through another file too (`a.kdl` and `b.kdl` both including
+`common.kdl`), is an error ("included a second time"; include each file
+once). The daemon (`ks-printer serve`: at start, at each reload and for
+the setup page's checks) reads at most 128 files and 8 MiB in one load,
+board files included.
 
 **Layering** (user decisions 2026-12-14; the same rule as a board's
 `based-on`, shared code in `crates/kiseki-kdl` module `merge`). Each file
@@ -1651,7 +1657,14 @@ and `setup.state` say how the config stands:
 The summary is `config-error` in the first three. `ks-printer serve`
 with no `--config`, no `$KISEKI_CONFIG` and no XDG file takes
 `$XDG_CONFIG_HOME/kiseki/printer.kdl` as its config, starts in
-`missing`, and the first write creates the file and its directory.
+`missing`, and the first write creates the file and its directory. A
+file named with `--config` or `$KISEKI_CONFIG` that is not there is
+`missing` too, with `named` set and a message to check the path: a new
+printer written from the page goes to exactly that path. With no config
+the daemon listens as it always does (`0.0.0.0:8780` unless `--listen`
+says otherwise), so the default password opens the setup page to the
+network until a password or token is set; `setup.state` then has
+`default_password` set and the page warns.
 Each *diagnostic* has `severity`, the `file` id (below; `null` for a
 file the API does not know), the `path`, a 1-based `line` and `col`
 (`null` for a problem with the whole file), `message` and `help`. The
@@ -1662,25 +1675,50 @@ effect with `config.reload`, whose result carries the diagnostics too.
 
 | id | file | written |
 |---|---|---|
-| `printer` | the daemon's config file (through a symbolic link, the file it names) | yes |
-| `include:<path>` | a `.kdl` file at a relative path of plain names, looked for in the config's directory, then the include directories | only in the config's directory |
+| `printer` | the daemon's config file (through a symbolic link, the file it names, wherever it is) | yes, unless it is in a shipped directory (below) |
+| `include:<path>` | a `.kdl` file at a relative path of plain names, looked for in the config's directory, then the include directories; never the printer config itself, a file in the user board directory or one in the data directory | only in the config's directory |
 | `board:<id>` | the board file the board search finds (`<id>`: letters, digits, `.`, `-`, `_`) | only in `boards/` beside the config (the *user board directory*), and only when no `--board-dir` or the config's directory has the id first |
 | `template:<name>` | `printers/<name>.kdl` in an include directory | never |
 
 A path that leads outside the config's directory, symbolic links
-followed, is refused. A user board with the id of a shipped one hides
-it; `setup.files` lists the hidden file as `shadows`.
+followed, is refused. A shipped file is read, never
+written: a file below the release package; below a `--board-dir` or
+`--include-dir` that lies apart from the config's directory; and below
+`printers/` of an `--include-dir` that contains the config's directory
+(a config run straight from the repository's `configs/printers/` with
+`--include-dir configs` is read-only here). A search directory inside
+the config's directory, the user board directory, or one that contains
+the config's directory (`--include-dir ~`) leaves the config and its
+includes writable. An `include:` file found in an include directory
+outside the config's directory is not written. A user board with the id of
+a shipped one hides it; `setup.files` lists the hidden file as
+`shadows`.
+
+A draft's `include` (in `setup.validate` and in a write's check) reads
+only the config's directory, the include and board directories, and
+files the saved config reads already. One load, at start, at a reload or
+of drafts, reads at most 128 files and 8 MiB; a file included a second
+time in one config is an error. Text from a client or a file is
+refused before parsing when it nests deeper than 32 levels or would
+make the KDL parser recurse deeply (a long chain of `/-`, a block
+comment of many parts): an error, never a crash of the daemon. A `/-`
+inside a part already commented out with `/-` is refused too (the parser
+reads some commented-out parts twice, so nesting them doubled its time
+per level): comment out the outer part only, or use `//`. What is
+accepted parses in time linear in its length, at most about 3 µs a byte
+in a release build (1.4 s for a 512 KiB file of `/-` entries, the
+slowest kind measured).
 
 **Methods.**
 
 | method | does |
 |---|---|
-| `setup.state` | the config's kind and diagnostics as of the last load, `changed` (the config or a file it includes changed on disk since that load: saved, not applied), the summary, whether files may be written now (`writable`, `why_not`), the user board directory, whether `ks-fw` is available |
+| `setup.state` | the config's kind and diagnostics as `state.get` has them (the config that runs; after a reload that failed, still the one loaded before, with the failed load's diagnostics in `load_errors`), `changed` (the config or a file it includes changed on disk since the running config loaded: saved, not applied), `named`, the summary, whether files may be written now (`writable`, `why_not`), the user board directory, whether `ks-fw` is available, `default_password` (the default password opens the daemon's network port) |
 | `setup.files` | the config, the includes it reads, every board the search finds and the templates, each with id, kind, path, whether it is written, whether it exists, size and SHA-256 |
 | `setup.read` | a file's text and hash, or one of its backups (`backup`) |
-| `setup.validate` | loads the config (target `printer` or an include) or a board (`board:<id>`) with *drafts*, texts by file id read in place of the files, and answers whether it loads, the diagnostics, and for a config the devices with their derived firmware options, the axes and the heaters. A draft of a file that is not there yet counts as there. Nothing is written or driven. |
+| `setup.validate` | loads the config (target `printer` or an include) or a board (`board:<id>`) with *drafts*, texts by file id read in place of the files, and answers whether it loads, the diagnostics, and for a config the devices with their derived firmware options, the axes and the heaters. A draft of a file that is not there yet counts as there. An include the config does not read is checked as KDL alone, with a warning saying so. Nothing is written or driven. |
 | `setup.write` | writes a file (below) |
-| `setup.delete` | deletes a user board or include, with the hash last read; backed up first |
+| `setup.delete` | deletes a user board or an include in the config's directory, with the hash last read; backed up first; never the printer config |
 | `setup.backups` | a file's backups, newest first |
 | `setup.outline` | the nodes of KDL text, each with its name, arguments, properties, children and the byte ranges of each; or the first syntax error |
 | `setup.edit` | applies edits to KDL text and answers the new text |
@@ -1693,16 +1731,24 @@ disk has another hash, the write fails with `conflict`, and the error's
 `data` holds the file's text and hash as they are. The text is checked
 as `setup.validate` checks it; one that does not load is written only
 with `allow_errors`, and otherwise refused with `bad-request` and the
-diagnostics in `data`. The file is written to a temporary file in the
-same directory, synced and renamed over the old one, so a power loss
-leaves the old file or the new one. The old content goes to
-`<data>/state/<printer>/config-backups/<file id>/`, named by the UTC
-time; the newest 20 are kept. A file is at most 512 KiB. Writes and
-deletes are refused (`state`) while a job prints or is paused, since
-the next reload would load the changed file.
+diagnostics in `data`. The file is written to a temporary file created
+anew in the same directory (never through a link already at its name),
+synced and renamed over the old one, so a power loss leaves the old
+file or the new one. The file keeps the old file's mode; a new file is
+`0600` (owner only: a config can hold the password). The old content
+goes to `<data>/state/<printer>/config-backups/<file id>/` (mode
+`0700`, each backup `0600`), named by a sequence number and the UTC
+time; the 20 made last are kept, by the number, so a clock that is
+wrong (a board without a real-time clock before NTP) never removes the
+backup just made. A file is at most 512 KiB. Writes and deletes are
+refused (`state`) while a job prints, is paused or is starting, since
+the next reload would load the changed file; the check is made again
+just before the file changes, and a `job.start` that arrives while a
+file is written is refused ("start the job again in a moment").
 
 **Edits.** `setup.edit` keeps the text the source of truth. An edit
-changes only the bytes it is about; comments, blank lines and the
+changes only the bytes it is about; comments (also in a block that
+holds nothing else), blank lines, the line endings (CRLF kept) and the
 formatting of every other entry stay. Node paths are child indices from
 the top: `[3, 0]` is the first child of the fourth top-level node, and a
 slash-dashed node has no index.
@@ -1719,9 +1765,10 @@ slash-dashed node has no index.
 
 A value is a JSON string, number, boolean or null, or `{"raw": "40.0"}`
 for KDL text written as it is. A number arrives as JSON gives it, so
-`40` is written `40`; a float that must stay a float is sent raw. The
-text must parse before the edits and after each one, or the edits are
-refused as a whole (`bad-request`).
+`40` is written `40`; a float that must stay a float is sent raw. A raw
+value must be exactly one KDL value (no comment, `;`, line continuation
+or second entry after it). The text must parse before the edits and
+after each one, or the edits are refused as a whole (`bad-request`).
 
 ## The schema
 

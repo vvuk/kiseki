@@ -9,8 +9,8 @@
 // extruder with its hotend) is `print`; a bed heater and a part fan are
 // `optional`. The loader's diagnostics stay the authority: the list is
 // guidance, and an item whose components carry an error shows it.
-import { argOf, axisText, childOf, componentKey, devicesOf, heaterText, propOf, rolesOf, stepperNodes, str, uniqueName, valueOf, type BuildContext, type Merged } from './builder';
-import type { Edit } from './types';
+import { argOf, axisText, childOf, clearVerify, componentKey, devicesOf, heaterText, propOf, rolesOf, stepperNodes, str, uniqueName, valueOf, verifyMarks, type BuildContext, type Merged } from './builder';
+import type { Edit, OutlineNode } from './types';
 
 export type ItemState = 'ok' | 'todo' | 'error' | 'optional';
 export type Level = 'required' | 'print' | 'optional';
@@ -19,7 +19,10 @@ export type Action =
   /** Edits to this file's draft; then open the component `open`. */
   | { kind: 'edit'; label: string; edits: Edit[]; open: string | null }
   /** Open a component (its key). */
-  | { kind: 'open'; label: string; key: string };
+  | { kind: 'open'; label: string; key: string }
+  /** Replace this file's draft with `text` (the values Setup marked were
+   *  checked: its comments go). */
+  | { kind: 'text'; label: string; text: string };
 
 export interface CheckItem {
   id: string;
@@ -58,8 +61,10 @@ export function linkProblem(m: Merged, kind: string | null): string | null {
 }
 
 /** The checklist of the merged config. `marks`: diagnostics per top-level
- *  index of this file. `ctx` places new components on the boards. */
-export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { formatVersion: boolean }): CheckItem[] {
+ *  index of this file. `ctx` places new components on the boards.
+ *  `opts.text`: this file's text as outlined and `opts.nodes` its outline,
+ *  for the values Setup marked (`SETUP_CHECK` in builder.ts). */
+export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { formatVersion: boolean; text?: string; nodes?: OutlineNode[] | null }): CheckItem[] {
   const merged = ctx.merged;
   const items: CheckItem[] = [];
   const all = (name: string) => merged.filter((m) => m.name === name);
@@ -236,6 +241,29 @@ export function checklist(ctx: BuildContext, marks: Map<number, Marks>, opts: { 
   const part = one('fan', 'part');
   if (eRole || ext) {
     push('part-fan', 'A part-cooling fan (part)', 'optional', part ? null : 'Optional: M106 drives the fan named part', part ? null : add('Add a part fan', `fan "part" output=${q(firstFree(ctx))}`, componentKey('fan', 'part')), [part]);
+  }
+
+  // Values Setup's presets mark (`SETUP_CHECK`): generic until the user
+  // checked them against the printer, never done before. Only Setup's own
+  // marks: a `// VERIFY` note of the user's or a shipped config's is theirs.
+  const { text, nodes } = opts;
+  if (text !== undefined && nodes) {
+    for (const m of merged) {
+      if (!m.path || m.path.length !== 1) continue;
+      const own = nodes[m.path[0]];
+      if (!own) continue;
+      const lines = verifyMarks(text, own);
+      if (!lines.length) continue;
+      const what = `${m.name}${m.arg ? ` ${m.arg}` : ''}`;
+      items.push({
+        id: `verify:${componentKey(m.name, m.arg)}`,
+        label: `Check the values Setup guessed for ${what}`,
+        level: 'print',
+        state: 'todo',
+        detail: `Generic, not known for your printer: ${lines.join('; ')}`,
+        action: { kind: 'text', label: 'I checked these values', text: clearVerify(text, own) },
+      });
+    }
   }
   return items;
 }
