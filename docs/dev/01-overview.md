@@ -109,24 +109,30 @@ difference (`kiseki_proto::tick_diff`).
 trajectory once per *motion tick*. The rate depends on the chip and the
 step output it was built with:
 
-| chip | step output | motion tick |
-|---|---|---|
-| STM32G0, STM32F103 | `burst` | 10 kHz |
-| STM32G0 | `precise-interrupt`, `precise-ring` | 5 kHz |
-| STM32H7 | `burst`, `precise-dma` | 20 kHz |
-| STM32H7 | `precise-ring` | 10 kHz |
-| RP2040 | none | 10 kHz |
+| chip | step output | motion tick | device ticks per motion tick |
+|---|---|---|---|
+| STM32G0, STM32F103 | `burst` | 10 kHz | 800 |
+| STM32G0 | `precise-interrupt`, `precise-ring` | 5 kHz | 1600 |
+| STM32H7 | `burst`, `precise-dma` | 20 kHz | 400 |
+| STM32H7 | `precise-ring` | 10 kHz | 800 |
+| RP2040 | none | 10 kHz | 100 |
+| simulator | any | 20 kHz by default | 500 |
 
-A device reports its tick rate and the length of its motion tick in
-device ticks in its `Capabilities`, so the host never assumes either.
+The *step output* is the firmware's way of putting steps on the pins;
+[chapter 6](06-step-output-and-drivers.md) describes the four. The rates
+are `MOTION_HZ` in each firmware crate's `motion.rs`. A device reports
+its tick rate and the length of its motion tick in device ticks in its
+`Capabilities`, so the host never assumes either.
 
-**Print time.** The host plans motion on its own time line, in seconds.
-The planner places every move in print time, and only the last step of
-segment generation converts print time into each device's ticks.
+**Print time.** The host plans motion on its own time line, *print
+time*, in seconds. The planner places every move in print time, and only
+the last step of segment generation converts print time into each
+device's ticks.
 
 The host owns time. For each device it keeps a *clock model*, an offset
 and a rate fitted to repeated clock exchanges with the device
-(`kiseki_host::clock::ClockModel`). The model is used in both
+(`kiseki_host::clock::ClockModel`,
+[chapter 9](09-host.md#the-clock-model)). The model is used in both
 directions. It places the start of a segment stream on the device's tick
 counter, and it maps a tick that a device reports, such as the moment a
 trigger fired, back to host time.
@@ -135,10 +141,12 @@ Because devices never talk to each other, two devices act at the same
 instant only because the host converted one host instant into two tick
 values, one for each device's clock model.
 
-Inside the host, work is split between two threads. The *command thread*
-reads G-code and API requests and calls `Machine` methods; it may block.
-The *motion thread* plans the queued moves, generates segments and keeps
-the device queues fed. [Chapter 9](09-host.md) describes both.
+Inside the host, motion is split between two threads. The *command
+thread* reads G-code and API requests and calls `Machine` methods; it
+may block. In the daemon it is the thread `daemon-command`. The *motion
+thread*, `machine-motion`, plans the queued moves, generates segments and
+keeps the device queues fed. [Chapter 9](09-host.md) describes both,
+with the other threads of the daemon.
 
 ## The life of a move
 
@@ -216,8 +224,9 @@ enforced in the firmware alone:
 * When the link reports a disconnect, such as a closed USB port, the
   device stops motion and turns every heater off at once.
 * When the device has heard no command for the *host-loss timeout*,
-  5 s by default, it stops motion and releases the drivers. Only
-  commands and the host's *lifeline* restart that timer; reads never do.
+  5 s by default, it stops motion, turns every heater off and releases
+  the drivers. Only commands and the host's *lifeline* restart that
+  timer; reads never do.
 * A fault of severity `StopMotion` or higher latches, stops all motion
   and turns the heaters off. A `Shutdown` fault also releases the
   drivers.
@@ -235,8 +244,11 @@ terms below are the ones this guide relies on.
 | term | meaning |
 |---|---|
 | board file | `configs/boards/<id>.board.kdl`: a board's MCU, pins and resources |
+| bring-up | the machine's path from opening the links to `Ready`: connect, configure, enable ([chapter 9](09-host.md)) |
 | build hash | a hash of the board file, the link and the build options of a firmware image; the image reports it and the host refuses a mismatch with the printer config |
 | chore | one housekeeping item, run after the fast path of a motion tick |
+| clock model | the host's offset and rate for one device's tick counter, fitted to clock exchanges (`ClockModel`) |
+| command thread | the host thread that runs G-code and API commands and may block; in the daemon, `daemon-command` |
 | credit | free slots in a motor's device queue; the host never sends more segments than that |
 | daemon | `ks-printer serve`: the long-lived host process, with the JSON API, one command queue and one print job |
 | datagram | one protocol message on a link: a header of 3 bytes or more and a postcard-encoded body |
@@ -245,16 +257,22 @@ terms below are the ones this guide relies on.
 | endpoint | a request that gets a reply, such as `kiseki/motion/enq` |
 | fault | a typed device error (`kiseki_proto::Fault`); `StopMotion` and above latch |
 | halt | stop motion now and discard the queues; it does not clear a fault |
-| lifeline | `kiseki/host/alive`, the clock exchange a host session sends to keep a device's host-loss timer running |
+| lifeline | `kiseki/host/alive`, a clock exchange that counts as a command, so it restarts a device's host-loss timer; a host session takes its clock samples with it |
 | link | a point-to-point transport that delivers whole datagrams in order or not at all (`kiseki_link::Link`) |
 | lock-out | a fault that only a device reset clears ([chapter 3](03-wire-protocol.md) lists them) |
 | M, H, L | the three cores of `kiseki-fw-core`: motion, housekeeping and link |
 | mirror | the host's copy of a motor's evaluator state, bit-exact with the device's (`kiseki_host::motion::Mirror`) |
-| motion tick | the period at which a device evaluates one sample per motor (`Capabilities::motion_tick_ticks` device ticks); 5 to 20 kHz |
+| motion thread | the host thread that plans queued moves and streams their segments, `machine-motion` |
+| motion tick | the period at which a device evaluates one sample per motor (`Capabilities::motion_tick_ticks` device ticks); 5 to 20 kHz by chip and step output |
+| motor group | motors that always take identical steps, streamed as one leader with followers (`precise-ring` images only) |
+| print time | the host's planning time line, in seconds; converted to each device's ticks through its clock model |
 | printer config | a KDL file describing one printer in terms of its boards' resources |
 | run | one stream per motor on every device, from rest to rest, started at one host instant |
 | schema hash | a 64-bit FNV-1a hash of the whole protocol schema (`SCHEMA_HASH`); host and device must match |
 | segment | one polynomial piece, of order at most 3, of one motor's trajectory (`WireSegment`) |
+| step limit | the most steps one motor may take in one motion tick (`Capabilities::max_steps_per_tick`) |
+| step output | how an image puts steps on the pins: `burst`, `precise-interrupt`, `precise-ring` or `precise-dma` ([chapter 6](06-step-output-and-drivers.md)) |
 | stop group | a set of motors that stop together when a trigger fires |
 | stream | the segments of one motor from a start segment to an end segment |
 | topic | a one-way message without a reply, such as `kiseki/fault` or `kiseki/heater/set` |
+| triggered stop | a move that ends early, on the device, when a sensor condition becomes true; not a fault ([chapter 8](08-triggered-stops.md)) |

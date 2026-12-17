@@ -5,9 +5,11 @@ sensor condition becomes true. Homing against a switch, sensorless
 homing, probing the bed and homing with the eddy-current probe all use
 this one mechanism. The chapter then shows how homing, the eddy probe,
 the eddy travel guard, Z tilt and the bed mesh are built on it. Read
-[chapter 3](03-wire-protocol.md) for clock synchronisation and
-[chapter 4](04-motion.md) for segments and the host's bit-exact mirror
-first.
+"Timing domains" in [chapter 1](01-overview.md#timing-domains) for the
+clock models, [chapter 3](03-wire-protocol.md) for streams and faults,
+and [chapter 4](04-motion.md) for segments and the host's bit-exact
+mirror first. "The clock model" in [chapter 9](09-host.md#the-clock-model)
+explains how the host bounds its clock error.
 
 The references are [`docs/triggered-stops.md`](../triggered-stops.md)
 for the wire messages, the device rules and the relay's worst cases,
@@ -77,7 +79,8 @@ sequenceDiagram
 Code: `crates/kiseki-fw-core/src/groups.rs`, used by `motion.rs`.
 
 A device holds up to two armings (`MAX_GROUPS`). The trigger is checked
-in the fast path of every motion tick, right after the motion samples, so
+in the fast path of every motion tick, right after the motion samples
+(the `Groups` phase of `TickPhase`), so
 a local trigger stops its motors within one motion tick. The stop is
 immediate, with no deceleration. The group's motors stop on the same
 tick, their queues are discarded, and they accept no new stream until the
@@ -106,10 +109,21 @@ The fastest path wins; the others arrive later and are ignored.
 | failure | what happens |
 |---|---|
 | the trigger never comes | the move is an ordinary stream planned to come to rest over a bounded distance; it ends "not triggered" and nothing faults |
-| the sensor device or the host dies mid-move | the *keepalive*: while armed, the sensor device sends `trigger/alive` and the host relays it as `group/alive`; a motor device that misses it for the timeout stops the group and raises `KeepaliveLost`; by default the interval is 10 ms and the timeout 50 ms |
-| a member motor is started before its group can stop it | the *start gate*: a stream start on a member is refused with `GroupNotArmed` until the first keepalive has arrived, or for a local group until the trigger is armed |
+| the sensor device or the host dies mid-move | the motor device misses the keepalive, stops the group and raises `KeepaliveLost` |
+| a member motor is started before its group can stop it | the start gate refuses the stream start with `GroupNotArmed` |
 | the input is already triggered at arm time, or triggers before any member has run a sample | its own outcome, `AlreadyTriggered`, so homing can back off and try again |
 | a stop message is lost | the hub repeats the stop every 5 ms (`STOP_RESEND`) until the motor device confirms it |
+
+The *keepalive* proves that the path from the sensor to the motors is
+alive. While armed, the sensor device sends `trigger/alive`, and the host
+relays it to the motor devices as `group/alive`. A motor device that hears
+none for the timeout stops the group. By default the interval is 10 ms
+and the timeout 50 ms (`trigger::Keepalive`).
+
+The *start gate* makes sure that the keepalive has begun before anything
+moves. A stream start on a member motor is refused until the first
+keepalive has arrived, or, for a group whose trigger is on the same
+device, until the trigger is armed.
 
 ## The host relay
 

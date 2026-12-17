@@ -26,9 +26,9 @@ back to them.
 | 3 | [Wire protocol](03-wire-protocol.md) | messages, the schema hash, framing on USB and CAN, streams and credit, faults |
 | 4 | [Motion](04-motion.md) | segments and the fixed-point evaluator, bit-exactness, the host planner, the device queue |
 | 5 | [Firmware architecture](05-firmware-architecture.md) | execution contexts, shared state, the motion tick, guards and lock-outs, boot, every `unsafe` |
-| 6 | [Step output and drivers](06-step-output-and-drivers.md) | step pulses, the step limit, enabling drivers, stepper driver configuration |
+| 6 | [Step output and drivers](06-step-output-and-drivers.md) | the four step outputs, the step limit, enabling drivers, TMC2209 and TMC5160 configuration |
 | 6a | [DMA step output on the STM32H7](06a-dma-step-output.md) | the `precise-dma` step output: its rings, timers and stops |
-| 7 | [Thermal](07-thermal.md) | sensors, controllers, device-side safety, fans, PWM outputs, LEDs |
+| 7 | [Thermal](07-thermal.md) | sensors, controllers, device-side safety, fans and other switched outputs, LEDs |
 | 8 | [Triggered stops, homing and probing](08-triggered-stops.md) | stop groups, the host relay, homing, the eddy probe |
 | 9 | [Host](09-host.md) | the layers, the machine's states, the print-time queue, the clock model, print jobs, the daemon, virtual time |
 | 10 | [Simulator and tests](10-simulator-and-tests.md) | the simulator, virtual-time tests, Miri, the bench image, the checks |

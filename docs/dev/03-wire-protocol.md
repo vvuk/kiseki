@@ -94,9 +94,12 @@ direction.
 | keys | use |
 |---|---|
 | `0x00` | the error reply (`ERROR_KEY`), for an unknown key or a body that does not decode |
-| `0x01` to `0x3f` | endpoints |
-| `0x40` to `0x5f` | topics from device to host |
-| `0x60` and up | topics from host to device |
+| from `0x01` | endpoints; the highest assigned today is `0x3d` |
+| from `0x40` | topics from device to host; the highest today is `0x50` |
+| from `0x60` | topics from host to device |
+
+The tables state only where each range starts. A retired key, such as
+`0x16`, is never given to another message.
 
 The endpoints by area, as declared in `ENDPOINTS`:
 
@@ -301,9 +304,10 @@ what happens when it fills.
   free slot before it handles the request, so further requests wait on
   the link.
 * **Topics the protocol relies on are sent again.** A refused `Credit`,
-  fault record, trigger report, group-stopped report or probe batch is
-  retried later. Thermal reports and sensor batches are periodic, so a
-  refused one is dropped and counted.
+  fault record, trigger report, group-stopped report or eddy probe batch
+  is retried later. Thermal reports and sensor batches are periodic, so a
+  refused one is dropped and counted (`Outbox::grant_topic` in
+  `kiseki-fw-core`).
 * **A bulk stream holds at most one slot.** Accelerometer batches are
   queued through `Outbox::grant_stream`, which refuses while anything
   else is queued (`STREAM_QUEUED_MAX`). A stream the link cannot carry
@@ -361,15 +365,19 @@ topic declares which kind it is in its table row, as a `Liveness`:
 | `Never` | a read; it never does |
 | `OnWrite` | a read-or-write request, such as a driver register access; it restarts the timer only when it writes |
 
-A host session keeps the timer running with its *lifeline*,
+A host session keeps the timer from expiring with its *lifeline*,
 `kiseki/host/alive`. This is a clock exchange, like `kiseki/clock`, that
-counts as a command. The host's clock samples go through it, and during
-a long wait the host sends it at least every 250 ms
-(`kiseki_host::HOST_ALIVE_INTERVAL`).
+counts as a command. A session's clock samples go through it
+(`Client::clock_sample`), and during a long wait the host sends it at
+least every 250 ms (`kiseki_host::HOST_ALIVE_INTERVAL`). A tool without
+a session, such as `ks-device`, samples with `kiseki/clock`, which
+leaves the timer alone.
 
-When the timer expires, the device halts and releases every driver. If
-anything was moving or enabled, it latches the fault `HostLost` with
-severity `Shutdown`.
+When the timer expires, the device halts motion and turns every heater
+off and disarms it. If anything was active (a motor moving or enabled,
+a queued segment, a scheduled pin or a heater), it also latches the
+fault `HostLost` with severity `Shutdown`, which releases every driver
+(`HouseCore::run_host_watch` in `kiseki-fw-core`).
 
 A link-level disconnect, such as a closed USB port, is handled
 differently. Motion stops at once, but the drivers stay enabled until

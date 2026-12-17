@@ -59,7 +59,9 @@ that tick: the evaluator produces the steps as a by-product.
 
 **Wire format.** A `WireSegment` carries only as many fractional bits per
 term as its duration needs (`d1_frac_bits`, `d2_frac_bits`,
-`d3_frac_bits`). A typical segment is 14 to 19 bytes with its header.
+`d3_frac_bits`). A typical enqueue request is 14 to 19 bytes with its
+header, three CAN frames; the worst case is 40 bytes ("Message size" in
+`docs/protocol.md`).
 `Segment::internal` shifts the wire terms up to the internal scale
 exactly. From there on host and device run the same integer arithmetic.
 
@@ -137,13 +139,15 @@ implementations; its one variant, `Linear`, is built from the rows of a
 `LinearMap`, which `Linear::from_roles` writes from the config's roles.
 `Kinematics::from_config` picks the variant.
 
-Kiseki generates exact segments only, and those need a linear map.
-Config validation calls `kinematics::exact_map`, so a kinematics without
-`linear()` fails at load ("this kinematics needs fitted segments") and
-nothing is opened. Bring-up repeats the check as a backstop
-(`exact_map` in `machine.rs`) and keeps the map as `Inner::lin`. Every
-exact-segment path builds its `MotorMap`s from it: the queue's
-`motor_map`, the shaping step-rate proof and the resonance excitation.
+Kiseki generates only *exact* segments, whose samples lie on the ideal
+trajectory, and that needs a kinematics with a linear map (`linear()`).
+A kinematics without one is refused when the config loads, with "this
+kinematics needs fitted segments", and nothing is opened. The check is
+`kinematics::exact_map`, called by config validation and again at
+bring-up as a backstop (`exact_map` in `machine.rs`). Bring-up keeps the
+map as `Inner::lin`, and every path that generates segments builds its
+`MotorMap`s from it: the queue's `motor_map`, the step-rate proof of
+input shaping and the resonance excitation.
 
 Per-motor limits come from the motor's share of a move's direction. The
 trait offers three ways to ask:
@@ -162,22 +166,23 @@ descents and the resonance excitation are not checked.
 
 Homing asks `homing(axis)`, which answers a `HomeKind`:
 
-* `PerAxis`, for every axis of both linear kinematics, moves the axis
-  and sets its reference through each motor's `const_share`. It needs
-  no toolhead position before the reference is set
-  (`Inner::homing_coord` in `homing.rs` uses the kinematics' coordinate
-  where it has one, else the axis's travel on its own motors). It needs
-  none afterwards either when the axis's motors move only that axis
-  (`Inner::retract_axis_to`).
+* `PerAxis` is the answer for every axis of both linear kinematics. The
+  machine moves the axis and sets its reference through each motor's
+  `const_share`. No toolhead position is needed before the reference is
+  set: `Inner::homing_coord` in `homing.rs` uses the kinematics'
+  coordinate where it has one, and otherwise the axis's travel on its own
+  motors. None is needed afterwards either, when the axis's motors move
+  only that axis (`Inner::retract_axis_to`).
 * `Motors`, as towers or a polar angle would need, is refused before
   anything moves.
 
-Config validation builds the same kinematics from the resolved roles and
-asks it which motors move an axis, the share for the sensorless homing
-speed, `exact_map`, and whether every motor of a homing axis has a
-constant share (`per_axis_homing_shares`). How to add a kinematics, and
-what stays refused for one that is not linear, is in the module
-documentation of `kinematics.rs`.
+Config validation builds the same kinematics from the resolved roles
+and asks it several questions: which motors move each axis, the share
+that sets the sensorless homing speed, whether an exact map exists, and
+whether every motor of a homing axis has a constant share
+(`per_axis_homing_shares`). How to add a kinematics, and what stays
+refused for one that is not linear, is in the module documentation of
+`kinematics.rs`.
 
 Bed-mesh compensation is applied in the machine layer (`mesh.rs`). It
 adds a Z offset at each point and subdivides long moves.
@@ -224,10 +229,12 @@ piece, up to wire rounding. `MotorGen` builds the segments:
   the device's `merge-tolerance`: by default 0.25 microstep on CAN and
   0.1 otherwise. Where no quadratic fits, as with fine-chord arcs,
   polyline corners and shaped corners, one cubic is tried under the same
-  check. Merging keeps the segment rate within a CAN bus's capacity and
-  the device queues holding their 100 ms. Every sample stays within the
-  merge tolerance plus 0.01 microstep of the ideal ("Error bound of the
-  fit" in `docs/motion.md`).
+  check. Merging keeps the segment rate within a CAN bus's capacity, and
+  lets each device's queue hold the 100 ms of motion the planner
+  guarantees (`QueueOptions::min_queue_time`,
+  [chapter 9](09-host.md#the-print-time-queue)).
+  Every sample stays within the merge tolerance plus 0.01 microstep of
+  the ideal ("Error bound of the fit" in `docs/motion.md`).
 * The last piece of a run decelerates onto each motor's whole-microstep
   target and carries the end flag.
 

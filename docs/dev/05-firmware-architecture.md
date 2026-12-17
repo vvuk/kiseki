@@ -79,9 +79,11 @@ Thread mode owns `LinkSide`: the `LinkCtx` and the link half of the HAL
 interrupts. Tasks are cooperative, so code without an `await` is never
 interleaved with another task.
 
-Housekeeping runs inside the motion interrupt, after M. Interrupt level 1
-is kept free for a housekeeping interrupt of its own, which is designed
-but not built.
+Housekeeping runs inside the motion interrupt, after M. In images with
+`burst` or `precise-dma` output, interrupt level 1 is kept free for a
+housekeeping interrupt of its own, which is designed but not built; with
+`precise-interrupt` or `precise-ring` the motion interrupt takes level 1
+("Interrupt priorities" below).
 
 **Memory on the STM32H7.** The motion interrupt's statics (`MOTION`,
 `MOTION_CTX`, `SHARED`) and the stack live in the DTCM, which the CPU
@@ -135,7 +137,8 @@ flowchart TB
     C -- "tripped" --> T["force safe levels,<br/>intake only"]:::motionctx
     C -- "normal" --> D["precise-dma: gate and ring checks"]:::motionctx
     D --> F["M fast path: intake, pins,<br/>motion and steps, groups, reports"]:::motionctx
-    F --> G["one chore of the rotation"]:::motionctx
+    F --> K["precise outputs: steps lost<br/>or not placed latch a lock-out"]:::motionctx
+    K --> G["one chore of the rotation"]:::motionctx
     G --> H["step-limit and overrun checks"]:::motionctx
     H --> V{"overrun guard"}
     V -- "trip" --> X["safe levels,<br/>latch TickOverrun"]:::motionctx
@@ -167,7 +170,7 @@ faults.
 
 | slot | chore | what it does | every |
 |---|---|---|---|
-| 0, 4 | `Thermal` | heater deadlines, heater and PWM output switching, ADC sampling; on every 16th sample the thermal checks and the report | 4 ticks |
+| 0, 4 | `Thermal` | heater deadlines, heater and PWM output switching, reading the ADC task's latest values 64 times a second; every 16th reading, the thermal checks and the report ([chapter 7](07-thermal.md)) | 4 ticks |
 | 1, 5 | `Credits` | `Credit` messages | 4 ticks |
 | 2 | `HostWatch` | the host-loss watchdog | 8 ticks |
 | 3 | `Sensors` | sensor sampling and batches | 8 ticks |
@@ -284,7 +287,9 @@ off and disarms them.
 
 **No watchdog, no heating.** Without the IWDG, fw-core refuses every
 heater configuration with `NoWatchdog`, unless the image was built with
-`heat-without-watchdog "1"` (fw-core `thermal.rs`, `build.rs`).
+the option `heat-without-watchdog` (fw-core `thermal.rs`, `build.rs`).
+"The watchdog and heating" in [chapter 7](07-thermal.md) says how a
+config asks for it.
 
 ## Interrupt priorities
 
@@ -375,7 +380,8 @@ standard RTT control block, so `probe-rs` decodes its output as usual. It
 differs from `defmt-rtt` in three ways:
 
 * A log line never masks interrupts while it is encoded.
-* The logger never waits for a reader.
+* The logger never waits for a reader. The panic path is the one
+  exception: it waits at most 100 ms for room for its last line.
 * A line that does not fit, or that another context interrupted, is
   dropped whole and counted. A later line reports the number dropped.
 

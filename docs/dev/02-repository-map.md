@@ -172,8 +172,8 @@ daemon, so they link the layers they need directly.
 
 The user programs print through `kiseki-term`, and so do `kiseki-kdl`
 for its diagnostics and `kiseki-flash` for its progress. Those edges are
-left out. Some edges that the diagrams
-would draw twice are also left out: the daemon uses `kiseki-api`,
+left out. Some edges that the diagrams would draw twice are also left
+out: the daemon uses `kiseki-api`,
 `kiseki-host` and `kiseki-config` as well as `kiseki-gcode`, and
 `kiseki-fwbuild` uses `kiseki-board`, `kiseki-uf2` and `kiseki-api`.
 
@@ -251,10 +251,10 @@ files.
 
 [`kiseki-sim`](../../crates/kiseki-sim/src/lib.rs) runs the cores of
 `kiseki-fw-core` behind simulated hardware: a clock that drifts on
-purpose, TMC2209 register files, an LDC1612, an ADXL345 or LIS2DW12
-accelerometer (`accel.rs`), a thermal plant, and a model of the
-firmware's transmit queue. It runs either on a thread in real time or as
-events of a virtual-time `World`. The `ks-sim` binary serves one
+purpose, the four step outputs, TMC2209 and TMC5160 drivers, an
+LDC1612, an ADXL345 or LIS2DW12 accelerometer (`accel.rs`), a thermal
+plant, and a model of the firmware's transmit queue. It runs either on
+a thread in real time or as events of a virtual-time `World`. The `ks-sim` binary serves one
 simulated device on a pty or a SocketCAN interface.
 
 `kiseki_machine::sim`, behind the `sim` feature, builds a whole
@@ -272,12 +272,10 @@ also gets a mechanical plant (`sim/plant.rs`).
 | `fw/test-configs/*.kdl` | firmware build options for one image | `cargo fw build --test-config` |
 
 A board file's id is its file name. A firmware image is built from one
-board file for one of its links. When it identifies itself it reports a
-*build hash*, made from the board file's hash, the link and the image's
-build options. The host computes the same value from the printer config
-and refuses a device whose hash differs, so an image built with other
-options than the config asks for is caught when the host connects
-([chapter 3](03-wire-protocol.md)).
+board file for one of its links, and reports a *build hash* that the
+host checks against the printer config when it connects. "Identifying an
+image" in [chapter 11](11-build-system.md#identifying-an-image) explains
+the hash.
 
 ## Documents
 

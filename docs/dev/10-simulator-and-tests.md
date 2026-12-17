@@ -71,7 +71,10 @@ device logic can observe it:
 | CAN port | discovery and node-id handling as the CAN firmware does it | `can.rs` |
 
 By default a simulated device has a 10 MHz device tick, a 20 kHz motion
-tick, 3 motors and a transmit queue of 64 entries. `SimResources::from_board`
+tick, 3 motors and a segment queue of 64 per motor (`SIM_QUEUE`), and it
+sends everything at once. A test that needs the firmware's bounded
+transmit queue sets `SimConfig::tx`, for example to `SimTx::FIRMWARE`
+(8 datagrams, one sent per motion tick). `SimResources::from_board`
 takes the motors, inputs, motion tick and board hash from a board file
 instead, which is how a simulated printer comes to match its config.
 
@@ -96,9 +99,9 @@ device sits behind a real link: an in-memory link, a pty with the serial
 framing, or SocketCAN. The `ks-sim` program uses this, and so does
 `ks-printer` with `--sim-realtime`. The thread services the device
 about every 20 µs. When it was starved for longer than a motion tick, it
-first runs each
-missed tick with the device clock held at that tick's scheduled time, as
-the virtual-time device would, and only then handles the next datagram.
+first runs each missed tick with the device clock held at that tick's
+scheduled time, as the virtual-time device would, and only then handles
+the next datagram.
 It catches up at most 4000 ticks per pass (`CATCH_UP_TICKS`).
 
 **As events in a virtual-time world** (`spawn_virtual`,
@@ -507,10 +510,10 @@ phase to the log. `fw/README.md`, "Bench image", has the details.
 
 ## Hardware tests
 
-Every test that needs real hardware is a Lific issue titled
-`hwtest NNN: ...` with the label `hwtest`. It names the equipment, the
-commands, the expected results, the recorded results and the
-implementation issue it checks. Nothing has run on hardware unless its
+Every test that needs real hardware is an issue in the project's tracker,
+titled `hwtest NNN: ...` with the label `hwtest`. It names the
+equipment, the commands, the expected results, the recorded results and
+the implementation issue it checks. Nothing has run on hardware unless its
 hwtest issue says so. Whenever the firmware gains something only hardware
 can confirm, a hwtest issue is added.
 [`docs/hardware-test-queue.md`](../hardware-test-queue.md), "How hwtest

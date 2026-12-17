@@ -104,9 +104,10 @@ build generates its pin tables from it, and the host resolves config names
 against it.
 
 A hash ties the two uses together. The device reports the *build hash*
-it was built with: the hash of the board file, the name of the chosen
-link and the image's firmware options. The host computes the same hash
-from the config and refuses a mismatch.
+it was built with, which covers the board file, the chosen link and the
+image's build options. The host computes the same hash from the config
+at `connect` and refuses a mismatch ("Identifying an image" in
+[chapter 11](11-build-system.md#identifying-an-image)).
 
 The formats are in [`docs/config.md`](../config.md) and
 [`docs/board-definition.md`](../board-definition.md).
@@ -123,15 +124,18 @@ stateDiagram-v2
     Configured --> Ready: enable
     Ready --> Configured: disable
     Ready --> Faulted: any fault
-    Faulted --> Connected: recover
+    Faulted --> Ready: recover
     Faulted --> Shutdown: shutdown
     Shutdown --> [*]
 ```
 
 The diagram shows the main path. A fault can also occur in `Connected`
-and `Configured`. `recover` returns to `Ready`, `Configured` or
-`Connected`, depending on what the devices still hold. `shutdown` is
-possible from any state.
+and `Configured`. `recover` returns to `Ready` when every motor is still
+enabled, which is the usual case because a fault leaves the drivers as
+they were. It releases the motors and returns to `Configured` when any
+motor was released, and to `Connected` when a driver lost its
+configuration. `shutdown` is possible
+from any state.
 
 | transition | what happens |
 |---|---|
@@ -141,7 +145,7 @@ possible from any state.
 | `enable` | every configured motor is energised; the machine waits the settle time |
 | `disable` | every motor is released; homing is lost, because released motors can be moved by hand |
 | any fault | every reachable device is halted, heaters go to 0, homing is lost; the state becomes `Faulted(reason)`; drivers keep their enable state |
-| `recover` | every device's fault is cleared and every motor's position re-read; the state returns to `Ready` (motors still enabled), `Configured` (released) or `Connected` (a driver lost its configuration); homing stays lost |
+| `recover` | every device's fault is cleared, every motor's position re-read and every heater re-armed; the state returns to `Ready`, `Configured` or `Connected` as above; homing stays lost |
 | `shutdown` | everything is halted and released; final |
 
 Inputs, heaters, fans and the probe are also configured on the devices
@@ -194,7 +198,7 @@ A `Machine` runs these threads of its own:
 | thread | does |
 |---|---|
 | `machine-motion` | the motion side of the print-time queue: planning, committing, streaming segments |
-| `machine-service` | every 20 ms while no operation holds the machine: keeps the clock models fresh, notices device faults and lost links |
+| `machine-service` | every 20 ms, when the machine lock is free and no run is streaming: services the devices (clock samples, thermal reports and control, device faults, lost links) and runs the faulted-release timer |
 | `kiseki-rxN`, `kiseki-txN` | the relay hub's reader and priority writer for link N ([chapter 8](08-triggered-stops.md)) |
 | `kiseki-telemetry` | the telemetry sampler, unless telemetry is off ("Telemetry and the monitor" below) |
 
@@ -272,19 +276,24 @@ Simulated printers allow it.
 
 Code: `crates/kiseki-host/src/clock.rs` (`ClockModel`, `TickExtender`).
 
-Each `kiseki/clock` exchange gives a send time, the device's tick and a
-receive time. The midpoint is taken as the host time of the reading.
+Each clock exchange gives a send time, the device's tick and a receive
+time. The midpoint is taken as the host time of the reading. A machine's
+exchanges are its lifeline, `kiseki/host/alive`; a tool without a
+session uses `kiseki/clock`
+([chapter 3](03-wire-protocol.md#the-host-loss-timer)).
 
 `ClockModel` fits `tick = offset + rate * t` by least squares. It keeps
-the last 128 samples and fits only the fastest of them, those with the
-shortest round trips. A reply that waited for a USB poll frame has a late
-midpoint, so slow samples are left out.
+the last 128 samples (`WINDOW`) and fits only the fastest of them, the 8
+to 24 with the shortest round trips. A reply that waited for a USB poll
+frame has a late midpoint, so slow samples are left out.
 
 `uncertainty(at)` is a high-confidence bound on the model's error at a
 given instant. It grows with the distance from the sampled interval,
 which is why a triggered move takes extra samples after the trigger.
-When the samples stop following one line, for example after a step in
-the rate, the model restarts the fit from the recent samples.
+When the newest samples stop following the line of the older ones, for
+example after a step in the rate, the model shrinks its window to the
+recent samples and grows it back one sample at a time
+(`ClockModel::trend_break`).
 
 The model cannot see a constant asymmetry between the two directions of
 a link. "Clock maintenance" in `docs/host-architecture.md` lists
@@ -445,7 +454,8 @@ command thread until it ends, and other queued commands are refused
 meanwhile.
 
 `machine.abort` ends the running console command without setting the
-emergency-stop latch, and is refused during a job. `queue.clear` drops
+emergency-stop latch. It is refused while a job prints or is paused:
+`job.cancel` ends a job. `queue.clear` drops
 the commands that are waiting. `machine.skip_dwell` ends a dwell being
 waited out and touches nothing else.
 

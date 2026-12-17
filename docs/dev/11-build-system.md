@@ -159,8 +159,9 @@ from `kiseki_board::build_target`. Then `kiseki_fwbuild::run`:
 The target directory is the one Cargo reports: `fw/target`, or
 `CARGO_TARGET_DIR`, or `build.target-dir`. A release package whose Cargo
 names none builds in `fw-target/` of the data directory
-(`kiseki_config::data_dir`). The rustc wrapper does not remap that
-directory's path, so a package's images can depend on where it is.
+(`kiseki_config::data_dir`). The rustc wrapper remaps only the tree and
+the Cargo home, not that directory, so a package's images can depend on
+where it is.
 
 Two `cargo fw` runs for the same crate and profile must not run at the
 same time. Cargo serialises the compile, but the ELF is copied after
@@ -267,8 +268,9 @@ works in this order:
 `src/main.rs` includes the generated file as `mod board`. Differences
 between boards are therefore data: no board has a source file of its own.
 
-`fw/kiseki-fw-rp/build.rs` does the same for the RP2040, reading the same
-options through the same type.
+`fw/kiseki-fw-rp/build.rs` is the RP2040's counterpart. It reads the same
+options through the same type, loads the board file, and generates its
+own `memory.x`, `size_budget.x` and `board.rs`.
 
 ## Identifying an image
 

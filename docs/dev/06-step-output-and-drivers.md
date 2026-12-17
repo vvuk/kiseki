@@ -221,9 +221,11 @@ waits for the event's tick, writes the set words, holds them high, writes
 the reset words, and plays the next event in the same run when it is
 within 2 µs.
 
-When a tick has more events than its budget, the group window widens, so
-that steps of different motors share events and arrive up to 7 µs early.
-Steps of one motor are never merged. Steps the merger cannot place (a
+When a tick has more steps than its event budget, the group window
+widens to the tick's period divided by the budget, so that steps of
+different motors share events and some arrive early. On the G0, a
+200 µs tick over a budget of 28 events, that is up to about 7 µs. Steps
+of one motor are never merged. Steps the merger cannot place (a
 full ring, a third sample of a motor in one tick) latch `InternalError`.
 
 On the H7, an event carries one word per STEP port (up to five), and the
@@ -344,8 +346,9 @@ DMA2 samples it through IDR at 16 times the bit rate. On the F103, TIM1
 at the bit rate drives DMA1 channel 6 (BSRR) and channel 2 (IDR, one
 sample per bit), and the receiver is resynchronised on TIM1_ETR. Nothing
 is masked and nothing runs in an interrupt for the line, apart from two
-timer starts. The transmit phase holds thread mode, 460 µs for a read;
-the reply is captured while the task awaits. "Socket lines" in
+timer starts. Thread mode busy-waits through the transmit phase, with
+interrupts enabled: at most about 460 µs for a read and 810 µs for a
+write. The reply is captured while the task awaits. "Socket lines" in
 `docs/tmc2209.md` has the design and its numbers.
 
 **Which motors have a driver.** The driver of a socket is a build fact:
