@@ -1,8 +1,8 @@
 # TUI redesign: `ks-tui`, a standalone terminal front end
 
 Status: **design; direction accepted by the user (2026-12-16); stages 0
-and 1 built (section 13, "As built: stage 0" and "As built: stage 1"),
-stages 2 to 6 not built.** Section 2 lists what the user decided; everything else marked
+to 5 built (section 13, "As built: stage 0" to "As built: stage 5"),
+stage 6 (graphics) not built.** Section 2 lists what the user decided; everything else marked
 PROPOSED is this document's choice, OPEN is unsettled, and section 16
 ends with the decisions still needed.
 Lific: epic K-908, plan K-PLAN-28, stages K-909 (0) to K-915 (6).
@@ -185,10 +185,10 @@ not an exit (section 10). Options from stage 5 on (`--theme`,
 
 | case | behaviour |
 |---|---|
-| first Ctrl-\ | arms. The top bar shows **"press Ctrl-\ again to stop"** in the stop's colour, left of the STOP chip, for the window. Nothing is sent. |
+| first Ctrl-\ | arms. The top bar shows **"press Ctrl-\ again to stop"** in the stop's colour, left of the STOP chip, for the window, and the chip itself reads ` ^\ AGAIN? ` (`AGAIN?` when short), so the armed state shows at every size. Nothing is sent. |
 | second Ctrl-\ within **1.5 s** of the first | sends one `estop` at once on the stop line; the top bar shows "STOP sent HH:MM:SS" until the answer. |
 | each further Ctrl-\ within 1.5 s of the previous one | another `estop`: every press after the first in a chain is its own request, as each press of the web's stop is (`App.estop`). |
-| any other key, a paste or a mouse click between two presses | disarms (the key itself then does what it does). Mouse motion, the wheel and a resize do not disarm. |
+| any other key, a paste or a mouse click between two presses | disarms (the key itself then does what it does). Mouse motion, the wheel and a resize do not disarm. With `--no-mouse` a click is nothing and does not disarm. |
 | the window passes | disarms; the hint goes. |
 | stop line down (not connected, or no hello yet) | the second press sends nothing, never later. The banner shows in red **"STOP NOT SENT: no connection to the daemon"** for 10 s and the Console log keeps the line. The STOP chip shows "STOP (no link)" while the line is down. |
 | the write fails | as "down": NOT sent. |
@@ -228,7 +228,18 @@ protects against.
   the user then presses the prefix's "send prefix" sequence twice.
   Keyboard layouts that need AltGr for `\` may not produce `0x1C` at
   all. For both, the user guide names the alternatives: typed `estop`,
-  and the STOP chip with the mouse (stage 5).
+  and the STOP chip clicked twice with the mouse (stage 5).
+- crossterm's own reader keeps an unfinished escape sequence and
+  appends every later byte to it, a Ctrl-\ included, until one ends it;
+  so `ks-tui` reads and decodes the bytes itself, with bounds (section
+  13, "As built: stage 5", Input).
+- Ctrl-\ also arrives as an escape sequence: CSI-u `ESC [ 92 ; 5 u` (or
+  `52;5u`, with any modifiers that hold Ctrl, a repeat) from a terminal
+  in the kitty keyboard protocol, and `ESC [ 27 ; 5 ; 92 ~` from xterm
+  with `modifyOtherKeys` (a resource, or left on by another program).
+  Both are the stop key. Such a form cut by a pause of more than 100 ms
+  is lost; the single byte 0x1C never is. xterm's default Meta setting
+  (`eightBitInput`) turns Alt-Ctrl-\ into U+009C, which is not a stop.
 
 ### 4.3 The stop line (PROPOSED)
 
@@ -264,9 +275,9 @@ The input thread loop: wait up to 25 ms for a terminal event; apply it
 then forward it; anything else: forward); `tick` the stop line; send
 every `StopNote` to the main thread, which draws them. The loop is a
 `step(event: Option<TermEvent>, now)` function so tests call it
-directly. A mouse click on the STOP chip (stage 5) is decided in the
-same thread against the chip's cells, which the main thread publishes
-after each draw (`Arc<Mutex<Option<Rect>>>`).
+directly. A mouse click on the STOP chip (stage 5; two clicks stop) is
+decided in the same thread against the chip's cells, which the main
+thread publishes after each draw (one atomic word, `ChipSpot`).
 
 ## 5. The shell
 
@@ -1276,6 +1287,112 @@ view".
   telemetry hello (K-997). The stream has no snapshots while G28
   homes (K-677).
 
+### As built: stage 5
+
+Stage 5 (K-914) is two commits, `tui:` and `docs:`. Code:
+`crates/kiseki-tui/src/` `theme.rs` (schemes, accents, depths, the
+frame's last pass), `mouse.rs` (the hit map, the chip's click),
+`settings.rs` (`tui.kdl`), `shell.rs`, `dashboard.rs`, `app.rs`,
+`input.rs`, `main.rs`. The user's account is
+`docs/user/08-terminal-interface.md`.
+
+* **Sizes.** 5.2 as proposed: three columns from 140 x 32, two from
+  100 x 28, one panel under a strip from 80 x 24 (the strip starts at
+  the first name that lets the focused one show whole, `<` when names
+  are left out), the compact view below it, which says what a tab of
+  panels needs and that `6` and the stop work. Under 20 columns nothing
+  is drawn (and the chip has no click target); under 40 the chip is
+  ` STOP `. The pill is cut before the chip is.
+* **Colour.** Every widget draws the 24-bit palette of the scheme
+  (Graphite or Paper, the CSS's `:root` values, tested against
+  `theme.css`) and accent through `Theme::c`; one pass at the end of the
+  frame (`theme::finish`) makes text that reads under 4.5:1 where it is
+  drawn readable (moved towards black or white just enough), then brings
+  the frame to the depth: 256 (nearest xterm index 16 to 255, text the
+  nearest index that keeps its contrast), 16 (a named colour per token,
+  black or white text on a coloured background) or none, then swaps
+  ASCII in when asked. Depth: `--colour`, else `NO_COLOR`, else the
+  file, else detection (7). The HALTED label and pill, and a question's
+  answer key, are white on `--estop` (text on `--fault` reads at under
+  3:1); the stop note left of the chip is `--fault`.
+* **Mouse.** Each frame records its targets (`Hits`): the chip, tabs,
+  panels, strip names, footer keys, the log, an overlay. A press is
+  resolved against the last drawn frame and against the frame as it
+  would be drawn now; a different target drops it with a note. Clicks
+  change only the view: a tab (as Alt-N), a panel's focus, a double
+  click (0.4 s) zooms, footer keys that change only the view (Tab, `z`,
+  Esc, `:`, `?`, `6` in the compact view, Enter on the Console tab with
+  its line not focused, Esc of a field, popup, line or help), a dimmed
+  key says it is off, the wheel scrolls the Console log
+  three lines. A press with a question open withdraws it. The chip's
+  click is taken on the input thread (`ChipSpot`, updated after each
+  draw): a press and release on the chip is one click on it, two within
+  1.5 s send the stop on the stop's line (the chip's own `StopKeys`
+  chain, apart from the keys'; its notes come as `ToMain::Chip`, so the
+  log names the cause of each stop: "STOP sent (the STOP chip clicked
+  twice)"); a drag off the chip takes a click back. A press (not the
+  wheel or motion) disarms a first Ctrl-\ as any key does; a key, a
+  paste, another click or a moved chip disarms a first chip click. With
+  the mouse off the input thread drops every mouse report. Capture is
+  turned off by the terminal restore that runs on exit, panic and a
+  dead input thread (`app::restore_to`, its bytes tested).
+* **Input.** `tty.rs` reads the terminal (stdin) on a thread of its own,
+  stamps each read with its arrival time, and decodes the bytes into
+  crossterm's `Event`s as crossterm's reader does or better (keys with
+  their modifiers in every form, `ESC O` with parameters as Konsole and
+  old xterms send them, the CSI-u and modifyOtherKeys forms, SGR and
+  rxvt mouse, focus, bracketed paste). The decoder keeps three
+  invariants, written in its module text and each tested as a property
+  over random byte streams: I1, a 0x1C byte outside a marked paste
+  within its bound is a stop-key press in every state (`ESC 0x1C` is
+  one press); I2, a paste ends at its end marker, 1 s after its start
+  marker arrived or at 1 MiB, whichever is first, and what comes after
+  is ordinary input; I3, a sequence not recognised, of 64 bytes, or not
+  ended 100 ms after its first byte is dropped whole, and its rest is
+  discarded while it keeps coming without a 100 ms gap from the drop
+  (control bytes in it are still keys), as are a `[` or `O` within
+  0.2 s after an Esc key and what continues them. `ESC ESC` is the Esc
+  key, and the second ESC starts afresh. The X10 mouse report (`ESC [ M`
+  and three raw bytes) is dropped whole; a control byte ends it. A key
+  with modifiers the TUI does not bind (Ctrl-Up, Super-h) does nothing
+  (`input::classify`), never the bare key's action. A resize is seen by
+  asking the terminal's size at each wait (at most every 25 ms). The
+  armed stop shows on the STOP chip itself, in its cells, at every size
+  (` ^\ AGAIN? ` after a Ctrl-\, `  AGAIN?   ` after a click, `AGAIN?`
+  in the short chip), the hint beside it where there is room.
+* **Settings.** `tui.kdl` keys: theme, accent, colour, ascii, mouse,
+  graphics (read, not used yet), tab, monitor-window. Problems
+  (unknown key with did-you-mean, bad value, a repeated key, a type
+  annotation) name file, line and key in a banner and the Console log,
+  the first 20, then a count; the rest is used. Only a regular file of
+  at most 64 KiB is read, opened without blocking (`O_NONBLOCK`): a
+  FIFO, a device or a directory is refused with what it is, so the
+  read never holds up the start (and the stop, whose thread starts
+  after it). `--settings FILE`; `--check-settings` prints each setting,
+  its value and source, and exits 1 on problems. `ks tui` passes every
+  `ks-tui` flag on (a test compares the two flag lists).
+* **16 colours.** Two lines of one chart with the same named colour
+  are drawn with different marks (braille, then bars, blocks, half
+  blocks); the HALTED banner's row is the terminal's background, so its
+  white-on-red label stands out.
+* Not built: the `dashboard` and `preset` entries of 9 (K-1011); the
+  wheel on panel lists and a row picked by click (K-1010).
+* **Tests.** Every fixture screen on every tab and mode on a grid from
+  1 x 1 to 200 x 60 and at each threshold, in nine looks (both schemes,
+  four depths, ASCII): no panic, targets inside, pill and chip on the
+  top row, colours of the depth only, no drawing character in ASCII;
+  text contrast on drawn frames in both schemes, 24-bit and 256; a click
+  on every target of every tab and mode equals its key or control and
+  never sends; a click after the screen changed dropped; a click never
+  answers; a resize keeps a question, a field and an operation; every
+  tab usable at 80 x 24; the chip's two clicks, one click alone, a drag
+  off it, `--no-mouse` and the keys beside the mouse end to end on the
+  simulator daemon; the keys' and the chip's rules against models under
+  random traffic; the byte decoder (every Ctrl-\ form, the marked paste,
+  unfinished sequences, X10, random bytes, a pipe through the input
+  thread); the terminal restore's bytes; settings parsing, precedence
+  and the bounded read.
+
 ## 14. Where older text disagrees
 
 - `docs/user/06-running-kiseki.md` "The TUI": "There is no single-key
@@ -1410,6 +1527,46 @@ Stage 4 (as built, section 13 "As built: stage 4"):
   Host, Events).
 - `ks monitor` on a terminal starts `ks-tui` (3.5); a token is handed
   over in the environment, not on `ks-tui`'s command line.
+
+Stage 5 (as built, section 13 "As built: stage 5"):
+
+- **The STOP chip takes two clicks** (coordinator's ruling in the
+  review of stage 5, for the user to keep or reverse; it replaced "one
+  click sends at once"): a press and release on the chip arms it (the
+  chip reads `AGAIN?`), a second one within 1.5 s
+  sends the stop at once on the stop line, and each further click
+  within 1.5 s of the one before sends again, as the keys do. Anything
+  else between (a key, a paste, a click elsewhere, a resize that moves
+  the chip) disarms, and the window passing does. The chip and the keys
+  arm apart: one Ctrl-\ and one click never stop. Why: a click that
+  only brings the terminal window to the front can land on the chip,
+  and one click would then end a print. Unmarked pasted text holding
+  two click reports at the chip stops the machine as two clicks would
+  (bracketed paste prevents it in terminals that mark pastes).
+- A mouse press disarms a first Ctrl-\ (4.1); the wheel and motion do
+  not. With `--no-mouse` no mouse report does anything, so a click no
+  longer disarms a first Ctrl-\ there.
+- The input bytes are read and decoded by `ks-tui` (`tty.rs`), not by
+  crossterm's reader, so that an escape sequence that never ends cannot
+  hold back a Ctrl-\ (coordinator's rulings in the last review of stage
+  5): 0x1C is a stop press in every state outside a marked paste; a
+  paste ends at its end marker, 1 s after its start or at 1 MiB, and
+  the bytes after that bound are typed; a sequence not recognised, of
+  64 bytes or not ended in 100 ms is dropped with its rest, never typed
+  in pieces. A sequence form of Ctrl-\ cut by a pause over 100 ms is
+  lost.
+- A key with modifiers no binding uses does nothing (Shift-Up never
+  becomes Up). The armed stop is shown on the chip's own text.
+- Clicks change only the view: footer keys that act on the printer are
+  not clickable, a click never answers a question and withdraws an open
+  one; the wheel scrolls only the Console log (K-1010).
+- Sizes: nothing drawn under 20 columns; the chip shortened under 40;
+  one panel at a time from 80 x 24.
+- Text under 4.5:1 where drawn is darkened or lightened just enough;
+  HALTED (label and pill) and a question's `y` are white on `--estop`.
+- Settings precedence: flag, then `NO_COLOR` (colour only), then the
+  file, then detection or the default. A setting in error is left out,
+  the rest used. No setting touches the stop.
 
 ### 16.2 OPEN
 

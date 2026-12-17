@@ -1,22 +1,211 @@
 # 8. The terminal interface
 
 `ks-tui` is Kiseki's full-screen front end for a terminal. It shows the
-printer's state and takes the same commands as the console, and
-`ks tui` starts it.
+printer's state in panels, takes the same commands as the console and
+has an emergency stop that works on every screen. `ks tui` starts it
+against the local daemon and passes its flags on (`ks tui --no-mouse
+--theme light` is `ks-tui --no-mouse --theme light`); `ks-tui --socket
+SOCK` names another socket.
 
-The terminal interface is being redesigned, and this chapter will be
-written in full when the new one is in place. Until then, use the
-[web interface](07-web-interface.md) or the console described in
-[Running Kiseki](06-running-kiseki.md); the sections below describe
-what is already there.
+## The screen
+
+The first row is the top bar: `KISEKI`, the printer's name, the state
+pill (`idle`, `printing 42% · 1h 03m left`, `paused`, `HALTED`,
+`connecting`, `no connection`, ...), a chip per heater, and at the right
+the **STOP** chip. The second row holds the tabs:
+
+| key | tab | what it holds |
+|---|---|---|
+| `1` | Dashboard | the job, the toolhead, live tune, temperatures, objects, the console, the machine |
+| `2` | Tune | live tune, fans and outputs, temperatures, objects |
+| `3` | Files | the printer's G-code files, macros, the job |
+| `4` | Calibrate | bed mesh, input shaper, probe, heater models |
+| `5` | Monitor | the daemon's monitor feed (below) |
+| `6` | Console | the console log and its command line |
+| `7` | Machine | the machine's devices and state, fans and outputs |
+
+Alt with the number changes tab from anywhere, a field or the console
+line included. Below the tabs come any banners (red while the machine is
+halted, amber while the connection is down), the tab's panels, and on
+the last row the footer: the keys that work now, a key that does not
+dimmed with the reason (`jog — locked: printing`).
+
+One panel has the focus (its border in the accent colour). Tab and
+Shift-Tab move it; `z` zooms the focused panel to its larger form and
+Esc returns; `:` opens the console line from any tab; `?` shows every
+key; `q` leaves (the printer is not touched). A panel's keys are single
+letters shown in the footer. A key whose change cannot be undone
+(cancel a print, restart the firmware) asks first: the question takes
+`y` only, and any other key withdraws it.
+
+## Terminal sizes
+
+| terminal | layout |
+|---|---|
+| 140 x 32 and larger | the tab's panels in three columns |
+| 100 x 28 and larger | two columns |
+| 80 x 24 and larger | one panel at a time: a strip under the tabs names the tab's panels, the focused one in brackets, and Tab moves between them |
+| smaller | the top bar, the banners, and the footer; a tab of panels says in their place what it needs (`The Dashboard needs at least 80 x 24 (this terminal: 60 x 20).`), and `6` shows the Console, whose log and line work at any size |
+| under 20 columns | nothing is drawn; make the window wider |
+
+The top bar keeps the state pill and the STOP chip at every width it is
+drawn; under 40 columns the chip is shortened to ` STOP `. A question, a
+number being typed or a calibration running is kept through any resize,
+a screen too small to show it included.
 
 ## The emergency stop
 
-Press Ctrl-\ twice within 1.5 s to send an emergency stop. `ks-tui`
-sends it over a connection of its own, so a busy screen or a command
-still running does not delay it. If the stop could not be sent, a red
-`STOP NOT SENT` banner says so for 10 s, and the stop is never sent
+Press Ctrl-\ twice within 1.5 s to send an emergency stop; another key
+or a click between the two presses takes the first one back. With the
+mouse on, click the STOP chip twice within 1.5 s: the first click only
+arms it, the second sends
+the stop at once, and each further click within 1.5 s of the one before
+sends it again. A click is a press and release of the button on the
+chip (moving off the chip before releasing takes it back). A key, a
+paste, a click anywhere else, or a resize that moves the chip between
+the two clicks takes the first one back, and so does 1.5 s passing. So
+a click that only brings the terminal's window to the front never
+stops the printer. The keys and the chip count apart: one Ctrl-\ and
+one click send nothing.
+
+While the stop is armed the chip itself says so, in the same cells, at
+every size: ` ^\ AGAIN? ` after one Ctrl-\, `  AGAIN?   ` after one
+click (`AGAIN?` in the short chip), and the top bar says `press Ctrl-\
+again to stop` or `click STOP again to stop` beside it where there is
+room.
+
+Either way `ks-tui` sends the stop over a connection of its own, so a
+busy screen or a command still running does not delay it, and the
+Console log says which sent it (`STOP sent (Ctrl-\ twice)` or `STOP
+sent (the STOP chip clicked twice)`). If the stop could not be sent, a
+red `STOP NOT SENT` banner says so for 10 s, and the stop is never sent
 later: stop the printer at the machine.
+
+No setting changes the stop. Text pasted into a terminal that marks
+pastes (almost every terminal does) is taken as text, never as keys or
+clicks. In one that does not, pasted text is read as typed: two Ctrl-\
+characters in it stop the machine, as two presses would, and so do two
+exact mouse reports of a click on the chip. The same holds for anything
+else that writes to the terminal's input (tmux `send-keys`, terminal
+automation).
+
+Ctrl-\ is never held back or swallowed by what came before it: a key or
+mouse report the terminal starts and never finishes (cut short, or
+pasted), half a character, or the rest of a report being thrown away.
+Such a report is dropped whole after 0.1 s or 64 bytes, at once when
+Ctrl-\ follows it, and the rest of it, if it still comes within 0.1 s
+of being dropped, is thrown away too, so it is never typed as keys. A
+marked paste ends at its end mark, 1 s after it began, or at 1 MiB,
+whichever comes first; what came until then is the pasted text, and
+what comes after is read as typed, so a paste whose end never comes
+cannot hold back the stop for longer than 1 s. Esc followed at once by
+a paste or a mouse report is the Esc key and then that paste or report.
+A `[` or `O` typed within 0.2 s after Esc is taken as the rest of a key
+cut after its Esc and thrown away with what follows it.
+
+What is still lost: Ctrl-\ sent as an escape sequence (a terminal in
+the kitty keyboard protocol or with xterm's `modifyOtherKeys`) whose
+bytes a slow link cuts with a pause of more than 0.1 s (the usual
+single byte Ctrl-\ sends is never lost); a report whose rest comes more
+than 0.1 s after it was dropped (that rest is read as typed); and 8-bit
+control bytes, which no terminal sends by default. In xterm with its
+default Meta setting Alt-Ctrl-\ arrives as the character U+009C, not
+as Ctrl-\, and does not stop.
+
+A key with modifiers `ks-tui` has no use for does nothing: Ctrl-Up is
+not Up, so it never jogs (Shift-Up and Shift-Down scroll the log,
+Ctrl-Left and Ctrl-Right move by a word in a line being edited).
+
+## The mouse
+
+The mouse is on unless `--no-mouse` or the settings file turns it off. A
+click picks a tab and focuses a panel (also by its name in the 80 x 24
+strip); two clicks within 0.4 s zoom it, as `z`. In the footer, the keys
+that change only the view can be clicked: Tab, `z`, Esc, `:`, `?`,
+`6` on a tab too small for its panels, and Enter on the Console tab
+when its line does not have the keyboard; a click on a key that acts on
+the printer does nothing (press the key), and one on a dimmed key says
+it is off. The wheel scrolls the Console log, three lines a step. A
+terminal that reports the mouse only in the old X10 form (no SGR
+reports) gets no mouse: its reports are dropped.
+
+A click never presses a key that acts on the printer and never answers
+a question: with a question open, a click anywhere withdraws it. A
+click acts on what was on the screen when it was made; if the screen
+changed under the pointer before the click was read (another tab, the
+focus moved), it is dropped with a note.
+
+While the mouse is on, the terminal's own text selection needs a
+modifier: Shift and drag in most terminals (xterm, GNOME Terminal,
+Konsole, Windows Terminal, kitty, Alacritty, foot), Option and drag in
+iTerm2 and Terminal.app; inside tmux with its mouse on, Shift selects
+in the outer terminal. With `--no-mouse` the terminal keeps every click
+and the wheel, and no mouse report does anything in `ks-tui`: a click
+between two Ctrl-\ presses does not take the first one back either.
+When `ks-tui` ends on `q`, an error, a crash, SIGTERM or SIGHUP, the
+mouse, pastes and the screen are given back to the terminal; after
+`kill -9` they are not, and `reset` puts the terminal right.
+
+## Colours and characters
+
+`ks-tui` uses the web interface's colours: dark (the default) or light
+(`--theme light`), with the accent `--accent blue`, `violet`, `teal`,
+`magenta` or `slate` for the focus and the active tab (never for a
+state, a heater or the stop). How many colours it sends follows the
+terminal:
+
+| depth | when (`--colour auto`) | what is drawn |
+|---|---|---|
+| `truecolor` | `COLORTERM` is `truecolor` or `24bit` | the palette as it is |
+| `256` | else `TERM` ends in `256color` | the nearest of the terminal's 240 fixed colours, text kept readable |
+| `16` | any other `TERM` | the terminal's named colours |
+| `none` | `NO_COLOR` is set and not empty, or `TERM=dumb` | no colour: bold, dim and reverse video; the STOP chip and the HALTED label in reverse |
+
+`--colour` sets the depth and wins over `NO_COLOR`. Every state shown in
+colour is also said in text or by a mark (`● printing`, `HALTED`, `off:
+…`), so nothing depends on the colour alone. Text reads at 4.5:1 or
+more against its background in both themes, in 24-bit and in 256
+colours: a palette colour that would read at less where it is drawn is
+darkened or lightened just enough. In 16 colours the terminal's own
+palette decides; two lines of one chart that get the same named colour
+are drawn with different marks (dots, bars, blocks), and the HALTED
+banner's row keeps the terminal's background so that its red `HALTED`
+label stands out.
+
+`--ascii` draws plain ASCII in place of box lines, blocks, braille dots
+and symbols (borders in `+-|`, bars in `#`, charts in letters, the heat
+map one sample per cell), for fonts and terminals without them.
+
+## The settings file
+
+`ks-tui` reads `$XDG_CONFIG_HOME/kiseki/tui.kdl`, or
+`~/.config/kiseki/tui.kdl` when `XDG_CONFIG_HOME` is not set, or the
+file `--settings FILE` names. It never writes it. No file at the
+default place is not an error; a `--settings FILE` that is not there
+is a problem like the ones below. Only a regular file of at most 64 KiB
+is read: a directory, a FIFO, a device or a larger file is refused with
+what it is (the defaults are used, and `ks-tui` starts without waiting
+on it). Every entry is optional:
+
+```kdl
+theme "light"          // dark | light
+accent "teal"          // blue | violet | teal | magenta | slate
+colour "auto"          // auto | truecolor | 256 | 16 | none
+ascii #false           // plain ASCII in place of drawing characters
+mouse #true            // #false: as --no-mouse
+graphics "auto"        // auto | on | off (kept for pictures, not drawn yet)
+tab "dashboard"        // the tab shown first
+monitor-window 120     // the Monitor tab's window in seconds: 10 30 60 120 300 1800
+```
+
+A flag on the command line wins over the file, and `NO_COLOR` wins over
+the file's `colour`. An entry that is not known, or a value that is not
+one of these, is left out: `ks-tui` still starts, uses the rest, and
+says in a banner and the Console log which file, line and entry (the
+first 20 problems, then how many more). `ks-tui
+--check-settings` prints the settings in force, where each comes from
+(flag, file, `NO_COLOR`, detected, default) and the file's problems, and
+exits 1 when there are any. No entry can change the emergency stop.
 
 ## Stopping a calibration
 
@@ -59,9 +248,10 @@ printer.
 
 Its keys: Space pauses and resumes the display (data keeps arriving);
 `[` and `]` narrow and widen the window, 10 s to 30 min (60 s at
-first); Left and Right move a cursor that reads every panel at one
-moment (moving it pauses); Up and Down pick the device in Segment
-queues and Links and clocks; PgUp and PgDn scroll Events.
+first, or the settings file's `monitor-window`); Left and Right move a
+cursor that reads every panel at one moment (moving it pauses); Up and
+Down pick the device in Segment queues and Links and clocks; PgUp and
+PgDn scroll Events.
 
 The feed comes over the daemon's TCP port, not the Unix socket, on a
 connection of its own opened the first time the tab is shown. By
@@ -101,3 +291,18 @@ of the feed, however much the feed sends.
 `ks monitor` on a terminal starts `ks-tui` on this tab; `ks monitor
 --plain` prints one summary line a second instead, and `--record FILE`
 records the feed.
+
+## Options
+
+| option | does |
+|---|---|
+| `--socket SOCK` | the daemon's Unix socket (default `$XDG_RUNTIME_DIR/kiseki.sock`) |
+| `--tab NAME` | the tab shown first |
+| `--theme dark\|light`, `--accent NAME` | the colours |
+| `--colour auto\|truecolor\|256\|16\|none` | how many colours |
+| `--ascii` | ASCII in place of drawing characters |
+| `--no-mouse` | leave the mouse to the terminal |
+| `--settings FILE`, `--check-settings` | the settings file; print the settings in force |
+| `--http ADDR:PORT` | the daemon's TCP port for uploads (and the default Monitor feed) |
+| `--monitor-url HOST:PORT\|none` | the Monitor feed |
+| `--token-file FILE`, `--token TOKEN` | the API token or password for uploads and the feed |

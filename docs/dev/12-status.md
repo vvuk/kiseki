@@ -171,7 +171,7 @@ Image sizes and their budgets are in "Size" in
 |---|---|---|
 | `ks`, `ks console` | tested | user guide, [Running Kiseki](../user/06-running-kiseki.md) |
 | web interface: Dashboard, Monitor and Calibrate tabs, your own tabs, phone layout, camera panel | built | `web/README.md`, user guide, [The web interface](../user/07-web-interface.md) |
-| `ks-tui` | partly built: the shell, the emergency stop, and every tab (Dashboard, Tune, Files, Calibrate, Monitor, Console, Machine); not yet the settings file, small-terminal layouts and graphics | `docs/proposals/tui-proposal.md` |
+| `ks-tui` | built except graphics: the shell, the emergency stop (Ctrl-\ twice, or the STOP chip clicked twice), every tab, layouts from 200 x 60 down to the compact view, light and dark themes, 24-bit, 256, 16 and no colour, ASCII, the mouse, the `tui.kdl` settings file; not yet pictures | `docs/proposals/tui-proposal.md` |
 | `ks monitor` | built (on a terminal it starts `ks-tui`'s Monitor tab) | `docs/monitor.md` |
 | `ks-moonraker` | built; not yet tried with a real Fluidd or Mainsail | user guide, [Fluidd and Mainsail](../user/16-moonraker-shim.md) |
 | `ks-device` | tested, except `home`, `sync-toggle` and CAN | user guide, [Talking to a device](../user/13-talking-to-a-device.md) |
@@ -199,7 +199,7 @@ Image sizes and their budgets are in "Size" in
 |---|---|
 | Python extensions and extension sessions | `docs/proposals/extensions-proposal.md` |
 | extension hosts, streams and motion stages for plugins | `docs/proposals/plugin-interface-proposal.md`, `docs/proposals/plugin-proposal-phase-correction.md` |
-| the rest of `ks-tui`: the settings file, small-terminal layouts, graphics | `docs/proposals/tui-proposal.md` |
+| the rest of `ks-tui`: graphics | `docs/proposals/tui-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
 | an RP2040 main board that drives motors (BTT SKR Pico V1.0; its board file, build options and simulated printer are built): `burst` on one core, the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
