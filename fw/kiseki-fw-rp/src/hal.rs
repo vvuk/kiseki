@@ -45,8 +45,13 @@ impl TickTimer {
 
 /// The `motors-only` bench image's firmware version in identify.
 const MOTORS_ONLY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-motors");
-// It must fit the identify field (a longer one would be reported empty).
-const _: () = assert!(MOTORS_ONLY_VERSION.len() <= kiseki_proto::identity::FIRMWARE_MAX);
+/// The `bench-stream` image's firmware version in identify.
+const BENCH_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-bench");
+// They must fit the identify field (a longer one would be reported empty).
+const _: () = assert!(
+    MOTORS_ONLY_VERSION.len() <= kiseki_proto::identity::FIRMWARE_MAX
+        && BENCH_VERSION.len() <= kiseki_proto::identity::FIRMWARE_MAX
+);
 
 /// The board as fw-core sees it: `LINK` false for the motion
 /// interrupt's half, true for thread mode's (heaters only off, no PWM
@@ -98,6 +103,27 @@ impl<const LINK: bool> Clock for Hal<LINK> {
     #[inline(always)]
     fn now(&self) -> Tick {
         TickTimer::now_raw()
+    }
+
+    /// `bench-stream`: the fast path's and the chore's ends for the tick
+    /// statistics (the motion half only: fw-core marks only on core 1).
+    #[cfg(feature = "bench-stream")]
+    #[inline(always)]
+    fn mark(&mut self, phase: kiseki_fw_core::TickPhase) {
+        if !LINK {
+            crate::tick_stats::mark(phase);
+        }
+    }
+
+    /// `bench-stream`: `kiseki/system/timing` (the link half only: fw-core
+    /// asks from request handling, core 0's thread mode).
+    #[cfg(feature = "bench-stream")]
+    fn timing(&mut self, page: u8, reset: bool) -> Option<kiseki_proto::TickTiming> {
+        if LINK {
+            crate::tick_stats::timing(page, reset)
+        } else {
+            None
+        }
     }
 }
 
@@ -309,9 +335,12 @@ impl<const LINK: bool> DeviceIdentity for Hal<LINK> {
     fn firmware_version(&self) -> FirmwareVersion {
         // A test image from a placeholder board file says so, and so
         // does the `motors-only` bench image (heaters, fans and LEDs held
-        // off, inputs not read): `0.1.0-motors`.
+        // off, inputs not read): `0.1.0-motors`; the `bench-stream` image
+        // (always `motors-only` as well): `0.1.0-bench`.
         let v = if crate::board::PLACEHOLDER {
             concat!(env!("CARGO_PKG_VERSION"), "-placeholder")
+        } else if cfg!(feature = "bench-stream") {
+            BENCH_VERSION
         } else if crate::board::MOTORS_ONLY {
             MOTORS_ONLY_VERSION
         } else {

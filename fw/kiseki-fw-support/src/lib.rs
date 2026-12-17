@@ -152,6 +152,7 @@ pub mod step_ring;
 pub mod sw_uart;
 pub mod tick_grid;
 pub mod tick_guard;
+pub mod tick_stats;
 #[cfg(any(feature = "tx-room", test))]
 pub mod tx_room;
 pub mod uart_link;

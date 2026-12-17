@@ -15,6 +15,13 @@ license.workspace = true
 # that answers the 03h read command (slow, uncached-miss reads), until the
 # board's flash part is known (docs/rp2040.md, "Board facts").
 rp2040 = ["dep:embassy-rp", "embassy-rp/rp2040", "embassy-rp/boot2-generic-03h"]
+# Bench measurement image (docs/rp2040.md "Tick statistics and the bench
+# image"; with `motors-only` only): driver ENABLE pins never driven
+# active, no driver register traffic (every motor reports no driver bus),
+# STEP and DIR written as in the normal image; the motion tick's
+# statistics (`kiseki/system/timing`, `ks-device tick-bench`). Reported
+# in identify (firmware version `-bench`) and system info.
+bench-stream = ["kiseki-fw-core/bench"]
 
 [dependencies]
 # Optional, switched on by the chip feature: without it the HAL is not

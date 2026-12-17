@@ -34,6 +34,13 @@ bfw --test-config fw/test-configs/full/skr-pico-log-off.kdl
 bfw --test-config fw/test-configs/full/skr-pico-mirror.kdl
 bfw --test-config fw/test-configs/full/skr-pico-software-pwm.kdl
 bfw --config configs/machines/skr-pico-bench.kdl --device main --set motors-only=1
+# The SKR Pico bench image (`bench-stream` on the `motors-only` image, tick
+# statistics) with the hand-set step limit, from the test config and from
+# the bench board's config.
+expect_out 'steps-per-tick-limit "25"' \
+    cargo fw plan --test-config fw/test-configs/skr-pico-bench.kdl
+bfw --config configs/machines/skr-pico-bench.kdl --device main --set motors-only=1 \
+    --features bench-stream --set steps-per-tick-limit=25
 expect_out 'neopixel "board"' \
     cargo fw plan --config configs/sim/cartesian-skr-pico.kdl --device main
 expect_refusal 'built for the STM32 only' \

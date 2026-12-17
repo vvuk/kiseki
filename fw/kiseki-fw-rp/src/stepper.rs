@@ -39,9 +39,11 @@ pub struct MotorDef {
     pub dir: u8,
     /// DIR active low (active = positive steps).
     pub dir_low: bool,
-    /// ENABLE pin.
+    /// ENABLE pin (`bench-stream`: never written by this code).
+    #[cfg_attr(feature = "bench-stream", allow(dead_code))]
     pub enable: u8,
     /// ENABLE active low.
+    #[cfg_attr(feature = "bench-stream", allow(dead_code))]
     pub enable_low: bool,
     /// `false`: unused (`unused-motors`): never enabled or stepped.
     pub available: bool,
@@ -167,8 +169,15 @@ pub fn init() {
     }
 }
 
+/// `bench-stream`: nothing. The ENABLE pin keeps the inactive level the
+/// boot code gave it, whatever the host asked; the only other writers
+/// (`safe.rs`) drive it inactive.
+#[cfg(feature = "bench-stream")]
+pub fn set_enabled(_motor: u8, _on: bool) {}
+
 /// Energise (`on`) or release `motor`'s driver: one SIO store. The only
 /// writer of an ENABLE pin's active level.
+#[cfg(not(feature = "bench-stream"))]
 pub fn set_enabled(motor: u8, on: bool) {
     if let Some(m) = board::MOTORS.get(usize::from(motor))
         && m.available
@@ -189,8 +198,13 @@ pub fn motor_available(motor: u8) -> bool {
 }
 
 /// The motor's TMC2209 on the driver bus, if any (fw-core gates the
-/// motor until it is configured).
+/// motor until it is configured). `bench-stream`: none, so fw-core's
+/// "driver configured" gate does not apply and every `kiseki/driver/*`
+/// request is refused (`NoBus`): nothing is ever sent to a driver.
 pub fn driver(motor: u8) -> Option<DriverInfo> {
+    if cfg!(feature = "bench-stream") {
+        return None;
+    }
     let address = board::DRIVER.get(usize::from(motor)).copied().flatten()?;
     Some(DriverInfo {
         kind: DriverKind::Tmc2209,

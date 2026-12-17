@@ -66,6 +66,8 @@ mod safe;
 mod status;
 #[cfg(motors)]
 mod stepper;
+#[cfg(feature = "bench-stream")]
+mod tick_stats;
 mod usb_link;
 
 use defmt::info;
@@ -352,6 +354,10 @@ async fn main(_spawner: Spawner) {
             board::HELD_OFF
         );
     }
+    #[cfg(feature = "bench-stream")]
+    defmt::warn!(
+        "BENCH IMAGE (bench-stream): driver enables held inactive, no driver register traffic, STEP and DIR written for measurement only; tick statistics on kiseki/system/timing"
+    );
 
     let cfg = CoreConfig {
         board_hash: *core::hint::black_box(&IMAGE_BUILD_HASH),
@@ -365,7 +371,7 @@ async fn main(_spawner: Spawner) {
         bootloader: kiseki_proto::BootloaderKind::RomUsb,
         reset_cause,
         watchdog: board::WATCHDOG,
-        bench: false,
+        bench: cfg!(feature = "bench-stream"),
     };
     let boot = kiseki_fw_support::boot_check::decide(&[clock_check]);
     if let Some(f) = boot.lock_out {

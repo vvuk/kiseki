@@ -1,0 +1,16 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Pico bench sweep image: `bench-stream` on the `motors-only` image
+// (driver enables held inactive, no driver register traffic, STEP and DIR
+// written; the motion tick's statistics on `kiseki/system/timing`) with
+// `steps-per-tick-limit` 25, so `ks-device tick-bench --profile s` sweeps
+// past the cap of 16. Runs on the bare board over USB. Hardware test 431
+// part B.
+test-build board="btt-skr-pico-v1.0" {
+    clippy
+    features "bench-stream"
+    set "motors-only" 1
+    set "steps-per-tick-limit" 25
+}

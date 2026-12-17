@@ -227,6 +227,9 @@ impl SlotCost {
 pub struct BurstCost {
     /// Per tick, once (also in a catch-up tick): SysTick entry and exit,
     /// fw-core's fast-path fixed part, the tick's chore, the statistics.
+    /// A fit from a bench image's whole-body figure includes the
+    /// statistics' own cost (the RP2040's, about 22 units, is in the bench
+    /// image only): kept in, as a conservative margin, not subtracted.
     pub other: u32,
     /// Per moving motor and sample: evaluation of its sample and staging.
     pub motor: u32,

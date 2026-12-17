@@ -94,6 +94,9 @@ pub struct MotionSide {
     watch: Option<(StallWatch, u32)>,
     /// Doorbell rings skipped while one was pending (`core1::ring`).
     bell: RingCount,
+    /// `bench-stream`: the tick's statistics (`tick_stats.rs`).
+    #[cfg(feature = "bench-stream")]
+    stats: crate::tick_stats::Core1,
 }
 
 /// Motion ticks between two supervisor beat checks (50 ms).
@@ -254,6 +257,8 @@ pub fn install(
             guard: TickGuard::new(),
             watch: None,
             bell: RingCount::new(),
+            #[cfg(feature = "bench-stream")]
+            stats: crate::tick_stats::Core1::new(),
         }
     });
     let (true, Some(link)) = (installed, link) else {
@@ -307,6 +312,8 @@ impl MotionSide {
             self.ctx.supervisor_lost(&mut self.hal);
             crate::core1::ring(&mut self.bell);
         }
+        #[cfg(feature = "bench-stream")]
+        self.note_stats(done.chore);
         let end = crate::hal::TickTimer::now_raw();
         if self.guard.tick_split(start, end, 0, MOTION_TICK_TICKS) == Verdict::Trip {
             crate::safe::force_recoverable();
@@ -316,6 +323,29 @@ impl MotionSide {
             crate::safe::force_recoverable();
             crate::core1::ring(&mut self.bell);
         }
+    }
+}
+
+#[cfg(feature = "bench-stream")]
+impl MotionSide {
+    /// `bench-stream`: this tick into the statistics, a snapshot served
+    /// if core 0 asked (`tick_stats.rs`). Out of line: inlined, its
+    /// registers would change how the compiler lays out the rest of the
+    /// tick (a jump table's address spilled to the stack, which
+    /// `fw/check-rp-ram.sh` cannot follow).
+    #[inline(never)]
+    fn note_stats(&mut self, chore: kiseki_fw_core::Chore) {
+        #[cfg(motors)]
+        let overruns = self.hal.steps.overrun_mon.singles;
+        #[cfg(not(motors))]
+        let overruns = 0;
+        self.stats.tick(
+            chore,
+            self.ctx.segment_starts(),
+            self.ctx.motion_hint(),
+            overruns,
+            self.ctx.catch_up_capped(),
+        );
     }
 }
 
@@ -400,6 +430,10 @@ fn SysTick() {
         return;
     }
     let start = crate::hal::TickTimer::now_raw();
+    // `bench-stream`: the body's start for the statistics (SysTick's
+    // current value with `start`).
+    #[cfg(feature = "bench-stream")]
+    crate::tick_stats::entry(start);
     // The analyser's motion-tick marker (`step-mirror`), if any.
     #[cfg(step_mirror)]
     crate::stepper::toggle_marker();
@@ -437,4 +471,8 @@ fn SysTick() {
             XIP_MAX.store(n, Ordering::Relaxed);
         }
     }
+    // `bench-stream`: the body's end for the statistics, the last
+    // statement.
+    #[cfg(feature = "bench-stream")]
+    crate::tick_stats::exit();
 }

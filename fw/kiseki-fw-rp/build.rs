@@ -210,6 +210,15 @@ fn main() {
             board.id
         ));
     }
+    // The `bench-stream` image (fw-core's `bench`: heater and PWM output
+    // requests refused) is built on the `motors-only` image only, so it
+    // has no heater, fan or LED code at all.
+    let bench_stream = std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some();
+    if bench_stream && !motors_only {
+        fail(
+            "`--features bench-stream` on the RP2040: build it with `--set motors-only=1` (the bench image drives the motors only; docs/rp2040.md, \"Tick statistics and the bench image\")",
+        );
+    }
     if motors_only {
         println!(
             "cargo::warning=motors-only bench image of board {}: never a printer's image; not driven (gates and LED data held at their safe levels) or not read (inputs): {}",
@@ -230,7 +239,6 @@ fn main() {
         OptionKey::MotorGroups,
         OptionKey::SocketModules,
         OptionKey::CommPinIdle,
-        OptionKey::StepsPerTickLimit,
         OptionKey::TestPwmOutputs,
         OptionKey::TestNeopixel,
         OptionKey::BootMarker,
@@ -684,9 +692,41 @@ fn motor_tables(
         }
         m
     };
+    // Bench images only: a limit set by hand (1..=25) to find the real one
+    // on the bench (`ks-device tick-bench --profile s`), as on the STM32
+    // images. The overrun monitor and guard stay in force.
+    let (max_steps, why) = match opts.get(OptionKey::StepsPerTickLimit) {
+        None => (
+            max_steps,
+            format!(
+                "RP2040_BURST_COST for {driven} driven motors, capped at RP2040_STEP_LIMIT_CAP"
+            ),
+        ),
+        Some(v) => {
+            if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {
+                fail("`steps-per-tick-limit` is for bench images only (--features bench-stream)");
+            }
+            if driven == 0 {
+                fail(format!(
+                    "`steps-per-tick-limit`: board {} drives no motor",
+                    board.id
+                ));
+            }
+            let n: u32 = v
+                .trim()
+                .parse()
+                .ok()
+                .filter(|n| (1..=kiseki_fw_support::step::MAX_STEPS_PER_TICK).contains(n))
+                .unwrap_or_else(|| fail(format!("--set steps-per-tick-limit={v}: 1..=25")));
+            println!(
+                "cargo::warning=--set steps-per-tick-limit={n}: bench image advertises {n} steps/tick instead of the build's {max_steps}"
+            );
+            (n, "`steps-per-tick-limit` (bench image)".to_string())
+        }
+    };
     let _ = writeln!(
         rs,
-        "/// Most whole steps per motor per motion tick (RP2040_BURST_COST for {driven} driven motors, capped at RP2040_STEP_LIMIT_CAP).\npub const MAX_STEPS_PER_TICK: u32 = {max_steps};"
+        "/// Most whole steps per motor per motion tick ({why}).\npub const MAX_STEPS_PER_TICK: u32 = {max_steps};"
     );
     let mirror = match opts.get(OptionKey::StepMirror) {
         None => None,
