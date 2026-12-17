@@ -57,6 +57,12 @@ top bar.
 | `faulted` | A fault stopped the printer. Only `recover` and `reconnect` bring it back. |
 | `shutdown` | The daemon is shutting down. |
 
+The work done in `connecting` is called *bring-up*: the daemon finds
+each board, checks that it runs firmware built for this config, sets up
+its stepper drivers, and synchronises its clock with the host's. A
+failed bring-up leaves the printer in `no-device`, and the error names
+the board and the reason.
+
 While the printer is `idle`, `ks status` also shows the machine's own
 state: `configured` when the motors are released, `ready (motors
 enabled)` when they are enabled. The motors are never enabled
@@ -106,7 +112,7 @@ state they leave.
 
 | command | stops | afterwards |
 |---|---|---|
-| `abort` | The console command that is running: a move, homing, probing, a heat wait, a dwell. Refused during a print. | An aborted move or homing faults the printer, so `recover` is needed. An aborted resonance measurement does not fault. An aborted heat wait sets the targets to 0. Commands that were waiting still run. |
+| `abort` | The console command that is running: a move, homing, probing, a heat wait, a dwell. Refused while a job is printing or paused. | An aborted move or homing faults the printer, so `recover` is needed. An aborted resonance measurement does not fault. An aborted heat wait sets the targets to 0. Commands that were waiting still run. |
 | `cancel` | The print job. | Motion stops along the path once the move under way has finished. Heaters and fans are turned off; the motors stay enabled and the axes homed. |
 | `estop` | Everything, at once. | Every heater is off and every board halted. Waiting commands are cancelled. The motors stay enabled until `faulted-release-timeout`. Only `recover` clears it. |
 
@@ -151,29 +157,23 @@ directories above it, then in the source tree it was built from.
 
 ### Running as a service
 
-To run the daemon as a systemd user service, adapt the unit in
-`docs/user/examples/kiseki.service`. An install from a release package
-([Installing from a release package](01-getting-started.md#installing-from-a-release-package))
-offers to write one for you, `~/.config/systemd/user/kiseki.service`. It
-runs `ks-printer serve` with `KISEKI_CONFIG` set to
-`~/.config/kiseki/printer.kdl` and `KISEKI_DATA` set to the data
-directory.
-
-The installer writes the unit only when there is none. An upgrade keeps
-an existing unit as it is, with your changes; remove it to have the next
-install write a new one. When the printer config is missing, the
-installer creates it empty, and then enables the unit without starting
-it. Configure your printer in that file, check it with `ks-printer
-check`, then start the service:
+On a printer, the daemon runs as the systemd user service
+`kiseki.service`. The installer offers to write it
+([Installing from a release package](01-getting-started.md#installing-from-a-release-package)
+says what it contains), and step 6 of
+[Setting up a real printer](01-getting-started.md#setting-up-a-real-printer)
+starts it. To write one by hand, adapt the unit in
+`docs/user/examples/kiseki.service`.
 
 ```sh
-systemctl --user start kiseki
+systemctl --user start kiseki             # start it
+systemctl --user status kiseki            # is it running, and why not
+journalctl --user -u kiseki -f            # follow its messages
 ```
 
-Until then, the enabled unit still starts at the next login or boot and
-waits with the error "no printer is configured yet". The daemon needs
-access to the serial devices (the group `dialout` or `uucp`), and
-`loginctl enable-linger $USER` starts it without a login.
+The daemon needs access to the serial devices (the group `dialout` or
+`uucp`), and `sudo loginctl enable-linger $USER` lets it start at boot
+and keep running when you log out.
 
 A unit from an install older than the program name `ks-printer` is
 called `kiseki-printer.service` and starts `kiseki-printer`, which no
@@ -244,17 +244,18 @@ ks gcode M114
 printer ender3-skr-mini-test-fixture: idle
 machine configured
 position X not homed Y not homed Z not homed
-device main (btt-skr-mini-e3-v3.0): connected, image id 1a2b3c4d
+device main (btt-skr-mini-e3-v3.0): connected
 heater hotend: 22.0 / 0 °C
 ...
 X:50.0000 Y:50.0000 Z:? E:0.0000 (not homed: Z)
 ```
 
-A device line ends with the *image id* that the board reported, which
-identifies the firmware image it runs: it is the `image id:` line that
-`cargo fw build` prints. The simulator reports none, and neither does
-firmware too old to know it; the line then ends at `connected`. The
-daemon only shows the id; it does not compare it with anything.
+On a real board the device line goes on with the *image id* that the
+board reported, `connected, image id 5d03b7f1`. It identifies the
+firmware image the board runs: it is the `image id:` line that
+`ks-fw build` prints ([Building firmware](04-building-firmware.md)).
+The simulator reports none, and neither does firmware too old to know
+it. The daemon only shows the id; it does not compare it with anything.
 
 `ks` connects to `$XDG_RUNTIME_DIR/kiseki.sock`. `ks --socket SOCK`
 names another socket. Every command is listed under
@@ -651,9 +652,9 @@ ks-printer token remove --config printer.kdl laptop
 a new one. A name is 1 to 64 of `A-Z a-z 0-9 . _ -`, and may not look
 like a token. A name that already exists is refused.
 
-The tokens are kept in `state/<printer>/tokens` in the data directory
-(`--data`; by default `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else
-`~/.local/share/kiseki`), where `<printer>` is the config file's name.
+The tokens are kept in `state/<printer>/tokens` in the
+[data directory](01-getting-started.md#the-data-directory), where
+`<printer>` is the config file's name.
 The file has one `NAME TOKEN` per line, and blank lines and lines
 starting with `#` are ignored. Its mode is 0600. The `token` commands
 work whether or not the daemon runs, and take a lock, so two of them at

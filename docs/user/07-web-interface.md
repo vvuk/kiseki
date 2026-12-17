@@ -13,12 +13,9 @@ With the daemon's default address, open `http://127.0.0.1:8780/` in a
 browser on the printer's computer. If you started the daemon with
 `--listen`, use that address instead.
 
-A release package contains the built pages. In a source tree, build them
-once before the daemon can serve them:
-
-```sh
-(cd web && npm ci && npm run build)
-```
+A release package contains the built pages. In a source checkout, build
+them once before the daemon can serve them, as
+[Starting](06-running-kiseki.md#starting) shows.
 
 On a loopback address the page needs no login. On a network address, or
 with `--require-token`, it first shows a login form: enter the printer's
@@ -71,12 +68,14 @@ The page never sends a failed request again by itself.
 
 ## The emergency stop
 
-The red **EMERGENCY STOP** at the right of the top bar halts the
-printer at once. Every heater is turned off and every device halted. The
-motors stay enabled, holding their position, and are released after the
-config's `faulted-release-timeout`. The stop is latched: it survives a
-restart of the daemon, and only **Recover** (in the fault banner or the
-Machine panel) or `ks recover` clears it. Homing is lost.
+The red **EMERGENCY STOP** at the right of the top bar sends the
+emergency stop described in
+[Faults and the emergency stop](06-running-kiseki.md#faults-and-the-emergency-stop).
+Every heater is turned off and every device halted at once. The motors
+stay enabled, holding their position, until the config's
+`faulted-release-timeout`. The stop is latched, and only **Recover** (in
+the fault banner or the Machine panel) or `ks recover` clears it. Homing
+is lost.
 
 The stop never asks a question. Each click sends one stop request, and
 so does each Enter or Space while the stop has the keyboard focus. No
@@ -107,8 +106,9 @@ procedure. It behaves the same way.
 ## The Dashboard
 
 The Dashboard is a grid of panels, each a small window on one part of
-the printer. You can move, resize, add and remove them (see "Arranging
-the layout"). The shipped Dashboard has these nine:
+the printer. You can move, resize, add and remove them
+([Arranging the layout](#arranging-the-layout)). The shipped Dashboard
+has these nine:
 
 | panel | shows | lets you |
 |---|---|---|
@@ -129,7 +129,7 @@ homing one axis and the endstops in Toolhead, the device counters in
 Machine, and so on.
 
 The panel library has more: **Fans and outputs**, **Events**, **Bed
-mesh**, **Input shaper**, **Camera** (see "A camera"), the Monitor tab's
+mesh**, **Input shaper**, **Camera** ([A camera](#a-camera)), the Monitor tab's
 charts and **Calibration**. **Bed mesh** draws the mesh as a height map
 seen from above, blue below 0 and orange above; hover or tap a point for
 its height. Its **Measure mesh** and **Level Z** buttons run
@@ -293,10 +293,16 @@ for its figures: the sensor, the range, the acceleration, and how far
 and fast the toolhead could move if the measurement were stopped at any
 moment. Nothing moves. **Measure X** is offered once a check of X with
 the same values has passed. Before you press it, it says how long the
-axis will shake and how hard. A check is dropped after 60 s, and sooner
-when the page sees the machine change; check again then. If the daemon's
-figures for the run differ from the ones the check announced, a red box
-says how.
+axis will shake and how hard.
+
+A check is a snapshot. It is dropped after 60 s, and sooner when the
+page sees the machine change: a config reload or reconnect, the machine
+leaving ready, a print, another command, or the toolhead moving.
+Applying a shaper to an axis drops that axis's check. Check again then.
+The page cannot see everything: if the daemon's figures for the run
+differ from the ones the check announced, a red box says how, and if
+the config now allows less than was checked, the daemon refuses and
+nothing moves.
 
 **While it runs** the page shows the daemon's progress, one line for
 every 10 Hz of the sweep, with two buttons. **Stop the measurement** is

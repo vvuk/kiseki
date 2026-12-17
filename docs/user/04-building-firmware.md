@@ -163,7 +163,8 @@ A change to any of these means a new image. A change elsewhere in the
 config, such as a speed, a current or a heater's limits, does not.
 
 The Trident config in `configs/printers/` declares no accelerometer, so
-its toolhead image cannot read one. Before measuring resonances on it,
+its toolhead image cannot read one. Before
+[measuring resonances](09-calibration.md#measuring-resonances) on it,
 add these two lines to the config, then build and flash the toolhead
 again (`ks-fw flash ... --device tool`):
 
@@ -278,8 +279,7 @@ In a release package, `ks-fw` also saves every image it builds under
 `firmware-builds/<YYYYMMDD>-<release id>/` in the data directory. The
 one exception is a run without `--device` that is given `--out DIR`: it
 saves the images in `DIR` instead. `ks-fw flash` uses a saved image when
-it matches the
-config exactly; see
+it matches the config exactly; see
 [Saved images in a release package](05-flashing.md#saved-images-in-a-release-package).
 
 To flash an image by hand with Katapult's own tool, make a raw binary of

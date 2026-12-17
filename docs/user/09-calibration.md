@@ -16,7 +16,7 @@ skip the ones that do not apply:
    [`heater calibrate`](#heaters) once per heater, with the heater cold.
 2. **The eddy probe**, if Z homes with one. The probe cannot home Z until
    it is [calibrated](#calibrating-the-eddy-probe).
-3. **Z tilt**, if the bed is carried by two or more Z motors. Run
+3. **Z tilt**, if the bed is carried by three or more Z motors. Run
    [`Z_TILT_ADJUST`](#z-tilt-and-bed-mesh) at the start of each print.
 4. **Bed mesh**, if the bed is not flat enough to print without one. Run
    [`BED_MESH_CALIBRATE`](#bed-mesh) at the start of a print, after Z
@@ -324,8 +324,8 @@ command is refused:
 probing at X150 Y0 (eddy probe at X150 Y20): travel stopped by the eddy travel guard: the bed came within 1.00 mm of the nozzle's level under the coil at X150 Y42.906 (nozzle X150 Y22.906), 2.00 mm higher than at the homing point; stopped at X150 Y22.181 (3.7 ms after the trigger), reading 0.98 mm there; Z lifted to 6. Level the bed by hand first. X and Y stopped abruptly at 200 mm/s (more than 50 mm/s) and are no longer homed: home X Y.
 ```
 
-The printer stays ready and Z is lifted. What you do next depends on the
-message:
+The printer does not fault: the machine stays ready, and Z is lifted.
+What you do next depends on the message:
 
 * A stop at 50 mm/s or less keeps the axes homed. A faster stop may lose
   steps, so the axes that stopped are no longer homed: home them again
@@ -385,8 +385,8 @@ each 0.1 mm adds 0.1 mm of margin. The
 
 Level the bed roughly by hand before the first probing. An eddy probe
 whose readings fail during a guarded move stops the move and faults the
-printer; fix the cause, then `M999`. The guard has not yet been tested on
-a printer.
+printer; fix the cause, then `ks recover`. The guard has not yet been
+tested on a printer.
 
 ## Measuring resonances
 
@@ -538,27 +538,11 @@ restarts. `last` and `apply` then say that the result was cleared.
 
 ### On the web page
 
-The **Calibrate** tab has a **Resonance** section
-(`#/calibration?section=resonance`) with the same steps
-([The Calibrate tab](07-web-interface.md#the-calibrate-tab)). **From**,
-**To** and **Acceleration** narrow the range or lower the acceleration;
-an empty field uses the config's value. **Check X** shows the figures of
-`resonance check`. **Measure X** is offered only after a check of X with
-the same values has passed, and the page says how long the axis will
-shake, and how hard, before you press it.
-
-A check is a snapshot. It is discarded after 60 s, and sooner when the
-page sees the machine change: a config reload or reconnect, the machine
-leaving ready, a print, another command, or the toolhead moving.
-Applying a shaper of an axis discards that axis's check. The page cannot
-see everything: if the daemon's figures for the run differ from the ones
-announced, the page says so in a red box. If the config now allows less
-than was checked, the daemon refuses and nothing moves.
-
-Each axis gets a result card with the resonances, a plot of the measured
-and predicted response, the table above, the config line with a **Copy**
-button, and **Apply now** for each shaper. Nothing on the page writes
-your config.
+The **Resonance** section of the **Calibrate** tab runs the same steps,
+with a **Check** and a **Measure** button for each axis and a result
+card that shows the table above and the config line.
+[The Calibrate tab](07-web-interface.md#the-calibrate-tab) describes
+it.
 
 ### Stopping it
 

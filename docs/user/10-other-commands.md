@@ -130,8 +130,9 @@ release build.
 ### Options
 
 `--config` may be left out when `$KISEKI_CONFIG` or the XDG file names the
-printer config ([Running Kiseki](06-running-kiseki.md), "Which printer
-config"). It may stand before or after the command. The command's other
+printer config
+([Which printer config](06-running-kiseki.md#which-printer-config)). It
+may stand before or after the command. The command's other
 options and arguments may come in any order:
 `ks-printer run --config CONFIG --sim FILE`. `ks-printer run --help`
 lists them.

@@ -174,6 +174,8 @@ After `TURN_OFF_HEATERS` or `M104 S0` the hotend has no target, and an
 extruding move is refused even while the nozzle is hot; a retraction is
 not. Set a target at or above `min-extrude-temp` first. An `M104 S0`
 queued ahead of extruding moves stops them with a fault when they run.
+[Safety and limits](02-safety-and-limits.md) describes the cold
+extrusion rule.
 
 ```text
 TEMPERATURE_WAIT SENSOR=bed: no sensor `bed` (sensors: chamber)
@@ -284,9 +286,10 @@ Kiseki reads only this form of label. `; printing object` comments and
 Cura's `;MESH:` comments are ignored, and `M486` stops the print as an
 unknown command.
 
-During the print, use `ks objects` and `ks exclude NAME`, or the web
-interface ([Running Kiseki](06-running-kiseki.md#printing)). On the
-console the same is done with G-code:
+During the print, use `ks objects` and `ks exclude NAME`
+([Excluding an object](06-running-kiseki.md#excluding-an-object)), or
+the web interface's **Objects** panel. On the console the same is done
+with G-code:
 
 | line | effect |
 |---|---|

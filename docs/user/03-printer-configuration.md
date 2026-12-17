@@ -109,19 +109,24 @@ driver answers.
 
 ## The example configs
 
-Kiseki comes with configs for the printers it has been used on, and with
-others that exist only for the simulator:
+Kiseki comes with configs for the printers it has been used on:
 
 | file | machine |
 |---|---|
-| `configs/printers/ender3-skr-mini-test-fixture.kdl` | The example of this chapter. An Ender 3 style printer with an SKR Mini E3 V3.0 and an eddy probe wired to the SKR. It is a simulator config, not a real printer. |
+| `configs/printers/ender3-skr-mini-test-fixture.kdl` | The example of this chapter. An Ender 3 style printer with an SKR Mini E3 V3.0 and an eddy probe wired to the SKR. No real printer is built this way; it is the config to try things on. |
 | `configs/printers/ender3-skr-mini-eddy.kdl` | A real Ender 3: an SKR Mini E3 V3.0, and a BTT Eddy USB as a second device that homes Z. |
 | `configs/printers/trident-manta-ebb36.kdl` | A real Voron Trident: a Manta M8P V2.0 on USB with three Z motors, an EBB36 toolhead on CAN with the Z probe, sensorless homing on X and Y. |
 | `configs/printers/sovol-zero.kdl` | A real Sovol Zero. Its main board is on USB and is also the host's CAN interface; the toolhead board is on CAN with the hotend, the X endstop, an accelerometer and the eddy probe that homes Z. |
-| `configs/sim/trident-manta-extras.kdl` | The Trident with extra fans, sensors and a case light. Simulator only. |
-| `configs/sim/trident-eddy.kdl` | The Trident with an eddy probe on the EBB36 as its Z endstop, for Z tilt with an eddy probe. Simulator only. |
-| `configs/sim/corexy-4z-ebb36.kdl` | A CoreXY printer with four Z motors and an EBB36 toolhead. Simulator only. |
-| `configs/sim/sovol-zero-sim.kdl` | A fast CoreXY printer (1200 mm/s). Simulator only. |
+
+The configs in `configs/sim/` describe machines that exist only on the
+simulator. They show features the real configs do not use:
+
+| file | machine |
+|---|---|
+| `configs/sim/trident-manta-extras.kdl` | The Trident with extra fans, sensors and a case light. |
+| `configs/sim/trident-eddy.kdl` | The Trident with an eddy probe on the EBB36 as its Z endstop, for Z tilt with an eddy probe. |
+| `configs/sim/corexy-4z-ebb36.kdl` | A CoreXY printer with four Z motors and an EBB36 toolhead. |
+| `configs/sim/sovol-zero-sim.kdl` | A fast CoreXY printer (1200 mm/s). |
 
 [Hardware status](14-hardware-status.md) says which of these printers
 have printed. Values that you must check on your own machine before the
@@ -325,15 +330,11 @@ extruder turns during a printing move, and the `max-extrude-only-` pair
 during a retraction or a purge.
 
 **Cold extrusion.** Kiseki refuses to extrude while the hotend is below
-its `min-extrude-temp`, 170 °C unless the heater says otherwise. It also
-refuses once the hotend's target has been turned down below that minimum,
-by `M104 S0`, `TURN_OFF_HEATERS` or a fault, even while the nozzle is
-still hot. Set a target again, with `M109 S<temp>`, to extrude. Retracting
-still works. When a line that turns the target down is already queued
-ahead of an extruding move, the move cannot be refused in advance; it
-stops the machine with a fault when it is about to run.
-`allow-cold-extrusion #true` turns the check off, for running the
-extruder with no filament loaded.
+its `min-extrude-temp`, 170 °C unless the heater says otherwise, or once
+its target has been turned down below that temperature.
+[Safety and limits](02-safety-and-limits.md) describes the rule
+in full. `allow-cold-extrusion #true` on the extruder turns the check
+off, for running the extruder with no filament loaded.
 
 **Pressure advance** pushes the extruder ahead of the filament speed, by
 `pressure-advance` seconds times that speed. It is off unless you set it.
@@ -646,7 +647,8 @@ neopixel "strip" output="main:Neopixel1" {
 every channel, and so the current the chain draws. `default` is the
 colour set when the host connects. A device holds up to 85 RGB or 64 RGBW
 LEDs. Addressable LEDs work only on STM32G0 boards, such as the SKR Mini
-E3 and the EBB36.
+E3. The EBB36 is an STM32G0 too, but its image has no room for the LED
+code within the firmware's size budget.
 
 Fans and LEDs together can use at most four outputs per device. An
 output runs on hardware PWM when the board file gives it a timer channel,
@@ -731,29 +733,17 @@ eddy probe, it reads each point without touching, at `scan-height`, and
 the coil measures at the point plus the probe's `offset`. Z must then
 home at an `xy-position`.
 
-With an eddy probe the config checks that every reading of a bed tilted
-by up to `max-correction` stays inside the calibration. When it does not,
-the message gives the range of `scan-height` that fits. Most racking
-needs no extra height, because the travel guard stops a travel that meets
-a high bed. For the guard to cover racking, `guard-slope` must be at
-least the slope that `max-skew` gives the bed across the narrowest width
-of the pivots. That is 0.56 % for the simulated Trident and 1.13 % for
-the real Trident with `max-skew 4`; both lie inside the default 2.5 %.
-When the guard is off or does not cover it, `scan-height` must also be at
-least `max-skew` + 1 mm.
+Three limits in `z-tilt` bound what Z tilt may do. `max-correction` is
+the most it moves one motor in one round, `max-total-correction` the
+most it moves one motor over a whole run, and `max-skew` caps the
+*racking*, how far the screws may stand out of level with each other.
+The Trident's config sets them to 2, 4 and 4 mm. Every limit and its
+default is under "Z tilt" in [`docs/config.md`](../config.md).
 
-One move is not watched by the guard. While Z tilt turns its motors, the
-toolhead waits at `scan-height` over a probe point, and the config checks
-that the bed cannot rise to within 1 mm of the nozzle there. The real
-Trident's limits (`max-correction 2`, `max-total-correction 4`,
-`max-skew 4`) fit a 5 mm calibration at `scan-height 3` with the guard
-on. With the guard off they need `scan-height 5` and a calibration to
-about 6.4 mm, or 7 mm without a `bed-mesh`. Every message of these checks
-names the values that would fit, and the rules are listed under "Z tilt"
-and "Probing" in [`docs/config.md`](../config.md).
+#### A bed far off level
 
 A bed that needs more than `max-correction` at one screw is levelled in
-coarse steps, as long as its whole need stays within
+*coarse steps*, as long as its whole need stays within
 `max-total-correction` and `max-skew`. With three pivots that is at most
 two thirds of `max-skew` at one screw. The coarse steps park the nozzle
 over the middle of the pivots, which must lie inside the X and Y limits;
@@ -762,14 +752,40 @@ otherwise coarse steps are off, and the check's summary says why.
 that one probing pass cannot read, the summary says so as well; such a
 bed is refused when you run Z tilt.
 
-With an eddy probe, measure each pivot's X and Y to within a few
-millimetres: move the coil over each screw and read the position. After
-levelling, Z tilt homes Z again from a bed shift that it predicts from
-the pivots. Pivots 10 mm off cost about 0.1 mm of the 0.5 mm safety
-margin above the bed if the coil fails at that moment (0.2 mm with the
-Trident's limits), and more at a homing point outside the triangle of the
-pivots. A bed that bends, instead of tilting as a rigid plate, is not
-covered.
+#### Z tilt with an eddy probe
+
+An eddy probe reads the bed from a fixed height, so the config checks
+that every reading Z tilt can meet stays inside the probe's calibration.
+When a check fails, its message names the values that would fit. The
+rules are listed under "Z tilt" and "Probing" in
+[`docs/config.md`](../config.md); what follows explains them.
+
+* A bed tilted by up to `max-correction` must read inside the
+  calibration. When it would not, the message gives the range of
+  `scan-height` that fits.
+* A bed racked by up to `max-skew` needs no extra height while the
+  travel guard covers it: the guard stops a travel that meets a high
+  bed. It covers racking when `guard-slope` is at least the slope that
+  `max-skew` gives the bed across the narrowest width of the pivots:
+  0.56 % for the simulated Trident and 1.13 % for the real Trident,
+  both inside the default 2.5 %. When the guard is off, or does not
+  cover it, `scan-height` must be at least `max-skew` + 1 mm.
+* While Z tilt turns its motors, the toolhead waits at `scan-height`
+  over a probe point, and the guard does not watch that move. The
+  config checks that the bed cannot rise to within 1 mm of the nozzle
+  there.
+
+The real Trident's limits fit a 5 mm calibration at `scan-height 3`
+with the guard on. With the guard off they need `scan-height 5` and a
+calibration to about 6.4 mm, or 7 mm without a `bed-mesh`.
+
+Measure each pivot's X and Y to within a few millimetres: move the coil
+over each screw and read the position. After levelling, Z tilt homes Z
+again from a bed shift that it predicts from the pivots. If the coil
+failed at that moment, pivots 10 mm off would cost about 0.1 mm of the
+0.5 mm safety margin above the bed (0.2 mm with the Trident's limits),
+and more at a homing point outside the triangle of the pivots. A bed
+that bends, instead of tilting as a rigid plate, is not covered.
 
 ### Live G-code offset
 
@@ -990,14 +1006,15 @@ What the files do, from the systemd 259 manual pages `systemd.link(5)`,
   networkd still brings `can0` up, and the wait ignores it. Kiseki waits
   for `can0` itself at every start.
 
-The udev properties that the `.link` file matches have not yet been
-checked on a real bridge, and neither has the boot without a carrier. If
-the `.link` file does not take effect, match on `Driver=gs_usb` instead
-of `Property=`; that form matches a candleLight too.
+> **Note:** this setup, and the variants below, have not yet been
+> tested on a printer: neither the udev properties the `.link` file
+> matches nor a boot without a carrier. If the `.link` file does not
+> take effect, match on `Driver=gs_usb` instead of `Property=`; that
+> form matches a candleLight too.
 
 Without networkd, a udev rule on the same match can run
 `ip link set <if> txqueuelen 128 type can bitrate 1000000 up`, or
-ifupdown's `allow-hotplug` can do the same. Neither has been tried.
+ifupdown's `allow-hotplug` can do the same.
 
 **Two CAN interfaces**, such as a bridge and a candleLight, or two
 bridges: give each a name of its own in its `.link` file, with `Name=`
@@ -1024,11 +1041,11 @@ boards must sort before a general one such as `10-kiseki-can.link`, as
 its own `TransmitQueueLength=128`. The `.network` file must match the new
 names, as `Name=canmanta canlight`, or there must be one `.network` file
 per name; otherwise the renamed interface never gets its bit rate and
-stays down. This recipe has not yet been tried on a printer.
+stays down.
 
 **While the interface is gone**, because the mainboard reset or its cable
 was pulled, the toolhead's link is lost. The machine faults with
-"device `tool` link lost", as it does when a candleLight is unplugged,
+"device `toolhead` link lost", as it does when a candleLight is unplugged,
 and the toolhead's own host-loss timeout stops it and turns its heaters
 off. To recover, restart the machine with `ks reconnect` or from the web
 page; the restart waits for the new `can0` as above. The daemon never

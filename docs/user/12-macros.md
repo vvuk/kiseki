@@ -493,8 +493,9 @@ macro left them.
 * Cancel, pause, a fault and an emergency stop take effect before the
   next line of a macro, also inside a loop that moves nothing.
 * During a print, a macro typed on the console may contain only the
-  lines the console accepts during a print (see
-  [Running Kiseki](06-running-kiseki.md#printing)). The print waits while
+  lines the console accepts during a print
+  ([What the console accepts during a print](06-running-kiseki.md#what-the-console-accepts-during-a-print)).
+  The print waits while
   the macro runs.
 
 ## Plugin commands

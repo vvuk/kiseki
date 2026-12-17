@@ -113,7 +113,9 @@ of each heater ([Printer configuration](03-printer-configuration.md)).
 target has been lowered below that temperature, by `M104 S0`,
 `TURN_OFF_HEATERS` or a fault followed by `recover`, even while the
 nozzle is still hot. A print job then ends as failed at that line. Set a
-target at or above `min-extrude-temp` again before you extrude. If the
+target at or above `min-extrude-temp` again before you extrude. A
+retraction needs only a hot enough reading, so the retraction in a
+file's end G-code still runs after `M104 S0`. If the
 target drops while extruding moves are already queued, as with an
 `M104 S0` in the middle of a file, those moves stop with a fault
 instead.

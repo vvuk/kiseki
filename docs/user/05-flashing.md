@@ -6,7 +6,7 @@ each method in turn, and what to do when a flash fails. Read
 [Building firmware](04-building-firmware.md) first; `ks-fw flash` builds
 the image as that chapter describes before it writes it.
 
-> **Warning:** Flashing resets the board, and a reset releases its
+> **Warning:** flashing resets the board, and a reset releases its
 > motors. A Z axis without a brake drops. Support it before you flash.
 
 ## What a flash does
@@ -223,10 +223,13 @@ unique ID; a running Kiseki image tells the tool its UUID. Other boards on
 the bus are not addressed.
 
 **A board already waiting in Katapult** is named by its UUID:
-`--katapult-uuid <uuid>`. A board without a printer config is given its
-interface and id as a config node:
-`--config-node 'link "can" interface="can0" id="<id>"'`. `--can-interface
-IF` names the interface for a board without a printer config.
+`--katapult-uuid <uuid>`.
+
+**A board without a printer config** is flashed in board mode
+([Building firmware](04-building-firmware.md)). Give its interface and
+id as a config node, `--config-node 'link "can" interface="can0" id="<id>"'`.
+`--can-interface IF` also names the interface; with a printer config it
+must be the config's.
 
 **What can go wrong.**
 
@@ -596,7 +599,7 @@ first query, which means that another node uses them, perhaps one a
 running Klipper host drives, refuses the run with nothing sent but the
 query. This catches only a session that talks within that short window.
 
-A Klipper board that is itself the USB-to-CAN adapter, the one that
+A Klipper board that is itself the USB CAN adapter, the one that
 provides `can0`, cannot be moved this way: once it reboots, `can0` is
 gone and the run fails, although the board waits in Katapult over USB.
 Move it over USB by hand.
@@ -729,9 +732,8 @@ not go with `--out` or `--force-rebuild`.
 ## Saved images in a release package
 
 `ks-fw` in a release package keeps every image it builds, by `build`,
-`flash` or `debug-run`, in the [data directory](01-getting-started.md#the-data-directory).
-The data directory is `$KISEKI_DATA`, else `$XDG_DATA_HOME/kiseki`, else
-`~/.local/share/kiseki`. The images go in
+`flash` or `debug-run`, in the [data directory](01-getting-started.md#the-data-directory)
+(`~/.local/share/kiseki` unless you moved it). The images go in
 `firmware-builds/<YYYYMMDD>-<release id>/`, named
 `<board>-<device>-<build hash>.elf`, with a `.uf2` for an RP2040.
 `YYYYMMDD` is the date the release package was built and the release id
@@ -941,13 +943,10 @@ sent; without it, nothing is written on the desktop.
   hashed before it is sent ([Access](06-running-kiseki.md#access)). A
   port that needs no password, loopback without `--require-token`,
   takes the command without one.
-* The daemon's answers are explained: `401` for a missing or wrong
-  password or token, with how to get one; `404 unavailable` when the
-  daemon does not run from a release package; `429` when another
-  firmware request or upload is being served, so try again; `413`; `400`
-  when the zip was refused whole and nothing stored; `503` when the
-  daemon is shutting down; and `504` when the daemon's `ks-fw` was
-  stopped at its time limit, with what it wrote.
+* When the daemon refuses, the command says why. `401` means a missing
+  or wrong password or token, and the message says how to get one;
+  `503` means the daemon is shutting down. The other answers are listed
+  in [The daemon's firmware paths](#the-daemons-firmware-paths).
 
 Anyone who may use the daemon's API may store an image in
 `firmware-builds/`. An upload flashes nothing, and the next `ks-fw flash`

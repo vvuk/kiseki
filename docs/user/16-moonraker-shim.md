@@ -9,7 +9,7 @@ the Kiseki daemon, and translates each request into the daemon's own.
 `ks-moonraker` has not yet been tried with a real Fluidd or Mainsail. It
 answers the requests these front ends are known to send, but pages may
 be blank or wrong in ways that only a real browser session will show. If
-you need a working web interface tonight, use Kiseki's own. If you try
+you need a web interface you can rely on, use Kiseki's own. If you try
 `ks-moonraker`, read [Limits](#limits) first.
 
 ## Running it
@@ -51,9 +51,9 @@ ks-moonraker --listen 0.0.0.0 --trusted 192.168.1.0/24
 
 Without a `--trusted` range, `ks-moonraker` refuses to start on an
 address that is not loopback. A client outside the trusted ranges gets
-HTTP 401. Anything inside them can move the printer, as with the
-daemon's own trusted networks
-([Safety and limits](02-safety-and-limits.md)).
+HTTP 401. Anything inside them can move the printer without a login:
+unlike the daemon's own port, `ks-moonraker` asks for no password or
+token ([Access](06-running-kiseki.md#access)).
 
 **The page.** A web page from another site, open in a browser on your
 network, could otherwise send requests to the printer. So `ks-moonraker`
@@ -217,8 +217,6 @@ Press the front end's "motors off", or send `M84`, before you walk away.
 
 ## Limits
 
-* **Not tried with a real front end.** Pages may be blank or wrong in
-  ways no test here would catch.
 * **No job queue.** The queue page is empty. Print one file at a time.
 * **No power devices and no update manager.** Those panels are empty or
   missing. Nothing updates itself through the front end.

@@ -106,11 +106,13 @@ machine time 36.8 s, wall time 0.4 s, 95.7x real time
 The simulator runs in virtual time, so 37 seconds of printer time pass
 in less than a second.
 
-A real printer is run by a long-running daemon, `ks-printer serve`, and
-you talk to it with `ks`. If you installed the service, stop it first
-with `systemctl --user stop kiseki`. Even with an empty config it holds
-the daemon's socket and port once it has started, which it does at your
-next login. Then start the daemon on the simulator:
+A real printer is run by a *daemon*, `ks-printer serve`: a program that
+keeps running in the background and owns the printer. You talk to it
+with `ks`. If you installed the service, stop it first with
+`systemctl --user stop kiseki`. The service starts at your next login,
+even while the printer config is still empty, and a running service
+holds the socket and port that a second daemon needs. Then start the
+daemon on the simulator:
 
 ```sh
 ks-printer serve --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.kdl --sim
@@ -168,7 +170,7 @@ Depending on your printer, you may need more than the release:
 | flash an STM32 board | Katapult installed on the board, or [`probe-rs`](https://probe.rs) and an SWD debug probe |
 | install Katapult, or recover a board | `dfu-util` |
 | flash an RP2040 board | the udev rule `60-kiseki-rp2040.rules`, installed once per computer ([Flashing](05-flashing.md)) |
-| use CAN | Linux SocketCAN, and a USB-CAN adapter or a mainboard that bridges CAN |
+| use CAN | Linux SocketCAN, and a USB CAN adapter or a mainboard that bridges CAN |
 
 Kiseki neither builds nor ships Katapult. Install it on the board
 yourself, with the settings in
@@ -200,7 +202,7 @@ The steps are these.
    device "main" { link "usb" id="my-zero"; }
    ```
 
-   The `device` line replaces only the main board's `link`. The rest of
+   The `device` line replaces only the mainboard's `link`. The rest of
    the shipped device stays, and the toolhead keeps its own id,
    `zero-toolhead`. The programs find `printers/<name>.kdl` in the
    installed package by themselves.
@@ -261,21 +263,26 @@ The steps are these.
    ks-fw flash
    ```
 
-   **Warning:** flashing resets the board, and a reset releases the
-   motors. A Z axis without a brake drops.
+   > **Warning:** flashing resets the board, and a reset releases the
+   > motors. A Z axis without a brake drops.
 
-   A board that still runs other firmware, such as Klipper or the maker's
-   own, needs a different first flash. Plain `ks-fw flash` reaches a
-   board's bootloader only through a running Kiseki image. Stop and
-   disable the other firmware's services on this computer, so that
-   nothing holds the serial ports or `can0`. Put each board into its
-   bootloader by hand, and flash it alone with `--device NAME`, the
-   option that names the waiting board (`--port`, `--katapult-uuid` or
-   `--usb-path`), and `--yes`. Flash a mainboard that bridges CAN first,
-   then set up the CAN interface, then flash the toolhead. An STM32
-   board without Katapult needs Katapult first.
-   [Flashing](05-flashing.md) gives the commands. From then on,
-   `ks-fw flash` alone updates every board.
+   Plain `ks-fw flash` reaches a board's bootloader only through a
+   running Kiseki image. A board that still runs other firmware, such as
+   Klipper or the maker's own, needs a different first flash:
+
+   * stop and disable the other firmware's services on this computer, so
+     that nothing holds the serial ports or `can0`;
+   * install Katapult first on an STM32 board that does not have it;
+   * put each board into its bootloader by hand, and flash it alone,
+     with `--device NAME`, `--yes` and the option that names the waiting
+     board (`--port`, `--katapult-uuid` or `--usb-path`);
+   * on a printer whose mainboard bridges CAN, flash the mainboard
+     first, then set up the CAN interface (step 4), then flash the
+     toolhead.
+
+   [First flash from other firmware](05-flashing.md#first-flash-from-other-firmware)
+   gives the commands. From then on, `ks-fw flash` alone updates every
+   board.
 
 6. **Start the service** and check the printer:
 
@@ -545,12 +552,12 @@ by the same rule.
 Every image `ks-fw` builds is kept in the data directory, in
 `firmware-builds/<YYYYMMDD>-<release id>/`, named after the package's
 build date and id. `ks-fw build --config <config>` without `--device`
-builds every device of the config. With `--out DIR` the images go only to
-`DIR`. `ks-fw flash` uses a kept image when it was built from exactly
-the same firmware source (`ks-fw source-id` names it), config and
-options, instead of building again; `--force-rebuild` builds anyway.
-You may delete old `firmware-builds/` directories, or all of them: a
-missing image is simply built again.
+builds every device of the config, and with `--out DIR` it puts the
+images only in `DIR`. `ks-fw flash` uses a kept image when it was built
+from exactly the same firmware source (`ks-fw source-id` names it),
+config and options, instead of building again; `--force-rebuild` builds
+anyway. You may delete old `firmware-builds/` directories, or all of
+them: a missing image is built again.
 [Flashing](05-flashing.md) says more about saved images.
 
 A build writes cargo's output to `fw-target/` in the data directory,

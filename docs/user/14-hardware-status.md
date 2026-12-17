@@ -51,7 +51,7 @@ Three notes on these boards:
 | feature | state |
 |---|---|
 | USB | tested |
-| CAN through a main board's CAN bridge | tested on the Sovol Zero |
+| CAN through a mainboard's CAN bridge | tested on the Sovol Zero |
 | CAN through another adapter | not tested |
 | flashing through Katapult over USB | tested |
 | flashing through Katapult over CAN | tested |

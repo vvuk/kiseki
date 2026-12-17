@@ -80,7 +80,7 @@ SystemInfo { bootloader: Simulated, reset_cause: ResetCause { ... }, watchdog: t
 | field | meaning |
 |---|---|
 | first line | The device id, build hash, image id and firmware version. `compatible` means the firmware speaks this host's protocol. |
-| image id | Which firmware image the board runs: eight hex digits, the same as the `image id:` line that `cargo fw build` printed. Two images built from different code for the same board and options have the same build hash but different image ids. `none` comes from the simulator, from older firmware, and from an image built without `cargo fw`. |
+| image id | Which firmware image the board runs: eight hex digits, the same as the `image id:` line that `ks-fw build` printed. Two images built from different code for the same board and options have the same build hash but different image ids. `none` comes from the simulator, from older firmware, and from an image built without `ks-fw`. |
 | `board_hash` | The build hash. It covers the board file, the link and the firmware options of the image. |
 | `tick_rate_hz`, `motion_tick_ticks` | The device's clock rate, and the length of a motion tick in clock ticks. An STM32G0 has 8 MHz and 800, a 10 kHz motion tick; an H723 has 400 (20 kHz). |
 | `max_steps_per_tick` | The most steps one motor may make in one motion tick. |
@@ -150,7 +150,7 @@ The options of `driver setup`:
 
 Which drivers an image has is fixed when it is built: those of the board
 file, plus the socket modules of the printer config. With
-`cargo fw build --board`, give the socket modules as
+`ks-fw build --board`, give the socket modules as
 `--config-node 'firmware { socket-modules "M1=tmc2209" }'`.
 
 ## Other device commands
@@ -173,7 +173,7 @@ first: `ks-device devices --can can0`. `ks-device COMMAND --help` lists
 each command's options.
 
 `devices` lists the Kiseki devices on USB and CAN, and the CAN
-interfaces that Kiseki main boards bridge. The `id` it shows is what
+interfaces that Kiseki mainboards bridge. The `id` it shows is what
 goes into a printer config's `link ... id=`.
 
 | option | effect |
@@ -218,7 +218,7 @@ and `--rx-id`, puts it on a CAN interface with a fixed pair of ids.
 
 `tick-bench` measures how long the firmware's motion tick takes while
 motors stream. It needs a *bench image*, built with
-`cargo fw build ... --features bench-stream`, which keeps the drivers
+`ks-fw build ... --features bench-stream`, which keeps the drivers
 disabled so that nothing moves. Any other image refuses. `--sim` gives a
 simulated bench device.
 
