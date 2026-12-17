@@ -301,12 +301,12 @@ const LATIN =
   'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD';
 
 function buildFonts() {
-  const lit = '@fontsource-variable/literata/files/literata-latin-opsz-';
+  const ssf = '@fontsource-variable/source-serif-4/files/source-serif-4-latin-opsz-';
   const atk = '@fontsource-variable/atkinson-hyperlegible-next/files/atkinson-hyperlegible-next-latin-wght-';
   const cm = '@fontsource/commit-mono/files/commit-mono-latin-';
   return [
-    fontFace('Literata', `${lit}normal.woff2`, '200 900', 'normal', LATIN),
-    fontFace('Literata', `${lit}italic.woff2`, '200 900', 'italic', LATIN),
+    fontFace('Source Serif 4', `${ssf}normal.woff2`, '200 900', 'normal', LATIN),
+    fontFace('Source Serif 4', `${ssf}italic.woff2`, '200 900', 'italic', LATIN),
     fontFace('Atkinson Hyperlegible Next', `${atk}normal.woff2`, '200 800', 'normal', LATIN),
     fontFace('Atkinson Hyperlegible Next', `${atk}italic.woff2`, '200 800', 'italic', LATIN),
     fontFace('Commit Mono', `${cm}400-normal.woff2`, '400', 'normal', LATIN),
@@ -323,7 +323,7 @@ function writeAssets() {
   fs.copyFileSync(path.join(here, 'site.js'), path.join(assets, 'site.js'));
   fs.copyFileSync(require.resolve('mermaid/dist/mermaid.min.js'), path.join(assets, 'mermaid.min.js'));
   const lic = [
-    ['Literata-OFL.txt', '@fontsource-variable/literata/LICENSE'],
+    ['SourceSerif4-OFL.txt', '@fontsource-variable/source-serif-4/LICENSE'],
     ['AtkinsonHyperlegibleNext-OFL.txt', '@fontsource-variable/atkinson-hyperlegible-next/LICENSE'],
     ['CommitMono-OFL.txt', '@fontsource/commit-mono/LICENSE'],
     ['mermaid-MIT.txt', 'mermaid/LICENSE'],

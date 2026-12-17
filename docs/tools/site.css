@@ -6,7 +6,7 @@
 
 /* Kiseki documentation site.
  *
- * Type: Literata for text and headings (a face made for long reading),
+ * Type: Source Serif 4 (light, with its optical-size axis) for text and headings,
  * Atkinson Hyperlegible Next for navigation, tables and diagram labels,
  * Commit Mono for code. The @font-face rules are prepended by build.mjs
  * with the font files embedded, so the site needs no font requests.
@@ -49,7 +49,7 @@
   --hl-number: #9a5b08;
   --hl-title: #6a3fa0;
 
-  --serif: 'Literata', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  --serif: 'Source Serif 4', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
   --sans: 'Atkinson Hyperlegible Next', 'Segoe UI', system-ui, sans-serif;
   --mono: 'Commit Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
@@ -119,6 +119,7 @@ body {
   color: var(--ink);
   font-family: var(--serif);
   font-size: 1rem;
+  font-weight: 300;
   line-height: 1.62;
   font-optical-sizing: auto;
   font-variant-numeric: oldstyle-nums proportional-nums;
@@ -316,7 +317,7 @@ ul, ol { margin: 0 0 1.05rem; padding-left: 1.5rem; }
 li { margin: 0.28rem 0; }
 li > p { margin-bottom: 0.5rem; }
 li::marker { color: var(--muted); }
-strong { font-weight: 680; }
+strong { font-weight: 600; }
 hr { border: none; border-top: 1px solid var(--rule); margin: 2.5rem 0; }
 .lede { font-size: 1.14rem; line-height: 1.55; color: var(--ink-soft); }
 

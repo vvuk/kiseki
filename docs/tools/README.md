@@ -133,7 +133,7 @@ much wider than the text column is shown at its natural size and scrolls.
 
 | use | face | licence |
 |---|---|---|
-| text and headings | Literata | SIL Open Font License 1.1 |
+| text and headings | Source Serif 4 | SIL Open Font License 1.1 |
 | navigation, tables, diagrams | Atkinson Hyperlegible Next | SIL Open Font License 1.1 |
 | code | Commit Mono | SIL Open Font License 1.1 |
 
