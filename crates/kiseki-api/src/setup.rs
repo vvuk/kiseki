@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 pub const MAX_FILE: usize = 512 * 1024;
 
 /// The `setup.*` method names, in the hello after [`crate::METHODS`].
-pub const METHODS: [&str; 9] = [
+pub const METHODS: [&str; 11] = [
     "setup.state",
     "setup.files",
     "setup.read",
@@ -34,6 +34,8 @@ pub const METHODS: [&str; 9] = [
     "setup.backups",
     "setup.outline",
     "setup.edit",
+    "setup.schema",
+    "setup.board_resources",
 ];
 
 /// One `setup.*` request.
@@ -62,6 +64,13 @@ pub enum SetupCall {
     /// `setup.edit` -> [`EditResult`]: structured edits applied to KDL
     /// text; every byte not edited stays.
     Edit(EditParams),
+    /// `setup.schema` -> [`crate::setup_schema::Schema`]: the vocabulary
+    /// of printer configs or board files (the editor's guidance).
+    Schema(crate::setup_schema::SetupSchemaParams),
+    /// `setup.board_resources` -> [`crate::setup_schema::BoardResources`]:
+    /// what a printer config can name on a board. `not-found` for an
+    /// unknown board, `refused` for one whose file does not load.
+    BoardResources(crate::setup_schema::BoardResourcesParams),
 }
 
 impl SetupCall {
@@ -77,6 +86,8 @@ impl SetupCall {
             Self::Backups(_) => "setup.backups",
             Self::Outline(_) => "setup.outline",
             Self::Edit(_) => "setup.edit",
+            Self::Schema(_) => "setup.schema",
+            Self::BoardResources(_) => "setup.board_resources",
         }
     }
 
@@ -91,6 +102,8 @@ impl SetupCall {
             Self::Backups(p) => serde_json::to_value(p),
             Self::Outline(p) => serde_json::to_value(p),
             Self::Edit(p) => serde_json::to_value(p),
+            Self::Schema(p) => serde_json::to_value(p),
+            Self::BoardResources(p) => serde_json::to_value(p),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
     }
@@ -112,6 +125,8 @@ impl SetupCall {
             "setup.backups" => p(method, params).map(Self::Backups),
             "setup.outline" => p(method, params).map(Self::Outline),
             "setup.edit" => p(method, params).map(Self::Edit),
+            "setup.schema" => p(method, params).map(Self::Schema),
+            "setup.board_resources" => p(method, params).map(Self::BoardResources),
             _ => return None,
         };
         Some(c)
@@ -574,6 +589,8 @@ mod tests {
                 "setup.delete" => json!({"id": "board:x", "base_hash": "00"}),
                 "setup.outline" => json!({"text": "a 1", "kind": "printer"}),
                 "setup.edit" => json!({"text": "a 1", "edits": []}),
+                "setup.schema" => json!({"kind": "board"}),
+                "setup.board_resources" => json!({"board": "btt-skr-mini-e3-v3.0"}),
                 _ => json!({}),
             };
             let c = SetupCall::parse(m, params).unwrap().unwrap();

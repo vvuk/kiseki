@@ -15,7 +15,7 @@ kiseki-httpd.workspace = true
 kiseki-config.workspace = true
 # the config diagnostics as the program shows them
 kiseki-kdl.workspace = true
-# board files for the setup API (`src/setup.rs`)
+# board files for the setup API (`src/setup.rs`, `src/setup_schema.rs`)
 kiseki-board.workspace = true
 # file hashes of the setup API
 sha2 = "0.11.2"

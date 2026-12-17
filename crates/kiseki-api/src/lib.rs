@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 
 pub mod objects;
 pub mod setup;
+pub mod setup_schema;
 pub mod text;
 
 /// The API version in the [`Hello`]. 0: no compatibility promise.

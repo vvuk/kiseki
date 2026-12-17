@@ -1680,6 +1680,8 @@ it; `setup.files` lists the hidden file as `shadows`.
 | `setup.backups` | a file's backups, newest first |
 | `setup.outline` | the nodes of KDL text, each with its name, arguments, properties, children and the byte ranges of each; or the first syntax error |
 | `setup.edit` | applies edits to KDL text and answers the new text |
+| `setup.schema` | the schema of printer configs or board files (below, "The schema") |
+| `setup.board_resources` | what a printer config can name on a board: its MCU and links, stepper sockets with their drivers, heaters, fans, thermistors, inputs, outputs, LEDs, buses, headers |
 
 **Writes.** A write carries the text and `base_hash`, the hash of the
 text the edit started from (`null` for a new file). When the file on

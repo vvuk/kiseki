@@ -857,6 +857,11 @@ impl Setup {
             SetupCall::Backups(p) => to_value(&self.backups(&p.id)?),
             SetupCall::Outline(p) => to_value(&outline(p)?),
             SetupCall::Edit(p) => to_value(&edit_text(p)?),
+            SetupCall::Schema(p) => to_value(crate::setup_schema::schema(p.kind)?),
+            SetupCall::BoardResources(p) => to_value(&crate::setup_schema::board_resources(
+                &self.board_dirs(),
+                &p.board,
+            )?),
         }
     }
 }

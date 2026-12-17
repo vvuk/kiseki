@@ -6747,7 +6747,6 @@ mod tests {
         PrinterConfig::load(
             root.join("configs/printers/ender3-skr-mini-test-fixture.kdl"),
             &LoadOptions {
-                board_dirs: Vec::new(),
                 ..Default::default()
             },
         )
