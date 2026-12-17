@@ -6,6 +6,10 @@ and plans every move. Firmware on the printer's controller boards carries
 the moves out at the planned times. The feature baseline is
 Klipper/Kalico; the design and code are new.
 
+[![Discord](https://img.shields.io/badge/Discord-join%20the%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/E65Nm6PwWa)
+Questions, test reports and discussion go on the
+[Kiseki Discord](https://discord.gg/E65Nm6PwWa).
+
 ## Status
 
 Kiseki is young, and meant for people willing to test it. Two printers

@@ -16,6 +16,10 @@ yet been used on a real machine.
 [Safety and limits](02-safety-and-limits.md) before you connect motors
 or heaters.
 
+[![Discord](https://img.shields.io/badge/Discord-join%20the%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/E65Nm6PwWa)
+Questions, test reports and discussion go on the
+[Kiseki Discord](https://discord.gg/E65Nm6PwWa).
+
 ## Chapters
 
 **Starting out**
