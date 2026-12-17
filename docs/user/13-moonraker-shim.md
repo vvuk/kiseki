@@ -20,14 +20,15 @@ ks-moonraker                       # serves http://127.0.0.1:7125
 ```
 
 It finds the daemon on `$XDG_RUNTIME_DIR/kiseki.sock` and its HTTP port
-on `127.0.0.1:8780`, the defaults `ks-printer` uses. The options:
+on `127.0.0.1:8780` (the daemon listens on every address, port 8780, by
+default). The options:
 
 | option | what it does |
 |---|---|
 | `--listen ADDR[:PORT]` | where to serve (default `127.0.0.1:7125`; a bare IP address such as `0.0.0.0` uses port 7125) |
 | `--socket PATH` | the daemon's Unix socket |
 | `--daemon-http ADDR:PORT` | the daemon's TCP port, which uploads go through |
-| `--daemon-token TOKEN\|PASSWORD` | the daemon's API token or password, if it needs one (default: the environment variable `KISEKI_TOKEN`; a password is hashed before it is sent) |
+| `--daemon-token TOKEN\|PASSWORD` | the daemon's API token or password (default: the environment variable `KISEKI_TOKEN`, else the default password `kiseki`; an empty value sends none; a password is hashed before it is sent) |
 | `--trusted CIDR` | a client address or range allowed to use the API (repeatable) |
 | `--disable-web-auth` | no `--trusted` check and no origin check, on any address; the listen address is not changed (see below) |
 | `--cors ORIGIN` | a browser origin allowed to use the API (repeatable) |
@@ -86,7 +87,9 @@ one:
   address — `http://printer.local:7125` — add
   `--cors http://printer.local:7125`. The shim recognises its own page
   by the address the browser connected to, and a name it cannot know
-  (the daemon's own pages need `--allow-origin` for the same reason).
+  (the daemon's own pages allow every origin where a login is needed,
+  and need `--allow-origin` for a name only on a loopback port without
+  one).
 * **From your own web server**: serve the front end wherever you like and
   tell `ks-moonraker` which origin it is served from, for example
   `--cors http://printer.local:8080`. In the front end, set the printer's

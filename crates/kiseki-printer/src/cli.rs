@@ -38,7 +38,8 @@ Examples:
 const SERVE_LONG: &str = "\
 Run the printer daemon until it is stopped: bring up the devices of the config (or, with --sim, \
 a simulated printer), then serve the API on a Unix socket (default $XDG_RUNTIME_DIR/kiseki.sock) \
-and a TCP port (default 127.0.0.1:8780: WebSocket /api/ws, the web app, the monitor feed). \
+and a TCP port (default 0.0.0.0:8780, every address of the host, behind the password or an \
+API token: WebSocket /api/ws, the web app, the monitor feed). \
 Without --sim the printer is real: devices over their links. A config that does not load leaves \
 the daemon up in config-error until a config.reload or SIGHUP.
 
@@ -105,7 +106,7 @@ of a removed token. The config is not loaded; its file name is the <printer>.")]
 const SERVE_AFTER: &str = "\
 Examples:
   ks-printer serve --config configs/machines/deadender.kdl
-  ks-printer serve --config configs/printers/sovol-zero.kdl --sim --listen 0.0.0.0:8780";
+  ks-printer serve --config configs/printers/sovol-zero.kdl --sim --listen 127.0.0.1";
 
 const ONESHOT_LONG: &str = "\
 One command, then exit. No listener unless --socket/--listen; a private temporary data \
@@ -276,29 +277,35 @@ pub struct DaemonApi {
     #[arg(long, value_name = "PATH")]
     pub socket: Option<PathBuf>,
     /// The TCP address of the WebSocket (/api/ws), the web app and the
-    /// monitor feed (default 127.0.0.1:8780; a bare IP address uses port
-    /// 8780).
+    /// monitor feed (default 0.0.0.0:8780, every address of the host; a
+    /// bare IP address uses port 8780).
     ///
-    /// Any local user can open the loopback port. An address that is not
-    /// loopback is reachable from the network: every /api/ request there
-    /// needs an API token (`ks-printer token add`), and the daemon refuses to
-    /// start without one.
+    /// An address that is not loopback is reachable from the network: every
+    /// /api/ request there needs the password (default "kiseki"; `machine {
+    /// password }` in the config) or an API token (`ks-printer token add`),
+    /// and the daemon refuses to start without either. --listen 127.0.0.1
+    /// keeps the port on this machine, where any local user can open it
+    /// without a token.
     #[arg(long, value_name = "ADDR[:PORT]")]
     pub listen: Option<String>,
     /// No TCP port: the owner-only Unix socket alone (no web app, no monitor
     /// feed).
     #[arg(long = "no-listen", conflicts_with = "listen")]
     pub no_listen: bool,
-    /// A further origin a browser page may connect from (repeatable; the Vite
-    /// dev server: http://localhost:5173).
+    /// Restrict the origins a browser page may connect from to these and the
+    /// daemon's own addresses (repeatable; default: every origin where a
+    /// token or password is required). On a loopback port without a token,
+    /// a further origin beside the daemon's own (the Vite dev server:
+    /// http://localhost:5173).
     #[arg(long = "allow-origin", value_name = "ORIGIN")]
     pub allow_origins: Vec<String>,
     /// Require an API token on a loopback port too (behind a local proxy).
     #[arg(long = "require-token")]
     pub require_token: bool,
-    /// No token and no Origin check on any address (the listen address stays
-    /// the default: add --listen 0.0.0.0 to open the port). Anyone who can
-    /// reach the port controls the printer.
+    /// No token, no password and no Origin check on any address. The listen
+    /// address then stays loopback (127.0.0.1:8780): add --listen 0.0.0.0
+    /// to open the port to the network. Anyone who can reach the port
+    /// controls the printer.
     #[arg(long = "disable-web-auth", conflicts_with_all = ["require_token", "no_listen"])]
     pub disable_token: bool,
     /// The web app's files (default: the built web app, if found).

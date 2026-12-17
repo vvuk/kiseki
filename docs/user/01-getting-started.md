@@ -46,6 +46,16 @@ the shipped configs and the [data directory](#the-data-directory) are
 kept. [Installing from a release package](#installing-from-a-release-package)
 has every detail.
 
+**Upgrading from a release before 2026-12-16:** the daemon now listens
+on every address of the computer by default (`0.0.0.0:8780`, before:
+this computer only), behind the password `kiseki` unless your config
+sets its own. A kept unit without `--listen` is therefore on the
+network after the upgrade: set your own password
+([Access](06-running-kiseki.md#access)), or add `--listen 127.0.0.1` to
+its `ExecStart` line to keep it local. A config with
+`machine { password #false }` and no API token now stops the daemon
+from starting until you do one of these (the journal says so).
+
 ### Program names
 
 After an install the programs are on your `PATH`, and this guide writes
@@ -114,7 +124,9 @@ ks console          # G-code and commands at a prompt; `quit` or Ctrl-D leaves
 ```
 
 The web pages are at `http://127.0.0.1:8780/` in a browser on the same
-computer. Ctrl-C stops the daemon.
+computer, or `http://<this computer>:8780/` from another one on the
+network; enter the password `kiseki` (the daemon warns that it is the
+default). Ctrl-C stops the daemon.
 
 A release ships no test G-code. To print, slice a part for a 235 mm bed
 (the example's size), then either send it to the daemon:
@@ -259,24 +271,20 @@ with the settings given in [Flashing](05-flashing.md#installing-katapult).
    and `journalctl --user -u kiseki -f` show the daemon's messages, for
    example why it did not start.
 
-   The web pages are at `http://127.0.0.1:8780/` on the printer's
-   computer. The daemon listens on loopback only. From another computer,
-   either forward the port (`ssh -L 8780:127.0.0.1:8780 <printer-host>`,
-   then open `http://127.0.0.1:8780/` there), or put the daemon on the
-   network: add `--listen 0.0.0.0` to the `ExecStart` line of
+   The daemon listens on every address of the printer's computer: open
+   `http://<printer address>:8780/` from any computer on the network (a
+   host name such as `http://printer.local:8780/` works too) and enter
+   the password, or an API token of `ks-printer token add --config
+   CONFIG laptop`. Set your own password in the printer config
+   (`machine { password "..." }`; until you do it is `kiseki`, and the
+   daemon warns about it; while the config does not load, `kiseki`
+   applies whatever it says). To keep the daemon on the printer's
+   computer only, add `--listen 127.0.0.1` to the `ExecStart` line of
    `~/.config/systemd/user/kiseki.service` (the installer never rewrites
-   an existing unit, so this edit stays), set your own password in the
-   printer config (`machine { password "..." }`; until you do it is
-   `kiseki`, and the daemon warns about it; a daemon updated from a
-   version without the password, already on the network with tokens
-   only, accepts `kiseki` too until you set one or `password #false`;
-   while the config does not load, `kiseki` applies whatever it says),
-   then `systemctl --user
-   daemon-reload` and `systemctl --user restart kiseki`, and open
-   `http://<printer address>:8780/` and log in with the password (or an
-   API token of `ks-printer token add --config CONFIG laptop`). A host
-   name also needs the
-   address the browser uses: `--allow-origin http://printer.local:8780`
+   an existing unit, so this edit stays), then `systemctl --user
+   daemon-reload` and `systemctl --user restart kiseki`, and forward the
+   port to reach it (`ssh -L 8780:127.0.0.1:8780 <printer-host>`, then
+   open `http://127.0.0.1:8780/` there)
    ([Access](06-running-kiseki.md#access)).
 7. **Calibrate, home and print.** Calibrate the eddy probe if the printer
    homes Z on one

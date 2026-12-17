@@ -16,12 +16,15 @@
 //! merged into a queued one; a client more than
 //! [`MAX_BACKLOG`] behind is disconnected).
 //!
-//! Access is local only: the Unix socket by its file mode, the TCP port
-//! by binding loopback unless told otherwise. The WebSocket handshake
-//! refuses an `Origin` that is not the address this very connection
-//! reached the daemon on, or one allowed on purpose: without that any web
-//! page open in a browser on the same machine could drive the printer
-//! through the loopback port.
+//! Access: the Unix socket by its file mode (local, never a token); the
+//! TCP port, which the daemon binds on every address by default (K-938),
+//! by a token or password ([`crate::auth`]). The `Origin` rule
+//! ([`any_origin`]): a port that requires a token allows every origin
+//! unless `--allow-origin` restricts it; a port that requires none (a
+//! loopback port without `--require-token`) refuses an `Origin` that is
+//! not the address this very connection reached the daemon on, or one
+//! allowed on purpose: without that any web page open in a browser on the
+//! same machine could drive the printer through the loopback port.
 //!
 //! API tokens (module
 //! [`crate::auth`]): on a TCP port bound to an address that is not
@@ -286,7 +289,9 @@ pub struct ServerOptions {
     pub unix: Option<PathBuf>,
     /// The TCP address (`ADDR:PORT`).
     pub tcp: Option<String>,
-    /// Further origins a WebSocket may come from (`http://host:port`).
+    /// Further origins a WebSocket may come from (`http://host:port`); on
+    /// a port that requires a token, the only ones beside the daemon's own
+    /// addresses (empty there: every origin, [`any_origin`]).
     pub allow_origins: Vec<String>,
     /// The built web app; `None`: a placeholder page.
     pub static_dir: Option<PathBuf>,
@@ -567,7 +572,8 @@ pub fn own_origins(addr: &SocketAddr) -> Vec<String> {
 /// daemon under its own host name, which is never an address literal. The
 /// `Host` header is not looked at (such a page makes it equal its
 /// origin). A host name for the daemon (`printer.local`) or a forwarded
-/// port is not known here and needs `--allow-origin`.
+/// port is not known here and needs `--allow-origin` (where the rule
+/// applies at all: [`any_origin`]).
 pub fn origin_allowed(origin: Option<&str>, allowed: &[String]) -> bool {
     origin.is_none_or(|o| {
         let o = o.trim_end_matches('/');
@@ -575,6 +581,28 @@ pub fn origin_allowed(origin: Option<&str>, allowed: &[String]) -> bool {
             .iter()
             .any(|a| a.trim_end_matches('/').eq_ignore_ascii_case(o))
     })
+}
+
+/// Whether a TCP port allows every `Origin` (user decision 2026-12-16,
+/// K-938): with `--disable-web-auth`, and on a port that requires a token
+/// or password unless `--allow-origin` restricts it (`allow_origins` not
+/// empty: only those and [`own_origins`]). A port that requires none (a
+/// loopback port without `--require-token`) keeps the Origin rule: there
+/// the rule is all that stops a page in a local browser from driving the
+/// printer. On a port with a token, a cross-site page cannot use a login
+/// the browser already has: the cookie is `SameSite=Strict`, and a page
+/// cannot set `Authorization` on a WebSocket.
+///
+/// What this does **not** stop (risk accepted by the user, 2026-12-16,
+/// `docs/decisions.md`): a page that reaches the daemon by DNS rebinding
+/// is same-origin with itself; it can log in on its own with a password
+/// it knows or guesses (the default "kiseki" in particular; refusals are
+/// throttled to about one a second daemon-wide) and then drive the
+/// printer. A page served by another service on the same host (other
+/// port) is same-site and can ride the browser's cookie. Remedies: set
+/// your own password; `--allow-origin` restricts the origins.
+pub fn any_origin(token_required: bool, disable_token: bool, allow_origins: &[String]) -> bool {
+    disable_token || (token_required && allow_origins.is_empty())
 }
 
 /// Bind and serve. Errors before anything is served (a taken address, a
@@ -659,12 +687,12 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
         if required {
             let usable = match &opts.tokens {
                 Some(t) => t.usable(),
-                None => Err(crate::auth::NO_TOKENS.to_string()),
+                None => Err(crate::auth::no_tokens(None)),
             };
             if let Err(e) = usable {
                 return Err(std::io::Error::new(
                     ErrorKind::PermissionDenied,
-                    format!("{bound}: an API token is required here: {e}"),
+                    format!("{bound}: an API token or password is required here: {e}"),
                 ));
             }
         }
@@ -675,7 +703,7 @@ pub fn start(handle: &DaemonHandle, opts: ServerOptions) -> std::io::Result<Serv
             refusals: Refusals::default(),
             throttle: Throttle::default(),
             feed: opts.feed.clone(),
-            any_origin: opts.disable_token,
+            any_origin: any_origin(required, opts.disable_token, &opts.allow_origins),
             firmware: opts.firmware.clone(),
         });
         if let (true, Some(tokens)) = (required, &opts.tokens) {
@@ -1012,7 +1040,7 @@ struct HttpAuth {
     throttle: Throttle,
     /// The monitor's feed (`None`: its paths answer `404`).
     feed: Option<crate::monitor::Feed>,
-    /// Every origin is allowed (`--disable-web-auth`).
+    /// Every origin is allowed ([`any_origin`]).
     any_origin: bool,
     /// The firmware paths (`None`: `404 unavailable`).
     firmware: Option<Arc<crate::firmware::Firmware>>,
@@ -1356,7 +1384,8 @@ fn http_conn(
     // browser reached it on: this connection's local address.
     let mut allowed = own_origins(&s.local_addr()?);
     allowed.extend(extra_origins.iter().cloned());
-    // No token, no Origin rule: the page may come from any name or
+    // Every origin allowed (`--disable-web-auth`, or a port with a token
+    // and no `--allow-origin`): the page may come from any name or
     // forwarded port the daemon is reached by.
     if auth.any_origin
         && let Some(o) = head.get("origin")
@@ -2309,6 +2338,21 @@ mod tests {
         );
         assert!(is_exposed(&"192.168.1.20:8780".parse().unwrap()));
         assert!(!is_exposed(&"127.0.0.1:8780".parse().unwrap()));
+        assert!(is_exposed(&"0.0.0.0:8780".parse().unwrap()));
+    }
+
+    /// K-938: every origin on a port with a token unless `--allow-origin`
+    /// restricts it; a port without one keeps the rule.
+    #[test]
+    fn which_ports_allow_every_origin() {
+        let some = vec!["http://printer.local:8780".to_string()];
+        // (token required, --disable-web-auth, --allow-origin) -> any.
+        assert!(any_origin(true, false, &[]));
+        assert!(!any_origin(true, false, &some));
+        assert!(!any_origin(false, false, &[]));
+        assert!(!any_origin(false, false, &some));
+        assert!(any_origin(false, true, &[]));
+        assert!(any_origin(false, true, &some));
     }
 
     /// A client that reads nothing costs the core nothing: sends never

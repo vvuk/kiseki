@@ -337,7 +337,8 @@ fn resonance_through_the_binary_and_the_console() {
 
 /// Review K-920 note 11: the binary takes `KISEKI_TOKEN` when there is no
 /// `--token` (a password hashed), and `--token` wins over it, an empty
-/// one sending nothing. A fake daemon records the `Authorization` header.
+/// one sending nothing; with neither, the default password (K-938). A
+/// fake daemon records the `Authorization` header.
 #[test]
 fn upload_takes_the_token_from_the_environment() {
     use std::io::{BufRead, BufReader, Read};
@@ -347,10 +348,12 @@ fn upload_takes_the_token_from_the_environment() {
     let f = dir.join("a.gcode");
     std::fs::write(&f, "G28\n").unwrap();
     let hash = |p: &str| kiseki_api::password_credential(p);
-    for (flag, want) in [
-        (None, Some(hash("from-env"))),
-        (Some("from-flag"), Some(hash("from-flag"))),
-        (Some(""), None),
+    // K-938: with neither, the default password.
+    for (flag, env, want) in [
+        (None, Some("from-env"), Some(hash("from-env"))),
+        (Some("from-flag"), Some("from-env"), Some(hash("from-flag"))),
+        (Some(""), Some("from-env"), None),
+        (None, None, Some(hash("kiseki"))),
     ] {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
@@ -386,8 +389,11 @@ fn upload_takes_the_token_from_the_environment() {
             auth
         });
         let mut c = Command::new(cli());
-        c.args(["upload", f.to_str().unwrap(), "--http", &addr])
-            .env("KISEKI_TOKEN", "from-env");
+        c.args(["upload", f.to_str().unwrap(), "--http", &addr]);
+        match env {
+            Some(e) => c.env("KISEKI_TOKEN", e),
+            None => c.env_remove("KISEKI_TOKEN"),
+        };
         if let Some(t) = flag {
             c.args(["--token", t]);
         }
@@ -395,5 +401,59 @@ fn upload_takes_the_token_from_the_environment() {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(j.join().unwrap(), want, "{flag:?}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// K-938: the default password sent for want of one, refused: the error
+/// says so and how to give one.
+#[test]
+fn upload_says_the_default_password_was_refused() {
+    use std::io::{BufRead, BufReader, Read};
+    let dir = std::env::temp_dir().join(format!("kiseki-cli-bin-401-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.gcode");
+    std::fs::write(&f, "G28\n").unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    let j = std::thread::spawn(move || {
+        let (s, _) = l.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let mut len = 0usize;
+        loop {
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(v) = line.strip_prefix("Content-Length: ") {
+                len = v.parse().unwrap();
+            }
+        }
+        let mut body = vec![0; len];
+        r.read_exact(&mut body).unwrap();
+        let b = r#"{"code":"unauthorized","message":"an API token is required"}"#;
+        let mut s = s;
+        write!(
+            s,
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n{b}",
+            b.len()
+        )
+        .unwrap();
+    });
+    let o = Command::new(cli())
+        .args(["upload", f.to_str().unwrap(), "--http", &addr])
+        .env_remove("KISEKI_TOKEN")
+        .output()
+        .unwrap();
+    j.join().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success());
+    assert!(
+        err.contains("refused the default password") && err.contains("--token"),
+        "{err}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -38,9 +38,13 @@ pub mod text;
 /// The API version in the [`Hello`]. 0: no compatibility promise.
 pub const API_VERSION: u32 = 0;
 
-/// Default TCP address of the WebSocket (and the web app's files).
+/// Default TCP address a client on the printer's host reaches the daemon
+/// at (the WebSocket, the web app's files, uploads, the monitor feed).
 pub const DEFAULT_ADDR: &str = "127.0.0.1:8780";
-/// Default port of [`DEFAULT_ADDR`].
+/// Default TCP address the daemon listens on: every address of the host
+/// (user decision 2026-12-16, K-938), behind the token or password.
+pub const DEFAULT_LISTEN: &str = "0.0.0.0:8780";
+/// Default port of [`DEFAULT_ADDR`] and [`DEFAULT_LISTEN`].
 pub const DEFAULT_PORT: u16 = 8780;
 
 /// A `--listen` value as `ADDR:PORT`: a bare IP address (`0.0.0.0`,
@@ -170,6 +174,35 @@ pub fn client_credential(flag: Option<&str>, env: Option<&str>) -> Option<String
 /// always 64 hex characters, so it fits a header.
 pub fn credential_from_env(flag: Option<&str>) -> Option<String> {
     client_credential(flag, std::env::var(TOKEN_ENV).ok().as_deref())
+}
+
+/// [`client_credential`], but with neither the flag nor the variable
+/// given, the [`DEFAULT_PASSWORD`]'s credential: for the clients that
+/// reach the daemon's TCP port on the printer's own host by default
+/// (`ks monitor`, `ks upload`, `ks-moonraker`), which since the daemon
+/// listens on every address (K-938) needs a token or password there. An
+/// empty value still sends none.
+pub fn client_credential_or_default(flag: Option<&str>, env: Option<&str>) -> Option<String> {
+    if flag.is_none() && env.is_none() {
+        return Some(password_credential(DEFAULT_PASSWORD));
+    }
+    client_credential(flag, env)
+}
+
+/// What a client says on a `401` to the [`DEFAULT_PASSWORD`] it sent for
+/// want of one given (the daemon has its own); it adds how to give one.
+pub const DEFAULT_REFUSED: &str =
+    "401: the daemon refused the default password: give its password or an API token";
+
+/// Whether `credential` is the [`DEFAULT_PASSWORD`]'s: a client that
+/// gets `401` with it says [`DEFAULT_REFUSED`].
+pub fn is_default_credential(credential: &str) -> bool {
+    credential == password_credential(DEFAULT_PASSWORD)
+}
+
+/// [`client_credential_or_default`] with this process's [`TOKEN_ENV`].
+pub fn credential_or_default_from_env(flag: Option<&str>) -> Option<String> {
+    client_credential_or_default(flag, std::env::var(TOKEN_ENV).ok().as_deref())
 }
 /// Largest upload accepted, bytes (256 MiB; a bigger body is refused
 /// `too-large` before any of it is written).
@@ -2940,6 +2973,21 @@ mod tests {
         // Spaces around an entry are dropped, as the web page does.
         assert_eq!(super::credential(" kiseki\n"), PASSWORD_VECTORS[0].1);
         assert_eq!(super::credential(&format!(" {t} ")), t);
+    }
+
+    /// K-938: a local client with no flag and no variable sends the
+    /// default password; any given value, an empty one included, wins.
+    #[test]
+    fn a_local_client_falls_back_to_the_default_password() {
+        let k = PASSWORD_VECTORS[0].1;
+        let f = super::client_credential_or_default;
+        assert_eq!(f(None, None).as_deref(), Some(k));
+        assert_eq!(f(None, Some("x")), Some(super::password_credential("x")));
+        assert_eq!(f(Some("y"), None), Some(super::password_credential("y")));
+        assert_eq!(f(Some(""), None), None);
+        assert_eq!(f(None, Some("")), None);
+        // The plain form keeps "none" for none.
+        assert_eq!(super::client_credential(None, None), None);
     }
 
     /// Review finding 5: only ASCII space, tab, LF, FF and CR are dropped

@@ -53,8 +53,9 @@ pub struct Cli {
     /// The daemon's TCP port, which uploads go through.
     #[arg(long = "daemon-http", value_name = "ADDR:PORT", default_value = kiseki_api::DEFAULT_ADDR)]
     pub daemon_http: String,
-    /// The daemon's API token or password, if it needs one (default:
-    /// $KISEKI_TOKEN). A password is hashed before it is sent.
+    /// The daemon's API token or password (default: $KISEKI_TOKEN, else
+    /// the default password "kiseki"; empty: none). A password is hashed
+    /// before it is sent.
     #[arg(long = "daemon-token", value_name = "TOKEN|PASSWORD")]
     pub daemon_token: Option<String>,
     /// A client address or range allowed to use the API (repeatable).
@@ -87,7 +88,7 @@ impl Cli {
             listen: kiseki_api::listen_addr(&self.listen, DEFAULT_PORT),
             socket: self.socket.or_else(kiseki_api::default_socket),
             daemon_http: self.daemon_http,
-            daemon_token: kiseki_api::credential_from_env(self.daemon_token.as_deref()),
+            daemon_token: kiseki_api::credential_or_default_from_env(self.daemon_token.as_deref()),
             trusted: self.trusted,
             cors: self.cors,
             disable_web_auth: self.disable_web_auth,
@@ -366,8 +367,8 @@ pub fn own_origins(addr: &SocketAddr) -> Vec<String> {
 /// name, which it also puts in `Host` — so comparing the two would admit
 /// it. An address literal equal to the address this connection arrived
 /// on cannot be rebound to. The cost is that a host name for the printer
-/// (`printer.local`) is not known here and needs `--cors`, exactly as
-/// the daemon needs `--allow-origin` for it.
+/// (`printer.local`) is not known here and needs `--cors`, as the
+/// daemon's loopback port without a token needs `--allow-origin` for it.
 pub fn is_own_origin(origin: &str, own: &[String]) -> bool {
     let origin = origin.trim().trim_end_matches('/');
     !origin.is_empty()
@@ -704,8 +705,8 @@ mod tests {
             "http://127.0.0.1:7125",
             "an IPv4-mapped address is its IPv4 self"
         );
-        // A page the user reached by name still needs --cors, as the
-        // daemon's own door needs --allow-origin for it.
+        // A page the user reached by name still needs --cors (the
+        // daemon allows it where a login is needed, K-938).
         let named = Options {
             cors: vec!["http://printer.local:7125".into()],
             ..Options::default()

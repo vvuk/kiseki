@@ -492,7 +492,7 @@ structure.
   missing or failing API never disables it, and a click then sends
   nothing and says so ("Not sent: not connected"), never re-sent later
   (until then: enabled whenever the link was open, disabled otherwise).
-  Its title says why when disabled ("Log in to use the emergency stop",
+  Its title says why when disabled ("Connect to use the emergency stop",
   "A recording: there is no printer to stop"). The shell's connection opens unless a login is
   known to be needed, without waiting for `/api/auth` (which may fail
   while the socket works), as the pages' own do.

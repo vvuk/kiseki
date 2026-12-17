@@ -536,11 +536,27 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   no lock with the machine): logged, feed off, printing continues (user,
   2026-11-30, 2026-12-01, 2026-12-11).
 - Remote access assumes a trusted intranet: no TLS; the Unix socket by
-  file mode, never a token; a non-loopback bind only on purpose and then
-  with a token (named tokens in a file) or the password, loopback may; a
-  WebSocket `Origin` check. `--disable-web-auth` drops these for a
-  non-loopback bind on request (user, 2026-11-30, 2026-12-06; K-716,
-  K-759).
+  file mode, never a token; a non-loopback bind always with a token
+  (named tokens in a file) or the password, loopback may.
+  `--disable-web-auth` drops these for a non-loopback bind on request,
+  and keeps the default bind on loopback (`127.0.0.1:8780`): the network
+  is opened without a login only by an explicit `--listen` (user,
+  2026-11-30, 2026-12-06; K-716, K-759, K-938).
+- `ks-printer serve` alone is reachable from the LAN: the TCP port
+  listens on `0.0.0.0:8780` by default, behind the password (default
+  `kiseki`) or a token. A port that requires a token or password allows
+  every browser `Origin` unless `--allow-origin` restricts it to those
+  origins and the daemon's own addresses. Replaces "a non-loopback bind
+  only on purpose" (user, 2026-12-16; K-938). The user accepts the risk
+  this leaves (2026-12-16): a page reaching the daemon by DNS rebinding
+  is same-origin with itself and can log in with the password, so while
+  the default password is in use any site opened in a browser on the
+  LAN can drive the printer; a page of another service on the printer's
+  host (other port) is same-site and can ride the browser's cookie. No
+  `Host` check; the remedies are your own password and `--allow-origin`.
+  A loopback port without a token keeps the `Origin` check (else any
+  site in a local browser could drive the printer): an implementation
+  safety rule of K-938, not a user decision.
 - A password is accepted everywhere a token is: set in the printer config,
   on by default with the password `kiseki`, can be turned off (tokens
   only). Clients send hex(SHA-256(`kiseki-password:` + password)), which

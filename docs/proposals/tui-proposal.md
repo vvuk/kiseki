@@ -1124,7 +1124,9 @@ Stage 2's fix rounds (as built, section 13 "As built: stage 2"):
 
 - The Monitor tab's feed is TCP while the session is the Unix socket.
   On a daemon started with `--no-listen` the tab says the feed needs the
-  TCP port; on a non-loopback `--listen` it gets `401` and says
+  TCP port; on a non-loopback `--listen` (the default since K-938; `ks
+  monitor` then sends the default password when given no token) it gets
+  `401` and says
   "the daemon needs an API token: start ks-tui with --token TOKEN|PASSWORD (or KISEKI_TOKEN)"
   (the text `monitor_cmd::why` has). The rest of the TUI works in both.
   Serving the feed over the Unix socket would remove both cases; not

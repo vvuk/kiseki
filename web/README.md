@@ -817,12 +817,14 @@ Node.
 ```sh
 # A daemon on the simulator: every page's data source. `/api/` and
 # `/monitor/` (the Monitor page's feed) are proxied to it
-# (KISEKI_DAEMON=http://host:port to point elsewhere); the daemon checks
-# the WebSockets' Origin, so the dev server's must be allowed. With
-# `--require-token` the page shows its login form (src/lib/Login.svelte;
-# the password, "kiseki" unless the config sets one, or a token; a password
-# is hashed in the page by src/lib/credential.ts, its own chunk).
-cargo run -p kiseki-printer -- serve --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --socket /tmp/k-dev.sock --allow-origin http://localhost:5173
+# (KISEKI_DAEMON=http://host:port to point elsewhere). On loopback
+# (`--listen 127.0.0.1`) the daemon needs no token and checks the
+# WebSockets' Origin, so the dev server's must be allowed. Without
+# `--listen` (every address, the default) or with `--require-token` the
+# page shows its login form (src/lib/Login.svelte; the password, "kiseki"
+# unless the config sets one, or a token; a password is hashed in the page
+# by src/lib/credential.ts, its own chunk) and every origin is allowed.
+cargo run -p kiseki-printer -- serve --config configs/printers/ender3-skr-mini-test-fixture.kdl --sim --socket /tmp/k-dev.sock --listen 127.0.0.1 --allow-origin http://localhost:5173
 # The dev server with hot reload
 cd web && npm run dev
 ```

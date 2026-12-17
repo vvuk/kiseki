@@ -275,8 +275,10 @@ fn websocket_checks_the_origin() {
 }
 
 /// A daemon bound to every address serves its own page through whichever
-/// address the browser used, and still refuses every other origin (with a
-/// valid token: a wildcard bind needs one).
+/// address the browser used, and with `--allow-origin` given (this rig
+/// allows the Vite dev server) still refuses every other origin, even with
+/// a valid token (a wildcard bind needs one; without `--allow-origin` it
+/// would allow every origin, K-938).
 #[test]
 fn a_wildcard_bind_accepts_the_origin_of_the_address_reached() {
     let data = std::env::temp_dir().join(format!("kiseki-wild-{}", std::process::id()));

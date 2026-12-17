@@ -56,12 +56,24 @@ fn start(
     tokens: Option<Arc<Tokens>>,
     require: bool,
 ) -> std::io::Result<Server> {
+    start_allowing(d, base, tcp, tokens, require, &[])
+}
+
+/// [`start`] with `--allow-origin` values.
+fn start_allowing(
+    d: &Daemon,
+    base: &Path,
+    tcp: &str,
+    tokens: Option<Arc<Tokens>>,
+    require: bool,
+    allow: &[&str],
+) -> std::io::Result<Server> {
     server::start(
         &d.handle(),
         ServerOptions {
             unix: Some(base.join("api.sock")),
             tcp: Some(tcp.into()),
-            allow_origins: Vec::new(),
+            allow_origins: allow.iter().map(|o| o.to_string()).collect(),
             static_dir: None,
             tokens,
             require_token: require,
@@ -274,13 +286,21 @@ fn without_a_token_only_the_web_app_and_the_auth_paths_answer() {
         ),
     );
     assert_eq!(code, 201, "{body}");
-    // A valid token does not lift the Origin rule.
+    // A port with a token allows every origin (K-938): the token is what
+    // protects it; without one a foreign page still gets nothing.
     assert_eq!(
         ws_status(ws(
             addr,
-            &[bearer(&token), ("Origin", "http://evil.example".into())]
+            &[
+                bearer(&token),
+                ("Origin", "http://printer.local:8780".into())
+            ]
         )),
-        403
+        101
+    );
+    assert_eq!(
+        ws_status(ws(addr, &[("Origin", "http://evil.example".into())])),
+        401
     );
     // The Unix socket needs nothing.
     let ev = events(&b.join("api.sock"));
@@ -295,8 +315,9 @@ fn without_a_token_only_the_web_app_and_the_auth_paths_answer() {
 }
 
 /// A browser logs in once: the cookie (`HttpOnly`, `SameSite=Strict`, no
-/// `Secure`) opens the WebSocket; logout clears it; the Origin rule holds
-/// for the login itself.
+/// `Secure`; a cross-site page cannot ride it now that a port with a token
+/// allows every origin, K-938) opens the WebSocket; logout clears it. The
+/// login itself is open to every origin, as the port is.
 #[test]
 fn login_sets_a_cookie_that_opens_the_socket() {
     let b = base("login");
@@ -321,8 +342,9 @@ fn login_sets_a_cookie_that_opens_the_socket() {
     let (code, _, _) = login("not json", &own);
     assert_eq!(code, 400);
     let good = format!(r#"{{"token":"{token}"}}"#);
-    let (code, _, _) = login(&good, "http://evil.example");
-    assert_eq!(code, 403, "the Origin rule applies to the login");
+    // A page the daemon is reached by under a host name logs in.
+    let (code, _, _) = login(&good, "http://printer.local:8780");
+    assert_eq!(code, 204, "every origin may log in on a port with a token");
     // A body announced larger than a login: refused before it is read.
     let (code, _, _) = http(
         addr,
@@ -378,6 +400,51 @@ fn login_sets_a_cookie_that_opens_the_socket() {
         "{ev:#?}"
     );
     assert!(ev.iter().all(|m| !m.contains(&token[..16])), "{ev:#?}");
+    drop(srv);
+    d.shutdown();
+    std::fs::remove_dir_all(&b).unwrap();
+}
+
+/// K-938: `--allow-origin` on a port with a token restricts the origins
+/// to those and the daemon's own addresses, the login included; a valid
+/// token does not lift that rule.
+#[test]
+fn allow_origin_restricts_a_port_with_a_token() {
+    let b = base("restrict");
+    let d = daemon(&b);
+    let file = auth::token_file(&b);
+    let token = auth::add(&file, "desk").unwrap();
+    let srv = start_allowing(
+        &d,
+        &b,
+        "0.0.0.0:0",
+        Some(Tokens::open(&file)),
+        false,
+        &["http://printer.local:8780"],
+    )
+    .unwrap();
+    assert!(srv.token_required());
+    let addr: SocketAddr = format!("127.0.0.1:{}", srv.tcp_addr().unwrap().port())
+        .parse()
+        .unwrap();
+    let own = format!("http://127.0.0.1:{}", addr.port());
+    for (o, want) in [
+        ("http://printer.local:8780", 101),
+        (own.as_str(), 101),
+        ("http://evil.example", 403),
+    ] {
+        let st = ws_status(ws(addr, &[bearer(&token), ("Origin", o.into())]));
+        assert_eq!(st, want, "{o}");
+    }
+    let good = format!(r#"{{"token":"{token}"}}"#);
+    let (code, _, _) = http(
+        addr,
+        &format!(
+            "POST /api/login HTTP/1.1\r\nHost: x\r\nOrigin: http://evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{good}",
+            good.len()
+        ),
+    );
+    assert_eq!(code, 403, "the Origin rule applies to the login");
     drop(srv);
     d.shutdown();
     std::fs::remove_dir_all(&b).unwrap();
@@ -824,9 +891,11 @@ fn the_token_verbs_of_the_binary() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert_ne!(o.status.code(), Some(0));
     assert!(
-        err.contains("an API token is required here")
+        err.contains("an API token or password is required here")
             && err.contains("password is off")
-            && err.contains("token add --config CONFIG NAME"),
+            && err.contains("token add --config CONFIG NAME")
+            // K-938: the third way out, on an address others can reach.
+            && err.contains("--listen 127.0.0.1"),
         "{err}"
     );
     assert!(err.contains(old.to_str().unwrap()), "{err}");

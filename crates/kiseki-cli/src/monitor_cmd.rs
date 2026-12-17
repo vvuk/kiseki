@@ -5,10 +5,10 @@
 //! `ks monitor`:
 //! the monitor's terminal UI, a one-line-per-second summary (`--plain`)
 //! and recording (`--record FILE[.gz]`), all over the daemon's TCP port at
-//! `/monitor/ws` (`ks-printer replay` serves the same path). The daemon
-//! needs no token on a loopback port; where it does, `--token T` (or
-//! `$KISEKI_TOKEN`; a password is hashed first) goes as
-//! `Authorization: Bearer`.
+//! `/monitor/ws` (`ks-printer replay` serves the same path). `--token T`
+//! (else `$KISEKI_TOKEN`, else the default password; a password is hashed
+//! first; an empty value sends none) goes as `Authorization: Bearer`: the
+//! daemon listens on every address by default and wants one (K-938).
 //!
 //! One thread reads the WebSocket, reconnecting every second while the
 //! daemon is away, and sends [`Msg`]s on a channel; the UI or the plain
@@ -96,10 +96,35 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Read timeout while connected (how often the reader looks at `stop`).
 const READ_POLL: Duration = Duration::from_millis(250);
 
-/// Why a connection attempt failed, for the status line.
-fn why(e: &tungstenite::Error) -> String {
+/// The wait before another attempt after a `401`: a refused credential
+/// does not become right by itself, and every refusal takes a turn of the
+/// daemon's login throttle (about one a second, shared by every client),
+/// so a forgotten `ks monitor` must not keep it drained.
+const AFTER_401: Duration = Duration::from_secs(30);
+
+/// A failed connection attempt: what to show, and whether it was a `401`.
+struct Failed {
+    msg: String,
+    unauthorized: bool,
+}
+
+impl From<String> for Failed {
+    fn from(msg: String) -> Self {
+        Failed {
+            msg,
+            unauthorized: false,
+        }
+    }
+}
+
+/// Why a connection attempt failed, for the status line; `token` is the
+/// credential sent.
+fn why(e: &tungstenite::Error, token: Option<&str>) -> String {
     match e {
         tungstenite::Error::Http(r) => match r.status().as_u16() {
+            401 if token.is_some_and(kiseki_api::is_default_credential) => {
+                format!("{} (--token, or KISEKI_TOKEN)", kiseki_api::DEFAULT_REFUSED)
+            }
             401 => {
                 "401: the daemon needs an API token or password (--token, or KISEKI_TOKEN)".into()
             }
@@ -119,7 +144,7 @@ fn connect(
     t: &Target,
     token: Option<&str>,
     query: &str,
-) -> Result<tungstenite::WebSocket<TcpStream>, String> {
+) -> Result<tungstenite::WebSocket<TcpStream>, Failed> {
     use std::net::ToSocketAddrs;
     let mut last = "no address".to_string();
     let mut stream = None;
@@ -149,8 +174,11 @@ fn connect(
         req.headers_mut().insert("Authorization", v);
     }
     let (ws, _) = tungstenite::client(req, s).map_err(|e| match e {
-        tungstenite::HandshakeError::Failure(e) => why(&e),
-        tungstenite::HandshakeError::Interrupted(_) => "handshake timed out".into(),
+        tungstenite::HandshakeError::Failure(e) => Failed {
+            msg: why(&e, token),
+            unauthorized: matches!(&e, tungstenite::Error::Http(r) if r.status().as_u16() == 401),
+        },
+        tungstenite::HandshakeError::Interrupted(_) => "handshake timed out".to_string().into(),
     })?;
     ws.get_ref()
         .set_read_timeout(Some(READ_POLL))
@@ -185,12 +213,20 @@ pub fn spawn_reader(
                 let mut ws = match connect(&target, token.as_deref(), &query) {
                     Ok(w) => w,
                     Err(e) => {
-                        let m = format!("waiting for {target} ({e})");
+                        let m = format!("waiting for {target} ({})", e.msg);
                         if said.as_deref() != Some(&m) {
                             let _ = tx.send(Msg::Status(m.clone()));
                             said = Some(m);
                         }
-                        std::thread::sleep(Duration::from_secs(1));
+                        let wait = if e.unauthorized {
+                            AFTER_401
+                        } else {
+                            Duration::from_secs(1)
+                        };
+                        let until = std::time::Instant::now() + wait;
+                        while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < until {
+                            std::thread::sleep(READ_POLL);
+                        }
                         continue;
                     }
                 };
@@ -316,7 +352,7 @@ fn apply(m: Msg, app: &mut App, target: &Target) {
 pub fn main(o: &crate::cli::MonitorArgs) -> Res<u8> {
     let url = Target::parse(&o.url).map_err(Fail::usage)?;
     // A password is hashed; a token passes unchanged.
-    let token = kiseki_api::credential_from_env(o.token.as_deref());
+    let token = kiseki_api::credential_or_default_from_env(o.token.as_deref());
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stop = stop.clone();
@@ -662,6 +698,64 @@ mod tests {
             m,
             Msg::Record(Record::BacklogEnd, _)
         )));
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap();
+        done.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(&addr);
+        j.join().unwrap();
+    }
+
+    /// K-938: the default password refused (a daemon with its own) is said
+    /// so, and is not retried every second: each refusal takes a turn of
+    /// the daemon's login throttle.
+    #[test]
+    fn a_refused_default_password_is_explained_and_not_retried_at_once() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::AtomicUsize;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let tries = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(AtomicBool::new(false));
+        let (t, d) = (tries.clone(), done.clone());
+        let j = std::thread::spawn(move || {
+            for s in l.incoming() {
+                if d.load(Ordering::SeqCst) {
+                    return;
+                }
+                let mut s = s.unwrap();
+                t.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let (tx, rx) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let default = kiseki_api::password_credential(kiseki_api::DEFAULT_PASSWORD);
+        let h = spawn_reader(
+            Target::parse(&addr).unwrap(),
+            Some(default),
+            String::new(),
+            tx,
+            None,
+            stop.clone(),
+        )
+        .unwrap();
+        let mut said = None;
+        for _ in 0..40 {
+            if let Ok(Msg::Status(s)) = rx.recv_timeout(Duration::from_millis(250)) {
+                said = Some(s);
+                break;
+            }
+        }
+        let said = said.expect("a status line");
+        assert!(
+            said.contains("401") && said.contains("default password") && said.contains("--token"),
+            "{said}"
+        );
+        // A retry every second would have tried again by now.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(tries.load(Ordering::SeqCst), 1);
         stop.store(true, Ordering::SeqCst);
         h.join().unwrap();
         done.store(true, Ordering::SeqCst);

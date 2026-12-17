@@ -44,24 +44,32 @@
 //!   `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600; required when
 //!   `XDG_RUNTIME_DIR` is not set).
 //! * `--listen ADDR[:PORT]` (a bare IP uses 8780): the WebSocket (`/api/ws`) and the web app
-//!   (default `127.0.0.1:8780`). Any process of any local user can open
-//!   the loopback port (`--no-listen`: the owner-only socket alone). An
-//!   address that is not loopback is reachable from the network: every
-//!   `/api/` request there needs an API token, and the daemon refuses to
-//!   start without one.
-//! * `--require-token`: the same on a loopback port (behind a local proxy).
-//! * `--disable-web-auth`: no token and no Origin check on any
-//!   address (the listen address stays the default; `--listen 0.0.0.0`
-//!   opens the port); anyone who can reach the port, or any page a
-//!   browser on the network opens, controls the printer.
+//!   (default `0.0.0.0:8780`, every address of the host: user decision
+//!   2026-12-16, K-938). An address that is not loopback is reachable
+//!   from the network: every `/api/` request there needs an API token or
+//!   the password (default "kiseki", K-920), and the daemon refuses to
+//!   start without one (`machine { password #false }` and no token: add a
+//!   token, set a password, or `--listen 127.0.0.1`). Such a port allows
+//!   every browser `Origin` unless `--allow-origin` restricts it. Any
+//!   process of any local user can open a loopback port, which needs no
+//!   token and keeps the Origin rule (`--no-listen`: the owner-only
+//!   socket alone).
+//! * `--require-token`: a token on a loopback port too (behind a local
+//!   proxy); every origin is then allowed as on any port with a token.
+//! * `--disable-web-auth`: no token and no Origin check on any address;
+//!   the default listen address is then `127.0.0.1:8780` (loopback), and
+//!   `--listen 0.0.0.0` opens the network on purpose. Anyone who can reach
+//!   the port, or any page a browser that reaches it opens, controls the
+//!   printer.
 //! * `token add NAME | list | remove NAME`: the token file
 //!   `<data>/state/<printer>/tokens` (mode 0600), whether or not the daemon runs; `add`
 //!   prints the new token once. A running daemon reads the file again
 //!   within a second (or at SIGHUP) and closes the connections of a
 //!   removed token.
-//! * `--allow-origin ORIGIN`: a further origin a browser page may connect
-//!   from (the Vite dev server: `http://localhost:5173`; a host name the
-//!   daemon is reached by).
+//! * `--allow-origin ORIGIN`: on a port with a token, restricts the
+//!   origins a browser page may connect from to these and the daemon's
+//!   own addresses; on a loopback port without a token, a further origin
+//!   beside them (the Vite dev server: `http://localhost:5173`).
 //! * Telemetry (`docs/monitor.md`): on by default in the daemon. The
 //!   sampler feeds the monitor's feed in this process, served on the TCP
 //!   port at `/monitor/ws` and `/monitor/history` under the same token
@@ -557,7 +565,10 @@ fn daemon(config: PathBuf, d: cli::ServeArgs) -> Result<Opts, String> {
     o.listen = match (a.listen, a.no_listen) {
         (_, true) => None,
         (Some(l), false) => Some(kiseki_api::listen_addr(&l, kiseki_api::DEFAULT_PORT)),
-        (None, false) => Some(kiseki_api::DEFAULT_ADDR.into()),
+        // Without auth the port stays on loopback unless `--listen` opens
+        // it: opening the network without a login is an explicit choice.
+        (None, false) if a.disable_token => Some(kiseki_api::DEFAULT_ADDR.into()),
+        (None, false) => Some(kiseki_api::DEFAULT_LISTEN.into()),
     };
     o.allow_origins = a.allow_origins;
     o.require_token = a.require_token;
@@ -817,9 +828,16 @@ fn run(o: Opts) -> Result<i32, String> {
         && !o.disable_token
         && token_required(l, o.require_token)
     {
-        tokens
-            .usable()
-            .map_err(|e| format!("--listen {l}: an API token is required here: {e}"))?;
+        tokens.usable().map_err(|e| {
+            // An address others can reach (the default 0.0.0.0 among
+            // them): listening on loopback alone is the third way out.
+            let loopback = if token_required(l, false) {
+                ", or listen on this machine only with --listen 127.0.0.1"
+            } else {
+                ""
+            };
+            format!("listen on {l}: an API token or password is required here: {e}{loopback}")
+        })?;
     }
 
     // The creator of a virtual world is one of its participants: this
@@ -1301,7 +1319,11 @@ fn run(o: Opts) -> Result<i32, String> {
                 ))
             );
         }
-        if server::is_exposed(&a) {
+        // Only where the Origin rule holds on an address others reach:
+        // `--allow-origin` restricted a port that every origin could use.
+        if server::is_exposed(&a)
+            && !server::any_origin(srv.token_required(), o.disable_token, &o.allow_origins)
+        {
             errln!(
                 "{}",
                 kiseki_term::notice(format!(
@@ -2445,12 +2467,14 @@ mod tests {
     #[test]
     fn disable_web_auth() {
         let l = |a: &str| p(a).ok().map(|o| (o.disable_token, o.listen));
-        // The listen address is the default unless given; a bare IP gets
+        // Without auth the default listen address stays loopback: the
+        // network is opened only by an explicit --listen. A bare IP gets
         // the default port.
         assert_eq!(
             l("serve --config c.kdl --socket /s --disable-web-auth"),
             Some((true, Some(kiseki_api::DEFAULT_ADDR.into())))
         );
+        assert!(!token_required(kiseki_api::DEFAULT_ADDR, false));
         assert_eq!(
             l("serve --config c.kdl --socket /s --disable-web-auth --listen 0.0.0.0"),
             Some((true, Some("0.0.0.0:8780".into())))
@@ -2471,6 +2495,14 @@ mod tests {
         );
         assert_eq!(
             l("serve --config c.kdl --socket /s"),
+            Some((false, Some(kiseki_api::DEFAULT_LISTEN.into())))
+        );
+        // K-938: the default is every address of the host, which needs a
+        // token or password; `--listen 127.0.0.1` keeps it local.
+        assert_eq!(kiseki_api::DEFAULT_LISTEN, "0.0.0.0:8780");
+        assert!(token_required(kiseki_api::DEFAULT_LISTEN, false));
+        assert_eq!(
+            l("serve --config c.kdl --socket /s --listen 127.0.0.1"),
             Some((false, Some(kiseki_api::DEFAULT_ADDR.into())))
         );
         assert_eq!(

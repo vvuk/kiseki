@@ -152,7 +152,7 @@ error. The whole file is one request; a file over the daemon's request limit is 
         /// The daemon's TCP address.
         #[arg(long, value_name = "ADDR:PORT", default_value = kiseki_api::DEFAULT_ADDR)]
         http: String,
-        /// The API token or password (a port that needs one; default: $KISEKI_TOKEN).
+        /// The API token or password (default: $KISEKI_TOKEN, else the default password "kiseki"; empty: none).
         #[arg(long, value_name = "TOKEN|PASSWORD")]
         token: Option<String>,
     },
@@ -460,7 +460,7 @@ pub struct MonitorArgs {
     /// The daemon (or replay) to watch.
     #[arg(long, value_name = "[ws://]HOST:PORT[/PATH]", default_value = kiseki_api::DEFAULT_ADDR)]
     pub url: String,
-    /// The API token or password (a port that needs one; default: $KISEKI_TOKEN).
+    /// The API token or password (default: $KISEKI_TOKEN, else the default password "kiseki"; empty: none).
     #[arg(long, value_name = "TOKEN|PASSWORD")]
     pub token: Option<String>,
 }

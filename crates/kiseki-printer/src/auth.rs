@@ -50,9 +50,17 @@ pub fn token_file(data: &Path) -> PathBuf {
     data.join(TOKEN_FILE)
 }
 
-/// What to print when a token is required and none is configured.
-pub const NO_TOKENS: &str = "no API tokens and the password is off (`machine { password #false }`): \
-     create a token with `ks-printer token add --config CONFIG NAME`, or set a password";
+/// What to print when a token is required and none is configured; `file`
+/// is the token file, named right after "no API tokens".
+pub fn no_tokens(file: Option<&Path>) -> String {
+    let at = file
+        .map(|f| format!(" in {}", f.display()))
+        .unwrap_or_default();
+    format!(
+        "no API tokens{at} and the password is off (`machine {{ password #false }}`): \
+         create a token with `ks-printer token add --config CONFIG NAME`, or set a password"
+    )
+}
 
 /// The warning when the default password ([`kiseki_api::DEFAULT_PASSWORD`])
 /// opens the port at `addr`. `config_unread`: the printer config did not
@@ -453,7 +461,7 @@ impl Tokens {
     }
 
     /// `Ok` when a password is set or at least one token is usable;
-    /// otherwise what to say (the file's error, or [`NO_TOKENS`]).
+    /// otherwise what to say (the file's error, or [`no_tokens`]).
     pub fn usable(&self) -> Result<(), String> {
         let s = self.snap();
         if s.password.is_some() {
@@ -461,7 +469,7 @@ impl Tokens {
         }
         match (&s.error, s.entries.len()) {
             (Some(e), _) => Err(e.clone()),
-            (None, 0) => Err(format!("{NO_TOKENS} ({})", self.path.display())),
+            (None, 0) => Err(no_tokens(Some(&self.path))),
             _ => Ok(()),
         }
     }

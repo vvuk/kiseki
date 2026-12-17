@@ -1661,7 +1661,8 @@ pub const UPLOAD_CONNECT: Duration = Duration::from_secs(5);
 
 /// `upload LOCAL [NAME] [--http ADDR:PORT] [--token T]`: one `PUT
 /// /api/files/NAME`, with `Authorization: Bearer` when a token or
-/// password is given (`--token`, else `$KISEKI_TOKEN`; a password is
+/// password is given (`--token`, else `$KISEKI_TOKEN`, else the default
+/// password: [`kiseki_api::credential_or_default_from_env`]; a password is
 /// hashed: [`kiseki_api::credential`]); a leading `~` of LOCAL is the
 /// home directory. `tick` runs at least every [`TICK`] while the request
 /// waits (the console's watcher: its keys and screen); only the name
@@ -1762,7 +1763,11 @@ pub fn upload_progress(
 ) -> Res<UploadResult> {
     use std::io::Read;
     use std::net::ToSocketAddrs as _;
-    let auth = kiseki_api::credential_from_env(token)
+    let cred = kiseki_api::credential_or_default_from_env(token);
+    let sent_default = cred
+        .as_deref()
+        .is_some_and(kiseki_api::is_default_credential);
+    let auth = cred
         .map(|c| format!("Authorization: Bearer {c}\r\n"))
         .unwrap_or_default();
     let name = match name {
@@ -1869,6 +1874,13 @@ pub fn upload_progress(
             if u.replaced { ", replaced" } else { "" }
         )?;
         return Ok(u);
+    }
+    if sent_default && text.split_whitespace().nth(1) == Some("401") {
+        return Err(format!(
+            "upload: {} (--token, or KISEKI_TOKEN)",
+            kiseki_api::DEFAULT_REFUSED
+        )
+        .into());
     }
     match serde_json::from_str::<ApiError>(body) {
         Ok(e) => Err(e.into()),

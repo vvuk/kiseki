@@ -348,6 +348,17 @@ impl Files {
                 RpcError::internal(format!("the daemon's answer did not parse: {e}"))
             });
         }
+        if status == 401
+            && self
+                .token
+                .as_deref()
+                .is_some_and(kiseki_api::is_default_credential)
+        {
+            return Err(RpcError::unauthorized(format!(
+                "{} (--daemon-token, or KISEKI_TOKEN)",
+                kiseki_api::DEFAULT_REFUSED
+            )));
+        }
         if let Ok(e) = serde_json::from_str::<kiseki_api::ApiError>(body) {
             return Err(crate::link::from_api(&e));
         }

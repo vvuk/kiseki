@@ -64,8 +64,9 @@ ks status
 ks console                 # type G-code and commands; `quit` or Ctrl-D leaves
 ```
 
-and open `http://127.0.0.1:8780/` in a browser on the same computer for
-the web pages. The release ships no test G-code: to print, take a file
+and open `http://127.0.0.1:8780/` in a browser on the same computer, or
+`http://<this computer>:8780/` from another one, for the web pages (the
+password is `kiseki` until you set your own). The release ships no test G-code: to print, take a file
 from your slicer (for a 235 mm bed) and `ks upload part.gcode` then
 `ks print part.gcode` (the daemon runs at real speed, so this takes as
 long as on a printer; `serve --sim-pace 20` runs 20 times faster), or run
@@ -146,18 +147,16 @@ has more.
    Lingering keeps the user service running after you log out (else a
    print stops with your ssh session) and starts it at boot. Its messages:
    `journalctl --user -u kiseki -f`. The web pages are at
-   `http://127.0.0.1:8780/` on the printer's computer. The daemon listens
-   on loopback only; to reach it from another machine use `ssh -L
-   8780:127.0.0.1:8780 <printer-host>`, or open it to the network: add
-   `--listen 0.0.0.0` to `ExecStart` in
-   `~/.config/systemd/user/kiseki.service`, make an API token
-   (`ks-printer token add laptop`), then `systemctl --user daemon-reload`
-   and restart the service
+   `http://<printer-host>:8780/` from any computer on the network: enter
+   the password, `kiseki` until you set your own
+   (`machine { password "..." }` in the printer config; the daemon warns
+   until you do). To keep the daemon on the printer's computer only, add
+   `--listen 127.0.0.1` to `ExecStart` in
+   `~/.config/systemd/user/kiseki.service`, then `systemctl --user
+   daemon-reload` and restart the service
    ([Access](docs/user/06-running-kiseki.md#access)).
 7. **Calibrate and print**: calibrate the eddy probe if the printer has
-   one, home, then upload and print a file (with a token-protected port,
-   upload through the web page or `curl`; `ks upload` cannot send a
-   token yet)
+   one, home, then upload and print a file
    ([Calibrating the eddy probe](docs/user/06-running-kiseki.md#calibrating-the-eddy-probe),
    [Homing](docs/user/06-running-kiseki.md#homing),
    [Printing](docs/user/06-running-kiseki.md#printing)).

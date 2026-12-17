@@ -243,9 +243,9 @@ fn exchange_or_refused(
             format!("{p}: not reachable: {last} (is the printer on, and its name right?)")
         } else {
             format!(
-                "{p}: {last} (is the daemon running with a TCP port, `ks-printer serve --listen \
-             0.0.0.0:8780` (an address that is not loopback needs an API token)? a daemon bound to \
-             loopback only: ssh -L {port}:localhost:{port} <printer> and \
+                "{p}: {last} (is the daemon running with a TCP port (`ks-printer serve` listens on \
+             0.0.0.0:8780 unless given `--no-listen` or `--listen`)? a daemon started with \
+             `--listen 127.0.0.1`: ssh -L {port}:localhost:{port} <printer> and \
              --printer http://localhost:{port})",
                 port = p.addr.rsplit(':').next().unwrap_or("8780")
             )
@@ -1054,7 +1054,7 @@ mod tests {
         let p = Printer::parse(&format!("http://127.0.0.1:{port}")).unwrap();
         let e = fetch_request(&p, None).unwrap_err();
         assert!(
-            e.contains("`ks-printer serve --listen 0.0.0.0:8780`"),
+            e.contains("`ks-printer serve` listens on 0.0.0.0:8780"),
             "{e}"
         );
         assert!(!e.contains("--tcp"), "{e}");
