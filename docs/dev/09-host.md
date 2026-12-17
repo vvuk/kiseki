@@ -600,7 +600,13 @@ If the config does not load at start, the daemon stays up in the state
 ### Reloading the config
 
 `config.reload`, or SIGHUP, runs on the command thread. It is refused
-while a job prints or is paused.
+while a job prints or is paused. One asked for while a bring-up runs
+(`connecting`, often an earlier reload's) queues behind it and reads the
+file once that bring-up ends, so a second SIGHUP is not refused; like
+any queued command, an emergency stop or a shutdown cancels it. While a
+SIGHUP's reload still waits in the queue, further SIGHUPs add nothing
+(it reads the file as it is when it runs), so a burst of signals queues
+one reload.
 
 * An unchanged file does nothing.
 * A file that does not load changes nothing; the errors are answered.

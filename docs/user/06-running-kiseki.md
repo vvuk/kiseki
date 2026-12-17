@@ -538,8 +538,10 @@ program.
   this takes about its host-loss timeout, and with the timeout `off` it
   needs `--force-can-reset` ([Real devices](#real-devices)).
 
-A reload is refused while a print runs or is paused. A change to a
-command-line option needs a restart.
+A reload is refused while a print runs or is paused. A reload asked for
+while the printer is `connecting` waits for the connection to finish
+and then runs; `ks reload` waits with it. A change to a command-line
+option needs a restart.
 
 If the config does not load when `ks-printer` starts, the daemon stays
 up in the state `config-error`, and `ks status` shows the errors. Fix the

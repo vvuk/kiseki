@@ -3629,13 +3629,19 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
             // is refused by the command thread, which looks at the machine.
             // `session.reconnect` also with no device and on a shut-down
             // machine (section 3's table).
-            // `config.reload` also with a config error (section 3's table).
+            // `config.reload` also with a config error (section 3's table),
+            // and while connecting: the bring-up runs on the command thread
+            // (often a reload's own), and the reload queues behind it. A
+            // SIGHUP sent while an earlier reload brings the machine up is
+            // not refused: it runs after the bring-up, unless an emergency
+            // stop, a shutdown or a full queue cancels it as any queued
+            // command (K-951).
             let reconnect = matches!(call, Call::SessionReconnect);
             let reload = matches!(call, Call::ConfigReload);
             let allowed = matches!(summary, Summary::Idle | Summary::Faulted)
                 || ((reconnect || reload)
                     && matches!(summary, Summary::NoDevice | Summary::Shutdown))
-                || (reload && summary == Summary::ConfigError);
+                || (reload && matches!(summary, Summary::ConfigError | Summary::Connecting));
             // A request from a signal has nobody to answer: its refusal is
             // an event.
             let refuse = |e: ApiError| {
@@ -3687,9 +3693,22 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                 )),
                 _ => None,
             };
+            // A signal's reload while another one still waits in the queue
+            // (a SIGHUP burst during a bring-up): that one reads the file as
+            // it is when it runs, so this one adds nothing. Nobody waits
+            // for an answer; API reloads stay one per request.
+            let signal_reload = c == SIGNAL_CLIENT && matches!(call, Call::ConfigReload);
+            let mut coalesced = false;
             let full = {
                 let mut q = s.queue.lock();
                 if eddy_refusal.is_some() {
+                    false
+                } else if signal_reload
+                    && q.items
+                        .iter()
+                        .any(|i| i.client == SIGNAL_CLIENT && matches!(i.call, Call::ConfigReload))
+                {
+                    coalesced = true;
                     false
                 } else if q.items.len() >= QUEUE_BOUND {
                     true
@@ -3735,6 +3754,9 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                     format!("the command queue is full ({QUEUE_BOUND})"),
                 );
                 return refuse(e);
+            }
+            if coalesced {
+                return;
             }
             if c == SIGNAL_CLIENT {
                 s.event(Level::Info, "config reload requested by signal SIGHUP");
@@ -4564,6 +4586,7 @@ impl CommandThread {
         if !retry {
             lock(&s.live).session = Session::Connecting;
             s.kick();
+            s.test_point("bring-up");
         }
         let fail = |e: String| {
             let same = {

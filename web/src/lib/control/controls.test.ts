@@ -4,9 +4,16 @@
 
 import { describe, expect, it } from 'vitest';
 import { SUMMARIES, type MacroInfo, type Summary } from '../api/types';
-import { allOffBlocked, enabled, excludeReasons, fanPercent, jogWhy, liveSummary, macroLine, reasons, stateWhy, type StateSource } from './controls';
+import { allOffBlocked, enabled, excludeReasons, fanPercent, jogWhy, liveSummary, machineReasons, macroLine, reasons, stateWhy, type StateSource } from './controls';
 
 describe('control enable rules', () => {
+  it('enables reload as the daemon takes it, while connecting too', () => {
+    for (const s of ['config-error', 'no-device', 'connecting', 'idle', 'faulted', 'shutdown'] as const) expect(machineReasons(null, s, null, 0).reload).toBeNull();
+    expect(machineReasons(null, 'printing', null, 0).reload).toBe('Not during a job (printing): cancel it first');
+    // Reconnect is still refused while connecting.
+    expect(machineReasons(null, 'connecting', null, 0).reconnect).toBe('Not while connecting');
+  });
+
   it('follow the daemon summary (front-door proposal section 5)', () => {
     const row = (s: Summary | null) => {
       const e = enabled(s);

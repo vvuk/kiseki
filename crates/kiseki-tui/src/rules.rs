@@ -206,11 +206,13 @@ pub fn machine_reasons(
             summary,
             Some(Summary::NoDevice | Summary::Idle | Summary::Faulted | Summary::Shutdown)
         )),
+        // While connecting too: the reload waits for the bring-up, then runs.
         reload: not_job(matches!(
             summary,
             Some(
                 Summary::ConfigError
                     | Summary::NoDevice
+                    | Summary::Connecting
                     | Summary::Idle
                     | Summary::Faulted
                     | Summary::Shutdown
@@ -375,6 +377,9 @@ mod tests {
             machine_reasons(None, Some(Summary::ConfigError), None, 0).reload,
             None
         );
+        let m = machine_reasons(None, Some(Summary::Connecting), None, 0);
+        assert_eq!(m.reload, None);
+        assert_eq!(m.reconnect.as_deref(), Some("Not while connecting"));
         let m = machine_reasons(None, Some(Summary::Printing), Some("job"), 0);
         assert_eq!(
             m.abort.as_deref(),

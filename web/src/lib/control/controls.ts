@@ -270,7 +270,8 @@ export function machineReasons(blocked: string | null, summary: Summary | null, 
   return {
     recover: summary === 'faulted' || summary === 'idle' ? null : `Nothing to recover: the printer is ${s}`,
     reconnect: ['no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') ? null : inJob ? `Not during a job (${s}): cancel it first` : `Not while ${s}`,
-    reload: ['config-error', 'no-device', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') ? null : inJob ? `Not during a job (${s}): cancel it first` : `Not while ${s}`,
+    // While connecting too: the reload waits for the bring-up, then runs.
+    reload: ['config-error', 'no-device', 'connecting', 'idle', 'faulted', 'shutdown'].includes(summary ?? '') ? null : inJob ? `Not during a job (${s}): cancel it first` : `Not while ${s}`,
     abort: inJob ? `Not during a job (${s}): cancel the job, or the emergency stop` : !running ? 'No command is running' : null,
     clear: !machine ? `No machine (${s})` : !pending ? 'No command is waiting' : null,
     skip: !machine ? `No machine (${s})` : null,

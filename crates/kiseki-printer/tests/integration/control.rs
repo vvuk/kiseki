@@ -515,6 +515,99 @@ fn sighup_reload_is_logged() {
     );
 }
 
+/// K-951: a reload asked for while an earlier reload brings the machine up
+/// (`connecting`) is not refused: it queues behind the bring-up and runs
+/// once it ends, from a signal and from the API alike.
+#[test]
+fn a_reload_during_a_reload_s_bring_up_runs_after_it() {
+    let (r, c) = Rig::up(16, &[]);
+    let h = r.handle();
+    h.pause_command_at(Some("bring-up"));
+    r.set_next(Ok(changed()));
+    h.reload_from_signal();
+    let mut polls = 0;
+    while h.command_paused_at() != Some("bring-up") {
+        polls += 1;
+        assert!(polls < 600, "the reload's bring-up did not start");
+        r.sleep(100);
+    }
+    wait(&c, 5, |d| d.summary == Summary::Connecting);
+    // The next config, read only once the bring-up above has ended.
+    r.set_next(Err(vec!["ender3.kdl:3:1: error: late".into()]));
+    h.reload_from_signal();
+    let api = c.send(Call::ConfigReload);
+    r.sleep(200);
+    let ev = all_events(&c);
+    assert!(!ev.iter().any(|e| e.contains("refused")), "{ev:#?}");
+    assert!(!c.answered(api), "the API reload waits for the bring-up");
+    h.pause_command_at(None);
+    let x: ReloadResult = serde_json::from_value(answer(&c, api, 60).unwrap()).unwrap();
+    assert_eq!(x.outcome, ReloadOutcome::Invalid, "{x:?}");
+    wait(&c, 10, |d| {
+        d.summary == Summary::Idle && d.machine.is_some()
+    });
+    let ev = all_events(&c);
+    assert_eq!(
+        ev.iter()
+            .filter(|e| *e == "config reload: a new config applies")
+            .count(),
+        1,
+        "{ev:#?}"
+    );
+    // The signal's reload and the API's, both after the bring-up.
+    assert_eq!(
+        ev.iter()
+            .filter(|e| e.contains("does not load") && e.contains("late"))
+            .count(),
+        2,
+        "{ev:#?}"
+    );
+}
+
+/// K-951 review F1: a SIGHUP burst during a reload's bring-up (a slow
+/// bring-up, a `kill -HUP` loop) queues at most one waiting reload, logs
+/// a handful of events, and the config last written is the one read.
+#[test]
+fn a_sighup_burst_during_a_bring_up_queues_one_reload() {
+    let (r, c) = Rig::up(17, &[]);
+    let h = r.handle();
+    h.pause_command_at(Some("bring-up"));
+    r.set_next(Ok(changed()));
+    h.reload_from_signal();
+    let mut polls = 0;
+    while h.command_paused_at() != Some("bring-up") {
+        polls += 1;
+        assert!(polls < 600, "the reload's bring-up did not start");
+        r.sleep(100);
+    }
+    wait(&c, 5, |d| d.summary == Summary::Connecting);
+    let before = all_events(&c).len();
+    for n in 0..300 {
+        // Each signal follows another edit of the file.
+        r.set_next(Err(vec![format!("ender3.kdl:3:1: error: edit {n}")]));
+        h.reload_from_signal();
+        r.sleep(20);
+        assert!(c.state().unwrap().queue.pending <= 1, "after signal {n}");
+    }
+    let ev = all_events(&c);
+    assert!(ev.len() - before <= 3, "{:#?}", &ev[before..]);
+    assert!(!ev.iter().any(|e| e.contains("refused")), "{ev:#?}");
+    h.pause_command_at(None);
+    wait(&c, 60, |d| {
+        d.summary == Summary::Idle
+            && d.machine.is_some()
+            && d.queue.pending == 0
+            && d.queue.running.is_none()
+    });
+    let ev = all_events(&c);
+    let read: Vec<_> = ev
+        .iter()
+        .filter(|e| e.contains("does not load") && e.contains("error: edit"))
+        .collect();
+    assert_eq!(read.len(), 1, "{ev:#?}");
+    assert!(read[0].contains("error: edit 299"), "{ev:#?}");
+}
+
 // ---- machine.abort ----
 
 fn batch(c: &LocalClient, lines: &[&str]) -> u64 {
