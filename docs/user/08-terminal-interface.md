@@ -95,10 +95,13 @@ pasted), half a character, or the rest of a report being thrown away.
 Such a report is dropped whole after 0.1 s or 64 bytes, at once when
 Ctrl-\ follows it, and the rest of it, if it still comes within 0.1 s
 of being dropped, is thrown away too, so it is never typed as keys. A
-marked paste ends at its end mark, 1 s after it began, or at 1 MiB,
-whichever comes first; what came until then is the pasted text, and
-what comes after is read as typed, so a paste whose end never comes
-cannot hold back the stop for longer than 1 s. Esc followed at once by
+marked paste that has not reached its end mark 1 s after it began, or
+that is longer than 1 MiB, is ignored whole: nothing of it is inserted
+or typed, the Console log says `paste too large or too slow: ignored`,
+and its rest is thrown away up to its end mark (or until nothing has
+come for 0.1 s). Its Enters and keys never act; a Ctrl-\ character in
+that rest is a stop press, so such a paste cannot hold back the stop
+for longer than 1 s. Esc followed at once by
 a paste or a mouse report is the Esc key and then that paste or report.
 A `[` or `O` typed within 0.2 s after Esc is taken as the rest of a key
 cut after its Esc and thrown away with what follows it.

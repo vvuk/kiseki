@@ -658,6 +658,15 @@ impl<B: Backend> App<B> {
         }
     }
 
+    /// What the terminal's decoder found beside the events.
+    fn tty_side(&mut self, x: crate::tty::Side) {
+        match x {
+            crate::tty::Side::PasteIgnored => {
+                self.say(Kind::Error, None, "paste too large or too slow: ignored");
+            }
+        }
+    }
+
     /// A bracketed paste: one line goes into the console line (control
     /// characters left out: a pasted 0x1C is not a stop and not text);
     /// several lines are refused whole and nothing is inserted.
@@ -2202,6 +2211,7 @@ impl<B: Backend> App<B> {
                 ToMain::Chip(n) => self.stop_note(n, Via::Chip),
                 ToMain::Term(e, at) => got = self.handle(e, at),
                 ToMain::Paste(p, _) => self.paste(&p),
+                ToMain::Tty(x) => self.tty_side(x),
                 ToMain::Mouse(m, at) => got = self.mouse(m, at),
                 ToMain::Ended(why) => {
                     // No key and no stop works any more: leave (the

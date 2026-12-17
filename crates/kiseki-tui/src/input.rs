@@ -122,6 +122,9 @@ pub enum ToMain {
     Ended(String),
     /// A mouse event (the mouse is on), with when it was read.
     Mouse(Mouse, Instant),
+    /// What the terminal's decoder found beside the events (an ignored
+    /// paste, answers to queries): never a key, never seen by the stop.
+    Tty(crate::tty::Side),
     /// What the STOP chip's clicks did: armed by a first click, disarmed,
     /// or a stop sent (or NOT sent) by a second click within the window.
     /// The note carries its cause: a stop's answer comes as

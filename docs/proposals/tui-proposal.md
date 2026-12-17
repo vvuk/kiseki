@@ -1345,9 +1345,10 @@ frame's last pass), `mouse.rs` (the hit map, the chip's click),
   invariants, written in its module text and each tested as a property
   over random byte streams: I1, a 0x1C byte outside a marked paste
   within its bound is a stop-key press in every state (`ESC 0x1C` is
-  one press); I2, a paste ends at its end marker, 1 s after its start
-  marker arrived or at 1 MiB, whichever is first, and what comes after
-  is ordinary input; I3, a sequence not recognised, of 64 bytes, or not
+  one press); I2, a paste ends at its end marker; one not ended 1 s
+  after its start marker arrived, or longer than 1 MiB, is ignored
+  whole (one log line) and its rest discarded up to its end marker or
+  a 100 ms gap, a 0x1C in that rest still a stop press; I3, a sequence not recognised, of 64 bytes, or not
   ended 100 ms after its first byte is dropped whole, and its rest is
   discarded while it keeps coming without a 100 ms gap from the drop
   (control bytes in it are still keys), as are a `[` or `O` within
@@ -1550,8 +1551,9 @@ Stage 5 (as built, section 13 "As built: stage 5"):
   crossterm's reader, so that an escape sequence that never ends cannot
   hold back a Ctrl-\ (coordinator's rulings in the last review of stage
   5): 0x1C is a stop press in every state outside a marked paste; a
-  paste ends at its end marker, 1 s after its start or at 1 MiB, and
-  the bytes after that bound are typed; a sequence not recognised, of
+  paste ends at its end marker, and one past 1 s or 1 MiB is ignored
+  with its rest (only its 0x1C bytes after the bound act, as stop
+  presses); a sequence not recognised, of
   64 bytes or not ended in 100 ms is dropped with its rest, never typed
   in pieces. A sequence form of Ctrl-\ cut by a pause over 100 ms is
   lost.

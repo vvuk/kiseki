@@ -21,12 +21,14 @@
 //!   discarded): the pending bytes are dropped and the press is
 //!   delivered. `ESC 0x1C` stays one press (Alt-Ctrl-\), not two.
 //! - **I2. A paste is bounded from its first byte.** A marked paste ends
-//!   at its end marker, or [`PASTE_WAIT`] after its start marker arrived
-//!   (the time of arrival, not moved by later bytes), or at [`PASTE_MAX`]
-//!   bytes, whichever comes first; then the decoder is back in its normal
-//!   state, so a 0x1C after the bound is a stop press even while bytes
-//!   keep coming. What was collected is delivered as a paste (text, never
-//!   keys); the bytes after the bound are ordinary input.
+//!   at its end marker (delivered as a paste: text, never keys). One that
+//!   passes its bound, [`PASTE_WAIT`] after its start marker arrived (the
+//!   time of arrival, not moved by later bytes) or [`PASTE_MAX`] bytes,
+//!   is ignored whole: what was collected is dropped, one
+//!   [`Side::PasteIgnored`] is reported, and its rest is discarded up to
+//!   its end marker or until no byte has come for [`SEQ_WAIT`]. Nothing
+//!   of it is delivered but its 0x1C bytes after the bound, each a stop
+//!   press (I1), so its Enters and panel keys never act.
 //! - **I3. Nothing is typed in pieces.** A sequence the decoder does not
 //!   recognise, one that reaches [`SEQ_MAX`] bytes, or one not ended
 //!   [`SEQ_WAIT`] after its first byte is dropped whole: after dropping
@@ -75,10 +77,11 @@ pub const SEQ_WAIT: Duration = Duration::from_millis(100);
 /// An escape sequence of this many bytes without an end is dropped.
 pub const SEQ_MAX: usize = 64;
 
-/// A bracketed paste ends this long after its start marker arrived.
+/// A bracketed paste not ended this long after its start marker arrived
+/// is ignored.
 pub const PASTE_WAIT: Duration = Duration::from_secs(1);
 
-/// A bracketed paste ends at this many bytes.
+/// A bracketed paste of more than this many bytes is ignored.
 pub const PASTE_MAX: usize = 1 << 20;
 
 const ESC: u8 = 0x1b;
@@ -107,6 +110,24 @@ struct Pasting {
     body: Vec<u8>,
     /// When its start marker arrived.
     start: Instant,
+    /// When its last byte arrived.
+    last: Instant,
+}
+
+/// The rest of a paste past its bound, being discarded (I2).
+struct Discard {
+    /// The last bytes seen (to find the end marker).
+    tail: Vec<u8>,
+    /// When the last byte came.
+    last: Instant,
+}
+
+/// What the decoder reports beside the events: never a key, never seen
+/// by the stop's rules.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Side {
+    /// A marked paste passed its bound and was ignored (I2).
+    PasteIgnored,
 }
 
 /// The rest of a dropped sequence, being discarded (I3).
@@ -128,9 +149,13 @@ pub struct Decoder {
     /// When its first byte came.
     since: Option<Instant>,
     paste: Option<Pasting>,
+    discard: Option<Discard>,
     skip: Option<Skip>,
     /// Units dropped as incomplete or not understood (for tests).
     pub dropped: usize,
+    /// What was found beside the events, oldest first (taken by the
+    /// reader).
+    pub side: Vec<Side>,
 }
 
 impl Decoder {
@@ -181,7 +206,12 @@ impl Decoder {
             && now.saturating_duration_since(p.start) >= PASTE_WAIT
             && let Some(p) = self.paste.take()
         {
-            out.push(paste_event(p.body));
+            self.overflow(p.last);
+        }
+        if let Some(d) = &self.discard
+            && now.saturating_duration_since(d.last) >= SEQ_WAIT
+        {
+            self.discard = None;
         }
         if let Some(s) = &self.skip
             && now.saturating_duration_since(s.last) >= SEQ_WAIT
@@ -216,21 +246,47 @@ impl Decoder {
     fn byte(&mut self, b: u8, now: Instant, out: &mut Vec<Event>) {
         if let Some(p) = &mut self.paste {
             if now.saturating_duration_since(p.start) >= PASTE_WAIT {
-                // Past its bound: the paste ends, this byte is input.
-                if let Some(p) = self.paste.take() {
-                    out.push(paste_event(p.body));
-                }
+                // Past its time bound: ignored, this byte is its rest.
+                let last = p.last;
+                self.paste = None;
+                self.overflow(last);
             } else {
                 p.body.push(b);
+                p.last = now;
                 if p.body.ends_with(PASTE_END) {
                     p.body.truncate(p.body.len() - PASTE_END.len());
-                } else if p.body.len() < PASTE_MAX
-                    || (p.body.len() < PASTE_MAX + PASTE_END.len() && ends_in_marker(&p.body))
+                    if let Some(p) = self.paste.take() {
+                        out.push(paste_event(p.body));
+                    }
+                } else if p.body.len() > PASTE_MAX
+                    && (p.body.len() >= PASTE_MAX + PASTE_END.len() || !ends_in_marker(&p.body))
                 {
-                    return;
+                    // Past its size bound: ignored, this byte was its
+                    // last collected.
+                    self.paste = None;
+                    self.overflow(now);
                 }
-                if let Some(p) = self.paste.take() {
-                    out.push(paste_event(p.body));
+                return;
+            }
+        }
+        if let Some(d) = &mut self.discard {
+            if now.saturating_duration_since(d.last) >= SEQ_WAIT {
+                self.discard = None;
+            } else {
+                // The rest of an ignored paste: only a 0x1C is delivered
+                // (a stop press, I1); its end marker ends it.
+                d.last = now;
+                if b == 0x1c
+                    && let Unit::Event(e) = plain(&[b])
+                {
+                    out.push(e);
+                }
+                d.tail.push(b);
+                if d.tail.len() > PASTE_END.len() {
+                    d.tail.remove(0);
+                }
+                if d.tail == PASTE_END {
+                    self.discard = None;
                 }
                 return;
             }
@@ -361,6 +417,17 @@ impl Decoder {
         self.paste = Some(Pasting {
             body: Vec::new(),
             start: now,
+            last: now,
+        });
+    }
+
+    /// A paste passed its bound, its last byte at `last`: dropped and
+    /// reported; its rest is discarded (I2).
+    fn overflow(&mut self, last: Instant) {
+        self.side.push(Side::PasteIgnored);
+        self.discard = Some(Discard {
+            tail: Vec::new(),
+            last,
         });
     }
 
@@ -779,7 +846,11 @@ pub struct Tty {
     queue: VecDeque<Event>,
     size_of: SizeFn,
     size: Option<(u16, u16)>,
+    sink: Option<SideSink>,
 }
+
+/// Where [`Tty`] hands what the decoder found beside the events.
+pub type SideSink = Box<dyn FnMut(Side) + Send>;
 
 impl Tty {
     /// Start reading the terminal (stdin) on a thread of its own.
@@ -835,7 +906,14 @@ impl Tty {
             queue: VecDeque::new(),
             size_of,
             size,
+            sink: None,
         })
+    }
+
+    /// Hand what the decoder finds beside the events (answers to queries,
+    /// an ignored paste) to `sink`, on the input thread.
+    pub fn set_sink(&mut self, sink: SideSink) {
+        self.sink = Some(sink);
     }
 }
 
@@ -869,6 +947,12 @@ impl crate::input::EventSource for Tty {
             self.queue.extend(self.dec.feed(&bytes, more, at));
         }
         self.queue.extend(self.dec.tick(now));
+        let side = std::mem::take(&mut self.dec.side);
+        if let Some(sink) = &mut self.sink {
+            for x in side {
+                sink(x);
+            }
+        }
         self.queue.pop_front()
     }
 }
@@ -950,39 +1034,119 @@ mod tests {
             e.extend(d.feed(&bytes[cut..], false, t + ms(5)));
             assert_eq!(e, vec![Event::Paste("M104\x1c\x1c S0".into())], "cut {cut}");
         }
-        // A paste whose end never comes ends 1 s after its start marker
-        // came (its 0x1C stay text); what comes after is keys again.
+        // A paste whose end never comes is ignored 1 s after its start
+        // marker came (its 0x1C before that stay text, and are dropped);
+        // after a pause of 100 ms what comes is keys again.
         let mut d = Decoder::new();
         let t = t0();
         assert_eq!(d.feed(b"\x1b[200~ab\x1c", false, t), vec![]);
         assert_eq!(d.feed(b"c", false, t + ms(900)), vec![]);
         assert_eq!(d.deadline(), Some(t + PASTE_WAIT));
         assert_eq!(d.tick(t + PASTE_WAIT - ms(1)), vec![]);
-        assert_eq!(d.tick(t + PASTE_WAIT), vec![Event::Paste("ab\x1cc".into())]);
-        assert_eq!(stops(&d.feed(b"\x1c", false, t + ms(1100))), 1);
-        // A paste ends at PASTE_MAX bytes: delivered, the rest is input.
+        assert_eq!(d.tick(t + PASTE_WAIT), vec![]);
+        assert_eq!(d.side, vec![Side::PasteIgnored]);
+        // Its last byte came at 900 ms: its rest is what comes within
+        // 100 ms of the byte before (a 0x1C there is a stop press).
+        let mut d = Decoder::new();
+        assert_eq!(d.feed(b"\x1b[200~ab\x1c", false, t), vec![]);
+        assert_eq!(d.feed(b"c", false, t + ms(950)), vec![]);
+        assert_eq!(d.tick(t + PASTE_WAIT), vec![]);
+        assert_eq!(stops(&d.feed(b"\x1c", false, t + ms(1010))), 1);
+        assert_eq!(d.feed(b"x\r", false, t + ms(1050)), vec![]);
+        assert_eq!(
+            d.feed(b"q", false, t + ms(1200)),
+            vec![k(KeyCode::Char('q'), KeyModifiers::NONE)]
+        );
+        // A paste of more than PASTE_MAX bytes is ignored: its rest up to
+        // its end marker is discarded (only a 0x1C in it is delivered, a
+        // stop press); what follows the marker is input.
         let mut long = b"\x1b[200~".to_vec();
         long.extend(std::iter::repeat_n(b'x', PASTE_MAX + 100));
+        long.extend(b"\r\x1c\rq");
         long.extend(PASTE_END);
         long.push(0x1c);
-        let e = all(&long);
-        assert_eq!(e.len(), 102);
-        assert!(matches!(&e[0], Event::Paste(p) if p.len() == PASTE_MAX));
-        assert!(
-            e[1..101]
-                .iter()
-                .all(|e| *e == k(KeyCode::Char('x'), KeyModifiers::NONE))
-        );
-        assert_eq!(classify(&e[101]), Some(InEvent::StopKey));
-        // An end marker that straddles the bound still ends it.
-        let mut edge = b"\x1b[200~".to_vec();
-        edge.extend(std::iter::repeat_n(b'x', PASTE_MAX - 2));
-        edge.extend(PASTE_END);
-        let e = all(&edge);
-        assert!(
-            matches!(&e[..], [Event::Paste(p)] if p.len() == PASTE_MAX - 2),
-            "{}",
-            e.len()
+        let mut d = Decoder::new();
+        let e = d.feed(&long, false, t0());
+        assert_eq!(stops(&e), 2, "{}", e.len());
+        assert_eq!(e.len(), 2);
+        assert_eq!(d.side, vec![Side::PasteIgnored]);
+        // Exactly PASTE_MAX bytes, and an end marker that straddles the
+        // bound, are a paste.
+        for n in [PASTE_MAX, PASTE_MAX - 2] {
+            let mut edge = b"\x1b[200~".to_vec();
+            edge.extend(std::iter::repeat_n(b'x', n));
+            edge.extend(PASTE_END);
+            let e = all(&edge);
+            assert!(
+                matches!(&e[..], [Event::Paste(p)] if p.len() == n),
+                "{}",
+                e.len()
+            );
+        }
+    }
+
+    /// I2, the rest of an ignored paste: whatever it holds (Enter, keys,
+    /// sequences, a paste start), in reads under 100 ms apart, nothing is
+    /// delivered but one stop press per 0x1C, until its end marker or a
+    /// pause of 100 ms; the part before the bound is dropped.
+    #[test]
+    fn an_ignored_paste_types_nothing() {
+        let bits: [&[u8]; 10] = [
+            b"\r",
+            b"q",
+            b"\x1c",
+            b"\x1b[A",
+            b"\x1b",
+            b"[",
+            b"y",
+            b"\x1b[200~",
+            b"\x03",
+            b"1",
+        ];
+        let mut stops_seen = 0;
+        for seed in 1..400u64 {
+            let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let mut d = Decoder::new();
+            let t = t0();
+            assert!(d.feed(b"\x1b[200~G28\r", false, t).is_empty());
+            let mut at = 0;
+            // Bytes every 0 to 99 ms, past the 1 s bound.
+            while at < 1500 {
+                at += r.n(100);
+                let mut read = Vec::new();
+                for _ in 0..r.n(4) + 1 {
+                    read.extend(bits[r.n(bits.len() as u64) as usize]);
+                }
+                let e = d.feed(&read, false, t + ms(at));
+                let want = if at >= 1000 {
+                    read.iter().filter(|&&b| b == 0x1c).count()
+                } else {
+                    0
+                };
+                assert_eq!(stops(&e), want, "seed {seed} at {at}: {e:?}");
+                assert_eq!(e.len(), want, "seed {seed} at {at}: {e:?}");
+                stops_seen += want;
+            }
+            assert_eq!(d.side, vec![Side::PasteIgnored], "seed {seed}");
+            // Its end marker ends the discarding.
+            assert!(d.feed(PASTE_END, false, t + ms(at + 10)).is_empty());
+            assert_eq!(
+                d.feed(b"q", false, t + ms(at + 20)),
+                vec![k(KeyCode::Char('q'), KeyModifiers::NONE)]
+            );
+        }
+        assert!(stops_seen > 100, "{stops_seen}");
+        // A pause of 100 ms ends it too.
+        let mut d = Decoder::new();
+        let t = t0();
+        d.feed(b"\x1b[200~a", false, t);
+        for i in 1..=12 {
+            assert!(d.feed(b"\r", false, t + ms(90 * i)).is_empty());
+        }
+        assert!(d.feed(b"\r", false, t + ms(90 * 12 + 99)).is_empty());
+        assert_eq!(
+            d.feed(b"q", false, t + ms(90 * 12 + 199)),
+            vec![k(KeyCode::Char('q'), KeyModifiers::NONE)]
         );
     }
 
@@ -1400,7 +1564,18 @@ mod tests {
                         assert!(p.body.len() < PASTE_MAX + PASTE_END.len());
                     }
                     let pasting = d.paste.is_some();
+                    let discarding = d
+                        .discard
+                        .as_ref()
+                        .is_some_and(|x| now.saturating_duration_since(x.last) < SEQ_WAIT);
                     let e = d.feed(&[b], more || !last, now);
+                    if discarding {
+                        // The rest of an ignored paste: only stop presses.
+                        assert!(
+                            e.iter().all(|e| classify(e) == Some(InEvent::StopKey)),
+                            "seed {seed} at {at}: {e:?}"
+                        );
+                    }
                     if b == 0x1c {
                         let want = usize::from(!pasting);
                         assert_eq!(stops(&e), want, "seed {seed} at {at}: {e:?}");
@@ -1591,10 +1766,8 @@ mod tests {
         assert_eq!(d.dropped, 1);
         let mut d = Decoder::new();
         assert_eq!(d.feed(b"\x1b[200~ab", false, t), vec![]);
-        assert_eq!(
-            d.feed(b"\x1c", false, t + PASTE_WAIT),
-            vec![Event::Paste("ab".into()), ctrl('4')]
-        );
+        assert_eq!(d.feed(b"\x1c", false, t + PASTE_WAIT), vec![ctrl('4')]);
+        assert_eq!(d.side, vec![Side::PasteIgnored]);
     }
 
     /// A unit started afresh (after a byte that could not continue the one

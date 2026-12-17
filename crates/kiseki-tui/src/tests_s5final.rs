@@ -76,8 +76,8 @@ fn fires(reads: &[(u64, &[u8], bool)]) -> (usize, Vec<String>) {
 
 /// Review finding 1 (RV-1): a paste start whose end never comes, then
 /// mouse motion every 100 ms (all-motion tracking) and Ctrl-\ pressed
-/// twice every 0.8 s for 20 s: the paste ends 1 s after its start marker
-/// came, whatever keeps coming, and the stop fires from then on.
+/// twice every 0.8 s for 20 s: the paste is ignored 1 s after its start
+/// marker came, whatever keeps coming, and the stop fires from then on.
 #[test]
 fn an_open_paste_with_a_trickle_does_not_swallow_the_stop() {
     let mut reads: Vec<(u64, Vec<u8>, bool)> = vec![(0, b"\x1b[200~".to_vec(), false)];
@@ -97,13 +97,14 @@ fn an_open_paste_with_a_trickle_does_not_swallow_the_stop() {
     // key; each within 1.5 s of the one before fires).
     assert!(n >= 24, "{n} fired; events: {log:?}");
     assert!(!log.iter().any(|l| l.starts_with("801: Key")), "{log:?}");
-    // The first pair (at 801 and 1000 ms) was paste text.
-    assert!(log.iter().any(|l| l.starts_with("1000: Paste(")), "{log:?}");
+    // The first pair (at 801 and 1000 ms) was paste text, dropped with
+    // the paste: nothing of it is delivered.
+    assert!(!log.iter().any(|l| l.contains("Paste(")), "{log:?}");
 }
 
 /// RV-2: 2 MiB of a paste with no end, in 4 KiB reads 1 ms apart, then
-/// Ctrl-\ twice: the paste ended at 1 MiB, so both presses are the stop
-/// key.
+/// Ctrl-\ twice: the paste was ignored past 1 MiB (nothing of it is
+/// delivered), and both presses are the stop key.
 #[test]
 fn the_paste_bound_at_one_mib_is_an_end() {
     let t = t0();
@@ -123,7 +124,9 @@ fn the_paste_bound_at_one_mib_is_an_end() {
             _ => None,
         })
         .collect();
-    assert_eq!(pastes, vec![crate::tty::PASTE_MAX]);
+    assert_eq!(pastes, Vec::<usize>::new());
+    assert_eq!(evs.len(), 2);
+    assert_eq!(d.side, vec![crate::tty::Side::PasteIgnored]);
 }
 
 /// Review finding 2 (RV-3): Esc and then a bracketed paste in one read:

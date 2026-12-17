@@ -320,8 +320,12 @@ fn real_main() -> Result<u8, Fail> {
     let core = kiseki_tui::input::InputCore::with_mouse(line, eff.mouse, spot);
     // The terminal's bytes, read and decoded by the TUI itself (bounded:
     // an escape sequence that never ends cannot hold back a Ctrl-\).
-    let tty = kiseki_tui::tty::Tty::open(&clock)
+    let mut tty = kiseki_tui::tty::Tty::open(&clock)
         .map_err(|e| Fail::failed(format!("terminal input: {e}")))?;
+    let side = tx.clone();
+    tty.set_sink(Box::new(move |x| {
+        let _ = side.send(kiseki_tui::input::ToMain::Tty(x));
+    }));
     kiseki_tui::input::spawn_with(&clock, Box::new(tty), core, tx)
         .map_err(|e| Fail::failed(format!("input thread: {e}")))?;
     let app = Rc::new(RefCell::new(app));
