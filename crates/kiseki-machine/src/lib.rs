@@ -34,6 +34,7 @@ mod error;
 mod guard;
 mod health;
 mod homing;
+mod idle;
 pub mod kinematics;
 pub mod lookahead;
 mod machine;
@@ -78,6 +79,7 @@ pub use guard::{
     guard_height,
 };
 pub use homing::{Approach, HomingReport};
+pub use idle::BusyHold;
 pub use kiseki_link::owner::Ownership;
 pub use machine::{
     AbortHold, ActionCheck, ActionSet, AdvanceLimits, Calibration, ClearedFault, DeviceStatus,

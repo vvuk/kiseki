@@ -348,6 +348,9 @@ pub fn status_text(printer: &str, d: &StateDoc) -> String {
         if let Some(t) = m.release_in_s {
             let _ = write!(s, "; motors released in {t:.0} s");
         }
+        if let Some(t) = m.idle_release_in_s {
+            let _ = write!(s, "; idle release in {t:.0} s");
+        }
         let _ = writeln!(s);
         let axis = |i: usize| match m.position[i] {
             Some(v) => format!("{v:.3}"),

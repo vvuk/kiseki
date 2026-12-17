@@ -141,6 +141,7 @@ Image sizes and their budgets are in "Size" in
 | print jobs: upload, print, pause, cancel, the job journal | tested | [chapter 9](09-host.md) |
 | console lines during a print | tested | [chapter 9](09-host.md) |
 | config reload | tested | [chapter 9](09-host.md) |
+| idle timeout: motors released, heaters and free fans off (`idle-timeout`) | built | `docs/host-architecture.md` "Idle timeout" |
 | one-shot modes `check`, `run`, `exec` | tested | user guide, [Other commands](../user/10-other-commands.md) |
 | macros | built | user guide, [Macros](../user/12-macros.md) |
 | API object model; macro names from it | tested | `docs/proposals/api-object-model-proposal.md` |

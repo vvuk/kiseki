@@ -253,6 +253,33 @@ fn homing_and_release_clear_the_state() {
     down(m, sim);
 }
 
+/// An idle release (`machine { idle-timeout }`) forgets the retraction
+/// and the hop as `M84` does: the next command starts over.
+#[test]
+fn an_idle_release_clears_the_state_as_m84_does() {
+    let mut cfg = config(Some(settings(0.4)));
+    cfg.machine.idle_timeout = Some(std::time::Duration::from_secs(2));
+    let (m, sim) = up(&cfg, 17, true);
+    let mut it = Interpreter::default();
+    run(
+        &mut it,
+        &m,
+        "G28\nG1 Z5 F600\nG1 X20 Y20 F6000\nG10\nM400\n",
+    );
+    assert!(it.retracted && close(it.hop, 0.4));
+    m.clock().sleep(std::time::Duration::from_millis(2_200));
+    assert!(m.status().idle_released_at.is_some());
+    assert_eq!(m.state(), kiseki_machine::State::Configured);
+    m114(&mut it, &m);
+    assert!(
+        !it.retracted && it.hop == 0.0,
+        "{} {}",
+        it.retracted,
+        it.hop
+    );
+    down(m, sim);
+}
+
 /// A hop over the Z limit is refused after the retract: retracted, no
 /// hop, G11 then only unretracts. A hop with Z unhomed is refused before
 /// anything moves.

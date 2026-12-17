@@ -234,6 +234,13 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - Halt, faults and triggered stops keep the drivers enabled (releasing
   loses position and can drop Z); the host releases them after the machine
   has sat Faulted for `faulted-release-timeout` (2026-11-26).
+- An idle machine is released after the printer config's `idle-timeout`,
+  off by default (user, 2026-12-02). One timeout for everything: motors
+  released, heaters and free fans off. Idle means no command and no job;
+  the clock starts when the last command has finished (nothing moving,
+  no wait running). A paused job is not idle; a heater at its target with
+  nothing running and an open calibration session with nothing taking
+  place are, and the release closes the session (user, 2026-12-16).
 - A homing approach that ends without a trigger and with a motor short of
   its planned end faults the machine (user, 2026-12-02). So does one whose
   sensor device lost its arming (halted or reset from outside) or answered

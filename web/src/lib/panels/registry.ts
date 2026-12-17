@@ -262,7 +262,7 @@ export const PANELS: PanelDef[] = [
     {
       daemon: null,
       config: ["ok", "file", "errors"],
-      machine: ["state", "reason", "release_in_s", "fault_released", "age_s"],
+      machine: ["state", "reason", "release_in_s", "fault_released", "idle_release_in_s", "age_s"],
       toolhead: ["homed"],
       "devices.*": null,
       "steppers.*": null,

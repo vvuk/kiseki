@@ -142,6 +142,10 @@ export interface MachineState {
   position: N[];
   release_in_s: N;
   fault_released: boolean;
+  /** idle-timeout, s; null: off */
+  idle_timeout_s: N;
+  /** s until the idle release; null: not counting */
+  idle_release_in_s: N;
   devices: DeviceState[];
   /** longest machine-lock hold of the session, s (diagnostic) */
   lock_hold_max_s: number;
@@ -929,6 +933,8 @@ export interface MachineObj {
   reason: S;
   release_in_s: N;
   fault_released: boolean | null;
+  idle_timeout_s: N;
+  idle_release_in_s: N;
   age_s: number;
   lock_hold_max_s: N;
   clock_samples: N;

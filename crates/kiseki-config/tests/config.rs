@@ -1267,6 +1267,53 @@ fn machine_settings() {
 }
 
 #[test]
+fn idle_timeout_setting() {
+    // Default: no idle timeout (user decision 2026-12-02).
+    let c = load("idle-default", &[("p.kdl", MIN)]).unwrap();
+    assert_eq!(c.machine.idle_timeout, None);
+    assert!(c.summary().contains("no idle release,"), "{}", c.summary());
+    let c = load(
+        "idle-set",
+        &[("p.kdl", &format!("{MIN}machine {{ idle-timeout 1800; }}\n"))],
+    )
+    .unwrap();
+    assert_eq!(
+        c.machine.idle_timeout,
+        Some(std::time::Duration::from_secs(1800))
+    );
+    assert!(
+        c.summary().contains("idle release after 1800 s"),
+        "{}",
+        c.summary()
+    );
+    let c = load(
+        "idle-off",
+        &[(
+            "p.kdl",
+            &format!("{MIN}machine {{ idle-timeout \"off\"; }}\n"),
+        )],
+    )
+    .unwrap();
+    assert_eq!(c.machine.idle_timeout, None);
+    let e = errors(
+        "idle-bad",
+        &[(
+            "p.kdl",
+            &format!("{MIN}machine {{ idle-timeout 100000; }}\n"),
+        )],
+    );
+    assert!(has(&e, "idle-timeout 100000 s is outside 1 s to 86400 s"));
+    let e = errors(
+        "idle-word",
+        &[(
+            "p.kdl",
+            &format!("{MIN}machine {{ idle-timeout \"never\"; }}\n"),
+        )],
+    );
+    assert!(has(&e, "expected seconds or \"off\", found \"never\""));
+}
+
+#[test]
 fn the_api_password() {
     // Default: on, "kiseki".
     let c = load("password-default", &[("p.kdl", MIN)]).unwrap();

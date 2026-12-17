@@ -65,7 +65,7 @@ describe('the control panels on the app connection', () => {
     expect((s.last('objects.subscribe').params as { select: unknown }).select).toEqual({
       daemon: null,
       config: ['ok', 'file', 'errors', 'kinematics', 'axes'],
-      machine: ['state', 'reason', 'release_in_s', 'fault_released', 'motor_position', 'mesh_correction', 'age_s'],
+      machine: ['state', 'reason', 'release_in_s', 'fault_released', 'motor_position', 'mesh_correction', 'idle_release_in_s', 'age_s'],
       mesh: null,
       motion: ['velocity', 'accel', 'square_corner_velocity'],
       toolhead: null,

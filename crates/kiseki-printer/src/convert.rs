@@ -40,6 +40,8 @@ pub(crate) fn machine_state(s: &Status) -> MachineState {
         position: s.position.map(|p| p.and_then(finite)),
         release_in_s: s.release_in.map(|d| d.as_secs_f64()),
         fault_released: s.fault_released,
+        idle_timeout_s: s.idle_timeout.map(|d| d.as_secs_f64()),
+        idle_release_in_s: s.idle_release_in.map(|d| d.as_secs_f64()),
         devices: s
             .devices
             .iter()

@@ -372,6 +372,8 @@
       "age_s": 0.25,
       "clock_samples": 40,
       "fault_released": false,
+      "idle_release_in_s": 1200.0,
+      "idle_timeout_s": 1800.0,
       "lock_hold_max_s": 0.012,
       "mesh_correction": {
         "fade": 1.0,
@@ -1814,6 +1816,8 @@
           "age_s": 0.25,
           "clock_samples": 40,
           "fault_released": false,
+          "idle_release_in_s": 1200.0,
+          "idle_timeout_s": 1800.0,
           "lock_hold_max_s": 0.012,
           "mesh_correction": {
             "fade": 1.0,
@@ -3691,6 +3695,26 @@
               "unit": "none"
             },
             {
+              "class": "live",
+              "doc": "Seconds until the idle timeout releases the machine; `null` when it is not counting (off, busy, or it already fired).",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "idle_release_in_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
+              "class": "static",
+              "doc": "The idle timeout (`machine { idle-timeout }`); `null` when off.",
+              "enum": null,
+              "items": null,
+              "nullable": true,
+              "path": "idle_timeout_s",
+              "type": "number",
+              "unit": "s"
+            },
+            {
               "class": "diagnostic",
               "doc": "The longest time anything has held the machine lock since the session's bring-up.",
               "enum": null,
@@ -4836,6 +4860,8 @@
           "age_s": 0.25,
           "clock_samples": 40,
           "fault_released": false,
+          "idle_release_in_s": 1200.0,
+          "idle_timeout_s": 1800.0,
           "lock_hold_max_s": 0.012,
           "mesh_correction": {
             "fade": 1.0,
@@ -5600,6 +5626,8 @@
           true,
           false
         ],
+        "idle_release_in_s": 1200.0,
+        "idle_timeout_s": 1800.0,
         "lock_hold_max_s": 0.012,
         "position": [
           1.0,

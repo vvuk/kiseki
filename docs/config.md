@@ -43,6 +43,7 @@ remove stepper "z3"                   // removes a node the includes define (at 
 
 machine {                              // optional, machine-level settings
     faulted-release-timeout 600        // seconds (1 to 86400) or "off"; default 600
+    idle-timeout 1800                  // seconds (1 to 86400) or "off"; default "off"
     realtime-priority #true            // relay threads ask for SCHED_FIFO; default #true
     password "kiseki"                  // the API password (default "kiseki"); #false: API tokens only
 }
@@ -614,6 +615,7 @@ axis "x" {
 | key | values (default) | meaning |
 |---|---|---|
 | `faulted-release-timeout` | 1..86400 s or `"off"` (600) | release every driver after the machine has been Faulted this long; `recover` before cancels it ([host-architecture.md](host-architecture.md) "Faults") |
+| `idle-timeout` | 1..86400 s or `"off"` (`"off"`) | once nothing has acted on the machine this long, release the motors (homing lost) and turn every heater and free fan off; a running or paused job, a command or queued motion keeps it from counting ([host-architecture.md](host-architecture.md) "Idle timeout") |
 | `realtime-priority` | `#true` | relay threads ask for `SCHED_FIFO`; `--no-rt` also turns it off; never in the simulator ([host-architecture.md](host-architecture.md) "Link threads") |
 | `password` | a string, or `#false` (`"kiseki"`) | the password of the daemon's TCP port, accepted wherever an API token is; `#false`: no password, API tokens only. Not empty, no space at either end, not 64 hex characters. Applied again at every config load (reload, SIGHUP); a change closes the connections opened with the old one ([06-running-kiseki.md](user/06-running-kiseki.md#access) "Access") |
 

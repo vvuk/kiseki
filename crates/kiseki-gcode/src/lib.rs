@@ -1742,6 +1742,10 @@ pub struct Interpreter {
     /// (`None`: not yet). When it moves, queued motion was dropped and
     /// the retraction state is forgotten.
     pub motion_drops: Option<u64>,
+    /// [`Machine::idle_releases`] as last seen by [`Interpreter::execute`]
+    /// (`None`: not yet). When it moves, the idle timeout released the
+    /// motors and the retraction state starts over, as after `M84`.
+    pub idle_releases: Option<u64>,
     /// Asked between the steps of a macro run by [`Interpreter::run_line`]:
     /// an error (an abort, an emergency stop) ends the macro with it.
     pub macro_check: Option<MacroCheck>,
@@ -1815,6 +1819,7 @@ impl Default for Interpreter {
             retracted: false,
             hop: 0.0,
             motion_drops: None,
+            idle_releases: None,
             macro_check: None,
             objects: None,
             stretch: None,
@@ -1847,12 +1852,19 @@ impl Interpreter {
     /// whichever it was: the nozzle is then at or above the logical Z and
     /// the next G11 does nothing, so nothing lowers Z by a hop that never
     /// ran or pushes filament that was never pulled back.
+    ///
+    /// An idle release (`machine { idle-timeout }`) since the last look
+    /// forgets it too: the motors were released, as by `M84`.
     fn forget_dropped_retraction(&mut self, m: &Machine) {
         let n = m.motion_drops();
-        if self.motion_drops.is_some_and(|seen| seen != n) {
+        let r = m.idle_releases();
+        if self.motion_drops.is_some_and(|seen| seen != n)
+            || self.idle_releases.is_some_and(|seen| seen != r)
+        {
             self.clear_retraction();
         }
         self.motion_drops = Some(n);
+        self.idle_releases = Some(r);
     }
 
     /// `X:.. Y:.. Z:.. E:..` as M114 reports it: the queued logical position.
@@ -1985,6 +1997,17 @@ impl Interpreter {
         // what was queued before it, may not run): see
         // `forget_dropped_retraction`.
         self.forget_dropped_retraction(m);
+        // Every command but a pure read is activity: the machine's idle
+        // timeout does not count while it runs and restarts after it (a
+        // host polling M105 keeps nothing awake).
+        let _busy = (!matches!(
+            c,
+            Command::ReportPosition
+                | Command::ReportTemps
+                | Command::GetGcodeOffset
+                | Command::Nothing
+        ))
+        .then(|| m.hold_busy());
         let r = self.execute_inner(m, c);
         self.forget_dropped_retraction(m);
         r

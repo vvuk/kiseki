@@ -160,5 +160,39 @@ optional, and so is each of its children.
 | setting | meaning |
 |---|---|
 | `faulted-release-timeout` | Seconds a faulted machine keeps its motor drivers enabled before the host releases them: 1 to 86400, or `"off"` to keep them enabled until you act. The default is 600. See [Faults](02-safety-and-limits.md#faults). |
+| `idle-timeout` | Seconds without activity after which an idle machine releases its motors and switches its heaters and free fans off: 1 or more, or `"off"` (the default). See [Releasing an idle printer](#releasing-an-idle-printer). |
 | `password` | The password of the daemon's network port. The default is `"kiseki"`. `#false` turns the password off, so that only API tokens are accepted. See [Access](06-running-kiseki.md#access). |
 | `realtime-priority` | `#false` stops the host asking the operating system for real-time priority for the threads that pass a probe's trigger between boards. The default is `#true`. |
+
+### Releasing an idle printer
+
+```kdl
+machine { idle-timeout 1800; }
+```
+
+`idle-timeout` makes a printer that nobody uses switch itself off: once
+nothing has acted on it for this many seconds, Kiseki releases the
+motors and turns every heater and every free fan off, as `M84` and the
+end of a print do. A *free fan* is one you set yourself, without a
+`heater`, `with-motors` or `cool` rule. The axes lose their homing, and
+the printer is `idle` with its motors released, not faulted: `ks
+enable` energises them again before the next homing. An open eddy calibration
+session is closed. The default is `"off"`: an idle printer keeps its
+motors and heaters as you left them. The example,
+`configs/printers/ender3-skr-mini-eddy.kdl`, has the line commented
+out, because that printer's Z drops when its motors are released.
+
+The clock starts when the last command has finished and nothing moves
+any more. A running or paused print never counts as idle. A temperature
+wait (`M109`, `M190`, `TEMPERATURE_WAIT`), a homing or a dwell counts as
+a command until it ends. A heater that has reached its target with
+nothing else running is idle. Reading the state, `M105`, `M114`,
+`GET_GCODE_OFFSET` and lines that do nothing (such as `G21`) leave the
+clock running; every other G-code line and every change from a client (a
+heater target, a fan, a jog) starts it again. The countdown only runs
+while something is on that the release would switch off. A command sent
+in the same instant as the release runs after it, on the released
+printer. Firmware retraction starts over after a release, as after
+`M84`. The time left is in the state
+document (`machine.idle_release_in_s`), and the release is logged as one
+event.

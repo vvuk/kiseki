@@ -72,6 +72,9 @@ The motors are released:
 * when a board is flashed, which resets it;
 * 10 minutes after the printer faulted, unless you recover it first
   (`faulted-release-timeout` in the `machine` node);
+* after the printer has been idle for `idle-timeout` in the `machine`
+  node, when you set one; the heaters and free fans go off with them
+  ([Releasing an idle printer](03e-devices-and-links.md#releasing-an-idle-printer));
 * for one motor at once, when a change of its driver's settings fails
   part way (as in homing or `STALLGUARD_TUNE`). The printer then faults.
 

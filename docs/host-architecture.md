@@ -163,6 +163,63 @@ exactly on the mirror, any error after the first segment was sent, or
 * A lost link needs a new bring-up. A homing approach that does not trigger
   is not a fault.
 
+### Idle timeout
+
+`machine { idle-timeout }` (seconds, default `"off"`; `crates/kiseki-machine/src/idle.rs`).
+Once the machine has been idle that long, the service loop releases it.
+
+* **Idle** is no command and no job. The machine counts as busy while a
+  `BusyHold` lives (`Machine::hold_busy`), while the print-time queue
+  holds anything or a run streams, and in any state other than
+  Connected, Configured and Ready. Front ends hold one per command:
+  `Interpreter::execute` for every command but the reads (`M105`, `M114`,
+  `GET_GCODE_OFFSET`, and lines that do nothing, such as `G21` and
+  `G17`), `Job::run` for the whole job (paused
+  included), the daemon for every queued method but the reads
+  (`eddy.status`, `machine.endstops`, `resonance.check`) and the console
+  lines (held per command by the interpreter), and for every output
+  action. The machine's long operations, which may run with the machine
+  lock free, hold one themselves, so a caller without a hold is never
+  released mid-way: temperature waits (`wait_temperature`, and the range
+  wait for as long as its `RangeWait` lives), heater calibration, homing,
+  probing, Z tilt, bed mesh, the eddy calibration steps, resonance
+  measurement, accelerometer recording, single and forced moves. A
+  running heater calibration also counts as busy by itself. Every other
+  operation start (`begin_op`) and every direct set (heater target, fan,
+  LED, neopixel, `turn_off_heaters`, `disable`) touches the activity
+  counter, so a short call without a hold restarts the clock. Status
+  reads take no hold and touch nothing.
+* **The clock** starts at the first service pass (every 20 ms) that finds
+  the machine idle with no activity since the pass before, so it runs
+  from the end of the last command or of the queued motion. It is looked
+  at only by the background service loop, which runs only while no
+  operation holds the machine lock. `Status::idle_release_in` is the time
+  left; `None` while busy, after it fired, with nothing on that the
+  release would switch off, or with no setting.
+* **The release** runs once per idle stretch, under the machine lock,
+  and only if something is on (Ready, an energised motor, a heater
+  target, a free fan running, a calibration session). The calibration
+  session is closed; every heater goes off (`heaters_off_checked`); every
+  free fan (no heater link, no `with-motors` or `cool` rule) goes to
+  duty 0; every motor is released (`release_all`, as `disable`); homing
+  is lost and Ready becomes Configured. It is not a fault: one stderr
+  line, `Status::idle_released_at`, and the daemon logs one `info` event,
+  plus one `warn` event per heater whose zero duty could not be sent
+  (`Status::idle_release_errors`; the device's duty deadline is the
+  backstop). A device that does not confirm its motors' release faults
+  the machine, naming the idle timeout (the heaters are already off; the
+  faulted release then retries); that release is not recorded in
+  `idle_released_at`. `Machine::idle_releases` counts the releases: the
+  interpreter forgets its firmware retraction and hop when it moves, as
+  after `M84`.
+* **A command arriving in the same instant** as the release runs after
+  it: the look and the release happen in one service pass under the
+  machine lock, and the command's operation waits for that lock. It then
+  sees a consistent, released machine (a `G1` is refused as not homed,
+  an `M104` switches the heater on again).
+* The daemon's state document carries `machine.idle_timeout_s` and
+  `machine.idle_release_in_s`.
+
 ### Heaters and fans
 
 Thermal reports are processed in every service pass (in Faulted too, with

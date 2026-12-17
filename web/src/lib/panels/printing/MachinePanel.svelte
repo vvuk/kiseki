@@ -175,6 +175,8 @@
   </div>
   {#if summary === 'faulted' && machine?.reason}<p class="fault" data-testid="machine-reason">{machine.reason}{machine.fault_released ? ' · motors released' : machine.release_in_s != null ? ` · motors released in ${timeLeft(machine.release_in_s) ?? dash}` : ''}</p>{/if}
 
+  {#if summary !== 'faulted' && machine?.idle_release_in_s != null}<p class="hint" data-testid="machine-idle" title="The printer config's idle-timeout: any command restarts it">Idle: motors released, heaters and fans off in {timeLeft(machine.idle_release_in_s) ?? dash}</p>{/if}
+
   <LockLine reason={blocked} id={lockId} testid="machine-lock" />
   {#if old}<p class="hint" data-testid="machine-old">Devices and homed axes: from before the operation under way ({fmt(machine?.age_s, 0, 's')} ago).</p>{/if}
 

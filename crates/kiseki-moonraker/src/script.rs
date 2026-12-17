@@ -50,8 +50,9 @@
 //! first.
 //! Kiseki's `machine.enable` has no per-axis form, so it enables every
 //! motor where Klipper's `G28` would enable only the ones it homes, and
-//! a home that fails leaves them energised (Kiseki has no idle release;
-//! `M84` or the front end's "motors off" releases them).
+//! a home that fails leaves them energised until `M84`, the front end's
+//! "motors off" or the printer config's `idle-timeout` (off by default)
+//! releases them.
 
 /// The Klipper commands this shim translates itself, with the one line
 /// of help `printer.gcode.help` and the `gcode` object carry for them.

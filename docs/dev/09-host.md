@@ -198,7 +198,7 @@ A `Machine` runs these threads of its own:
 | thread | does |
 |---|---|
 | `machine-motion` | the motion side of the print-time queue: planning, committing, streaming segments |
-| `machine-service` | every 20 ms, when the machine lock is free and no run is streaming: services the devices (clock samples, thermal reports and control, device faults, lost links) and runs the faulted-release timer |
+| `machine-service` | every 20 ms, when the machine lock is free and no run is streaming: services the devices (clock samples, thermal reports and control, device faults, lost links) and runs the faulted-release and idle timers |
 | `kiseki-rxN`, `kiseki-txN` | the relay hub's reader and priority writer for link N ([chapter 8](08-triggered-stops.md)) |
 | `kiseki-telemetry` | the telemetry sampler, unless telemetry is off ("Telemetry and the monitor" below) |
 

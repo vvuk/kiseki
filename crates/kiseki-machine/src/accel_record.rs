@@ -443,6 +443,9 @@ impl Machine {
         req: &AccelRecordRequest,
         progress: &mut dyn FnMut(f64),
     ) -> Result<AccelRecording, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         let rate = rate_of(req.rate_hz).ok_or_else(|| {
             MachineError::Refused(format!(
                 "accel record: rate {} Hz: give 800, 1600 or 3200",

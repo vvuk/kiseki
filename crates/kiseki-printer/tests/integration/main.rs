@@ -30,6 +30,7 @@ mod files;
 mod firmware;
 mod gaps;
 mod idle_liveness;
+mod idle_timeout;
 mod kin_nonlinear;
 mod macro_objects;
 mod macros;

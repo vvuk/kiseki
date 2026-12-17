@@ -2279,6 +2279,16 @@ pub struct MachineState {
     pub release_in_s: Option<f64>,
     /// Faulted and every reachable device released its drivers.
     pub fault_released: bool,
+    /// The idle timeout, seconds (`machine { idle-timeout }`); `null`
+    /// when it is off (or from an older daemon).
+    #[serde(default)]
+    pub idle_timeout_s: Option<f64>,
+    /// Seconds until the idle timeout releases the motors and turns the
+    /// heaters and free fans off; `null` when it is not counting (off, a
+    /// command or job running, motion queued, or it already fired since
+    /// the last command).
+    #[serde(default)]
+    pub idle_release_in_s: Option<f64>,
     /// Devices.
     pub devices: Vec<DeviceState>,
     /// The longest time anything has held the machine lock since the

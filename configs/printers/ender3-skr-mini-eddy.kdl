@@ -36,6 +36,11 @@ machine {
     // switched off by the fault as always. Restore the default (leave this out) once Z
     // cannot drop (docs/decisions.md, PROPOSED 2026-12-01).
     faulted-release-timeout "off"
+    // Release an idle printer (motors, heaters, free fans) after this many
+    // seconds; default "off". Released, this Z may drop as it does on
+    // `M84` (docs/user/03-printer-configuration.md, "Releasing an idle
+    // printer").
+    // idle-timeout 1800
 }
 
 device "main" board="btt-skr-mini-e3-v3.0" {

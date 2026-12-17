@@ -123,6 +123,8 @@ pub(crate) struct RawBridge {
 pub(crate) struct RawMachine {
     /// `Some(None)` = "off".
     pub faulted_release: Option<Option<std::time::Duration>>,
+    /// `Some(None)` = "off".
+    pub idle_timeout: Option<Option<std::time::Duration>>,
     pub realtime: Option<bool>,
     /// `Some(None)` = `#false` (passwords off).
     pub password: Option<Option<Password>>,
@@ -1144,6 +1146,10 @@ pub struct MachineConfig {
     /// Release every driver once the machine has been Faulted this long
     /// (`faulted-release-timeout`, default 600 s); `None` = "off".
     pub faulted_release: Option<std::time::Duration>,
+    /// Release the motors and turn the heaters and free fans off once the
+    /// machine has been idle this long (`idle-timeout`, default "off" =
+    /// `None`; user decision 2026-12-02).
+    pub idle_timeout: Option<std::time::Duration>,
     /// Hub (relay) threads ask for real-time priority
     /// (`realtime-priority`, default `#true`; never for simulated worlds).
     pub realtime_priority: bool,
@@ -1157,6 +1163,7 @@ impl Default for MachineConfig {
     fn default() -> Self {
         Self {
             faulted_release: Some(FAULTED_RELEASE_DEFAULT),
+            idle_timeout: None,
             realtime_priority: true,
             password: Some(Password::new(kiseki_api::DEFAULT_PASSWORD)),
         }
@@ -1537,10 +1544,16 @@ impl PrinterConfig {
         );
         let _ = writeln!(
             s,
-            "  machine: release drivers after {} Faulted, real-time relay priority {}",
+            "  machine: release drivers after {} Faulted, {}, real-time relay priority {}",
             self.machine
                 .faulted_release
                 .map_or("never".to_string(), |d| format!("{} s", d.as_secs_f64())),
+            self.machine
+                .idle_timeout
+                .map_or("no idle release".to_string(), |d| format!(
+                    "idle release after {} s",
+                    d.as_secs_f64()
+                )),
             if self.machine.realtime_priority {
                 "requested"
             } else {
@@ -3490,6 +3503,9 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::Machine(m) => {
                 if let Some(f) = m.faulted_release {
                     machine.faulted_release = f;
+                }
+                if let Some(t) = m.idle_timeout {
+                    machine.idle_timeout = t;
                 }
                 if let Some(r) = m.realtime {
                     machine.realtime_priority = r;

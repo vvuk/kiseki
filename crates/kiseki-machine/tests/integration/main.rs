@@ -37,6 +37,7 @@ mod halt;
 mod homing_halted;
 mod host_loss;
 mod identity;
+mod idle_timeout;
 mod inputs;
 mod kin_golden;
 mod kin_limits;

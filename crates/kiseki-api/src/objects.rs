@@ -380,6 +380,15 @@ pub struct MachineObj {
     /// Faulted and every reachable device released its drivers.
     #[schemars(extend("x-unit" = "none", "x-class" = "live"))]
     pub fault_released: Option<bool>,
+    /// The idle timeout (`machine { idle-timeout }`); `null` when off.
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "s", "x-class" = "static"))]
+    pub idle_timeout_s: Option<f64>,
+    /// Seconds until the idle timeout releases the machine; `null` when
+    /// it is not counting (off, busy, or it already fired).
+    #[serde(default)]
+    #[schemars(extend("x-unit" = "s", "x-class" = "live"))]
+    pub idle_release_in_s: Option<f64>,
     /// Seconds since the look the machine-sourced fields come from (it
     /// grows while an operation holds the machine lock). A diagnostic: its
     /// growth alone sends nothing.
@@ -977,6 +986,8 @@ impl Model {
             position: th.map_or([None; 3], |t| t.live_position.to_array()),
             release_in_s: m.release_in_s,
             fault_released: m.fault_released.unwrap_or(false),
+            idle_timeout_s: m.idle_timeout_s,
+            idle_release_in_s: m.idle_release_in_s,
             devices: devices
                 .iter()
                 .map(|(n, d)| DeviceState {

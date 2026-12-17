@@ -633,6 +633,9 @@ impl Job {
     /// input shapers those in force when the job started
     /// ([`Machine::restore_shaping`]; user decision 9).
     pub fn run(mut self, m: &Machine, mut on_status: impl FnMut(&JobStatus)) -> JobReport {
+        // A job, running or paused, is never idle (user decision
+        // 2026-12-16): the idle timeout waits for its end.
+        let _busy = m.hold_busy();
         // `SET_VELOCITY_LIMIT` lasts one job: the config's toolhead limits
         // at its start and again at its end (user decision 2026-12-02).
         m.reset_toolhead_limits();

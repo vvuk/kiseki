@@ -977,7 +977,7 @@ fn host_loss_timeout(ctx: &mut Ctx<'_>, e: &KdlEntry) -> Option<HostLossTimeout>
     Some(HostLossTimeout::Millis(ms as u32))
 }
 
-const MACHINE_CHILDREN: &str = "faulted-release-timeout, realtime-priority, password";
+const MACHINE_CHILDREN: &str = "faulted-release-timeout, idle-timeout, realtime-priority, password";
 
 /// `password "TEXT"` or `password #false` (passwords off: API tokens
 /// only). `Some(None)` is off. The text is never put in a message.
@@ -1021,6 +1021,42 @@ fn password(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<Option<crate::Password>> {
     }
 }
 
+/// A `machine` timeout child: seconds (1 to 86400) or `"off"` (`Some(None)`).
+fn timeout_or_off(
+    ctx: &mut Ctx<'_>,
+    c: &KdlNode,
+    help: &str,
+) -> Option<Option<std::time::Duration>> {
+    shape(ctx, c, 1, &[], false);
+    let help = Some(help);
+    let e = arg(ctx, c, 0, "seconds or \"off\"")?;
+    if let KdlValue::String(s) = e.value() {
+        if s == "off" {
+            return Some(None);
+        }
+        ctx.err_help(
+            e.span().offset(),
+            format!("expected seconds or \"off\", found \"{s}\""),
+            help,
+        );
+        return None;
+    }
+    match v_finite(ctx, e) {
+        Some(v) if (1.0..=86_400.0).contains(&v) => {
+            Some(Some(std::time::Duration::from_secs_f64(v)))
+        }
+        Some(v) => {
+            ctx.err_help(
+                e.span().offset(),
+                format!("{} {v} s is outside 1 s to 86400 s", c.name().value()),
+                help,
+            );
+            None
+        }
+        None => None,
+    }
+}
+
 fn machine(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMachine> {
     let mut m = RawMachine::default();
     let mut seen = Vec::new();
@@ -1030,43 +1066,22 @@ fn machine(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<RawMachine> {
             continue;
         }
         match c.name().value() {
-            "faulted-release-timeout" => {
-                shape(ctx, c, 1, &[], false);
-                let help = Some(
-                    "write seconds, e.g. `faulted-release-timeout 600`, or `faulted-release-timeout \"off\"` to keep the drivers enabled",
-                );
-                let Some(e) = arg(ctx, c, 0, "seconds or \"off\"") else {
-                    ok = false;
-                    continue;
-                };
-                if let KdlValue::String(s) = e.value() {
-                    if s == "off" {
-                        m.faulted_release = Some(None);
-                    } else {
-                        ctx.err_help(
-                            e.span().offset(),
-                            format!("expected seconds or \"off\", found \"{s}\""),
-                            help,
-                        );
-                        ok = false;
-                    }
-                    continue;
-                }
-                match v_finite(ctx, e) {
-                    Some(v) if (1.0..=86_400.0).contains(&v) => {
-                        m.faulted_release = Some(Some(std::time::Duration::from_secs_f64(v)));
-                    }
-                    Some(v) => {
-                        ctx.err_help(
-                            e.span().offset(),
-                            format!("faulted-release-timeout {v} s is outside 1 s to 86400 s"),
-                            help,
-                        );
-                        ok = false;
-                    }
-                    None => ok = false,
-                }
-            }
+            "faulted-release-timeout" => match timeout_or_off(
+                ctx,
+                c,
+                "write seconds, e.g. `faulted-release-timeout 600`, or `faulted-release-timeout \"off\"` to keep the drivers enabled",
+            ) {
+                Some(t) => m.faulted_release = Some(t),
+                None => ok = false,
+            },
+            "idle-timeout" => match timeout_or_off(
+                ctx,
+                c,
+                "write seconds, e.g. `idle-timeout 1800`, or `idle-timeout \"off\"` to never release an idle machine",
+            ) {
+                Some(t) => m.idle_timeout = Some(t),
+                None => ok = false,
+            },
             "realtime-priority" => match child_bool(ctx, c) {
                 Some(b) => m.realtime = Some(b),
                 None => ok = false,

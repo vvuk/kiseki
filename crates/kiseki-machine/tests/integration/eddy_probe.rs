@@ -1827,3 +1827,29 @@ fn home_z_in_place_at_the_home_corner_refuses_until_moved() {
     drop(m);
     sim.stop();
 }
+
+/// An open calibration session with nothing moving is idle: the idle
+/// timeout closes it as any release does (decision 6 of the daemon
+/// calibration design; user decision 2026-12-16), Z unhomed.
+#[test]
+fn the_idle_timeout_closes_a_calibration_session() {
+    let mut cfg = uncalibrated("idle-timeout");
+    cfg.machine.idle_timeout = Some(Duration::from_secs(30));
+    let (m, sim) = bring_up(&cfg, &opts(12.0));
+    m.home(&[Axis::X, Axis::Y]).unwrap();
+    m.eddy_probe_calibrate_start().unwrap();
+    paper(&m, &sim);
+    let open = |m: &Machine| m.eddy_probe_session().and_then(|i| i.session).is_some();
+    assert!(open(&m));
+    m.clock().sleep(Duration::from_secs(29));
+    assert!(open(&m), "still within the timeout");
+    assert_eq!(m.state(), State::Ready);
+    m.clock().sleep(Duration::from_secs(2));
+    assert!(!open(&m), "closed by the idle release");
+    assert_eq!(m.state(), State::Configured);
+    assert_eq!(m.homed(), [false; 3]);
+    assert!(m.eddy_probe_calibrate_accept().is_err());
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}

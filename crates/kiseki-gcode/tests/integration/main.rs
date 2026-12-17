@@ -19,6 +19,7 @@ mod exclude_object;
 mod factors;
 mod gcode;
 mod gcode_offset;
+mod idle_timeout;
 mod job;
 mod job_console;
 mod job_drain;

@@ -515,6 +515,9 @@ impl Machine {
         req: &MeasureRequest,
         progress: &mut dyn FnMut(MeasureProgress),
     ) -> Result<MeasureResult, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         let clock = self.clock().clone();
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let (check, checked, acc, dev, idx, mut stream) = {

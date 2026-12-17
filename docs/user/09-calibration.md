@@ -160,6 +160,10 @@ temperature you print at, and home Z at that temperature too.
 
 *What it refuses.* While a session is open, X and Y moves, homing and
 prints are refused. `ks eddy abort` ends the session without saving.
+Releasing the motors ends it too (`M84`, `ks disable`, a fault), and so
+does the printer config's `idle-timeout` when the session sits that long
+with nothing moving
+([Releasing an idle printer](03e-devices-and-links.md#releasing-an-idle-printer)).
 `eddy start` checks first that the saved data can be written, and refuses
 when it cannot.
 

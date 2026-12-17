@@ -439,6 +439,8 @@ fn kinds() -> Vec<(&'static str, Object)> {
                 reason: Some("emergency stop (api)".into()),
                 release_in_s: Some(3.5),
                 fault_released: Some(false),
+                idle_timeout_s: Some(1800.0),
+                idle_release_in_s: Some(1200.0),
                 age_s: 0.25,
                 lock_hold_max_s: Some(0.012),
                 clock_samples: Some(40),

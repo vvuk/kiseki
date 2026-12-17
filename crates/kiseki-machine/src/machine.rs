@@ -567,6 +567,18 @@ pub struct Status {
     /// Devices whose release is started but not confirmed yet (retried
     /// every second; an unreachable device stays here).
     pub unreleased: Vec<String>,
+    /// The idle timeout (`machine { idle-timeout }`); `None` = off.
+    pub idle_timeout: Option<Duration>,
+    /// Time left until the idle timeout releases the machine; `None`
+    /// when it is not counting (off, busy, or it already fired in this
+    /// idle stretch).
+    pub idle_release_in: Option<Duration>,
+    /// When the idle timeout last released the machine (this session;
+    /// set once the motors' release is confirmed).
+    pub idle_released_at: Option<Instant>,
+    /// What that release could not switch off (heaters whose zero duty
+    /// was not sent); empty when everything went off.
+    pub idle_release_errors: Vec<String>,
     /// Heaters.
     pub heaters: Vec<crate::HeaterStatus>,
     /// Temperature sensors without a heater (`temperature-sensor`).
@@ -785,6 +797,10 @@ pub(crate) struct Inner {
     pub release: Vec<DevRelease>,
     /// When the last device confirmed.
     pub fault_released_at: Option<Instant>,
+    /// Commands and jobs in progress, activity (the idle timeout).
+    pub(crate) activity: Arc<crate::idle::Activity>,
+    /// The idle timeout's clock.
+    pub(crate) idle: crate::idle::IdleTimer,
     /// Heaters and fans.
     pub peripherals: crate::peripherals::Peripherals,
     /// The print-time queue's motion-thread state.
@@ -906,6 +922,7 @@ pub struct Machine {
     stop: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
     halt_gate: Arc<HaltGate>,
+    activity: Arc<crate::idle::Activity>,
     service: Option<Joiner<()>>,
     motion: Option<Joiner<()>>,
     pub(crate) queue: Queue,
@@ -1555,6 +1572,7 @@ impl Machine {
         let devs = std::mem::take(&mut started.devs);
         let abort = Arc::new(AtomicBool::new(false));
         let halt_gate = Arc::new(HaltGate::default());
+        let activity = Arc::new(crate::idle::Activity::default());
         let n = devs.len();
         let n_motors = motors.len();
         let cfg = Arc::new(cfg);
@@ -1615,6 +1633,8 @@ impl Machine {
                 release_started_at: None,
                 release: vec![DevRelease::Idle; n],
                 fault_released_at: None,
+                activity: activity.clone(),
+                idle: crate::idle::IdleTimer::default(),
                 peripherals,
                 engine: Engine::default(),
                 queue: queue.clone(),
@@ -1666,6 +1686,7 @@ impl Machine {
             stop,
             abort,
             halt_gate,
+            activity,
             service,
             motion,
             queue,
@@ -1972,6 +1993,7 @@ impl Machine {
     /// Release every motor. Homing is lost (released motors can be moved
     /// by hand). Ready -> Configured.
     pub fn disable(&self) -> Result<(), MachineError> {
+        self.activity.touch();
         if self.state() == State::Ready {
             self.wait_idle()?;
         }
@@ -2100,6 +2122,10 @@ impl Machine {
                 .filter(|&i| g.release_started_at.is_some() && g.release[i] != DevRelease::Done)
                 .map(|i| g.cfg.devices[i].name.clone())
                 .collect(),
+            idle_timeout: g.cfg.machine.idle_timeout,
+            idle_release_in: g.idle_at().map(|at| at.saturating_duration_since(now)),
+            idle_released_at: g.idle.released_at,
+            idle_release_errors: g.idle.release_errors.clone(),
             heaters: g.peripherals.status(),
             sensors: g.peripherals.sensor_status(),
             leds: g.peripherals.led_status(),
@@ -2197,6 +2223,9 @@ impl Machine {
         d: [Option<f64>; 3],
         speed: Option<f64>,
     ) -> Result<MoveReport, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         let speed = match speed {
             None => FORCE_MOVE_SPEED,
             Some(s) if s.is_finite() && s > 0.0 => s,
@@ -2234,6 +2263,9 @@ impl Machine {
     /// the config's toolhead limits, never a `SET_VELOCITY_LIMIT` override,
     /// with or without a bed mesh in force.
     pub fn move_to(&self, target: [Option<f64>; 3], feed: f64) -> Result<MoveReport, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         if !(feed.is_finite() && feed > 0.0) {
             return Err(MachineError::Refused(format!(
                 "feed rate {feed} mm/s: must be a positive number"
@@ -2520,6 +2552,13 @@ impl Machine {
     /// of it may never have run, whoever got the error.
     pub fn motion_drops(&self) -> u64 {
         self.queue.lock().fault_gen
+    }
+
+    /// How many times the idle timeout released the machine since start
+    /// (no lock). A caller that keeps state about the motors (firmware
+    /// retraction) starts over when it moves, as after `M84`.
+    pub fn idle_releases(&self) -> u64 {
+        self.activity.releases()
     }
 
     /// Wait until everything queued has run and the toolhead is at rest
@@ -3210,6 +3249,9 @@ impl Machine {
         axes: &[Axis],
         moved: &mut bool,
     ) -> Result<Vec<crate::HomingReport>, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         *moved = false;
         let axes: Vec<Axis> = if axes.is_empty() {
             Axis::ALL.to_vec()
@@ -3347,6 +3389,9 @@ impl Machine {
         axis: Axis,
         distance: Option<f64>,
     ) -> Result<crate::StallTuneReport, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("tune StallGuard")?;
@@ -3368,6 +3413,9 @@ impl Machine {
         &self,
         progress: &mut dyn FnMut(&crate::ZTiltEvent),
     ) -> Result<crate::ZTiltReport, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         self.refuse_if_moving("adjust Z tilt")?;
         let mut g = lock(&self.inner);
         // Again under the machine lock: nothing can have queued motion
@@ -3399,6 +3447,9 @@ impl Machine {
     /// calibration session open). The toolhead ends at the travel height
     /// (`lift` or `scan-height`).
     pub fn probe_point(&self, x: f64, y: f64) -> Result<crate::PointProbe, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         self.refuse_if_moving("probe")?;
         let mut g = lock(&self.inner);
         self.refuse_if_moving("probe")?;
@@ -3449,6 +3500,9 @@ impl Machine {
         area: Option<crate::MeshArea>,
         progress: &mut dyn FnMut(&crate::MeshEvent),
     ) -> Result<crate::BedMesh, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         self.refuse_if_moving("measure the bed mesh")?;
         let mut g = lock(&self.inner);
         self.refuse_if_moving("measure the bed mesh")?;
@@ -3532,6 +3586,9 @@ impl Machine {
     /// and Z becomes unhomed. Then [`Machine::force_move`] Z down until
     /// the nozzle touches the bed and [`Machine::eddy_probe_calibrate_accept`].
     pub fn eddy_probe_calibrate_start(&self) -> Result<crate::EddyProbeMeasurement, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("calibrate the eddy probe")?;
@@ -3555,6 +3612,9 @@ impl Machine {
         &self,
         progress: &mut dyn FnMut(&crate::SweepEvent),
     ) -> Result<crate::EddyProbeCalibrationReport, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         self.wait_idle()?;
         let mut g = lock(&self.inner);
         g.require_ready("calibrate the eddy probe")?;
@@ -3720,6 +3780,17 @@ impl Machine {
             abort: self.abort.clone(),
             gate: self.halt_gate.clone(),
         }
+    }
+
+    /// The machine is busy while the hold lives (the idle timeout,
+    /// `machine { idle-timeout }`): a front end holds one for each command
+    /// it runs (a temperature wait included) and for a whole job, running
+    /// or paused. The machine's own long operations (temperature waits,
+    /// heater calibration, homing, probing, ...) hold one themselves. The
+    /// idle clock starts when the last hold is dropped and the queued
+    /// motion has run out. Status reads need none.
+    pub fn hold_busy(&self) -> crate::BusyHold {
+        crate::BusyHold::new(&self.activity)
     }
 
     /// Whether the abort flag is raised now (for checks and tests).
@@ -3987,7 +4058,12 @@ fn service_loop(inner: &Lock<Inner>, stop: &AtomicBool, health: &crate::health::
                 // supervision): fault, heaters off first.
                 g.fault(format!("service thread {p}"));
             }
-            if let Some(at) = g.release_at() {
+            // The idle timeout: only here, with no operation holding the
+            // lock (`crate::idle`).
+            if let Err(p) = crate::health::catch(|| g.idle_check()) {
+                g.fault(format!("service thread {p}"));
+            }
+            for at in [g.release_at(), g.idle_at()].into_iter().flatten() {
                 wait = wait.min(at.saturating_duration_since(clock.now()));
             }
         }
@@ -4264,6 +4340,8 @@ impl Inner {
     /// operation is refused and the machine faults with the halt's reason
     /// at once (heaters off, every device halted), before anything moves.
     pub(crate) fn begin_op(&mut self) -> Result<(), MachineError> {
+        // An operation is activity: the idle clock restarts after it.
+        self.activity.touch();
         self.clear_abort();
         if let Some(reason) = self.halt_gate.pending() {
             return Err(self.fault_lost(Lost {
@@ -6177,6 +6255,9 @@ pub struct RangeWait {
     abort_seen: Option<Instant>,
     /// The wait ended on the machine abort (the flag was consumed).
     aborted: bool,
+    /// The machine is busy while the wait lives (the idle timeout): the
+    /// caller drives it with the machine lock free.
+    _busy: crate::BusyHold,
 }
 
 /// How long an aborted range wait lets its drain settle (the queue stop
@@ -6284,6 +6365,7 @@ impl Machine {
     /// Set a heater's target, °C (0 = off). Works in Connected, Configured
     /// and Ready (no motors needed). Refused above the heater's `max-target`.
     pub fn set_temperature(&self, heater: &str, target: f64) -> Result<(), MachineError> {
+        self.activity.touch();
         let mut g = lock(&self.inner);
         Self::thermal_state(&g, "set a heater")?;
         let i = g.peripherals.heater(heater)?;
@@ -6319,6 +6401,7 @@ impl Machine {
         target: f64,
         check: &ActionCheck<'_>,
     ) -> Result<ActionSet, MachineError> {
+        self.activity.touch();
         let mut g = lock(&self.inner);
         let i = g.peripherals.heater(heater)?;
         g.peripherals.check_target(i, target)?;
@@ -6356,6 +6439,7 @@ impl Machine {
         duty: f64,
         check: &ActionCheck<'_>,
     ) -> Result<ActionSet, MachineError> {
+        self.activity.touch();
         if !(0.0..=1.0).contains(&duty) {
             return Err(MachineError::Refused(format!(
                 "fan duty {duty}: must be 0..1"
@@ -6550,6 +6634,7 @@ impl Machine {
     /// every state but Shutdown, Faulted included (a light is no hazard,
     /// and it is useful when looking at a faulted printer).
     pub fn set_led(&self, led: &str, brightness: f64) -> Result<(), MachineError> {
+        self.activity.touch();
         if !(0.0..=1.0).contains(&brightness) {
             return Err(MachineError::Refused(format!(
                 "led brightness {brightness}: must be 0..1"
@@ -6635,6 +6720,7 @@ impl Machine {
         range: crate::PixelRange,
         rgbw: [f64; 4],
     ) -> Result<(), MachineError> {
+        self.activity.touch();
         let mut g = lock(&self.inner);
         if g.state == State::Shutdown {
             return Err(MachineError::State {
@@ -6710,6 +6796,7 @@ impl Machine {
     /// fan runs at least at its `on-duty` while its heater is hot: the
     /// higher of that and what is set.
     pub fn set_fan(&self, fan: &str, duty: f64) -> Result<(), MachineError> {
+        self.activity.touch();
         if !(0.0..=1.0).contains(&duty) {
             return Err(MachineError::Refused(format!(
                 "fan duty {duty}: must be 0..1"
@@ -6788,6 +6875,9 @@ impl Machine {
     /// seconds waited. Does not hold the machine: the background service
     /// keeps controlling meanwhile.
     pub fn wait_temperature(&self, heater: &str, w: TempWait) -> Result<f64, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         let clk = self.clock.clone();
         let t0 = clk.now();
         clear_abort(&self.abort, &self.halt_gate);
@@ -6852,6 +6942,7 @@ impl Machine {
     /// physical acknowledgement: the device's duty deadline is the
     /// backstop for a lost message.
     pub fn turn_off_heaters(&self) -> Result<(), MachineError> {
+        self.activity.touch();
         let mut g = lock(&self.inner);
         let errs = g.heaters_off_checked();
         Self::thermal_state(&g, "turn off heaters")?;
@@ -6940,6 +7031,7 @@ impl Machine {
                 TemperatureSource::Heater(n) => Resolved::Heater(g.peripherals.heater(n)?),
             }
         };
+        let busy = self.hold_busy();
         let start = self.clock.now();
         let drain = self.begin_drain()?;
         Ok(RangeWait {
@@ -6956,6 +7048,7 @@ impl Machine {
             last: None,
             abort_seen: None,
             aborted: false,
+            _busy: busy,
         })
     }
 
@@ -7104,6 +7197,9 @@ impl Machine {
         progress: &mut dyn FnMut(&str),
         stop: &dyn Fn() -> bool,
     ) -> Result<Calibration, MachineError> {
+        // Busy by itself (the idle timeout): it may run with the machine
+        // lock free, and a caller need not hold the machine busy.
+        let _busy = self.hold_busy();
         let i = {
             let mut g = lock(&self.inner);
             Self::thermal_state(&g, "calibrate a heater")?;

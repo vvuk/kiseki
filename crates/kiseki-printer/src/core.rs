@@ -557,6 +557,8 @@ struct Published {
     console_seq: u64,
     /// The object model the document is a view of.
     built: Arc<Built>,
+    /// The machine's last idle release already logged as an event.
+    idle_released_at: Option<std::time::Instant>,
 }
 
 struct Shared {
@@ -1156,8 +1158,17 @@ impl Shared {
                 .as_ref()
                 .is_some_and(|o| !o.sweeping && o.opened < snap.eddy_at && info.session.is_none());
         if gone {
+            let opened = e.session.as_ref().map(|o| o.opened);
             let why = match &snap.status.state {
                 State::Faulted(r) => format!("the machine faulted: {r}"),
+                _ if snap
+                    .status
+                    .idle_released_at
+                    .zip(opened)
+                    .is_some_and(|(r, o)| r >= o) =>
+                {
+                    "the idle timeout released the machine".into()
+                }
                 _ => "the machine closed the session".into(),
             };
             e.close(why);
@@ -1273,6 +1284,30 @@ impl Shared {
             }
             p.snap.clone()
         };
+        // An idle release (`machine { idle-timeout }`) is logged once.
+        let idle = snap.as_ref().and_then(|sn| {
+            let at = sn.status.idle_released_at?;
+            let mut p = lock(&self.published);
+            (p.idle_released_at != Some(at)).then(|| {
+                p.idle_released_at = Some(at);
+                (
+                    sn.status.idle_timeout.unwrap_or_default(),
+                    sn.status.idle_release_errors.clone(),
+                )
+            })
+        });
+        if let Some((t, errs)) = idle {
+            self.event(
+                Level::Info,
+                format!(
+                    "machine idle for {} s (idle-timeout): motors released, heaters and free fans off",
+                    t.as_secs_f64()
+                ),
+            );
+            for e in errs {
+                self.event(Level::Warn, format!("idle release: {e}"));
+            }
+        }
         let d = self.daemon_part(snap.as_ref());
         let now = self.clock.now();
         let t_s = self.t_s();
@@ -1510,6 +1545,7 @@ impl Daemon {
             published: Mutex::new(Published {
                 doc: Arc::new(first),
                 snap: None,
+                idle_released_at: None,
                 events: VecDeque::new(),
                 event_bytes: 0,
                 event_seq: 0,
@@ -4031,6 +4067,8 @@ fn apply_action(s: &Arc<Shared>, a: &Action) -> Result<Value, ApiError> {
             format!("{method}: no machine"),
         ));
     };
+    // An output action is activity (the machine's idle timeout).
+    let _busy = m.hold_busy();
     let crossing = crossing_context(s);
     // Asked inside the machine lock: atomics only.
     let stop = |raise: bool| -> Option<String> {
@@ -4802,6 +4840,18 @@ impl CommandThread {
             }
             is_abortable(method).then(|| m.hold_abort())
         };
+        // The machine is busy while the command runs (its idle timeout).
+        // Reads are not activity; console lines are held per command by
+        // the interpreter, so a polled `M105` keeps nothing awake.
+        let _busy = (!matches!(
+            call,
+            Call::EddyStatus
+                | Call::MachineEndstops
+                | Call::ResonanceCheck(_)
+                | Call::GcodeRun(_)
+                | Call::GcodeBatch(_)
+        ))
+        .then(|| m.hold_busy());
         #[cfg(feature = "test-hooks")]
         if s.abort_before_op.swap(false, Ordering::SeqCst) {
             s.queue.lock().aborted = true;
