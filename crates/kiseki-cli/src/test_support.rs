@@ -45,7 +45,7 @@ impl Transport for Local {
         Ok(self.c.send(call.clone()))
     }
     fn poll(&mut self, wait: Duration) -> Res<Option<ServerMessage>> {
-        if self.notes.is_empty() {
+        if self.notes.is_empty() && self.hello.is_some() {
             self.notes.extend(
                 self.c
                     .take_notifications()
@@ -59,7 +59,10 @@ impl Transport for Local {
         if let Some(h) = self.hello.take() {
             return Ok(Some(ServerMessage::Hello(h)));
         }
-        Ok(self.c.wait(None, wait).map(ServerMessage::Response))
+        // Responses and notifications in the order the daemon sent them,
+        // as the socket delivers them (a progress line said before an
+        // answer is read before it).
+        Ok(self.c.next_message(wait))
     }
     fn clock(&self) -> Clock {
         self.c.handle().clock().clone()

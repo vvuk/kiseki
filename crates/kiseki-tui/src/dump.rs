@@ -1048,11 +1048,11 @@ pub fn stage3_variants(
     open(&mut s, e);
     v.push(("shaper-ask-measure".into(), s));
     let mut s = on(DashFixture::Idle, true)?;
-    let e = press(&mut s, PanelId::Probe, KeyId::Char('a'), now);
+    let e = press(&mut s, PanelId::Probe, KeyId::Char('s'), now);
     open(&mut s, e);
     v.push(("probe-ask-accept".into(), s));
     let mut s = on(DashFixture::Idle, false)?;
-    let e = press(&mut s, PanelId::Models, KeyId::Char('h'), now);
+    let e = press(&mut s, PanelId::Models, KeyId::Char('t'), now);
     open(&mut s, e);
     if let Some(f) = &mut s.field {
         f.paste("210");
@@ -1064,8 +1064,10 @@ pub fn stage3_variants(
             panel: PanelId::Models,
             what: "calibrate hotend at 210 °C".into(),
             name: Some("heater-calibrate"),
+            heater: Some(("hotend".into(), 210.0)),
         };
         let mut o = start(&l, Some(99), now - Duration::from_secs(143));
+        o.method = Some("heater.calibrate");
         for t in [
             "heater-calibrate: heating hotend to 210 °C",
             "heater-calibrate: 120.4 °C, 1.9 °C/s",
@@ -1090,9 +1092,13 @@ pub fn stage3_variants(
     let mut s = on(DashFixture::Halted, false)?;
     running(&mut s);
     if let Some(o) = &mut s.extra.op {
+        o.halt("emergency stop requested");
         o.finish(
             now - Duration::from_secs(2),
-            OpEnd::Halted("halted: emergency stop requested".into()),
+            OpEnd::Failed {
+                code: kiseki_api::ErrorCode::Fault,
+                why: "fault: machine faulted: emergency stop requested".into(),
+            },
         );
     }
     if let Some(b) = s.board_mut() {

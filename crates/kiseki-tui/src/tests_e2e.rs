@@ -292,7 +292,7 @@ impl Front for Shots {
     fn objects(&mut self, m: &kiseki_api::objects::Model, t_s: f64) {
         self.inner.objects(m, t_s);
     }
-    fn answer(&mut self, tag: u64, r: Result<serde_json::Value, String>) {
+    fn answer(&mut self, tag: u64, r: Result<serde_json::Value, kiseki_cli::console::AnswerError>) {
         self.inner.answer(tag, r);
     }
 }
@@ -1024,6 +1024,177 @@ fn the_tui_stays_up_reconnects_and_sends_nothing_typed_while_down() {
         "{d:?}"
     );
     assert!(d.heaters.iter().all(|h| h.target == 0.0), "{d:?}");
+}
+
+/// Screens of the app taken when its clock passes the times asked (ms
+/// from `t0`), from wherever the session's loop runs: the connect and the
+/// transport's poll.
+struct Snap {
+    app: Rc<RefCell<TestApp>>,
+    clock: Clock,
+    t0: Instant,
+    due: VecDeque<u64>,
+    shots: Vec<String>,
+}
+
+impl Snap {
+    fn take(&mut self) {
+        let now = self.clock.now();
+        while self
+            .due
+            .front()
+            .is_some_and(|ms| now >= self.t0 + Duration::from_millis(*ms))
+        {
+            self.due.pop_front();
+            let Ok(a) = self.app.try_borrow() else {
+                return;
+            };
+            let b = crate::dump::render(&a.screen, 140, 42, now);
+            self.shots.push(crate::dump::text(&b).join("\n"));
+        }
+    }
+}
+
+/// A transport whose polls take the due screens.
+struct Watched {
+    inner: Box<dyn Transport>,
+    snap: Rc<RefCell<Snap>>,
+}
+
+impl Transport for Watched {
+    fn send(&mut self, call: &kiseki_api::Call) -> Res<u64> {
+        self.inner.send(call)
+    }
+    fn poll(&mut self, wait: Duration) -> Res<Option<kiseki_api::ServerMessage>> {
+        self.snap.borrow_mut().take();
+        self.inner.poll(wait)
+    }
+    fn clock(&self) -> Clock {
+        self.inner.clock()
+    }
+}
+
+/// Delta review finding 2 on the in-process daemon: the session is cut
+/// while our heater calibration runs, and restored. While down the panel
+/// says "connection lost during WHAT: it may still be running on the
+/// printer", never ended; after the reconnect the state shows it running,
+/// read "running (started here before the connection dropped; …)", and
+/// Ctrl-C at once asks ("abort whatever calibration is running? it may be
+/// another client's"); `y` aborts it on the daemon and it ends.
+#[test]
+fn a_session_cut_during_a_calibration_keeps_it_as_maybe_running() {
+    let r = Rig::up(77);
+    let mut keys = calibrate_ready(3);
+    keys.extend(keys_at(13_000, "t"));
+    keys.extend(typed(13_100, "200"));
+    keys.extend(keys_at(13_800, "y"));
+    keys.push((26_000, ctrl('c')));
+    keys.extend(keys_at(26_700, "y"));
+    keys.extend(keys_at(33_000, "q"));
+    let st = r.app(on_tab(Tab::Calibrate, (140, 42), keys, &[]));
+    let snap = Rc::new(RefCell::new(Snap {
+        app: st.app.clone(),
+        clock: r.clock.clone(),
+        t0: st.t0,
+        due: VecDeque::from([19_000, 24_000, 26_400, 31_000]),
+        shots: Vec::new(),
+    }));
+    let cut = Arc::new(AtomicBool::new(false));
+    let tries = Rc::new(RefCell::new(0));
+    let (c2, t2, s2) = (cut.clone(), tries.clone(), snap.clone());
+    let down = Rc::new(RefCell::new(None));
+    let d2 = down.clone();
+    let h = r.daemon.as_ref().unwrap().handle().clone();
+    let mut connect = move || -> Res<Option<Box<dyn Transport>>> {
+        *t2.borrow_mut() += 1;
+        let n = *t2.borrow();
+        // The first session is cut 20 s in; the next stays.
+        let cut = if n == 1 {
+            c2.clone()
+        } else {
+            if d2.borrow().is_none() {
+                let a = s2.borrow().app.clone();
+                let b = crate::dump::render(&a.borrow().screen, 140, 42, s2.borrow().clock.now());
+                *d2.borrow_mut() = Some(crate::dump::text(&b).join("\n"));
+            }
+            Arc::new(AtomicBool::new(false))
+        };
+        Ok(Some(Box::new(Watched {
+            inner: Box::new(Cut {
+                inner: Local::with_hello(h.client()),
+                cut,
+            }),
+            snap: s2.clone(),
+        })))
+    };
+    let clock = r.clock.clone();
+    let at = st.t0 + Duration::from_secs(20);
+    let _cutter = r
+        .clock
+        .spawn_daemon("cutter", move || {
+            clock.sleep_until(at);
+            cut.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+    let code = crate::session::run(st.app.clone(), &mut connect);
+    assert_eq!(code, EXIT_OK);
+    assert!(*tries.borrow() >= 2, "{}", tries.borrow());
+    let shots = snap.borrow().shots.clone();
+    assert_eq!(shots.len(), 4, "{shots:#?}");
+    assert!(
+        shots[0].contains("▶ calibrate hotend at 200 °C · running"),
+        "{}",
+        shots[0]
+    );
+    // Down: may still be running, not ended.
+    let down = down.borrow().clone().expect("a reconnect");
+    assert!(
+        down.contains("▶ calibrate hotend at 200 °C · connection lost"),
+        "{down}"
+    );
+    assert!(
+        down.contains("connection lost during calibrate hotend at 200 °C: it may still"),
+        "{down}"
+    );
+    assert!(!down.contains("■ calibrate"), "{down}");
+    // Up again: the state shows it running, started here.
+    assert!(
+        shots[1].contains("▶ calibrate hotend at 200 °C · running (started here before the c"),
+        "{}",
+        shots[1]
+    );
+    assert!(
+        !shots[1].contains("started by another client"),
+        "{}",
+        shots[1]
+    );
+    assert!(
+        shots[1].contains("(may be another client's)"),
+        "{}",
+        shots[1]
+    );
+    // Ctrl-C asks.
+    assert!(
+        shots[2].contains("Abort whatever calibration is running? It may be another client's"),
+        "{}",
+        shots[2]
+    );
+    // `y` aborted it: ended, the heater off.
+    assert!(
+        shots[3].contains("■ calibrate hotend at 200 °C · ended (started here before the con"),
+        "{}",
+        shots[3]
+    );
+    let log = log_of(&st.app);
+    assert_eq!(log.matches("→ abort:").count(), 1, "{log}");
+    let op = st.app.borrow().screen.extra.op.clone().unwrap();
+    assert!(!op.running(), "{op:?}");
+    let d = r.local().state().unwrap();
+    assert_eq!(d.summary, Summary::Idle);
+    assert!(d.queue.running.is_none(), "{:?}", d.queue);
+    let hot = d.heaters.iter().find(|h| h.name == "hotend").unwrap();
+    assert_eq!((hot.target, hot.duty), (0.0, 0.0), "{hot:?}");
+    assert_ne!(hot.control.as_deref(), Some("calibration"), "{hot:?}");
 }
 
 // --- Fixtures for the screens ---------------------------------------------
@@ -2187,4 +2358,744 @@ fn the_upload_credential_is_never_drawn_or_logged() {
         let _ = std::fs::remove_file(&tokens);
         srv.shutdown();
     }
+}
+
+// --- Stage 3: the Calibrate tab on the in-process daemon -----------------
+
+impl Rig {
+    /// The simulated CoreXY with an accelerometer on its toolhead board
+    /// (`configs/sim/corexy-accel-ebb36.kdl`): resonance measures run.
+    fn accel(seed: u64) -> Rig {
+        let dir = std::env::temp_dir().join(format!(
+            "kiseki-tui-e2e-{}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = PrinterConfig::load(
+            root().join("configs/sim/corexy-accel-ebb36.kdl"),
+            &LoadOptions {
+                board_dirs: vec![root().join("configs/sim")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cfg = kiseki_machine::sim::with_model_calibration(cfg);
+        let clock = kiseki_time::World::new(seed);
+        let (source, _sim) = kiseki_printer::sim_source(SimOptions {
+            clock: Some(clock.clone()),
+            seed,
+            start: Some([150.0, 150.0, 20.0]),
+            ..SimOptions::default()
+        });
+        let opts = DaemonOptions::new("resonance", Ok(cfg), source, &dir);
+        let daemon = Daemon::spawn(&clock, opts).unwrap();
+        let r = Rig {
+            clock,
+            daemon: Some(daemon),
+            dir,
+        };
+        let d = r
+            .local()
+            .wait_state(Duration::from_secs(30), |d| {
+                d.summary != Summary::Connecting
+            })
+            .unwrap();
+        assert_eq!(d.summary, Summary::Idle, "{d:?}");
+        // Enabled and homed before the session (its homing is slower
+        // than the Ender's).
+        let c = r.local();
+        c.call(kiseki_api::Call::MachineEnable).unwrap();
+        for l in ["G28", "G1 X150 Y150 F6000", "M400"] {
+            c.call(kiseki_api::Call::GcodeRun(kiseki_api::GcodeRunParams {
+                line: l.into(),
+            }))
+            .unwrap();
+        }
+        r
+    }
+}
+
+/// To the Calibrate tab's panel `tabs` (from the first) at 1 s, the
+/// machine already homed.
+fn accel_ready(tabs: usize) -> Vec<(u64, Event)> {
+    (0..tabs).map(|_| at(1_000, KeyCode::Tab)).collect()
+}
+
+/// Enable and home from the console line, then to the Calibrate tab's
+/// panel `tabs` Tab presses from the first (Bed mesh 0, Input shaper 1,
+/// Probe 2, Heater models 3) at 12 s.
+fn calibrate_ready(tabs: usize) -> Vec<(u64, Event)> {
+    let mut keys = colon(0, "enable");
+    keys.extend(colon(500, "G28"));
+    for _ in 0..tabs {
+        keys.push(at(12_000, KeyCode::Tab));
+    }
+    keys
+}
+
+fn ctrl(c: char) -> Event {
+    key(KeyCode::Char(c), KeyModifiers::CONTROL)
+}
+
+/// The Calibrate tab's operation as the app holds it at the end.
+fn op_of(o: &Out) -> crate::oper::Op {
+    o.app
+        .borrow()
+        .screen
+        .extra
+        .op
+        .clone()
+        .expect("an operation was shown")
+}
+
+/// The mesh measured from its question (one request, the progress in the
+/// panel while it runs, the map after), then cleared.
+#[test]
+fn calibrate_measure_and_clear_the_bed_mesh() {
+    let r = Rig::up(70);
+    let mut keys = calibrate_ready(0);
+    keys.extend(keys_at(13_000, "m"));
+    // `m` again is not a yes; `y` after the guard is.
+    keys.extend(keys_at(13_200, "m"));
+    keys.extend(keys_at(13_300, "m"));
+    keys.extend(keys_at(14_000, "y"));
+    keys.extend(keys_at(14_100, "y"));
+    keys.extend(keys_at(120_000, "c"));
+    keys.extend(keys_at(123_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (140, 42),
+        keys,
+        &[13_400, 20_000, 119_000, 122_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0].contains("Measure the bed mesh?"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(
+        o.shots[1].contains("▶ measure the bed mesh · running") && o.shots[1].contains("point "),
+        "{}",
+        o.shots[1]
+    );
+    // Another long operation is off meanwhile, with the reason.
+    assert!(
+        o.shots[1].contains("one long operation at a time"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(o.shots[2].contains("5 × 5"), "{}", o.shots[2]);
+    assert!(
+        o.shots[2].contains("✓ measure the bed mesh · done"),
+        "{}",
+        o.shots[2]
+    );
+    assert!(o.shots[3].contains("No bed mesh held"), "{}", o.shots[3]);
+    let log = o.log();
+    assert_eq!(log.matches("→ measure the bed mesh").count(), 1, "{log}");
+    assert!(log.contains("measure the bed mesh: done"), "{log}");
+    assert!(log.contains("clear the bed mesh: done"), "{log}");
+    let op = op_of(&o);
+    assert!(
+        matches!(op.end, Some((_, crate::oper::OpEnd::Done(_)))),
+        "{op:?}"
+    );
+    assert!(
+        op.lines.iter().any(|l| l.starts_with("point 25/25")),
+        "{op:?}"
+    );
+}
+
+/// A double Ctrl-\ during the mesh measure halts the machine; the
+/// operation ends by its answer (the machine faulted), with the halt said
+/// beside it (not running) in its panel.
+#[test]
+fn a_double_stop_halts_a_mesh_measure() {
+    let r = Rig::up(71);
+    let mut keys = calibrate_ready(0);
+    keys.extend(keys_at(13_000, "m"));
+    keys.extend(keys_at(13_700, "y"));
+    keys.push((20_000, stop_key()));
+    keys.push((20_200, stop_key()));
+    keys.extend(keys_at(30_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[19_000, 25_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Faulted);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    assert!(o.shots[0].contains("· running"), "{}", o.shots[0]);
+    assert!(
+        o.shots[1].contains("■ measure the bed mesh · failed: the machine faulted · mach")
+            && o.shots[1].contains("machine halted: emergency stop (api)"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(!o.shots[1].contains("· running"), "{}", o.shots[1]);
+    let op = op_of(&o);
+    assert!(!op.running(), "{op:?}");
+}
+
+/// Level Z on a printer without z-tilt: the daemon refuses it and the
+/// panel says why; nothing else is sent.
+#[test]
+fn level_z_without_z_tilt_is_refused_with_the_reason() {
+    let r = Rig::up(72);
+    let mut keys = calibrate_ready(0);
+    keys.extend(keys_at(13_000, "l"));
+    keys.extend(keys_at(13_700, "y"));
+    keys.extend(keys_at(20_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[13_400, 19_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("Level Z?"), "{}", o.shots[0]);
+    let op = op_of(&o);
+    let Some((_, crate::oper::OpEnd::Failed { why, .. })) = &op.end else {
+        panic!("{op:?}");
+    };
+    let shown: String = why.chars().take(20).collect();
+    assert!(o.shots[1].contains("■ level Z · failed"), "{}", o.shots[1]);
+    assert!(o.shots[1].contains(&shown), "{why}: {}", o.shots[1]);
+    assert_eq!(r.summary(), Summary::Idle);
+}
+
+/// Calibrate the hotend from Heater models (the target field, then the
+/// question bound to the heater), its progress in the panel; `x` aborts
+/// it: the heater is off again, the machine idle.
+#[test]
+fn a_heater_calibration_runs_and_x_aborts_it() {
+    let r = Rig::up(73);
+    let mut keys = calibrate_ready(3);
+    keys.extend(keys_at(13_000, "t"));
+    keys.extend(typed(13_100, "200"));
+    keys.extend(keys_at(13_800, "y"));
+    keys.extend(keys_at(40_000, "x"));
+    keys.extend(keys_at(45_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (140, 42),
+        keys,
+        &[13_500, 39_000, 44_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("Calibrate hotend"), "{}", o.shots[0]);
+    assert!(
+        o.shots[1].contains("▶ calibrate hotend at 200 °C · running"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(
+        o.shots[1].contains("x  abort calibrate hotend"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(!o.shots[2].contains("· running"), "{}", o.shots[2]);
+    let log = o.log();
+    assert!(
+        log.contains("abort: calibrate hotend at 200 °C: done"),
+        "{log}"
+    );
+    let op = op_of(&o);
+    assert!(
+        matches!(op.end, Some((_, crate::oper::OpEnd::Failed { .. }))),
+        "{op:?}"
+    );
+    assert!(!op.lines.is_empty(), "{op:?}");
+    assert_eq!(r.summary(), Summary::Idle);
+}
+
+/// The heater calibration followed from the Dashboard (the shell's line
+/// with its abort key) and aborted there with Ctrl-C.
+#[test]
+fn ctrl_c_on_the_dashboard_aborts_a_heater_calibration() {
+    let r = Rig::up(74);
+    let mut keys = calibrate_ready(3);
+    keys.extend(keys_at(13_000, "t"));
+    keys.extend(typed(13_100, "200"));
+    keys.extend(keys_at(13_800, "y"));
+    keys.extend(keys_at(20_000, "1"));
+    keys.push((30_000, ctrl('c')));
+    keys.extend(keys_at(35_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[29_000, 34_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let s = &o.shots[0];
+    assert!(s.contains("╭ Job"), "{s}");
+    assert!(s.contains("▶ calibrate hotend at 200 °C · running"), "{s}");
+    assert!(s.contains("Ctrl-C abort"), "{s}");
+    assert!(s.contains("Ctrl-C  abort calibrate"), "{s}");
+    assert!(!o.shots[1].contains("▶ calibrate"), "{}", o.shots[1]);
+    let log = o.log();
+    assert_eq!(log.matches("→ abort: calibrate hotend").count(), 1, "{log}");
+    assert!(!op_of(&o).running());
+    assert_eq!(r.summary(), Summary::Idle);
+}
+
+/// A double Ctrl-\ during a heater calibration halts the machine and
+/// ends the operation by its answer, the halt said beside it.
+#[test]
+fn a_double_stop_halts_a_heater_calibration() {
+    let r = Rig::up(75);
+    let mut keys = calibrate_ready(3);
+    keys.extend(keys_at(13_000, "t"));
+    keys.extend(typed(13_100, "200"));
+    keys.extend(keys_at(13_800, "y"));
+    keys.push((25_000, stop_key()));
+    keys.push((25_200, stop_key()));
+    keys.extend(keys_at(32_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[24_000, 30_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Faulted);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    assert!(o.shots[0].contains("· running"), "{}", o.shots[0]);
+    assert!(
+        o.shots[1].contains("■ calibrate hotend at 200 °C · failed: the machine faulted · mach")
+            && o.shots[1].contains("machine halted: emergency stop (api)"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(!op_of(&o).running());
+}
+
+/// A resonance measure on a printer without an accelerometer: the daemon
+/// refuses it, the panel says why.
+#[test]
+fn a_resonance_measure_without_an_accelerometer_is_refused() {
+    let r = Rig::up(76);
+    let mut keys = calibrate_ready(1);
+    keys.extend(keys_at(13_000, "r"));
+    keys.extend(keys_at(13_700, "y"));
+    keys.extend(keys_at(20_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[13_400, 19_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.shots[0].contains("Measure the X axis"), "{}", o.shots[0]);
+    let op = op_of(&o);
+    assert!(
+        matches!(op.end, Some((_, crate::oper::OpEnd::Failed { .. }))),
+        "{op:?}"
+    );
+    assert!(
+        o.shots[1].contains("■ measure X resonances · failed"),
+        "{}",
+        o.shots[1]
+    );
+}
+
+/// On the CoreXY with an accelerometer: check X (moves nothing), measure
+/// X (the progress, then the plot and the candidates), apply the
+/// suggested shaper (asks), which is then in force.
+#[test]
+fn check_measure_and_apply_a_resonance_result() {
+    let r = Rig::accel(77);
+    let mut keys = accel_ready(1);
+    keys.extend(keys_at(13_000, "k"));
+    keys.extend(keys_at(15_000, "r"));
+    keys.extend(keys_at(15_700, "y"));
+    keys.extend(keys_at(300_000, "a"));
+    keys.extend(keys_at(300_700, "y"));
+    keys.extend(keys_at(305_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (140, 42),
+        keys,
+        &[14_000, 40_000, 299_000, 304_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert!(log.contains("check X: done"), "{log}");
+    assert!(log.contains("measure X resonances: done"), "{log}");
+    assert!(
+        o.shots[1].contains("▶ measure X resonances · running"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(o.shots[2].contains("shaper  freq Hz"), "{}", o.shots[2]);
+    assert!(o.shots[2].contains("★"), "{}", o.shots[2]);
+    assert!(o.shots[2].contains("peak"), "{}", o.shots[2]);
+    assert!(log.contains(" to X: done"), "{log}");
+    assert!(o.shots[3].contains("●"), "{}", o.shots[3]);
+}
+
+/// A double Ctrl-\ during a resonance measure halts the machine and ends
+/// the operation by its answer, the halt said beside it.
+#[test]
+fn a_double_stop_halts_a_resonance_measure() {
+    let r = Rig::accel(78);
+    let mut keys = accel_ready(1);
+    keys.extend(keys_at(13_000, "r"));
+    keys.extend(keys_at(13_700, "y"));
+    keys.push((30_000, stop_key()));
+    keys.push((30_200, stop_key()));
+    keys.extend(keys_at(40_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[29_000, 35_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Faulted, "{}", o.log());
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    assert!(
+        o.shots[0].contains("▶ measure X resonances · running"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(
+        o.shots[1].contains("■ measure X resonances · failed: the machine faulted · mach")
+            && o.shots[1].contains("machine halted: emergency stop (api)"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(!op_of(&o).running());
+}
+
+/// The eddy calibration session from the Probe panel: started (asks),
+/// shown open, ended with `d` (no question).
+#[test]
+fn an_eddy_session_starts_and_x_aborts_it() {
+    let r = Rig::up(79);
+    let mut keys = calibrate_ready(2);
+    keys.extend(keys_at(13_000, "e"));
+    keys.extend(keys_at(13_700, "y"));
+    keys.extend(keys_at(25_000, "d"));
+    keys.extend(keys_at(30_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (140, 42),
+        keys,
+        &[13_400, 24_000, 29_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0].contains("Start the eddy probe calibration?"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(o.shots[1].contains("session     #"), "{}", o.shots[1]);
+    assert!(o.shots[1].contains("s  set Z = 0 here…"), "{}", o.shots[1]);
+    assert!(o.shots[2].contains("session     none"), "{}", o.shots[2]);
+    let log = o.log();
+    assert!(log.contains("start the eddy calibration: done"), "{log}");
+    assert!(log.contains("abort the eddy session: done"), "{log}");
+}
+
+/// The eddy session accepted (asks, bound to the session): the sweep
+/// runs as the Probe panel's operation and ends with the daemon's answer.
+#[test]
+fn an_eddy_session_accepted_sweeps_as_an_operation() {
+    let r = Rig::up(80);
+    let mut keys = calibrate_ready(2);
+    keys.extend(keys_at(13_000, "e"));
+    keys.extend(keys_at(13_700, "y"));
+    keys.extend(keys_at(20_000, "s"));
+    keys.extend(keys_at(20_700, "y"));
+    keys.extend(keys_at(200_000, "q"));
+    let o = r.tui(on_tab(
+        Tab::Calibrate,
+        (140, 42),
+        keys,
+        &[20_400, 22_000, 199_000],
+    ));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0].contains("Does the nozzle touch the bed"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(
+        o.shots[1].contains("▶ eddy calibration sweep · running"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(
+        o.shots[1].contains("Ctrl-C  abort eddy calibration"),
+        "{}",
+        o.shots[1]
+    );
+    // The simulated nozzle was never lowered to the bed: the daemon
+    // refuses the sweep (no height at the top of it), said in the panel.
+    let op = op_of(&o);
+    let Some((_, crate::oper::OpEnd::Failed { why, .. })) = &op.end else {
+        panic!("{op:?}");
+    };
+    assert!(why.contains("eddy probe"), "{why}");
+    assert!(
+        o.shots[2].contains("■ eddy calibration sweep · failed"),
+        "{}",
+        o.shots[2]
+    );
+    assert!(o.shots[2].contains("session     none"), "{}", o.shots[2]);
+}
+
+// --- Stage 3 review: regression tests from the reviewer's experiments ---
+
+/// A client that drops everything the daemon sends it: another client
+/// (a web page, `ks`) for the TUI.
+struct OtherClient;
+impl kiseki_printer::core::Sink for OtherClient {
+    fn send(&self, _m: &Arc<kiseki_api::ServerMessage>) {}
+}
+
+/// Submit `call` as another client (never blocks).
+fn other_client(r: &Rig) -> impl Fn(kiseki_api::Call) + Send + Clone + 'static {
+    let h = r.daemon.as_ref().unwrap().handle().clone();
+    let c = h.connect(Arc::new(OtherClient));
+    let id = Arc::new(AtomicU32::new(9_000));
+    move |call| {
+        let n = id.fetch_add(1, Ordering::SeqCst) as u64;
+        h.submit(c, n, call);
+    }
+}
+
+/// The hotend's target, duty and control and the summary, sampled.
+type Samples = Arc<Mutex<Vec<(u64, f64, f64, Option<String>, Summary)>>>;
+
+fn hotend_samples(r: &Rig, at_ms: &[u64], out: &Samples) -> Vec<Probe> {
+    at_ms
+        .iter()
+        .map(|&ms| {
+            let c = r.local();
+            let out = out.clone();
+            let p: Probe = (
+                Duration::from_millis(ms),
+                Box::new(move || {
+                    let d = c.state().unwrap();
+                    let h = d.heaters.iter().find(|h| h.name == "hotend").unwrap();
+                    out.lock()
+                        .unwrap()
+                        .push((ms, h.target, h.duty, h.control.clone(), d.summary));
+                }),
+            );
+            p
+        })
+        .collect()
+}
+
+/// Review E1: after `x` aborts a heater calibration the hotend is off
+/// (target 0, duty 0) within a second, and the panel says how it ended
+/// from the daemon's answer, its text unchanged.
+#[test]
+fn x_aborts_a_heater_calibration_and_the_heater_is_off() {
+    let r = Rig::up(173);
+    let mut keys = calibrate_ready(3);
+    keys.extend(keys_at(13_000, "t"));
+    keys.extend(typed(13_100, "200"));
+    keys.extend(keys_at(13_800, "y"));
+    keys.extend(keys_at(40_000, "x"));
+    keys.extend(keys_at(48_000, "q"));
+    let s: Samples = Arc::default();
+    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[39_000, 42_000]);
+    sess.probes = hotend_samples(&r, &[39_900, 41_000, 42_000, 45_000], &s);
+    let o = r.tui(sess);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let s = s.lock().unwrap();
+    assert_eq!(s[0].3.as_deref(), Some("calibration"), "{s:?}");
+    for x in s.iter().skip(1) {
+        assert_eq!((x.1, x.2), (0.0, 0.0), "{s:?}");
+        assert_eq!(x.4, Summary::Idle, "{s:?}");
+    }
+    let op = op_of(&o);
+    let Some((_, crate::oper::OpEnd::Failed { why, .. })) = &op.end else {
+        panic!("{op:?}");
+    };
+    // The daemon's reason, as it said it.
+    assert!(why.contains("aborted"), "{why}");
+    let head = format!("■ calibrate hotend at 200 °C · {}", op.phase());
+    assert!(o.shots[1].contains(&head), "{head}: {}", o.shots[1]);
+    assert!(!o.shots[1].contains("✓"), "{}", o.shots[1]);
+}
+
+/// Review E2 (finding 1): another client calibrates the hotend and then
+/// aborts it. The TUI follows it while it runs and shows it ended, its
+/// result not known here: never "done".
+#[test]
+fn another_clients_calibration_ends_without_a_result() {
+    let r = Rig::up(174);
+    let f = other_client(&r);
+    let f2 = f.clone();
+    let mut keys = calibrate_ready(3);
+    keys.extend(keys_at(60_000, "q"));
+    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[25_000, 45_000]);
+    sess.probes = vec![
+        (
+            Duration::from_millis(14_000),
+            Box::new(move || {
+                f(kiseki_api::Call::HeaterCalibrate(
+                    kiseki_api::HeaterCalibrateParams {
+                        heater: "hotend".into(),
+                        target: 200.0,
+                        fan: None,
+                    },
+                ))
+            }),
+        ),
+        (
+            Duration::from_millis(30_000),
+            Box::new(move || f2(kiseki_api::Call::MachineAbort)),
+        ),
+    ];
+    let o = r.tui(sess);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0].contains("▶ heater-calibrate · running (started by another client)"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(
+        o.shots[1].contains("■ heater-calibrate · ended (started by another client"),
+        "{}",
+        o.shots[1]
+    );
+    assert!(!o.shots[1].contains("✓"), "{}", o.shots[1]);
+    let op = op_of(&o);
+    assert_eq!(op.end.clone().map(|e| e.1), Some(crate::oper::OpEnd::Ended));
+    assert!(!op.ours());
+}
+
+/// Review E3: a mesh measured inside a print sends no progress lines: no
+/// operation is followed, and Ctrl-C sends nothing during the print.
+#[test]
+fn a_mesh_inside_a_print_is_no_operation() {
+    let r = Rig::up(175);
+    let mut g = String::from("G28\nBED_MESH_CALIBRATE\nG1 X20 Y20 F6000\n");
+    for i in 0..5 {
+        g += &format!("G1 X{} F3000\nG4 S1\n", 20 + i % 2 * 10);
+    }
+    std::fs::write(r.dir.join("meshy.gcode"), g).unwrap();
+    let c = r.local();
+    let mut keys = colon(0, "enable");
+    keys.push((60_000, ctrl('c')));
+    keys.extend(keys_at(253_000, "q"));
+    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[50_000, 251_000]);
+    sess.probes = vec![(
+        Duration::from_millis(3_000),
+        Box::new(move || {
+            c.call(kiseki_api::Call::JobStart(kiseki_api::JobStartParams {
+                file: "meshy.gcode".into(),
+                run: None,
+            }))
+            .unwrap();
+        }),
+    )];
+    let o = r.tui(sess);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(o.app.borrow().screen.extra.op.is_none());
+    assert!(!o.log().contains("→ abort"), "{}", o.log());
+}
+
+/// Review E4 (finding 5): a long operation the daemon refuses, then the
+/// stop within a second: the refusal stays, with its reason; the halt
+/// does not relabel it.
+#[test]
+fn a_refusal_then_a_stop_keeps_the_refusal() {
+    let r = Rig::up(176);
+    let mut keys = calibrate_ready(1);
+    keys.extend(keys_at(13_000, "r"));
+    keys.extend(keys_at(13_700, "y"));
+    keys.push((14_500, stop_key()));
+    keys.push((14_700, stop_key()));
+    keys.extend(keys_at(20_000, "q"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[19_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Faulted);
+    let op = op_of(&o);
+    assert_eq!(op.phase(), "failed", "{op:?}");
+    assert!(op.halted.is_none(), "{op:?}");
+    assert!(
+        o.shots[0].contains("■ measure X resonances · failed"),
+        "{}",
+        o.shots[0]
+    );
+}
+
+/// Review E5 (finding 3): Ctrl-C with help open during a heater
+/// calibration aborts it (one `machine.abort`), closes help, and the
+/// heater is off within a second.
+#[test]
+fn ctrl_c_with_help_open_aborts_a_heater_calibration() {
+    let r = Rig::up(177);
+    let mut keys = calibrate_ready(3);
+    keys.extend(keys_at(13_000, "t"));
+    keys.extend(typed(13_100, "200"));
+    keys.extend(keys_at(13_800, "y"));
+    keys.extend(keys_at(20_000, "?"));
+    keys.push((21_000, ctrl('c')));
+    keys.extend(keys_at(30_000, "q"));
+    let s: Samples = Arc::default();
+    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[20_500, 29_000]);
+    sess.probes = hotend_samples(&r, &[20_900, 22_000], &s);
+    let o = r.tui(sess);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert_eq!(log.matches("→ abort: calibrate hotend").count(), 1, "{log}");
+    assert!(!op_of(&o).running());
+    assert!(!o.app.borrow().screen.help);
+    let s = s.lock().unwrap();
+    assert_eq!(s[0].3.as_deref(), Some("calibration"), "{s:?}");
+    assert_eq!((s[1].1, s[1].2), (0.0, 0.0), "{s:?}");
+}
+
+/// Review E6: a heater calibration while an eddy session is open (the
+/// daemon takes it) is shown as ours; `q` then asks, `y` leaves.
+#[test]
+fn a_heater_calibration_during_an_eddy_session() {
+    let r = Rig::up(178);
+    let mut keys = calibrate_ready(2);
+    keys.extend(keys_at(13_000, "e"));
+    keys.extend(keys_at(13_700, "y"));
+    keys.push(at(20_000, KeyCode::Tab));
+    keys.extend(keys_at(20_100, "t"));
+    keys.extend(typed(20_200, "200"));
+    keys.extend(keys_at(20_900, "y"));
+    keys.extend(keys_at(30_000, "q"));
+    keys.extend(keys_at(30_700, "y"));
+    let o = r.tui(on_tab(Tab::Calibrate, (140, 42), keys, &[25_000, 30_300]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0].contains("▶ calibrate hotend at 200 °C · running"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(
+        o.shots[1].contains("keeps running on the printer"),
+        "{}",
+        o.shots[1]
+    );
+}
+
+/// Review E7 (finding 2): another client's calibration queued behind
+/// ours starts when `x` aborts ours. Its lines are never ours: it is
+/// followed as another client's from its first line, and Ctrl-C then asks
+/// (naming it), sending nothing.
+#[test]
+fn a_queued_calibration_after_ours_is_another_clients() {
+    let r = Rig::up(179);
+    let f = other_client(&r);
+    let mut keys = calibrate_ready(3);
+    keys.extend(keys_at(13_000, "t"));
+    keys.extend(typed(13_100, "200"));
+    keys.extend(keys_at(13_800, "y"));
+    keys.extend(keys_at(30_000, "x"));
+    keys.push((32_000, ctrl('c')));
+    keys.extend(keys_at(36_000, "n"));
+    keys.extend(keys_at(45_000, "q"));
+    let mut sess = on_tab(Tab::Calibrate, (140, 42), keys, &[31_500, 32_200, 44_000]);
+    sess.probes = vec![(
+        Duration::from_millis(20_000),
+        Box::new(move || {
+            f(kiseki_api::Call::HeaterCalibrate(
+                kiseki_api::HeaterCalibrateParams {
+                    heater: "hotend".into(),
+                    target: 150.0,
+                    fan: None,
+                },
+            ))
+        }),
+    )];
+    let o = r.tui(sess);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let log = o.log();
+    assert_eq!(log.matches("→ abort").count(), 1, "{log}");
+    assert!(
+        o.shots[0].contains("▶ heater-calibrate · running (started by another client)"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(o.shots[1].contains("another client's"), "{}", o.shots[1]);
+    assert!(!op_of(&o).ours());
 }

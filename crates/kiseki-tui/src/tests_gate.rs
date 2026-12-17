@@ -536,7 +536,10 @@ fn a_refusal_in_the_title_keeps_the_title() {
         let t = tag_of(&a.handle(key('r'), clock.now())).unwrap();
         a.answer(
             t,
-            Err("an emergency stop is latched; machine.recover first, and a long tail".into()),
+            Err(kiseki_cli::console::AnswerError {
+                code: Some(kiseki_api::ErrorCode::State),
+                text: "an emergency stop is latched; machine.recover first, and a long tail".into(),
+            }),
         );
         a.draw();
         let rows = dump::text(a.terminal().backend().buffer());

@@ -31,12 +31,12 @@
 ╭ Heater models ─────────────────────────────────────────────────────╮│ reading     2.214 mm (3041220.5 Hz ± 2.1)                          │
 │ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                       ││                                                                    │
 │   ■ bed    bang-bang   41.2 / 40 °C  max 110                       ││ Lower the nozzle until it touches the bed (`:` force-move z=-0.05, │
-│                                                                    ││ repeated), then a accepts it as Z = 0.                             │
-│ h calibrates the picked heater: it heats to the target typed and   ││                                                                    │
+│                                                                    ││ repeated), then s sets that height as Z = 0; d ends the session.   │
+│ t calibrates the picked heater: it heats to the target typed and   ││                                                                    │
 │ holds for several minutes; the result is the control "model" text  ││                                                                    │
 │ for its config. When a model was made is not served.               ││ Does the nozzle touch the bed (this height is Z = 0)? The probe    │
 │                                                                    ││ then sweeps Z through its range and writes the calibration file    │
 │                                                                    ││ (session #7).                                                      │
-│  ↑↓  heater   h  calibrate…                                        ││  y  accept    n  or any other key: not yet   withdrawn in 10 s     │
+│  ↑↓  heater   t  calibrate…                                        ││  y  accept    n  or any other key: not yet   withdrawn in 10 s     │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
   y  accept   any other key  not yet   ^\ ^\  stop                                                                                          

@@ -16,15 +16,15 @@
 use crate::ask::{Question, Target};
 use crate::field::{Field, FieldUse};
 use crate::numbers::{self, Empty, NumSpec, TARGET_MAX_UNKNOWN};
-use crate::oper::{MESH_LINE, Op, OpEnd, TILT_LINE};
+use crate::oper::{HALTS, MESH_LINE, Op, OpEnd, TILT_LINE};
 use crate::panel::{
     Cx, Effect, KeyHint, KeyId, Panel, PanelId, Pick, Req, View, clean, dur, fit, num, pad, strong,
 };
 use crate::rules;
 use crate::theme::{self, Theme};
 use kiseki_api::{
-    Call, EddyAcceptParams, GcodeRunParams, HeaterCalibrateParams, HomeParams, MeshState,
-    ResonanceApplyParams, ResonanceParams, ResonanceResult,
+    Call, EddyAcceptParams, ErrorCode, GcodeRunParams, HeaterCalibrateParams, HomeParams,
+    MeshState, ResonanceApplyParams, ResonanceParams, ResonanceResult, Summary,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -111,14 +111,10 @@ fn homed_why(cx: &Cx, axes: usize, what: &str) -> Option<String> {
 }
 
 /// The abort key of `panel`: listed only while an operation of the panel
-/// runs; enabled while the daemon runs a command it can abort.
+/// runs ([`abort_why`] says when it is enabled).
 fn abort_hint(cx: &Cx, panel: PanelId) -> Option<KeyHint> {
     let o = cx.op_running().filter(|o| o.panel == panel)?;
-    Some(KeyHint::one(
-        'x',
-        format!("abort {}", short_what(o)),
-        cx.machine_why().abort,
-    ))
+    Some(KeyHint::one('x', abort_label(o), abort_why(cx, o)))
 }
 
 /// An operation's name cut for a key label.
@@ -126,14 +122,113 @@ fn short_what(o: &Op) -> String {
     fit(&clean(&o.what), 24)
 }
 
-fn abort_send(cx: &Cx) -> Effect {
-    let what = cx
-        .op_running()
-        .map_or("the running command".into(), |o| clean(&o.what));
-    Effect::Send {
-        call: Call::MachineAbort,
-        what: format!("abort: {what}"),
+/// The abort's label for `o` (its `x` and the footer's Ctrl-C): it says
+/// when the abort halts the machine; another client's (or ours whose
+/// connection dropped, which may now be another client's) asks first.
+pub fn abort_label(o: &Op) -> String {
+    let halts = if o.abort_halts() { HALTS } else { "" };
+    if o.ours() {
+        format!("abort {}{halts}", short_what(o))
+    } else if o.dropped {
+        format!("abort… {} (may be another client's){halts}", short_what(o))
+    } else {
+        format!("abort… {} (another client's){halts}", short_what(o))
     }
+}
+
+/// Why ours (or ours whose connection dropped) takes no further abort:
+/// one was answered already (one abort per operation: a later one could
+/// end another client's command queued behind it, K-944).
+fn answered_why(o: &Op) -> Option<String> {
+    ((o.ours() || o.dropped) && o.abort_answered).then(|| {
+        format!(
+            "abort sent and answered: waiting for {} to end (if it runs on: Machine tab, abort)",
+            clean(&o.what)
+        )
+    })
+}
+
+/// Why aborting `o` is off now: ours once an abort of it was answered;
+/// during a job, or while the daemon runs no command, except for ours
+/// while it is unanswered (its request may be on its way or waiting in
+/// the queue: the abort may then find nothing to end, and says so).
+pub fn abort_why(cx: &Cx, o: &Op) -> Option<String> {
+    if let Some(w) = answered_why(o) {
+        return Some(w);
+    }
+    let in_job = matches!(cx.summary, Some(Summary::Printing | Summary::Paused));
+    if o.ours() && cx.queue_running().is_none() && !in_job {
+        None
+    } else {
+        cx.machine_why().abort
+    }
+}
+
+/// What aborting the running operation does (`x` in its panel, Ctrl-C on
+/// any tab): refused with [`abort_why`]'s reason while that is off; ours
+/// is aborted at once, without a question; another
+/// client's, or ours while the daemon runs another command ahead of it
+/// (`machine.abort` would end that one), asks first, naming the command
+/// as another client's.
+pub fn abort_effect(cx: &Cx) -> Effect {
+    let Some(o) = cx.op_running() else {
+        return Effect::None;
+    };
+    // Off: refused with the reason the footer and the panel show.
+    if let Some(w) = abort_why(cx, o) {
+        return Effect::Refuse(w);
+    }
+    let what = clean(&o.what);
+    let running = cx.queue_running().map(str::to_string);
+    let theirs = match (running, o.ours()) {
+        (Some(r), true) if Some(r.as_str()) != o.method => r,
+        (Some(r), false) => r,
+        // Not reached ([`abort_why`] refuses it first).
+        (None, false) => {
+            return Effect::Refuse("the daemon shows no command running: nothing to abort".into());
+        }
+        (_, true) => {
+            return Effect::Send {
+                call: Call::MachineAbort,
+                what: format!("abort: {what}"),
+            };
+        }
+    };
+    let cmd = clean(&theirs);
+    let halts = if o.abort_halts() {
+        " and halts the machine (recover and home after)"
+    } else {
+        ""
+    };
+    let text = if o.dropped {
+        format!(
+            "Abort whatever calibration is running? It may be another client's: the connection dropped during {what}, and the daemon runs {cmd}; machine.abort ends it{halts}."
+        )
+    } else if o.ours() {
+        format!(
+            "Abort {cmd}? Another client's command runs ahead of {what}, which has not started: machine.abort ends {cmd}, not {what}."
+        )
+    } else {
+        format!(
+            "Abort {what}? Another client started it (the daemon runs {cmd}); machine.abort ends it{halts}."
+        )
+    };
+    let whose = if o.dropped {
+        "may be another client's"
+    } else {
+        "another client's"
+    };
+    Effect::Ask(Question {
+        panel: o.panel,
+        key: 'x',
+        text,
+        yes: format!("abort {cmd} ({whose})"),
+        no: "keep it running".into(),
+        call: Req::Call(Call::MachineAbort),
+        what: format!("abort: {cmd} ({whose})"),
+        target: Target::Running(theirs),
+        opened: cx.now,
+    })
 }
 
 /// The operation of `panel` (running, or the last one, which stays until
@@ -150,10 +245,21 @@ pub fn op_lines(cx: &Cx, o: &Op, rows: usize, w: usize) -> Vec<Line<'static>> {
         return Vec::new();
     }
     let (mark, tok) = match &o.end {
+        None if o.halted.is_some() => ("■", theme::FAULT),
+        None if o.dropped && !o.seen_running => ("▶", theme::WARN),
         None => ("▶", theme::ACCENT),
         Some((_, OpEnd::Done(_))) => ("✓", theme::OK),
-        Some((_, OpEnd::Failed(_) | OpEnd::Lost(_))) => ("■", theme::WARN),
-        Some((_, OpEnd::Halted(_))) => ("■", theme::FAULT),
+        Some((
+            _,
+            OpEnd::Failed {
+                code: ErrorCode::Fault,
+                ..
+            },
+        )) => ("■", theme::FAULT),
+        Some(_) if o.halted.is_some() => ("■", theme::FAULT),
+        Some((_, OpEnd::Failed { .. })) => ("■", theme::WARN),
+        // Another client's: how it ended is not known here.
+        Some((_, OpEnd::Ended)) => ("■", theme::TEXT_2),
     };
     let head = format!(
         "{} · {} · {}",
@@ -172,15 +278,28 @@ pub fn op_lines(cx: &Cx, o: &Op, rows: usize, w: usize) -> Vec<Line<'static>> {
                 .iter()
                 .map(|l| (clean(l), th.fg(theme::TEXT_2)))
                 .collect();
-            if b.is_empty() {
+            if o.dropped && !o.seen_running {
+                b.push((o.lost_text(), th.fg(theme::WARN)));
+            } else if b.is_empty() {
                 b.push(("no progress line yet".into(), th.dim()));
             }
             b
         }
         Some((_, OpEnd::Done(l))) => l.iter().map(|l| (clean(l), th.fg(theme::TEXT_2))).collect(),
-        Some((_, OpEnd::Failed(w) | OpEnd::Lost(w))) => vec![(clean(w), th.fg(theme::WARN))],
-        Some((_, OpEnd::Halted(w))) => vec![(clean(w), th.fg(theme::FAULT))],
+        Some((_, OpEnd::Failed { why: w, .. })) => {
+            vec![(clean(w), th.fg(theme::WARN))]
+        }
+        Some((_, OpEnd::Ended)) => o
+            .lines
+            .iter()
+            .map(|l| (clean(l), th.fg(theme::TEXT_2)))
+            .collect(),
     };
+    // The halt the state showed, beside the answer's reason.
+    let mut body = body;
+    if let Some(h) = &o.halted {
+        body.push((format!("machine halted: {}", clean(h)), th.fg(theme::FAULT)));
+    }
     let room = rows - 1;
     let skip = body.len().saturating_sub(room);
     for (l, st) in body.into_iter().skip(skip) {
@@ -209,8 +328,9 @@ fn draw_op(buf: &mut Buffer, area: Rect, cx: &Cx, panel: PanelId, view: View) ->
 
 // ------------------------------------------------------------- Bed mesh
 
-/// Rows and columns drawn at most (a larger mesh is drawn by sampling;
-/// its table shows a window).
+/// Rows and columns drawn at most: a larger mesh is cropped to its first
+/// `GRID_MAX` points a side, each at its own coordinates (the daemon
+/// measures at most 20 a side).
 pub const GRID_MAX: usize = 100;
 
 /// A mesh value beyond this (mm) is not a bed's shape: shown as invalid.
@@ -249,14 +369,12 @@ fn axis_at(lo: f64, hi: f64, n: usize, i: usize) -> f64 {
 
 /// The mesh `m` as drawn.
 pub fn grid(m: &MeshState) -> Grid {
-    let ny = m.z.len().min(GRID_MAX);
-    let nx =
-        m.z.iter()
-            .take(ny)
-            .map(Vec::len)
-            .max()
-            .unwrap_or(0)
-            .min(GRID_MAX);
+    // The whole mesh's points a side give the coordinates; the first
+    // GRID_MAX of them are kept.
+    let all_y = m.z.len();
+    let all_x = m.z.iter().map(Vec::len).max().unwrap_or(0);
+    let ny = all_y.min(GRID_MAX);
+    let nx = all_x.min(GRID_MAX);
     let mut bad = 0;
     let mut sum = 0.0;
     let mut n = 0usize;
@@ -288,10 +406,10 @@ pub fn grid(m: &MeshState) -> Grid {
         nx,
         ny,
         xs: (0..nx)
-            .map(|i| axis_at(m.min[0], m.max[0], nx, i))
+            .map(|i| axis_at(m.min[0], m.max[0], all_x, i))
             .collect(),
         ys: (0..ny)
-            .map(|j| axis_at(m.min[1], m.max[1], ny, j))
+            .map(|j| axis_at(m.min[1], m.max[1], all_y, j))
             .collect(),
         z,
         lo,
@@ -337,9 +455,16 @@ pub fn ramp(t: f64) -> Color {
     Color::Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
 }
 
-/// The shade of `t` without colour (one sample per cell).
-fn shade(t: f64) -> &'static str {
-    [" ", "░", "▒", "▓", "█"][((t.clamp(0.0, 1.0) * 4.0).round() as usize).min(4)]
+/// The shade of `t` without colour (one sample per cell): four visible
+/// levels, the lowest value included (a blank cell would read as no data);
+/// the legend is drawn from the same table.
+pub fn shade(t: f64) -> &'static str {
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    ["░", "▒", "▓", "█"][((t * 3.0).round() as usize).min(3)]
 }
 
 /// The heat map of `g` in `area`, seen from above (max Y at the top):
@@ -404,14 +529,22 @@ pub fn heat(
             }
         }
     }
-    // The cursor: the middle cell of its sample's block.
+    // The cursor: the middle of the pixels whose sample is its point (the
+    // same mapping as the samples); when the map is sampled and no pixel
+    // takes that point, the pixel nearest to it. Always inside the map.
     if let Some((ci, cj)) = cur.filter(|c| c.0 < g.nx && c.1 < g.ny) {
-        let x0 = (ci * mw).div_ceil(g.nx);
-        let x1 = ((ci + 1) * mw).div_ceil(g.nx).max(x0 + 1);
         let jt = g.ny - 1 - cj;
-        let y0 = (jt * mh).div_ceil(g.ny);
-        let y1 = ((jt + 1) * mh).div_ceil(g.ny).max(y0 + 1);
-        let (x, y) = ((x0 + x1 - 1) / 2, ((y0 + y1 - 1) / 2) / per);
+        let mid = |n: usize, len: usize, want: usize| -> usize {
+            let of = |p: usize| (p * len / n).min(len - 1);
+            let hit: Vec<usize> = (0..n).filter(|&p| of(p) == want).collect();
+            match (hit.first(), hit.last()) {
+                (Some(a), Some(b)) => (a + b) / 2,
+                _ => (want * n / len).min(n - 1),
+            }
+        };
+        let x = mid(mw, g.nx, ci);
+        let rows_drawn = rows.min(area.height as usize).max(1);
+        let y = (mid(mh, g.ny, jt) / per).min(rows_drawn - 1);
         if let Some(cell) = buf.cell_mut((area.x + x as u16, area.y + y as u16)) {
             let bg = g.at(ci, cj).map_or(theme::FAULT.color(), |v| ramp(g.t(v)));
             let st = if th.colour {
@@ -852,7 +985,7 @@ impl Panel for MeshPanel {
                     panel: PanelId::Mesh,
                     key: 'm',
                     text: format!(
-                        "Measure the bed mesh? The toolhead moves over the whole bed and probes every point of the config's mesh{pts}; the new mesh replaces the one held."
+                        "Measure the bed mesh? The toolhead moves over the whole bed and probes every point of the config's mesh{pts}; the new mesh replaces the one held. x or Ctrl-C stops it and halts the machine (recover and home after)."
                     ),
                     yes: "measure".into(),
                     no: "keep".into(),
@@ -867,7 +1000,7 @@ impl Panel for MeshPanel {
             KeyId::Char('l') => Effect::Ask(Question {
                 panel: PanelId::Mesh,
                 key: 'l',
-                text: "Level Z? If the config has z-tilt, the Z motors move to level the bed, each by its own correction, then Z is homed again (without z-tilt the daemon refuses it).".into(),
+                text: "Level Z? If the config has z-tilt, the Z motors move to level the bed, each by its own correction, then Z is homed again (without z-tilt the daemon refuses it). x or Ctrl-C stops it and halts the machine (recover and home after).".into(),
                 yes: "level".into(),
                 no: "keep".into(),
                 call: Req::Call(Call::GcodeRun(GcodeRunParams {
@@ -887,7 +1020,7 @@ impl Panel for MeshPanel {
                 call: Call::MachineHome(HomeParams { axes: Vec::new() }),
                 what: "home all axes".into(),
             },
-            KeyId::Char('x') => abort_send(cx),
+            KeyId::Char('x') => abort_effect(cx),
             _ => Effect::None,
         }
     }
@@ -1386,7 +1519,7 @@ impl Panel for ShaperPanel {
                     opened: cx.now,
                 });
             }
-            KeyId::Char('x') => return abort_send(cx),
+            KeyId::Char('x') => return abort_effect(cx),
             _ => {}
         }
         Effect::None
@@ -1523,7 +1656,7 @@ impl Panel for ProbePanel {
         let hint = match &e.session {
             None => "e starts a session: the toolhead goes to the calibration X/Y (X and Y homed).",
             Some(s) if s.step == "open" => {
-                "Lower the nozzle until it touches the bed (`:` force-move z=-0.05, repeated), then a accepts it as Z = 0."
+                "Lower the nozzle until it touches the bed (`:` force-move z=-0.05, repeated), then s sets that height as Z = 0; d ends the session."
             }
             Some(_) => "The probe sweeps Z through its range; x stops it.",
         };
@@ -1547,8 +1680,8 @@ impl Panel for ProbePanel {
                 .or_else(|| homed_why(cx, 2, "the calibration")),
         )];
         v.push(KeyHint::one(
-            'a',
-            "accept…",
+            's',
+            "set Z = 0 here…",
             base.clone().or_else(|| match session {
                 None => Some("No calibration session is open: e starts one".into()),
                 Some(s) if s.step != "open" => Some("The sweep runs".into()),
@@ -1562,8 +1695,8 @@ impl Panel for ProbePanel {
         ) {
             (Some(_), _) => v.extend(abort_hint(cx, PanelId::Probe)),
             (None, Some(s)) => v.push(KeyHint::one(
-                'x',
-                "abort the session",
+                'd',
+                "end the session (abort)",
                 (s.step != "open").then(|| "The sweep runs: machine abort stops it".to_string()),
             )),
             (None, None) => {}
@@ -1572,7 +1705,7 @@ impl Panel for ProbePanel {
     }
 
     fn held(&self, key: KeyId) -> bool {
-        matches!(key, KeyId::Char('x'))
+        matches!(key, KeyId::Char('x' | 'd'))
     }
 
     fn act(&mut self, key: KeyId, cx: &Cx, _view: View) -> Effect {
@@ -1588,13 +1721,13 @@ impl Panel for ProbePanel {
                 target: Target::Machine,
                 opened: cx.now,
             }),
-            KeyId::Char('a') => {
+            KeyId::Char('s') => {
                 let Some(s) = cx.eddy().and_then(|e| e.session.as_ref()) else {
                     return Effect::None;
                 };
                 Effect::Ask(Question {
                     panel: PanelId::Probe,
-                    key: 'a',
+                    key: 's',
                     text: format!(
                         "Does the nozzle touch the bed (this height is Z = 0)? The probe then sweeps Z through its range and writes the calibration file (session #{}).",
                         s.id
@@ -1607,10 +1740,8 @@ impl Panel for ProbePanel {
                     opened: cx.now,
                 })
             }
-            KeyId::Char('x') if cx.op_running().is_some_and(|o| o.panel == PanelId::Probe) => {
-                abort_send(cx)
-            }
-            KeyId::Char('x') => Effect::Send {
+            KeyId::Char('x') => abort_effect(cx),
+            KeyId::Char('d') => Effect::Send {
                 call: Call::EddyAbort,
                 what: "abort the eddy session".into(),
             },
@@ -1703,6 +1834,20 @@ impl Panel for ModelsPanel {
                 None => ("—", theme::TEXT_3),
             };
             let tokh = theme::heater_token(name, i);
+            // While it calibrates the daemon drives the duty and its target
+            // stays 0: the calibration's target is shown (ours; another
+            // client's is not known here).
+            let target = if h.control.as_deref() == Some("calibration") {
+                cx.extra
+                    .op
+                    .as_ref()
+                    .filter(|o| o.running())
+                    .and_then(|o| o.heater.as_ref())
+                    .filter(|(n, _)| n == name)
+                    .map(|(_, t)| *t)
+            } else {
+                h.target
+            };
             v.push(Line::from(vec![
                 Span::styled(if on { "▸ " } else { "  " }, th.fg(theme::ACCENT)),
                 Span::styled("■ ", th.fg(tokh)),
@@ -1715,7 +1860,7 @@ impl Panel for ModelsPanel {
                     format!(
                         "{} / {} °C  max {}",
                         num(h.temp, 1),
-                        num(h.target, 0),
+                        num(target, 0),
                         num(h.max_target, 0)
                     ),
                     th.fg(theme::TEXT_3),
@@ -1724,7 +1869,7 @@ impl Panel for ModelsPanel {
         }
         v.push(Line::raw(""));
         v.push(Line::styled(
-            "h calibrates the picked heater: it heats to the target typed and holds for several minutes; the result is the control \"model\" text for its config. When a model was made is not served.",
+            "t calibrates the picked heater: it heats to the target typed and holds for several minutes; the result is the control \"model\" text for its config. When a model was made is not served.",
             th.fg(theme::TEXT_3),
         ));
         Paragraph::new(v)
@@ -1749,7 +1894,7 @@ impl Panel for ModelsPanel {
             None => Some("No heater".to_string()),
             Some(_) => start_why(cx),
         };
-        v.push(KeyHint::one('h', "calibrate…", w));
+        v.push(KeyHint::one('t', "calibrate…", w));
         v.extend(abort_hint(cx, PanelId::Models));
         v
     }
@@ -1767,7 +1912,7 @@ impl Panel for ModelsPanel {
         match key {
             KeyId::Up => self.sel.step(&names, -1),
             KeyId::Down => self.sel.step(&names, 1),
-            KeyId::Char('h') => {
+            KeyId::Char('t') => {
                 if let Some((name, h)) = self.picked(cx) {
                     return Effect::Field(Field::new(
                         PanelId::Models,
@@ -1777,7 +1922,7 @@ impl Panel for ModelsPanel {
                     ));
                 }
             }
-            KeyId::Char('x') => return abort_send(cx),
+            KeyId::Char('x') => return abort_effect(cx),
             _ => {}
         }
         Effect::None
@@ -1790,7 +1935,7 @@ impl Panel for ModelsPanel {
         let n = clean(h);
         Effect::Ask(Question {
             panel: PanelId::Models,
-            key: 'h',
+            key: 't',
             text: format!(
                 "Calibrate {n} at {} °C? It heats to {} °C and holds there for several minutes (watched by its runaway check); x or Ctrl-C ends it with the heater off.",
                 numbers::show(t),

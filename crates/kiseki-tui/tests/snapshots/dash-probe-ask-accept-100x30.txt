@@ -21,10 +21,10 @@
 │ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260   ││ probe       eddy (probes.eddy)                 │
 │   ■ bed    bang-bang   41.2 / 40 °C  max 110   ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009… │
 │                                                ││ Does the nozzle touch the bed (this height is  │
-│ h calibrates the picked heater: it heats to    ││ Z = 0)? The probe then sweeps Z through its    │
+│ t calibrates the picked heater: it heats to    ││ Z = 0)? The probe then sweeps Z through its    │
 │ the target typed and holds for several         ││ range and writes the calibration file (session │
 │ minutes; the result is the control "model"     ││ #7).                                           │
 │ text for its config. When a model was made is  ││  y  accept    n  or any other key: not yet     │
-│  ↑↓  heater   h  calibrate…                    ││ withdrawn in 10 s                              │
+│  ↑↓  heater   t  calibrate…                    ││ withdrawn in 10 s                              │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
   y  accept   any other key  not yet   ^\ ^\  stop                                                  

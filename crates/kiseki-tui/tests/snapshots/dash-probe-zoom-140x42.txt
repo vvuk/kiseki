@@ -6,7 +6,7 @@
 │ session     #7 open                                                                                                                      │
 │ reading     2.214 mm (3041220.5 Hz ± 2.1)                                                                                                │
 │                                                                                                                                          │
-│ Lower the nozzle until it touches the bed (`:` force-move z=-0.05, repeated), then a accepts it as Z = 0.                                │
+│ Lower the nozzle until it touches the bed (`:` force-move z=-0.05, repeated), then s sets that height as Z = 0; d ends the session.      │
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │
@@ -37,6 +37,6 @@
 │                                                                                                                                          │
 │                                                                                                                                          │
 │ off: A calibration session is open                                                                                                       │
-│  e  start…   a  accept…   x  abort the session                                                                                           │
+│  e  start…   s  set Z = 0 here…   d  end the session (abort)                                                                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  e  start…   a  accept…   x  abort the session   Esc  back   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                      
+  e  start…   s  set Z = 0 here…   d  end the session (abort)   Esc  back   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop        

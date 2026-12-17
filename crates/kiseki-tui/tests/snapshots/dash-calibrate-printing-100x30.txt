@@ -21,10 +21,10 @@
 │ ▸ ■ hotend bang-bang   62.4 / 60 °C  max 260   ││ probe       eddy (probes.eddy)                 │
 │   ■ bed    bang-bang   39.6 / 40 °C  max 110   ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009… │
 │                                                ││ session     none                               │
-│ h calibrates the picked heater: it heats to    ││                                                │
+│ t calibrates the picked heater: it heats to    ││                                                │
 │ the target typed and holds for several         ││ e starts a session: the toolhead goes to the   │
 │ off: Not during a job (printing): moves,       ││ start: Not during a job (printing): moves,     │
 │ homing and the motors are refused until it…    ││ homing and the motors are refused until it…    │
-│  ↑↓  heater   h  calibrate…                    ││  e  start…   a  accept…                        │
+│  ↑↓  heater   t  calibrate…                    ││  e  start…   s  set Z = 0 here…                │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
   ←→↑↓  point   m  measure…   l  level Z…   c  clear   Tab  next panel   z  zoom   ^\ ^\  stop      

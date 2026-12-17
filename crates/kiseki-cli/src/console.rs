@@ -133,8 +133,48 @@ pub trait Front {
         false
     }
     /// The answer to an [`Input::Send`]: the result, or the daemon's
-    /// error (or why there will be none: the session ended) as text.
-    fn answer(&mut self, _tag: u64, _r: Result<serde_json::Value, String>) {}
+    /// error (or why there will be none: the session ended).
+    fn answer(&mut self, _tag: u64, _r: Result<serde_json::Value, AnswerError>) {}
+}
+
+/// Why an [`Input::Send`] has no result: the daemon's error with its code,
+/// or why no answer comes (not sent, the session ended: no code).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnswerError {
+    /// The daemon's error code; `None`: the daemon did not answer.
+    pub code: Option<kiseki_api::ErrorCode>,
+    /// For people: the daemon's error as `code: message`, or why there is
+    /// no answer.
+    pub text: String,
+}
+
+impl AnswerError {
+    /// The daemon's error.
+    pub fn daemon(e: &kiseki_api::ApiError) -> AnswerError {
+        AnswerError {
+            code: Some(e.code),
+            text: e.to_string(),
+        }
+    }
+}
+
+impl From<String> for AnswerError {
+    /// No answer from the daemon: why.
+    fn from(text: String) -> AnswerError {
+        AnswerError { code: None, text }
+    }
+}
+
+impl From<&str> for AnswerError {
+    fn from(text: &str) -> AnswerError {
+        AnswerError::from(text.to_string())
+    }
+}
+
+impl std::fmt::Display for AnswerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 /// The output, shared by the commands and the watcher.
@@ -312,7 +352,7 @@ impl Watcher for Watch {
                     // Not written: answered now (the session ends with
                     // the error), so that nothing waits for an answer.
                     Err(e) => {
-                        st.front.answer(tag, Err(format!("not sent: {e}")));
+                        st.front.answer(tag, Err(format!("not sent: {e}").into()));
                         return Err(e);
                     }
                 },
@@ -343,7 +383,7 @@ impl Watcher for Watch {
             ServerMessage::Response(r) => {
                 let Some(id) = r.id else { return false };
                 if let Some(tag) = st.sends.remove(&id) {
-                    let res = r.clone().into_result().map_err(|e| e.to_string());
+                    let res = r.clone().into_result().map_err(|e| AnswerError::daemon(&e));
                     st.front.answer(tag, res);
                     return true;
                 }
@@ -486,7 +526,7 @@ pub fn run_session(c: Conn, front: Box<dyn Front>, interactive: bool) -> (Box<dy
             Err(e) => format!("no answer: the session ended ({e})"),
             Ok(_) => "no answer: the session ended".to_string(),
         };
-        st.borrow_mut().front.answer(tag, Err(why));
+        st.borrow_mut().front.answer(tag, Err(why.into()));
     }
     if let Err(e) = &r {
         let lost: Vec<String> = st.borrow_mut().queue.drain(..).collect();
@@ -668,7 +708,7 @@ fn session(mut c: Conn, st: &Rc<RefCell<State>>, interactive: bool) -> Res<u8> {
                         Err(e) => {
                             st.borrow_mut()
                                 .front
-                                .answer(tag, Err(format!("not sent: {e}")));
+                                .answer(tag, Err(format!("not sent: {e}").into()));
                             return Err(e);
                         }
                     },

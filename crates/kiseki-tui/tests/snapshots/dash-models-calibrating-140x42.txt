@@ -35,8 +35,8 @@
 │ ▶ calibrate hotend at 210 °C · running · 2m 23s                    ││                                                                    │
 │   208.7 °C: holding                                                ││                                                                    │
 │   hold 40 s of 120                                                 ││                                                                    │
-│ calibrate: calibrate hotend at 210 °C is running: one long         ││ start: calibrate hotend at 210 °C is running: one long operation   │
-│ operation at a time…                                               ││ at a time…                                                         │
-│  ↑↓  heater   h  calibrate…   x  abort calibrate hotend at 210…    ││  e  start…   a  accept…                                            │
+│ off: calibrate hotend at 210 °C is running: one long operation at  ││ start: calibrate hotend at 210 °C is running: one long operation   │
+│ a time                                                             ││ at a time…                                                         │
+│  ↑↓  heater   t  calibrate…   x  abort calibrate hotend at 210…    ││  e  start…   s  set Z = 0 here…                                    │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
-  ↑↓  heater   h  calibrate…   x  abort calibrate hotend at 210…   Tab  next panel   z  zoom   :  command   1-7  tabs   ^\ ^\  stop         
+  Ctrl-C  abort calibrate hotend at 210…   ↑↓  heater   t  calibrate…   x  abort calibrate hotend at 210…   Tab  next panel   ^\ ^\  stop   

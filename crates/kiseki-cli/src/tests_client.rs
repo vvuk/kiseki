@@ -1275,8 +1275,8 @@ impl console::Front for Answers {
         self.inputs.poll()
     }
     fn line(&mut self, _kind: console::Kind, _text: &str) {}
-    fn answer(&mut self, tag: u64, r: Result<serde_json::Value, String>) {
-        self.got.borrow_mut().push((tag, r));
+    fn answer(&mut self, tag: u64, r: Result<serde_json::Value, console::AnswerError>) {
+        self.got.borrow_mut().push((tag, r.map_err(|e| e.text)));
     }
 }
 

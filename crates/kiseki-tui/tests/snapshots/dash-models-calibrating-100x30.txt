@@ -22,9 +22,9 @@
 │   ■ bed    bang-bang   41.2 / 40 °C  max 110   ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009… │
 │ ▶ calibrate hotend at 210 °C · running · 2m 2… ││ session     none                               │
 │   hold 40 s of 120                             ││                                                │
-│ calibrate: calibrate hotend at 210 °C is       ││ e starts a session: the toolhead goes to the   │
-│ running: one long operation at a time…         ││ start: calibrate hotend at 210 °C is running:  │
-│  ↑↓  heater   h  calibrate…                    ││ one long operation at a time…                  │
-│  x  abort calibrate hotend at 210…             ││  e  start…   a  accept…                        │
+│ off: calibrate hotend at 210 °C is running:    ││ e starts a session: the toolhead goes to the   │
+│ one long operation at a time                   ││ start: calibrate hotend at 210 °C is running:  │
+│  ↑↓  heater   t  calibrate…                    ││ one long operation at a time…                  │
+│  x  abort calibrate hotend at 210…             ││  e  start…   s  set Z = 0 here…                │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-  ↑↓  heater   h  calibrate…   x  abort calibrate hotend at 210…   Tab  next panel   ^\ ^\  stop    
+  Ctrl-C  abort calibrate hotend at 210…   ↑↓  heater   t  calibrate…   ^\ ^\  stop                 

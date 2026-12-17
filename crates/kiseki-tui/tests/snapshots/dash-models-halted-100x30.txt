@@ -21,10 +21,10 @@
 │ ▸ ■ hotend bang-bang   61.7 / 0 °C  max 260    ││ probe       eddy (probes.eddy)                 │
 │   ■ bed    bang-bang   39.4 / 0 °C  max 110    ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009… │
 │                                                ││ session     none                               │
-│ ■ calibrate hotend at 210 °C · halted · 2m 21s ││                                                │
-│   halted: emergency stop requested             ││ e starts a session: the toolhead goes to the   │
+│ ■ calibrate hotend at 210 °C · failed: the ma… ││                                                │
+│   machine halted: emergency stop requested     ││ e starts a session: the toolhead goes to the   │
 │ off: The machine is faulted: Recover first     ││ start: The machine is faulted: Recover first   │
 │ (Machine panel or the banner)                  ││ (Machine panel or the banner)…                 │
-│  ↑↓  heater   h  calibrate…                    ││  e  start…   a  accept…                        │
+│  ↑↓  heater   t  calibrate…                    ││  e  start…   s  set Z = 0 here…                │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-  ↑↓  heater   h  calibrate…   Tab  next panel   z  zoom   :  command   1-7  tabs   ^\ ^\  stop     
+  ↑↓  heater   t  calibrate…   Tab  next panel   z  zoom   :  command   1-7  tabs   ^\ ^\  stop     

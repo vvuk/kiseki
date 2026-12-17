@@ -55,7 +55,7 @@ pub(crate) fn app(f: DashFixture, size: (u16, u16)) -> (Tui, Clock) {
 }
 
 /// The tabs of panels.
-const BOARDS: [Tab; 5] = [
+pub(crate) const BOARDS: [Tab; 5] = [
     Tab::Dashboard,
     Tab::Tune,
     Tab::Files,
@@ -148,7 +148,7 @@ fn reset_on(a: &mut Tui, tab: Tab, focus: usize, view: View) {
 
 /// The fixtures of the property: every captured state, and idle with
 /// every axis homed (the jog keys enabled).
-fn fixtures() -> Vec<(DashFixture, u8)> {
+pub(crate) fn fixtures() -> Vec<(DashFixture, u8)> {
     let mut v: Vec<(DashFixture, u8)> = DashFixture::ALL.iter().map(|f| (*f, 0)).collect();
     v.push((DashFixture::Idle, 1));
     v.push((DashFixture::Idle, 2));
@@ -163,7 +163,7 @@ fn fixtures() -> Vec<(DashFixture, u8)> {
 
 /// The idle fixture with a console command running and two waiting
 /// (abort and clear the queue enabled).
-fn queue_busy(a: &mut Tui) {
+pub(crate) fn queue_busy(a: &mut Tui) {
     let m = crate::tests_gate::model_with("dash-idle.json", |o| {
         o["daemon"]["queue_running"] = serde_json::json!("gcode.run");
         o["daemon"]["queue_pending"] = serde_json::json!(2);
@@ -276,7 +276,13 @@ fn a_key_not_shown_enabled_in_the_footer_sends_nothing() {
                             if let Some(q) = a.screen.question.clone() {
                                 asked += 1;
                                 seen.insert(format!("ask {}", q.what));
-                                assert!(shown, "{e:?} asked without being shown");
+                                // Ctrl-C asks before aborting another
+                                // client's operation; `q` asks while ours
+                                // runs.
+                                assert!(
+                                    shown || ctrl_c || q.call == crate::panel::Req::Quit,
+                                    "{e:?} asked without being shown"
+                                );
                                 question_sequences(&mut a, &q, &evs, at);
                             }
                             if let Some(fl) = a.screen.field.clone() {
@@ -337,13 +343,31 @@ fn a_key_not_shown_enabled_in_the_footer_sends_nothing() {
 /// sending; `y` inside the guard does nothing, after it sends the call;
 /// `y` after its life, or after its target went, sends nothing.
 fn question_sequences(a: &mut Tui, q: &crate::ask::Question, evs: &[TermEvent], at: Instant) {
+    let zoom = a.screen.board().is_some_and(|b| b.zoom);
     for o in evs {
         if *o == TermEvent::Key(Key::Char('y')) {
             continue;
         }
         a.screen.question = Some(q.clone());
+        let op = a.screen.extra.op.as_ref().is_some_and(|o| o.running());
         let r = a.handle(*o, at + Duration::from_secs(1));
-        assert!(!sends(&r), "{o:?} answered {:?}", q.text);
+        // Ctrl-C aborts a long operation from every mode, a question
+        // included (withdrawn).
+        let abort = op
+            && *o == TermEvent::Key(Key::Ctrl('c'))
+            && matches!(
+                r,
+                Some(Input::Send {
+                    call: Call::MachineAbort,
+                    ..
+                })
+            );
+        assert!(!sends(&r) || abort, "{o:?} answered {:?}", q.text);
+        a.settle();
+        // Ctrl-C closed zoom too: back to the view the question was in.
+        if let Some(b) = a.screen.board_mut() {
+            b.zoom = zoom;
+        }
         let again = *o == TermEvent::Key(Key::Char(q.key));
         assert_eq!(a.screen.question.is_some(), again, "{o:?}");
     }
@@ -364,12 +388,14 @@ fn question_sequences(a: &mut Tui, q: &crate::ask::Question, evs: &[TermEvent], 
     // Inside the guard: nothing; after it: the call.
     a.screen.question = Some(q.clone());
     assert!(!sends(&a.handle(y, at + Duration::from_millis(499))));
-    assert!(a.screen.question.is_some());
+    assert!(a.screen.question.is_some(), "{:?}", q.text);
     let r = a.handle(y, at + Duration::from_millis(500));
     match (r, &q.call) {
         (Some(Input::Send { call, .. }), _) => assert_eq!(crate::panel::Req::Call(call), q.call),
         // An upload goes to its helper thread (refused here: no port).
         (None, crate::panel::Req::Upload { .. }) => {}
+        // Quit leaves.
+        (Some(Input::Eof), crate::panel::Req::Quit) => {}
         (r, _) => panic!("{:?}: y sent {r:?}", q.text),
     }
     assert!(a.screen.question.is_none());
@@ -723,7 +749,13 @@ fn a_refused_request_is_named_in_its_panel() {
         }) => tag,
         r => panic!("{r:?}"),
     };
-    a.answer(tag, Err("busy: something".into()));
+    a.answer(
+        tag,
+        Err(kiseki_cli::console::AnswerError {
+            code: Some(kiseki_api::ErrorCode::Busy),
+            text: "busy: something".into(),
+        }),
+    );
     a.draw();
     let rows = dump::text(a.terminal().backend().buffer());
     assert!(rows[2].contains("refused: busy: something"), "{}", rows[2]);

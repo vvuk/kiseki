@@ -4,7 +4,7 @@
 │ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                                                                                             │
 │   ■ bed    bang-bang   41.2 / 40 °C  max 110                                                                                             │
 │                                                                                                                                          │
-│ h calibrates the picked heater: it heats to the target typed and holds for several minutes; the result is the control "model" text for   │
+│ t calibrates the picked heater: it heats to the target typed and holds for several minutes; the result is the control "model" text for   │
 │ its config. When a model was made is not served.                                                                                         │
 │                                                                                                                                          │
 │                                                                                                                                          │
@@ -37,6 +37,6 @@
 │                                                                                                                                          │
 │                                                                                                                                          │
 │                                                                                                                                          │
-│  ↑↓  heater   h  calibrate…                                                                                                              │
+│  ↑↓  heater   t  calibrate…                                                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ↑↓  heater   h  calibrate…   Esc  back   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                                         
+  ↑↓  heater   t  calibrate…   Esc  back   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                                         

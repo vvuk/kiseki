@@ -222,6 +222,9 @@ pub enum Req {
         /// The name on the daemon, as derived (sent as it is).
         name: String,
     },
+    /// Leave the TUI (the question `q` asks while an operation of ours
+    /// runs); never sent to the daemon.
+    Quit,
 }
 
 impl Req {
@@ -230,6 +233,7 @@ impl Req {
         match self {
             Req::Call(c) => c.method(),
             Req::Upload { .. } => "upload",
+            Req::Quit => "quit",
         }
     }
 }

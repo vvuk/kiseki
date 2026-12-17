@@ -2300,6 +2300,12 @@ struct LocalInbox {
     hello: Option<Hello>,
     responses: Vec<Response>,
     notes: VecDeque<Notification>,
+    /// Messages received so far: `resp_n` and `note_n` hold each queued
+    /// response's and notification's arrival number (the order the daemon
+    /// sent them, as a connection reads them).
+    n: u64,
+    resp_n: Vec<u64>,
+    note_n: VecDeque<u64>,
 }
 
 struct LocalQueue(Monitor<LocalInbox>);
@@ -2310,8 +2316,18 @@ impl Sink for LocalQueue {
             let mut g = self.0.lock();
             match &**m {
                 ServerMessage::Hello(h) => g.hello = Some(h.clone()),
-                ServerMessage::Response(r) => g.responses.push(r.clone()),
-                ServerMessage::Notification(n) => g.notes.push_back(n.clone()),
+                ServerMessage::Response(r) => {
+                    g.n += 1;
+                    let n = g.n;
+                    g.responses.push(r.clone());
+                    g.resp_n.push(n);
+                }
+                ServerMessage::Notification(note) => {
+                    g.n += 1;
+                    let n = g.n;
+                    g.notes.push_back(note.clone());
+                    g.note_n.push_back(n);
+                }
             }
         }
         self.0.notify_all();
@@ -2377,7 +2393,30 @@ impl LocalClient {
                 .responses
                 .iter()
                 .position(|r| id.is_none() || r.id == id)?;
+            g.resp_n.remove(i);
             Some(g.responses.remove(i))
+        })
+    }
+
+    /// Wait for the next message, responses and notifications in the
+    /// order the daemon sent them (as a connection reads them).
+    pub fn next_message(&self, timeout: Duration) -> Option<ServerMessage> {
+        self.q.0.wait_timeout(timeout, |g| {
+            match (g.resp_n.first().copied(), g.note_n.front().copied()) {
+                (Some(r), Some(n)) if n < r => {
+                    g.note_n.pop_front();
+                    g.notes.pop_front().map(ServerMessage::Notification)
+                }
+                (Some(_), _) => {
+                    g.resp_n.remove(0);
+                    Some(ServerMessage::Response(g.responses.remove(0)))
+                }
+                (None, Some(_)) => {
+                    g.note_n.pop_front();
+                    g.notes.pop_front().map(ServerMessage::Notification)
+                }
+                (None, None) => None,
+            }
         })
     }
 
@@ -2432,12 +2471,17 @@ impl LocalClient {
 
     /// Wait for the next notification.
     pub fn next_notification(&self, timeout: Duration) -> Option<Notification> {
-        self.q.0.wait_timeout(timeout, |g| g.notes.pop_front())
+        self.q.0.wait_timeout(timeout, |g| {
+            g.note_n.pop_front();
+            g.notes.pop_front()
+        })
     }
 
     /// Every notification received and not yet taken.
     pub fn take_notifications(&self) -> Vec<Notification> {
-        self.q.0.lock().notes.drain(..).collect()
+        let mut g = self.q.0.lock();
+        g.note_n.clear();
+        g.notes.drain(..).collect()
     }
 }
 

@@ -20,7 +20,7 @@ use crate::shell::{self, NOTE_FOR, Note, Popup, Screen, Session, Tab, board_in};
 use crate::stop::StopNote;
 use crate::upload::{Port, Upload};
 use kiseki_api::{Call, Event, Hello, StateDoc, text};
-use kiseki_cli::console::{Front, Input, Kind};
+use kiseki_cli::console::{AnswerError, Front, Input, Kind};
 use kiseki_cli::editor::{self, Action, ConsoleCompleter, Key};
 use kiseki_cli::term::{self, TermEvent};
 use kiseki_time::Clock;
@@ -33,7 +33,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// A second `machine.abort` goes out this long after the first while the
+/// first is unanswered (it may have been lost); before that, one at a time
+/// as every method. Once an abort of our operation is answered, none
+/// further goes out for it ([`crate::oper::Op::abort_answered`]).
+pub const ABORT_AGAIN: Duration = Duration::from_secs(1);
 
 /// Where the main thread's events come from: the input thread's channel
 /// (a script in tests).
@@ -108,6 +114,14 @@ pub struct App<B: Backend> {
     /// The session (by its start) `resonance.last` was asked in (`None`
     /// again when a resonance measurement ends: read again).
     res_asked: Option<Instant>,
+    /// When the last `machine.abort` was sent ([`ABORT_AGAIN`]).
+    last_abort: Option<Instant>,
+    /// The `machine.abort` requests sent for an operation (ours, or ours
+    /// whose connection dropped), unanswered: tag -> the operation's id.
+    abort_for: HashMap<u64, u64>,
+    /// The run of the key (Ctrl-C or `x`) that aborted our operation
+    /// ([`App::key`], rule 3).
+    abort_run: Option<AbortRun>,
 }
 
 impl<B: Backend> App<B> {
@@ -145,6 +159,9 @@ impl<B: Backend> App<B> {
             files_asked: None,
             plate_asked: None,
             res_asked: None,
+            last_abort: None,
+            abort_for: HashMap::new(),
+            abort_run: None,
         }
     }
 
@@ -226,6 +243,17 @@ impl<B: Backend> App<B> {
         self.screen.state_fresh = false;
         self.screen.state_bad = false;
         self.up_since = Some(self.clock.now());
+        // Ours whose answer the drop took: this session's first state is
+        // newer than the drop.
+        if let Some(o) = self
+            .screen
+            .extra
+            .op
+            .as_mut()
+            .filter(|o| o.running() && o.dropped)
+        {
+            o.renewed = true;
+        }
         // Read again in this session (the config, the job may differ).
         self.macros_asked = None;
         self.files_asked = None;
@@ -296,6 +324,18 @@ impl<B: Backend> App<B> {
         self.stop_note(StopNote::Sent { at });
     }
 
+    /// Tests: `call` through the gate as `panel`'s key `origin` at `at`.
+    #[cfg(test)]
+    pub(crate) fn send_for_test(
+        &mut self,
+        panel: PanelId,
+        origin: KeyId,
+        call: Call,
+        at: Instant,
+    ) -> Result<Option<Input>, String> {
+        self.send(panel, origin, Req::Call(call), "a test".into(), at)
+    }
+
     /// The session was up at `at` (and still is).
     fn up_at(&self, at: Instant) -> bool {
         self.screen.session == Session::Up && self.up_since.is_some_and(|u| at >= u)
@@ -323,18 +363,14 @@ impl<B: Backend> App<B> {
         self.op_lost();
     }
 
-    /// The session went while a long operation ran: its display ends (the
-    /// daemon may still run it; a reconnect shows what it runs).
+    /// The session went while our long operation was unanswered: its
+    /// answer cannot come now. It stays shown as possibly running ("connection
+    /// lost during WHAT"); after a reconnect the state ends it, or shows
+    /// it running ([`crate::oper::Op::drop_answer`]).
     fn op_lost(&mut self) {
-        let now = self.clock.now();
-        if let Some(o) = self.screen.extra.op.as_mut().filter(|o| o.running()) {
-            o.finish(
-                now,
-                OpEnd::Lost(
-                    "the connection was lost: the daemon may still run it (Machine tab, queue)"
-                        .into(),
-                ),
-            );
+        let seq = self.screen.objs.as_ref().map_or(0, |m| m.seq);
+        if let Some(o) = self.screen.extra.op.as_mut() {
+            o.drop_answer(seq);
         }
     }
 
@@ -622,6 +658,13 @@ impl<B: Backend> App<B> {
     /// any field, form, search, line or question takes the key (review
     /// findings 1 and 2 of TUI stage 2):
     ///
+    /// 3. **The key that aborted ours.** Ctrl-C (in every mode) or `x` (as
+    ///    a panel key) that sent an abort of our operation starts a run of
+    ///    that key; while the run goes on and that operation no longer
+    ///    runs, the key is dropped: a held key never acts on what follows
+    ///    (another client's operation queued behind ours: its question is
+    ///    not opened nor answered, it is not aborted).
+    ///
     /// 1. **Enter's run.** Every Enter event, wherever it goes, continues
     ///    Enter's run ([`crate::held`]: events closer than [`RUN`]); one
     ///    that continues a run does not act, except on the console line
@@ -662,6 +705,34 @@ impl<B: Backend> App<B> {
                 return None;
             }
         }
+        // Rule 3: the key run that aborted our operation acts on nothing
+        // else once that operation has ended (Ctrl-C in every mode; `x`
+        // where it is a panel key).
+        let panel_mode = self.mode() == Mode::None;
+        if let Some(run) = &mut self.abort_run
+            && k == run.key
+            && (k == Key::Ctrl('c') || panel_mode)
+        {
+            if continues(run.last) {
+                run.last = at;
+                let op = run.op;
+                let what = run.what.clone();
+                let ours_runs = self
+                    .screen
+                    .extra
+                    .op
+                    .as_ref()
+                    .is_some_and(|o| o.running() && o.id == op);
+                if !ours_runs {
+                    self.screen.flash = Some(format!(
+                        "held key: it aborted {what}; let go of it and press it again"
+                    ));
+                    return None;
+                }
+            } else {
+                self.abort_run = None;
+            }
+        }
         // Rule 1.
         if enter_held && self.enter_ruled() {
             self.screen.flash = Some(
@@ -672,6 +743,26 @@ impl<B: Backend> App<B> {
         let before = self.mode();
         let text = self.edit_text();
         let r = self.key_inner(k, at);
+        // Rule 3's run starts with the key that sent an abort of ours.
+        if let Some(Input::Send {
+            call: Call::MachineAbort,
+            tag,
+        }) = &r
+            && let Some(op) = self.abort_for.get(tag).copied()
+            && let Some(o) = self
+                .screen
+                .extra
+                .op
+                .as_ref()
+                .filter(|o| o.id == op && o.ours())
+        {
+            self.abort_run = Some(AbortRun {
+                key: k,
+                last: at,
+                op,
+                what: crate::panel::clean(&o.what),
+            });
+        }
         if edit_key(k) && text.is_some() && text != self.edit_text() {
             self.end_runs();
         }
@@ -729,6 +820,16 @@ impl<B: Backend> App<B> {
     }
 
     fn key_inner(&mut self, k: Key, at: Instant) -> Option<Input> {
+        // A long operation runs: Ctrl-C aborts it from every tab and every
+        // mode (help, a field, a question, zoom, the search, the `:` line),
+        // closing that mode; a console line running keeps Ctrl-C (it
+        // aborts the line).
+        if k == Key::Ctrl('c')
+            && self.screen.model.busy.is_none()
+            && let Some(r) = self.op_ctrl_c(at)
+        {
+            return r;
+        }
         // An open question owns the keyboard: only `y` acts (after the
         // guard); any other key withdraws it without acting.
         // Its life and its target are checked before the key is given to
@@ -748,6 +849,10 @@ impl<B: Backend> App<B> {
                 Answer::Withdraw => {
                     self.screen.question = None;
                     self.screen.flash = Some("question withdrawn: nothing sent".into());
+                }
+                Answer::Act(Req::Quit, _) => {
+                    self.screen.question = None;
+                    return Some(Input::Eof);
                 }
                 Answer::Act(req, what) => {
                     self.screen.question = None;
@@ -808,29 +913,6 @@ impl<B: Backend> App<B> {
         }
         if busy && k == Key::Ctrl('c') {
             return Some(Input::Interrupt);
-        }
-        // A long operation runs: Ctrl-C aborts it from any tab, through
-        // the gate with its panel's abort key (`x`).
-        if k == Key::Ctrl('c')
-            && let Some((panel, what)) = self
-                .screen
-                .extra
-                .op
-                .as_ref()
-                .filter(|o| o.running())
-                .map(|o| (o.panel, crate::panel::clean(&o.what)))
-        {
-            self.screen.popup = None;
-            return self
-                .send(
-                    panel,
-                    KeyId::Char('x'),
-                    Req::Call(Call::MachineAbort),
-                    format!("abort: {what}"),
-                    at,
-                )
-                .ok()
-                .flatten();
         }
         if self.screen.popup.is_some() {
             return self.popup_key(k);
@@ -899,15 +981,67 @@ impl<B: Backend> App<B> {
                         b.zoom = false;
                     }
                 }
-                _ => return self.global_key(k),
+                _ => return self.global_key(k, at),
             }
             return None;
         }
-        self.global_key(k)
+        self.global_key(k, at)
+    }
+
+    /// Ctrl-C while a long operation runs (`None`: none runs, the key goes
+    /// on as usual). Every mode open closes; then the abort's effect
+    /// ([`crate::calib::abort_effect`]): ours is aborted at once through
+    /// the gate with its panel's `x`; another client's asks first.
+    fn op_ctrl_c(&mut self, at: Instant) -> Option<Option<Input>> {
+        let panel = self.screen.extra.op.as_ref().filter(|o| o.running())?.panel;
+        // The question an abort opened: Ctrl-C withdraws it, as any other
+        // key (and again asks).
+        if self
+            .screen
+            .question
+            .as_ref()
+            .is_some_and(|q| q.key == 'x' && q.call == Req::Call(Call::MachineAbort))
+        {
+            return None;
+        }
+        self.close_modes();
+        let e = {
+            let cx = self.screen.cx(self.clock.now());
+            crate::calib::abort_effect(&cx)
+        };
+        Some(self.effect(panel, KeyId::Char('x'), e, at))
+    }
+
+    /// Close every mode: the question (withdrawn), a field (a search
+    /// cleared, as Esc does), help, the popup, the `:` line and zoom.
+    fn close_modes(&mut self) {
+        if let Some(q) = self.screen.question.take() {
+            self.screen.flash = Some(format!(
+                "question withdrawn (its \"{}\" not sent): Ctrl-C aborts the operation",
+                crate::panel::clean(&q.yes)
+            ));
+        }
+        if let Some(f) = self.screen.field.take()
+            && f.live()
+        {
+            if let Some(b) = self.screen.board_mut()
+                && let Some(p) = b.panel_mut(f.panel)
+            {
+                p.live(&f.what, "");
+            }
+            self.sync_boards();
+        }
+        self.screen.help = false;
+        self.screen.popup = None;
+        self.screen.line_open = false;
+        if let Some(b) = self.screen.board_mut() {
+            b.zoom = false;
+        }
+        self.guard = None;
     }
 
     /// The keys of every tab when nothing else takes them.
-    fn global_key(&mut self, k: Key) -> Option<Input> {
+    fn global_key(&mut self, k: Key, at: Instant) -> Option<Input> {
         match k {
             Key::Char(c) if Tab::of_key(c).is_some() => {
                 self.set_tab(Tab::of_key(c).unwrap_or(Tab::Console));
@@ -919,7 +1053,31 @@ impl<B: Backend> App<B> {
                 self.screen.line_focus = true;
             }
             Key::Char('?') => self.screen.help = true,
-            Key::Char('q') => return Some(Input::Eof),
+            Key::Char('q') => {
+                // A long operation of ours runs: ask first (the daemon goes
+                // on with it; this TUI will not see how it ends).
+                let Some(o) = self
+                    .screen
+                    .extra
+                    .op
+                    .as_ref()
+                    .filter(|o| o.running() && o.ours())
+                else {
+                    return Some(Input::Eof);
+                };
+                let what = crate::panel::clean(&o.what);
+                self.screen.question = Some(crate::ask::Question {
+                    panel: o.panel,
+                    key: 'q',
+                    text: crate::oper::quit_text(o),
+                    yes: format!("quit: {what} keeps running on the printer"),
+                    no: "stay".into(),
+                    call: Req::Quit,
+                    what: "quit".into(),
+                    target: Target::Machine,
+                    opened: at,
+                });
+            }
             Key::Ctrl('l') => {
                 let _ = self.term.clear();
             }
@@ -1166,7 +1324,12 @@ impl<B: Backend> App<B> {
             Some("not connected".to_string())
         } else if let Some(w) = self.enable_why(panel, origin) {
             Some(format!("off now: {w}"))
-        } else if self.pending.values().any(|p| p.2 == method) {
+        } else if self.pending.values().any(|p| p.2 == method)
+            && !(method == Call::MachineAbort.method()
+                && self
+                    .last_abort
+                    .is_some_and(|t| at.saturating_duration_since(t) >= ABORT_AGAIN))
+        {
             Some(busy_why(method))
         } else if let Req::Call(c) = &req
             && crate::oper::long(c).is_some()
@@ -1189,12 +1352,34 @@ impl<B: Backend> App<B> {
             Req::Call(call) => {
                 self.say(Kind::Info, None, &format!("→ {what}"));
                 self.pending.insert(tag, (panel, what, method));
-                if let Some(l) = crate::oper::long(&call) {
-                    self.screen.extra.op =
-                        Some(crate::oper::start(&l, Some(tag), self.clock.now()));
+                if call == Call::MachineAbort {
+                    self.last_abort = Some(at);
+                    // For ours (the daemon runs its method or nothing yet:
+                    // not the question about a command ahead of it), or
+                    // ours whose connection dropped.
+                    let running = self
+                        .screen
+                        .objs
+                        .as_ref()
+                        .and_then(|m| m.daemon())
+                        .and_then(|d| d.queue_running.clone())
+                        .filter(|r| !r.is_empty());
+                    if let Some(o) = self.screen.extra.op.as_ref().filter(|o| {
+                        o.running()
+                            && (o.dropped
+                                || o.ours()
+                                    && running.as_deref().is_none_or(|r| Some(r) == o.method))
+                    }) {
+                        self.abort_for.insert(tag, o.id);
+                    }
+                }
+                if let Some(o) = crate::oper::ours(&call, tag, self.clock.now()) {
+                    self.screen.extra.op = Some(o);
                 }
                 Ok(Some(Input::Send { call, tag }))
             }
+            // Never through the gate (the quit question answers it).
+            Req::Quit => Ok(Some(Input::Eof)),
             Req::Upload { local, name } => {
                 match Upload::start(&self.clock, &self.port, &local, &name, tag) {
                     Ok(u) => {
@@ -1332,13 +1517,17 @@ impl<B: Backend> App<B> {
             // The list read again with the new file.
             self.files_asked = None;
             self.screen.extra.upload = None;
-            self.answer(tag, r.map(|u| serde_json::to_value(u).unwrap_or_default()));
+            self.answer(
+                tag,
+                r.map(|u| serde_json::to_value(u).unwrap_or_default())
+                    .map_err(AnswerError::from),
+            );
         }
     }
 
     /// Why the key `origin` of `panel` is not enabled now (`None`: it is),
     /// from the panel's own table (on the tab shown) against the state now.
-    fn enable_why(&self, panel: PanelId, origin: KeyId) -> Option<String> {
+    pub(crate) fn enable_why(&self, panel: PanelId, origin: KeyId) -> Option<String> {
         let s = &self.screen;
         // The tab shown first; a Calibrate panel (whose operation Ctrl-C
         // aborts from any tab) on its own tab.
@@ -1368,10 +1557,16 @@ impl<B: Backend> App<B> {
 
     /// The answer to a panel's request: a refusal goes to the log and to
     /// the panel's title for [`NOTE_FOR`].
-    pub fn answer(&mut self, tag: u64, r: Result<serde_json::Value, String>) {
+    pub fn answer(&mut self, tag: u64, r: Result<serde_json::Value, AnswerError>) {
         let Some((panel, what, method)) = self.pending.remove(&tag) else {
             return;
         };
+        self.op_answer(tag, &r);
+        self.abort_answer(tag, &r);
+        // No answer from the daemon (not sent, the session ended) is not a
+        // refusal: the request may still run.
+        let unanswered = matches!(r, Err(AnswerError { code: None, .. }));
+        let r = r.map_err(|e| e.text);
         // Reads kept beside the objects: stored, an error said.
         if method == Call::MacrosList.method() {
             self.screen.extra.macros = Some(
@@ -1411,78 +1606,142 @@ impl<B: Backend> App<B> {
                 }),
             ));
         }
-        self.op_answer(tag, &r);
         let quiet = matches!(
             method,
             "macros.list" | "job.objects" | "files.list" | "resonance.last"
         );
+        // An abort that found nothing to end (ours not started yet, or
+        // already ended): said, so Ctrl-C can be pressed again.
+        let nothing = method == Call::MachineAbort.method()
+            && r.as_ref().is_ok_and(|v| {
+                serde_json::from_value::<kiseki_api::AbortResult>(v.clone())
+                    .is_ok_and(|a| a.effect == kiseki_api::AbortEffect::Nothing)
+            });
         match r {
             Ok(_) if quiet => {}
+            Ok(_) if nothing => {
+                let t = format!("{what}: the daemon ran no command: nothing was aborted");
+                self.say(Kind::Out, None, &t);
+                self.screen.flash = Some(t);
+            }
             Ok(_) => self.say(Kind::Out, None, &format!("{what}: done")),
             Err(e) => {
                 self.say(Kind::Error, None, &format!("{what}: {e}"));
                 let until = self.clock.now() + NOTE_FOR;
-                self.screen
-                    .notes
-                    .insert(panel, (format!("refused: {e}"), until));
+                let note = if unanswered {
+                    e
+                } else {
+                    format!("refused: {e}")
+                };
+                self.screen.notes.insert(panel, (note, until));
             }
         }
     }
 
-    /// The answer to the long operation's request ends it: done with its
-    /// lines, or failed with the daemon's reason. A resonance result is
-    /// read again.
-    fn op_answer(&mut self, tag: u64, r: &Result<serde_json::Value, String>) {
+    /// The daemon's answer to an abort of the operation: it takes no
+    /// further abort; one whose connection dropped leaves "connection
+    /// lost" (it was running; it ends from the state as before).
+    fn abort_answer(&mut self, tag: u64, r: &Result<serde_json::Value, AnswerError>) {
+        let Some(id) = self.abort_for.remove(&tag) else {
+            return;
+        };
+        let Some(o) = self
+            .screen
+            .extra
+            .op
+            .as_mut()
+            .filter(|o| o.running() && o.id == id)
+        else {
+            return;
+        };
+        if matches!(r, Ok(_) | Err(AnswerError { code: Some(_), .. })) {
+            o.abort_answered = true;
+            if o.dropped && r.is_ok() {
+                o.seen_running = true;
+            }
+        }
+    }
+
+    /// The answer to the long operation's request ends it, and only that:
+    /// done with its lines; the daemon's error with its code and text (an
+    /// abort is told by the code `cancelled` only). No answer (not sent,
+    /// the session ended) does not end it: it may still run
+    /// ([`crate::oper::Op::drop_answer`]). A resonance result is read
+    /// again.
+    fn op_answer(&mut self, tag: u64, r: &Result<serde_json::Value, AnswerError>) {
         let now = self.clock.now();
+        let seq = self.screen.objs.as_ref().map_or(0, |m| m.seq);
         let Some(o) = self.screen.extra.op.as_mut().filter(|o| o.tag == Some(tag)) else {
             return;
         };
+        if let Err(AnswerError { code: None, .. }) = r {
+            o.drop_answer(seq);
+            return;
+        }
         if o.name.as_deref() == Some("resonance") {
             self.res_asked = None;
         }
         o.finish(
             now,
             match r {
-                Ok(v) => OpEnd::Done(crate::oper::output(v)),
-                Err(e) => OpEnd::Failed(e.clone()),
+                Ok(v) => OpEnd::Done(
+                    crate::oper::output(v)
+                        .iter()
+                        .map(|l| o.bare(l).to_string())
+                        .collect(),
+                ),
+                Err(AnswerError {
+                    code: Some(code),
+                    text,
+                }) => OpEnd::Failed {
+                    code: *code,
+                    why: text.clone(),
+                },
+                Err(AnswerError { code: None, .. }) => return,
             },
         );
     }
 
-    /// A daemon event: a progress line goes to the operation of its name
-    /// (one another client started is followed from its first line).
+    /// A daemon event: a progress line goes to the operation the state
+    /// says runs. The API names no run (a progress event carries only the
+    /// operation's name; K-944), so: while our request is unanswered, a
+    /// line of its name is ours (the daemon runs one command at a time; a
+    /// line of another name is another command's, in the log only); a
+    /// line of the name of another client's operation followed now is
+    /// its; any other line starts another client's operation. No line is
+    /// given to an operation that has ended.
     pub fn op_event(&mut self, e: &Event) {
         let Some(name) = e.progress.as_deref() else {
             return;
         };
         let now = self.clock.now();
-        let idle = self.screen.extra.op.as_ref().is_none_or(|o| !o.running());
-        let ours = self
-            .screen
-            .extra
-            .op
-            .as_mut()
-            .filter(|o| o.running() && o.name.as_deref() == Some(name));
-        match ours {
-            Some(o) => o.push(&e.message),
-            None if idle => {
-                let l = crate::oper::Long {
-                    panel: crate::oper::panel_of(name),
-                    what: format!("{name} (started elsewhere)"),
-                    name: None,
-                };
-                let mut o = crate::oper::start(&l, None, now);
-                o.name = Some(name.to_string());
-                o.push(&e.message);
-                self.screen.extra.op = Some(o);
+        let seq = self.screen.objs.as_ref().map_or(0, |m| m.seq);
+        match self.screen.extra.op.as_mut().filter(|o| o.running()) {
+            Some(o) if o.ours() => {
+                if o.name.as_deref() == Some(name) {
+                    o.push(&e.message);
+                }
             }
-            None => {}
+            Some(o) if o.name.as_deref() == Some(name) => {
+                // A dropped one of ours is seen running again.
+                o.seen_running = true;
+                o.push(&e.message);
+            }
+            running => {
+                // Another client's of another name replaces the one
+                // followed (which ran no more: the daemon runs one).
+                if let Some(o) = running {
+                    o.finish(now, OpEnd::Ended);
+                }
+                self.screen.extra.op = Some(crate::oper::foreign(name, &e.message, seq, now));
+            }
         }
     }
 
-    /// The running operation against the state: a halt ends it ("halted",
-    /// with the reason); one another client started ends when the daemon
-    /// runs no command any more.
+    /// The running operation against the state: a halt is noted beside it
+    /// (ours still ends by its answer); another client's ends ("ended",
+    /// its result not known here) on a state newer than its first line
+    /// that runs no command.
     fn check_op(&mut self) {
         let now = self.clock.now();
         let halted = self
@@ -1497,25 +1756,35 @@ impl<B: Backend> App<B> {
             .and_then(|m| m.daemon())
             .and_then(|d| d.queue_running.clone())
             .filter(|r| !r.is_empty());
+        let seq = self.screen.objs.as_ref().map_or(0, |m| m.seq);
         let live = !self.screen.stale();
         let Some(o) = self.screen.extra.op.as_mut().filter(|o| o.running()) else {
             return;
         };
-        if let Some(h) = halted {
-            o.finish(now, OpEnd::Halted(format!("halted: {h}")));
-            if o.name.as_deref() == Some("resonance") {
-                self.res_asked = None;
-            }
-            return;
+        if let Some(h) = &halted {
+            o.halt(h);
         }
         if !live {
             return;
         }
-        if running.is_some() {
+        if o.ours() {
+            if running.is_some() && running.as_deref() == o.method {
+                o.seen_running = true;
+            }
+            return;
+        }
+        // Ours whose answer the drop took: running when the state runs its
+        // method; ended on a state newer than the drop that runs none.
+        // Another client's: running while the state runs a command; ended
+        // on a state newer than its first line that runs none.
+        if o.dropped && running.is_some() {
+            if running.as_deref() == o.method {
+                o.seen_running = true;
+            }
+        } else if running.is_some() {
             o.seen_running = true;
-        } else if o.tag.is_none() && o.seen_running {
-            let last = o.lines.back().cloned().unwrap_or_else(|| "ended".into());
-            o.finish(now, OpEnd::Done(vec![last]));
+        } else if seq > o.seq_at || o.dropped && o.renewed {
+            o.finish(now, OpEnd::Ended);
             if o.name.as_deref() == Some("resonance") {
                 self.res_asked = None;
             }
@@ -1642,6 +1911,10 @@ impl<B: Backend> App<B> {
         let q = self.screen.question.as_ref()?;
         if q.expired(at) || q.expired(self.clock.now()) {
             return Some("10 s passed");
+        }
+        // Quitting needs no key or target.
+        if q.call == Req::Quit {
+            return None;
         }
         let cx = self.screen.cx(self.clock.now());
         let gone = match &q.target {
@@ -1785,6 +2058,19 @@ struct Guard {
     mode: Mode,
     key: Key,
     last: Option<Instant>,
+}
+
+/// The run of the key that aborted our operation ([`App::key`], rule 3).
+#[derive(Debug, Clone)]
+struct AbortRun {
+    /// Ctrl-C or `x`.
+    key: Key,
+    /// Its last event.
+    last: Instant,
+    /// The operation it aborted ([`crate::oper::Op::id`]).
+    op: u64,
+    /// Its name, for people.
+    what: String,
 }
 
 /// A key that inserts or deletes characters (a history recall, a
@@ -1987,7 +2273,7 @@ impl<B: Backend> Front for AppFront<B> {
         self.0.borrow_mut().screen.objs = Some(m.clone());
     }
 
-    fn answer(&mut self, tag: u64, r: Result<serde_json::Value, String>) {
+    fn answer(&mut self, tag: u64, r: Result<serde_json::Value, AnswerError>) {
         self.0.borrow_mut().answer(tag, r);
     }
 

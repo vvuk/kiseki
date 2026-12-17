@@ -1141,7 +1141,10 @@ fn op_line(s: &Screen, now: Instant) -> Option<(Line<'static>, Style)> {
         l.push(Span::styled(format!(" · {}", crate::panel::clean(&t)), st));
     }
     if o.running() {
-        l.push(Span::styled(" · Ctrl-C abort · 4 Calibrate", st));
+        l.push(Span::styled(
+            format!(" · Ctrl-C {} · 4 Calibrate", crate::calib::abort_label(o)),
+            st,
+        ));
     }
     Some((Line::from(l), st))
 }
@@ -1320,19 +1323,19 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
             }
         }
     }
-    // A long operation runs: Ctrl-C aborts it from any tab (a console
-    // line running takes Ctrl-C first, and aborts too).
+    // A long operation runs: Ctrl-C aborts it from every tab and mode (a
+    // console line running takes Ctrl-C first, and aborts that line);
+    // another client's asks first. First, so a narrow footer keeps it;
+    // not beside the question Ctrl-C opened.
+    let asked = s.question.as_ref().is_some_and(|q| q.key == 'x');
     if !busy
-        && s.question.is_none()
-        && s.field.is_none()
-        && !s.help
-        && s.popup.is_none()
+        && !asked
         && let Some(o) = s.extra.op.as_ref().filter(|o| o.running())
     {
-        v.push(fk(
-            "Ctrl-C",
-            &format!("abort {}", crate::panel::fit(&o.what, 24)),
-        ));
+        let cx = s.cx(now);
+        let mut k = fk("Ctrl-C", &crate::calib::abort_label(o));
+        k.on = crate::calib::abort_why(&cx, o).is_none();
+        v.insert(0, k);
     }
     v.push(fk("^\\ ^\\", "stop"));
     v

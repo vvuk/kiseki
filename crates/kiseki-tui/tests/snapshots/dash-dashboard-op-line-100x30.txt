@@ -1,6 +1,6 @@
  KISEKI  ender3-skr-mini-test-fixture  ● idle   hotend 61/60  bed 41/40  devices 1/1      STOP ^\^\ 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
- ▶ calibrate hotend at 210 °C · running · 2m 23s · hold 40 s of 120 · Ctrl-C abort · 4 Calibrate    
+ ▶ calibrate hotend at 210 °C · running · 2m 23s · hold 40 s of 120 · Ctrl-C abort calibrate hotend 
 ╭ Job ─────────────────────────────────── no job ╮╭ Temperatures ───────────────────────── seen 1m ╮
 │ no job                                         ││   heater      now  target  power               │
 │ speed 100%  flow 100%                          ││ ▸■ hotend    61.2°     60°  ░░░░░░░░░░░░░   0% │
@@ -27,4 +27,4 @@
 │                                                ││ homed   X● Y● Z●                               │
 │  ↑↓  row   ←→  Z offset −/+   [ ]  Z step      ││  r  recover…   n  reconnect…                   │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
-  p  pause   r  resume   c  cancel…   Tab  next panel   z  zoom   :  command   ^\ ^\  stop          
+  Ctrl-C  abort calibrate hotend at 210…   p  pause   r  resume   c  cancel…   ^\ ^\  stop          

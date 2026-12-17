@@ -20,23 +20,23 @@
 │ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││ 5                               70                          134 Hz │
 │ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                               ││     shaper  freq Hz   left   worst  length    corner  ★ suggested… │
 │                                                                    ││   zv         53.1   8.1%   14.2%    9.4 ms  0.031 mm               │
-│                                                                    ││ ▸ mzv        50.8   1.6%    6.4%   14.7 ms  0.058 mm ★ ●           │
-│ X 120.0  Y 120.0  -0.050 mm                                        ││   zvd        55.0   0.9%    3.1%   18.2 ms  0.089 mm               │
-│ X 10.0 → 230.0 · Y 10.0 (bottom) → 230.0                           ││  ←→  axis   ↑↓  shaper   k  check   r  measure…   a  apply…        │
-│ Measure the bed mesh? The toolhead moves over the whole bed and    │╰────────────────────────────────────────────────────────────────────╯
-│ probes every point of the config's mesh (the mesh held has 9 × 9); │╭ Probe ─────────────────────────────────────────────────────────────╮
-│ the new mesh replaces the one held.                                ││ probe       eddy (probes.eddy)                                     │
+│ X 120.0  Y 120.0  -0.050 mm                                        ││ ▸ mzv        50.8   1.6%    6.4%   14.7 ms  0.058 mm ★ ●           │
+│ X 10.0 → 230.0 · Y 10.0 (bottom) → 230.0                           ││   zvd        55.0   0.9%    3.1%   18.2 ms  0.089 mm               │
+│ Measure the bed mesh? The toolhead moves over the whole bed and    ││  ←→  axis   ↑↓  shaper   k  check   r  measure…   a  apply…        │
+│ probes every point of the config's mesh (the mesh held has 9 × 9); │╰────────────────────────────────────────────────────────────────────╯
+│ the new mesh replaces the one held. x or Ctrl-C stops it and halts │╭ Probe ─────────────────────────────────────────────────────────────╮
+│ the machine (recover and home after).                              ││ probe       eddy (probes.eddy)                                     │
 │  y  measure    n  or any other key: keep   withdrawn in 10 s       ││ calibration 51 points, 0.0–5.0 mm, RMS 0.0009 mm                   │
 ╰────────────────────────────────────────────────────────────────────╯│ session     none                                                   │
 ╭ Heater models ─────────────────────────────────────────────────────╮│                                                                    │
 │ ▸ ■ hotend bang-bang   61.2 / 60 °C  max 260                       ││ e starts a session: the toolhead goes to the calibration X/Y (X    │
 │   ■ bed    bang-bang   41.2 / 40 °C  max 110                       ││ and Y homed).                                                      │
 │                                                                    ││                                                                    │
-│ h calibrates the picked heater: it heats to the target typed and   ││                                                                    │
+│ t calibrates the picked heater: it heats to the target typed and   ││                                                                    │
 │ holds for several minutes; the result is the control "model" text  ││                                                                    │
 │ for its config. When a model was made is not served.               ││                                                                    │
 │                                                                    ││                                                                    │
 │                                                                    ││ off: No calibration session is open: e starts one                  │
-│  ↑↓  heater   h  calibrate…                                        ││  e  start…   a  accept…                                            │
+│  ↑↓  heater   t  calibrate…                                        ││  e  start…   s  set Z = 0 here…                                    │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
   y  measure   any other key  keep   ^\ ^\  stop                                                                                            

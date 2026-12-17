@@ -32,11 +32,11 @@
 │ ▸ ■ hotend bang-bang   61.7 / 0 °C  max 260                        ││                                                                    │
 │   ■ bed    bang-bang   39.4 / 0 °C  max 110                        ││ e starts a session: the toolhead goes to the calibration X/Y (X    │
 │                                                                    ││ and Y homed).                                                      │
-│ h calibrates the picked heater: it heats to the target typed and   ││                                                                    │
-│ ■ calibrate hotend at 210 °C · halted · 2m 21s                     ││                                                                    │
-│   halted: emergency stop requested                                 ││                                                                    │
+│ ■ calibrate hotend at 210 °C · failed: the machine faulted · mach… ││                                                                    │
+│   fault: machine faulted: emergency stop requested                 ││                                                                    │
+│   machine halted: emergency stop requested                         ││                                                                    │
 │ off: The machine is faulted: Recover first (Machine panel or the   ││ start: The machine is faulted: Recover first (Machine panel or the │
 │ banner)                                                            ││ banner)…                                                           │
-│  ↑↓  heater   h  calibrate…                                        ││  e  start…   a  accept…                                            │
+│  ↑↓  heater   t  calibrate…                                        ││  e  start…   s  set Z = 0 here…                                    │
 ╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯
-  ↑↓  heater   h  calibrate…   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                         
+  ↑↓  heater   t  calibrate…   Tab  next panel   z  zoom   :  command   1-7  tabs   ?  keys   q  quit   ^\ ^\  stop                         
