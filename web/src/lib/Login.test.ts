@@ -34,11 +34,11 @@ describe('Login', () => {
     document.body.appendChild(target);
     mounted = mount(Login, { target, props: { auth } });
     const q = <T extends HTMLElement>(id: string) => target.querySelector<T>(`[data-testid="${id}"]`);
-    // Logged out, the page cannot stop the printer: the form says how.
-    const noEstop = q('login-no-estop')!;
-    expect(noEstop.textContent).toMatch(/cannot stop the printer/);
-    expect(noEstop.textContent).toMatch(/power switch/);
-    expect(noEstop.textContent).toMatch(/ks estop/);
+    // The form is the label, the field and "Connect", nothing else (K-938).
+    const form = q('login')!;
+    expect(form.querySelector('h2')).toBeNull();
+    expect(form.textContent!.replace(/\s+/g, ' ').trim()).toBe("Enter token or password (default 'kiseki'): Connect");
+    expect(q('login-submit')!.textContent).toBe('Connect');
     const input = q<HTMLInputElement>('login-token')!;
     expect(input.type).toBe('password');
     const submit = async (v: string) => {

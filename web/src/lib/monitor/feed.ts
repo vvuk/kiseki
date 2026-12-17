@@ -67,7 +67,7 @@ export async function probeFeed(fetcher: ProbeFetch = fetch): Promise<FeedProble
   }
   switch (r.status) {
     case 401:
-      return { status: 401, message: 'Log in to see the monitor.' };
+      return { status: 401, message: 'Connect to see the monitor.' };
     case 404:
       return { status: 404, message: 'Telemetry is off on this daemon (ks-printer started with --no-telemetry).' };
     case 503:

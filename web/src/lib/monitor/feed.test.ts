@@ -42,7 +42,7 @@ describe('feed', () => {
   });
 
   it('names a refused token, --no-telemetry and a server that does not answer', async () => {
-    expect((await probeFeed(answering(401).f))?.message).toContain('Log in');
+    expect((await probeFeed(answering(401).f))?.message).toContain('Connect to see the monitor');
     expect((await probeFeed(answering(404).f))?.message).toContain('--no-telemetry');
     const down: ProbeFetch = async () => {
       throw new Error('network');

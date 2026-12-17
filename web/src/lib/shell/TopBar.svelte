@@ -70,7 +70,7 @@
     none
       ? none.stop
       : auth.needed
-        ? 'Log in to use the emergency stop'
+        ? 'Connect to use the emergency stop'
         : app.link === 'open'
           ? 'Heaters off, every device halted; the motors stay enabled'
           : 'Heaters off, every device halted; not connected to the daemon now: a click says it could not send',

@@ -425,7 +425,7 @@ describe('Shell', () => {
     expect(app.link).toBe('closed');
     const stop = q('estop') as HTMLButtonElement;
     expect(stop.disabled).toBe(true);
-    expect(stop.title).toMatch(/Log in/);
+    expect(stop.title).toMatch(/Connect to use the emergency stop/);
     expect(q('state-label')!.textContent).toBe('Not logged in');
     expect(q('state-pill')!.dataset.tone).toBe('off');
     expect(qa('heater-chip')).toHaveLength(0);
