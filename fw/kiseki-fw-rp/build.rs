@@ -127,47 +127,84 @@ fn main() {
             board.id, mcu.chip
         ));
     }
-    // The image drives motors and their drivers, not yet heaters, fans,
-    // inputs, outputs or LED chains (docs/rp2040.md, "Motors only"). An
-    // image built for a board that has them would flash and silently
-    // ignore them: refused, whatever the config uses, unless the explicit
+    // The image drives motors, drivers, heaters, fans (`pwm-output`s),
+    // thermistors and inputs; not yet `output`s or LED chains
+    // (docs/rp2040.md, "What the image drives"). An image built for a
+    // board that has an `output`, or an LED chain the config uses
+    // (`neopixel "board"`, or no `neopixel` option: the board's chain),
+    // would flash and silently ignore it: refused, unless the explicit
     // bench opt-in `motors-only=1` (a bench option: its own build hash
-    // term, so bring-up of a printer config never accepts the image).
-    // Its gates stay at the boot code's safe levels (`board::SAFE_LOW`),
-    // its inputs are not read, and the image says so in identify (the
-    // firmware version's `-motors`) and in its boot log. The `neopixel`
-    // option a config derives for a board with an LED chain is accepted
-    // (and hashed) in such an image although nothing drives the chain:
-    // the `motors-only` hash term already keeps every printer bring-up
-    // from accepting the image, and the boot log names the chain.
+    // term, so bring-up of a printer config never accepts the image). An
+    // LED chain the config does not use (`neopixel "off"`) is held at its
+    // safe level (data low) by the boot code's masks.
+    //
+    // The `motors-only` image drives the motors and drivers and reads the
+    // thermistors only: its heater and fan gates stay at the boot code's
+    // safe levels (`board::SAFE_LOW`), its inputs are not read, and the
+    // image says so in identify (the firmware version's `-motors`) and in
+    // its boot log. The `neopixel` option a config derives for a board
+    // with an LED chain is accepted (and hashed) in such an image although
+    // nothing drives the chain: the `motors-only` hash term already keeps
+    // every printer bring-up from accepting the image, and the boot log
+    // names the chain.
     let motors_only = match opt(OptionKey::MotorsOnly).as_deref().map(str::trim) {
         None => false,
         Some("1") => true,
         Some(v) => fail(format!("--set motors-only={v}: 1 (or leave it out)")),
     };
+    let neopixel_used = match opt(OptionKey::Neopixel).as_deref().map(str::trim) {
+        None | Some("board") => true,
+        Some("off") => false,
+        Some(v) => fail(format!("neopixel \"{v}\": expected `board` or `off`")),
+    };
     let undriven: Vec<String> = board
         .resources
         .iter()
-        .filter(|r| {
-            matches!(
-                r.kind,
-                ResourceKind::Heater(_)
-                    | ResourceKind::PwmOutput(_)
-                    | ResourceKind::Input(_)
-                    | ResourceKind::Output(_)
-                    | ResourceKind::Neopixel { .. }
-            )
+        .filter(|r| match r.kind {
+            ResourceKind::Heater(_) | ResourceKind::PwmOutput(_) | ResourceKind::Input(_) => {
+                motors_only
+            }
+            ResourceKind::Output(_) => true,
+            ResourceKind::Neopixel { .. } => motors_only || neopixel_used,
+            _ => false,
         })
         .map(|r| format!("{} `{}`", r.kind.node_type(), r.name))
         .collect();
     if !undriven.is_empty() && !motors_only {
         fail(format!(
-            "board {}: kiseki-fw-rp drives motors and drivers only so far, not heaters, fans, \
-             inputs, outputs or LED chains; an image would ignore {}. Not built (docs/rp2040.md, \
-             \"Motors only\"). A bench image that holds them off: `--set motors-only=1`.",
+            "board {}: kiseki-fw-rp does not drive `output`s or LED chains yet; an image would \
+             ignore {}. Not built (docs/rp2040.md, \"What the image drives\"). A printer config \
+             that does not use the LED chain derives `neopixel \"off\"` (as board mode does); a \
+             bench image that holds every gate off: `--set motors-only=1`.",
             board.id,
             undriven.join(", ")
         ));
+    }
+    // `heat-without-watchdog` and `hardware-pwm` act on heaters and fans,
+    // which the `motors-only` image does not drive: refused there rather
+    // than carried in its build hash and ignored.
+    let heat_unguarded = match opt(OptionKey::HeatWithoutWatchdog)
+        .as_deref()
+        .map(str::trim)
+    {
+        None | Some("0") => false,
+        Some("1") => true,
+        Some(v) => fail(format!("heat-without-watchdog \"{v}\": expected 1 or 0")),
+    };
+    let hardware_pwm = match opt(OptionKey::HardwarePwm).as_deref().map(str::trim) {
+        None | Some("on") => true,
+        Some("off") => false,
+        Some(v) => fail(format!("hardware-pwm \"{v}\": expected `on` or `off`")),
+    };
+    if motors_only {
+        for k in [OptionKey::HeatWithoutWatchdog, OptionKey::HardwarePwm] {
+            if opts.get(k).is_some() {
+                fail(format!(
+                    "`{}`: the `motors-only` bench image drives no heater or fan",
+                    k.file_name()
+                ));
+            }
+        }
     }
     if motors_only && board.steppers().next().is_none() {
         fail(format!(
@@ -188,10 +225,7 @@ fn main() {
     }
     // Options the config accepts for an RP2040 device, or bench options,
     // that this image does not implement yet: an image must not claim
-    // them (in its build hash) and ignore them. `hardware-pwm` and
-    // `heat-without-watchdog` follow the heaters and fans (A4): a board
-    // with those builds only as a `motors-only` bench image, which drives
-    // neither.
+    // them (in its build hash) and ignore them.
     for k in [
         OptionKey::StatusPin,
         OptionKey::SparePins,
@@ -344,7 +378,7 @@ fn main() {
         "/// The `motors-only` bench image: the board's heaters, fans, LED chains held at their safe levels, its inputs not read.\npub const MOTORS_ONLY: bool = {motors_only};\n/// What that image holds off (boot log).\n#[allow(dead_code)]\npub const HELD_OFF: &str = {:?};",
         undriven.join(", ")
     );
-    motor_tables(&device, &opts, &safe, &mut rs);
+    let motor_pins = motor_tables(&device, &opts, &safe, &mut rs);
     let _ = writeln!(
         rs,
         "/// Crystal (checked: the clock set-up's).\npub const XOSC_HZ: u32 = {XOSC_HZ};\n/// System clock.\npub const SYSCLK_HZ: u32 = {SYSCLK_HZ};"
@@ -384,6 +418,23 @@ fn main() {
         rs,
         "/// Hardware watchdog (`watchdog`, default on).\npub const WATCHDOG: bool = {watchdog};"
     );
+    // Heating without the watchdog: refused by fw-core unless this user
+    // override is set (docs/thermal.md, "No watchdog, no heating"), as on
+    // the STM32 images.
+    if !watchdog {
+        println!(
+            "cargo::warning=build without the watchdog (watchdog \"off\"): hangs are not reset and the image refuses to heat unless built with heat-without-watchdog \"1\"."
+        );
+    }
+    if heat_unguarded && !watchdog {
+        println!(
+            "cargo::warning=heat-without-watchdog \"1\" without the watchdog: this image HEATS WITHOUT A WATCHDOG. A dead motion interrupt is covered only by the supervisor task, a full hang (HardFault aside) by nothing. The printer config must say `heat-without-watchdog #true` for this device. Never leave it unattended."
+        );
+    }
+    let _ = writeln!(
+        rs,
+        "/// Heat even without a watchdog (`heat-without-watchdog`, user override).\n#[allow(dead_code)]\npub const HEAT_WITHOUT_WATCHDOG: bool = {heat_unguarded};"
+    );
 
     // Status LED: `Board::status_led()` (the `led` named STATUS, else the first).
     println!("cargo::rustc-check-cfg=cfg(status_led)");
@@ -419,6 +470,17 @@ fn main() {
                 "/// No status LED.\npub const STATUS_LED_PIN: &str = \"none\";\npub const STATUS_LED_STEADY: bool = false;"
             );
         }
+    }
+
+    // Heaters, fans and inputs (`power.rs`, `inputs.rs`): not in the
+    // `motors-only` image.
+    let led_pin = led.as_ref().and_then(|(_, o)| gpio(o.pin.as_str()));
+    println!("cargo::rustc-check-cfg=cfg(power)");
+    println!("cargo::rustc-check-cfg=cfg(inputs)");
+    if !motors_only {
+        power_tables(&board, hardware_pwm, &safe, &mut rs);
+        let driven = safe.high | safe.low | motor_pins | led_pin.map_or(0, |n| 1u32 << n);
+        input_tables(&device, driven, &mut rs);
     }
 
     // The I2C bus, the eddy probe's: only with the `i2c-bus` option (a
@@ -551,13 +613,14 @@ fn main() {
 /// board files), the TMC2209 driver table and bus, the step limit and the
 /// analyser mirrors. Emits `cfg(motors)` when the board has a stepper,
 /// `cfg(driver_uart)` when a driven motor has a TMC2209 on the bus and
-/// `cfg(step_mirror)` with the `step-mirror` option.
+/// `cfg(step_mirror)` with the `step-mirror` option. Returns the pins it
+/// takes (bit n = `GPIOn`).
 fn motor_tables(
     device: &kiseki_board::Device<'_>,
     opts: &BuildOptions,
     safe: &kiseki_fw_support::tables::SafeWords,
     rs: &mut String,
-) {
+) -> u32 {
     let board = device.board;
     println!("cargo::rustc-check-cfg=cfg(motors)");
     println!("cargo::rustc-check-cfg=cfg(driver_uart)");
@@ -616,7 +679,7 @@ fn motor_tables(
         }
     };
     if n == 0 {
-        return;
+        return 0;
     }
     println!("cargo::rustc-cfg=motors");
     let rows: Vec<String> = motors
@@ -716,6 +779,138 @@ fn motor_tables(
             b.name, b.tx, b.rx, b.tx, b.rx
         );
     }
+    taken.iter().fold(0u32, |w, b| w | 1 << b)
+}
+
+/// The heaters and PWM outputs (`power.rs`): the board's in file order
+/// (`kiseki_fw_support::tables::rp2040_power`, host-tested), hardware PWM
+/// on the pin's slice where the board names it and `hardware-pwm` is on.
+/// Emits `cfg(power)` when the board has any.
+fn power_tables(
+    board: &kiseki_board::Board,
+    hardware_pwm: bool,
+    safe: &kiseki_fw_support::tables::SafeWords,
+    rs: &mut String,
+) {
+    let p = kiseki_fw_support::tables::rp2040_power(board, hardware_pwm, SYSCLK_HZ)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    if p.heaters.is_empty() && p.pwm_outputs.is_empty() {
+        return;
+    }
+    println!("cargo::rustc-cfg=power");
+    // Every gate must be in the boot code's safe masks at its inactive
+    // level: the forces (safe.rs) and the boot rely on it.
+    for g in p.heaters.iter().chain(&p.pwm_outputs) {
+        let mask = if g.active_low { safe.high } else { safe.low };
+        if mask & 1 << g.pin == 0 {
+            fail(format!(
+                "`{}`: GPIO{} not in the safe masks at its inactive level (kiseki_fw_support::tables::rp2040_safe_words)",
+                g.name, g.pin
+            ));
+        }
+    }
+    let gate = |g: &kiseki_fw_support::tables::Rp2040Gate| {
+        let (hw, period) = match g.hw {
+            Some((slice, b)) => {
+                let s = p
+                    .slices
+                    .iter()
+                    .find(|s| s.slice == slice)
+                    .unwrap_or_else(|| fail(format!("`{}`: slice {slice} missing", g.name)));
+                (format!("Some(({slice}, {b}))"), s.timing.period())
+            }
+            None => ("None".to_string(), 0),
+        };
+        format!(
+            "crate::power::Gate {{ pin: {}, active_low: {}, hw: {hw}, period: {period} }}",
+            g.pin, g.active_low
+        )
+    };
+    let heaters: Vec<String> = p.heaters.iter().map(&gate).collect();
+    let fans: Vec<String> = p.pwm_outputs.iter().map(&gate).collect();
+    let slices: Vec<String> = p
+        .slices
+        .iter()
+        .map(|s| {
+            let pins: u32 = p
+                .pwm_outputs
+                .iter()
+                .filter(|g| g.hw.is_some_and(|(n, _)| n == s.slice))
+                .fold(0, |w, g| w | 1 << g.pin);
+            format!(
+                "crate::power::Slice {{ slice: {}, div_int: {}, top: {}, inv_a: {}, inv_b: {}, pins: {pins:#010x} }}",
+                s.slice,
+                s.timing.div_int,
+                s.timing.top,
+                s.a == Some(true),
+                s.b == Some(true)
+            )
+        })
+        .collect();
+    let names = |v: &[kiseki_fw_support::tables::Rp2040Gate]| -> Vec<String> {
+        v.iter().map(|g| g.name.clone()).collect()
+    };
+    // The pins and slices this image takes from the peripherals: every
+    // gate pin and the slices it runs.
+    let mut parts: Vec<String> = p
+        .heaters
+        .iter()
+        .chain(&p.pwm_outputs)
+        .map(|g| format!("$p.PIN_{}", g.pin))
+        .collect();
+    parts.extend(p.slices.iter().map(|s| format!("$p.PWM_SLICE{}", s.slice)));
+    let _ = writeln!(
+        rs,
+        "/// Heaters (board order): software PWM through SIO.\npub const HEATERS: [crate::power::Gate; {}] = [{}];\n\
+         /// Their names.\n#[allow(dead_code)]\npub const HEATER_NAMES: [&str; {}] = {:?};\n\
+         /// PWM outputs (board order): hardware PWM where `hw` is set, else software PWM through SIO.\npub const PWM_OUTPUTS: [crate::power::Gate; {}] = [{}];\n\
+         /// Their names.\n#[allow(dead_code)]\npub const PWM_OUTPUT_NAMES: [&str; {}] = {:?};\n\
+         /// The PWM slices of the hardware-PWM outputs.\npub const PWM_SLICES: [crate::power::Slice; {}] = [{}];\n\
+         /// Take the gate pins and the PWM slices from the peripherals (never handed to anything else).\nmacro_rules! power_pins {{ ($p:ident) => {{ let _ = ({},); }}; }}\npub(crate) use power_pins;",
+        heaters.len(),
+        heaters.join(", "),
+        heaters.len(),
+        names(&p.heaters),
+        fans.len(),
+        fans.join(", "),
+        fans.len(),
+        names(&p.pwm_outputs),
+        slices.len(),
+        slices.join(", "),
+        parts.join(", ")
+    );
+}
+
+/// The input slots (`inputs.rs`): the device's input table
+/// (`kiseki_fw_support::tables::rp2040_inputs`, host-tested); a slot on a
+/// pin in `driven` is unavailable. Emits `cfg(inputs)` when there is any.
+fn input_tables(device: &kiseki_board::Device<'_>, driven: u32, rs: &mut String) {
+    let v = kiseki_fw_support::tables::rp2040_inputs(device, driven)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", device.board.id)));
+    if v.is_empty() {
+        return;
+    }
+    println!("cargo::rustc-cfg=inputs");
+    let rows: Vec<String> = v
+        .iter()
+        .map(|i| format!("({}, {})", i.pin, i.available))
+        .collect();
+    let names: Vec<&str> = v.iter().map(|i| i.name.as_str()).collect();
+    let pins: Vec<String> = v
+        .iter()
+        .filter(|i| i.available)
+        .map(|i| format!("$p.PIN_{}", i.pin))
+        .collect();
+    let _ = writeln!(
+        rs,
+        "/// Input slots (the device's input table): (GPIO, available).\npub const INPUTS: [(u8, bool); {}] = [{}];\n\
+         /// Their names.\n#[allow(dead_code)]\npub const INPUT_NAMES: [&str; {}] = {names:?};\n\
+         /// Take the available input pins from the peripherals (never handed to anything else).\nmacro_rules! input_pins {{ ($p:ident) => {{ let _ = ({}); }}; }}\npub(crate) use input_pins;",
+        rows.len(),
+        rows.join(", "),
+        rows.len(),
+        pins.iter().map(|p| format!("{p},")).collect::<String>()
+    );
 }
 
 /// The stack's floor, bytes: the link fails when the image (code and

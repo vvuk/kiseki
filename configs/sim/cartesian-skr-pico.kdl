@@ -3,9 +3,9 @@
 // owner's `configs/machines/skr-pico-bench.kdl`); the tests run this
 // config under the simulator, where the device runs at the RP2040
 // firmware's rates (1 MHz device tick, 10 kHz motion tick) and step
-// limit. The RP2040 firmware drives the motors and their drivers only so
-// far: `cargo fw build` refuses this config, and builds a bench image with
-// `--set motors-only=1` (docs/rp2040.md, "Motors only").
+// limit. The RP2040 firmware drives everything here but the RGB LED
+// chain, which this config uses: `cargo fw build` refuses it until the
+// chain is driven (docs/rp2040.md, "What the image drives").
 format-version 1
 
 device "main" board="btt-skr-pico-v1.0" {
@@ -118,7 +118,9 @@ fan "hotend-fan" output="main:FAN2" {
     on-above 50                   // heat-sink fan: on whenever the hotend is warm
 }
 // FAN3 is the same signal as the laser header (board file): a board fan
-// here, on while the motors are enabled and a minute after.
+// here, on while the motors are enabled and a minute after. Never bind
+// FAN3 with a laser on P12: fans keep their duty through faults and host
+// loss, and so would the beam.
 fan "controller" output="main:FAN3" {
     with-motors { duty 1.0; off-delay 60; }
 }

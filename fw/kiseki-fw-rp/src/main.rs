@@ -29,6 +29,8 @@ mod adc;
 #[cfg(driver_uart)]
 mod drivers;
 mod hal;
+#[cfg(inputs)]
+mod inputs;
 #[cfg(eddy_probe_bus)]
 mod ldc1612;
 // Only with logging on (`cfg(log)`, build.rs; on by default here, the
@@ -48,6 +50,8 @@ mod motion;
 #[path = "../../kiseki-fw-stm32/src/outbox.rs"]
 mod outbox;
 mod panic;
+#[cfg(power)]
+mod power;
 mod ramimage;
 mod safe;
 mod status;
@@ -181,6 +185,20 @@ async fn main(_spawner: Spawner) {
         board::motor_pins!(p);
         stepper::init();
     }
+    // The heater and fan gates and their PWM slices, and the input pins,
+    // the same way: the fans' slices start at compare 0 before their pins
+    // leave SIO; the inputs are released (no pull) until the host
+    // configures them.
+    #[cfg(power)]
+    {
+        board::power_pins!(p);
+        power::init();
+    }
+    #[cfg(inputs)]
+    {
+        board::input_pins!(p);
+        inputs::init();
+    }
     let mut cp = cortex_m::Peripherals::take();
     if let Some(cp) = cp.as_mut() {
         set_interrupt_priorities(cp);
@@ -233,8 +251,8 @@ async fn main(_spawner: Spawner) {
             defmt::warn!("flash unique id not readable: device id from zeros");
         }
     }
-    let hal = hal::Hal::new(uid);
-    let link_hal = hal::Hal::new(uid);
+    let hal = hal::MotionHal::new(uid);
+    let link_hal = hal::LinkHal::new(uid);
     let device_id = kiseki_fw_core::DeviceIdentity::device_id(&link_hal);
     info!(
         "kiseki-fw-rp {} on {} ({}, opt-level {}), board hash {=u64:016x}, device id {} ({}){}",
@@ -285,6 +303,16 @@ async fn main(_spawner: Spawner) {
         ),
         cfg!(driver_uart)
     );
+    #[cfg(power)]
+    info!(
+        "heaters {=[?]} (software PWM), PWM outputs {=[?]} (hardware PWM on {} slices), heat without watchdog {}",
+        board::HEATER_NAMES,
+        board::PWM_OUTPUT_NAMES,
+        board::PWM_SLICES.len(),
+        board::HEAT_WITHOUT_WATCHDOG
+    );
+    #[cfg(inputs)]
+    info!("inputs {=[?]}", board::INPUT_NAMES);
     if board::MOTORS_ONLY {
         defmt::warn!(
             "motors-only bench image: not driven (gates and LED data held at their safe levels) or not read (inputs): {=str}",

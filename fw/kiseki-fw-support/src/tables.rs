@@ -609,6 +609,197 @@ pub fn rp2040_step_mirror(
     Ok(out)
 }
 
+/// A heater or PWM output of an RP2040 image: its gate pin (`GPIOn`),
+/// polarity and, for a PWM output on hardware PWM, its slice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rp2040Gate {
+    /// Resource name (`"HE"`, `"FAN1"`).
+    pub name: String,
+    /// The pin.
+    pub pin: u8,
+    /// Active low.
+    pub active_low: bool,
+    /// Hardware PWM: (slice 0..=7, channel B) of the pin's PWM function
+    /// (F4; RP2040 datasheet 2.19.2, Table 280: [`crate::chip::rp2040_pwm`]);
+    /// `None`: software PWM through SIO, as every heater.
+    pub hw: Option<(u8, bool)>,
+}
+
+/// One PWM slice an RP2040 image runs: its number, the set-up for the
+/// board's `pwm-hz`, and which channels carry an output (their output
+/// inverted for an active-low output, so compare 0 is the inactive level
+/// at either polarity).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rp2040PwmSlice {
+    /// Slice 0..=7.
+    pub slice: u8,
+    /// Divider and TOP.
+    pub timing: crate::pwm::Rp2040Slice,
+    /// Channel A drives an output, and whether it is inverted.
+    pub a: Option<bool>,
+    /// Channel B drives an output, and whether it is inverted.
+    pub b: Option<bool>,
+}
+
+/// The heaters and PWM outputs of an RP2040 board, in board order (heater
+/// `i` = `heaters[i]`, PWM output `j` = `pwm_outputs[j]`, the indices the
+/// host uses), and the PWM slices the image starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rp2040Power {
+    /// Heaters: always software PWM through SIO (`hw` `None`).
+    pub heaters: Vec<Rp2040Gate>,
+    /// PWM outputs: hardware PWM where the board names the pin's slice
+    /// channel (`pwm="PWM<s>_<A|B>"`) and `hardware_pwm` is on.
+    pub pwm_outputs: Vec<Rp2040Gate>,
+    /// The slices those outputs run on, in slice order.
+    pub slices: Vec<Rp2040PwmSlice>,
+}
+
+/// The power outputs of an RP2040 board ([`Rp2040Power`]). `hardware_pwm`
+/// false (`hardware-pwm "off"`) puts every PWM output on software PWM.
+///
+/// Refused: a pin that is not `GPIO0`..`GPIO29`; a `pwm=` that is not the
+/// pin's own slice channel or is an STM32 timer channel; two outputs on one
+/// channel; two frequencies on one slice (the board loader refuses these
+/// too); a `pwm-hz` with no 8-bit divider at `sys_hz`
+/// ([`crate::pwm::Rp2040Slice::for_hz`]); more than 4 PWM outputs (fw-core's
+/// `MAX_PWM_OUTPUTS`) or 4 heaters (the wire's).
+pub fn rp2040_power(
+    board: &kiseki_board::Board,
+    hardware_pwm: bool,
+    sys_hz: u32,
+) -> Result<Rp2040Power, String> {
+    let mut out = Rp2040Power::default();
+    // (slice, hz) of the slices in use.
+    let mut freq: Vec<(u8, u32)> = Vec::new();
+    for r in &board.resources {
+        let (o, heater) = match &r.kind {
+            ResourceKind::Heater(o) => (o, true),
+            ResourceKind::PwmOutput(o) => (o, false),
+            _ => continue,
+        };
+        let name = r.name.as_str();
+        let pin = bank_pin(o.pin.as_str())
+            .ok_or_else(|| format!("`{name}`: {} is not GPIO0..GPIO29", o.pin))?;
+        let hw = match (&o.pwm, heater, hardware_pwm) {
+            (Some(p), false, true) => {
+                let (slice, b) = crate::chip::rp2040_pwm(pin)
+                    .ok_or_else(|| format!("`{name}`: GPIO{pin} has no PWM function"))?;
+                if !p.slice || p.timer != slice || (p.channel == 2) != b {
+                    return Err(format!(
+                        "pwm-output `{name}`: `pwm=\"{}\"` is not GPIO{pin}'s PWM channel PWM{slice}_{} \
+                         (RP2040 datasheet 2.19.2, Table 280)",
+                        p.name(),
+                        if b { 'B' } else { 'A' }
+                    ));
+                }
+                match freq.iter().find(|(s, _)| *s == slice) {
+                    Some((_, hz)) if *hz != p.hz => {
+                        return Err(format!(
+                            "pwm-output `{name}`: {} Hz on PWM slice {slice}, which runs at {hz} Hz \
+                             (one frequency per slice)",
+                            p.hz
+                        ));
+                    }
+                    Some(_) => {}
+                    None => freq.push((slice, p.hz)),
+                }
+                Some((slice, b))
+            }
+            _ => None,
+        };
+        let g = Rp2040Gate {
+            name: name.to_string(),
+            pin,
+            active_low: o.active_low,
+            hw,
+        };
+        if heater {
+            out.heaters.push(g);
+        } else {
+            out.pwm_outputs.push(g);
+        }
+    }
+    if out.heaters.len() > 4 {
+        return Err(format!("{} heaters: the wire carries 4", out.heaters.len()));
+    }
+    if out.pwm_outputs.len() > 4 {
+        return Err(format!(
+            "{} pwm-outputs: the firmware drives at most 4",
+            out.pwm_outputs.len()
+        ));
+    }
+    freq.sort_unstable();
+    for (slice, hz) in freq {
+        let timing = crate::pwm::Rp2040Slice::for_hz(sys_hz, hz).ok_or_else(|| {
+            format!(
+                "PWM slice {slice}: {hz} Hz has no 8-bit divider with at least {} counts at {sys_hz} Hz",
+                crate::pwm::MIN_PERIOD
+            )
+        })?;
+        let mut s = Rp2040PwmSlice {
+            slice,
+            timing,
+            a: None,
+            b: None,
+        };
+        for g in &out.pwm_outputs {
+            let b = match g.hw {
+                Some((n, b)) if n == slice => b,
+                _ => continue,
+            };
+            let ch = if b { &mut s.b } else { &mut s.a };
+            if ch.replace(g.active_low).is_some() {
+                return Err(format!(
+                    "`{}`: PWM{slice}_{} used twice",
+                    g.name,
+                    if b { 'B' } else { 'A' }
+                ));
+            }
+        }
+        out.slices.push(s);
+    }
+    Ok(out)
+}
+
+/// One digital input slot of an RP2040 image, in the device's input
+/// table order (`Device::input_table`, the index the host uses).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rp2040Input {
+    /// Board name (`"X-STOP"`, `"PROBE.2"`).
+    pub name: String,
+    /// The pin.
+    pub pin: u8,
+    /// `false`: the image drives the pin itself (a mirror pin, a safe
+    /// output); the slot keeps its index and cannot be configured.
+    pub available: bool,
+}
+
+/// The input slots of an RP2040 device ([`Rp2040Input`]): every slot of
+/// `Device::input_table` (board `input`s, then free header pins), at most
+/// [`kiseki_board::MAX_INPUTS`]. `driven` (bit n = `GPIOn`): the
+/// pins the image drives (mirror pins, the safe masks, motor pins); such a
+/// slot is unavailable. Refused: a pin that is not `GPIO0`..`GPIO29`.
+pub fn rp2040_inputs(
+    device: &kiseki_board::Device<'_>,
+    driven: u32,
+) -> Result<Vec<Rp2040Input>, String> {
+    device
+        .input_table()
+        .into_iter()
+        .take(kiseki_board::MAX_INPUTS)
+        .map(|s| {
+            let pin = bank_pin(s.pin.as_str())
+                .ok_or_else(|| format!("input `{}`: {} is not GPIO0..GPIO29", s.name, s.pin))?;
+            Ok(Rp2040Input {
+                available: driven & 1 << pin == 0,
+                name: s.name,
+                pin,
+            })
+        })
+        .collect()
+}
+
 /// Pins the panic handler forces to their safe level: (port, pin, high).
 /// Driver enables and STEP inactive, heaters and PWM outputs inactive.
 pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
@@ -4305,6 +4496,244 @@ mod tests {
         .unwrap();
         assert_eq!(w.high, base.high & !(1 << 12));
         assert_eq!(w.low, base.low | 1 << 12);
+    }
+
+    /// The SKR Pico's heaters on SIO, its fans on slices 0, 1, 2 at the
+    /// board's 100 Hz (`pwm-hz` default), slice 2's B channel (HB) not
+    /// used by the slice; every gate in the safe low mask.
+    #[test]
+    fn rp2040_power_of_the_skr_pico() {
+        let b = rp_board("btt-skr-pico-v1.0");
+        let p = rp2040_power(&b, true, 125_000_000).unwrap();
+        let g = |v: &[Rp2040Gate]| -> Vec<(String, u8, bool, Option<(u8, bool)>)> {
+            v.iter()
+                .map(|g| (g.name.clone(), g.pin, g.active_low, g.hw))
+                .collect()
+        };
+        assert_eq!(
+            g(&p.heaters),
+            [
+                ("HB".into(), 21, false, None),
+                ("HE".into(), 23, false, None)
+            ]
+        );
+        assert_eq!(
+            g(&p.pwm_outputs),
+            [
+                ("FAN1".into(), 17, false, Some((0, true))),
+                ("FAN2".into(), 18, false, Some((1, false))),
+                ("FAN3".into(), 20, false, Some((2, false))),
+            ]
+        );
+        let t = crate::pwm::Rp2040Slice::for_hz(125_000_000, 100).unwrap();
+        assert_eq!(
+            p.slices,
+            [
+                Rp2040PwmSlice {
+                    slice: 0,
+                    timing: t,
+                    a: None,
+                    b: Some(false)
+                },
+                Rp2040PwmSlice {
+                    slice: 1,
+                    timing: t,
+                    a: Some(false),
+                    b: None
+                },
+                Rp2040PwmSlice {
+                    slice: 2,
+                    timing: t,
+                    a: Some(false),
+                    b: None
+                },
+            ]
+        );
+        let w = rp2040_safe_words(&b).unwrap();
+        for x in p.heaters.iter().chain(&p.pwm_outputs) {
+            assert_ne!(w.low & 1 << x.pin, 0, "{}", x.name);
+        }
+        // `hardware-pwm "off"`: every fan on SIO, no slice.
+        let p = rp2040_power(&b, false, 125_000_000).unwrap();
+        assert!(p.pwm_outputs.iter().all(|g| g.hw.is_none()));
+        assert!(p.slices.is_empty());
+        // The Eddy USB has none.
+        assert_eq!(
+            rp2040_power(&rp_board("btt-eddy-usb"), true, 125_000_000).unwrap(),
+            Rp2040Power::default()
+        );
+    }
+
+    /// An active-low fan's channel is inverted; a `pwm-hz` of the board
+    /// file reaches the slice; a frequency without an 8-bit divider is
+    /// refused.
+    #[test]
+    fn rp2040_power_polarity_frequency_and_refusals() {
+        let b = skr_pico_with(
+            "pin=\"GPIO18\" active-low=#false pwm=\"PWM1_A\"",
+            "pin=\"GPIO18\" active-low=#true pwm=\"PWM1_A\" pwm-hz=25000",
+        );
+        let p = rp2040_power(&b, true, 125_000_000).unwrap();
+        let s1 = p.slices.iter().find(|s| s.slice == 1).unwrap();
+        assert_eq!((s1.a, s1.b), (Some(true), None));
+        assert_eq!(s1.timing.period(), 5_000);
+        // 10 Hz fits (divider 191); at a 1 MHz clock 10 Hz leaves 100 000
+        // counts (divider 2), 50 kHz only 20 counts: refused.
+        let b = skr_pico_with(
+            "pwm=\"PWM1_A\" connector",
+            "pwm=\"PWM1_A\" pwm-hz=50000 connector",
+        );
+        let e = rp2040_power(&b, true, 1_000_000).unwrap_err();
+        assert!(
+            e.contains("PWM slice 1: 50000 Hz has no 8-bit divider"),
+            "{e}"
+        );
+        assert!(rp2040_power(&b, true, 125_000_000).is_ok());
+    }
+
+    /// The SKR Pico's input slots: the four endstops, then the free
+    /// header pins (PROBE, SERVOS, the Pi header's RXD0 and TXD0); GPIO20
+    /// (LASER, the FAN3 signal) is not one. A driven pin's slot keeps its
+    /// index and is unavailable.
+    #[test]
+    fn rp2040_inputs_of_the_skr_pico() {
+        let b = rp_board("btt-skr-pico-v1.0");
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let v = rp2040_inputs(&d, 0).unwrap();
+        let got: Vec<(&str, u8, bool)> = v
+            .iter()
+            .map(|i| (i.name.as_str(), i.pin, i.available))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("X-STOP", 4, true),
+                ("Y-STOP", 3, true),
+                ("Z-STOP", 25, true),
+                ("E0-STOP", 16, true),
+                ("PROBE.2", 22, true),
+                ("SERVOS.3", 29, true),
+                ("PI.4", 1, true),
+                ("PI.5", 0, true),
+            ]
+        );
+        // The name lookup the host uses (`Device::input_slot`) finds each
+        // slot at its index. Both sides read `Device::input_table`, so
+        // this checks the lookup; the literal list above is the real check.
+        for (i, s) in v.iter().enumerate() {
+            let (k, _) = d.input_slot(&s.name).unwrap();
+            assert_eq!(usize::from(k), i, "{}", s.name);
+        }
+        // Mirror pins GPIO0 and GPIO29 driven: unavailable, same indices.
+        let v = rp2040_inputs(&d, bits(&[0, 29])).unwrap();
+        let avail: Vec<bool> = v.iter().map(|i| i.available).collect();
+        assert_eq!(avail, [true, true, true, true, true, false, true, false]);
+        // The Eddy USB has none.
+        let e = rp_board("btt-eddy-usb");
+        let d = e.resolve(&DeviceChoices::default()).unwrap();
+        assert!(rp2040_inputs(&d, 0).unwrap().is_empty());
+    }
+
+    /// For every RP2040 board file: no SIO writer other than the heater
+    /// code can reach a heater pin. The heater gates are disjoint from
+    /// the STEP pins (`emit_sio`), ENABLE (`set_enabled`), DIR, every
+    /// pin an analyser mirror or marker may use, every PWM output and
+    /// slice pin (`power::init` hands only those to a slice), the status
+    /// LED and LED data, and every input slot the image configures
+    /// (`inputs::init`/`configure`, with the `driven` mask build.rs
+    /// passes). The generated `board.rs` is these functions' output.
+    #[test]
+    fn rp2040_heater_pins_reach_no_other_sio_writer() {
+        let dir = format!("{}/../../configs/boards", env!("CARGO_MANIFEST_DIR"));
+        let mut checked = Vec::new();
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            if !p.to_string_lossy().ends_with(".board.kdl") {
+                continue;
+            }
+            // Abstract bases (no `mcu`) do not load; the list below
+            // catches an RP2040 board that stops loading.
+            let Ok(b) = Board::load(&p) else {
+                continue;
+            };
+            if kiseki_board::build_target::ChipFamily::of_chip(&b.mcu.chip)
+                != Some(kiseki_board::build_target::ChipFamily::Rp2040)
+            {
+                continue;
+            }
+            let d = b.resolve(&DeviceChoices::default()).unwrap();
+            let safe = rp2040_safe_words(&b).unwrap();
+            let (motors, bus) = rp2040_motors(&b, &[]).unwrap();
+            for hw in [true, false] {
+                let p = rp2040_power(&b, hw, 125_000_000).unwrap();
+                let heaters = p.heaters.iter().fold(0u32, |w, g| w | 1 << g.pin);
+                // Every heater in the boot code's safe masks at its
+                // inactive level, and on SIO.
+                for g in &p.heaters {
+                    let m = if g.active_low { safe.high } else { safe.low };
+                    assert_ne!(m & 1 << g.pin, 0, "{}: {}", b.id, g.name);
+                    assert_eq!(g.hw, None, "{}: {}", b.id, g.name);
+                }
+                let mut others: Vec<(&str, u32)> = Vec::new();
+                for m in &motors {
+                    others.push(("STEP", 1 << m.step.0));
+                    others.push(("ENABLE", 1 << m.enable.0));
+                    others.push(("DIR", 1 << m.dir.0));
+                }
+                if let Some(bus) = &bus {
+                    others.push(("driver UART", 1 << bus.tx | 1 << bus.rx));
+                }
+                // A mirror or marker may use a candidate pin the board
+                // does not use (`rp2040_step_mirror` refuses the rest).
+                let reserved = d
+                    .reserved_pins
+                    .iter()
+                    .filter_map(|p| bank_pin(p.as_str()))
+                    .fold(0u32, |w, n| w | 1 << n);
+                others.push(("mirror", bits(&RP2040_MIRROR_PINS) & !reserved));
+                // The heater pins are the board's, so the mirror refuses them.
+                assert_eq!(reserved & heaters, heaters, "{}", b.id);
+                others.push((
+                    "PWM output",
+                    p.pwm_outputs.iter().fold(0, |w, g| w | 1 << g.pin),
+                ));
+                for s in &p.slices {
+                    let pins = p
+                        .pwm_outputs
+                        .iter()
+                        .filter(|g| g.hw.is_some_and(|(n, _)| n == s.slice))
+                        .fold(0u32, |w, g| w | 1 << g.pin);
+                    others.push(("PWM slice", pins));
+                }
+                if let Some((_, o)) = b.status_led() {
+                    others.push(("status LED", bank_pin(o.pin.as_str()).map_or(0, |n| 1 << n)));
+                }
+                let driven = safe.high
+                    | safe.low
+                    | motors.iter().fold(0u32, |w, m| {
+                        w | 1 << m.step.0 | 1 << m.dir.0 | 1 << m.enable.0
+                    });
+                let inputs = rp2040_inputs(&d, driven).unwrap();
+                others.push((
+                    "input",
+                    inputs
+                        .iter()
+                        .filter(|i| i.available)
+                        .fold(0, |w, i| w | 1 << i.pin),
+                ));
+                for (what, mask) in others {
+                    assert_eq!(
+                        heaters & mask,
+                        0,
+                        "{}: a heater pin is also a {what} pin",
+                        b.id
+                    );
+                }
+            }
+            checked.push(b.id.clone());
+        }
+        checked.sort();
+        assert_eq!(checked, ["btt-eddy-usb", "btt-skr-pico-v1.0"]);
     }
 
     fn skr() -> Board {

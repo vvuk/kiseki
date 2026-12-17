@@ -288,12 +288,11 @@
     log "on"
     step-mirror "PD6,PB8/PB9,PB5"
 
-[skr-pico] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x010014400d7bf5eb
+[skr-pico] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01001440e5205946
     board "btt-skr-pico-v1.0"
     link "usb"
     neopixel "off"
     log "on"
-    motors-only "1"
 
 [skr-pico-mirror] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01001440b2a86abe
     board "btt-skr-pico-v1.0"
@@ -303,6 +302,15 @@
     log "on"
     step-mirror "GPIO29,GPIO0/GPIO1"
     motors-only "1"
+
+[skr-pico-software-pwm] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x0100144043345431
+    board "btt-skr-pico-v1.0"
+    link "usb"
+    watchdog "off"
+    hardware-pwm "off"
+    neopixel "off"
+    log "on"
+    step-mirror "GPIO29"
 
 [skr-precise-interrupt] kiseki-fw-stm32 thumbv6m-none-eabi release features=stm32g0b1re hash=0x015c09443ad93ca3
     board "btt-skr-mini-e3-v3.0"

@@ -3,8 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // An options file (not a test config) for scripts/check-fw.sh full: the
-// SKR Pico without `motors-only`. The RP2040 image does not drive its
-// heaters, fans, inputs and LED yet, so build.rs refuses it with the list
-// of what would be ignored (docs/rp2040.md, "Motors only"). `cargo fw
-// plan` accepts it, so the script feeds build.rs this file directly.
+// SKR Pico with no `neopixel` option, i.e. its RGB LED chain in use. The
+// RP2040 image does not drive LED chains yet, so build.rs refuses it,
+// naming the chain (docs/rp2040.md, "What the image drives"). `cargo fw
+// plan` always writes a `neopixel` option, so the script feeds build.rs
+// this file directly.
 board "btt-skr-pico-v1.0"

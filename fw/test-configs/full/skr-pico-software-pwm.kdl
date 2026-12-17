@@ -1,0 +1,15 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Pico with every fan on software PWM through SIO
+// (`hardware-pwm #false`: no PWM slice is started), without the watchdog
+// (the image then refuses to heat: fw-core's `NoWatchdog`), and the
+// motion-tick marker on GPIO29 (`step-mirror`), whose input slot
+// SERVOS.3 then stays unavailable. A build check of those paths; never a
+// printer's image.
+test-build board="btt-skr-pico-v1.0" {
+    clippy
+    set "step-mirror" "GPIO29"
+}
+firmware { hardware-pwm #false; watchdog #false; }

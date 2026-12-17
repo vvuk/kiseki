@@ -2,13 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// BTT SKR Pico V1.0 (RP2040), the motors-only bench image (K-959): four
-// motors on the burst step output, the four soldered TMC2209s on UART1
-// (GPIO8 TX through 1 kOhm, GPIO9 RX), the thermistor ADC; the heater,
-// fan and LED gates held at their safe levels and the inputs not read
-// (heaters, fans, inputs and the LED follow in later slices; a build
-// without `motors-only` is refused, docs/rp2040.md "Motors only").
+// BTT SKR Pico V1.0 (RP2040), the most complete image: four motors on
+// the burst step output, the four soldered TMC2209s on UART1 (GPIO8 TX
+// through 1 kOhm, GPIO9 RX), heaters HB and HE on software PWM, FAN1-3 on
+// PWM slices 0, 1 and 2 (hardware PWM, 100 Hz), the thermistors TH0 and
+// THB on the ADC, the endstop and header inputs. Board mode derives
+// `neopixel "off"`: the RGB data line is held low (the LED chain is not
+// driven yet; a config that uses it is refused, docs/rp2040.md "What the
+// image drives").
 test-build board="btt-skr-pico-v1.0" {
     clippy
-    set "motors-only" 1
 }

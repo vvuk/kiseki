@@ -4,13 +4,20 @@
 
 //! fw-core's board traits for an RP2040 device.
 //!
-//! Motors (with `cfg(motors)`) through `stepper.rs`. No toggle pins,
-//! inputs, heaters or PWM outputs yet: every such trait takes its
-//! "nothing here" default; the eddy probe count comes from the board file
-//! (`cfg(eddy_probe_bus)`), the ADC channels are the board's `thermistor`s
-//! (values from the ADC task, `adc.rs`, shared with the STM32 image). The same type serves the motion
-//! interrupt's half and thread mode's half (two instances; neither holds
-//! a peripheral: the LED and the I2C bus belong to their own tasks).
+//! Motors (with `cfg(motors)`) through `stepper.rs`; heaters and PWM
+//! outputs (`cfg(power)`) through `power.rs`; inputs (`cfg(inputs)`)
+//! through `inputs.rs`. No toggle pins: that trait takes its "nothing
+//! here" default, as every trait of a resource the image does not have
+//! (the `motors-only` bench image has neither `power` nor `inputs`). The
+//! eddy probe count comes from the board file (`cfg(eddy_probe_bus)`), the
+//! ADC channels are the board's `thermistor`s (values from the ADC task,
+//! `adc.rs`, shared with the STM32 image). The motion interrupt's half
+//! ([`MotionHal`]) and thread mode's half ([`LinkHal`]) are two types of
+//! one generic struct; neither holds a peripheral (the LED and the I2C
+//! bus belong to their own tasks). As on the STM32 images, the link half
+//! drives heaters only off and sets no PWM output: that is fixed by its
+//! type (`LINK` is a constant, checked below), and `motion.rs` stores
+//! only a [`LinkHal`] on the link side.
 //!
 //! Device tick: the RP2040 system timer's raw low word (TIMERAWL), 1 MHz
 //! from the watchdog tick generator, which embassy-rp's clock set-up feeds
@@ -40,8 +47,10 @@ const MOTORS_ONLY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-motors");
 // It must fit the identify field (a longer one would be reported empty).
 const _: () = assert!(MOTORS_ONLY_VERSION.len() <= kiseki_proto::identity::FIRMWARE_MAX);
 
-/// The board as fw-core sees it.
-pub struct Hal {
+/// The board as fw-core sees it: `LINK` false for the motion
+/// interrupt's half, true for thread mode's (heaters only off, no PWM
+/// output writes).
+pub struct Hal<const LINK: bool> {
     /// The flash chip's 64-bit unique id (read once at boot).
     uid: [u8; 8],
     /// Per ADC channel: sequence number of the last conversion taken.
@@ -53,8 +62,17 @@ pub struct Hal {
     pub steps: crate::stepper::Steps,
 }
 
-impl Hal {
-    /// A half with the device's unique id.
+/// The motion interrupt's half.
+pub type MotionHal = Hal<false>;
+/// Thread mode's half (fw-core's link core): heaters only off, no PWM
+/// output writes.
+pub type LinkHal = Hal<true>;
+
+impl<const LINK: bool> Hal<LINK> {
+    /// This half may turn a heater on or write a PWM output.
+    const DRIVES_OUTPUTS: bool = !LINK;
+
+    /// The half, with the device's unique id.
     pub const fn new(uid: [u8; 8]) -> Self {
         Self {
             uid,
@@ -65,22 +83,44 @@ impl Hal {
     }
 }
 
-impl Clock for Hal {
+// The link half can never turn a heater on or set a PWM output; the
+// motion half can.
+const _: () = assert!(!LinkHal::DRIVES_OUTPUTS && MotionHal::DRIVES_OUTPUTS);
+
+impl<const LINK: bool> Clock for Hal<LINK> {
     #[inline(always)]
     fn now(&self) -> Tick {
         TickTimer::now_raw()
     }
 }
 
-impl Pins for Hal {
+impl<const LINK: bool> Pins for Hal<LINK> {
     fn pin_count(&self) -> u8 {
         0
     }
     fn toggle(&mut self, _pin: u8) {}
+
+    #[cfg(inputs)]
+    fn input_count(&self) -> u8 {
+        crate::board::INPUTS.len() as u8
+    }
+
+    /// Electrical level (one SIO `GPIO_IN` load); the host's trigger
+    /// condition holds the active level.
+    #[cfg(inputs)]
+    fn read_input(&mut self, input: u8) -> bool {
+        crate::inputs::read(input)
+    }
+
+    /// Called by fw-core's request handling (thread mode) only.
+    #[cfg(inputs)]
+    fn configure_input(&mut self, input: u8, pull: Option<kiseki_proto::InputPull>) -> bool {
+        crate::inputs::configure(input, pull)
+    }
 }
 
 #[cfg(not(motors))]
-impl StepOutput for Hal {
+impl<const LINK: bool> StepOutput for Hal<LINK> {
     fn step(&mut self, _motor: u8, _steps: i32) {}
 }
 
@@ -88,7 +128,7 @@ impl StepOutput for Hal {
 /// `motor_available` from the build-time tables; only the motion half
 /// steps and enables.
 #[cfg(motors)]
-impl StepOutput for Hal {
+impl<const LINK: bool> StepOutput for Hal<LINK> {
     fn step(&mut self, motor: u8, steps: i32) {
         self.steps.step(motor, steps);
     }
@@ -110,7 +150,7 @@ impl StepOutput for Hal {
     }
 }
 
-impl Sensors for Hal {
+impl<const LINK: bool> Sensors for Hal<LINK> {
     fn sensor_count(&self) -> u8 {
         0
     }
@@ -119,7 +159,7 @@ impl Sensors for Hal {
     }
 }
 
-impl Thermal for Hal {
+impl<const LINK: bool> Thermal for Hal<LINK> {
     fn adc_count(&self) -> u8 {
         crate::board::ADC_COUNT as u8
     }
@@ -131,19 +171,60 @@ impl Thermal for Hal {
         let seen = self.adc_seen.get_mut(usize::from(channel))?;
         crate::adc::take(usize::from(channel), seen)
     }
+    #[cfg(power)]
+    fn heat_without_watchdog(&self) -> bool {
+        crate::board::HEAT_WITHOUT_WATCHDOG
+    }
+    #[cfg(power)]
+    fn heater_count(&self) -> u8 {
+        crate::board::HEATERS.len() as u8
+    }
+    /// One SIO store. The link half drives only off (fw-core's link core
+    /// forces heaters off on link loss and on a fault it raises; the
+    /// motion half owns every other write).
+    #[cfg(power)]
+    fn set_heater(&mut self, heater: u8, on: bool) {
+        if !on || Self::DRIVES_OUTPUTS {
+            crate::power::set_heater(heater, on);
+        }
+    }
+    #[cfg(power)]
+    fn pwm_output_count(&self) -> u8 {
+        crate::board::PWM_OUTPUTS.len() as u8
+    }
+    /// Software-PWM outputs: one SIO store (the motion half only).
+    #[cfg(power)]
+    fn set_pwm_output(&mut self, output: u8, on: bool) {
+        if Self::DRIVES_OUTPUTS {
+            crate::power::set_output(output, on);
+        }
+    }
+    /// Fixed at build time (`board::PWM_OUTPUTS`).
+    #[cfg(power)]
+    fn pwm_output_hw(&self, output: u8) -> bool {
+        crate::power::output_hw(output)
+    }
+    /// The slice channel's compare, from the next wrap (the motion half
+    /// only).
+    #[cfg(power)]
+    fn set_pwm_output_duty(&mut self, output: u8, duty: u16) {
+        if Self::DRIVES_OUTPUTS {
+            crate::power::set_duty(output, duty);
+        }
+    }
 }
 
-impl Leds for Hal {}
-impl kiseki_fw_core::Accelerometers for Hal {}
+impl<const LINK: bool> Leds for Hal<LINK> {}
+impl<const LINK: bool> kiseki_fw_core::Accelerometers for Hal<LINK> {}
 
-impl EddyProbes for Hal {
+impl<const LINK: bool> EddyProbes for Hal<LINK> {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);
     fn eddy_probe_count(&self) -> u8 {
         u8::from(cfg!(eddy_probe_bus))
     }
 }
 
-impl DeviceIdentity for Hal {
+impl<const LINK: bool> DeviceIdentity for Hal<LINK> {
     fn unique_id(&self) -> &[u8] {
         &self.uid
     }

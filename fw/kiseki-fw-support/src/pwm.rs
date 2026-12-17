@@ -90,9 +90,101 @@ pub fn compare(duty: u16, period: u32) -> u16 {
     }
 }
 
+/// An RP2040 PWM slice set up for one frequency (RP2040 datasheet build
+/// 4c5ccacb2c2f, section 4.5.2, printed pp. 498-502): the counter counts
+/// 0..=TOP and wraps (trailing-edge mode, `CSR.PH_CORRECT` 0); a channel's
+/// output is high while the counter is below its compare value, so compare
+/// 0 is a glitch-free 0 % and compare TOP + 1 a glitch-free 100 %
+/// (4.5.2.2, printed p. 500). `TOP` and the compare values are
+/// double-buffered: a write takes effect when the counter next wraps
+/// (4.5.2.3, printed p. 501). The clock divider is 8.4 fixed point; only
+/// its integer part is used here, 1..=255 (4.5.2.4, printed p. 501).
+///
+/// The same arithmetic as the STM32 timers ([`Timing`]): `period` = TOP +
+/// 1 counts, compare = [`compare`]`(duty, period)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rp2040Slice {
+    /// `DIV.INT`, 1..=255 (`DIV.FRAC` 0).
+    pub div_int: u8,
+    /// `TOP` (period - 1).
+    pub top: u16,
+}
+
+impl Rp2040Slice {
+    /// The slice for `hz` at the system clock `sys_hz` (the PWM counts
+    /// `clk_sys`): [`Timing::for_hz`]'s smallest divider and rounded
+    /// period. `None` where that has no divider of 1..=255 or fewer than
+    /// [`MIN_PERIOD`] counts.
+    pub fn for_hz(sys_hz: u32, hz: u32) -> Option<Rp2040Slice> {
+        let t = Timing::for_hz(sys_hz, hz)?;
+        let div_int = u8::try_from(u32::from(t.psc).checked_add(1)?).ok()?;
+        Some(Rp2040Slice {
+            div_int,
+            top: t.arr(),
+        })
+    }
+
+    /// Counts per period (TOP + 1).
+    pub fn period(&self) -> u32 {
+        u32::from(self.top).saturating_add(1)
+    }
+
+    /// The frequency produced, in millihertz.
+    pub fn actual_mhz(&self, sys_hz: u32) -> u64 {
+        Timing {
+            psc: u16::from(self.div_int).saturating_sub(1),
+            period: self.period(),
+        }
+        .actual_mhz(sys_hz)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rp2040_slices_at_125_mhz() {
+        let sys = 125_000_000;
+        // 100 Hz (the board file's default): 1.25 M counts -> divider 20,
+        // 62 500 counts.
+        let s = Rp2040Slice::for_hz(sys, 100).unwrap();
+        assert_eq!((s.div_int, s.top, s.period()), (20, 62_499, 62_500));
+        assert_eq!(s.actual_mhz(sys), 100_000);
+        // 25 kHz: divider 1, 5 000 counts.
+        let s = Rp2040Slice::for_hz(sys, 25_000).unwrap();
+        assert_eq!((s.div_int, s.period()), (1, 5_000));
+        assert_eq!(s.actual_mhz(sys), 25_000_000);
+        // The board loader's range, 10..=50 000 Hz, all fit a divider of
+        // 255 or less and keep at least 256 counts.
+        for hz in [10u32, 11, 50, 100, 1_000, 25_000, 50_000] {
+            let s = Rp2040Slice::for_hz(sys, hz).unwrap();
+            assert!(s.div_int >= 1 && s.period() >= MIN_PERIOD, "{hz}");
+            let f = s.actual_mhz(sys);
+            let want = u64::from(hz) * 1000;
+            // Within 0.1 % of the asked frequency.
+            assert!(f.abs_diff(want) * 1000 <= want, "{hz}: {f}");
+        }
+        // 10 Hz: 12.5 M counts -> divider 191.
+        assert_eq!(Rp2040Slice::for_hz(sys, 10).unwrap().div_int, 191);
+        // Below about 7.5 Hz no 8-bit divider fits; 0 Hz is refused.
+        assert_eq!(Rp2040Slice::for_hz(sys, 7), None);
+        assert_eq!(Rp2040Slice::for_hz(sys, 0), None);
+        // Above sys / 256 too few counts remain.
+        assert_eq!(Rp2040Slice::for_hz(sys, 500_000), None);
+    }
+
+    #[test]
+    fn rp2040_compare_ends() {
+        let s = Rp2040Slice::for_hz(125_000_000, 100).unwrap();
+        // 0 % is compare 0, 100 % is TOP + 1 (datasheet 4.5.2.2).
+        assert_eq!(compare(0, s.period()), 0);
+        assert_eq!(
+            u32::from(compare(u16::MAX, s.period())),
+            u32::from(s.top) + 1
+        );
+        assert_eq!(compare(32_768, s.period()), 31_250);
+    }
 
     #[test]
     fn g0_100hz_and_25khz() {

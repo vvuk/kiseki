@@ -228,3 +228,43 @@ fn the_step_limit_binds() {
     drop(m);
     sim.stop();
 }
+
+/// K-1014: the bare bench board has nothing on TH0 and THB. An open
+/// thermistor reads full scale, far below `min-temp`: enabling the
+/// printer configures the heaters, the device's range check latches
+/// `SensorRange` at once, and the machine faults, so no move runs. A
+/// daemon bring-up of the bench config needs a 100 kOhm resistor (25 C)
+/// on each input, or its heaters removed (the hardware tests say which).
+#[test]
+fn open_thermistors_fault_the_bring_up() {
+    let cfg = config();
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(43)),
+            start: Some([110.0, 110.0, 20.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    {
+        let th = sim.device(0).thermal();
+        let mut th = th.lock().unwrap();
+        for f in th.channel_fault.iter_mut() {
+            *f = Some(kiseki_sim::ChannelFault::Open);
+        }
+    }
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    assert_eq!(m.state(), State::Configured);
+    let e = format!("{:?}", m.enable().expect_err("open thermistors must fault"));
+    assert!(e.contains("SensorRange"), "{e}");
+    assert!(matches!(m.state(), State::Faulted(_)), "{:?}", m.state());
+    let mut it = Interpreter::default();
+    let stats = it.run_timed(&m, b"G91\nG1 X10 F600\nM400\n".as_slice(), |_| {});
+    let e = stats.error.expect("no move while faulted");
+    assert!(e.contains("machine faulted"), "{e}");
+    assert_eq!(sim.motor_steps(), [0, 0, 0, 0]);
+    let _ = m.shutdown();
+    drop(m);
+    sim.stop();
+}

@@ -10,8 +10,10 @@
 //! and no state:
 //!
 //! * [`force_recoverable`]: SIO `GPIO_OUT_SET`/`GPIO_OUT_CLR` (RP2040
-//!   datasheet 2.3.1.7, Table 17, printed p. 40), for the pins SIO drives.
-//!   The outputs can run again afterwards (stall layer 2, lock-outs).
+//!   datasheet 2.3.1.7, Table 17, printed p. 40), for the pins SIO drives,
+//!   and compare 0 on the PWM slices of the hardware-PWM outputs
+//!   (`power::force_off`; inactive from each slice's next wrap). The
+//!   outputs can run again afterwards (stall layer 2, lock-outs).
 //! * [`force_terminal`]: `GPIOn_CTRL` OUTOVER = the safe level and OEOVER =
 //!   enable for every safe pin (DS 2.19.6.1, Table 286, printed
 //!   pp. 240-241): the pad drives that level whatever FUNCSEL selects (SIO,
@@ -31,11 +33,15 @@ const SAFE: u32 = SAFE_HIGH | SAFE_LOW;
 /// FUNCSEL of SIO (DS 2.19.2, Table 280: F5).
 pub(crate) const FUNCSEL_SIO: u8 = 5;
 
-/// The safe levels through SIO (recoverable).
+/// The safe levels through SIO, then compare 0 on every PWM slice that
+/// drives an output (`power::force_off`: SIO does not reach a pin on the
+/// PWM function) (recoverable).
 #[inline(always)]
 pub fn force_recoverable() {
     pac::SIO.gpio_out(0).value_set().write_value(SAFE_HIGH);
     pac::SIO.gpio_out(0).value_clr().write_value(SAFE_LOW);
+    #[cfg(power)]
+    crate::power::force_off();
 }
 
 /// The safe levels through the pad overrides (terminal; see the module).

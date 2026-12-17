@@ -10,7 +10,8 @@
 //! A thread-mode task converts every board `thermistor` pin once per
 //! millisecond (`chip::Thermistors`: ADC1 on the G0; ADC3 or ADC1 on the
 //! H723, chosen from the pins; 12-bit results, the wire's scale) and
-//! publishes each result with a sequence number in [`LATEST`]. The motion
+//! publishes each result with a sequence number in [`LATEST`]
+//! (`kiseki_fw_support::adc_latest`, host-tested). The motion
 //! interrupt (fw-core, `Thermal::adc_read`) takes the latest value of
 //! each channel 64 times a second and sums 16 per report; a value it has
 //! already taken (the task stalled) counts as missing, so a stuck ADC task
@@ -25,6 +26,7 @@
 use crate::board;
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_time::Timer;
+use kiseki_fw_support::adc_latest as latest;
 
 /// Per channel: `seq << 16 | value` of the latest conversion (`seq` 0 =
 /// none yet). Plain loads and stores (no CAS on Cortex-M0+).
@@ -37,10 +39,12 @@ pub const PERIOD_MS: u64 = 1;
 pub async fn run(mut adc: crate::chip::Thermistors) {
     let mut seq: u32 = 0;
     loop {
-        seq = (seq % 0xFFFF) + 1;
+        seq = latest::next_seq(seq);
         for (i, slot) in LATEST.iter().enumerate() {
+            // A failed conversion leaves the slot as it was: missing, not
+            // the last value again (`kiseki_fw_support::adc_latest`).
             if let Some(v) = adc.read(i) {
-                slot.store((seq << 16) | u32::from(v & 0x0FFF), Ordering::Relaxed);
+                slot.store(latest::pack(seq, v), Ordering::Relaxed);
             }
         }
         Timer::after_millis(PERIOD_MS).await;
@@ -49,11 +53,5 @@ pub async fn run(mut adc: crate::chip::Thermistors) {
 
 /// The latest conversion of `ch` if it is newer than `seen` (updated).
 pub fn take(ch: usize, seen: &mut u16) -> Option<u16> {
-    let v = LATEST.get(ch)?.load(Ordering::Relaxed);
-    let seq = (v >> 16) as u16;
-    if seq == 0 || seq == *seen {
-        return None;
-    }
-    *seen = seq;
-    Some((v & 0xFFFF) as u16)
+    latest::take(LATEST.get(ch)?.load(Ordering::Relaxed), seen)
 }

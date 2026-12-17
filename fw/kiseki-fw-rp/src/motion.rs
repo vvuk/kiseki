@@ -24,7 +24,7 @@
 //! RP2040 datasheet 2.8.2), so the single-core argument of `IrqCell`
 //! holds: every context that touches [`MOTION`] runs on core 0.
 
-use crate::hal::{Hal, TICK_HZ};
+use crate::hal::{LinkHal, MotionHal, TICK_HZ};
 use crate::outbox::{ChannelOutbox, TxChannel};
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -79,7 +79,7 @@ static SHARED: static_cell::StaticCell<KisekiShared> = static_cell::StaticCell::
 /// What the motion interrupt owns.
 pub struct MotionSide {
     ctx: Motion,
-    hal: Hal,
+    hal: MotionHal,
     /// Overrun guard (`kiseki_fw_support::tick_guard`).
     guard: TickGuard,
     /// The supervisor's beat watch and the ticks since its last check.
@@ -110,7 +110,7 @@ pub struct LinkSide {
     /// fw-core's link context.
     pub ctx: Link,
     /// The board's link half.
-    pub hal: Hal,
+    pub hal: LinkHal,
 }
 
 static LINK: Mutex<ThreadModeRawMutex, RefCell<Option<&'static mut LinkSide>>> =
@@ -198,8 +198,8 @@ pub async fn link_work() {
 /// Split fw-core's state, store both halves, apply the boot lock-outs and
 /// start SysTick.
 pub fn install(
-    hal: Hal,
-    link_hal: Hal,
+    hal: MotionHal,
+    link_hal: LinkHal,
     cfg: kiseki_fw_core::Config,
     lock_outs: &[Option<Fault>],
     mut syst: SYST,
@@ -212,8 +212,8 @@ pub fn install(
     let mut hal = Some(hal);
     let mut link = None;
     let installed = MOTION.install_with(|| {
-        let lh = link_hal.take().unwrap_or(Hal::new([0; 8]));
-        let mut h = hal.take().unwrap_or(Hal::new([0; 8]));
+        let lh = link_hal.take().unwrap_or(LinkHal::new([0; 8]));
+        let mut h = hal.take().unwrap_or(MotionHal::new([0; 8]));
         let (mut m, l) = kiseki_fw_core::ctx::split(sh, &lh, cfg);
         for f in lock_outs.iter().flatten() {
             m.lock_out(&mut h, *f);

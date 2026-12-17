@@ -14,9 +14,9 @@
 //         (connector placement and silkscreen names only)
 // No other firmware's sources or configs were consulted.
 //
-// The firmware drives this board's motors and drivers only so far: `cargo
-// fw build --board btt-skr-pico-v1.0` refuses it, and builds the bench
-// image with `--set motors-only=1` (docs/rp2040.md, "Motors only").
+// The firmware drives everything on this board but the RGB LED chain:
+// `cargo fw build` refuses a config that uses the chain, and builds every
+// other (docs/rp2040.md, "What the image drives").
 
 format-version 1
 
@@ -82,7 +82,10 @@ uart-bus "TMC-UART-BUS" peripheral="UART1" tx="GPIO8" rx="GPIO9" {
 // BRB. DIAG reaches the endstop input only through a 2-pin jumper, which
 // joins DIAG to the endstop net before the 74LVC2G34, in parallel with the
 // switch behind R8 100 Ohm: a closed switch pulls DIAG to GND through that
-// 100 Ohm. Use DIAG or the switch, not both.
+// 100 Ohm. Use DIAG or the switch, not both: DIAG and the switch share
+// the MCU pin, and a closed switch holds DIAG low. With the jumper fitted
+// the input reads the driver's DIAG (StallGuard homing), and nothing may
+// be plugged into that endstop connector.
 
 stepper "X" connector="X" {
     step "GPIO11"                   // XSTP, RP2040 pin 14
@@ -199,7 +202,11 @@ neopixel "RGB" pin="GPIO24"
 // No pull-up is drawn on the PROBE net, so the MCU's internal pull-up is
 // the default (the printer config can override it). With P21 on pins 1-2
 // (P_S) the input sees R42 10 kOhm to GND, driven high by the
-// optocoupler: that position wants `pull "none"` in the printer config.
+// optocoupler: that position wants `pull "none"` in the printer config
+// (the MCU pull-up, 50 to 80 kOhm, against R42 lifts the low level to
+// 0.37 to 0.55 V, still below the 0.8 V input-low limit, RP2040
+// datasheet 5.5.3, printed p. 592: harmless but pointless). The board
+// file cannot say which position is fitted.
 header "PROBE" {
     pin 1 gnd=#true
     pin 2 "GPIO22" label="PROBE" pull="up"

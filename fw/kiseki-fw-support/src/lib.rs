@@ -29,6 +29,9 @@
 //! * [`boot`] (no_std): reboot-to-bootloader rules: the 1200-baud touch
 //!   detector and the Katapult request value and RAM slot.
 //! * [`status_led`] (no_std): the status LED patterns.
+//! * [`adc_latest`] (no_std): the thermistor ADC task's hand-over to the
+//!   motion interrupt (sequence-numbered words; a failed conversion is
+//!   missing, never the last value again).
 //! * [`stall`] (no_std): liveness cross-checks between the motion
 //!   interrupt and the supervisor task (heater safe state without the IWDG).
 //! * [`can_timing`] (no_std): classic CAN bit timing for the FDCAN from the
@@ -94,6 +97,7 @@ pub mod accel_chip;
 // function order, follow the crate's features).
 #[cfg(any(feature = "accel-task", feature = "ldc1612-task", test))]
 pub mod accel_task;
+pub mod adc_latest;
 pub mod adc_seq;
 pub mod adxl345;
 #[cfg(any(feature = "accel-task", feature = "ldc1612-task", test))]

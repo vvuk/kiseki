@@ -23,12 +23,15 @@ bfw --board btt-ebb36-v1.2
 bfw --board btt-octopus-v1.1-h723
 bfw --board btt-manta-m8p-v2.0
 bfw --board btt-eddy-usb
-# The SKR Pico (RP2040): its options resolve; `cargo fw build` builds it
-# only as the `motors-only` bench image until the RP2040 image drives its
-# heaters, fans, inputs and LED (docs/rp2040.md, "Motors only").
+# The SKR Pico (RP2040): its options resolve. `cargo fw build` builds it
+# with everything but the LED chain (`neopixel "off"`, which board mode
+# derives; docs/rp2040.md, "What the image drives"), or as the
+# `motors-only` bench image.
 bfw --board btt-skr-pico-v1.0
+bfw --board btt-skr-pico-v1.0 --set motors-only=1
 bfw --test-config fw/test-configs/skr-pico.kdl
 bfw --test-config fw/test-configs/full/skr-pico-mirror.kdl
+bfw --test-config fw/test-configs/full/skr-pico-software-pwm.kdl
 bfw --config configs/machines/skr-pico-bench.kdl --device main --set motors-only=1
 expect_out 'neopixel "board"' \
     cargo fw plan --config configs/sim/cartesian-skr-pico.kdl --device main

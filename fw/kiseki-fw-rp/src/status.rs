@@ -25,9 +25,11 @@
 //! task waits `BOOTLOADER_REBOOT_DELAY_MS` for the reply to leave, then
 //! calls the ROM's `reset_to_usb_boot` (RP2040 datasheet 2.8.3.1.5): the
 //! chip resets through the watchdog into BOOTSEL mode (USB mass storage,
-//! UF2). fw-core refuses the request while a stream runs and turns every
-//! output off before it sets the flag; the terminal force
-//! (`safe::force_terminal`) then holds the safe levels up to the reset.
+//! UF2). fw-core refuses the request while a stream runs and turns the
+//! heaters off before it sets the flag; PWM outputs (fans) keep their
+//! duty until the terminal force (`safe::force_terminal`), which drives
+//! every safe pin to its level and holds it up to the reset: the request
+//! plus one period of this task (`PERIOD_MS`) plus the delay.
 //!
 //! Stall layer 2 (`kiseki_fw_support::stall`, as on the STM32): when the
 //! motion interrupt stops ticking, this task forces the safe levels
@@ -186,9 +188,9 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
             }
             // A reboot that was asked for, not a timeout (`reset_cause`).
             wd.set_scratch(ARMED_SCRATCH, 0);
-            // Every output off once more, by the pad overrides, with
-            // nothing able to run in between (fw-core already turned them
-            // off before setting the flag).
+            // Every safe pin to its level by the pad overrides, with
+            // nothing able to run in between: the heaters again (fw-core
+            // turned them off before setting the flag), the fans here.
             cortex_m::interrupt::disable();
             crate::safe::force_terminal();
             embassy_rp::rom_data::reset_to_usb_boot(0, 0);
