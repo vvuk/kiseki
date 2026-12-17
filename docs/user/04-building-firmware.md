@@ -1,35 +1,74 @@
 # 4. Building firmware
 
-`cargo fw build` builds the firmware image for one device, or for every
-device of a printer config. It takes every
-option of the image from the printer config, so the image always fits the
-config it was built for. Run it from the repository root (in a release
-package the program is `ks-fw`, with the same arguments).
+This chapter explains how Kiseki makes the firmware for your boards. It
+covers what an image is built from, how to build one for each device of
+a printer, and the options that change it. Read
+[Printer configuration](03-printer-configuration.md) first: every image
+is built from a printer config.
 
-A printer's computer that cannot build Rust gets its images from another
-machine. The easiest way is a remote builder: `ks-fw build
---use-remote-builder` on the printer, `ks-fw remote-builder --printer
-HOST` on a desktop with Rust and the same release
-([Building on another machine](05-flashing.md#building-on-another-machine)).
-It is new and has not run with a real printer yet (hardware test 416).
+Writing an image to a board is the subject of the next chapter,
+[Flashing](05-flashing.md). Its `flash` command builds the image itself,
+so you seldom need to build one alone. This chapter is for when you want
+to see what will be built, keep an image, or change what goes into it.
 
-`cargo fw` has one subcommand per job, each with its own flags:
+## What an image is built from
 
-| subcommand | what it does |
-|---|---|
-| `build` | build the image (`--out DIR` copies it); without `--device`, every device's |
-| `plan` | show the resolved options, the build hash and the cargo command; build nothing (without `--device`: every device's) |
-| `flash` | build the image and write it to the board ([Flashing](05-flashing.md)) |
-| `debug-run` | build the image and run it under a debug probe with its log |
-| `clippy` | run clippy on the image's code with the same options (without `--device`: every device) |
-| `options-file` | write the resolved options file, for an editor's view |
+A *firmware image* is the program that runs on one board. Kiseki builds
+a separate image for every device of a printer, and each image is made
+for that device alone. It is built from four things:
 
-`cargo fw --help` lists `build` and `flash` only: `plan`, `clippy`,
-`options-file` and `debug-run` are developer commands, left out of the
-list (`cargo fw help plan` shows the help of one). The former names
-`print` and `run` are refused with the new name.
+* The device's *board file*, which gives the chip, the pins and
+  everything wired to them.
+* The device's part of the *printer config*: its link and device id,
+  the buses it must open, the drivers in its sockets, and the
+  `firmware { }` node.
+* The *build options* that the tool derives from those two. They are
+  the facts the firmware needs at compile time, such as which pins carry
+  the I2C bus of a probe.
+* The firmware source code.
 
-Firmware exists for these boards:
+The tool that builds images is `ks-fw`. In a release package you run it
+as `ks-fw`. In a checkout of the source you run it as `cargo fw` from the
+repository root, with the same arguments. This guide writes `ks-fw`.
+
+Because the tool takes every option from the config, an image always
+fits the config it was built from. To check that, every image carries a
+*build hash*, computed from the board file, the link and the build
+options. It has two halves:
+
+* The first half says what the image is for: the chip, its flash size,
+  where the bootloader ends and the image begins, the board, and the kind
+  of link. An RP2040 image records its flash setup in place of a flash
+  size.
+* The second half is a hash of everything else: the board file's
+  contents, the link's name, the firmware options and any extra cargo
+  features.
+
+`ks-fw plan` shows the first half in words, on its `word:` line:
+
+```text
+word:     STM32G0B1 (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0 (config hash 0xdc60c770)
+```
+
+When the host connects to a board, it asks for the board's build hash
+and compares it with the hash that its config implies. An image whose
+hash differs is refused, and the message says which part differs. In
+practice:
+
+* An image built by `ks-fw` from a config always matches that config.
+* Moving a board to a different config, or changing anything in the
+  config that shapes the image, means building and flashing again.
+* `ks-printer serve --allow-firmware-mismatch` brings the printer up
+  anyway, with a warning for each device. Use it for tests only.
+
+After the link, `ks-fw` also writes an *image id* into the image and
+prints it, as `image id: 5d03b7f1`. The image id is a hash of everything
+the image puts into flash. A board reports the image id of the code it
+runs (`ks-device identify`, `ks status`), and a flash succeeds only when
+the board comes back with the id of the image written. The same source
+built the same way in the same directory gives the same image id.
+
+## Boards with firmware
 
 | board | chip |
 |---|---|
@@ -37,111 +76,105 @@ Firmware exists for these boards:
 | BTT EBB36 CAN V1.2 | STM32G0B1CB |
 | BTT Octopus V1.1 with the H723 | STM32H723ZE |
 | BTT Manta M8P V2.0 | STM32H723ZE |
-| Sovol Zero main board | STM32H750VB (built as 1 MiB of flash; USB link only, never run) |
-| BTT Eddy USB (probe only) | RP2040 |
-| Sovol Zero toolhead (CAN; the extruder and its TMC2209 on its own line PA12 are built, never run; its LIS2DW12 accelerometer on SPI2 and its LDC1612 eddy probe on I2C2 (one DMA shared between them) are built, never run, and it has no known status LED, so its image has none) | STM32F103xB (128 KiB flash, 20 KiB RAM), built as the STM32F103CB |
+| Sovol Zero main board | STM32H750VB, built for 1 MiB of flash |
+| Sovol Zero toolhead | STM32F103, built as the STM32F103CB (128 KiB of flash, 20 KiB of RAM) |
+| BTT Eddy USB | RP2040; the image only probes |
 
-The Octopus F407, F429 and F446 cannot be built: there is no STM32F4
-support.
+The Sovol Zero toolhead has no status LED that Kiseki knows of, so its
+image has none. The Octopus V1.1 with an F407, F429 or F446 cannot be
+built: Kiseki has no STM32F4 support. Which of these boards have run on
+a printer is in [Hardware status](14-hardware-status.md).
 
-The full reference is [`fw/README.md`](../../fw/README.md) and
-`cargo fw --help`.
-
-## From a printer config
+## Building from a printer config
 
 ```sh
-cargo fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device main     # the SKR
-cargo fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the RP2040 probe
-cargo fw plan --config configs/printers/trident-manta-ebb36.kdl --device tool           # show the options, build nothing
-cargo fw build --config configs/printers/trident-manta-ebb36.kdl --out images            # every device, into images/
+ks-fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device main     # the SKR
+ks-fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device eddy     # the Eddy USB
+ks-fw plan --config configs/printers/trident-manta-ebb36.kdl --device tool       # show what would be built
+ks-fw build --config configs/printers/trident-manta-ebb36.kdl --out images       # every device, into images/
 ```
 
-`--device` names the device to build for. `--board-dir` and
-`--include-dir` work as they do for `ks-printer`.
+`--config FILE` names the printer config, and `--device NAME` the device
+to build. Without `--config`, `ks-fw` uses the printer config that
+`ks-printer` would find: the file named by `$KISEKI_CONFIG`, else
+`$XDG_CONFIG_HOME/kiseki/printer.kdl`, which is
+`~/.config/kiseki/printer.kdl` by default. `--board-dir DIR` and
+`--include-dir DIR` add directories to search for board files and
+included files, as they do for `ks-printer`.
 
-Without `--device`, `build`, `plan` and `clippy` cover every device of
-the config in turn, in the config's order (a config of one device too). A
-device on a simulated board or with a `sim` link has no firmware and is
-skipped with a line saying why; a config with no device to build is an
-error. Every device's options are resolved before anything builds, so a
-config error builds nothing; a device whose build fails stops the ones
-after it, and the error names the devices built before it.
+Without `--device`, `build` covers every device of the config in turn,
+in the config's order. A device on a simulated board or a `sim` link has
+no firmware and is skipped, with a line that says so. A config with no
+device to build is an error. The options of every device are worked out
+before anything is built, so an error in the config builds nothing. When
+a device's build fails, the devices after it are not built, and the error
+names the ones built before it.
 
-Without `--config`, `--board` or `--test-config`, `cargo fw` builds the
-printer config the default lookup finds: `$KISEKI_CONFIG`, then
-`$XDG_CONFIG_HOME/kiseki/printer.kdl` ([Running Kiseki](06-running-kiseki.md),
-"Which printer config"). `--board ID` and `--test-config FILE` take no
-default. There is no positional input.
+Every image of a run without `--device` comes out of the same cargo
+build directory, so `build` needs a place to keep them:
 
-`build` without `--device` needs a place for the images, which all come
-out of the same cargo target file:
+* With `--out DIR`, each image is saved in `DIR` as
+  `<board>-<device>-<build hash>.elf`, with a `.uf2` file beside it for
+  an RP2040 and a `.key` file that records what went into the build.
+* In a release package without `--out`, the images are saved in the
+  [data directory](01-getting-started.md#the-data-directory), under
+  `firmware-builds/<YYYYMMDD>-<release id>/`. `ks-fw flash` finds them
+  there; see [Saved images in a release package](05-flashing.md#saved-images-in-a-release-package).
+* In a checkout without `--out`, the run is refused before anything is
+  built. Give `--out DIR`, or `--device NAME` for one image.
 
-* `--out DIR`: each image is saved in `DIR` as
-  `<board>-<device>-<build hash>.elf` (and `.uf2` for the RP2040), with a
-  `.key` file beside it, the names and key a release package uses for its
-  saved images ([Where the image goes](#where-the-image-goes)).
-* no `--out`, in a release package: saved in the [data
-  directory](01-getting-started.md#the-data-directory) under
-  `firmware-builds/<YYYYMMDD>-<release id>/`, where `flash` finds them.
-* no `--out`, in a checkout: refused before anything builds; give
-  `--out DIR` (or `--device NAME` for one image).
+`ks-fw plan` builds nothing. It prints the resolved options, each with
+the config line it came from, the build hash and the cargo command that
+would build the image. Only the part of the config that concerns the
+firmware is read, so a config that still has unfilled placeholders
+elsewhere builds.
 
-`flash` without `--device` builds every device's image the same way
-(same places, same `--out` rule), then checks and flashes each
-([Every device in one run](05-flashing.md#every-device-in-one-run)).
-`debug-run` and `options-file` take one device: they need `--device` when
-the config has more than one.
+### What the tool reads from the config
 
-The tool reads these from the device's part of the config:
+From the device's part of the config, `ks-fw` takes:
 
-* the board, the link and, for CAN, the bit rate,
-* the bootloader and flash size,
-* the device id (the link's `id=`). Without one, the image derives an id
-  from the chip's unique ID,
-* the I2C and SPI buses declared on this device (`i2c-bus`, `spi-bus`): an
-  image opens a bus only when the config declares it. The eddy probe runs
-  on the declared I2C bus; the SPI stepper drivers or the board's
-  accelerometer on the declared SPI bus. A declared SPI bus may be any of
-  the board's, and is opened even if nothing uses it. The accelerometer is
-  read only when the config also has its `accelerometer` node (STM32G0
-  boards only, e.g. the EBB36's on-board ADXL345 on its `SPI2`; an
-  accelerometer on an H723 or RP2040 board is refused). A config that
-  leaves a TMC5160 or the probe or accelerometer without its declared bus
-  is refused, as `ks-printer check` refuses it. The Trident config in
-  `configs/printers/` does not declare it yet: its toolhead image cannot
-  serve the sensor. Before a measurement there, add
-  `spi-bus "accel" from="tool:SPI2"` and
-  `accelerometer "toolhead" from="tool:ADXL345" bus="accel"` to the config, then rebuild
-  and reflash the toolhead (`cargo fw flash ... --device tool`). On the EBB36 the
-  accelerometer leaves about 17 KiB of flash; only an image with both an
-  eddy probe and the accelerometer is tight (2 136 bytes left (114 600 of 116 736) when slice 5 landed),
-* the addressable-LED driver, if a `neopixel` is on this device,
-* `heat-without-watchdog`,
-* the device's `firmware { }` node (below).
+* the board, the link and, for CAN, the bit rate;
+* the bootloader and the flash size, when the device overrides the board
+  file's;
+* the device id, the link's `id=`. Without one, the image makes up an id
+  from the chip's unique ID;
+* the I2C and SPI buses declared on this device, with `i2c-bus` and
+  `spi-bus`. An image opens a bus only when the config declares it. An
+  eddy probe runs on the declared I2C bus, and SPI stepper drivers or the
+  board's accelerometer on the declared SPI bus. A config that leaves a
+  TMC5160, a probe or an accelerometer without its declared bus is
+  refused, as `ks-printer check` refuses it;
+* the accelerometer, when the config has an `accelerometer` node for
+  this device. Kiseki reads accelerometers on STM32G0 and STM32F103
+  boards, such as the EBB36's ADXL345 on its `SPI2`; on an STM32H7 or
+  RP2040 board one is refused;
+* the driver for addressable LEDs, when a `neopixel` is on this device;
+* the driver modules in the board's sockets (`driver "tmc2209"`,
+  `driver "tmc5160"`);
+* the motors that no stepper uses. The image holds them disabled and
+  reports them unavailable, and `ks-device` refuses to move them; to try
+  a motor out, build in board mode, below;
+* the motor groups, on a device with `step-output "precise-ring"`
+  (`motor-groups` in `ks-fw plan`);
+* `heat-without-watchdog`;
+* the device's `firmware { }` node, below.
 
-`cargo fw plan` lists each option with the config line it came from. Only the
-firmware-relevant part of the config is read, so a config that still has
-unfilled placeholders elsewhere builds.
+A change to any of these means a new image. A change elsewhere in the
+config, such as a speed, a current or a heater's limits, does not.
 
-### The build hash
+The Trident config in `configs/printers/` declares no accelerometer, so
+its toolhead image cannot read one. Before measuring resonances on it,
+add these two lines to the config, then build and flash the toolhead
+again (`ks-fw flash ... --device tool`):
 
-Every image carries a *build hash* computed from the board, the link and
-the options above. It has two halves. The first says what the image is
-for: the CPU, the flash size (on an RP2040: the flash boot setup), the
-bootloader offset, the board and the link kind. The second is a hash of
-everything else: the board file, the link name, the firmware options and
-any cargo features. `cargo fw plan` shows the first half in words on its
-`word:` line, for example
-`word:     STM32G0B1 (512 KiB flash), bootloader at 8 KiB, USB, board btt-skr-mini-e3-v3.0 (config hash 0x38d244a6)`.
+```kdl
+spi-bus "accel" from="tool:SPI2"
+accelerometer "toolhead" from="tool:ADXL345" bus="accel"
+```
 
-When the host connects, it refuses an image whose hash is not the one its
-config implies, and says which part differs. In practice:
-
-* An image built with `cargo fw` from a config always matches that
-  config.
-* Moving a board to a different config means building and flashing again.
-* `ks-printer serve --allow-firmware-mismatch` brings the printer up anyway,
-  with a warning per device. Use it for tests only.
+On the EBB36 the accelerometer leaves about 17 KiB of flash free. An
+image with both an eddy probe and the accelerometer is tight: about
+2 KiB remain.
 
 ### Firmware options
 
@@ -156,157 +189,177 @@ device "main" board="btt-skr-mini-e3-v3.0" {
 
 | option | meaning |
 |---|---|
-| `watchdog #false` | Builds without the hardware watchdog, for bench work. The build warns, and such an image refuses to heat; see [Safety and limits](02-safety-and-limits.md#the-watchdog). |
-| `log #true` / `#false` | Log lines over a debug probe (defmt). On by default, except on boards with 128 KiB of flash or less for the application (the EBB36, the Sovol Zero toolhead), where it is off. |
+| `log #true` or `#false` | Log lines over a debug probe. On by default, except on boards with 128 KiB of flash or less for the image, such as the EBB36 and the Sovol Zero toolhead, where it is off. |
 | `status-pin "PB9"` | Moves the status LED to another pin. |
-| `step-output "precise-interrupt"` | The experimental precise-interrupt step output (G0 only). |
-| `step-output "precise-ring"` | The experimental precise-ring step output (STM32G0 and STM32H7; never run on hardware). On the STM32H7 its motion tick is 10 kHz, half the default, so heaters and fans are also serviced at half the rate. |
-| `step-output "precise-dma"` | Precise step output by DMA playback (STM32H7 only: the Sovol Zero main board, the Octopus H723). Run on the Sovol Zero's main board only, where its config uses it; the Octopus H723 image has never run. The default stays `burst`. The image then cannot use TIM5 or TIM8 for a fan's hardware PWM. |
-| `tick-in-ram`, `spare-pins`, `unused-motors`, `hardware-pwm` | See [`fw/README.md`](../../fw/README.md). |
+| `watchdog #false` | Builds without the hardware watchdog, for bench work. The build warns, and such an image refuses to heat unless the device has `heat-without-watchdog #true`; see [Safety and limits](02-safety-and-limits.md). |
+| `step-output "burst"` | The default way of producing steps. |
+| `step-output "precise-dma"` | Precise step timing by DMA, on STM32H7 boards: the Sovol Zero main board and the Octopus H723. The Sovol Zero's config uses it. The image can then not use TIM5 or TIM8 for a fan's hardware PWM. |
+| `step-output "precise-interrupt"` | Precise step timing from an interrupt, on the STM32G0. Experimental. |
+| `step-output "precise-ring"` | Precise step timing from a ring of step events, on the STM32G0 and STM32H7. Experimental. On the STM32H7 its motion tick is 10 kHz, half the usual, so heaters and fans are also serviced at half the rate. |
+| `tick-in-ram`, `spare-pins`, `unused-motors`, `hardware-pwm`, `comm-pin-idle` | Rarely needed; see [`fw/README.md`](../../fw/README.md). |
 
-Two things in the rest of the config also shape the image: every motor
-that no stepper uses is left unused (held disabled, reported unavailable;
-`ks-device` refuses to move it, so use a board-mode image to try a
-motor out), and the driver modules of socketed steppers (`driver
-"tmc2209"`, `driver "tmc5160"`) are built in. On a device with
-`step-output "precise-ring"`, every kinematics role of two or more
-steppers (a motor group) is built in too (`motor-groups` in `cargo fw
-plan`; experimental, never run on hardware). Changing any of these means
-a new build.
+[Hardware status](14-hardware-status.md) says which step outputs have run
+with motors.
 
-A board built without logging shows a fault only on its status LED and
-over the protocol. To debug such a board with a probe, build with
-`log #true` and move the status LED off the SWD pins with `status-pin`.
+An image built without logging shows a fault only on its status LED and
+over the link. To debug such a board with a probe, build it with
+`log #true`. On the EBB36 and the Octopus the status LED shares a pin
+with the debug port, so also move the LED to a free pin with
+`status-pin`.
 
 ### Renaming a device
 
-Change the link's `id=`, build, and flash. Then add
-`previous-id="<old id>"` to the link, so that the host can say when a
-board still runs the old image.
+Change the link's `id=`, then build and flash. Add
+`previous-id="<old id>"` to the link as well, so that the host can tell
+you when a board still runs the old image.
 
-## For a board without a printer config
+## Building for a board without a printer config
 
-With `--board`, the argument is a board id or a board file instead of a
-config:
+`--board` builds for a board alone, without a printer config. It takes a
+board id or the path of a board file:
 
 ```sh
-cargo fw build --board btt-skr-mini-e3-v3.0
-cargo fw build --board btt-ebb36-v1.2 --config-node 'link "usb"'    # the EBB36 on its USB-C port
-cargo fw build --board btt-eddy-usb --config-node 'link "usb" id="eddy"'
-cargo fw plan --board btt-skr-mini-e3-v3.0                         # show the config used and the options
+ks-fw build --board btt-skr-mini-e3-v3.0
+ks-fw build --board btt-ebb36-v1.2 --config-node 'link "usb"'     # the EBB36 on its USB-C port
+ks-fw build --board btt-eddy-usb --config-node 'link "usb" id="eddy"'
+ks-fw plan --board btt-skr-mini-e3-v3.0                           # show the config used and the options
 ```
 
-This builds for a config with a single device, `main`, on the board's
-first link. `--config-node 'KDL'` adds a config node to it, exactly as you
-would write it in a printer config. It can be repeated, several nodes can
-be separated by `;`, and `@FILE` reads the nodes from a file. Each value
-is merged on the ones before it as an included file is: a second
-`firmware { ... }` adds to the first, and `remove firmware` or `remove
-jumper "X-DIAG"` takes one out.
+This is *board mode*. The tool builds for a config of one device, `main`,
+on the board's first link. `--config-node 'KDL'` adds a node to that
+config, written exactly as in a printer config. You can give it several
+times, separate several nodes with `;`, or read them from a file with
+`--config-node @FILE`. Each node merges into the config so far, as an
+included file does: a second `firmware { ... }` adds to the first, and
+`remove firmware` or `remove jumper "X-DIAG"` takes one out.
 
 | to set | `--config-node` |
 |---|---|
 | the link | `'link "usb"'`, `'link "can" bitrate=500000'` |
 | the device id | `'link "usb" id="eddy"'` |
 | the bootloader or flash size | `'bootloader "none"'`, `'bootloader "sd-card" offset=0x2000'`, `'flash-kib 128'` |
-| an eddy probe bus | `'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'` and `'eddy-probe "p" bus="b" {}'` |
-| an LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
+| an eddy probe's bus | `'i2c-bus "b" scl="main:EXP1.4" sda="main:EXP1.5"'` and `'eddy-probe "p" bus="b" {}'` |
+| the LED chain driver | `'neopixel "n" output="main:<chain>" { count 1 }'` |
 | the accelerometer driver (EBB36) | `'spi-bus "accel" from="main:SPI2"'` and `'accelerometer "a" from="main:ADXL345" bus="accel"'` |
 | heating without the watchdog | `'heat-without-watchdog #true'` |
 | firmware options | `'firmware { log #true; status-pin "PB9" }'` |
 
-Pin, motor and connector names are those of the board file. A name the
-board does not have is refused.
+Pin, motor and connector names are those of the board file; a name the
+board does not have is refused. `--device`, `--board-dir` and
+`--include-dir` belong to printer configs and are refused in board mode,
+as `--config-node` is with `--config`.
 
 An image built this way has the build hash of the config that `plan`
-shows. A printer config accepts it only if its own device implies the same
-options.
+shows. A printer config accepts it only if its own device implies the
+same options. Board mode keeps every motor in use, so it is the way to
+try out a motor that the printer config leaves unused.
 
 ## Where the image goes
+
+Cargo leaves each image in its build directory:
 
 | board | image |
 |---|---|
 | SKR Mini E3 V3.0 | `fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32` |
 | EBB36 | `fw/target/thumbv6m-none-eabi/release-small/kiseki-fw-stm32` |
 | Octopus H723, Manta M8P, Sovol Zero main board | `fw/target/thumbv7em-none-eabihf/release/kiseki-fw-stm32` |
-| Eddy USB | `fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp`, with `kiseki-fw-rp.uf2` beside it |
 | Sovol Zero toolhead | `fw/target/thumbv7m-none-eabi/release-small/kiseki-fw-stm32` |
+| Eddy USB | `fw/target/thumbv6m-none-eabi/release/kiseki-fw-rp`, with `kiseki-fw-rp.uf2` beside it |
 
-`--out DIR` copies the image to a directory of your choice, as
-`<config>-<device>.elf` (board mode: `<board>-<link>.elf`). Without
-`--device`, `--out DIR` holds every device's image under its saved name
-(above). In a release package every image `ks-fw` builds is also saved
-under `firmware-builds/<YYYYMMDD>-<release id>/` in the data directory
-(with `--device`, or without it and without `--out`); its cargo output
-goes to `fw-target/` there instead of `fw/target/` (the table's paths
-then start with that directory); `ks-fw flash --help` describes the saved images.
-`cargo fw flash` uses the image directly; see
-[Flashing](05-flashing.md). A printer that cannot build Rust gets its
-images from another machine: over the LAN with `ks-fw build
---use-remote-builder` on the printer and `ks-fw remote-builder --printer
-HOST` on the machine with Rust (no daemon needed), through the printer's
-daemon with `ks-fw build --printer URL`, or with `ks-fw build-request`,
-`ks-fw build <request.zip>` there and `ks-fw import` (see [Building on
-another machine](05-flashing.md#building-on-another-machine)). To flash by hand with Katapult, make a raw
-binary first:
+In a release package the build directory is `fw-target/` in the data
+directory, not `fw/target/`, and the paths in the table start there.
+
+`--out DIR` with `--device` copies the image to a directory of your
+choice, as `<config>-<device>.elf`; in board mode the name is
+`<board>-<link>.elf`. Without `--device`, `--out DIR` holds every
+device's image under the names given above.
+
+In a release package, `ks-fw` also saves every image it builds under
+`firmware-builds/<YYYYMMDD>-<release id>/` in the data directory. The
+one exception is a run without `--device` that is given `--out DIR`: it
+saves the images in `DIR` instead. `ks-fw flash` uses a saved image when
+it matches the
+config exactly; see
+[Saved images in a release package](05-flashing.md#saved-images-in-a-release-package).
+
+To flash an image by hand with Katapult's own tool, make a raw binary of
+it first:
 
 ```sh
 arm-none-eabi-objcopy -O binary fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32 kiseki.bin
 ```
 
-After the link `cargo fw` writes the image's **image id** into it and
-prints it (`image id: 5d03b7f1`): a hash of everything the image puts in
-flash. A board running the image reports the same id (`ks-device
-identify`, `ks status`), and the flash's come-back check requires it. The
-same source built the same way in the same directory gives the same id;
-other code gives another. An image linked by plain `cargo build` in `fw/`
-has none.
+## Checks during the build
 
- The build fails if an image is larger than 85 % of the flash available to
-it (EBB36: 95 %).
+The build fails when an image takes more than 85 % of the flash
+available to it. On the EBB36 the limit is 95 %. An image with logging
+turned on for a board that logs only when asked is a debug image, and is
+held only to the size of the flash.
 
-For the Sovol Zero toolhead (STM32F103) the build also checks every
-function's stack frame after the link (`fw/check-stack-frames.sh`): its
-stack sits below the firmware's data, and a frame larger than the
-reserved range below the chip's RAM could let a stack overflow go
-unnoticed. A frame over the budget fails the build, and `flash` with
-it. From a release package a passing check prints nothing; a failing one
-prints on stderr what went wrong (for a frame over the budget, with the
-largest frames). The check needs the Rust toolchain's LLVM tools; without
-them the build fails and says so: `rustup component add llvm-tools`.
+For the Sovol Zero toolhead, the build also checks the stack frame of
+every function after the link. On that chip the stack sits below the
+firmware's data, and a frame larger than the space reserved below it
+could let a stack overflow go unnoticed. A frame over the limit fails
+the build, and so the flash. From a release package a passing check
+prints nothing; a failing one says what went wrong and lists the largest
+frames. The check needs the Rust toolchain's LLVM tools. Without them
+the build fails and tells you to run `rustup component add llvm-tools`.
 
-## Checking a board file
+## A printer that cannot build
 
-```sh
-ks-device board check configs/boards/btt-skr-mini-e3-v3.0.board.kdl
-```
+Building needs Rust and its compilers for the boards' chips. A printer's
+computer that cannot build, such as the Sovol Zero's, gets its images
+from another machine. The easiest way is a remote builder: run
+`ks-fw build --use-remote-builder` on the printer and
+`ks-fw remote-builder --printer HOST` on a desktop with Rust and the same
+release. [Building on another machine](05-flashing.md#building-on-another-machine)
+describes it and the other ways.
 
-This prints the board's resources and the hash of the board file.
+## The commands
+
+| command | what it does |
+|---|---|
+| `build` | Builds the image; without `--device`, every device's. |
+| `flash` | Builds the image and writes it to the board; see [Flashing](05-flashing.md). |
+| `build-request`, `import`, `remote-builder` | Build on another machine; see [Building on another machine](05-flashing.md#building-on-another-machine). |
+| `source-id` | Prints the firmware source id, the hash of the source that saved images are keyed on. `--files` lists every file's hash. |
+| `plan` | Shows the resolved options, the build hash and the cargo command, and builds nothing. Without `--device`, for every device. |
+| `clippy` | Runs the Rust linter on the image's code with the same options. Without `--device`, for every device. |
+| `debug-run` | Builds the image and runs it under a debug probe, printing its log; see [Flashing](05-flashing.md#debug-probe). |
+| `options-file PATH` | Writes the resolved options file, for an editor's view of the firmware code. |
+
+`ks-fw --help` lists the first four rows. The last four are developer
+commands; `ks-fw help plan` shows the help of one. `debug-run` and
+`options-file` build one image, so they need `--device` when the config
+has more than one device.
+
+The exit status is 0 when the command succeeded and 1 for a build error.
+The statuses of `flash` are in [Flashing](05-flashing.md#exit-status).
 
 ## Test configs and bench images
 
-Every image the firmware checks build is a **test config**, a file in
-`fw/test-configs/` (`full/` for the rarer variations): a `test-build` header
-naming a board (or a printer config and device), followed by board-mode
-config nodes. `cargo fw` is the only way to build an image: a plain
-`cargo build` in `fw/` stops at once, and the old `KISEKI_*` option
-variables are no longer read: they are ignored, and the config node replaces each. Only `KISEKI_FW_*` names are the tool's own, and `cargo fw` refuses those.
+The images that the firmware checks build are described by *test
+configs*, files in `fw/test-configs/`, with rarer variations in
+`fw/test-configs/full/`. A test config begins with a `test-build` node
+that names a board, or a printer config and a device, and goes on with
+board-mode config nodes:
 
 ```sh
-cargo fw plan --test-config fw/test-configs/ebb36-i2c-spi-adxl.kdl
-cargo fw build --test-config fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out /tmp/img
+ks-fw plan --test-config fw/test-configs/ebb36-i2c-spi-adxl.kdl
+ks-fw build --test-config fw/test-configs/full/skr-bench-precise-interrupt-mirror.kdl --out /tmp/img
 ```
 
-`plan` shows the image's options, its build hash and a `same as:` line:
+`plan` shows the image's options, its build hash and a `same as:` line,
 the board-mode command that gives the same image. Bench and test images
-take extra options (`--set KEY=VALUE`, `--features bench-stream`,
-described in [`fw/README.md`](../../fw/README.md)); `--set opt-level=s`
-also sets the cargo profile's level.
+take extra options: `--set KEY=VALUE` and `--features bench-stream`,
+described in [`fw/README.md`](../../fw/README.md). `--set opt-level=s`
+also sets the cargo profile's optimisation level.
 
-`cargo fw debug-run --config <printer.kdl>` (or `--board ID`, `--test-config FILE`) builds the image and runs it under a debug
-probe, streaming the firmware's log ([Flashing](05-flashing.md), "Debug
-probe").
+`ks-fw` is the only way to build an image: a plain `cargo build` in
+`fw/` stops at once. Environment variables named `KISEKI_FW_*` belong to
+the tool, and it refuses to run when one is set.
 
-`cargo fw options-file FILE --test-config <file>` (or `--config`, `--board`) writes the resolved options
-file and prints the variables and cargo flags that build with it, for an
-editor's view of the firmware (`fw/rust-analyzer.toml`).
+`ks-fw options-file FILE` with `--test-config`, `--config` or `--board`
+writes the resolved options file and prints the variables and cargo flags
+that build with it. It serves an editor's view of the firmware
+(`fw/rust-analyzer.toml`).
