@@ -48,7 +48,7 @@ the next target. Its config runs on the simulator and its images build.
 | BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
 | Sovol SV06 ACE toolhead | STM32F103xE | USB | built |
-| BTT SKR Pico V1.0 | RP2040 | USB | board file only |
+| BTT SKR Pico V1.0 | RP2040 | USB | built: a motors-only bench image |
 
 The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. The main board's image builds from that config: its
@@ -58,9 +58,10 @@ USB, with its extruder's driver on a half-duplex USART. Its bootloader is
 not known, so its board file builds for a debug probe. The SKR Pico has a
 board file, its
 RP2040 build options and a simulated printer
-(`configs/sim/cartesian-skr-pico.kdl`); its firmware build is refused
-until the RP2040 image drives motors, heaters and fans
-([`docs/rp2040.md`](../rp2040.md)).
+(`configs/sim/cartesian-skr-pico.kdl`); its image drives the four motors
+and their TMC2209s, and builds only as the `motors-only` bench image
+until the heaters, fans, inputs and LED are built
+([`docs/rp2040.md`](../rp2040.md) "Motors only").
 
 Image sizes and their budgets are in "Size" in
 [`fw/README.md`](../../fw/README.md).
@@ -92,6 +93,7 @@ Image sizes and their budgets are in "Size" in
 | driver current changed on an enabled motor | built | `docs/tmc2209.md` |
 | hardware watchdog | tested | [chapter 5](05-firmware-architecture.md) |
 | RP2040 image run from SRAM, stack below it; safe pin levels from the first microseconds of the boot and on every fault path; watchdog reset scope checked | built | `docs/rp2040.md` "Image in SRAM", "Safe states" |
+| RP2040 motors (SKR Pico): burst output with cycle-counted pulse waits, TMC2209s on UART1, step limit 16, analyser mirrors on GPIO0, GPIO1, GPIO29 | built | `docs/rp2040.md` "Motors", "Step pulse timing" |
 | motors released when the host is lost | tested | `docs/protocol.md` "Host liveness" |
 | overrun guard, lock-outs, panic handling | built | [chapter 5](05-firmware-architecture.md) |
 | one host process per device, by lock file | built | `docs/protocol.md` |
@@ -203,7 +205,7 @@ Image sizes and their budgets are in "Size" in
 | the rest of `ks-tui`: graphics | `docs/proposals/tui-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
-| an RP2040 main board that drives motors (BTT SKR Pico V1.0; its board file, build options, simulated printer, the SRAM image and the safe levels are built): `burst` on one core, the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
+| an RP2040 main board (BTT SKR Pico V1.0; its board file, build options, simulated printer, the SRAM image, the safe levels and the motors on `burst` are built): heaters, fans, inputs and the LED, the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 

@@ -334,6 +334,281 @@ pub fn rp2040_safe_words_of<'a>(
     Ok(w)
 }
 
+/// One motor of an RP2040 image (`kiseki-fw-rp`), pins as `GPIOn` numbers
+/// of the one SIO bank ([`bank_pin`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rp2040Motor {
+    /// Resource name (`"X"`).
+    pub name: String,
+    /// STEP pin and whether it is active low.
+    pub step: (u8, bool),
+    /// DIR pin and whether it is active low (active = positive steps).
+    pub dir: (u8, bool),
+    /// ENABLE pin and whether it is active low.
+    pub enable: (u8, bool),
+    /// TMC2209 address on the image's driver bus ([`Rp2040DriverBus`]);
+    /// `None` for a plain STEP/DIR driver and for an unused motor.
+    pub driver_address: Option<u8>,
+    /// Left unused by this build (`unused-motors`): the index is kept,
+    /// ENABLE and STEP stay at their safe levels (the boot code's masks,
+    /// [`rp2040_safe_words`]), DIR is never configured, no driver entry,
+    /// reported unavailable.
+    pub unused: bool,
+}
+
+/// The RP2040 image's TMC2209 bus: a board `uart-bus` in mode
+/// `"single-wire-resistor"` on a hardware UART.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rp2040DriverBus {
+    /// Bus name (`"TMC-UART-BUS"`).
+    pub name: String,
+    /// UART block: 0 (`UART0`) or 1 (`UART1`).
+    pub block: u8,
+    /// TX pin (`GPIOn`).
+    pub tx: u8,
+    /// RX pin (`GPIOn`).
+    pub rx: u8,
+}
+
+/// The motor table of an RP2040 board: its steppers in board-file order
+/// (the motor index the host uses), `unused` (the `unused-motors` names)
+/// left as inert slots, and the driver bus the soldered TMC2209s share.
+///
+/// Refused: a pin that is not `GPIO0`..`GPIO29`; a driver other than a
+/// TMC2209 on a `uart-bus` (sockets, dedicated lines, SPI drivers: not
+/// built for the RP2040); drivers on two buses; a TMC2209 address above
+/// 3; two drivers at one address; a bus that is not
+/// `"single-wire-resistor"` or whose pins are not that UART's TX and RX
+/// (RP2040 datasheet 2.19.2, Table 280: [`crate::chip::rp2040_uart_pin`]);
+/// an `unused` name that is no stepper; more than 8 steppers (the wire's
+/// availability mask).
+pub fn rp2040_motors(
+    board: &kiseki_board::Board,
+    unused: &[&str],
+) -> Result<(Vec<Rp2040Motor>, Option<Rp2040DriverBus>), String> {
+    let pin = |name: &str, what: &str, s: &kiseki_board::model::Signal| {
+        bank_pin(s.pin.as_str())
+            .map(|n| (n, s.active_low))
+            .ok_or_else(|| format!("stepper `{name}`: {what} {} is not GPIO0..GPIO29", s.pin))
+    };
+    let mut motors = Vec::new();
+    let mut bus: Option<Rp2040DriverBus> = None;
+    for (r, s) in board.steppers() {
+        let name = r.name.as_str();
+        let is_unused = unused.contains(&name);
+        let mut driver_address = None;
+        if let Some(d) = &s.driver {
+            let uart = match (&d.kind, &d.uart, &d.comm_pin, &d.spi) {
+                (DriverKind::Tmc2209, Some(u), None, None) => u,
+                _ => {
+                    return Err(format!(
+                        "stepper `{name}`: its driver is not a TMC2209 on a uart-bus; the RP2040 image \
+                         drives only that (no sockets, dedicated lines or SPI drivers)"
+                    ));
+                }
+            };
+            let b = rp2040_driver_bus(board, &uart.bus)
+                .map_err(|e| format!("stepper `{name}`: {e}"))?;
+            if let Some(old) = &bus
+                && *old != b
+            {
+                return Err(format!(
+                    "stepper `{name}`: drivers on two buses (`{}`, `{}`); one driver bus is supported",
+                    old.name, b.name
+                ));
+            }
+            bus = Some(b);
+            if uart.address > 3 {
+                return Err(format!(
+                    "stepper `{name}`: TMC2209 address {} above 3",
+                    uart.address
+                ));
+            }
+            if !is_unused {
+                driver_address = Some(uart.address);
+            }
+        }
+        motors.push(Rp2040Motor {
+            name: name.to_string(),
+            step: pin(name, "STEP", &s.step)?,
+            dir: pin(name, "DIR", &s.dir)?,
+            enable: pin(name, "ENABLE", &s.enable)?,
+            driver_address,
+            unused: is_unused,
+        });
+    }
+    if motors.len() > 8 {
+        return Err(format!(
+            "{} steppers: the RP2040 image drives at most 8",
+            motors.len()
+        ));
+    }
+    for n in unused {
+        if !motors.iter().any(|m| m.name == *n) {
+            return Err(format!(
+                "no stepper `{n}` to leave unused (steppers: {})",
+                motors
+                    .iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    for (i, a) in motors.iter().enumerate() {
+        if let Some(x) = a.driver_address
+            && let Some(b) = motors
+                .iter()
+                .skip(i.saturating_add(1))
+                .find(|b| b.driver_address == Some(x))
+        {
+            return Err(format!(
+                "steppers `{}` and `{}`: both drivers at address {x}",
+                a.name, b.name
+            ));
+        }
+    }
+    // A bus nobody uses (every driver's motor unused) is not opened.
+    if motors.iter().all(|m| m.driver_address.is_none()) {
+        bus = None;
+    }
+    Ok((motors, bus))
+}
+
+/// A board `uart-bus` as the RP2040 image's driver bus.
+fn rp2040_driver_bus(board: &kiseki_board::Board, name: &str) -> Result<Rp2040DriverBus, String> {
+    use crate::chip::{Rp2040UartPin, rp2040_uart_pin};
+    let b = driver_uart_bus(board, name)?;
+    let BusWiring::Resistor { tx, rx } = &b.wiring else {
+        return Err(format!(
+            "uart-bus `{name}`: the RP2040 image drives mode \"single-wire-resistor\" only"
+        ));
+    };
+    let block = match b.periph.as_str() {
+        "UART0" => 0u8,
+        "UART1" => 1,
+        p => return Err(format!("uart-bus `{name}`: {p} is not UART0 or UART1")),
+    };
+    let role = |p: &str, want: Rp2040UartPin, what: &str| {
+        let n = bank_pin(p)
+            .ok_or_else(|| format!("uart-bus `{name}`: {what} {p} is not GPIO0..GPIO29"))?;
+        if rp2040_uart_pin(n) != Some((block, want)) {
+            return Err(format!(
+                "uart-bus `{name}`: {p} is not {} {what} (RP2040 datasheet 2.19.2, Table 280)",
+                b.periph
+            ));
+        }
+        Ok(n)
+    };
+    Ok(Rp2040DriverBus {
+        name: name.to_string(),
+        block,
+        tx: role(tx, Rp2040UartPin::Tx, "TX")?,
+        rx: role(rx, Rp2040UartPin::Rx, "RX")?,
+    })
+}
+
+/// The pins the RP2040 analyser mirrors may use (user decision 5 of
+/// 2026-12-16): GPIO0 and GPIO1 (the Pi header P5 of the SKR Pico) and
+/// GPIO29 (its servo header).
+pub const RP2040_MIRROR_PINS: [u8; 3] = [0, 1, 29];
+
+/// The analyser mirrors of an RP2040 burst image (`step-mirror`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rp2040Mirror {
+    /// The motion-tick marker pin (toggled at every motion tick).
+    pub marker: Option<u8>,
+    /// (STEP pin, mirror pin): the mirror is set and cleared in the same
+    /// SIO store as the STEP pin it follows.
+    pub step_pairs: Vec<(u8, u8)>,
+    /// Per motor: the DIR mirror pin, written in the same SIO store as the
+    /// motor's DIR pin.
+    pub dir: Vec<Option<u8>>,
+}
+
+impl Rp2040Mirror {
+    /// Every mirror and marker pin as a mask.
+    pub fn pins(&self) -> u32 {
+        let mut w = self.marker.map_or(0, |n| 1u32 << n);
+        for (_, m) in &self.step_pairs {
+            w |= 1 << m;
+        }
+        for m in self.dir.iter().flatten() {
+            w |= 1 << m;
+        }
+        w
+    }
+}
+
+/// The `step-mirror` value of an RP2040 image: `<marker>,<motor 0>,...`
+/// as on the STM32 (`-` for none, `<step>`, `<step>/<dir>`, `-/<dir>`),
+/// every pin one of [`RP2040_MIRROR_PINS`], not in `reserved` (bit n =
+/// `GPIOn` used on the board: `Device::reserved_pins`), each once, on a
+/// driven motor. The RP2040 has one bank, so there is no port rule.
+pub fn rp2040_step_mirror(
+    motors: &[Rp2040Motor],
+    spec: &str,
+    reserved: u32,
+) -> Result<Rp2040Mirror, String> {
+    let tokens: Vec<&str> = spec.split(',').map(str::trim).collect();
+    if tokens.iter().any(|t| t.is_empty()) {
+        return Err("expected <marker>,<motor 0>[,<motor 1>...]; an entry is empty".into());
+    }
+    let entries = tokens.len().saturating_sub(1);
+    if entries > motors.len() {
+        return Err(format!(
+            "{entries} motor entries for {} motors",
+            motors.len()
+        ));
+    }
+    let mut seen: Vec<u8> = Vec::new();
+    let mut parse = |t: &str| -> Result<Option<u8>, String> {
+        if t == "-" {
+            return Ok(None);
+        }
+        let n = bank_pin(t)
+            .filter(|n| RP2040_MIRROR_PINS.contains(n))
+            .ok_or_else(|| format!("`{t}`: an RP2040 mirror pin is GPIO0, GPIO1 or GPIO29"))?;
+        if reserved & 1 << n != 0 {
+            return Err(format!("`{t}` is used by the board"));
+        }
+        if seen.contains(&n) {
+            return Err(format!("`{t}` listed twice"));
+        }
+        seen.push(n);
+        Ok(Some(n))
+    };
+    let mut out = Rp2040Mirror {
+        marker: None,
+        step_pairs: Vec::new(),
+        dir: vec![None; motors.len()],
+    };
+    out.marker = parse(tokens.first().copied().unwrap_or("-"))?;
+    for (i, (t, m)) in tokens.iter().skip(1).zip(motors).enumerate() {
+        let (s, d) = match t.split_once('/') {
+            Some((s, d)) => (s.trim(), d.trim()),
+            None => (*t, "-"),
+        };
+        let (s, d) = (parse(s)?, parse(d)?);
+        if (s.is_some() || d.is_some()) && m.unused {
+            return Err(format!(
+                "mirror of motor {i} ({}): the motor is unused in this image",
+                m.name
+            ));
+        }
+        if let Some(s) = s {
+            out.step_pairs.push((m.step.0, s));
+        }
+        if let Some(slot) = out.dir.get_mut(i) {
+            *slot = d;
+        }
+    }
+    if out.pins() == 0 {
+        return Err("no mirror pin and no marker".into());
+    }
+    Ok(out)
+}
+
 /// Pins the panic handler forces to their safe level: (port, pin, high).
 /// Driver enables and STEP inactive, heaters and PWM outputs inactive.
 pub fn safe_levels(r: &Resources) -> Vec<(u8, u8, bool)> {
@@ -3799,6 +4074,137 @@ mod tests {
         for n in [10, 5, 28, 13, 8, 9, 4, 3, 25, 16, 22, 26, 27, 0, 1, 29] {
             assert_eq!((w.high | w.low) & 1 << n, 0, "GPIO{n}");
         }
+    }
+
+    /// The SKR Pico's motor table against its board file: X, Y, Z, E in
+    /// file order, pins and polarities, TMC2209 addresses 0, 2, 1, 3 on
+    /// UART1 (GPIO8 TX, GPIO9 RX).
+    #[test]
+    fn rp2040_motors_of_the_skr_pico() {
+        let b = rp_board("btt-skr-pico-v1.0");
+        let (m, bus) = rp2040_motors(&b, &[]).unwrap();
+        let rows: Vec<_> = m
+            .iter()
+            .map(|m| {
+                (
+                    m.name.as_str(),
+                    m.step,
+                    m.dir,
+                    m.enable,
+                    m.driver_address,
+                    m.unused,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("X", (11, false), (10, false), (12, true), Some(0), false),
+                ("Y", (6, false), (5, false), (7, true), Some(2), false),
+                ("Z", (19, false), (28, false), (2, true), Some(1), false),
+                ("E", (14, false), (13, false), (15, true), Some(3), false),
+            ]
+        );
+        assert_eq!(
+            bus,
+            Some(Rp2040DriverBus {
+                name: "TMC-UART-BUS".into(),
+                block: 1,
+                tx: 8,
+                rx: 9
+            })
+        );
+        // Every STEP and ENABLE is in the boot code's safe masks.
+        let w = rp2040_safe_words(&b).unwrap();
+        for x in &m {
+            assert_ne!(w.low & 1 << x.step.0, 0, "{} STEP", x.name);
+            assert_ne!(w.high & 1 << x.enable.0, 0, "{} ENABLE", x.name);
+        }
+        // The Eddy has none, and no bus.
+        assert_eq!(
+            rp2040_motors(&rp_board("btt-eddy-usb"), &[]).unwrap(),
+            (vec![], None)
+        );
+    }
+
+    #[test]
+    fn rp2040_motors_unused_and_refusals() {
+        let b = rp_board("btt-skr-pico-v1.0");
+        let (m, bus) = rp2040_motors(&b, &["E", "Y"]).unwrap();
+        assert!(m[3].unused && m[1].unused && !m[0].unused && !m[2].unused);
+        assert_eq!((m[3].driver_address, m[1].driver_address), (None, None));
+        assert!(bus.is_some());
+        // Every motor unused: no bus to open.
+        let (_, bus) = rp2040_motors(&b, &["X", "Y", "Z", "E"]).unwrap();
+        assert_eq!(bus, None);
+        let e = rp2040_motors(&b, &["Q"]).unwrap_err();
+        assert!(
+            e.contains("no stepper `Q`") && e.contains("X, Y, Z, E"),
+            "{e}"
+        );
+        // Bus wiring the RP2040 image does not drive.
+        let src = std::fs::read_to_string(format!(
+            "{}/../../configs/boards/btt-skr-pico-v1.0.board.kdl",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        for (from, to, want) in [
+            ("tx=\"GPIO8\"", "tx=\"GPIO0\"", "is not UART1 TX"),
+            ("rx=\"GPIO9\"", "rx=\"GPIO1\"", "is not UART1 RX"),
+            (
+                "peripheral=\"UART1\"",
+                "peripheral=\"UART0\"",
+                "is not UART0 TX",
+            ),
+            (
+                "mode \"single-wire-resistor\"",
+                "mode \"single-wire\"",
+                "needs exactly one pin",
+            ),
+            ("address=3", "address=1", "already used by `Z`"),
+        ] {
+            let text = src.replacen(from, to, 1);
+            assert_ne!(text, src, "{from}");
+            let p = std::env::temp_dir().join(format!(
+                "kiseki-rp2040-motors-{}-{}.board.kdl",
+                std::process::id(),
+                want.len()
+            ));
+            std::fs::write(&p, text).unwrap();
+            let r = Board::load(&p)
+                .map_err(|e| e.to_string())
+                .and_then(|b| rp2040_motors(&b, &[]).map(|_| ()));
+            let _ = std::fs::remove_file(&p);
+            let e = r.unwrap_err();
+            assert!(e.contains(want), "{from} -> {to}: {e}");
+        }
+    }
+
+    #[test]
+    fn rp2040_step_mirror_pins_and_refusals() {
+        let b = rp_board("btt-skr-pico-v1.0");
+        let (m, _) = rp2040_motors(&b, &["E"]).unwrap();
+        let x = rp2040_step_mirror(&m, "GPIO29,GPIO0/GPIO1", 0).unwrap();
+        assert_eq!(x.marker, Some(29));
+        assert_eq!(x.step_pairs, [(11, 0)]);
+        assert_eq!(x.dir, [Some(1), None, None, None]);
+        assert_eq!(x.pins(), 1 << 29 | 1 | 2);
+        let x = rp2040_step_mirror(&m, "-,-,GPIO0,GPIO1", 0).unwrap();
+        assert_eq!((x.marker, x.step_pairs), (None, vec![(6, 0), (19, 1)]));
+        for (spec, want) in [
+            ("GPIO2,GPIO0", "GPIO0, GPIO1 or GPIO29"),
+            ("-,PB5", "GPIO0, GPIO1 or GPIO29"),
+            ("GPIO0,GPIO0", "listed twice"),
+            ("-,-,-,-,GPIO0", "unused in this image"),
+            ("-,-,-,-,-,-", "5 motor entries for 4 motors"),
+            ("-,-", "no mirror pin"),
+            ("-,,GPIO0", "an entry is empty"),
+        ] {
+            let e = rp2040_step_mirror(&m, spec, 0).unwrap_err();
+            assert!(e.contains(want), "{spec}: {e}");
+        }
+        let e = rp2040_step_mirror(&m, "GPIO29", 1 << 29).unwrap_err();
+        assert!(e.contains("used by the board"), "{e}");
     }
 
     #[test]

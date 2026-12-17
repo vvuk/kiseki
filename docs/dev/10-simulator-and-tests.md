@@ -494,7 +494,9 @@ where no DMA can reach.
 **The RP2040 SRAM placement guard.** `fw/check-rp-ram.sh` checks that an
 RP2040 image leaves only its boot path in flash (no other function, no
 read-only data, no branch or function pointer from the SRAM image into
-flash) and that its stack starts the SRAM, right below the image.
+flash) and that its stack starts the SRAM, right below the image. In an
+image with motors it also checks the step pulse wait: the loop the
+pulse-width argument assumes (`docs/rp2040.md` "Step pulse timing").
 
 ## The bench image
 

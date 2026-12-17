@@ -22,7 +22,7 @@ with one of them, chosen by the device's
 
 | output | chips | motion tick | how the steps reach the pins | state |
 |---|---|---|---|---|
-| `burst` | STM32G0, STM32F103, STM32H7 | 10 kHz (G0, F103), 20 kHz (H7) | the motion interrupt writes all of a tick's steps at the start of the tick | tested |
+| `burst` | STM32G0, STM32F103, STM32H7, RP2040 | 10 kHz (G0, F103, RP2040), 20 kHz (H7) | the motion interrupt writes all of a tick's steps at the start of the tick | tested (RP2040: built) |
 | `precise-interrupt` | STM32G0 | 5 kHz | each step at its own time, from per-motor step queues, by a timer compare interrupt | built, experimental |
 | `precise-ring` | STM32G0, STM32H7 | 5 kHz (G0), 10 kHz (H7) | the motion tick merges every motor's steps into one ring of timed events, which a timer compare interrupt plays | built, experimental |
 | `precise-dma` | STM32H7 | 20 kHz | the motion tick writes pin changes into rings in RAM; a timer-paced DMA copies one word per microsecond to each GPIO port | tested on the H750, built on the H723 |
@@ -105,7 +105,9 @@ motor, not the sum over the motors.
 stored through `BankIo::write_bank`, which has no default, so an
 `emit_sio` call cannot be paired with a board that has no bank store. It
 waits through `StepIo::wait`, whose default is the counter loop; a board
-with a cycle-counted loop overrides it. Only the STM32 images use `emit`.
+with a cycle-counted loop overrides it. Only the STM32 images use `emit`;
+the RP2040 image (SKR Pico) uses `emit_sio` with its cycle-counted wait
+(`fw/kiseki-fw-rp/src/stepper.rs`).
 
 On a board whose STEP pins are on several ports, each slot writes one
 word per port with a pulse in it. On the H7, stores to the GPIO ports are
@@ -123,7 +125,11 @@ more than one port is refused at build time.
 
 Each wait is timed on TIM2 from a counter read taken after the pin write
 has reached the pins, so every high and low time is at least the stated
-value. The TMC2209 needs about 100 ns for each (datasheet Rev. 1.09
+value. The RP2040 has no counter fine enough (its device tick is 1 MHz):
+it waits 11 passes of a `subs`/`bne` loop from SRAM, at least 32 cycles
+or 256 ns at 125 MHz by the Cortex-M0+ cycle counts, and
+`fw/check-rp-ram.sh` checks the loop's instructions in the image
+(`docs/rp2040.md` "Step pulse timing"). The TMC2209 needs about 100 ns for each (datasheet Rev. 1.09
 p. 63). The margin covers series resistors, input capacitance and slew.
 
 ### Catch-up
@@ -151,6 +157,7 @@ evaluator's count. The motor then raises the fault `Late`.
 | `burst` | EBB36 (one motor) | 10 kHz | 25 | 250 000 |
 | `burst` | Sovol Zero main board (three STEP ports) | 20 kHz | 17 | 340 000 |
 | `burst` | Octopus V1.1 H723 (four STEP ports) | 20 kHz | 16 | 320 000 |
+| `burst` | SKR Pico V1.0 (RP2040, four motors) | 10 kHz | 16 | 160 000 |
 | `precise-interrupt` | SKR Mini E3 V3.0 | 5 kHz | 2 | 10 000 |
 | `precise-interrupt` | EBB36 | 5 kHz | 11 | 55 000 |
 | `precise-ring` | SKR Mini E3 V3.0 | 5 kHz | 5 | 25 000 |
@@ -171,6 +178,11 @@ The models and their limits:
   loop's cost per STEP port, kept within 35 µs of the 50 µs tick: 20
   steps per tick with one port, 19 with two, 17 with three, 16 with four.
   Until the loop is measured these limits may only go down.
+* **`burst` on the RP2040** (`step::RP2040_BURST_COST`) is an estimate:
+  the G0's terms scaled to 125 MHz plus 25 %. Its own limit is 25 for
+  four motors; the build advertises at most 16 until hardware test 431
+  has measured it (`step::rp2040_max_steps_per_tick`, the simulator's
+  limit too).
 * **`precise-interrupt`** (`step_interval::g0_timed`) keeps the step
   event interrupt within half the core and the whole tick within the
   overrun guard's budget, with every step costed as its own entry.
@@ -275,8 +287,8 @@ image needs a reset before the next move.
 | what | where |
 |---|---|
 | the trait and its call sites | `crates/kiseki-fw-core/src/lib.rs` `StepOutput`; `crates/kiseki-fw-core/src/motion.rs` `step_out`, `MotionCore::fast_path` |
-| board glue for every output | [`fw/kiseki-fw-stm32/src/hal.rs`](../../fw/kiseki-fw-stm32/src/hal.rs): `BoardHal::emit_pending`, `impl StepOutput for BoardHal` |
-| `burst`: pulse generation, slot words, limits, cost models | [`fw/kiseki-fw-support/src/step.rs`](../../fw/kiseki-fw-support/src/step.rs): `emit`, `pulse_run_one`, `plan`, `max_steps_per_tick`, `SlotCost` |
+| board glue for every output | [`fw/kiseki-fw-stm32/src/hal.rs`](../../fw/kiseki-fw-stm32/src/hal.rs): `BoardHal::emit_pending`, `impl StepOutput for BoardHal`; the RP2040's `burst`: [`fw/kiseki-fw-rp/src/stepper.rs`](../../fw/kiseki-fw-rp/src/stepper.rs) |
+| `burst`: pulse generation, slot words, limits, cost models | [`fw/kiseki-fw-support/src/step.rs`](../../fw/kiseki-fw-support/src/step.rs): `emit`, `emit_sio`, `pulse_run_one`, `plan`, `max_steps_per_tick`, `SlotCost`, `RP2040_BURST_COST`, `cycle_loop_iterations` |
 | entries, `precise-interrupt` | `fw/kiseki-fw-support/src/step_interval.rs`, `fw/kiseki-fw-stm32/src/step_events.rs` |
 | `precise-ring`, motor groups | `fw/kiseki-fw-support/src/step_event_ring.rs`, `motor_group.rs`; `fw/kiseki-fw-stm32/src/precise_ring.rs` |
 | `precise-dma` | `fw/kiseki-fw-support/src/step_ring.rs`, `fw/kiseki-fw-stm32/src/precise_dma.rs` |

@@ -2,10 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! fw-core's board traits for an eddy-probe-only RP2040 device.
+//! fw-core's board traits for an RP2040 device.
 //!
-//! No motors, toggle pins, inputs, heaters or PWM outputs: every such trait takes
-//! its "nothing here" default; the eddy probe count comes from the board file
+//! Motors (with `cfg(motors)`) through `stepper.rs`. No toggle pins,
+//! inputs, heaters or PWM outputs yet: every such trait takes its
+//! "nothing here" default; the eddy probe count comes from the board file
 //! (`cfg(eddy_probe_bus)`), the ADC channels are the board's `thermistor`s
 //! (values from the ADC task, `adc.rs`, shared with the STM32 image). The same type serves the motion
 //! interrupt's half and thread mode's half (two instances; neither holds
@@ -34,6 +35,11 @@ impl TickTimer {
     }
 }
 
+/// The `motors-only` bench image's firmware version in identify.
+const MOTORS_ONLY_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-motors");
+// It must fit the identify field (a longer one would be reported empty).
+const _: () = assert!(MOTORS_ONLY_VERSION.len() <= kiseki_proto::identity::FIRMWARE_MAX);
+
 /// The board as fw-core sees it.
 pub struct Hal {
     /// The flash chip's 64-bit unique id (read once at boot).
@@ -41,6 +47,10 @@ pub struct Hal {
     /// Per ADC channel: sequence number of the last conversion taken.
     #[cfg_attr(not(adc), allow(dead_code))]
     adc_seen: [u16; crate::board::ADC_COUNT],
+    /// The burst step output (the motion interrupt's half uses it; the
+    /// link half's stays empty).
+    #[cfg(motors)]
+    pub steps: crate::stepper::Steps,
 }
 
 impl Hal {
@@ -49,6 +59,8 @@ impl Hal {
         Self {
             uid,
             adc_seen: [0; crate::board::ADC_COUNT],
+            #[cfg(motors)]
+            steps: crate::stepper::Steps::new(),
         }
     }
 }
@@ -67,8 +79,35 @@ impl Pins for Hal {
     fn toggle(&mut self, _pin: u8) {}
 }
 
+#[cfg(not(motors))]
 impl StepOutput for Hal {
     fn step(&mut self, _motor: u8, _steps: i32) {}
+}
+
+/// The motors (`stepper.rs`). Both halves answer `driver` and
+/// `motor_available` from the build-time tables; only the motion half
+/// steps and enables.
+#[cfg(motors)]
+impl StepOutput for Hal {
+    fn step(&mut self, motor: u8, steps: i32) {
+        self.steps.step(motor, steps);
+    }
+
+    fn flush_steps(&mut self) {
+        self.steps.flush();
+    }
+
+    fn set_enabled(&mut self, motor: u8, on: bool) {
+        crate::stepper::set_enabled(motor, on);
+    }
+
+    fn driver(&self, motor: u8) -> Option<kiseki_proto::DriverInfo> {
+        crate::stepper::driver(motor)
+    }
+
+    fn motor_available(&self, motor: u8) -> bool {
+        crate::stepper::motor_available(motor)
+    }
 }
 
 impl Sensors for Hal {
@@ -133,9 +172,13 @@ impl DeviceIdentity for Hal {
         )
     }
     fn firmware_version(&self) -> FirmwareVersion {
-        // A test image from a placeholder board file says so.
+        // A test image from a placeholder board file says so, and so
+        // does the `motors-only` bench image (heaters, fans and LEDs held
+        // off, inputs not read): `0.1.0-motors`.
         let v = if crate::board::PLACEHOLDER {
             concat!(env!("CARGO_PKG_VERSION"), "-placeholder")
+        } else if crate::board::MOTORS_ONLY {
+            MOTORS_ONLY_VERSION
         } else {
             env!("CARGO_PKG_VERSION")
         };

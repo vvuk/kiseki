@@ -412,8 +412,8 @@ pub struct InputArgs {
     /// A bench or test option, repeatable.
     ///
     /// Keys: test-pwm-outputs, test-neopixel, boot-marker, step-mirror,
-    /// steps-per-tick-limit, allow-placeholder, opt-level, size-budget-pct.
-    /// The first five change the image and enter its build hash (a printer
+    /// steps-per-tick-limit, motors-only, allow-placeholder, opt-level,
+    /// size-budget-pct. The first six change the image and enter its build hash (a printer
     /// config's bring-up refuses it); opt-level also sets the cargo
     /// profile's (cargo --config).
     #[arg(long, value_name = "KEY=VALUE", value_parser = non_empty(), help_heading = "Build")]
@@ -543,7 +543,8 @@ pub struct DeviceArgs {
     /// --force-firmware-change), then the flash runs as usual, refusals and
     /// come-back check included. --features and the --set options that
     /// change the image (test-pwm-outputs, test-neopixel,
-    /// steps-per-tick-limit, step-mirror, boot-marker) are in the hash: give
+    /// steps-per-tick-limit, step-mirror, boot-marker, motors-only) are in
+    /// the hash: give
     /// the ones the ELF was built with.
     #[arg(long, value_name = "FILE", value_parser = non_empty(), conflicts_with_all = ["out", "force_rebuild"], help_heading = "Flash")]
     pub elf: Option<String>,

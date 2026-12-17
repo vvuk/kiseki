@@ -3,9 +3,9 @@
 // owner's `configs/machines/skr-pico-bench.kdl`); the tests run this
 // config under the simulator, where the device runs at the RP2040
 // firmware's rates (1 MHz device tick, 10 kHz motion tick) and step
-// limit. The RP2040 firmware does not drive motors, heaters or fans yet:
-// `cargo fw plan` resolves this config, `cargo fw build` refuses it
-// (docs/rp2040.md).
+// limit. The RP2040 firmware drives the motors and their drivers only so
+// far: `cargo fw build` refuses this config, and builds a bench image with
+// `--set motors-only=1` (docs/rp2040.md, "Motors only").
 format-version 1
 
 device "main" board="btt-skr-pico-v1.0" {

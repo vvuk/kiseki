@@ -254,6 +254,18 @@ On the EBB36 `emit_pending` gained 3 instructions of setup before the
 first edge (code generation; the cause was not found); its pulse loop and
 every wait are the same, and the SKR's tick code is identical.
 
+*As built (A3b).* The wait is `cortex_m::asm::delay` (inline assembly
+`subs` + `bne` after `.p2align 3`) in an out-of-line `stepper::step_wait`.
+The count above is one cycle short: the last pass's `bne` is not taken
+(1 cycle), so k passes take at least 3k - 1 cycles, and 11 passes give
+32 cycles, 256 ns (not 33, 264 ns); 11 still meets 250 ns
+(`step::cycle_loop_iterations`, `StepTiming::for_cycle_loop`, host
+tests and const assertions). `fw/check-rp-ram.sh` checks the loop's
+instructions, its alignment, its count (a `movs` of at least 11 in the
+function itself, nothing else before the loop) and its three call sites
+in every image with motors. The burst cost model's `slot` term
+(two 264 ns waits) was not changed.
+
 ### 4.3 Code placement and XIP (question 2)
 
 The XIP cache is 16 kB, two-way, 8-byte lines, 1-cycle hit (DS 2.6.3.1,
@@ -388,6 +400,16 @@ steps/s is above any printer this board will drive.
 `ks-device tick-bench` profiles a and b (the SKR's #73 procedure) at
 1..4 motors and 1..25 steps, drivers unpowered; pulse widths on the
 logic analyser.
+
+*As built (A3b).* The motion tick is 10 kHz and the build advertises
+`step::rp2040_max_steps_per_tick(driven motors)`, 16 for four, as the
+simulator does. A sample above it latches `Late` (`StopMotion`), and so
+do three overrunning ticks in a row while moving (`OverrunMonitor`), as
+on the STM32 burst images; the `TickGuard` is unchanged. Not built: tick
+statistics and `kiseki/system/timing` on the RP2040 (no `bench-stream`
+image), so `ks-device tick-bench` cannot run on it yet, and
+`steps-per-tick-limit` is refused. Hardware test 431 measures the widths
+and the tick cost with the analyser and the marker pin instead.
 
 ### 4.5 Peripherals (question 5)
 
@@ -597,6 +619,24 @@ plans the board, the sim config (its `neopixel "board"`), the bench
 machine config, a refused precise output and a flash dry run in board
 mode. In the simulator an RP2040 device always gets burst output.
 `configs/machines/skr-pico-bench.kdl` (section 8) is built here.
+
+*As built (A3b).* `kiseki-fw-rp` drives the steppers and refuses a board
+with heaters, `pwm-output`s, inputs, `output`s or neopixels unless the
+build is the bench image `--set motors-only=1` (a new bench option with
+its own build hash term): it holds those gates at the boot code's safe
+levels, reads no input, reports `<version>-motors` in identify and logs
+what it holds off. `unused-motors` is built (K-1015); `hardware-pwm` and
+`heat-without-watchdog` wait for A4 and only the `motors-only` image can
+carry them. `step-mirror` is built (GPIO0, GPIO1, GPIO29). Refused until
+built: `status-pin`, `spare-pins`, `motor-groups`, `socket-modules`,
+`comm-pin-idle`, `steps-per-tick-limit`, `test-pwm-outputs`,
+`test-neopixel`, `boot-marker`. Test configs: `fw/test-configs/skr-pico.kdl`
+(the bench image) and `full/skr-pico-mirror.kdl`; the `full/` variants
+for log off and software PWM fans wait for A4 and A5. The driver task
+(4.5) is embassy-rp's `BufferedUart` with 32-byte buffers and fw-core's
+`tmc_uart_bus::transact`. Sizes in `docs/rp2040.md` "Sizes": 116 636
+bytes of code and read-only data, 139 792 bytes of static RAM, 122 112
+bytes of stack, against the 180 to 205 KB estimated with a 16 KiB stack.
 
 ### 4.9 Behaviour on fault, stop, host loss and restart
 

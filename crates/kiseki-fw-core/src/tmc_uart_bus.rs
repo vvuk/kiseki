@@ -271,6 +271,23 @@ mod tests {
         assert_eq!(bus.written[0].len(), tmc_uart::READ_REQUEST_LEN);
     }
 
+    /// The RP2040 SKR Pico's bus as its driver task runs it (one UART,
+    /// 115 200 Bd, jobs one after another): X 0, Y 2, Z 1, E 3, each
+    /// datagram addressed to its driver, each read answered.
+    #[test]
+    fn four_drivers_on_one_bus_one_after_another() {
+        let reply = tmc_uart::build_reply(0x06, 0x2100_0040);
+        let mut bus = Bus::new(Echo::Normal, &reply);
+        for address in [0u8, 2, 1, 3] {
+            assert_eq!(go(&mut bus, address, READ), Ok(0x2100_0040), "{address}");
+        }
+        let sent: Vec<u8> = bus.written.iter().map(|d| d[1]).collect();
+        assert_eq!(sent, [0, 2, 1, 3]);
+        for (d, a) in bus.written.iter().zip([0u8, 2, 1, 3]) {
+            assert_eq!(d, tmc_uart::build(a, READ).unwrap().bytes());
+        }
+    }
+
     #[test]
     fn the_line_idles_for_the_recovery_time_before_the_datagram() {
         let mut bus = Bus::new(Echo::Normal, &[]);

@@ -1007,6 +1007,7 @@ fn bench_options_enter_the_plan_hash_as_the_build_script_computes_it() {
         ("--set test-neopixel=PB1", ""),
         ("--set steps-per-tick-limit=12", ""),
         ("--set boot-marker=PB1", ""),
+        ("--set motors-only=1", ""),
         (
             "--set step-mirror=PB5,PB8,PB9 --features bench-stream",
             "bench-stream",
@@ -1033,7 +1034,7 @@ fn bench_options_enter_the_plan_hash_as_the_build_script_computes_it() {
     }
     assert_eq!(
         kiseki_board::build_options::IMAGE_BENCH_OPTIONS.len(),
-        5,
+        6,
         "a new bench option that changes the image: add it to the loop above"
     );
 }

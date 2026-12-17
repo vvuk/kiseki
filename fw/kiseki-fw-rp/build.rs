@@ -127,18 +127,31 @@ fn main() {
             board.id, mcu.chip
         ));
     }
-    // The image drives no motor, heater, fan, input or LED chain yet (the
-    // SKR Pico's; docs/rp2040.md). An image built for a board that has
-    // them would flash and silently ignore them: refused, whatever the
-    // config uses.
+    // The image drives motors and their drivers, not yet heaters, fans,
+    // inputs, outputs or LED chains (docs/rp2040.md, "Motors only"). An
+    // image built for a board that has them would flash and silently
+    // ignore them: refused, whatever the config uses, unless the explicit
+    // bench opt-in `motors-only=1` (a bench option: its own build hash
+    // term, so bring-up of a printer config never accepts the image).
+    // Its gates stay at the boot code's safe levels (`board::SAFE_LOW`),
+    // its inputs are not read, and the image says so in identify (the
+    // firmware version's `-motors`) and in its boot log. The `neopixel`
+    // option a config derives for a board with an LED chain is accepted
+    // (and hashed) in such an image although nothing drives the chain:
+    // the `motors-only` hash term already keeps every printer bring-up
+    // from accepting the image, and the boot log names the chain.
+    let motors_only = match opt(OptionKey::MotorsOnly).as_deref().map(str::trim) {
+        None => false,
+        Some("1") => true,
+        Some(v) => fail(format!("--set motors-only={v}: 1 (or leave it out)")),
+    };
     let undriven: Vec<String> = board
         .resources
         .iter()
         .filter(|r| {
             matches!(
                 r.kind,
-                ResourceKind::Stepper(_)
-                    | ResourceKind::Heater(_)
+                ResourceKind::Heater(_)
                     | ResourceKind::PwmOutput(_)
                     | ResourceKind::Input(_)
                     | ResourceKind::Output(_)
@@ -147,22 +160,48 @@ fn main() {
         })
         .map(|r| format!("{} `{}`", r.kind.node_type(), r.name))
         .collect();
-    if !undriven.is_empty() {
+    if !undriven.is_empty() && !motors_only {
         fail(format!(
-            "board {}: kiseki-fw-rp does not drive motors, heaters, fans, inputs or LED chains yet; \
-             an image would ignore {}. Not built (docs/rp2040.md); `cargo fw plan` shows the \
-             options it will be built with.",
+            "board {}: kiseki-fw-rp drives motors and drivers only so far, not heaters, fans, \
+             inputs, outputs or LED chains; an image would ignore {}. Not built (docs/rp2040.md, \
+             \"Motors only\"). A bench image that holds them off: `--set motors-only=1`.",
             board.id,
             undriven.join(", ")
         ));
     }
-    // Options the config accepts for an RP2040 device that this image
-    // does not implement yet: an image must not claim them (in its build
-    // hash) and ignore them.
+    if motors_only && board.steppers().next().is_none() {
+        fail(format!(
+            "`motors-only`: board {} has no stepper; the option is for a bench image of a board with motors",
+            board.id
+        ));
+    }
+    if motors_only {
+        println!(
+            "cargo::warning=motors-only bench image of board {}: never a printer's image; not driven (gates and LED data held at their safe levels) or not read (inputs): {}",
+            board.id,
+            if undriven.is_empty() {
+                "nothing".to_string()
+            } else {
+                undriven.join(", ")
+            }
+        );
+    }
+    // Options the config accepts for an RP2040 device, or bench options,
+    // that this image does not implement yet: an image must not claim
+    // them (in its build hash) and ignore them. `hardware-pwm` and
+    // `heat-without-watchdog` follow the heaters and fans (A4): a board
+    // with those builds only as a `motors-only` bench image, which drives
+    // neither.
     for k in [
         OptionKey::StatusPin,
         OptionKey::SparePins,
-        OptionKey::StepMirror,
+        OptionKey::MotorGroups,
+        OptionKey::SocketModules,
+        OptionKey::CommPinIdle,
+        OptionKey::StepsPerTickLimit,
+        OptionKey::TestPwmOutputs,
+        OptionKey::TestNeopixel,
+        OptionKey::BootMarker,
     ] {
         if opts.get(k).is_some() {
             fail(format!(
@@ -170,6 +209,14 @@ fn main() {
                 k.file_name()
             ));
         }
+    }
+    // Step output: burst only (`cargo fw` and the config refuse the
+    // others for an RP2040 already; checked again so an options file
+    // written by hand cannot claim one).
+    if let Some(v) = opt(OptionKey::StepOutput).filter(|v| v.trim() != "burst") {
+        fail(format!(
+            "step-output \"{v}\": the RP2040 image has the burst step output only"
+        ));
     }
     // No SPI bus on the RP2040 image (no SPI driver, no accelerometer
     // driver: resonance measurement slice 7, only if decided): an image
@@ -292,6 +339,12 @@ fn main() {
         "/// Built from a board file that still holds placeholders (`--set allow-placeholder=1`).\npub const PLACEHOLDER: bool = {};",
         board.info.placeholder.is_some()
     );
+    let _ = writeln!(
+        rs,
+        "/// The `motors-only` bench image: the board's heaters, fans, LED chains held at their safe levels, its inputs not read.\npub const MOTORS_ONLY: bool = {motors_only};\n/// What that image holds off (boot log).\n#[allow(dead_code)]\npub const HELD_OFF: &str = {:?};",
+        undriven.join(", ")
+    );
+    motor_tables(&device, &opts, &safe, &mut rs);
     let _ = writeln!(
         rs,
         "/// Crystal (checked: the clock set-up's).\npub const XOSC_HZ: u32 = {XOSC_HZ};\n/// System clock.\npub const SYSCLK_HZ: u32 = {SYSCLK_HZ};"
@@ -491,6 +544,178 @@ fn main() {
         );
     }
     std::fs::write(out.join("board.rs"), rs).unwrap_or_else(|e| fail(e.to_string()));
+}
+
+/// The motors (`stepper.rs`): the board's steppers in file order
+/// (`kiseki_fw_support::tables::rp2040_motors`, host-tested against the
+/// board files), the TMC2209 driver table and bus, the step limit and the
+/// analyser mirrors. Emits `cfg(motors)` when the board has a stepper,
+/// `cfg(driver_uart)` when a driven motor has a TMC2209 on the bus and
+/// `cfg(step_mirror)` with the `step-mirror` option.
+fn motor_tables(
+    device: &kiseki_board::Device<'_>,
+    opts: &BuildOptions,
+    safe: &kiseki_fw_support::tables::SafeWords,
+    rs: &mut String,
+) {
+    let board = device.board;
+    println!("cargo::rustc-check-cfg=cfg(motors)");
+    println!("cargo::rustc-check-cfg=cfg(driver_uart)");
+    println!("cargo::rustc-check-cfg=cfg(step_mirror)");
+    let unused_opt = opts.get(OptionKey::UnusedMotors).unwrap_or_default();
+    let unused: Vec<&str> = unused_opt
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (motors, bus) = kiseki_fw_support::tables::rp2040_motors(board, &unused)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    let n = motors.len();
+    let driven = motors.iter().filter(|m| !m.unused).count() as u32;
+    let _ = writeln!(
+        rs,
+        "/// Motors (the board's steppers, file order; unused ones are inert slots).\npub const MOTOR_COUNT: usize = {n};"
+    );
+    // Step limit (docs/proposals/rp2040-motion-proposal.md 4.4): the
+    // RP2040 cost model's value for the driven motors, capped at 16 until
+    // hardware test 431 has measured it (user decision 3).
+    let max_steps = if driven == 0 {
+        0
+    } else {
+        let m = kiseki_fw_support::step::rp2040_max_steps_per_tick(driven);
+        if m == 0 {
+            fail(format!(
+                "board {}: {driven} motors at one step per tick do not fit the motion tick (kiseki_fw_support::step::RP2040_BURST_COST)",
+                board.id
+            ));
+        }
+        m
+    };
+    let _ = writeln!(
+        rs,
+        "/// Most whole steps per motor per motion tick (RP2040_BURST_COST for {driven} driven motors, capped at RP2040_STEP_LIMIT_CAP).\npub const MAX_STEPS_PER_TICK: u32 = {max_steps};"
+    );
+    let mirror = match opts.get(OptionKey::StepMirror) {
+        None => None,
+        Some(spec) => {
+            if n == 0 {
+                fail(format!(
+                    "step-mirror \"{spec}\": board {} has no stepper",
+                    board.id
+                ));
+            }
+            let reserved = device
+                .reserved_pins
+                .iter()
+                .filter_map(|p| kiseki_fw_support::tables::bank_pin(p.as_str()))
+                .fold(0u32, |w, b| w | 1 << b);
+            Some(
+                kiseki_fw_support::tables::rp2040_step_mirror(&motors, spec, reserved)
+                    .unwrap_or_else(|e| fail(format!("step-mirror \"{spec}\": {e}"))),
+            )
+        }
+    };
+    if n == 0 {
+        return;
+    }
+    println!("cargo::rustc-cfg=motors");
+    let rows: Vec<String> = motors
+        .iter()
+        .map(|m| {
+            format!(
+                "crate::stepper::MotorDef {{ step: {}, step_low: {}, dir: {}, dir_low: {}, enable: {}, enable_low: {}, available: {} }}",
+                m.step.0, m.step.1, m.dir.0, m.dir.1, m.enable.0, m.enable.1, !m.unused
+            )
+        })
+        .collect();
+    let names: Vec<&str> = motors.iter().map(|m| m.name.as_str()).collect();
+    let drivers: Vec<String> = motors
+        .iter()
+        .map(|m| format!("{:?}", m.driver_address))
+        .collect();
+    let _ = writeln!(
+        rs,
+        "/// The motors' pins (`GPIOn`) and levels.\npub const MOTORS: [crate::stepper::MotorDef; {n}] = [{}];\n\
+         /// Their names (board file).\npub const MOTOR_NAMES: [&str; {n}] = {names:?};\n\
+         /// Per motor: the TMC2209 address on the driver bus (`None`: plain STEP/DIR or unused).\npub const DRIVER: [Option<u8>; {n}] = [{}];",
+        rows.join(", "),
+        drivers.join(", ")
+    );
+    // Every driven STEP and ENABLE pin must be in the boot code's safe
+    // masks (it drives them from the first instructions on).
+    for m in motors.iter().filter(|m| !m.unused) {
+        let (st, en) = (1u32 << m.step.0, 1u32 << m.enable.0);
+        let step_ok = if m.step.1 { safe.high } else { safe.low } & st != 0;
+        let en_ok = if m.enable.1 { safe.high } else { safe.low } & en != 0;
+        if !step_ok || !en_ok {
+            fail(format!(
+                "stepper `{}`: STEP or ENABLE not in the safe masks (kiseki_fw_support::tables::rp2040_safe_words)",
+                m.name
+            ));
+        }
+    }
+    // The pins this image takes for the motors (`motor_pins!`): STEP, DIR
+    // and ENABLE of a driven motor, ENABLE of an unused one (its STEP
+    // stays at the boot code's safe level, its DIR untouched), and the
+    // mirror pins.
+    let mut taken: Vec<u8> = Vec::new();
+    for m in &motors {
+        if !m.unused {
+            taken.extend([m.step.0, m.dir.0]);
+        }
+        taken.push(m.enable.0);
+    }
+    let (marker, pairs, dir_mirror, mirror_pins) = match &mirror {
+        Some(x) => {
+            println!("cargo::rustc-cfg=step_mirror");
+            for b in 0..30u8 {
+                if x.pins() & 1 << b != 0 {
+                    taken.push(b);
+                }
+            }
+            (
+                format!("{:?}", x.marker),
+                x.step_pairs
+                    .iter()
+                    .map(|(s, m)| format!("({s}, {m})"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                x.dir
+                    .iter()
+                    .map(|d| format!("{:#x}", d.map_or(0u32, |b| 1 << b)))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                x.pins(),
+            )
+        }
+        None => ("None".into(), String::new(), vec!["0"; n].join(", "), 0),
+    };
+    let dir_pins = motors
+        .iter()
+        .filter(|m| !m.unused)
+        .fold(0u32, |w, m| w | 1 << m.dir.0);
+    let _ = writeln!(
+        rs,
+        "/// DIR pins of the driven motors (SIO outputs, low at start).\npub const DIR_PINS: u32 = {dir_pins:#010x};\n\
+         /// Analyser mirrors (`step-mirror`): the motion-tick marker, the (STEP, mirror) pairs, per motor the DIR mirror's bit, every mirror pin.\n#[allow(dead_code)]\npub const MIRROR_MARKER: Option<u8> = {marker};\n#[allow(dead_code)]\npub const MIRROR_PAIRS: &[(u8, u8)] = &[{pairs}];\n#[allow(dead_code)]\npub const DIR_MIRROR: [u32; {n}] = [{dir_mirror}];\n#[allow(dead_code)]\npub const MIRROR_PINS: u32 = {mirror_pins:#010x};\n\
+         /// Take the motor pins from the peripherals (never handed to anything else; they are driven through SIO).\nmacro_rules! motor_pins {{ ($p:ident) => {{ let _ = ({},); }}; }}\npub(crate) use motor_pins;",
+        taken
+            .iter()
+            .map(|b| format!("$p.PIN_{b}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if let Some(b) = bus {
+        println!("cargo::rustc-cfg=driver_uart");
+        let periph = format!("UART{}", b.block);
+        let _ = writeln!(
+            rs,
+            "/// The TMC2209 bus (`single-wire-resistor`): name, TX, RX.\npub const DRIVER_BUS: (&str, u8, u8) = ({:?}, {}, {});\n\
+             /// (UART block, TX pin, RX pin).\nmacro_rules! driver_uart_parts {{ ($p:ident) => {{ ($p.{periph}, $p.PIN_{}, $p.PIN_{}) }}; }}\npub(crate) use driver_uart_parts;\n\
+             // The UART's interrupt binding.\nembassy_rp::bind_interrupts!(pub struct DriverUartIrqs {{ {periph}_IRQ => embassy_rp::uart::BufferedInterruptHandler<embassy_rp::peripherals::{periph}>; }});",
+            b.name, b.tx, b.rx, b.tx, b.rx
+        );
+    }
 }
 
 /// The stack's floor, bytes: the link fails when the image (code and

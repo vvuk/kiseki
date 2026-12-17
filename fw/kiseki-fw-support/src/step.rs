@@ -1145,6 +1145,65 @@ impl StepTiming {
             dir_setup_ticks: wait_ticks(DIR_SETUP_NS, tick_hz),
         }
     }
+
+    /// Timing in iterations of the cycle-counted wait loop
+    /// ([`cycle_loop_iterations`]) on a core clock of `core_hz` (the
+    /// RP2040's burst output, `StepIo::wait` overridden).
+    pub const fn for_cycle_loop(core_hz: u32) -> Self {
+        Self {
+            high_ticks: cycle_loop_iterations(STEP_HIGH_NS, core_hz),
+            low_ticks: cycle_loop_iterations(STEP_LOW_NS, core_hz),
+            dir_setup_ticks: cycle_loop_iterations(DIR_SETUP_NS, core_hz),
+        }
+    }
+}
+
+/// Core clock cycles that `iterations` passes of the two-instruction wait
+/// loop take at least: `subs rN, #1` (1 cycle) and `bne` back to it (2
+/// cycles taken, 1 not taken) on the Cortex-M0+ (RP2040 datasheet 2.4.3,
+/// Table 82: ADDS/SUBS 1, B<cc> "1 or 2" with 2 when taken), so
+/// `3 * iterations - 1`. A lower bound: the counts are for zero-wait
+/// memory (the image runs from SRAM), and bus contention, alignment
+/// padding before the loop and an interrupt only make it longer. 0
+/// iterations count as 1 (the loop always runs once: `cortex_m::asm::delay`
+/// adds one to its argument).
+pub const fn cycle_loop_min_cycles(iterations: u32) -> u32 {
+    let k = if iterations == 0 { 1 } else { iterations };
+    k.saturating_mul(3).saturating_sub(1)
+}
+
+/// The fewest wait-loop iterations whose [`cycle_loop_min_cycles`] at a
+/// core clock of `core_hz` last at least `ns` (at least 1).
+pub const fn cycle_loop_iterations(ns: u32, core_hz: u32) -> u32 {
+    // Cycles needed, rounded up.
+    let need = (ns as u64)
+        .saturating_mul(core_hz as u64)
+        .div_ceil(1_000_000_000);
+    // 3k - 1 >= need  <=>  k >= (need + 1) / 3, rounded up.
+    let k = need.saturating_add(1).div_ceil(3);
+    if k == 0 {
+        1
+    } else if k > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        k as u32
+    }
+}
+
+/// Nanoseconds `cycles` core cycles take at least at `core_hz`, rounded
+/// down (the guaranteed part of a wait).
+pub const fn cycles_ns(cycles: u32, core_hz: u32) -> u32 {
+    let Some(ns) = (cycles as u64)
+        .saturating_mul(1_000_000_000)
+        .checked_div(core_hz as u64)
+    else {
+        return 0;
+    };
+    if ns > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        ns as u32
+    }
 }
 
 /// One motor's step burst for one motion tick.
@@ -1327,6 +1386,59 @@ mod tests {
         // A cap never raises a limit the model gives below it.
         let slow = BurstCost { slot: 80, ..c };
         assert!(slow.advertised(4) < RP2040_STEP_LIMIT_CAP);
+    }
+
+    /// The RP2040's cycle-counted waits at 125 MHz: 250 ns is 31.25
+    /// cycles, so 32 are needed; 11 iterations of `subs` + `bne` take at
+    /// least 3 * 11 - 1 = 32 cycles = 256 ns, 10 iterations only 29.
+    #[test]
+    fn rp2040_cycle_wait_at_125_mhz() {
+        let hz = 125_000_000;
+        let t = StepTiming::for_cycle_loop(hz);
+        assert_eq!(
+            t,
+            StepTiming {
+                high_ticks: 11,
+                low_ticks: 11,
+                dir_setup_ticks: 11
+            }
+        );
+        assert_eq!(cycle_loop_min_cycles(11), 32);
+        assert_eq!(cycles_ns(32, hz), 256);
+        assert_eq!(cycle_loop_min_cycles(10), 29);
+        assert!(cycles_ns(29, hz) < STEP_HIGH_NS);
+        // 0 and 1 iteration: the loop runs once (2 cycles).
+        assert_eq!(cycle_loop_min_cycles(0), 2);
+        assert_eq!(cycle_loop_min_cycles(1), 2);
+    }
+
+    /// For any duration and clock the iteration count is the fewest that
+    /// reaches it.
+    #[test]
+    fn cycle_loop_iterations_is_the_fewest_enough() {
+        for hz in [
+            12_000_000u32,
+            48_000_000,
+            125_000_000,
+            133_000_000,
+            200_000_000,
+        ] {
+            for ns in [0u32, 1, 20, 100, 103, 250, 251, 1000, 10_000] {
+                let k = cycle_loop_iterations(ns, hz);
+                assert!(k >= 1);
+                let need = (u64::from(ns) * u64::from(hz)).div_ceil(1_000_000_000);
+                assert!(
+                    u64::from(cycle_loop_min_cycles(k)) >= need,
+                    "{ns} ns {hz} Hz"
+                );
+                if k > 1 {
+                    assert!(
+                        u64::from(cycle_loop_min_cycles(k - 1)) < need,
+                        "{ns} ns {hz} Hz"
+                    );
+                }
+            }
+        }
     }
 
     /// The measured model (hardware test #73) at the G0 burst period of

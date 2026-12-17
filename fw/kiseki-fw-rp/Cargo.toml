@@ -30,7 +30,7 @@ embassy-sync = "0.8.0"
 embassy-futures = "0.1.2"
 static_cell = "2.1.1"
 portable-atomic = { version = "1.15.0", features = ["critical-section"] }
-kiseki-fw-core = { path = "../../crates/kiseki-fw-core" }
+kiseki-fw-core = { path = "../../crates/kiseki-fw-core", features = ["uart-bus"] }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false, features = ["defmt"] }
 kiseki-link = { path = "../../crates/kiseki-link", default-features = false, features = ["defmt"] }
 # `single-core`: core 1 is never launched (docs/rp2040.md, "One core").

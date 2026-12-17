@@ -9,7 +9,9 @@
 # static in flash, a static in an orphan section, a branch or a function
 # pointer from the SRAM image into flash, a non-empty `.rodata`, a stack
 # too small) plus the two ways it could go blind (an empty disassembly,
-# one in a format it does not parse), which must fail. Run by
+# one in a format it does not parse), which must fail; and the step pulse
+# wait of an image with motors, right and changed ten ways (among them
+# three ways of a count the check cannot establish). Run by
 # scripts/check-fw.sh with its fixed steps.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -114,7 +116,65 @@ EOF
 dis_no_literal() { printf '20023600 <HardFault>:\n 20023600:      \tbl\t0x20023660 <x>\n'; }
 dis_no_branch() { printf '20023600 <HardFault>:\n 20023600:      \t.word\t0x20023661\n'; }
 
+# The step pulse wait (an image with motors): the function first (the
+# fake objdump prints the same text for the whole section and for the
+# symbol; the wait check stops at its return), its callers after it.
+nm_wait() { good_nm; echo '20023700 t kiseki_fw_rp::stepper::step_wait'; }
+# wait_fn COUNT LOOP-ADDRESS LOOP-BODY CALLS
+wait_fn() {
+    printf '20023700 <kiseki_fw_rp::stepper::step_wait>:\n'
+    printf ' 20023700:      \tpush\t{r7, lr}\n'
+    printf ' 20023702:      \tadd\tr7, sp, #0x0\n'
+    printf ' 20023704:      \tmovs\tr0, #%s\n' "$1"
+    printf ' 20023706:      \tmov\tr8, r8\n'
+    printf ' %s:      \t%s\n' "$2" "$3"
+    printf ' %x:      \tbne\t0x%s <kiseki_fw_rp::stepper::step_wait+0x8>\n' $((0x$2 + 2)) "$2"
+    printf ' %x:      \tpop\t{r7, pc}\n' $((0x$2 + 4))
+    i=0
+    while [ "$i" -lt "$4" ]; do
+        printf ' 20023800:      \tbl\t0x20023700 <kiseki_fw_rp::stepper::step_wait>\n'
+        i=$((i + 1))
+    done
+    good_dis
+}
+dis_wait() { wait_fn 0xb 20023708 'subs	r0, #0x1' 3; }
+dis_wait_body() { wait_fn 0xb 20023708 'subs	r0, #0x2' 3; }
+dis_wait_unaligned() { wait_fn 0xb 2002370a 'subs	r0, #0x1' 3; }
+dis_wait_short() { wait_fn 0x5 20023708 'subs	r0, #0x1' 3; }
+dis_wait_calls() { wait_fn 0xb 20023708 'subs	r0, #0x1' 2; }
+# The branch goes back two instructions (a third one in the loop).
+dis_wait_wide() { wait_fn 0xb 20023708 'subs	r0, #0x1' 3 | sed 's/bne\t0x20023708/bne\t0x20023706/'; }
+# The generic (not specialised) wait: no movs, the callers pass 2 in r0.
+dis_wait_generic() {
+    wait_fn 0xb 20023708 'subs	r0, #0x1' 0 | sed 's/movs\tr0, #0xb/nop/'
+    i=0
+    while [ "$i" -lt 3 ]; do
+        printf ' 20023800:      \tmovs\tr0, #0x2\n'
+        printf ' 20023802:      \tbl\t0x20023700 <kiseki_fw_rp::stepper::step_wait>\n'
+        i=$((i + 1))
+    done
+}
+# The count loaded from a literal pool.
+dis_wait_literal() { wait_fn 0xb 20023708 'subs	r0, #0x1' 3 | sed 's/movs\tr0, #0xb/ldr\tr0, [pc, #0x10]/'; }
+# 11 loaded, then 9 taken off before the loop: 2 passes.
+dis_wait_changed() { wait_fn 0xb 20023708 'subs	r0, #0x1' 3 | sed 's/mov\tr8, r8/subs\tr0, #0x9/'; }
+# Two movs: the second, short one counts.
+dis_wait_two_movs() { wait_fn 0xb 20023708 'subs	r0, #0x1' 3 | sed 's/mov\tr8, r8/movs\tr0, #0x2/'; }
+# A call past the count's movs.
+dis_wait_midcall() { dis_wait; printf ' 20023900:      \tbl\t0x20023708 <kiseki_fw_rp::stepper::step_wait+0x8>\n'; }
+
 case_ 'a clean image' 0 'branches and'
+C_NM=nm_wait C_DIS=dis_wait case_ 'the step wait loop' 0 'step_wait loop'
+C_NM=nm_wait C_DIS=dis_wait_body case_ 'a step wait loop counting by 2' 1 'not subs rN, #0x1'
+C_NM=nm_wait C_DIS=dis_wait_unaligned case_ 'an unaligned step wait loop' 1 'not 8-byte aligned'
+C_NM=nm_wait C_DIS=dis_wait_short case_ 'a step wait of 5 passes' 1 'below 11 passes'
+C_NM=nm_wait C_DIS=dis_wait_calls case_ 'a step wait called twice' 1 'expected at least 3'
+C_NM=nm_wait C_DIS=dis_wait_wide case_ 'a step wait loop of three instructions' 1 'not the two instructions'
+C_NM=nm_wait C_DIS=dis_wait_generic case_ 'a generic step wait, callers pass 2' 1 'count not established: no movs'
+C_NM=nm_wait C_DIS=dis_wait_literal case_ 'a step wait count from a literal pool' 1 'count not established: "ldr'
+C_NM=nm_wait C_DIS=dis_wait_changed case_ 'a step wait count of 11 less 9' 1 'count not established: "subs'
+C_NM=nm_wait C_DIS=dis_wait_two_movs case_ 'a step wait count loaded twice' 1 'count not established: "movs'
+C_NM=nm_wait C_DIS=dis_wait_midcall case_ 'a call past the step wait count' 1 'middle of the function'
 C_NM=nm_flash_fn case_ 'a function in flash' 1 'function rogue_flash_fn at 0x10000200 runs from flash'
 C_NM=nm_flash_static case_ 'a static in flash' 1 'data symbol ROGUE_FLASH_STATIC at 10000300 in flash'
 C_NM=nm_orphan case_ 'a static in an orphan section in flash' 1 'data symbol rogue_orphan_static at 10000400 in flash'

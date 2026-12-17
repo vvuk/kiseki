@@ -186,8 +186,8 @@ without a board). Two halves (user decision 2026-12-10, K-622;
   (`OptionKey::in_build_hash`: all but the bench and test ones, `board`,
   `link`, `device-id`, `device-id-suffix`) and the cargo features beyond the
   chip's, first four bytes big-endian; the bench terms (`test-pwm-outputs`,
-  `test-neopixel`, `steps-per-tick-limit`, `step-mirror`, `boot-marker`)
-  fold in on top.
+  `test-neopixel`, `steps-per-tick-limit`, `step-mirror`, `boot-marker`,
+  `motors-only`) fold in on top.
 
 The firmware build script computes it from its resolved options; the host
 computes the same value from the printer config

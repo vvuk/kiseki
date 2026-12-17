@@ -164,3 +164,88 @@ trap 'rm -f "$dis"' EXIT
         printf "check-rp-ram: %d flash functions (the boot path), .text %d bytes, .rodata empty; SRAM image 0x%08x..0x%08x above the stack 0x%08x..0x%08x (%d bytes); %d branches and %d literal words checked\n", nf, size[".text"], rs, re, se, ss, ss - se, nb, nl
     }
 ' || fail "$ELF: SRAM placement wrong (docs/rp2040.md \"Image in SRAM\")"
+
+# The step pulse wait of an image with motors (`kiseki_fw_rp::stepper::
+# step_wait`; docs/rp2040.md "Step pulse timing"): the pulse-width
+# argument assumes its loop is exactly `subs rN, #1` followed by `bne` back
+# to that `subs` (3 cycles per pass taken, 2 for the last; RP2040 datasheet
+# 2.4.3, Table 82, printed pp. 72-74), at an 8-byte aligned address, the
+# only backward branch of the function, with no call in it; and that the
+# burst output calls it at least three times (DIR setup, STEP high, STEP
+# low), always at its entry.
+#
+# The count rule: the loop register is loaded by a `movs rN, #imm` with
+# imm >= STEP_WAIT_MIN (11 passes: 32 cycles = 256 ns at 125 MHz) inside
+# the function, and the instructions from the entry to the loop are only
+# the frame setup (`push`, `add r7, sp, #0x0`), that one `movs` and
+# alignment padding (`mov r8, r8`, `nop`) after it. So the count is a
+# constant of the function and no call site passes anything the loop
+# uses. Any other instruction before the loop (a load from a literal
+# pool, an arithmetic change of the count, a second `movs`) or no such
+# `movs` (the generic form, the count passed in by the callers) fails
+# as "count not established": the check must prove the count, not merely
+# find no short one. An image without motors has no such function and
+# passes this part with a note.
+STEP_WAIT_MIN=11
+wait_sym=$(printf '%s\n' "$syms" | awk '$3 == "kiseki_fw_rp::stepper::step_wait" { print $1 }')
+if [ -z "$wait_sym" ]; then
+    echo "check-rp-ram: no step_wait (an image without motors): pulse wait not checked"
+    exit 0
+fi
+mangled=$("$NM" "$ELF" | awk -v a="$wait_sym" '$1 == a && $3 ~ /step_wait/ { print $3; exit }')
+[ -n "$mangled" ] || fail "step_wait at $wait_sym: no mangled symbol found"
+wdis=$("$OBJDUMP" -d --no-show-raw-insn --disassemble-symbols="$mangled" "$ELF") ||
+    fail "$OBJDUMP --disassemble-symbols=$mangled failed"
+calls=$(grep -c "bl[[:space:]].*<$mangled>" "$dis" || true)
+# A call into the middle of the function would skip the count's `movs`.
+midcalls=$(grep -c "bl[[:space:]].*<$mangled+" "$dis" || true)
+printf '%s\n' "$wdis" | awk -v min="$STEP_WAIT_MIN" -v calls="$calls" -v midcalls="$midcalls" '
+    function hex(s,   i, v) { v = 0; s = tolower(s); sub(/^0x/, "", s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
+    function err(m) { printf "check-rp-ram: step_wait: %s\n", m > "/dev/stderr"; bad = 1 }
+    BEGIN { n = 0; done = 0; bad = 0 }
+    done { next }
+    /^ *[0-9a-f]+:[ \t]/ {
+        line = $0
+        match(line, /^ *[0-9a-f]+:/); at = substr(line, 1, RLENGTH); sub(/:$/, "", at); gsub(/ /, "", at)
+        rest = substr(line, RLENGTH + 1); sub(/^[ \t]+/, "", rest)
+        split(rest, w, /[ \t,]+/)
+        n++; addr[n] = hex(at); op[n] = w[1]; a1[n] = w[2]; a2[n] = w[3]; a3[n] = w[4]; txt[n] = rest
+        # The function ends at its return (objdump runs on into the padding).
+        if ((w[1] == "pop" && rest ~ /pc}/) || (w[1] == "bx" && w[2] == "lr")) done = 1
+    }
+    END {
+        if (n == 0) { err("no instruction parsed (did the llvm-objdump format change?)"); exit 1 }
+        if (!done) err("no return found")
+        back = 0
+        for (i = 1; i <= n; i++) {
+            if (op[i] ~ /^(bl|blx)$/) err("a call inside the wait: " txt[i])
+            if (op[i] ~ /^b/ && a1[i] ~ /^0x[0-9a-f]+$/ && hex(a1[i]) <= addr[i]) { back++; bi = i }
+        }
+        if (back != 1) { err(sprintf("%d backward branches, expected exactly the loop'\''s one", back)); exit 1 }
+        t = hex(a1[bi])
+        if (op[bi] != "bne") err("the loop branch is " op[bi] ", not bne")
+        if (bi < 2 || addr[bi - 1] != t) err("the loop is not the two instructions before and at its branch")
+        else if (!(op[bi - 1] == "subs" && a2[bi - 1] == "#0x1")) err("the loop body is \"" txt[bi - 1] "\", not subs rN, #0x1")
+        if (t % 8 != 0) err(sprintf("the loop at 0x%08x is not 8-byte aligned", t))
+        # The count: one `movs reg, #imm` between the frame setup and the
+        # loop, followed only by padding (the rule in the header).
+        reg = a1[bi - 1]; cnt = 0; ci = 0
+        for (i = 1; i < bi - 1; i++) {
+            if (op[i] == "push" && cnt == 0) continue
+            if (op[i] == "add" && a1[i] == "r7" && a2[i] == "sp" && a3[i] == "#0x0" && cnt == 0) continue
+            if ((op[i] == "mov" && a1[i] == "r8" && a2[i] == "r8") || op[i] == "nop") continue
+            if (op[i] == "movs" && a1[i] == reg && a2[i] ~ /^#/ && cnt == 0) { cnt = 1; ci = i; continue }
+            err(sprintf("count not established: \"%s\" before the loop (only the frame setup, one movs %s, #imm and padding may precede it)", txt[i], reg))
+        }
+        if (ci == 0) err(sprintf("count not established: no movs %s, #imm before the loop (a count passed in by the callers is not checked)", reg))
+        else {
+            v = a2[ci]; sub(/^#/, "", v)
+            c = (v ~ /^0x/) ? hex(v) : v + 0
+            if (c < min) err(sprintf("count %s loaded as %s, below %d passes", reg, a2[ci], min))
+        }
+        if (calls + 0 < 3) err(sprintf("called %d times from the SRAM image, expected at least 3 (DIR setup, STEP high, STEP low)", calls))
+        if (midcalls + 0 > 0) err(sprintf("%d calls into the middle of the function (past the count)", midcalls))
+        if (bad) exit 1
+        printf "check-rp-ram: step_wait loop \"%s; %s\" at 0x%08x, count \"%s\", called %d times\n", txt[bi - 1], op[bi], t, txt[ci], calls
+    }
+' || fail "$ELF: the step pulse wait is not the loop docs/rp2040.md \"Step pulse timing\" assumes"

@@ -29,7 +29,7 @@ use embassy_rp::pac;
 const SAFE: u32 = SAFE_HIGH | SAFE_LOW;
 
 /// FUNCSEL of SIO (DS 2.19.2, Table 280: F5).
-const FUNCSEL_SIO: u8 = 5;
+pub(crate) const FUNCSEL_SIO: u8 = 5;
 
 /// The safe levels through SIO (recoverable).
 #[inline(always)]

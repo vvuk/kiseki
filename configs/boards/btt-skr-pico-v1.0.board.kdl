@@ -14,9 +14,9 @@
 //         (connector placement and silkscreen names only)
 // No other firmware's sources or configs were consulted.
 //
-// The firmware does not drive this board yet: `cargo fw plan --board
-// btt-skr-pico-v1.0` resolves it, `cargo fw build` refuses it until the
-// RP2040 image drives motors, heaters and fans (docs/rp2040.md).
+// The firmware drives this board's motors and drivers only so far: `cargo
+// fw build --board btt-skr-pico-v1.0` refuses it, and builds the bench
+// image with `--set motors-only=1` (docs/rp2040.md, "Motors only").
 
 format-version 1
 

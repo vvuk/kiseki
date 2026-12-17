@@ -71,6 +71,13 @@ fn main() {
     }
     // Device-instance choices (a firmware image is built for one instance).
     let opt = |k: OptionKey| opts.get(k).map(str::to_string);
+    // `motors-only` is the RP2040 image's bench opt-in (docs/rp2040.md):
+    // an STM32 image drives every output it has.
+    if opt(OptionKey::MotorsOnly).is_some() {
+        fail(
+            "`motors-only`: an RP2040 bench option (kiseki-fw-rp); an STM32 image drives its heaters, fans and inputs",
+        );
+    }
     // The same choices `cargo fw`'s plan resolves (one function), so
     // both compute the same build hash.
     let choices = kiseki_board::build_options::device_choices(&opts).unwrap_or_else(|e| fail(e));

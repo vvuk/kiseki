@@ -85,6 +85,7 @@ option_keys! {
     BootMarker, "boot-marker", true;
     StepMirror, "step-mirror", true;
     StepsPerTickLimit, "steps-per-tick-limit", true;
+    MotorsOnly, "motors-only", true;
     AllowPlaceholder, "allow-placeholder", true;
     OptLevel, "opt-level", true;
     SizeBudgetPct, "size-budget-pct", true;
@@ -235,6 +236,7 @@ impl OptionKey {
                 | OptionKey::UartBaud
                 | OptionKey::HeatWithoutWatchdog
                 | OptionKey::StepsPerTickLimit
+                | OptionKey::MotorsOnly
                 | OptionKey::AllowPlaceholder
                 | OptionKey::SizeBudgetPct
         )
@@ -488,6 +490,9 @@ impl BuildOptions {
         if let Some(s) = self.get(OptionKey::BootMarker) {
             h = fnv_term(h, b"kiseki-boot-marker\n", s.trim().as_bytes());
         }
+        if let Some(s) = self.get(OptionKey::MotorsOnly) {
+            h = fnv_term(h, b"kiseki-motors-only\n", s.trim().as_bytes());
+        }
         h
     }
 
@@ -734,6 +739,7 @@ pub const IMAGE_BENCH_OPTIONS: &[OptionKey] = &[
     OptionKey::StepsPerTickLimit,
     OptionKey::StepMirror,
     OptionKey::BootMarker,
+    OptionKey::MotorsOnly,
 ];
 
 /// `base` with its lower half (the config hash) replaced by `config`: the

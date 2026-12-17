@@ -2,15 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The motion interrupt and the two execution contexts, for a device
-//! without motors (`docs/rp2040.md`, "The probe-only device").
+//! The motion interrupt and the two execution contexts (`docs/rp2040.md`,
+//! "The probe-only device" and "Motors").
 //!
 //! The same split as the STM32 firmware (`docs/proposals/firmware-contexts-proposal.md`
 //! step 3): fw-core's [`Shared`] state is split once at boot into
 //! `MotionCtx` (M and H), owned by the **SysTick exception** alone
 //! ([`MOTION`], an `IrqCell`: no lock), and `LinkCtx` (L) in thread mode
-//! behind a thread-mode mutex. With no motors M's fast path is the stop
-//! group work: the eddy probe trigger check against the latest sample and the
+//! behind a thread-mode mutex. M's fast path evaluates the motors' segments
+//! and emits their steps (burst output, `stepper.rs`); without motors it is
+//! the stop group work: the eddy probe trigger check against the latest sample and the
 //! group keepalives, then `Triggered`/`GroupStopped` reports; H's rotation
 //! runs as on every device (credits, host-loss watch, eddy probe batch flush).
 //!
@@ -57,10 +58,11 @@ const _: () = {
     assert!(SYSTICK_RELOAD < (1 << 24), "SysTick is 24-bit");
 };
 
-/// No motors.
-pub const MOTORS: usize = 0;
-/// Segment queue depth per motor: fw-core's minimum (no motor uses it).
-pub const QUEUE_DEPTH: usize = 2;
+/// Motors: the board's steppers (`board::MOTOR_COUNT`; 0 on the Eddy USB).
+pub const MOTORS: usize = crate::board::MOTOR_COUNT;
+/// Segment queue depth per motor: 64 as on the STM32 images (48 B per
+/// slot, 12 KiB for four motors); fw-core's minimum without motors.
+pub const QUEUE_DEPTH: usize = if MOTORS == 0 { 2 } else { 64 };
 /// Scheduled pin toggles held at once: none (no host pins; fw-core then
 /// compiles the `kiseki/pin/toggle` handler out).
 pub const PIN_SLOTS: usize = 0;
@@ -263,6 +265,8 @@ impl MotionSide {
         if done.link || done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
             LINK_WORK.signal(());
         }
+        #[cfg(motors)]
+        self.step_faults(start);
         if self.supervisor_stalled() {
             self.ctx.supervisor_lost(&mut self.hal);
             LINK_WORK.signal(());
@@ -278,6 +282,50 @@ impl MotionSide {
             defmt::error!(
                 "motion tick over budget: TickOverrun, motion interrupt reduced to intake until reset"
             );
+        }
+    }
+}
+
+#[cfg(motors)]
+impl MotionSide {
+    /// The burst output's two `Late` faults, as on the STM32 burst images
+    /// (`StopMotion`): a sample above `MAX_STEPS_PER_TICK` (emitted in
+    /// full, position exact; detail = its step count), and
+    /// `OVERRUN_FAULT_TICKS` motion ticks in a row longer than their period
+    /// while a motor moves (detail = the last one's cost in device ticks).
+    /// The guard (`TickGuard`, after this) acts later and harder.
+    fn step_faults(&mut self, start: u32) {
+        use kiseki_proto::{FaultCode, FaultSource, Severity};
+        let (m, hal) = (&mut self.ctx, &mut self.hal);
+        if let Some((motor, steps)) = hal.steps.take_overrun() {
+            let tick = crate::hal::TickTimer::now_raw();
+            m.raise_fault(
+                hal,
+                Fault {
+                    source: FaultSource::Motor(motor),
+                    code: FaultCode::Late,
+                    severity: Severity::StopMotion,
+                    tick,
+                    detail: kiseki_fw_support::step::overrun_detail(steps),
+                },
+            );
+            LINK_WORK.signal(());
+        }
+        let now = crate::hal::TickTimer::now_raw();
+        let cost = now.wrapping_sub(start);
+        let moving = m.motion_hint();
+        if hal.steps.overrun_mon.tick(cost, MOTION_TICK_TICKS, moving) {
+            m.raise_fault(
+                hal,
+                Fault {
+                    source: FaultSource::System,
+                    code: FaultCode::Late,
+                    severity: Severity::StopMotion,
+                    tick: now,
+                    detail: cost,
+                },
+            );
+            LINK_WORK.signal(());
         }
     }
 }
@@ -303,6 +351,9 @@ fn latch_refused(m: &mut MotionSide, refusals: u8) {
 #[cortex_m_rt::exception]
 fn SysTick() {
     let start = crate::hal::TickTimer::now_raw();
+    // The analyser's motion-tick marker (`step-mirror`), if any.
+    #[cfg(step_mirror)]
+    crate::stepper::toggle_marker();
     // XIP accesses during the body (RP2040 datasheet 2.6.3, CTR_ACC,
     // printed p. 128: saturating, cleared by any write). One core, and
     // the body cannot be preempted (level 0), so the count is this body's.

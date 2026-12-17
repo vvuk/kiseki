@@ -146,7 +146,7 @@ reflash** with the other config's image. Cargo features
 (`bench-stream`, `tick-profile`, `panic-test`, `watchdog-test`, ...) are part of
 the hash too, and so are the bench options that change the image
 (`test-pwm-outputs`, `test-neopixel`, `steps-per-tick-limit`, `step-mirror`,
-`boot-marker`), so a config always refuses a test or bench image. (A config's own `stepper-mirror` derives `step-mirror`: the host
+`boot-marker`, `motors-only`), so a config always refuses a test or bench image. (A config's own `stepper-mirror` derives `step-mirror`: the host
 then expects that term, and refuses the image without it.)
 
 **Escape hatch for tests that deliberately run a config against another image**

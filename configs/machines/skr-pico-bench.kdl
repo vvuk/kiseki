@@ -12,9 +12,11 @@
 // RP2040 is unpowered. The drivers answer on their UART only with the
 // motor supply on VIN.
 //
-// The RP2040 firmware does not drive motors, heaters or fans yet:
-// `cargo fw plan --config configs/machines/skr-pico-bench.kdl` resolves
-// it, `cargo fw build` refuses it (docs/rp2040.md).
+// The RP2040 firmware drives the motors and their drivers only so far:
+// the bench image is `cargo fw build --config
+// configs/machines/skr-pico-bench.kdl --device main --set motors-only=1`
+// (heaters, fans and the LED held off; docs/rp2040.md "Motors only").
+// Without `motors-only` the build is refused.
 format-version 1
 include "../sim/cartesian-skr-pico.kdl"
 

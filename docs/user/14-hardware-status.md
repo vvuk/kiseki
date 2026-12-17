@@ -34,7 +34,7 @@ simple test objects. Both home Z with an eddy probe.
 | BTT Octopus V1.1 | STM32F407, F446, F429 | not tested; F407 and F429 crystal unverified |
 | Sovol SV06 ACE main board | GD32F425 | not tested |
 | Sovol SV06 ACE toolhead | STM32F103xE | not tested |
-| BTT SKR Pico V1.0 | RP2040 | no firmware yet |
+| BTT SKR Pico V1.0 | RP2040 | bench image only, not tested |
 
 Six notes on these boards:
 
@@ -55,8 +55,11 @@ Six notes on these boards:
   `cargo fw build` and `cargo fw flash` from its printer config, the
   printer refuses it as "not built for this config".
 * The SKR Pico has a board file and a printer config for the simulator.
-  `cargo fw plan` works for it; `cargo fw build` refuses it, because the
-  RP2040 firmware does not yet drive its motors, heaters and fans.
+  Its firmware drives the four motors and their drivers, not yet the
+  heaters, fans, endstops and LED. So `cargo fw build` makes only a bench
+  image for it, with `--set motors-only=1`: that image keeps the heaters,
+  fans and LED off, and a printer refuses it. Without the option the
+  build is refused.
 * The SV06 ACE has board files and a printer config for the simulator.
   Both images build; neither has run on hardware. The toolhead's
   bootloader is not known yet, so for now its image is flashed with a

@@ -197,7 +197,7 @@ with its config node, default and values.
 | the device instance | `board`, `link` (`usb`, `can` or `uart`; one link per image), `bootloader` (`none` or `<kind>@<offset>`), `flash-kib`, `can-bitrate`, `uart-baud`, `can-bridge`, `device-id`, `device-id-suffix` |
 | what the image drives | `i2c-bus`, `spi-bus`, `accelerometer`, `socket-modules`, `comm-pin-idle`, `unused-motors`, `motor-groups`, `spare-pins`, `status-pin`, `neopixel`, `hardware-pwm` |
 | how it runs | `step-output` (`burst`, `precise-interrupt`, `precise-ring`, `precise-dma`), `tick-in-ram`, `watchdog`, `heat-without-watchdog`, `log` |
-| bench and test images only, set with `--set` | `test-pwm-outputs`, `test-neopixel`, `boot-marker`, `step-mirror`, `steps-per-tick-limit`, `allow-placeholder`, `opt-level`, `size-budget-pct` |
+| bench and test images only, set with `--set` | `test-pwm-outputs`, `test-neopixel`, `boot-marker`, `step-mirror`, `steps-per-tick-limit`, `motors-only`, `allow-placeholder`, `opt-level`, `size-budget-pct` |
 
 A few rules are worth knowing when you add or change an option:
 

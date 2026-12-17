@@ -181,6 +181,12 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
         env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f1-precise-ring.options.kdl" DEFMT_LOG=off \
         cargo build --profile release-small -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
         --features stm32f103cb
+    # The SKR Pico without the `motors-only` bench opt-in (K-959): its
+    # heaters, fans, inputs and LED are not driven yet.
+    expect_refusal 'kiseki-fw-rp drives motors and drivers only so far' \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/skr-pico.options.kdl" DEFMT_LOG=info \
+        cargo build --profile release -p kiseki-fw-rp --target thumbv6m-none-eabi \
+        --features rp2040
 fi
 
 if [ ${#names[@]} -gt 0 ]; then

@@ -40,7 +40,7 @@ fw/
     src/sites.rs         lateness attribution: which thread-mode site held the motion interrupt off
     src/socket_bus.rs    H7 single-wire driver line transaction (Octopus, Manta sockets; Sovol Zero Z): TMC2209 per line by timer-paced DMA
     src/driver_spi.rs    SPI driver transaction (TMC5160): hardware or bit-banged bus, two 40-bit datagrams per job
-  kiseki-fw-rp/          RP2040 firmware crate (stage 1: probe-only device, BTT Eddy USB; docs/rp2040.md)
+  kiseki-fw-rp/          RP2040 firmware crate (BTT Eddy USB; the SKR Pico's motors; docs/rp2040.md)
     build.rs             board file -> memory.x (boot2 + flash + RAM), board.rs; refuses placeholder boards
     src/main.rs          clocks, flash unique id, priorities, task wiring
     src/motion.rs        fw-core contexts with no motors: MotionCtx on SysTick (10 kHz), LinkCtx in thread mode
@@ -509,8 +509,8 @@ The other options (`i2c-bus`, `spi-bus`, `accelerometer`, `can-bridge`,
 `step-output`, `tick-in-ram`, `unused-motors`, `motor-groups`,
 `socket-modules`, `comm-pin-idle`, `hardware-pwm`, `neopixel`, `heat-without-watchdog`) are described in their
 sections below, and the bench options (`test-pwm-outputs`, `test-neopixel`,
-`boot-marker`, `step-mirror`, `steps-per-tick-limit`, `allow-placeholder`,
-`opt-level`, `size-budget-pct`) are `--set name=value` (or `set "name"
+`boot-marker`, `step-mirror`, `steps-per-tick-limit`, `motors-only`,
+`allow-placeholder`, `opt-level`, `size-budget-pct`) are `--set name=value` (or `set "name"
 "value"` in a test config).
 
 ### Build options file (`KISEKI_FW_BUILD_OPTIONS`)
@@ -587,7 +587,7 @@ editor opened on `fw/` (the relative options path is resolved against
 options (canonical values: spacing, offsets, defaults stated or not) and the
 sorted names of the cargo features other than the chip's, then a term for each
 bench option that changes the image (`test-pwm-outputs`, `test-neopixel`,
-`steps-per-tick-limit`, `step-mirror`, `boot-marker`;
+`steps-per-tick-limit`, `step-mirror`, `boot-marker`, `motors-only`;
 `BuildOptions::image_build_hash`, the function `cargo fw` computes the
 hash it expects with). A printer config's bring-up accepts only the hash
 `cargo fw build --config <config> --device D` gives (no features, no `--set`), so
@@ -3448,7 +3448,7 @@ cargo fw build --board sovol-sv06-ace-toolhead
   input); hardware PWM is not built for the F1.
 * Hardware tests: under "Hardware tests" in the SV06 ACE bring-up plan.
 
-## RP2040 (`kiseki-fw-rp`, BTT Eddy USB) -- not run on hardware
+## RP2040 (`kiseki-fw-rp`, BTT Eddy USB, SKR Pico) -- the SKR Pico image not run on hardware
 
 Design, board facts and latency: `docs/rp2040.md`. Build (board mode
 declares the board probe's bus, `i2c-bus "LDC-I2C-BUS"`):
@@ -3484,6 +3484,30 @@ microseconds of the boot and forced on every fault path
 `watchdog "on|off"` (default on) work as on the STM32 images; a board
 file with `placeholder` is refused unless `--set allow-placeholder=1`
 (test image, never flash it).
+
+**SKR Pico V1.0** (`docs/rp2040.md` "A main board"): the image drives
+the four motors (burst output, cycle-counted pulse waits from SRAM) and the
+TMC2209s on UART1, and nothing else yet. It builds only as the
+`motors-only` bench image, which holds the heater, fan and LED gates at
+their safe levels, reads no input, reports `<version>-motors` in identify
+and has its own build hash term; without the option the build is refused
+with the list of what would be ignored:
+
+```sh
+cargo fw build --test-config fw/test-configs/skr-pico.kdl               # the checked bench image, with clippy
+cargo fw build --config configs/machines/skr-pico-bench.kdl --device main --set motors-only=1
+cargo fw build --test-config fw/test-configs/full/skr-pico-mirror.kdl   # analyser mirrors on GPIO29 (marker), GPIO0 (X STEP), GPIO1 (X DIR)
+```
+
+Sizes (`skr-pico.kdl`, log on): 116 636 bytes of code and read-only data
+in SRAM, 252 of `.data`, 22 608 of `.bss` (139 792 bytes of static RAM
+with the vector table copy), 122 112 bytes of stack; the flash image ends
+at 0x1001_cc00 (117 760 bytes). The proposal's estimate was 180 to 205 KB
+with a 16 KiB stack; the image is the Eddy's plus 9.4 KB of code and
+13 KB of statics (the segment queues). `fw/check-rp-ram.sh` also checks
+the step pulse wait's instructions (`docs/rp2040.md` "Step pulse
+timing"). Step limit 16 per motor per tick (the cost model's 25, capped
+until hardware test 431).
 
 Probe bus: the clock and the internal pull-ups are set at run time from
 the printer config's bus, as on the STM32 images (the Eddy USB's board

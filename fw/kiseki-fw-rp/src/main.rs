@@ -26,6 +26,8 @@
 #[cfg(adc)]
 #[path = "../../kiseki-fw-stm32/src/adc.rs"]
 mod adc;
+#[cfg(driver_uart)]
+mod drivers;
 mod hal;
 #[cfg(eddy_probe_bus)]
 mod ldc1612;
@@ -49,6 +51,8 @@ mod panic;
 mod ramimage;
 mod safe;
 mod status;
+#[cfg(motors)]
+mod stepper;
 mod usb_link;
 
 use defmt::info;
@@ -169,6 +173,14 @@ async fn main(_spawner: Spawner) {
     // `init` reset IO_BANK0 and PADS_BANK0: the safe pins back to SIO at
     // their safe levels (ramimage.rs, safe.rs).
     safe::after_init();
+    // The motor pins: taken from the peripherals for good (nothing else
+    // can claim them), driven through SIO only; DIR and the mirror pins
+    // become outputs here, before the motion interrupt starts.
+    #[cfg(motors)]
+    {
+        board::motor_pins!(p);
+        stepper::init();
+    }
     let mut cp = cortex_m::Peripherals::take();
     if let Some(cp) = cp.as_mut() {
         set_interrupt_priorities(cp);
@@ -261,6 +273,25 @@ async fn main(_spawner: Spawner) {
         board::WATCHDOG
     );
 
+    #[cfg(motors)]
+    info!(
+        "motors {=[?]}: burst output, at most {} steps per tick, STEP high/low and DIR setup {} wait iterations ({} ns at least), driver bus {}",
+        board::MOTOR_NAMES,
+        board::MAX_STEPS_PER_TICK,
+        stepper::TIMING.high_ticks,
+        kiseki_fw_support::step::cycles_ns(
+            kiseki_fw_support::step::cycle_loop_min_cycles(stepper::TIMING.high_ticks),
+            board::SYSCLK_HZ
+        ),
+        cfg!(driver_uart)
+    );
+    if board::MOTORS_ONLY {
+        defmt::warn!(
+            "motors-only bench image: not driven (gates and LED data held at their safe levels) or not read (inputs): {=str}",
+            board::HELD_OFF
+        );
+    }
+
     let cfg = CoreConfig {
         board_hash: *core::hint::black_box(&IMAGE_BUILD_HASH),
         link: kiseki_proto::LinkKind::Usb,
@@ -268,7 +299,7 @@ async fn main(_spawner: Spawner) {
         motion_tick_ticks: motion::MOTION_TICK_TICKS,
         max_segment_order: 3,
         max_message: usb_link::MAX_MESSAGE as u16,
-        max_steps_per_tick: 0,
+        max_steps_per_tick: board::MAX_STEPS_PER_TICK as u8,
         // The RP2040's mask ROM always holds the USB bootloader.
         bootloader: kiseki_proto::BootloaderKind::RomUsb,
         reset_cause,
@@ -335,6 +366,18 @@ async fn main(_spawner: Spawner) {
     };
     #[cfg(not(adc))]
     let adc_task = core::future::pending::<()>();
+    #[cfg(driver_uart)]
+    {
+        let (u, tx, rx) = board::driver_uart_parts!(p);
+        let driver_task = drivers::run(u, tx, rx, board::DriverUartIrqs);
+        embassy_futures::join::join3(
+            join4(link_task, supervisor, eddy_probe_task, motion::link_work()),
+            adc_task,
+            driver_task,
+        )
+        .await;
+    }
+    #[cfg(not(driver_uart))]
     embassy_futures::join::join(
         join4(link_task, supervisor, eddy_probe_task, motion::link_work()),
         adc_task,
