@@ -112,6 +112,7 @@ pub mod can_timing;
 pub mod chip;
 pub mod clock;
 pub mod driver_route;
+pub mod dual_core;
 pub mod entropy;
 pub mod f4_clock;
 pub mod fdcan_bridge;

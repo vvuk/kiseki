@@ -32,20 +32,37 @@
 //! back (the firmware's `all_off_masked` forces the safe levels by
 //! register writes).
 //!
-//! **Single core only.** `Sync` needs the `single-core` feature on a target
-//! without an operating system; the STM32 firmware enables it (every chip
-//! it builds is one core). Host builds get no `Sync` (host tests use a
-//! local cell and model preemption by nesting). A dual-core chip (RP2040,
-//! thumbv6m like the G0, so the target alone cannot tell) must not enable
-//! the feature: there the two cores' load and store can interleave, and
-//! the cell would need an atomic claim across cores (the RP2040's SIO
-//! hardware spinlocks, or pinning the owner and every user to one core and
-//! proving the other never touches it).
+//! **One core, or pinned.** The argument above needs every context that
+//! touches the cell to run on one core. Two ways to have that:
+//!
+//! * [`Unpinned`] (the default): the whole firmware runs on one core.
+//!   `Sync` needs the `single-core` feature on a target without an
+//!   operating system; the STM32 firmware enables it (every chip it builds
+//!   is one core). A dual-core chip (RP2040, thumbv6m like the G0, so the
+//!   target alone cannot tell) must not enable it.
+//! * Pinned to a core ([`Core`]): the cell names one core that may
+//!   install the value ([`Core::INSTALLER`]) and one that may use it
+//!   ([`Core::OWNER`]), and checks the calling core on every access
+//!   ([`Core::current`], one core-id register read on the RP2040). An
+//!   access from another core is refused (`None`, counted as a refusal;
+//!   an install returns the value). So each kind of access happens on one
+//!   core only, where the one-core argument holds, and the two kinds meet
+//!   only through the state word: the installer writes the value only
+//!   between its load of "empty" and its Release store of "ready", the
+//!   owner touches it only after an Acquire load of "ready", and the state
+//!   never returns to "empty", so the installer never writes it again.
+//!   `Sync` needs the `pinned-core` feature (the RP2040 firmware) on a
+//!   target without an OS; host tests get it to run two threads as two
+//!   cores under Miri.
+//!
+//! Host builds get no `Sync` for an [`Unpinned`] cell (host tests use a
+//! local cell and model preemption by nesting).
 //!
 //! The `unsafe` code (`SAFETY` comments below) is run under Miri
 //! (`AGENTS.md`).
 
 use core::cell::UnsafeCell;
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU8, Ordering, compiler_fence};
 
@@ -54,12 +71,69 @@ const BUSY: u8 = 1;
 const READY: u8 = 2;
 
 /// A value installed once and then lent to one context at a time (see the
-/// module documentation for the single-core argument).
-pub struct IrqCell<T> {
+/// module documentation for the one-core argument). `P`: [`Unpinned`]
+/// (one core) or a [`Core`] pinning.
+pub struct IrqCell<T, P = Unpinned> {
     state: AtomicU8,
-    /// `None`s given while another access was in progress (saturating).
+    /// `None`s given while another access was in progress, or on a core
+    /// that may not use the value (saturating).
     refused: AtomicU8,
     val: UnsafeCell<MaybeUninit<T>>,
+    /// The pinning; `fn() -> P` so it adds no auto trait of `P`.
+    pin: PhantomData<fn() -> P>,
+}
+
+/// A cell used on one core only: no core check (the firmware runs on one
+/// core; `Sync` with the `single-core` feature).
+pub struct Unpinned;
+
+/// The pinning of an [`IrqCell`] on a chip with more than one core: which
+/// core may install the value and which may use it.
+///
+/// # Safety
+///
+/// [`Core::current`] must return the id of the core executing the call,
+/// distinct for each core (on the RP2040: SIO `CPUID`, datasheet 2.3.1.1).
+/// The `Sync` of a pinned cell rests on it.
+#[allow(unsafe_code)]
+pub unsafe trait Core {
+    /// The only core whose [`IrqCell::with`] gets the value.
+    const OWNER: u8;
+    /// The only core whose [`IrqCell::install`] may store it.
+    const INSTALLER: u8;
+    /// The calling core.
+    fn current() -> u8;
+}
+
+/// Which accesses the calling core may make (one core: all; pinned: by
+/// [`Core`]). Implemented for [`Unpinned`] and every [`Core`].
+pub trait Access {
+    /// [`IrqCell::with`] may lend the value on this core.
+    fn may_use() -> bool;
+    /// [`IrqCell::install`] may store the value from this core.
+    fn may_install() -> bool;
+}
+
+impl Access for Unpinned {
+    #[inline(always)]
+    fn may_use() -> bool {
+        true
+    }
+    #[inline(always)]
+    fn may_install() -> bool {
+        true
+    }
+}
+
+impl<P: Core> Access for P {
+    #[inline(always)]
+    fn may_use() -> bool {
+        P::current() == P::OWNER
+    }
+    #[inline(always)]
+    fn may_install() -> bool {
+        P::current() == P::INSTALLER
+    }
 }
 
 // SAFETY: the value moves from the installing context to the using one
@@ -73,7 +147,23 @@ pub struct IrqCell<T> {
 // threads or cores cannot be written.
 #[cfg(all(target_os = "none", feature = "single-core"))]
 #[allow(unsafe_code)]
-unsafe impl<T: Send> Sync for IrqCell<T> {}
+unsafe impl<T: Send> Sync for IrqCell<T, Unpinned> {}
+
+// SAFETY: the value moves from the installing core to the owning one
+// (`T: Send`). Each kind of access runs on one core only, checked on every
+// call (`Access for P`, sound by the `Core` contract): `install` on
+// `P::INSTALLER`, `with` on `P::OWNER`; on each core the one-core argument
+// holds for its own contexts. Across the cores: the installer writes the
+// value only while the state is "in use" after its load of "empty", and
+// publishes it with a Release store of "ready"; the owner touches the value
+// only after an Acquire load of "ready" (so the write happens before), and
+// "empty" never comes back, so no install writes again. `ready` and
+// `refusals` only load atomics. The `pinned-core` feature is for a chip
+// whose firmware pins every cell it shares (RP2040); host tests get it to
+// run threads as cores under Miri.
+#[cfg(any(test, all(target_os = "none", feature = "pinned-core")))]
+#[allow(unsafe_code)]
+unsafe impl<T: Send, P: Core> Sync for IrqCell<T, P> {}
 
 impl<T> Default for IrqCell<T> {
     fn default() -> Self {
@@ -82,20 +172,38 @@ impl<T> Default for IrqCell<T> {
 }
 
 impl<T> IrqCell<T> {
-    /// Empty (uninitialised storage: a static lands in .bss).
+    /// Empty, one core (uninitialised storage: a static lands in .bss).
     pub const fn new() -> Self {
+        Self::empty()
+    }
+}
+
+impl<T, P: Core> IrqCell<T, P> {
+    /// Empty, pinned by `P` (uninitialised storage: a static lands in
+    /// .bss).
+    pub const fn pinned() -> Self {
+        Self::empty()
+    }
+}
+
+impl<T, P> IrqCell<T, P> {
+    const fn empty() -> Self {
         Self {
             state: AtomicU8::new(EMPTY),
             refused: AtomicU8::new(0),
             val: UnsafeCell::new(MaybeUninit::uninit()),
+            pin: PhantomData,
         }
     }
+}
 
+impl<T, P: Access> IrqCell<T, P> {
     /// Store `v`. `Err(v)` if a value is already there (or an access is in
-    /// progress): the first value stays.
+    /// progress), or on a core that may not install (pinned): the first
+    /// value stays.
     #[allow(unsafe_code)]
     pub fn install(&self, v: T) -> Result<(), T> {
-        if self.state.load(Ordering::Acquire) != EMPTY {
+        if !P::may_install() || self.state.load(Ordering::Acquire) != EMPTY {
             return Err(v);
         }
         self.state.store(BUSY, Ordering::Relaxed);
@@ -119,7 +227,7 @@ impl<T> IrqCell<T> {
     /// called, if a value is already there (or an access is in progress).
     #[allow(unsafe_code)]
     pub fn install_with(&self, f: impl FnOnce() -> T) -> bool {
-        if self.state.load(Ordering::Acquire) != EMPTY {
+        if !P::may_install() || self.state.load(Ordering::Acquire) != EMPTY {
             return false;
         }
         self.state.store(BUSY, Ordering::Relaxed);
@@ -146,13 +254,19 @@ impl<T> IrqCell<T> {
         self.refused.load(Ordering::Relaxed)
     }
 
-    /// Run `f` on the value. `None` before [`IrqCell::install`] or while
+    /// Run `f` on the value. `None` before [`IrqCell::install`], while
     /// another access is in progress (a nested call from `f`, or a
-    /// preempted context's access): `f` did not run, its work is skipped.
-    /// The second case is counted ([`IrqCell::refusals`]); a caller whose
-    /// skipped work matters must check the result.
+    /// preempted context's access), or on a core other than the owner
+    /// (pinned): `f` did not run, its work is skipped. The last two cases
+    /// are counted ([`IrqCell::refusals`]); a caller whose skipped work
+    /// matters must check the result.
     #[allow(unsafe_code)]
     pub fn with<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        if !P::may_use() {
+            // A pinned cell on a core that may not use it (a bug).
+            count_refusal(&self.refused);
+            return None;
+        }
         let st = self.state.load(Ordering::Acquire);
         if st != READY {
             if st == BUSY {
@@ -240,9 +354,9 @@ impl TickHold {
     /// The running case costs one byte load and a branch more than
     /// [`IrqCell::with`].
     #[inline(always)]
-    pub fn run<T>(
+    pub fn run<T, P: Access>(
         &self,
-        cell: &IrqCell<T>,
+        cell: &IrqCell<T, P>,
         latch: impl FnOnce(&mut T, u8),
         body: impl FnOnce(&mut T),
     ) -> Entry {
@@ -265,10 +379,10 @@ impl TickHold {
     /// or the entry's result.
     #[cold]
     #[inline(never)]
-    fn run_held<T>(
+    fn run_held<T, P: Access>(
         &self,
         st: u8,
-        cell: &IrqCell<T>,
+        cell: &IrqCell<T, P>,
         latch: impl FnOnce(&mut T, u8),
     ) -> Option<Entry> {
         if st & HOLD_TRIPPED != 0 {
@@ -442,5 +556,112 @@ mod tests {
         assert_eq!(c.with(|_| c.install(3)), None);
         assert_eq!(c.install(4), Ok(()));
         assert_eq!(c.with(|v| *v), Some(4));
+    }
+
+    // ---- pinned cells: threads stand for cores (each sets its own id).
+
+    std::thread_local! {
+        static CORE_ID: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
+    }
+
+    fn on_core(id: u8) {
+        CORE_ID.with(|c| c.set(id));
+    }
+
+    /// Installed by core 0, used by core 1 (the RP2040 motion tick).
+    struct OnCore1;
+
+    // SAFETY: each test thread that touches a pinned cell sets a distinct
+    // id first (`on_core`), so `current` names the calling "core".
+    #[allow(unsafe_code)]
+    unsafe impl Core for OnCore1 {
+        const OWNER: u8 = 1;
+        const INSTALLER: u8 = 0;
+        fn current() -> u8 {
+            CORE_ID.with(|c| c.get())
+        }
+    }
+
+    #[test]
+    fn a_pinned_cell_installs_on_the_installer_and_lends_on_the_owner_only() {
+        let c: IrqCell<u32, OnCore1> = IrqCell::pinned();
+        on_core(1);
+        // Not the installer: refused, the value handed back, nothing stored.
+        assert_eq!(c.install(7), Err(7));
+        assert!(!c.install_with(|| 8));
+        assert!(!c.ready());
+        on_core(0);
+        assert_eq!(c.install(5), Ok(()));
+        // The installer is not the owner: refused and counted.
+        assert_eq!(c.with(|v| *v), None);
+        assert_eq!(c.refusals(), 1);
+        on_core(1);
+        assert_eq!(c.with(|v| *v + 1), Some(6));
+        // A second install, even on the installer, keeps the first value.
+        on_core(0);
+        assert_eq!(c.install(9), Err(9));
+        on_core(1);
+        assert_eq!(c.with(|v| *v), Some(5));
+        assert_eq!(c.refusals(), 1);
+    }
+
+    #[test]
+    fn a_tick_hold_on_the_wrong_core_is_refused_and_latched_on_the_owner() {
+        let c: IrqCell<(u32, u32), OnCore1> = IrqCell::pinned();
+        let h = TickHold::new();
+        on_core(0);
+        assert!(c.install((0, 0)).is_ok());
+        // An entry on core 0 (a SysTick that should not run there).
+        assert_eq!(h.run(&c, |v, _| v.0 += 1, |v| v.1 += 1), Entry::Refused);
+        on_core(1);
+        assert_eq!(h.run(&c, |v, _| v.0 += 1, |v| v.1 += 1), Entry::Ran);
+        assert_eq!(c.with(|v| *v), Some((1, 1)));
+    }
+
+    /// Two threads as the two cores: core 0 installs and then keeps
+    /// trying to use the value (always refused), core 1 waits for it and
+    /// uses it. Under Miri a missing Acquire/Release on the hand-over, or
+    /// a second `&mut`, is a data race.
+    #[test]
+    fn two_cores_hand_the_value_over_once_and_never_share_it() {
+        const ROUNDS: u32 = if cfg!(miri) { 50 } else { 5_000 };
+        let c: IrqCell<[u32; 4], OnCore1> = IrqCell::pinned();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                on_core(0);
+                assert!(c.install_with(|| [1, 2, 3, 4]));
+                for _ in 0..ROUNDS {
+                    assert_eq!(c.with(|v| v[0]), None);
+                    assert!(c.install([0; 4]).is_err());
+                    std::thread::yield_now();
+                }
+            });
+            s.spawn(|| {
+                on_core(1);
+                // Bounded wait for the install (the other thread runs).
+                let mut n = 0u32;
+                while !c.ready() {
+                    n += 1;
+                    assert!(n < 1_000_000, "never installed");
+                    std::thread::yield_now();
+                }
+                for i in 0..ROUNDS {
+                    let r = c.with(|v| {
+                        assert_eq!(v[1..], [2 + i, 3 + i, 4 + i]);
+                        for x in v.iter_mut() {
+                            *x += 1;
+                        }
+                        v[0]
+                    });
+                    assert_eq!(r, Some(2 + i));
+                }
+            });
+        });
+        on_core(1);
+        assert_eq!(
+            c.with(|v| *v),
+            Some([1 + ROUNDS, 2 + ROUNDS, 3 + ROUNDS, 4 + ROUNDS])
+        );
+        assert_eq!(u32::from(c.refusals()), ROUNDS.min(255));
     }
 }

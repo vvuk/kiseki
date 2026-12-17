@@ -15,6 +15,9 @@ build = ["dep:kiseki-board"]
 # The firmware runs on one core: `irq_cell::IrqCell` is `Sync` (on a target
 # without an OS). Never for a dual-core chip (RP2040), see `irq_cell`.
 single-core = []
+# The firmware runs on two cores and pins every `irq_cell::IrqCell` it
+# shares to one (RP2040, `irq_cell::Core`): a pinned cell is `Sync`.
+pinned-core = []
 # Waiting for a transmit slot bounded by the host session (`tx_room`).
 tx-room = ["dep:embassy-sync"]
 # The LDC1612 sampling task shared by the firmware crates (`ldc1612_task`):
