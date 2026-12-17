@@ -48,7 +48,9 @@ ks-printer serve --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture
 ```
 
 and, in a second terminal, talk to it with `ks status` or `ks console`,
-or open `http://127.0.0.1:8780/` in a browser on the same computer.
+or open `http://127.0.0.1:8780/` in a browser on the same computer, or
+`http://<this computer>:8780/` from another one. The password is
+`kiseki` until you set your own.
 [A first session on the simulator](docs/user/01-getting-started.md#a-first-session-on-the-simulator)
 goes further.
 

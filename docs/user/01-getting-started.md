@@ -57,6 +57,16 @@ service, your changes to the shipped configs and the
 [Installing from a release package](#installing-from-a-release-package)
 describes everything the installer does.
 
+> **Note:** older releases kept the daemon on its own computer unless
+> told otherwise. The daemon now listens on every address of the
+> computer by default, behind the password `kiseki` unless your config
+> sets its own. A kept service without `--listen` is therefore on the
+> network after an upgrade from such a release. Set your own password
+> ([Access](06-running-kiseki.md#access)), or add `--listen 127.0.0.1`
+> to the service's `ExecStart` line to keep the daemon local. A config
+> with `machine { password #false }` and no API token stops the daemon
+> from starting until you do one of these, and the journal says so.
+
 ### The programs
 
 After an install the programs are on your `PATH`, and this guide calls
@@ -130,8 +140,10 @@ ks console
 `ks console` gives you a prompt that accepts G-code and `ks` commands.
 Type `quit` or press Ctrl-D to leave it.
 
-The web interface is at `http://127.0.0.1:8780/`, in a browser on the
-same computer. Ctrl-C in the first terminal stops the daemon.
+The web interface is at `http://127.0.0.1:8780/` in a browser on the
+same computer, or at `http://<this computer>:8780/` from another one on
+the network. Enter the password `kiseki`; the daemon warns that it is
+the default. Ctrl-C in the first terminal stops the daemon.
 
 A release ships no G-code to print. Slice a part for a 235 mm bed, the
 bed of this example, and send it to the daemon:
@@ -268,7 +280,13 @@ The steps are these.
 
    Plain `ks-fw flash` reaches a board's bootloader only through a
    running Kiseki image. A board that still runs other firmware, such as
-   Klipper or the maker's own, needs a different first flash:
+   Klipper or the maker's own, needs a different first flash.
+
+   A board that runs Klipper and already has Katapult can be moved in
+   one run, by naming its serial port or its Katapult UUID; see
+   [A USB board running Klipper](05-flashing.md#a-usb-board-running-klipper)
+   and [A CAN board running Klipper](05-flashing.md#a-can-board-running-klipper).
+   For every other board:
 
    * stop and disable the other firmware's services on this computer, so
      that nothing holds the serial ports or `can0`;
@@ -298,30 +316,26 @@ The steps are these.
    messages, for example why it did not start, use
    `systemctl --user status kiseki` or `journalctl --user -u kiseki -f`.
 
-   The web interface is at `http://127.0.0.1:8780/` on the printer's
-   computer. The daemon listens only on the loopback address, so another
-   computer cannot reach it. From another computer, either forward the
-   port over ssh and open `http://127.0.0.1:8780/` there:
+   The daemon listens on every address of the printer's computer. Open
+   `http://<printer-address>:8780/` from any computer on the network; a
+   host name such as `http://printer.local:8780/` works too. Log in with
+   the password, or with an API token made by
+   `ks-printer token add --config CONFIG laptop`. Set your own password
+   in the printer config, `machine { password "..." }`. Until you do,
+   the password is `kiseki`, and the daemon warns about it.
+
+   To keep the daemon on the printer's computer only, add
+   `--listen 127.0.0.1` to the `ExecStart` line of
+   `~/.config/systemd/user/kiseki.service`, then run
+   `systemctl --user daemon-reload` and
+   `systemctl --user restart kiseki`. The installer never rewrites an
+   existing unit, so the change stays. From another computer, forward
+   the port over ssh and open `http://127.0.0.1:8780/` there:
 
    ```sh
    ssh -L 8780:127.0.0.1:8780 <printer-host>
    ```
 
-   or put the daemon on the network:
-
-   * add `--listen 0.0.0.0` to the `ExecStart` line of
-     `~/.config/systemd/user/kiseki.service` (the installer never
-     rewrites an existing unit, so the change stays);
-   * set your own password in the printer config,
-     `machine { password "..." }`. Until you do, the password is
-     `kiseki`, and the daemon warns about it;
-   * run `systemctl --user daemon-reload`, then
-     `systemctl --user restart kiseki`;
-   * open `http://<printer-address>:8780/` and log in.
-
-   To reach the printer by a host name, such as
-   `http://printer.local:8780`, the daemon also needs
-   `--allow-origin http://printer.local:8780`.
    [Access](06-running-kiseki.md#access) explains the password, API
    tokens and origins.
 

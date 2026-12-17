@@ -26,7 +26,7 @@ ks-moonraker                       # serves http://127.0.0.1:7125
 | `--listen ADDR[:PORT]` | Where to serve. Default `127.0.0.1:7125`. A bare address such as `0.0.0.0` uses port 7125. |
 | `--socket PATH` | The daemon's Unix socket. Default `$XDG_RUNTIME_DIR/kiseki.sock`; required when `XDG_RUNTIME_DIR` is not set. |
 | `--daemon-http ADDR:PORT` | The daemon's HTTP port, which uploads go through. Default `127.0.0.1:8780`. |
-| `--daemon-token TOKEN\|PASSWORD` | The daemon's API token or password, if it needs one. Default: the environment variable `KISEKI_TOKEN`. A password is hashed before it is sent. |
+| `--daemon-token TOKEN\|PASSWORD` | The daemon's API token or password. Default: the environment variable `KISEKI_TOKEN`, else the default password `kiseki`. An empty value sends none. A password is hashed before it is sent. |
 | `--trusted CIDR` | A client address or range allowed to use the API, such as `192.168.1.0/24`. Repeatable. |
 | `--cors ORIGIN` | A browser origin allowed to use the API. Repeatable. |
 | `--disable-web-auth` | Turn off both the `--trusted` check and the origin check; see below. |
@@ -105,8 +105,10 @@ there is no web server to set up and no `--cors` to give.
 There is one exception. If you reach the printer by a name, such as
 `http://printer.local:7125`, add `--cors http://printer.local:7125`.
 `ks-moonraker` recognises its own page by the address the browser
-connected to, and cannot know a name. The daemon's own pages need
-`--allow-origin` for the same reason.
+connected to, and cannot know a name. The daemon's own pages do not
+have this problem where they need a login, since they then accept every
+origin; a daemon on loopback without a login needs `--allow-origin` for
+a name, for the same reason.
 
 **From your own web server.** Serve the front end wherever you like, and
 tell `ks-moonraker` the origin it is served from, for example

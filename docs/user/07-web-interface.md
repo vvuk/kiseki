@@ -7,21 +7,29 @@ emergency stop, the three tabs Kiseki ships, how to arrange your own,
 and the interface on a phone. It assumes a running daemon
 ([Running Kiseki](06-running-kiseki.md#starting)).
 
+The pictures show a simulated Ender 3. Some are in the light colour
+scheme and some in the dark one, to show both; the page follows your
+system's choice unless you pick one
+([Settings and keys](#settings-and-keys)).
+
 ## Opening it
 
-With the daemon's default address, open `http://127.0.0.1:8780/` in a
-browser on the printer's computer. If you started the daemon with
-`--listen`, use that address instead.
+The daemon listens on port 8780 of every address of the printer's
+computer. Open `http://<printer>:8780/` in a browser on any computer on
+the network, or `http://127.0.0.1:8780/` on the printer's computer
+itself. If you started the daemon with `--listen`, use that address
+instead.
 
 A release package contains the built pages. In a source checkout, build
 them once before the daemon can serve them, as
 [Starting](06-running-kiseki.md#starting) shows.
 
-On a loopback address the page needs no login. On a network address, or
-with `--require-token`, it first shows a login form: enter the printer's
-password or an API token. The browser keeps the login as a cookie, and
-**Log out** in the top bar forgets it. Setting the password and making
-tokens are described in [Access](06-running-kiseki.md#access).
+The page first shows a login form with one field: enter the printer's
+password, `kiseki` until you set your own, or an API token, and choose
+**Connect**. The browser keeps the login as a cookie, and **Log out** in
+the top bar forgets it. A daemon started with `--listen 127.0.0.1`
+needs no login. Setting the password and making tokens are described in
+[Access](06-running-kiseki.md#access).
 
 The page reconnects by itself when the daemon restarts or the network
 drops.
@@ -30,7 +38,7 @@ drops.
 
 ![The Dashboard of a simulated Ender 3 during a print: the top bar with the state, the hotend and bed chips and the red emergency stop; the tab rail on the left; the Job, Temperatures, Live tune, Toolhead, Objects and Console panels.](images/web-dashboard.png)
 
-*The Dashboard during a print, in the light scheme.*
+*The Dashboard during a print.*
 
 Every tab has the same frame. **The top bar** shows, from the left:
 
@@ -40,8 +48,9 @@ Every tab has the same frame. **The top bar** shows, from the left:
   fault. Click it for the Machine panel's actions;
 * a chip for each heater, `now / target`. Click one to set its target;
 * the devices whose link works;
-* **Edit layout**, the settings menu, and **Log out** when you are
-  logged in;
+* **Edit layout**; the colour-scheme button, labelled **Auto**,
+  **Paper** or **Graphite**, which opens the settings menu; and
+  **Log out** when you are logged in;
 * the **EMERGENCY STOP**.
 
 The pill shows the printer only while the page has a live connection.
@@ -91,8 +100,8 @@ the page is connected, or stop the printer at the machine: its power
 switch, or `ks estop` on the printer's computer.
 
 The stop is disabled in two cases only: while the page shows the login
-form (the form says so), and while it shows a recording, where there is
-no printer to stop. A lost connection never disables it.
+form, when its tooltip says "Connect to use the emergency stop", and
+while it shows a recording, where there is no printer to stop. A lost connection never disables it.
 
 **On a touch screen** the stop acts when your finger lifts off it. It
 also acts on a tap that stops a scrolling page. Other buttons spend such
@@ -217,9 +226,9 @@ settings…**. The emergency stop never asks.
 
 ## The Monitor tab
 
-![The Monitor tab in the dark scheme: the health strip with queued motion, speed, hotend, bed and link figures, the queue health chart, the toolhead trace and the segment queues.](images/web-monitor.png)
+![The Monitor tab in the dark scheme: the health strip with queued motion, speed, hotend, bed and link figures, the queue health chart, the toolhead trace, the segment queues and the step rate of each motor.](images/web-monitor.png)
 
-*Part of the Monitor tab during a print, in the dark scheme.*
+*Part of the Monitor tab during a print.*
 
 The Monitor tab charts the daemon's telemetry: how much motion is queued
 on each device, the toolhead's path, the motors, temperatures, links and
@@ -253,10 +262,9 @@ the emergency stop is disabled, since no printer is connected.
 
 ## The Calibrate tab
 
-![The upper part of the Calibrate tab: the Eddy probe and Resonance sections, the first step of the eddy probe calibration waiting while the printer prints, and the tab's own Emergency stop button.](images/web-calibrate.png)
+![The upper part of the Calibrate tab: the Eddy probe and Resonance sections, the first step of the eddy probe calibration ready to start on an idle printer, and the tab's own Emergency stop button.](images/web-calibrate.png)
 
-*The Calibrate tab. Calibration needs an idle printer, so the first step
-waits while a job prints.*
+*The Calibrate tab, with the printer idle and X and Y homed.*
 
 The Calibrate tab guides you through two procedures, one section each:
 
@@ -264,7 +272,8 @@ The Calibrate tab guides you through two procedures, one section each:
   buttons for the Z moves. See
   [Calibrating the eddy probe](09-calibration.md#calibrating-the-eddy-probe).
 * **Resonance**: measuring each axis's resonance for input shaping,
-  described below. `#/calibration?section=resonance` opens it. The
+  described below. The address `#/calibrate?section=resonance` opens
+  the tab at this section. The
   procedure itself is in
   [Measuring resonances](09-calibration.md#measuring-resonances).
 
@@ -358,8 +367,12 @@ keep a copy.
 
 ### Settings and keys
 
-The settings menu is the button left of the stop; it switches between
-light and dark. **All settings…** in it opens the rest:
+The settings menu opens from the colour-scheme button left of the stop.
+The button is labelled with the scheme in use: **Auto** when the page
+follows the system, **Paper** for light, **Graphite** for dark. On a
+screen narrower than 1280 px it shows only a sun or moon icon. The menu
+switches the colour scheme and puts the tabs on the left or along the
+top. **All settings…** in it opens the rest:
 
 * **Appearance**: the colour scheme, an accent colour (blue, violet,
   teal, magenta or slate), comfortable or compact spacing, and reduced

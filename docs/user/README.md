@@ -40,7 +40,7 @@ or heaters.
 | 6 | [Running Kiseki](06-running-kiseki.md) | the daemon, the `ks` command, the console, printing, homing |
 | 7 | [The web interface](07-web-interface.md) | the pages the daemon serves to a browser |
 | 8 | [The terminal interface](08-terminal-interface.md) | `ks-tui`, the full-screen front end for a terminal |
-| 9 | [Calibration](09-calibration.md) | Z tilt, bed mesh, the eddy probe, resonances |
+| 9 | [Calibration](09-calibration.md) | heaters, the eddy probe, Z tilt and bed mesh, resonances |
 | 10 | [Other commands](10-other-commands.md) | running a file without the daemon, the monitor |
 
 **Reference**

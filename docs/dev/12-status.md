@@ -157,7 +157,7 @@ Image sizes and their budgets are in "Size" in
 |---|---|---|
 | `ks`, `ks console` | tested | user guide, [Running Kiseki](../user/06-running-kiseki.md) |
 | web interface: Dashboard, Monitor and Calibrate tabs, your own tabs, phone layout, camera panel | built | `web/README.md`, user guide, [The web interface](../user/07-web-interface.md) |
-| `ks-tui` | partly built: the shell, the emergency stop, the Dashboard and Console tabs | `docs/proposals/tui-proposal.md` |
+| `ks-tui` | partly built: the shell, the emergency stop, and the Dashboard, Tune, Files, Console and Machine tabs | `docs/proposals/tui-proposal.md` |
 | `ks monitor` | built | `docs/monitor.md` |
 | `ks-moonraker` | built; not yet tried with a real Fluidd or Mainsail | user guide, [Fluidd and Mainsail](../user/16-moonraker-shim.md) |
 | `ks-device` | tested, except `home`, `sync-toggle` and CAN | user guide, [Talking to a device](../user/13-talking-to-a-device.md) |
@@ -169,7 +169,8 @@ Image sizes and their budgets are in "Size" in
 | `cargo fw build` from a printer config or a board | tested | [chapter 11](11-build-system.md) |
 | build hash and image id checked at connect and at flash | built | [chapter 11](11-build-system.md) |
 | flashing through Katapult over USB | tested | user guide, [Flashing](../user/05-flashing.md) |
-| flashing through Katapult over CAN | tested | user guide, [Flashing](../user/05-flashing.md) |
+| flashing through Katapult over CAN, a board already waiting in Katapult | tested | user guide, [Flashing](../user/05-flashing.md) |
+| flashing through Katapult over CAN, the reset into Katapult from a running Kiseki image | built | user guide, [Flashing](../user/05-flashing.md) |
 | moving a board from Klipper to Kiseki in one run, over CAN or USB | built | user guide, [Flashing](../user/05-flashing.md) |
 | flashing through the RP2040 ROM bootloader | tested | user guide, [Flashing](../user/05-flashing.md) |
 | flashing with a debug probe; `--uf2-dir` | built | user guide, [Flashing](../user/05-flashing.md) |
@@ -184,7 +185,7 @@ Image sizes and their budgets are in "Size" in
 |---|---|
 | Python extensions and extension sessions | `docs/proposals/extensions-proposal.md` |
 | extension hosts, streams and motion stages for plugins | `docs/proposals/plugin-interface-proposal.md`, `docs/proposals/plugin-proposal-phase-correction.md` |
-| the remaining `ks-tui` tabs: Tune, Files, Calibrate, Monitor, Machine | `docs/proposals/tui-proposal.md` |
+| the remaining `ks-tui` tabs: Calibrate and Monitor | `docs/proposals/tui-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
@@ -202,7 +203,7 @@ the complete list under the label `bug`.
 | K-36 | No output is bound to the thermal power cut-off, so a heater whose switch has failed shorted cannot be disconnected. |
 | K-15 | A driver that resets by itself, as after a dip in motor supply, is still taken to be configured. Nothing polls its status. |
 | K-97 | The firmware has no stack high-water mark. On the STM32G0 a stack overflow is not caught. |
-| K-364 | A trigger that arrives just after a triggered move's wait ends could reach a motor device that is already disarmed. Fixed on the simulator; not confirmed on hardware. |
+| K-364 | A trigger that arrives just after a triggered move's wait ends can reach a motor device that is already disarmed, and the move then reports `StopUnconfirmed`. The host now disarms the sensor's device first to close that gap, but it may still occur on hardware: the fix has not been confirmed there. |
 | K-613 | Reach checks during homing use coordinates that are not yet homed. |
 
 **Links and timing**
@@ -227,7 +228,7 @@ the complete list under the label `bug`.
 | K-597 | On the H750 the clock recovery system never locks to USB start-of-frame. |
 | K-62 | No STM32F4 family, so no firmware for F4 boards. |
 | K-74, K-76, K-120 | The H723 has no CAN device link, no eddy probe bus and no addressable-LED driver. |
-| K-77 | A device has at most four heaters, four fans and four thermistors. |
+| K-77 | A device has at most 4 heaters, 4 thermistors, and 4 PWM outputs that its fans and single-colour LEDs share (`MAX_WIRE_HEATERS`, `MAX_WIRE_ADC`, `MAX_PWM_OUTPUTS`). |
 
 **Host**
 

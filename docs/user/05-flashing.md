@@ -449,12 +449,14 @@ firmware; devices on a simulated board or a `sim` link are skipped.
 Flashing every board in one run has not yet been tested on a printer.
 The run has three stages and stops at the first failure:
 
-1. **Build every image.** Each is saved as soon as it is built, as
-   `ks-fw build` without `--device` saves it: in a release package under
-   `firmware-builds/` in the data directory, where an image saved earlier
-   for exactly this build is used without building; or in `--out DIR`
-   when given. In a checkout `--out` is required, and checked before
-   anything is built. A failed build stops the run before any board is
+1. **Build every image.** Each image is saved as soon as it is built. In
+   a release package it goes under `firmware-builds/` in the data
+   directory, and an image saved there earlier for exactly this build is
+   used without building again
+   ([Saved images in a release package](#saved-images-in-a-release-package)).
+   With `--out DIR` the images go in that directory instead. In a
+   checkout `--out` is required, and the tool checks for it before it
+   builds anything. A failed build stops the run before any board is
    looked at.
 2. **Check every device** before the first is written. Each goes through
    the steps of [What a flash does](#what-a-flash-does) up to its
@@ -496,12 +498,13 @@ as `<config>-<device>.elf`. Without `--device` and with several devices,
 it is where every image is saved, as `<board>-<device>-<hash>.elf` with
 its `.key`, and flashed from.
 
-A Ctrl-C while a check runs a tool, such as reading the chip ID through
-a probe, fails that check, and no device is written. One during a write
-stops the run before the next device is touched. One while no tool runs,
-between two devices or at a question, ends the process at once, without
-the summary of written and unstarted devices; the line that reports each
-device written has already been printed.
+What a Ctrl-C does depends on when you press it:
+
+| Ctrl-C | what happens |
+|---|---|
+| while a check runs a tool, such as reading the chip ID through a probe | That check fails, and no device is written. |
+| during a write | The run stops before the next device is touched. |
+| while no tool runs, between two devices or at a question | The process ends at once, without the summary of written and unstarted devices. Each device written has already been reported on its own line. |
 
 ## First flash from other firmware
 
@@ -677,31 +680,10 @@ bootloader offset, which `--dry-run` shows on the image's `word:` line.
 Then flash it once with `--force-firmware-change`. From then on the
 check runs without the flag.
 
-The comparison needs a running image that answers. `--dead-board` does
-not skip it: a board that answers is compared, and refused, as without
-the flag. The comparison does not happen when:
-
-* you give `--dead-board` and the board does not answer on its link, or
-  the tool does not look for it on its link at all: `debug-run` of a CAN
-  board, or an image without a device id and no `--port`;
-* the board is already waiting in its bootloader: Katapult over USB with
-  `--port`, Katapult over CAN with `--katapult-uuid`, the RP2040 with
-  `--usb-path` or `--uf2-dir`.
-
-Something still checks the image in those cases. Katapult reports the
-chip family and where the application starts, and the tool refuses an
-image for another family or another bootloader offset before writing.
-The RP2040 ROM takes only RP2040 images, which always start at the
-beginning of flash. A debug probe checks only the chip. In the
-`--dead-board` cases above nothing checks the bootloader offset, so an
-image built for `bootloader "none"` and written by a probe to a board with
-Katapult overwrites Katapult. Check the `--dry-run` output, its `word:`
-line and the application start, before such a flash.
-
-A flash size or bootloader offset that none of the known boards uses
-shares one "other" code in the hash with every other such value. Two
-images that differ only there differ only in the config hash, so the
-change gives a note, not a refusal.
+The comparison needs a running image that answers. A board that does
+not answer, or one already waiting in its bootloader, is not compared;
+[When the board cannot be compared](#when-the-board-cannot-be-compared)
+says what checks the image then.
 
 The device id is not part of the build hash. Two devices with the same
 board, link and options have the same hash, so the image of one passes
@@ -736,6 +718,35 @@ checked this way, and the flash says so in a notice. Without an image id
 the other-schema case above is a failure, because the tool cannot tell
 the image written from other code. A prebuilt image given with `--elf`
 whose image id cannot be read is refused.
+
+### When the board cannot be compared
+
+`--dead-board` does not skip the comparison: a board that answers is
+compared, and refused, as without the flag. The comparison does not
+happen when:
+
+* you give `--dead-board` and the board does not answer on its link, or
+  the tool does not look for it on its link at all: `debug-run` of a CAN
+  board, or an image without a device id and no `--port`;
+* the board is already waiting in its bootloader: Katapult over USB with
+  `--port`, Katapult over CAN with `--katapult-uuid`, the RP2040 with
+  `--usb-path` or `--uf2-dir`.
+
+Something still checks the image in those cases. Katapult reports the
+chip family and where the application starts, and the tool refuses an
+image for another family or another bootloader offset before writing.
+The RP2040 ROM takes only RP2040 images, which always start at the
+beginning of flash. A debug probe checks only the chip. In the
+`--dead-board` cases above nothing checks the bootloader offset, so an
+image built for `bootloader "none"` and written by a probe to a board with
+Katapult overwrites Katapult. Check the `--dry-run` output, its `word:`
+line and the application start, before such a flash.
+
+The comparison is also blind to one difference. A flash size or
+bootloader offset that none of the known boards uses shares one "other"
+code in the hash with every other such value. Two images that differ
+only there differ only in the config hash, so the change gives a note,
+not a refusal.
 
 ## Flashing a prebuilt image
 
@@ -772,18 +783,33 @@ not go with `--out` or `--force-rebuild`.
 ## Saved images in a release package
 
 `ks-fw` in a release package keeps every image it builds, by `build`,
-`flash` or `debug-run`, in the [data directory](01-getting-started.md#the-data-directory)
-(`~/.local/share/kiseki` unless you moved it). The images go in
-`firmware-builds/<YYYYMMDD>-<release id>/`, named
-`<board>-<device>-<build hash>.elf`, with a `.uf2` for an RP2040.
+`flash` or `debug-run`, in `firmware-builds/` in the
+[data directory](01-getting-started.md#the-data-directory). A later
+`flash` or `debug-run` of exactly the same build uses the saved image
+instead of building it again. `--force-rebuild` always builds, and
+replaces the saved image.
+
+When the tool uses a saved image it says so, then flashes it as `--elf`
+would, identity check included, without running cargo:
+
+```text
+using saved image firmware-builds/... (built with rustc ... on ...)
+```
+
+A checkout (`cargo fw`) saves nothing and builds every time. The rest of
+this section is reference.
+
+**Where they are.** The data directory is `~/.local/share/kiseki` unless
+you moved it. The images go in `firmware-builds/<YYYYMMDD>-<release id>/`,
+named `<board>-<device>-<build hash>.elf`, with a `.uf2` for an RP2040.
 `YYYYMMDD` is the date the release package was built and the release id
 is the `id` line of its `RELEASE` file, so the directories sort by age
 and a newer release starts a new one. Cargo's own build output goes to
 `fw-target/` in the same data directory, unless `CARGO_TARGET_DIR` or
 cargo's `build.target-dir` names another.
 
-Beside each image is a `.key` file that records everything that went
-into the build:
+**The key.** Beside each image is a `.key` file that records everything
+that went into the build:
 
 * the firmware source id, which `ks-fw source-id` prints: a hash of
   `fw/`, the crates it uses and the root `Cargo.toml`;
@@ -794,32 +820,15 @@ into the build:
 The compiler and the computer that built the image are recorded too, but
 not compared.
 
-`ks-fw flash` and `ks-fw debug-run` look there first. When a saved
-image's key is exactly this build's, and the image is the one the key
-names, the tool says
-`using saved image firmware-builds/... (built with rustc ... on ...)`
-and flashes it as `--elf` would, identity check included, without
-running cargo. `--out DIR` copies the saved image there.
-
-Otherwise the tool builds the image, saves it over the old one and
-flashes it. A saved image that does not match is named in a warning with
-the reason, and rebuilt: another device id or `--set`, an edited board
-file or firmware source, a damaged file, or a key written by an older
-`ks-fw`. When the build succeeds but saving fails, because the data
-directory is read-only, the tool warns and flashes anyway.
-
-`--force-rebuild` always builds, and replaces the saved image.
-`--dry-run` says whether the tool would use a saved image or build. A
-checkout (`cargo fw`) saves nothing and builds every time.
-
-`build` and `flash` without `--device` save every device's image in the
-same way, in `--out DIR` instead when it is given. `flash` with `--out`
-then builds every image; it does not look in `--out` for saved ones.
-
-Removing a directory under `firmware-builds/`, or all of
-`firmware-builds/`, is always safe: the next flash builds the image
-again. Only the current release's directory is used, so the older ones,
-with the lower dates, can go.
+**When a saved image is used.** Only when its key is exactly this
+build's, and the image is the one the key names. Otherwise the tool
+builds the image, saves it over the old one and flashes it. A saved
+image that does not match is named in a warning with the reason: another
+device id or `--set`, an edited board file or firmware source, a damaged
+file, or a key written by an older `ks-fw`. When the build succeeds but
+saving fails, because the data directory is read-only, the tool warns
+and flashes anyway. `--dry-run` says whether the tool would use a saved
+image or build.
 
 Editing the package's own `fw/` sources, or the crates under `crates/`,
 changes the firmware source id, so the saved images no longer match and
@@ -827,11 +836,22 @@ are rebuilt. Installing another Rust version does not: an image of the
 same source and options is used as it is. `--force-rebuild` builds it
 with the new compiler.
 
-A printer whose computer has no Rust flashes saved images only. When an
-image is missing, or no longer matches the config, and there is no
-`cargo`, `flash` refuses before touching anything. It names the device
-and why its saved image does not fit, and says how to build the image on
-another machine.
+**`--out`.** With one device, `--out DIR` copies the saved image there.
+`build` and `flash` without `--device` save every device's image in
+`--out DIR` instead of `firmware-builds/` when it is given. `flash` with
+`--out` then builds every image; it does not look in `--out` for saved
+ones.
+
+**Cleaning up.** Removing a directory under `firmware-builds/`, or all
+of `firmware-builds/`, is always safe: the next flash builds the image
+again. Only the current release's directory is used, so the older ones,
+with the lower dates, can go.
+
+**Without Rust.** A printer whose computer has no Rust flashes saved
+images only. When an image is missing, or no longer matches the config,
+and there is no `cargo`, `flash` refuses before touching anything. It
+names the device and why its saved image does not fit, and says how to
+build the image on another machine.
 
 ## Building on another machine
 
@@ -984,9 +1004,8 @@ sent; without it, nothing is written on the desktop.
   port that needs no password, loopback without `--require-token`,
   takes the command without one.
 * When the daemon refuses, the command says why. `401` means a missing
-  or wrong password or token, and the message says how to get one;
-  `503` means the daemon is shutting down. The other answers are listed
-  in [The daemon's firmware paths](#the-daemons-firmware-paths).
+  or wrong password or token, and the message says how to get one.
+  `503` means the daemon is shutting down.
 
 Anyone who may use the daemon's API may store an image in
 `firmware-builds/`. An upload flashes nothing, and the next `ks-fw flash`
@@ -994,43 +1013,10 @@ at the printer uses an image only when its key matches the config
 exactly. `flash` shows the token that uploaded it, as
 `daemon token NAME from ADDRESS`, or `daemon token (password) ...`.
 
-#### The daemon's firmware paths
-
-| path | what |
-|---|---|
-| `GET /api/firmware/request` | the request zip of the daemon's config file, as it is on disk now, not the config the daemon has loaded |
-| `PUT /api/firmware/images` | an images zip as the body, with a `Content-Length` or chunked, at most 128 MiB; stored as `ks-fw import` stores it |
-
-Both take the same token or password as the rest of the API: none on
-loopback without `--require-token`, and none at all with
-`--disable-web-auth`. The daemon runs its package's own `ks-fw` for both,
-with `KISEKI_DATA` set to its data directory, so the images land where
-`ks-fw flash` with the same data directory finds them.
-
-The upload answers:
-
-| status | meaning |
-|---|---|
-| `200` | every image was stored: `{"stored": [...], "refused": [], "tool": {"exit": 0, "stderr": ""}}` |
-| `422` | some image was refused; the others are stored. The body has the same shape |
-| `400` | `ks-fw import` refused the zip whole; the body gives its exit status and standard error |
-| `413` | the body passed 128 MiB, counted on the bytes received |
-| `429` | another upload or request is being served; one at a time |
-| `504` | `ks-fw` ran longer than 60 s and was stopped |
-| `404` | code `unavailable`: the daemon does not run from a release package |
-
-An upload is staged in `state/<printer>/firmware-upload/` in the data
-directory and removed once `ks-fw` is done with it. Anything left there
-is removed when the daemon starts.
-
-By hand, the same with `curl`, where `$TOKEN` is a token or the
-password's hash ([Access](06-running-kiseki.md#access)):
-
-```sh
-curl -H "Authorization: Bearer $TOKEN" -o req.zip http://printer:8780/api/firmware/request
-ks-fw build req.zip --out images.zip
-curl -H "Authorization: Bearer $TOKEN" -T images.zip http://printer:8780/api/firmware/images
-```
+The daemon serves this on two HTTP paths, which take the same password
+or token as the rest of the API. They, and the answers they give, are
+described in [`fw/README.md`](../../fw/README.md) for anyone who wants to
+script them with `curl`.
 
 ## Installing Katapult
 

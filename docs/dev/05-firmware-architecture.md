@@ -285,6 +285,12 @@ interrupt sees the supervisor's beat frozen for 300 ms
 (`SUPERVISOR_STALL_MS`). It raises `SupervisorLost` and turns the heaters
 off and disarms them.
 
+Each side checks the other every 50 ms (the supervisor's period, and
+`BEAT_CHECK_TICKS` in `kiseki-fw-stm32` `motion.rs`). A stall is
+therefore acted on between 100 and 150 ms after the motion interrupt
+stops, and between 300 and 350 ms after the supervisor stops. The user
+guide gives the later figures.
+
 **No watchdog, no heating.** Without the IWDG, fw-core refuses every
 heater configuration with `NoWatchdog`, unless the image was built with
 the option `heat-without-watchdog` (fw-core `thermal.rs`, `build.rs`).

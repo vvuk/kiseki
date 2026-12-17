@@ -263,7 +263,7 @@ EOF
 }
 
 # What a firmware build on this computer needs
-# (docs/user/01-getting-started.md, "To build firmware on the printer's
+# (docs/user/01-getting-started.md, "Building firmware on the printer's
 # computer").
 RUST_MIN=1.95
 RUST_TARGETS="thumbv6m-none-eabi thumbv7em-none-eabihf thumbv7m-none-eabi"

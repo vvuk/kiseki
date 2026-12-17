@@ -32,7 +32,8 @@ others, and they share one G-code interpreter: `G90` and `G91`, the feed
 rate and the E position are the same for every client.
 
 The daemon listens on a Unix socket, which only its own user can open,
-and on a TCP port, by default `127.0.0.1:8780`. `ks` uses the socket. The
+and on a TCP port, by default port 8780 on every address of the
+computer. `ks` uses the socket. The
 web interface uses the TCP port, and so do `ks upload` and `ks monitor`.
 [Access](#access) explains who may connect.
 
@@ -98,8 +99,8 @@ it. `M999` does not clear it, so a G-code file cannot undo a stop. You can
 send it from every client:
 
 * `ks estop`, on the computer that runs the daemon;
-* the **STOP** button of the web interface
-  ([The emergency stop](07-web-interface.md#the-emergency-stop));
+* the **EMERGENCY STOP** button of the web interface, **STOP** on a
+  phone ([The emergency stop](07-web-interface.md#the-emergency-stop));
 * Ctrl-\ pressed twice in `ks-tui`
   ([The terminal interface](08-terminal-interface.md));
 * the signal SIGUSR1 to `ks-printer`, which works even when no client
@@ -133,10 +134,17 @@ sim: virtual time, paced at 1x real time
 Printer `ender3-skr-mini-test-fixture`
 Print files in /home/you/.local/share/kiseki/files
       api: /run/user/1000/kiseki.sock (mode 0600)
-      api: ws://127.0.0.1:8780/api/ws
-telemetry: http://127.0.0.1:8780/#/monitor
-  web app: http://127.0.0.1:8780/
+      api: ws://0.0.0.0:8780/api/ws
+telemetry: http://0.0.0.0:8780/#/monitor
+  web app: http://0.0.0.0:8780/
+API token or password required on 0.0.0.0:8780: 0 token(s) in /home/you/.local/share/kiseki/state/ender3-skr-mini-test-fixture/tokens, password on (no TLS: keep it on a trusted network)
+the default password "kiseki" opens 0.0.0.0:8780: set your own with `machine { password "..." }` in the printer config
 ```
+
+`0.0.0.0` means every address of the computer. Open
+`http://<printer-host>:8780/` from any computer on the network, or
+`http://127.0.0.1:8780/` on the printer's computer itself, and enter the
+password ([Access](#access)).
 
 Warnings about the config come first, each as `file:line:col: warning:
 ...`. Notices follow the addresses: whether a login is needed, and that
@@ -292,14 +300,19 @@ without spaces.
 Events from the printer, such as state changes, warnings, faults and
 progress, are printed as they arrive, above the line you are typing.
 
-While a line runs, Ctrl-C sends `abort`. These commands take effect at
-once, even while another line runs: `estop`, `abort`, `skip-dwell`,
-`clear-queue`, `pause`, `resume`, `cancel`, `heater set`, `heater off`,
-`fan set`, `speed` and `flow`. Other lines wait their turn. The heater,
-fan, speed and flow commands wait for their answer. It comes at once
-while a macro or a print runs, but not during homing or probing: then it
-comes when that operation ends, and the command shows nothing until
-then. `estop` and `abort` are never held.
+While a line runs, Ctrl-C sends `abort`. You can go on typing, and what
+you type next is handled as follows:
+
+| command | while another line runs |
+|---|---|
+| `estop`, `abort` | Sent at once, and never held. |
+| `skip-dwell`, `clear-queue`, `pause`, `resume`, `cancel` | Sent at once. |
+| `heater set`, `heater off`, `fan set`, `speed`, `flow` | Sent at once, and the console waits for the answer. |
+| anything else, G-code included | Waits until the running line has ended. |
+
+The heater, fan, speed and flow commands act at once while a macro or a
+print runs. During homing or probing they are held until that operation
+ends, and the command shows nothing until then.
 
 The console also reads from a pipe or a file. It then runs the lines in
 order, prints no prompt, and stops at the first failure with exit code 1:
@@ -338,9 +351,13 @@ with `ks upload`, the web interface, any HTTP client, or `cp`:
 
 ```sh
 ks upload data/test-data/small-print.gcode
-curl -T data/test-data/small-print.gcode http://127.0.0.1:8780/api/files/small-print.gcode
+TOKEN=$(printf '%s' "kiseki-password:kiseki" | sha256sum | cut -d' ' -f1)   # the password's hash
+curl -H "Authorization: Bearer $TOKEN" -T data/test-data/small-print.gcode http://127.0.0.1:8780/api/files/small-print.gcode
 ks print small-print.gcode
 ```
+
+`curl` must log in like any other client on a port that needs one; the
+example uses the default password ([Access](#access)).
 
 `ks print` follows the job and shows its progress. Interrupting `ks`
 leaves the job running; `--no-wait` returns as soon as the job starts.
@@ -532,58 +549,55 @@ file, then `ks reload`.
 ## Access
 
 Anyone who can talk to the daemon can move the printer and heat it. This
-section says who can.
+section says who can. It starts with the three usual arrangements: the
+printer used from any computer on your network, which is the default,
+from its own computer only, and from scripts. The rules behind them
+follow in [Access in detail](#access-in-detail).
+
+The daemon has two doors:
 
 * **The Unix socket** can be opened only by the user that runs the
   daemon. `ks` uses it, and it never asks for a login.
-* **The TCP port** listens on loopback, `127.0.0.1:8780`, by default.
-  Any user of the same computer can open it and control the printer. On a
-  shared computer, start the daemon with `--no-listen`, which opens no TCP
-  port; there is then no web interface and no monitor.
+* **The TCP port** serves the web interface, the monitor and the API. By
+  default it listens on port 8780 of every address of the computer,
+  `0.0.0.0:8780`.
 
-A web page may connect only if it was loaded from the address and port
-the browser used to reach the daemon, such as `http://127.0.0.1:8780` or
-`http://192.168.1.5:8780`. On loopback, `localhost`, `127.0.0.1` and
-`[::1]` all count. Any other page needs its origin named with
-`--allow-origin`: a host name such as `http://printer.local:8780`, or a
-forwarded port. A token or a password does not lift this rule. Without
-it, any web page open in a browser on the same computer could drive the
-printer through the loopback port.
+### On your network
 
-### On the network: the password and API tokens
+This is how the daemon starts unless you tell it otherwise. The printer
+is on the network, and every request on the TCP port needs the password
+or an API token. To use it:
 
-`--listen` with an address that is not loopback, such as `0.0.0.0:8780`
-or a LAN address, puts the printer on the network. There, every request
-under `/api/` and `/monitor/` needs the password or an API token: the
-WebSocket, uploads and the monitor's feed. Only the login paths are open.
-Without a login the daemon answers `401` and nothing else: no connection,
-no upload, no state, and no emergency stop. The files of the web pages
-hold no printer data and are served to anyone, so that a browser can show
-the login form.
+1. **Set a password** in the printer config. Until you do, the password
+   is `kiseki`, which anyone can guess.
 
-The daemon prints what it requires when it starts:
+   ```kdl
+   machine {
+       password "my own password"     // default "kiseki"
+   }
+   ```
+
+2. **Open the printer in a browser**, at `http://<printer>:8780/` from
+   any computer on the network, or at `http://127.0.0.1:8780/` on the
+   printer's computer itself. A host name such as
+   `http://printer.local:8780/` works too. Enter the password in the
+   login form and choose **Connect**. The browser stays logged in for a
+   year, or until you choose **Log out**. While the login form is shown,
+   the page cannot stop the printer: use the power switch, or `ks estop`
+   on the printer's computer.
+
+The daemon says what it requires when it starts:
 
 ```text
 API token or password required on 0.0.0.0:8780: 1 token(s) in /home/you/.local/share/kiseki/state/printer/tokens, password on (no TLS: keep it on a trusted network)
 ```
 
-**The password** is set in the printer config, and is `kiseki` until you
-set your own:
-
-```kdl
-machine {
-    password "my own password"     // default "kiseki"
-    // password #false             // no password: API tokens only
-}
-```
-
-A password may not be empty, may not start or end with white space, and
-may not be 64 hex characters, which is the shape of a token: clients
-would send it unhashed. The password follows the config. `ks reload`,
-SIGHUP and the API's `config.reload` apply a new one, and a changed or
-removed password closes every connection that was opened with the old
-one. A reload of a config that does not load keeps the password in
-force.
+Every request under `/api/` and `/monitor/` needs the password or a
+token: the WebSocket, uploads and the monitor's feed. Only the login
+paths are open. Without a login the daemon answers `401` and nothing
+else: no connection, no upload, no state, and no emergency stop. The
+files of the web pages hold no printer data and are served to anyone, so
+that a browser can show the login form.
 
 While the default password is in force on a port that needs a login, the
 daemon warns on its standard error and in the event log, and again
@@ -606,41 +620,77 @@ the default password "kiseki" opens 0.0.0.0:8780: set your own with `machine { p
 > the printer config did not load, so the default password "kiseki" opens 0.0.0.0:8780 (a password the config sets, or `password #false`, takes effect only once it loads): fix the config and reload
 > ```
 
-A daemon that has run on the network with tokens only, and whose config
-sets no password, accepts `kiseki` too, until you set your own password
-or `password #false`.
+A web page from any address may connect once it has logged in: the
+password or token is all that protects the printer. The browser's login
+cookie is `SameSite=Strict`, so a page of another site cannot use a
+login your browser already has. It can still log in by itself if it
+knows the password. A malicious site opened in a browser on your network
+can reach the printer through that browser, by a trick called *DNS
+rebinding*, and with the default password `kiseki` it can control the
+printer. Set your own password.
 
-With `password #false` and no token, the daemon refuses to start on a
-network address:
+The cookie does not tell ports apart either. Another web service on the
+printer's computer, such as `http://<printer>:8000`, counts as the same
+site, and a page it serves can use the login of a browser that has one.
+If the printer's computer serves web pages you do not trust, restrict
+the daemon with `--allow-origin ORIGIN`, which you can repeat. Only those
+origins and the printer's own addresses may connect then, login or not.
 
-```text
-ks-printer: --listen 0.0.0.0:8780: an API token is required here: no API tokens and the password is off (`machine { password #false }`): create a token with `ks-printer token add --config CONFIG NAME`, or set a password (.../tokens)
+The daemon is meant for a trusted home or workshop network. A login stops
+accidents and casual access: a page or a script aimed at the wrong
+printer, or someone else on the network opening the printer's address.
+The default password `kiseki` stops only the first of these, so set your
+own.
+
+> **Warning:** there is no TLS. The token, the password's hash and
+> everything else travel in clear text, so anyone who can watch the
+> network traffic can read them and use them. The hash does not protect
+> the password either: it is a single unsalted SHA-256, so a password
+> taken from the traffic is found by trying likely passwords at great
+> speed. Never use a password here that you use anywhere else. Where that
+> matters, keep the daemon on its own computer, as the next section
+> shows, and reach it through `ssh -L 8780:127.0.0.1:8780 printer-host`,
+> or through a TLS reverse proxy on the printer's computer with
+> `--require-token`.
+
+### On this computer only
+
+To keep the printer off the network, start the daemon with
+`--listen 127.0.0.1`. For the service, add it to the `ExecStart` line of
+`~/.config/systemd/user/kiseki.service`, then run
+`systemctl --user daemon-reload` and `systemctl --user restart kiseki`.
+The installer never rewrites an existing unit, so the change stays.
+
+The port then listens on loopback only, and needs no login. `ks` works
+through the socket as always, and a browser on the same computer opens
+`http://127.0.0.1:8780/` directly. To use the printer from another
+computer, forward the port:
+
+```sh
+ssh -L 8780:127.0.0.1:8780 <printer-host>    # then open http://127.0.0.1:8780/ there
 ```
 
-**The password never travels as typed.** Every client (the web page,
-`ks`, `ks-fw`, `ks-moonraker`) sends instead the lowercase hex of
-SHA-256(`kiseki-password:` + password). That is 64 hex characters, the
-shape of a token, and the daemon accepts it as one more token, named
-`(password)`. A client takes what you enter as a token when it is exactly
-64 hex characters, in either case, and as the password otherwise. Spaces,
-tabs and line breaks around it are dropped; other characters, Unicode
-spaces included, are part of the password.
+Any user of the same computer can open the loopback port, and so control
+the printer. On a computer that others use too, start the daemon with
+`--no-listen` instead, which opens no TCP port at all. There is then no
+web interface and no monitor, and `ks` still works through the socket.
 
-**Wrong guesses are slowed down.** After 10 wrong tokens or passwords in
-quick succession, counted together from every address, the daemon
-answers each further wrong one only after about a second, so a password
-cannot be guessed quickly over the network. A right one is never slowed.
-While 8 wrong attempts are waiting for their answer, any further request
-that carries a token or password gets `429 Too Many Requests` at once,
-without being checked. That includes a right one, so a guessing attack in
-progress can keep you out for a while. The Unix socket and connections
-already open are not affected. After about 10 s without wrong attempts,
-everything is answered at once again. A request without any token or
-password is never slowed.
+Without a login, only the web origin a page needs to reach the printer
+protects it: a page may connect only if it was loaded from the address
+and port the browser used to reach the daemon, such as
+`http://127.0.0.1:8780`. `localhost`, `127.0.0.1` and `[::1]` all count.
+Any other page needs its origin named with `--allow-origin`, such as the
+web interface's development server, `http://localhost:5173`. Without
+this rule, any web page open in a browser on the same computer could
+drive the printer through the loopback port.
 
-**API tokens** are for a device or a person that you may want to shut out
-alone; the password opens the printer to everyone who knows it. Make one
-token per device or person:
+### From a script or another program
+
+A program that is not a browser can use the password too, but an *API
+token* is better. A token belongs to one device or person, and you can
+shut that one out alone; the password opens the printer to everyone who
+knows it. Make one token per device or person, on the printer's
+computer:
 
 ```sh
 ks-printer token add --config printer.kdl laptop    # prints the token, once
@@ -649,93 +699,134 @@ ks-printer token remove --config printer.kdl laptop
 ```
 
 `token add` shows the token only once. If you lose it, remove it and add
-a new one. A name is 1 to 64 of `A-Z a-z 0-9 . _ -`, and may not look
-like a token. A name that already exists is refused.
+a new one. A running daemon notices a new or removed token within a
+second. Removing a token closes every connection that was opened with
+it, and the browsers that hold it show the login form again.
+
+`ks` uses the Unix socket for every command but `upload` and `monitor`,
+which use the TCP port. Both take `--token TOKEN|PASSWORD`, or read the
+environment variable `KISEKI_TOKEN` when `--token` is not given. So do
+`ks-fw build --printer`, and `ks-moonraker` with `--daemon-token`:
+
+```sh
+read -rs KISEKI_TOKEN && export KISEKI_TOKEN    # type it; it is not shown
+ks upload part.gcode --http printer:8780
+ks monitor --url printer:8780
+```
+
+Other users of the computer can see a flag in the process list, but not
+`KISEKI_TOKEN`, so prefer the variable. `--token` wins over the variable,
+and an empty `--token ""` sends nothing even when `KISEKI_TOKEN` is set.
+With neither, `ks upload`, `ks monitor` and `ks-moonraker` send the
+default password `kiseki`, so they work on the printer's computer with a
+daemon that still has it.
+
+Any other HTTP client sends `Authorization: Bearer TOKEN` with every
+request, the WebSocket handshake included. To use the password instead,
+send its hash as TOKEN, as described under
+[The password](#the-password):
+
+```sh
+TOKEN=$(printf '%s' "kiseki-password:my own password" | sha256sum | cut -d' ' -f1)
+curl -H "Authorization: Bearer $TOKEN" -T part.gcode http://printer:8780/api/files/part.gcode
+```
+
+### Access in detail
+
+#### The password
+
+A password may not be empty, may not start or end with white space, and
+may not be 64 hex characters, which is the shape of a token: clients
+would send it unhashed.
+
+The password follows the config. `ks reload`, SIGHUP and the API's
+`config.reload` apply a new one, and a changed or removed password closes
+every connection that was opened with the old one. A reload of a config
+that does not load keeps the password in force.
+
+`password #false` turns the password off, leaving API tokens only. With
+no token either, the daemon refuses to start on a network address, the
+default one included:
+
+```text
+ks-printer: listen on 0.0.0.0:8780: an API token or password is required here: no API tokens in .../tokens and the password is off (`machine { password #false }`): create a token with `ks-printer token add --config CONFIG NAME`, or set a password, or listen on this machine only with --listen 127.0.0.1
+```
+
+A config that sets no password at all gets the default, even on a daemon
+that has so far been used with tokens only. It accepts `kiseki` until you
+set your own password or `password #false`.
+
+The password never travels as typed. Every client (the web page, `ks`,
+`ks-fw`, `ks-moonraker`) sends instead the lowercase hex of
+SHA-256(`kiseki-password:` + password). That is 64 hex characters, the
+shape of a token, and the daemon accepts it as one more token, named
+`(password)`. A client takes what you enter as a token when it is exactly
+64 hex characters, in either case, and as the password otherwise. Spaces,
+tabs and line breaks around it are dropped. Other characters, Unicode
+spaces included, are part of the password.
+
+#### Wrong guesses
+
+After 10 wrong tokens or passwords in quick succession, counted together
+from every address, the daemon answers each further wrong one only after
+about a second, so a password cannot be guessed quickly over the network.
+A right one is never slowed, and neither is a request that carries no
+token or password.
+
+While 8 wrong attempts are waiting for their answer, any further request
+that carries a token or password gets `429 Too Many Requests` at once,
+without being checked. That includes a right one, so a guessing attack in
+progress can keep you out for a while. The Unix socket and connections
+already open are not affected. After about 10 s without wrong attempts,
+everything is answered at once again.
+
+#### The token file
 
 The tokens are kept in `state/<printer>/tokens` in the
 [data directory](01-getting-started.md#the-data-directory), where
-`<printer>` is the config file's name.
-The file has one `NAME TOKEN` per line, and blank lines and lines
-starting with `#` are ignored. Its mode is 0600. The `token` commands
-work whether or not the daemon runs, and take a lock, so two of them at
-the same moment cannot lose a token.
+`<printer>` is the config file's name. The file has one `NAME TOKEN` per
+line. Blank lines and lines starting with `#` are ignored. Its mode is
+0600.
 
-* A file that the group or others may access is refused, and then no
-  token works until you run `chmod 600` on it.
-* A file that no longer parses, an editor half-way through writing it
-  for example, keeps the tokens last read. Only a wrong mode stops every
-  token.
-* A token is exactly 64 hex characters, what `token add` prints. A line
-  that holds anything else is refused, and the message names the line but
-  never the token.
+A name is 1 to 64 of `A-Z a-z 0-9 . _ -`, and may not look like a token.
+A name that already exists is refused. A token is exactly 64 hex
+characters, what `token add` prints.
 
-A running daemon reads the file again within a second of a change, and
-at SIGHUP. A new token works at once. Removing a token closes every
-connection that was opened with it, and the browsers that hold it show
-the login form again.
+The `token` commands work whether or not the daemon runs. They take a
+lock, so two of them at the same moment cannot lose a token. A running
+daemon reads the file again within a second of a change, and at SIGHUP.
+When the file is wrong:
 
-**Using the password or a token.**
+| the file | what happens |
+|---|---|
+| the group or others may access it | Refused. No token works until you run `chmod 600` on it. |
+| it no longer parses, as when an editor is half-way through writing it | The tokens last read stay in force. |
+| a line holds something other than a name and a token | Refused. The message names the line but never the token. |
 
-* **A browser** opens `http://<printer>:8780/`, gets the login form, and
-  takes the password or a pasted token. The page hashes a password before
-  it sends it. The browser keeps the result as a cookie and sends it with
-  every request; the page itself never holds it. The cookie is
-  `HttpOnly` and `SameSite=Strict`, lasts a year, and has the port in its
-  name, so that two daemons on one host do not log each other out. **Log
-  out** forgets it in that browser only. While the login form is shown,
-  the page cannot stop the printer.
-* **Other HTTP clients** send `Authorization: Bearer TOKEN` with every
-  request, the WebSocket handshake included. For the password, TOKEN is
-  its hash:
+#### The browser's login
 
-  ```sh
-  TOKEN=$(printf '%s' "kiseki-password:my own password" | sha256sum | cut -d' ' -f1)
-  curl -H "Authorization: Bearer $TOKEN" -T part.gcode http://printer:8780/api/files/part.gcode
-  ```
+The page hashes a password before it sends it. The browser keeps the
+result as a cookie and sends it with every request; the page itself never
+holds it. The cookie is `HttpOnly` and `SameSite=Strict`, lasts a year,
+and has the port in its name, so that two daemons on one host do not log
+each other out. **Log out** forgets it in that browser only.
 
-* **`ks`** uses the Unix socket for every command but `upload` and
-  `monitor`, which use the TCP port. Both take `--token TOKEN|PASSWORD`,
-  or read the environment variable `KISEKI_TOKEN` when `--token` is not
-  given. So do `ks-fw build --printer`, and `ks-moonraker` with
-  `--daemon-token`. A password is hashed before it is sent:
+#### Two options that change the rules
 
-  ```sh
-  read -rs KISEKI_TOKEN && export KISEKI_TOKEN    # type it; it is not shown
-  ks upload part.gcode --http printer:8780
-  ks monitor --url printer:8780
-  ```
+`--require-token` asks for the password or a token on a loopback port
+too, for a daemon behind a reverse proxy on the same host. Pages from
+every origin may then connect, as on any port that needs a login.
 
-  Other users of the computer can see a flag in the process list, but not
-  `KISEKI_TOKEN`, so prefer the variable. `--token` wins over the
-  variable, and an empty `--token ""` sends nothing even when
-  `KISEKI_TOKEN` is set.
+`--disable-web-auth` does the opposite: no request needs a login, on any
+address, and pages from any origin may connect, whatever `--allow-origin`
+says. Anyone who can reach the port controls the printer, and so could a
+page of another site opened in a browser on the same network. With this
+option the port stays on this computer, `127.0.0.1:8780`, unless you
+give `--listen`; `--listen 0.0.0.0` puts the unprotected printer on the
+network. The daemon prints a warning at start. Use it only on a network
+where every device and every browser is trusted.
 
-**Two options change the rules.** `--require-token` asks for the
-password or a token on a loopback port too, for a daemon behind a reverse
-proxy on the same host. `--disable-web-auth` does the opposite: no
-request needs a login, on any address, and pages from any origin may
-connect without `--allow-origin`. Anyone who can reach the port controls
-the printer, and so could a page of another site opened in a browser on
-the same network. It does not change where the daemon listens: add
-`--listen 0.0.0.0` to open the port on every interface. The daemon prints
-a warning at start. Use it only on a network where every device and every
-browser is trusted.
-
-**What the password and a token protect against.** The daemon is meant
-for a trusted home or workshop network. A login stops accidents and
-casual access: a page or a script aimed at the wrong printer, or someone
-else on the network opening the printer's address. The default password
-`kiseki` stops only the first of these; set your own.
-
-> **Warning:** there is no TLS. The token, the password's hash and
-> everything else travel in clear text, so anyone who can watch the
-> network traffic can read them and use them. The hash does not protect
-> the password either: it is a single unsalted SHA-256, so a password
-> taken from the traffic is found by trying likely passwords at great
-> speed. Never use a password here that you use anywhere else. Where that
-> matters, keep the daemon on loopback and reach it through `ssh -L
-> 8780:127.0.0.1:8780 printer-host`, or through a TLS reverse proxy on the
-> printer host with `--require-token`.
+#### What the log shows
 
 The event log notes each login (`token laptop logged in from
 192.168.1.30`, or `token (password) ...` for the password) and, at most
@@ -810,18 +901,19 @@ state:
 {"id":4,"result":{"output":[],"machine":"ready (motors enabled)"},"seq":431}
 ```
 
-**`heater.set_target`** acts at once, also while a console command, a
-macro or a job runs; it is not queued behind them. A target above
-`max-target` is refused. While a job prints or a command runs, taking the
-hotend from at or above its `min-extrude-temp` to below it is refused;
-end the command with `machine.abort`, or pause or cancel the job first.
-It waits only while homing, probing, Z tilt, a bed mesh or an eddy sweep
-runs. A raise still waiting then is answered `cancelled` when a
-`machine.abort`, `job.cancel` or `heater.off_all` is accepted, and any
-request still waiting is answered `cancelled` when an `estop`,
-`machine.recover`, `session.reconnect` or `config.reload` comes. A raise
-sent while a cancelled job is still ending is set, then turned off by the
-cancel.
+**`heater.set_target`** is not queued behind a running console command,
+macro or job. A target above `max-target` is refused. While a job prints
+or a command runs, taking the hotend from at or above its
+`min-extrude-temp` to below it is refused. End the command with
+`machine.abort`, or pause or cancel the job first. Otherwise:
+
+| when | what happens |
+|---|---|
+| nothing runs, or a console command, macro or job runs | The target is set at once. |
+| homing, probing, Z tilt, a bed mesh or an eddy sweep runs | The request waits until that ends. |
+| a waiting raise, when a `machine.abort`, `job.cancel` or `heater.off_all` is accepted | It is answered `cancelled`. |
+| any waiting request, when an `estop`, `machine.recover`, `session.reconnect` or `config.reload` comes | It is answered `cancelled`. |
+| a raise sent while a cancelled job is still ending | The target is set, then turned off by the cancel. |
 
 **`heater.off_all`** works only while the printer is idle: no job, nothing
 running, no eddy calibration session, not faulted. It is queued, so
@@ -836,10 +928,11 @@ the running job's objects with their outlines and the bed limits, and
 `current_object`, `excluded_objects` and `object_count`.
 
 A G-code file in the data directory downloads with `GET
-/api/files/NAME` on the TCP port, with a token where one is required:
+/api/files/NAME` on the TCP port, with a token or the password's hash
+where a login is required, as in [Printing](#printing):
 
 ```sh
-curl -OJ http://127.0.0.1:8780/api/files/benchy.gcode
+curl -H "Authorization: Bearer $TOKEN" -OJ http://127.0.0.1:8780/api/files/benchy.gcode
 ```
 
 The API is not stable yet (`"api":0`). Its message types are defined in
@@ -956,11 +1049,11 @@ the daemon's options, grouped.
 | `--board-dir DIR`, `--include-dir DIR` | Further directories to search for board files and included files, before the others ([Which printer config](#which-printer-config)). Repeatable. | none |
 | `--sim` | Simulate the config's boards. | real boards |
 | `--socket PATH` | The Unix socket for clients, mode 0600. Required when `XDG_RUNTIME_DIR` is not set. | `$XDG_RUNTIME_DIR/kiseki.sock` |
-| `--listen ADDR[:PORT]` | The address of the web pages, the WebSocket API, uploads and the monitor's feed. A bare IP address (`0.0.0.0`, `192.168.1.5`, `::`) uses port 8780. | `127.0.0.1:8780` |
+| `--listen ADDR[:PORT]` | The address of the web pages, the WebSocket API, uploads and the monitor's feed. A bare IP address (`0.0.0.0`, `192.168.1.5`, `::`) uses port 8780. `--listen 127.0.0.1` keeps the port on this computer. | `0.0.0.0:8780`, every address; `127.0.0.1:8780` with `--disable-web-auth` |
 | `--no-listen` | Open no TCP port. Not with `--listen`. | |
-| `--allow-origin ORIGIN` | A further web origin that may connect ([Access](#access)). Repeatable. | none |
+| `--allow-origin ORIGIN` | On a port that needs a login: the only web origins that may connect, beside the printer's own addresses. On a loopback port without a login: a further origin that may connect. Repeatable ([Access](#access)). | every origin where a login is needed |
 | `--require-token` | Require the password or an API token on a loopback port too. | only off loopback |
-| `--disable-web-auth` | Require no login on any address, and allow pages from any origin. Does not change `--listen`. Not with `--require-token` or `--no-listen`. | off |
+| `--disable-web-auth` | Require no login on any address, and allow pages from any origin. The port then stays on this computer unless `--listen` says otherwise. Not with `--require-token` or `--no-listen`. | off |
 | `--static DIR` | The built web pages. | `web/dist`, if found |
 | `--no-telemetry` | No telemetry, and no feed for the web interface's Monitor tab. | telemetry on |
 | `--telemetry-history-mb N` | Memory for the monitor's history, in MB, 4 to 1024. Not with `--no-telemetry` or `--no-listen`. | 32 |

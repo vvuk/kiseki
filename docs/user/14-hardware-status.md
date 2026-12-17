@@ -54,7 +54,8 @@ Three notes on these boards:
 | CAN through a mainboard's CAN bridge | tested on the Sovol Zero |
 | CAN through another adapter | not tested |
 | flashing through Katapult over USB | tested |
-| flashing through Katapult over CAN | tested |
+| flashing through Katapult over CAN, a board already waiting in Katapult | tested |
+| flashing through Katapult over CAN, the reset into Katapult from a running Kiseki image | not tested |
 | moving a board that runs Klipper in one run | not tested |
 | flashing an RP2040 through its ROM bootloader | tested |
 | flashing with a debug probe | not tested |

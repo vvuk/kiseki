@@ -211,8 +211,8 @@ host, the link or the control algorithm does. The full argument is in
 | the control loop computes a wrong duty | the device's hot limit; the host refuses targets above `max-target` |
 | the sensor fails | the device's range, jump, stuck, stale and stalled-heating rules |
 | the firmware panics or faults | the panic and fault handlers force heater pins inactive; the watchdog resets |
-| the motion interrupt stops | the watchdog; the supervisor forces heater, output and driver pins safe after 100 ms |
-| the executor hangs | the watchdog; the motion interrupt turns heaters off after 300 ms |
+| the motion interrupt stops | the watchdog; the supervisor forces heater, output and driver pins safe 100 to 150 ms later (a 100 ms limit, checked every 50 ms) |
+| the executor hangs | the watchdog; the motion interrupt turns heaters off 300 to 350 ms later (a 300 ms limit, checked every 50 ms) |
 | the chip resets | pins are high impedance until the first instructions of `main` drive them inactive; heaters start unconfigured |
 | the image has no watchdog | fw-core refuses to configure any heater |
 

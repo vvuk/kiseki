@@ -29,6 +29,10 @@ skip the ones that do not apply:
 The ringing tower and the pressure-advance tower are test prints made by
 macros, and [Macros](12-macros.md) describes both.
 
+Of the procedures in this chapter, only the eddy probe calibration has
+been tested on a printer so far.
+[Hardware status](14-hardware-status.md) records the others.
+
 The procedures differ in where their result goes. The eddy probe
 calibration is saved by the printer, in the config's *saved data*: a file
 `<printer>.saved-data.kdl` beside the printer config, loaded after it, so
@@ -101,8 +105,6 @@ and leaves the heater off. A fault or an emergency stop ends it too.
 [`docs/thermal.md`](../thermal.md), "Calibration (model identification)",
 describes the fit.
 
-This has not yet been tested on a printer.
-
 ## Calibrating the eddy probe
 
 *What it is for.* An eddy probe measures the distance to the bed as a
@@ -151,6 +153,11 @@ another chip setting, the probe counts as not calibrated until you
 calibrate again, and the config check warns. A file
 `<printer>.eddy-probe.kdl` from an older version is no longer read.
 
+The probe has no temperature compensation. What it reads at a given
+height drifts as the coil and the bed warm up, so a probe calibrated
+cold reads differently over a hot bed. Calibrate with the bed at the
+temperature you print at, and home Z at that temperature too.
+
 *What it refuses.* While a session is open, X and Y moves, homing and
 prints are refused. `ks eddy abort` ends the session without saving.
 `eddy start` checks first that the saved data can be written, and refuses
@@ -173,8 +180,7 @@ later moves follow.
 
 Both need a Z probe, a switch or an eddy probe, and X, Y and Z homed. The
 config's `z-tilt` and `bed-mesh` nodes say where to probe
-([Printer configuration](03-printer-configuration.md)). Neither has yet
-been tested on a printer.
+([Printer configuration](03-printer-configuration.md)).
 
 ### Measuring one point
 
@@ -395,8 +401,6 @@ rings. With an accelerometer on the toolhead, Kiseki measures it: it
 shakes one axis through a range of frequencies for about a minute, reads
 the sensor, and suggests an `input-shaper` line for the config. Without a
 sensor, print the ringing tower instead ([Macros](12-macros.md)).
-
-This has not yet been tested on a printer.
 
 ### What you need
 

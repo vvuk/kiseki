@@ -360,7 +360,7 @@ thermal or protocol behaviour of its own.
 The API is one JSON message per line on a Unix socket (by default
 `$XDG_RUNTIME_DIR/kiseki.sock`, mode 0600), and one message per text
 frame on a WebSocket at `/api/ws` on the TCP port (by default
-`127.0.0.1:8780`). The same port serves the web app's files, uploads and
+`0.0.0.0:8780`, every address of the host). The same port serves the web app's files, uploads and
 the monitor feed.
 
 ```text
@@ -492,10 +492,10 @@ G-code offset; and excluding an object. A heater target below the
 extrusion minimum is refused while the job prints. Anything that moves,
 changes modal state or waits is refused.
 
-### Control page methods
+### Typed methods for the panels
 
-A few methods exist for the web app's control page and act outside
-every G-code stream. The design is in
+A few methods exist for the web app's panels, and for `ks`, and act
+outside every G-code stream. The design is in
 [`docs/proposals/explicit-actions-proposal.md`](../proposals/explicit-actions-proposal.md).
 
 **Output actions.** `heater.set_target` and `fan.set` are refused at the
@@ -505,12 +505,16 @@ but idle, printing or paused. The intake then checks the name and the
 range against the config and hands the action to the actions thread,
 together with the stop and recover counters as they are now. The actions
 thread calls `Machine::set_temperature_action` or `set_fan_action`.
-Under one hold of the machine lock, these check the limits, then whether
-a stop or recover has come since the intake took the action, then the
-machine's thermal state, then that no calibration drives the heater, and
-only then set the output. An action overtaken by an emergency stop is
-answered as dropped. While something runs, a target may not be taken
-from at or above the heater's extrusion minimum to below it.
+Under one hold of the machine lock, these check, in order:
+
+1. the limits;
+2. that no stop or recover has come since the intake took the action;
+3. the machine's thermal state;
+4. that no calibration drives the heater.
+
+Only then do they set the output. An action overtaken by an emergency
+stop is answered as dropped. While something runs, a target may not be
+taken from at or above the heater's extrusion minimum to below it.
 
 Each action writes a `console` entry (`fan.set part 0.50`) and, when it
 changed something, an `info` event.
@@ -621,7 +625,9 @@ closes the session.
 Code: `crates/kiseki-printer/src/auth.rs` (`Tokens`), `server.rs`.
 
 The Unix socket is protected by its file mode and never asks for a
-credential. The TCP port binds loopback unless `--listen` says otherwise.
+credential. The TCP port binds every address, `0.0.0.0:8780`, unless
+`--listen` says otherwise; with `--disable-web-auth` the default is
+loopback instead.
 
 On a port bound to an address that is not loopback, or with
 `--require-token`, every request under `/api/` and `/monitor/` needs a
@@ -633,19 +639,15 @@ check runs once per connection, so the messages of an open WebSocket,
 an `estop` among them, are not checked again. `--disable-web-auth` turns
 both the credential and the `Origin` rule off.
 
-A credential is one of two things:
-
-* An *API token*: 32 random bytes, hex-encoded, in the token file
-  `tokens` in the printer's state directory, one `NAME TOKEN` per line,
-  mode 0600. `ks-printer token add|list|remove` edits the file under a
-  lock, whether or not the daemon runs. A file that the group or others
-  may read is refused whole.
-* The *password*, set by `machine { password "..." }` in the printer
-  config, `kiseki` by default, off with `password #false`. Clients never
-  send it as typed. They send `kiseki_api::password_credential`, the
-  SHA-256 of a fixed prefix and the password, which has a token's shape;
-  the daemon checks it as one more token named `(password)`. While the
-  config has not loaded, the default password is in force.
+A credential is an *API token*, 32 random bytes in hex, from the token
+file `tokens` in the printer's state directory, which
+`ks-printer token add|list|remove` edits under a lock, or the *password* of the printer config's `machine`
+node. Clients never send the password as typed: they send
+`kiseki_api::password_credential`, a SHA-256 with a token's shape, which
+the daemon checks as one more token named `(password)`. While the config
+has not loaded, the default password is in force. The file format, the
+password's rules and the throttle's numbers are given once, in the user
+guide.
 
 `Tokens::check` compares in constant time against every token and the
 password's credential. The `api-tokens` thread reads the file again when
@@ -656,13 +658,23 @@ a daemon-wide throttle; a right one never is. With the password off and
 no token, the daemon refuses to start on an address that needs a
 credential.
 
-Independently of credentials, the WebSocket handshake and uploads refuse
-an `Origin` other than the address the connection reached, unless it was
-allowed with `--allow-origin`. Without that rule any web page open in a
-browser on the same machine could drive the printer through the loopback
-port.
+The `Origin` rule (`server::any_origin`, `origin_allowed`) depends on
+the port. A port that needs a credential allows every `Origin`, unless
+`--allow-origin` is given; then only those origins and the addresses the
+connection reached (`own_origins`) may connect. A port that needs none,
+loopback without `--require-token`, always refuses an `Origin` other
+than the address the connection reached or one named with
+`--allow-origin`: without that rule any web page open in a browser on
+the same machine could drive the printer through the loopback port.
+`--disable-web-auth` allows every origin.
 
-How a user sets this up is in "Access" in
+The open rule leaves two risks on a port with a credential. A page that
+reaches the daemon by DNS rebinding is same-origin with itself, and can
+log in with a password it knows. A page of another service on the same
+host is same-site, and can ride the browser's cookie. Both are accepted
+in [`docs/decisions.md`](../decisions.md).
+
+How a user sets this up, and the details above, are in "Access" in
 [Running Kiseki](../user/06-running-kiseki.md#access).
 
 ### Files, uploads and the job journal

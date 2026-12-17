@@ -14,9 +14,9 @@
 //   * `run-current` against the motor's rated current (and `max-current`
 //     to the rating): too high overheats motor and driver.
 //   * the probe (`eddy-probe "eddy"` below): every VERIFY there, then the
-//     calibration (docs/user/09-calibration.md, "Calibrating the eddy probe"). Without a
-//     saved calibration Z homing refuses. NOTHING of the probe path has
-//     run on hardware yet (docs/hardware-test-queue.md).
+//     calibration (docs/user/09-calibration.md, "Calibrating the eddy
+//     probe"). Without a saved calibration Z homing refuses.
+//     (Several tests count this file's lines: keep their number.)
 format-version 1
 
 device "main" board="btt-skr-mini-e3-v3.0" {

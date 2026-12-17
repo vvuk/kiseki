@@ -312,6 +312,7 @@ cargo test --release -p kiseki-host --test triggered_links \
 | firmware support code | `fw/kiseki-fw-support/src/`, unit tests in each module |
 | the virtual-time scheduler: sleeps, interleaving with perturbation, fail-fast worlds | `crates/kiseki-time/src/lib.rs` |
 | the API fixture the web front end's types are checked against (`KISEKI_UPDATE_FIXTURE=1` rewrites it) | `crates/kiseki-api/tests/fixture.rs` |
+| the installer, end to end against small fake release packages, with a fake `systemctl` and `rustup` and `HOME` in a scratch directory; run by hand, not by the checks | `scripts/test-install.sh` |
 
 In `kiseki-machine`, `kiseki-gcode` and `kiseki-printer` the test files
 are modules of one test binary, `integration`, so a nextest filter names

@@ -928,7 +928,7 @@ about 5 %. Roadmap: K-37.
 * The daemon's `heater.off_all` is `turn_off_heaters` run by the command
   queue in order, taken only while the printer is idle: a convenience, not
   a safety stop ([decisions](decisions.md) "Safety: heaters";
-  [`docs/dev/09-host.md`](dev/09-host.md), "Control page methods").
+  [`docs/dev/09-host.md`](dev/09-host.md), "Typed methods for the panels").
 * `wait_temperature_range(TemperatureSource, minimum, maximum, timeout)`
   and its nonblocking form `begin_temperature_range` /
   `poll_temperature_range`: a read-only wait for one source (a standalone

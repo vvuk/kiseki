@@ -185,16 +185,20 @@ enter Katapult, if the board has it, or use the chip's ROM bootloader.
   flashed with `ks-fw flash --elf`, or a saved image, is not checked
   again. The details are in [`fw/README.md`](../../fw/README.md).
 * **A failed fan.** Kiseki has no fan speed sensing.
-* **Access from the network.** On an address other than loopback, the
-  daemon's port needs the printer config's password or an API token for
+* **Access from the network.** The daemon's port listens on every
+  address of the printer's computer by default. On an address other than
+  loopback it needs the printer config's password or an API token for
   everything, the emergency stop included. The password is `kiseki`
   until you set your own, and the daemon warns while it is. With the
+  default password, a malicious web page opened in a browser on your
+  network can reach the printer and control it, so set your own. With the
   password turned off, the daemon refuses to start without a token.
   There is no encryption: the password, as a hash, and tokens cross the
   network in the clear. They keep out accidents and casual access on a
   network you trust, not someone who can watch the traffic.
   `ks-printer replay` has no authentication at all. Keep the port on
-  loopback where that matters ([Access](06-running-kiseki.md#access)).
+  loopback, with `--listen 127.0.0.1`, where that matters
+  ([Access](06-running-kiseki.md#access)).
   Without a login, you can still stop the printer with SIGUSR1 to the
   daemon, through its Unix socket, or with the power switch.
 
@@ -206,7 +210,7 @@ enter Katapult, if the board has it, or use the chip's ROM bootloader.
 | step rate per motor | SKR Mini 120 000 steps/s; EBB36 250 000; Sovol Zero main board, with its `precise-dma` step output, 420 000; Octopus H723 with `burst` about 320 000 (an estimate). With `precise-ring` on the eight-motor boards, all eight motors moving: 10 000, enough for tests but not for printing. |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |
-| heaters, fan and LED outputs, thermistors per device | 4 of each |
+| heaters, thermistors and PWM outputs per device | 4 heaters, 4 thermistors, and 4 PWM outputs that fans and single-colour LEDs share |
 | tools | 1 |
 | kinematics | cartesian, CoreXY |
 | links | USB, or classic CAN up to 1 Mbit/s; one link per image |

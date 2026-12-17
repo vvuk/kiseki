@@ -811,6 +811,45 @@ connection or a `503` is idle), builds each new session with
 `daemon::report_failure`, and sleeps the poll interval (5 s; the hidden
 `--poll-interval-ms` for tests) through `kiseki_time`. An answer without
 a session (a daemon) ends it with exit 1.
+
+**The daemon's firmware paths** (`crates/kiseki-printer/src/firmware.rs`;
+user guide: `docs/user/05-flashing.md` "Through the daemon"). A daemon
+run from a release package serves two paths on its HTTP port:
+
+| path | what |
+|---|---|
+| `GET /api/firmware/request` | the request zip of the daemon's config file as it is on disk now, not the config the daemon has loaded |
+| `PUT /api/firmware/images` | an images zip as the body, with a `Content-Length` or chunked, at most 128 MiB; stored as `ks-fw import` stores it |
+
+Both take the same token or password as the rest of the API: none on
+loopback without `--require-token`, and none at all with
+`--disable-web-auth`. The daemon runs its package's own `ks-fw` for
+both, with `KISEKI_DATA` set to its data directory, so the images land
+where `ks-fw flash` with the same data directory finds them. The upload
+answers:
+
+| status | meaning |
+|---|---|
+| `200` | every image was stored: `{"stored": [...], "refused": [], "tool": {"exit": 0, "stderr": ""}}` |
+| `422` | some image was refused; the others are stored. The body has the same shape |
+| `400` | `ks-fw import` refused the zip whole; the body gives its exit status and standard error |
+| `413` | the body passed 128 MiB, counted on the bytes received |
+| `429` | another upload or request is being served; one at a time |
+| `503` | the daemon is shutting down |
+| `504` | `ks-fw` ran longer than 60 s (`TOOL_TIME_LIMIT`) and was stopped |
+| `404` | code `unavailable`: the daemon does not run from a release package |
+
+An upload is staged in `state/<printer>/firmware-upload/` in the data
+directory and removed once `ks-fw` is done with it. Anything left there
+is removed when the daemon starts. By hand, with `curl`, where `$TOKEN`
+is a token or the password's hash (`docs/user/06-running-kiseki.md`
+"Access"):
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" -o req.zip http://printer:8780/api/firmware/request
+ks-fw build req.zip --out images.zip
+curl -H "Authorization: Bearer $TOKEN" -T images.zip http://printer:8780/api/firmware/images
+```
 **`flash` without cargo**: `flash` without `--device` plans every
 device without asking cargo for the target directory and looks every
 image up first; only on a miss is cargo asked. A miss (one device or

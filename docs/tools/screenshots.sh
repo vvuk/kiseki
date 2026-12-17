@@ -77,6 +77,12 @@ until ks status > /dev/null 2>&1; do
     sleep 0.2
 done
 
+mkdir -p "$out"
+say "the Calibrate tab, idle with X and Y homed"
+ks enable > /dev/null
+ks home x y > /dev/null
+node "$root/docs/tools/screenshots.mjs" "http://127.0.0.1:$port/" "$out" idle
+
 say "printing $(basename "$gcode")"
 ks print "$(basename "$gcode")" --no-wait > /dev/null
 # Wait until the heating is over and the print is under way (about 12 %).
@@ -89,9 +95,8 @@ while :; do
     sleep 2
 done
 
-mkdir -p "$out"
 say "web pages"
-node "$root/docs/tools/screenshots.mjs" "http://127.0.0.1:$port/" "$out"
+node "$root/docs/tools/screenshots.mjs" "http://127.0.0.1:$port/" "$out" printing
 ks status | grep -q 'running:' || die "the print ended before the last screenshot"
 
 ls -l "$out"/*.png | awk '{ printf "  %7d  %s\n", $5, $NF }'

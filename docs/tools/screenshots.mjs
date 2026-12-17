@@ -6,7 +6,8 @@
 // playwright-core from web/node_modules and takes the web interface's
 // screenshots of the user guide.
 //
-//   node screenshots.mjs URL OUTDIR
+//   node screenshots.mjs URL OUTDIR idle       (before the print)
+//   node screenshots.mjs URL OUTDIR printing   (during it)
 //
 // Chromium: $CHROMIUM, else Playwright's own (~/.cache/ms-playwright).
 // Exits 1 when a page logged an error or an expected element did not
@@ -20,7 +21,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const webRequire = createRequire(path.join(here, '..', '..', 'web', 'package.json'));
 const { chromium } = webRequire('playwright-core');
 
-const [url, out] = process.argv.slice(2);
+const [url, out, phase] = process.argv.slice(2);
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, headless: true });
 let problems = 0;
 
@@ -65,9 +66,31 @@ async function shot(page, file) {
   console.log(`  ${path.basename(file)}`);
 }
 
+const desktop = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 };
+const MONITOR_HEIGHT = 1300;
+
+// Before the print: the Calibrate tab, dark scheme, its upper part (the
+// rest is empty), with X and Y homed and the printer idle, so that the
+// eddy probe's first step is ready to start.
+async function idle(url, out) {
+  const base = url.replace(/\/?$/, '/');
+  const ctx = await context({ ...desktop, colorScheme: 'dark' });
+  const page = await open(ctx, `${base}#/calibrate`, 'calibrate');
+  try {
+    await page.getByTestId('start').and(page.locator(':enabled')).waitFor({ timeout: 15000 });
+  } catch {
+    problems++;
+    console.error('calibrate: the eddy calibration never became ready to start');
+  }
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: `${out}/web-calibrate.png`, clip: { x: 0, y: 0, width: 1440, height: 470 } });
+  console.log('  web-calibrate.png');
+  await ctx.close();
+}
+
+// During the print: every other screenshot.
 async function web(url, out) {
   const base = url.replace(/\/?$/, '/');
-  const desktop = { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 };
 
   // The Dashboard while printing, light scheme.
   let ctx = await context({ ...desktop, colorScheme: 'light' });
@@ -86,7 +109,9 @@ async function web(url, out) {
   // The Monitor controls panel above it is left out: its feed chip says
   // "host away" on every live daemon (the page expects a status the
   // daemon does not send), which would mislead a reader.
-  ctx = await context({ ...desktop, colorScheme: 'dark' });
+  // A taller window than the others, so that the panels below the strip
+  // are whole; the shot ends above the Motion panel.
+  ctx = await context({ ...desktop, viewport: { width: 1440, height: MONITOR_HEIGHT }, colorScheme: 'dark' });
   page = await open(ctx, `${base}#/monitor`, 'monitor');
   await live(page, 'monitor');
   await page.waitForTimeout(3000);
@@ -96,15 +121,12 @@ async function web(url, out) {
     console.error('monitor: no Health strip panel');
   }
   const top = strip ? Math.max(0, Math.floor(strip.y) - 20) : 0;
-  await page.screenshot({ path: `${out}/web-monitor.png`, clip: { x: 84, y: top, width: 1440 - 84, height: 900 - top } });
+  // Down to the Motion panel, which the taller window would cut through.
+  const motion = await page.getByText('Motion', { exact: true }).first().boundingBox();
+  const bottom = motion ? Math.floor(motion.y) - 18 : MONITOR_HEIGHT;
+  await page.screenshot({ path: `${out}/web-monitor.png`, clip: { x: 84, y: top, width: 1440 - 84, height: bottom - top } });
   console.log('  web-monitor.png');
 
-  // The Calibrate tab, dark scheme: its upper part (the rest is empty).
-  await page.goto(`${base}#/calibrate`);
-  await page.getByText('Eddy probe', { exact: true }).first().waitFor({ timeout: 10000 });
-  await page.waitForTimeout(1500);
-  await page.screenshot({ path: `${out}/web-calibrate.png`, clip: { x: 0, y: 0, width: 1440, height: 470 } });
-  console.log('  web-calibrate.png');
   await ctx.close();
 
   // A phone: the Dashboard's single column, the bottom tab bar.
@@ -121,9 +143,10 @@ async function web(url, out) {
   await ctx.close();
 }
 
-if (url && out) await web(url, out);
+if (url && out && phase === 'idle') await idle(url, out);
+else if (url && out && phase === 'printing') await web(url, out);
 else {
-  console.error('usage: node screenshots.mjs URL OUTDIR');
+  console.error('usage: node screenshots.mjs URL OUTDIR idle|printing');
   problems++;
 }
 await browser.close();

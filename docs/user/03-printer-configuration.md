@@ -596,9 +596,11 @@ heater "bed" output="main:HB" sensor="main:THB" {
 }
 ```
 
-The check refuses values too lenient to catch a fault. For a bed, each
-window must be at least 30 s per °C of rise, and at least 30 s + 15 s per
-°C; the rises are at least 0.5 °C, and `device-window` is at most 120 s.
+The check refuses values too lenient to catch a fault. For a bed, the
+shortest window it accepts for a rise is the longer of two times: 30 s
+for each °C of the rise, or 30 s plus 15 s for each °C. A rise of 1 °C
+therefore needs a window of at least 45 s, and a rise of 2 °C at least
+60 s. A rise is at least 0.5 °C, and `device-window` is at most 120 s.
 The error gives values that load. A slower rule costs time when something
 is really wrong: a heater at full power whose reading does not follow,
 because its thermistor came loose, is caught later. Keep the device's
@@ -650,8 +652,10 @@ LEDs. Addressable LEDs work only on STM32G0 boards, such as the SKR Mini
 E3. The EBB36 is an STM32G0 too, but its image has no room for the LED
 code within the firmware's size budget.
 
-Fans and LEDs together can use at most four outputs per device. An
-output runs on hardware PWM when the board file gives it a timer channel,
+A device has 4 PWM outputs, which its fans and single-colour LEDs share:
+the first four `pwm-output` entries of its board file. A fan or LED on a
+later output is refused when the config loads. A device also takes at
+most 4 heaters and 4 thermistors. A PWM output runs on hardware PWM when the board file gives it a timer channel,
 as FAN0 to FAN2 of the SKR Mini E3 and FAN0 to FAN3 of the Octopus H723
 have; otherwise it runs on 100 Hz software PWM. Heaters always use
 software PWM.
@@ -917,34 +921,24 @@ bus, the same name the devices behind it give in their own
 bus rate, as the next section shows. The toolhead's `bitrate=` and its
 firmware must use that same rate.
 
-The rules: the bridging device is on its USB link; its board has a CAN
-link of that name, on pins other than the USB pins; the chip is an
-STM32H7; one bridge per interface name. `ks-fw build --device main`
-builds the bridge into the image, and `ks-fw plan` shows it as
-`can-bridge "can"`.
+A bridge is accepted when:
 
-At every start the host does this:
+* the bridging device is on its USB link;
+* its board has a CAN link of that name, on pins other than the USB
+  pins;
+* the chip is an STM32H7;
+* no other bridge has the same interface name.
 
-1. It opens the bridging device, `main`, first.
-2. It waits up to 5 s for `can0` to exist and be up.
-3. It checks that `can0` belongs to `main`, by the USB device's strings
-   in sysfs: the manufacturer must be `Kiseki` and the serial number
-   `main`'s id. A candleLight or another board named `can0` is refused,
-   and the error names what was found.
-4. CAN discovery then runs as with any adapter.
+`ks-fw build --device main` builds the bridge into the image, and
+`ks-fw plan` shows it as `can-bridge "can"`.
 
-When `can0` does not come up and `main` is the reason, the error says
-so: for example, `main` runs an image without the bridge, does not
-answer, or is locked out by its boot check.
-
-A bridge image's Kiseki serial port is
-`/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if01`, not `-if00`,
-because the CAN interface is USB interface 0. The host, `ks-device` and
-the flash tool find either name by the device id. A bridge image presents
-the USB id `1d50:606f`, which Linux's `gs_usb` driver knows, so no udev
-rule is needed to bind the driver. Every other Kiseki image presents
-`1209:0001`. Kiseki never identifies its boards by these ids, only by the
-strings.
+When the printer starts, the host opens `main` first and waits up to 5 s
+for `can0` to come up. It accepts `can0` only when it is `main`'s own
+bridge: a candleLight or another board that happens to be called `can0`
+is refused, and the error names what was found. When `can0` does not
+come up and `main` is the reason, the error says so: for example, `main`
+runs an image without the bridge, does not answer, or is locked out by
+its boot check.
 
 `ks-device devices` lists the bridges it finds:
 
@@ -989,8 +983,45 @@ Then run `sudo systemctl enable --now systemd-networkd`. After a reset
 of the board, `ip -details link show can0` shows `UP`, `bitrate 1000000`
 and `qlen 128` without any step by hand.
 
-What the files do, from the systemd 259 manual pages `systemd.link(5)`,
-`systemd.network(5)` and `systemd-networkd-wait-online.service(8)`:
+> **Note:** this setup, and the variants under
+> [Bridge details](#bridge-details), have not yet been tested on a
+> printer: neither the udev properties the `.link` file matches nor a
+> boot without a carrier. If the `.link` file does not take effect, match
+> on `Driver=gs_usb` instead of `Property=`; that form matches a
+> candleLight too.
+
+**While the interface is gone**, because the mainboard reset or its cable
+was pulled, the toolhead's link is lost. The machine faults with
+"device `toolhead` link lost", as it does when a candleLight is unplugged,
+and the toolhead's own host-loss timeout stops it and turns its heaters
+off. To recover, restart the machine with `ks reconnect` or from the web
+page; the restart waits for the new `can0` as above. The daemon never
+changes the interface itself, because it has no rights to administer the
+network.
+
+### Bridge details
+
+**The start-up check.** At every start the host:
+
+1. opens the bridging device, `main`, first;
+2. waits up to 5 s for `can0` to exist and be up;
+3. checks that `can0` belongs to `main`, by the USB device's strings in
+   sysfs: the manufacturer must be `Kiseki` and the serial number
+   `main`'s id;
+4. runs CAN discovery, as with any adapter.
+
+**The board on USB.** A bridge image's Kiseki serial port is
+`/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if01`, not `-if00`,
+because the CAN interface is USB interface 0. The host, `ks-device` and
+the flash tool find either name by the device id. A bridge image presents
+the USB id `1d50:606f`, which Linux's `gs_usb` driver knows, so no udev
+rule is needed to bind the driver. Every other Kiseki image presents
+`1209:0001`. Kiseki never identifies its boards by these ids, only by the
+strings.
+
+**What the two files do**, from the systemd 259 manual pages
+`systemd.link(5)`, `systemd.network(5)` and
+`systemd-networkd-wait-online.service(8)`:
 
 * udev applies a `.link` file when the device is added. The first
   matching file in lexical order wins, and the manual recommends a name
@@ -1006,13 +1037,7 @@ What the files do, from the systemd 259 manual pages `systemd.link(5)`,
   networkd still brings `can0` up, and the wait ignores it. Kiseki waits
   for `can0` itself at every start.
 
-> **Note:** this setup, and the variants below, have not yet been
-> tested on a printer: neither the udev properties the `.link` file
-> matches nor a boot without a carrier. If the `.link` file does not
-> take effect, match on `Driver=gs_usb` instead of `Property=`; that
-> form matches a candleLight too.
-
-Without networkd, a udev rule on the same match can run
+**Without networkd**, a udev rule on the same match can run
 `ip link set <if> txqueuelen 128 type can bitrate 1000000 up`, or
 ifupdown's `allow-hotplug` can do the same.
 
@@ -1042,15 +1067,6 @@ its own `TransmitQueueLength=128`. The `.network` file must match the new
 names, as `Name=canmanta canlight`, or there must be one `.network` file
 per name; otherwise the renamed interface never gets its bit rate and
 stays down.
-
-**While the interface is gone**, because the mainboard reset or its cable
-was pulled, the toolhead's link is lost. The machine faults with
-"device `toolhead` link lost", as it does when a candleLight is unplugged,
-and the toolhead's own host-loss timeout stops it and turns its heaters
-off. To recover, restart the machine with `ks reconnect` or from the web
-page; the restart waits for the new `can0` as above. The daemon never
-changes the interface itself, because it has no rights to administer the
-network.
 
 ## Sharing settings between configs
 
