@@ -209,6 +209,7 @@ Image sizes and their budgets are in "Size" in
 | an RP2040 main board (BTT SKR Pico V1.0; everything on one core with the `burst` step output is built): the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
+| Setup: a web page that writes the printer config and board files (tree, forms, raw KDL, printer builder) and flashes the devices | `docs/proposals/config-ui-proposal.md` |
 
 ## Known problems
 

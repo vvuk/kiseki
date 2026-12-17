@@ -716,7 +716,8 @@ paths over a recording). After a lost feed the page asks `/monitor/history`
 for an empty range and shows why (`src/lib/monitor/feed.ts` `probeFeed`:
 `404` telemetry off, `503` busy or the feed failed, with the daemon's
 message). `npm run dev` proxies `/api/` and `/monitor/` to the daemon. A configuration front end is
-meant to grow here as a further route.
+meant to grow here as a further route (proposed instead as a second
+entry, `/setup/`: `docs/proposals/config-ui-proposal.md`).
 
 ## Styling and themes
 

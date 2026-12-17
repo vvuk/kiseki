@@ -19,6 +19,9 @@ given no `--config` finds the printer config in `$KISEKI_CONFIG`, then
 comments, or only `format-version` and includes that add nothing; the
 file the installer creates) is one error, "no printer is configured
 yet", whose help says to include a shipped printer config.
+(Proposed: `serve` treats a missing or empty file as a setup state in
+which the web Setup page defines the printer;
+`docs/proposals/config-ui-proposal.md`.)
 
 Examples:
 
