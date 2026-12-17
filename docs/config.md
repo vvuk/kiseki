@@ -1005,7 +1005,7 @@ bed-mesh {
 ### Accelerometer and resonance test
 
 For `resonance.check` and `resonance.measure`
-([user/06-running-kiseki.md](user/06-running-kiseki.md#measuring-resonances),
+([user/09-calibration.md](user/09-calibration.md#measuring-resonances),
 [host-architecture.md](host-architecture.md) "Resonance excitation").
 
 ```kdl

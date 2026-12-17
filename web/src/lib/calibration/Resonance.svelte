@@ -168,7 +168,7 @@
           <div class="banner warn" role="status" data-testid={`check-error-${a}`}>
             <p>Refused: {c.error}</p>
             {#if /no accelerometer/.test(c.error)}
-              <p>The printer config must declare an accelerometer, on a board whose firmware reads it, and name it in <code>resonance-test</code>: see the user guide, "Running Kiseki", section "Measuring resonances".</p>
+              <p>The printer config must declare an accelerometer, on a board whose firmware reads it, and name it in <code>resonance-test</code>: see the user guide, "Calibration", section "Measuring resonances".</p>
             {/if}
           </div>
         {/if}

@@ -41,7 +41,7 @@ motivate a new stack:
  host daemon (Rust, one process)          -- G-code, kinematics, planner,
    command time | print time              -- object model, supervisor,
         |                                    Python extensions
- per-device link (USB / CAN / ...)        -- reliable ordered datagrams
+ per-device link (USB / CAN / ...)        -- ordered datagrams, whole or lost
         |
  device firmware (Rust, Embassy)          -- step generation, pins, sensors
 ```
@@ -77,7 +77,7 @@ Cross-device sync target: 25 us, a placeholder, not measured.
 | term | meaning |
 |---|---|
 | device | one microcontroller running Kiseki firmware, reached over one link |
-| link | point-to-point transport carrying reliable ordered datagrams (`kiseki_link::Link`) |
+| link | point-to-point transport that delivers each datagram whole and in order, or loses it and counts the loss; nothing is retransmitted (`kiseki_link::Link`) |
 | tick / device tick | one count of the device's free-running counter (`Capabilities::tick_rate_hz`) |
 | motion tick | the evaluator sample period, `Capabilities::motion_tick_ticks` device ticks |
 | segment | one polynomial piece of one motor's trajectory, `WireSegment` |

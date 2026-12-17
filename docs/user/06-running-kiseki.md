@@ -95,7 +95,7 @@ send it from every client:
 * the **STOP** button of the web interface
   ([The emergency stop](07-web-interface.md#the-emergency-stop));
 * Ctrl-\ pressed twice in `ks-tui`
-  ([The emergency stop](08-terminal-interface.md#the-emergency-stop));
+  ([The terminal interface](08-terminal-interface.md));
 * the signal SIGUSR1 to `ks-printer`, which works even when no client
   can connect.
 
