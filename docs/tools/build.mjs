@@ -457,6 +457,12 @@ function main() {
       count++;
     });
   }
+  // A set's images (docs/<set>/images/) go beside its pages, so a
+  // Markdown image `images/x.png` works the same in the site.
+  for (const s of sets) {
+    const img = path.join(docsDir, s.dir, 'images');
+    if (fs.existsSync(img)) fs.cpSync(img, path.join(outDir, s.dir, 'images'), { recursive: true });
+  }
   fs.writeFileSync(path.join(outDir, 'index.html'), homeHtml(sets));
   console.log(
     `${count + 1} pages, ${diagrams} diagrams -> ${path.relative(process.cwd(), outDir) || '.'}/index.html`

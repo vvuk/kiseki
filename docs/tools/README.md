@@ -64,6 +64,31 @@ from the repository's Actions page.
 | print | a print stylesheet; diagrams print in the light palette |
 | small screens | the sidebar becomes a drawer below about 970 px |
 
+## Images
+
+A set's pictures live in its `images/` directory (`docs/user/images/`)
+and are linked from the Markdown as `![alt text](images/NAME.png)`. The
+build copies each set's `images/` beside its pages, so the same link
+works in the site and in a plain Markdown viewer. An image is as wide as
+the page's column at most, and a paragraph holding only an image may use
+the full column.
+
+The screenshots of the web interface are taken by one command, against a
+simulated printer in the middle of a print:
+
+```sh
+docs/tools/screenshots.sh          # -> docs/user/images/web-*.png
+```
+
+It needs the release builds of `ks-printer` and `ks`, the web app built
+(`web/dist`, `web/node_modules`), Node 22 and a Chromium for
+`playwright-core` (`$CHROMIUM`, else Playwright's own download; see
+`web/README.md` for the libraries it may lack). It starts its own daemon
+on a private socket, data directory and port (`KISEKI_SHOTS_PORT`,
+default 18781), stops it on exit, and takes about a minute and a half.
+Run it when the interface changes, and look at every picture before you
+commit it.
+
 ## Diagram colours
 
 A node may carry a class in the Markdown, `A["label"]:::host`. Mermaid in a
@@ -92,6 +117,7 @@ much wider than the text column is shown at its natural size and scrolls.
 | `build.mjs` | the generator: Markdown to pages, link rewriting, templates, assets |
 | `site.css` | the design: type, colour, layout, print |
 | `site.js` | theme switch, diagram rendering, navigation |
+| `screenshots.sh`, `screenshots.mjs` | the user guide's screenshots: the daemon and the print, and the browser that takes them |
 | `package.json`, `package-lock.json` | pinned dependencies |
 
 ## Type and licences

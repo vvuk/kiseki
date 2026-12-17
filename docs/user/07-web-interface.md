@@ -1,0 +1,434 @@
+# 7. The web interface
+
+`ks-printer` serves a web interface on its TCP port. It shows the
+printer's state and controls, charts of its telemetry and the guided
+calibrations, in any browser. This chapter describes the screen, the
+emergency stop, the three tabs Kiseki ships, how to arrange your own,
+and the interface on a phone. It assumes a running daemon
+([Running Kiseki](06-running-kiseki.md#starting)).
+
+## Opening it
+
+With the daemon's default address, open `http://127.0.0.1:8780/` in a
+browser on the printer's computer. If you started the daemon with
+`--listen`, use that address instead.
+
+A release package contains the built pages. In a source tree, build them
+once before the daemon can serve them:
+
+```sh
+(cd web && npm ci && npm run build)
+```
+
+On a loopback address the page needs no login. On a network address, or
+with `--require-token`, it first shows a login form: enter the printer's
+password or an API token. The browser keeps the login as a cookie, and
+**Log out** in the top bar forgets it. Setting the password and making
+tokens are described in [Access](06-running-kiseki.md#access).
+
+The page reconnects by itself when the daemon restarts or the network
+drops.
+
+## The screen
+
+![The Dashboard of a simulated Ender 3 during a print: the top bar with the state, the hotend and bed chips and the red emergency stop; the tab rail on the left; the Job, Temperatures, Live tune, Toolhead, Objects and Console panels.](images/web-dashboard.png)
+
+*The Dashboard during a print, in the light scheme.*
+
+Every tab has the same frame. **The top bar** shows, from the left:
+
+* the printer's name, from its config;
+* the *state pill*: the printer's state in words and colour, with the
+  percentage and time left while a job prints, and the reason after a
+  fault. Click it for the Machine panel's actions;
+* a chip for each heater, `now / target`. Click one to set its target;
+* the devices whose link works;
+* **Edit layout**, the settings menu, and **Log out** when you are
+  logged in;
+* the **EMERGENCY STOP**.
+
+The pill shows the printer only while the page has a live connection.
+Otherwise it says why: `Connecting`, `Disconnected`, `Updating` (just
+after a reconnect, before the state has arrived), `State unknown`,
+`Not logged in` or `Not connected`.
+
+**The tabs** are on the left; a setting moves them to the top. Each tab
+has its own address, so a bookmark opens it: `#/dashboard` (the first
+tab), `#/monitor` and `#/calibrate`.
+
+**Banners** appear under the top bar when something needs your
+attention: a lost connection, a fault with its reason (and a **Recover**
+button), errors in the config, and requests that failed. A failed
+request is reported in one of three words:
+
+| word | meaning |
+|---|---|
+| Refused | The daemon answered with an error, shown in the banner. |
+| No answer | The request was sent, then the connection was lost. It may or may not have reached the printer. |
+| Not sent | There was no connection, and nothing was sent. |
+
+The page never sends a failed request again by itself.
+
+## The emergency stop
+
+The red **EMERGENCY STOP** at the right of the top bar halts the
+printer at once. Every heater is turned off and every device halted. The
+motors stay enabled, holding their position, and are released after the
+config's `faulted-release-timeout`. The stop is latched: it survives a
+restart of the daemon, and only **Recover** (in the fault banner or the
+Machine panel) or `ks recover` clears it. Homing is lost.
+
+The stop never asks a question. Each click sends one stop request, and
+so does each Enter or Space while the stop has the keyboard focus. No
+menu, box or dragged panel ever covers it, so the first click always
+reaches it.
+
+**When the page has no connection** the stop stays clickable, but a
+click cannot reach the printer. Nothing is sent, neither then nor later
+when the connection is back. A red line under the top bar says
+"Emergency stop NOT sent ... The printer was NOT stopped", and stays
+until you close it or a later stop is sent. Press the stop again once
+the page is connected, or stop the printer at the machine: its power
+switch, or `ks estop` on the printer's computer.
+
+The stop is disabled in two cases only: while the page shows the login
+form (the form says so), and while it shows a recording, where there is
+no printer to stop. A lost connection never disables it.
+
+**On a touch screen** the stop acts when your finger lifts off it. It
+also acts on a tap that stops a scrolling page. Other buttons spend such
+a tap on the scroll, so a first tap on **Pause** during a scroll may do
+nothing. A finger that rests on the stop, or slides onto it, sends
+nothing. Every tap is one stop request.
+
+The Calibrate tab has an **Emergency stop** button of its own beside the
+procedure. It behaves the same way.
+
+## The Dashboard
+
+The Dashboard is a grid of panels, each a small window on one part of
+the printer. You can move, resize, add and remove them (see "Arranging
+the layout"). The shipped Dashboard has these nine:
+
+| panel | shows | lets you |
+|---|---|---|
+| **Job** | The file, its progress, elapsed and remaining time, the clock time it finishes, layer, height, speed and flow, and the excluded objects. Without a job, the last one. | Pause, Resume, Cancel. |
+| **Temperatures** | Each heater's temperature, power and target, and the sensors. | Set a target, turn a heater off, apply a preheat preset (PLA, PETG and ABS to start with), All off. |
+| **Live tune** | The Z offset, the speed and flow factors, the part fan. | Move the Z offset down or up by 0.01, 0.05, 0.10 or 0.25 mm a click; set speed, flow and the part fan. |
+| **Toolhead** | X, Y and Z, each marked when homed. | Jog, home, extrude and retract. |
+| **Objects** | The running job's labelled objects on a plan of the bed. | Exclude an object from the print. |
+| **Console** | Every client's console lines and the event log, in one list. | Send a console line. Up recalls the last 50 lines typed in this browser. |
+| **Files** | The print files, with the running one marked. | Print, download, delete, upload (with the button, or by dropping a file on the panel). |
+| **Macros** | A button for each macro that is not hidden. | Run a macro. One with parameters opens a short form first. |
+| **Machine** | The state, a fault's reason, the devices and their links, the homed axes. | Recover, Reconnect, Reload config; under **More**, Abort, Clear queue and Skip dwell. |
+
+Most panels have a **Basic** and an **Advanced** view, switched in the
+panel's header. The advanced view adds what is needed less often: the
+temperature chart, pressure advance and speed limits in Live tune,
+homing one axis and the endstops in Toolhead, the device counters in
+Machine, and so on.
+
+The panel library has more: **Fans and outputs**, **Events**, **Bed
+mesh**, **Input shaper**, **Camera** (see "A camera"), the Monitor tab's
+charts and **Calibration**. **Bed mesh** draws the mesh as a height map
+seen from above, blue below 0 and orange above; hover or tap a point for
+its height. Its **Measure mesh** and **Level Z** buttons run
+`BED_MESH_CALIBRATE` and `Z_TILT_ADJUST`, ask first, and need X, Y and Z
+homed. **Input shaper** shows the shaper in force on each axis and the
+last resonance measurement.
+
+### Moving the toolhead
+
+**Jog** moves one axis by the chosen step, 0.1, 1, 10 or 50 mm, at
+20 mm/s. It works in machine coordinates: the G-code offset does not
+apply, and the console's `G90` or `G91` is left as it was. Only a homed
+axis moves, and only inside the configured limits; a jog that would
+leave them is refused and nothing moves. The jog buttons take no further
+click until the running jog has ended.
+
+To stop a jog part way, press the emergency stop, or **Abort** in the
+Machine panel. Both fault the machine, and you must recover afterwards,
+so prefer small steps to stopping a long one.
+
+**Extrude** and **Retract** move the filament by 1, 5 or 10 mm at
+2 mm/s, and only when the hotend is hot enough.
+
+### Heaters and fans
+
+Type a target and press Enter or **Set**, or press **Off**. A target
+above the heater's `max-target` is refused.
+
+**All off** sets every heater's target to 0. It works only while the
+printer is idle: no job printing or paused, nothing running (homing,
+probing, a mesh, a heater calibration, a console command), no eddy
+calibration open, and no fault. Otherwise it is disabled and the panel
+says why. It is a convenience, not a safety stop: in an emergency, use
+the emergency stop.
+
+During a print, a heater or fan change takes effect at once, as the
+console's `SET_HEATER_TEMPERATURE` and `SET_FAN` do. A hotend target
+below the extrusion minimum is refused while printing; pause first.
+
+A fan driven by a `with-motors` or `cool` rule shows its rule instead of
+a slider. On a touch screen every slider is locked against a stray
+touch: tap the lock beside it to use it. It locks again 5 s after you
+let go.
+
+### Excluding an object
+
+While a job with labelled objects runs or is paused, the Objects panel
+draws each object's outline on a plan of the bed, with a list beside it.
+The object being printed is filled orange; excluded ones are dashed and
+crossed out. Small objects on a large bed are shown zoomed in, and the
+**Zoom** box switches to the whole bed.
+
+Click an object on the plan or in the list, or Tab to it and press
+Enter, then confirm with **Exclude**. The printer skips that object for
+the rest of the print. A refusal appears in the panel with its reason.
+
+### What is enabled when
+
+Which controls are enabled follows the printer's state. A disabled
+control says why, in a line in its panel.
+
+| control | idle | printing or paused | faulted, or after a stop | not ready (no device, config error, connecting) |
+|---|---|---|---|---|
+| jog, home, print | yes | no | no | no |
+| heater target, fan | yes | yes | no | no |
+| all heaters off | when nothing runs | no | no | no |
+| macros | yes | yes, unless the job refuses it during a print | no | no |
+| emergency stop | yes | yes | yes | yes |
+
+Until the page has the printer's current state, just after a reconnect
+for example, the controls that act on it are disabled with "State not
+live". The emergency stop is not.
+
+### Questions before acting
+
+Some actions ask first, in the panel, naming what they act on: Cancel,
+deleting or replacing a file, Exclude, All off, Reconnect, Reload
+config, Abort and Clear queue. Only the question's own button acts, and
+only half a second after the question appears, so a double click never
+confirms by accident. A question left alone goes away after 10 s, and
+at once if what it asks about changes, for example when the job ends.
+
+Each question can be switched off in the settings menu, under **All
+settings…**. The emergency stop never asks.
+
+## The Monitor tab
+
+![The Monitor tab in the dark scheme: the health strip with queued motion, speed, hotend, bed and link figures, the queue health chart, the toolhead trace and the segment queues.](images/web-monitor.png)
+
+*Part of the Monitor tab during a print, in the dark scheme.*
+
+The Monitor tab charts the daemon's telemetry: how much motion is queued
+on each device, the toolhead's path, the motors, temperatures, links and
+clocks, and the daemon's own cost. [The monitor](../monitor.md) explains
+each chart.
+
+Every chart on the tab shares one time view. Drag across a chart to zoom
+them all. The keys `1` to `4` choose the time window, space pauses, `-`
+zooms out and Esc returns to live. A panel with no data says why, for
+example that telemetry is off or that you are not logged in.
+
+The daemon feeds the tab itself, on its own port and with the same login
+as the rest of the page:
+
+* Telemetry is on by default; `--no-telemetry` turns it off, and the tab
+  then says "Telemetry is off on this daemon".
+* The daemon keeps a history in memory, 32 MB unless
+  `--telemetry-history-mb N` (4 to 1024) says otherwise. That holds the
+  last 5 minutes in full, and before that per-second minima and maxima,
+  about an hour's worth on a Trident. The history is lost when the
+  daemon restarts.
+* At most 8 browser pages with monitor panels are served at once.
+* A failure in the monitor's own code does not stop a print. The daemon
+  logs "monitor failed: ...; telemetry off until the daemon restarts;
+  printing is not affected", and the charts stay off until it restarts.
+
+`ks-printer replay FILE` shows a recorded telemetry stream in the same
+pages ([Other commands](10-other-commands.md#telemetry-and-the-monitor)).
+The page then opens on the Monitor tab, the pill says `Recording`, and
+the emergency stop is disabled, since no printer is connected.
+
+## The Calibrate tab
+
+![The upper part of the Calibrate tab: the Eddy probe and Resonance sections, the first step of the eddy probe calibration waiting while the printer prints, and the tab's own Emergency stop button.](images/web-calibrate.png)
+
+*The Calibrate tab. Calibration needs an idle printer, so the first step
+waits while a job prints.*
+
+The Calibrate tab guides you through two procedures, one section each:
+
+* **Eddy probe**: the calibration that lets an eddy probe home Z, with
+  buttons for the Z moves. See
+  [Calibrating the eddy probe](09-calibration.md#calibrating-the-eddy-probe).
+* **Resonance**: measuring each axis's resonance for input shaping,
+  described below. `#/calibration?section=resonance` opens it. The
+  procedure itself is in
+  [Measuring resonances](09-calibration.md#measuring-resonances).
+
+Z tilt and the bed mesh are run from the Bed mesh panel or the console
+([Z tilt and bed mesh](09-calibration.md#z-tilt-and-bed-mesh)).
+
+A procedure belongs to the daemon, not the page. Closing or reloading
+the page, or losing the connection, does not stop it, and another
+browser or `ks` sees it too.
+
+### The resonance section
+
+The section does what `ks resonance check`, `measure` and `apply` do,
+with a button for each axis.
+
+**The fields.** **From** and **To** (Hz) narrow the frequency range, and
+**Acceleration** (mm/s²) lowers the acceleration. An empty field takes
+the config's `resonance-test` value. The fields can only narrow the
+config's range and lower its acceleration, never widen or raise them.
+Write numbers with digits and a decimal point: a comma or anything else
+is refused with a message, and **Check** stays disabled until you
+correct it.
+
+**Check, then measure.** **Check X** (or **Check Y**) asks the daemon
+for its figures: the sensor, the range, the acceleration, and how far
+and fast the toolhead could move if the measurement were stopped at any
+moment. Nothing moves. **Measure X** is offered once a check of X with
+the same values has passed. Before you press it, it says how long the
+axis will shake and how hard. A check is dropped after 60 s, and sooner
+when the page sees the machine change; check again then. If the daemon's
+figures for the run differ from the ones the check announced, a red box
+says how.
+
+**While it runs** the page shows the daemon's progress, one line for
+every 10 Hz of the sweep, with two buttons. **Stop the measurement** is
+`ks abort`: the shaking stops within about a second, without a fault and
+without a result. The **Emergency stop** halts everything.
+
+**The result.** Each axis gets a card with the resonances it found, a
+plot of the measured response and the predicted response after each
+shaper, and a table of the shapers with the suggested one marked. The
+config line has a **Copy** button: nothing on the page writes your
+config, so paste it in yourself. **Apply now** beside a shaper puts it
+in force in the running daemon until the daemon restarts, the config is
+reloaded or the session reconnects. It is refused during a print.
+
+If the latest run of an axis gave no result, its card shows why, and
+below it the result of an earlier run if there is one. That result can
+be copied but not applied. After a config reload or a reconnect the
+card says the measurement was cleared: measure again.
+
+## Arranging the layout
+
+![The Dashboard in Edit layout: the edit bar with columns, rows, gap, undo, redo, Panels, Tab, File, Cancel and Save; the panels with their close buttons; the panel library open on the right.](images/web-edit-layout.png)
+
+*Edit layout, with the panel library open.*
+
+Every tab is a grid of panels that you can arrange. **Edit layout** in
+the top bar (or the key `e`) opens the edit bar. Then:
+
+* drag a panel by its header to move it, or by its edges to resize it;
+* click **Panels** for the library, and click a panel there to add it,
+  or drag it onto the grid;
+* click the cross on a panel to remove it;
+* set the grid's **Columns**, **Rows** and **Gap**;
+* step back and forth with **Undo** and **Redo**, or `Ctrl+Z` and
+  `Ctrl+Shift+Z`.
+
+**Save** keeps the changes, and **Cancel** asks before dropping them.
+One edit session covers every tab: you may switch tabs while editing,
+and **Save** stores them all.
+
+**Your own tabs.** **New tab**, at the end of the tabs, asks for a name,
+an icon and a starting grid, then opens the new tab in Edit layout,
+ready for panels. While editing, the **Tab** menu renames, duplicates,
+moves, hides or deletes a tab. The shipped Dashboard, Monitor and
+Calibrate tabs can be hidden but not deleted, and **Restore the shipped
+layout** in the same menu puts one back as it was.
+
+**Layout files.** Layouts are kept in this browser only. **File** in the
+edit bar exports this tab or every tab to a file, and imports one. Before
+an import changes anything, it shows which tabs it adds and which it
+replaces. Export a file to move your layout to another browser, or to
+keep a copy.
+
+### Settings and keys
+
+The settings menu is the button left of the stop; it switches between
+light and dark. **All settings…** in it opens the rest:
+
+* **Appearance**: the colour scheme, an accent colour (blue, violet,
+  teal, magenta or slate), comfortable or compact spacing, and reduced
+  motion. The heater colours, the state colours and the red stop never
+  change, and the stop keeps its place and size;
+* the questions before acting, each on or off;
+* the slider lock on touch screens;
+* the tabs on the left or along the top;
+* the layout's import and export, and clearing the console's history.
+
+Press `?` for the keyboard shortcuts: `g` then a digit goes to that tab,
+`e` opens Edit layout, `,` the settings, `/` the console line, and `d`
+switches between light and dark. No key acts on the printer: there is
+no key for stop, pause, cancel, home or the heaters. `/` only moves your
+typing into the console line, and what you type there goes to the
+printer when you press Enter, like any console line. The shortcuts do
+nothing while you type in a field, and the settings can turn them off.
+
+## On a phone
+
+![The Dashboard on a phone: the printer's name, the state and STOP at the top, the heater chips below, the Job and Temperatures panels in one column, and the tab bar at the bottom.](images/web-phone.png)
+
+*The Dashboard on a phone.*
+
+Below 900 px wide, the page rearranges itself for a small screen:
+
+* the tabs become a bar at the bottom: the first four, then **More**;
+* each tab is one column of its panels, top to bottom in the order they
+  stand on a wide screen;
+* the top bar keeps the printer's name, its state (tap it for the
+  machine) and **STOP**, with the heaters on a second row (tap one to
+  set a target);
+* boxes that open from the top bar slide up from the bottom, and never
+  cover the bar or the stop;
+* tap a panel's title to fold it to its header.
+
+It is made hard to act by accident. Every button that acts on the
+printer is at least 44 px high, sliders stay locked until you tap their
+lock, no swipe acts on the printer, and pulling the page down does not
+reload it.
+
+In Edit layout a phone moves panels up and down the column, and adds or
+removes them. Columns, rows and sizes are arranged on a wider screen.
+
+## A camera
+
+Kiseki does not serve a camera, but the **Camera** panel shows one from
+your network. Add it in Edit layout (**Panels**, group Machine) and tap
+**Set the camera's address**. It takes:
+
+* a stream, such as mjpg-streamer's
+  `http://192.168.1.20:8080/?action=stream`;
+* a snapshot, such as `.../?action=snapshot`, fetched again every 2 s by
+  default;
+* a video file the browser can play.
+
+The panel's options rotate, mirror or flip the picture, fit it or fill
+the panel, add a label, and set how long without a new picture counts
+as stalled. A snapshot or video shows the time of its last picture, and
+"Stalled" when none has come for that long; a snapshot camera that stops
+answering is tried again until it answers. A stream cannot report its
+pictures, so if one freezes, press **Retry**. Nothing is fetched while
+the panel is folded or off screen.
+
+Only `http:` and `https:` addresses work, and a page opened over https
+cannot show an http camera; the panel says so.
+
+**Your login and the camera.** The cookie your browser keeps for the
+printer's login never goes to a camera unless you allow it. The panel
+loads every camera without cookies, which works only if the camera
+allows other pages to show it, with an `Access-Control-Allow-Origin`
+header. If it does not, the panel says so and offers to load it the
+plain way. A plain load sends the login cookie to a camera on the
+printer's own address, and also to one that redirects there, which the
+page cannot know beforehand: allow it only for a camera you trust. That
+choice is kept in this browser and never in a layout file, and an
+exported layout leaves out a user name and password written in the
+camera's address.

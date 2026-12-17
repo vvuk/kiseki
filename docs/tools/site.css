@@ -149,6 +149,11 @@ article { max-width: var(--wide); }
 article > p, article > ul, article > ol, article > h2, article > h3, article > h4,
 article > blockquote, article > .page-head, article > .lede { max-width: var(--measure); }
 
+/* Screenshots (docs/user/images/): a paragraph holding only an image may
+   use the full column; the image never overflows it. */
+article > p:has(> img:only-child) { max-width: none; }
+article img { display: block; max-width: 100%; height: auto; border: 1px solid var(--rule-soft); }
+
 /* ---------------------------------------------------------------- sidebar */
 
 .sidebar {
