@@ -49,6 +49,20 @@ impl Pin {
         (n <= 15).then(|| Pin(s.to_string()))
     }
 
+    /// Whether a chip of `family` has a pin of this name's notation: the
+    /// STM32 families `P<port><n>` names, the RP2040 `GPIO0..=29` and the
+    /// USB pins. (Whether the chip's package really has the pin is not
+    /// checked.)
+    pub fn fits(&self, family: crate::build_target::ChipFamily) -> bool {
+        match family {
+            crate::build_target::ChipFamily::Rp2040 => match self.0.strip_prefix("GPIO") {
+                Some(n) => n.parse::<u8>().is_ok_and(|n| n <= 29),
+                None => self.0 == "USB_DP" || self.0 == "USB_DM",
+            },
+            _ => self.0.starts_with('P'),
+        }
+    }
+
     /// The pin name.
     pub fn as_str(&self) -> &str {
         &self.0

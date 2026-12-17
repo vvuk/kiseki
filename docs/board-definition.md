@@ -29,7 +29,9 @@ conditionals or expressions.
 * **Names are silkscreen labels** (`"XM"`, `"HE0"`, `"EXP1"`). Where the schematic
   net name differs, the silkscreen wins and a comment records the net.
 * **MCU pins** are strings in the vendor's notation (`"PA8"`; for STM32 `P<A-K><0-15>`,
-  checked for form only until the chip database exists). There is no inversion
+  for the RP2040 `GPIO0` to `GPIO29` and `USB_DP`/`USB_DM`). The loader refuses a
+  name of the other family; whether the package has the pin is not checked until
+  the chip database exists). There is no inversion
   or pull-up syntax inside the string; those are properties.
 * **Units are in property names**: `pullup-ohm=4700`, `sense-ohm=0.11`, `hse-hz`.
 * **Default level is active-high.** `active-low=#true` marks the exceptions.

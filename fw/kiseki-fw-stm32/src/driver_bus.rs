@@ -24,6 +24,9 @@
 //! spoils the next. The reply comes SENDDELAY after the request (8 to 120
 //! bit times); [`tmc_uart::read_timeout_us`] covers the longest.
 //!
+//! The datagram exchange itself is shared with the RP2040
+//! (`kiseki_fw_core::tmc_uart_bus::transact`, generic over `embedded-io-async`).
+//!
 //! Concurrency: the one driver task (`drivers.rs`) takes a job from fw-core
 //! (`LinkCtx::take_driver_job`, a few microseconds under the link lock),
 //! runs [`transact`] **without** the lock, then hands the result back
@@ -35,9 +38,7 @@
 //! with `Bus` and the host retries.
 
 use embassy_stm32::usart::BufferedUart;
-use embassy_time::{Duration, Instant, Timer, with_deadline};
-use embedded_io_async::{Read, ReadReady, Write};
-use kiseki_fw_core::tmc_uart;
+use kiseki_fw_core::{tmc_uart, tmc_uart_bus};
 use kiseki_proto::DriverError;
 
 /// Bus baud rate. PROPOSED: well inside the datasheet range, with margin
@@ -45,60 +46,12 @@ use kiseki_proto::DriverError;
 pub const BAUD: u32 = 115_200;
 
 /// One datagram, its echo and (for a read) the reply.
-pub async fn transact(
-    uart: &mut BufferedUart<'_>,
+/// Not an `async fn`: the shared future is returned as it is, so the
+/// driver task's state is the transaction's alone.
+pub fn transact<'a>(
+    uart: &'a mut BufferedUart<'_>,
     address: u8,
     op: tmc_uart::Op,
-) -> Result<u32, DriverError> {
-    let d = tmc_uart::build(address, op)?;
-    let sent = d.bytes();
-    // Idle line for the recovery time, then discard whatever arrived
-    // (late replies, noise) so the echo starts at our first byte.
-    Timer::after_micros(u64::from(tmc_uart::bits_to_us(
-        tmc_uart::RECOVERY_BITS,
-        BAUD,
-    )))
-    .await;
-    // Bounded: the RX buffer is 32 bytes, so 4 reads of 16 empty it; a
-    // line that keeps chattering fails the echo check below instead.
-    let mut junk = [0u8; 16];
-    for _ in 0..4 {
-        if !uart.read_ready().unwrap_or(false) || uart.read(&mut junk).await.is_err() {
-            break;
-        }
-    }
-    let (reply_len, timeout_us) = match op {
-        tmc_uart::Op::Read { .. } => (tmc_uart::REPLY_LEN, tmc_uart::read_timeout_us(BAUD)),
-        tmc_uart::Op::Write { .. } => (0, tmc_uart::write_timeout_us(BAUD)),
-    };
-    let deadline = Instant::now() + Duration::from_micros(u64::from(timeout_us));
-    uart.write_all(sent).await.map_err(|_| DriverError::Bus)?;
-    let mut buf = [0u8; tmc_uart::WRITE_LEN + tmc_uart::REPLY_LEN];
-    let want = sent.len().saturating_add(reply_len).min(buf.len());
-    let mut got = 0usize;
-    while got < want {
-        let Some(dst) = buf.get_mut(got..want) else {
-            break;
-        };
-        match with_deadline(deadline, uart.read(dst)).await {
-            Ok(Ok(n)) => got = got.saturating_add(n),
-            Ok(Err(_)) => return Err(DriverError::Bus),
-            Err(_) => break,
-        }
-    }
-    let echo = buf.get(..got.min(sent.len())).unwrap_or(&[]);
-    tmc_uart::check_echo(sent, echo)?;
-    match op {
-        tmc_uart::Op::Write { value, .. } => Ok(value),
-        tmc_uart::Op::Read { reg } => {
-            if got < want {
-                return Err(DriverError::NoReply);
-            }
-            let reply: [u8; tmc_uart::REPLY_LEN] = buf
-                .get(sent.len()..want)
-                .and_then(|r| r.try_into().ok())
-                .ok_or(DriverError::NoReply)?;
-            tmc_uart::parse_reply(reg, &reply)
-        }
-    }
+) -> impl core::future::Future<Output = Result<u32, DriverError>> + 'a {
+    tmc_uart_bus::transact::<_, BAUD>(uart, address, op)
 }

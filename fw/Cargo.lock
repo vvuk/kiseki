@@ -1109,6 +1109,8 @@ dependencies = [
 name = "kiseki-fw-core"
 version = "0.1.0"
 dependencies = [
+ "embassy-time",
+ "embedded-io-async 0.7.0",
  "kiseki-fw-support",
  "kiseki-link",
  "kiseki-motion-eval",

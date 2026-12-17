@@ -25,7 +25,7 @@ fw/
     src/entropy.rs       per-boot CAN twin-check nonce (ADC noise, LSI jitter)
     src/hal.rs           fw-core traits in two halves: BoardHal (motion interrupt), BoardLink (thread mode)
     src/drivers.rs       the one driver task: every driver job dispatched by the driver table's route (UART bus, line, SPI); the drivers' pins at boot
-    src/driver_bus.rs    TMC2209 UART transaction (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock
+    src/driver_bus.rs    TMC2209 UART transaction (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock; the exchange itself is `kiseki_fw_core::tmc_uart_bus::transact`
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
     src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (i2c-bus)

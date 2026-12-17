@@ -2232,3 +2232,37 @@ fn effective_board_file_names_both_layers() {
     );
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Pin names are in the chip's notation: an `STM32` board refuses `GPIO<n>`
+/// names and the USB pins, an RP2040 board refuses `P<port><n>` names and
+/// `GPIO30` and up.
+#[test]
+fn pin_names_must_fit_the_chip() {
+    // STM32 board: the SKR's STEP and ENABLE pins renamed to RP names.
+    let e = errors(&MINI.replace("step \"PB13\"", "step \"GPIO5\""));
+    assert!(
+        has(&e, "pin `GPIO5` does not exist on the STM32G0B1RE"),
+        "{e:?}"
+    );
+    let e = errors(&MINI.replace("\"PB14\"", "\"GPIO21\""));
+    assert!(has(&e, "pin `GPIO21` does not exist"), "{e:?}");
+    let e = errors(&MINI.replace("rx=\"PC11\"", "rx=\"USB_DP\""));
+    assert!(has(&e, "pin `USB_DP` does not exist"), "{e:?}");
+    // The real SKR file with a STEP pin renamed.
+    let skr = std::fs::read_to_string(boards_dir().join("btt-skr-mini-e3-v3.0.board.kdl")).unwrap();
+    assert!(skr.contains("step \"PB13\""));
+    let e = errors(&skr.replacen("step \"PB13\"", "step \"GPIO5\"", 1));
+    assert!(has(&e, "pin `GPIO5` does not exist"), "{e:?}");
+
+    // RP2040 board: the Eddy's file with a P-name, and a GPIO past 29.
+    let eddy = std::fs::read_to_string(boards_dir().join("btt-eddy-usb.board.kdl")).unwrap();
+    assert!(eddy.contains("\"GPIO21\""));
+    let e = errors(&eddy.replacen("\"GPIO21\"", "\"PB13\"", 1));
+    assert!(has(&e, "pin `PB13` does not exist on the RP2040"), "{e:?}");
+    let e = errors(&eddy.replacen("\"GPIO21\"", "\"GPIO30\"", 1));
+    assert!(
+        has(&e, "pin `GPIO30` does not exist on the RP2040"),
+        "{e:?}"
+    );
+    assert!(Board::load(boards_dir().join("btt-eddy-usb.board.kdl")).is_ok());
+}

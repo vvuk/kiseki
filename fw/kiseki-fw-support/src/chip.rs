@@ -874,9 +874,107 @@ pub fn rp2040_i2c_pin(n: u8) -> Option<(u8, bool)> {
     (n <= 29).then_some(((n / 2) % 2, n % 2 == 1))
 }
 
+/// What an RP2040 pin does in its UART function (F2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rp2040UartPin {
+    /// Transmit.
+    Tx,
+    /// Receive.
+    Rx,
+    /// Clear to send.
+    Cts,
+    /// Request to send.
+    Rts,
+}
+
+/// RP2040 UART function (F2) of `GPIO<n>` (n 0..=29): `(block, role)`,
+/// block 0 for UART0, 1 for UART1. RP2040 datasheet (build
+/// 4c5ccacb2c2f), section 2.19.2, Table 280 (printed p. 231): GPIO 4k is
+/// TX, 4k+1 RX, 4k+2 CTS, 4k+3 RTS; GPIO 0..3, 12..19 and 28..29 are
+/// UART0, GPIO 4..11 and 20..27 UART1. `None` above GPIO29.
+pub fn rp2040_uart_pin(n: u8) -> Option<(u8, Rp2040UartPin)> {
+    if n > 29 {
+        return None;
+    }
+    let role = match n % 4 {
+        0 => Rp2040UartPin::Tx,
+        1 => Rp2040UartPin::Rx,
+        2 => Rp2040UartPin::Cts,
+        _ => Rp2040UartPin::Rts,
+    };
+    Some(((n / 4).saturating_add(1) / 2 % 2, role))
+}
+
+/// RP2040 PWM function (F4) of `GPIO<n>` (n 0..=29): `(slice, b)`, slice
+/// 0..=7, `b` true for channel B, false for A. Datasheet section 2.19.2,
+/// Table 280 (printed p. 231), repeated in section 4.5.2's channel map:
+/// GPIO n is slice (n / 2) mod 8, channel A when n is even. `None` above
+/// GPIO29.
+pub fn rp2040_pwm(n: u8) -> Option<(u8, bool)> {
+    (n <= 29).then_some(((n / 2) % 8, n % 2 == 1))
+}
+
 #[cfg(test)]
 mod rp_tests {
     use super::*;
+
+    /// Table 280 (datasheet build 4c5ccacb2c2f, printed p. 231), columns
+    /// F2 (UART) and F4 (PWM), one row per GPIO, copied from the table.
+    const TABLE_280: [(&str, &str); 30] = [
+        ("UART0 TX", "PWM0 A"),
+        ("UART0 RX", "PWM0 B"),
+        ("UART0 CTS", "PWM1 A"),
+        ("UART0 RTS", "PWM1 B"),
+        ("UART1 TX", "PWM2 A"),
+        ("UART1 RX", "PWM2 B"),
+        ("UART1 CTS", "PWM3 A"),
+        ("UART1 RTS", "PWM3 B"),
+        ("UART1 TX", "PWM4 A"),
+        ("UART1 RX", "PWM4 B"),
+        ("UART1 CTS", "PWM5 A"),
+        ("UART1 RTS", "PWM5 B"),
+        ("UART0 TX", "PWM6 A"),
+        ("UART0 RX", "PWM6 B"),
+        ("UART0 CTS", "PWM7 A"),
+        ("UART0 RTS", "PWM7 B"),
+        ("UART0 TX", "PWM0 A"),
+        ("UART0 RX", "PWM0 B"),
+        ("UART0 CTS", "PWM1 A"),
+        ("UART0 RTS", "PWM1 B"),
+        ("UART1 TX", "PWM2 A"),
+        ("UART1 RX", "PWM2 B"),
+        ("UART1 CTS", "PWM3 A"),
+        ("UART1 RTS", "PWM3 B"),
+        ("UART1 TX", "PWM4 A"),
+        ("UART1 RX", "PWM4 B"),
+        ("UART1 CTS", "PWM5 A"),
+        ("UART1 RTS", "PWM5 B"),
+        ("UART0 TX", "PWM6 A"),
+        ("UART0 RX", "PWM6 B"),
+    ];
+
+    #[test]
+    fn rp2040_uart_and_pwm_pins_follow_datasheet_table_280() {
+        for (n, (uart, pwm)) in TABLE_280.iter().enumerate() {
+            let n = n as u8;
+            let (block, role) = rp2040_uart_pin(n).unwrap();
+            let role = match role {
+                Rp2040UartPin::Tx => "TX",
+                Rp2040UartPin::Rx => "RX",
+                Rp2040UartPin::Cts => "CTS",
+                Rp2040UartPin::Rts => "RTS",
+            };
+            assert_eq!(format!("UART{block} {role}"), *uart, "GPIO{n}");
+            let (slice, b) = rp2040_pwm(n).unwrap();
+            let ch = if b { 'B' } else { 'A' };
+            assert_eq!(format!("PWM{slice} {ch}"), *pwm, "GPIO{n}");
+        }
+        assert_eq!(rp2040_uart_pin(30), None);
+        assert_eq!(rp2040_pwm(30), None);
+        // The SKR Pico's driver bus: GPIO8 is UART1 TX, GPIO9 UART1 RX.
+        assert_eq!(rp2040_uart_pin(8), Some((1, Rp2040UartPin::Tx)));
+        assert_eq!(rp2040_uart_pin(9), Some((1, Rp2040UartPin::Rx)));
+    }
 
     #[test]
     fn rp2040_i2c_pins_follow_the_datasheet_table() {

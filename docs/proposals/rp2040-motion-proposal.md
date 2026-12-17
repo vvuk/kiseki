@@ -238,6 +238,21 @@ RP2040), with the STM32 instantiation unchanged; checked by the
 existing `step.rs` tests and identical `check-tick-code.sh` counts on
 the SKR and EBB36 images.
 
+*As built.* `emit` is not generic. The generic version (an edge-word
+trait and one `emit_words`) changed the STM32 tick code: the SKR's
+`emit_pending` went from 602 to 599 instructions and the Manta's H7
+`emit_pending` shrank by 468 bytes, a different slot loop on a path whose
+cost is fitted. `emit` and `PortWords` stay as they were. The RP2040 has
+`emit_sio`, the same steps, DIR setup and waits over `SioWords`, stored
+through `BankIo::write_bank` (a trait of its own with no default, so the
+pairing is a compile-time requirement); a property test checks its stores
+against `emit`'s BSRR stores for random counts, polarities and DIR
+changes. About 45 lines are duplicated; if the duplication hurts, the
+generic version is the fallback at the price of the H7's byte identity.
+On the EBB36 `emit_pending` gained 3 instructions of setup before the
+first edge (code generation; the cause was not found); its pulse loop and
+every wait are the same, and the SKR's tick code is identical.
+
 ### 4.3 Code placement and XIP (question 2)
 
 The XIP cache is 16 kB, two-way, 8-byte lines, 1-cycle hit (DS 2.6.3.1,
@@ -417,10 +432,20 @@ bytes, the same tests):
 | moves to fw-support | from | how the STM32 image keeps it |
 |---|---|---|
 | the TMC2209 shared-UART transaction (`driver_bus::transact`), generic over `embedded-io-async` `Read + ReadReady + Write` | `kiseki-fw-stm32/src/driver_bus.rs` | a one-line call; embassy-stm32 and embassy-rp `BufferedUart` both implement the traits |
-| `StepIo::wait` with today's loop as the default; the edge-word abstraction of `emit` | `step.rs` (already shared) | default method, `PortWords` instantiation |
+| `StepIo::wait` with today's loop as the default; `emit_sio` over `SioWords` (not a generic `emit`, see 4.2) | `step.rs` (already shared) | default method; `emit` and `PortWords` untouched |
 | `tables::safe_levels` and the motor tables for `GPIOn` pins (port 0, pin n, a 32-bit bank) | `tables.rs` (already shared) | STM32 rows unchanged |
 | RP2040 pin-function tables: UART (`rp2040_uart_pin`), PWM slice (`rp2040_pwm`) next to `rp2040_i2c_pin` | new in `chip.rs` | - |
 | `RP2040_BURST_COST` | new in `step.rs` | - |
+
+*As built (A2).* The transaction is in `kiseki-fw-core`
+(`tmc_uart_bus`, feature `uart-bus`), not in fw-support: the TMC2209
+codec is in fw-core, which depends on fw-support, so fw-support cannot
+call it. `driver_bus::transact` returns that future. The `GPIOn` motor
+tables are not built: a pin name is in the chip's own notation (the
+board loader refuses `GPIOn` on an STM32 and `P<port><n>` on an RP2040),
+`tables::port_pin` maps STM32 names only and `tables::bank_pin` maps
+`GPIO0` to `GPIO29`. The RP2040 motor and safe-level tables are to be
+written over `bank_pin` with the RP2040 build.
 
 Stays duplicated, with a reason: `usb_link.rs` (HAL types, Katapult
 touch), `motion.rs` (the RP file grows motors; the STM32 one carries
@@ -728,7 +753,7 @@ landing). Sizes are rough line counts including tests.
 | slice | Lific step | what | crates | size |
 |---|---|---|---|---|
 | A1 board, config, simulator | #637 | board file; `PWMs_X` and RP2040 neopixel rules in `kiseki-board`; RP2040 options in `firmware_options.rs` (4.8), derived as on the STM32 (the Eddy USB's hash changes once: reflash it, hwtest 438); `RP2040_BURST_COST` and the sim limit; `configs/sim/cartesian-skr-pico.kdl` and its integration test; `check-fw-config.sh` plan lines | kiseki-board, kiseki-config, kiseki-sim, kiseki-machine, kiseki-gcode (tests), fw-support (`step.rs` const), configs, scripts | ~1 000 |
-| A2 fw-support shared pieces | new step under #638 | UART transaction generic (4.7); `StepIo::wait`; edge-word abstraction with `SioWords`; GPIO-number safe-level and motor tables; RP2040 UART/PWM pin tables. STM32 behaviour unchanged (tick-code counts, sizes) | fw-support, fw-stm32 (call sites) | ~400 |
+| A2 fw-support shared pieces | new step under #638 | UART transaction generic (4.7); `StepIo::wait`; `emit_sio` with `SioWords`; GPIO-number pin mapping (`bank_pin`); RP2040 UART/PWM pin tables. STM32 behaviour unchanged (tick-code counts, sizes) | fw-support, fw-stm32 (call sites) | ~400 |
 | A3 motors and drivers | #639 | RAM image (link, `__pre_init` copy, RAM budget, `RAM_CODE`); early safe levels; terminal force (OUTOVER); HardFault/DefaultHandler; motor tables and `StepOutput`; RP2040 `StepIo`; driver task on UART1; stall layer 2 and supervisor beat; PSM WDSEL read-back; XIP access statistic; `stepper-mirror` on GPIO0, GPIO1, GPIO29 (decision 5); limit capped at 16 (decision 3); `MAX_STEPS_PER_TICK`. Safety-critical: opus build, review and delta review | fw-rp | ~1 600 |
 | A4 heaters, thermistors, fans, inputs | #640 | heater SIO outputs; PWM slices for fans (`pwm=`), compare-0 recoverable force; thermistor channels; inputs with run-time pull; thermal doc section for the RP2040. Safety-critical: opus, delta review | fw-rp, docs | ~900 |
 | A5 LED, test configs, docs | #641 | PIO1 WS2812 driver; `fw/test-configs/skr-pico.kdl` and `full/` variants; size table; `docs/rp2040.md` (main board), `fw/README.md`, user guide hardware status and flashing, `docs/board-definition.md` RP2040 rules, status rows, `docs/hardware-test-queue.md` board note | fw-rp, fw, docs | ~500 + docs |

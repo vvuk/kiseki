@@ -99,6 +99,14 @@ flowchart LR
 A burst therefore costs as much as the *largest* step count of any
 motor, not the sum over the motors.
 
+`emit` stores `PortWords` (the STM32's BSRR words, one per port) through
+`StepIo::write_port`. `emit_sio` is the same algorithm for a chip with one
+30-pin GPIO bank (the RP2040's SIO): `SioWords` (a set and a clear mask)
+stored through `BankIo::write_bank`, which has no default, so an
+`emit_sio` call cannot be paired with a board that has no bank store. It
+waits through `StepIo::wait`, whose default is the counter loop; a board
+with a cycle-counted loop overrides it. Only the STM32 images use `emit`.
+
 On a board whose STEP pins are on several ports, each slot writes one
 word per port with a pulse in it. On the H7, stores to the GPIO ports are
 posted, so `chip::settle_gpio` reads the last port's output register back
@@ -336,7 +344,7 @@ There are three kinds of driver bus:
 
 | bus | boards | code |
 |---|---|---|
-| one UART shared by all drivers, which are addressed | SKR Mini E3 V3.0 (USART4, a shared line through resistors); EBB36 (USART2, half duplex on one pin) | `driver_bus.rs` |
+| one UART shared by all drivers, which are addressed | SKR Mini E3 V3.0 (USART4, a shared line through resistors); EBB36 (USART2, half duplex on one pin) | `driver_bus.rs` (the datagram exchange is `kiseki_fw_core::tmc_uart_bus::transact`, generic over `embedded-io-async`) |
 | one single-wire line per driver at 115200 baud | Octopus V1.1 H723 and Manta M8P V2.0 (a line per socket); Sovol Zero main board (the soldered TMC2209 on PA6); Sovol Zero toolhead (the extruder's TMC2209 on PA12) | `socket_bus.rs` (H7), `socket_bus_f1.rs` (F103), `kiseki_fw_support::sw_uart` |
 | SPI (TMC5160), one chip select per driver | Octopus and Manta sockets with a `tmc5160` module; Sovol Zero main board, X and Y; only when the config declares the bus | `driver_spi.rs`, `kiseki_fw_support::soft_spi` |
 

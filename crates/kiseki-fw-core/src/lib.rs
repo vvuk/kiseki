@@ -90,6 +90,8 @@ pub mod thermal;
 pub use thermal::Thermal;
 pub mod tmc_spi;
 pub mod tmc_uart;
+#[cfg(any(feature = "uart-bus", test))]
+pub mod tmc_uart_bus;
 pub use accel::{AccelJob, AccelPort, AccelRun, Accelerometers, MAX_ACCELS};
 pub use ctx::{LinkCtx, MotionCtx, TickDone};
 pub use eddy_probe::{EddyProbeJob, EddyProbes, MAX_EDDY_PROBES};

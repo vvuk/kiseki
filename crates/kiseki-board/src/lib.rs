@@ -701,6 +701,16 @@ fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Er
     }
 }
 
+/// Every string of `v` that is a well-formed pin name.
+fn collect_pin_names(v: &serde_json::Value, out: &mut Vec<Pin>) {
+    match v {
+        serde_json::Value::String(s) => out.extend(Pin::parse(s)),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_pin_names(x, out)),
+        serde_json::Value::Object(m) => m.values().for_each(|x| collect_pin_names(x, out)),
+        _ => {}
+    }
+}
+
 fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     let o = |t: &'static str, n: &str| -> Origin {
         b.origins
@@ -719,6 +729,33 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     // mcu: flash layout.
     if let Err(e) = check_flash(&b.mcu) {
         err(o("mcu", ""), e, None);
+    }
+
+    // Pin names are in the chip's own notation: `P<port><n>` on an STM32,
+    // `GPIO<n>` (0..=29) and the USB pins on an RP2040. A name of the
+    // other family would otherwise map to a wrong pin in the firmware
+    // tables. Every pin of the board is a string equal to a pin name in
+    // its serialization (node names cannot be pin names).
+    if let Some(family) = build_target::ChipFamily::of_chip(&b.mcu.chip) {
+        let mut names = Vec::new();
+        if let Ok(v) = serde_json::to_value(b) {
+            collect_pin_names(&v, &mut names);
+        }
+        names.sort();
+        names.dedup();
+        for pin in names {
+            if !pin.fits(family) {
+                err(
+                    o("mcu", ""),
+                    format!("pin `{pin}` does not exist on the {}", b.mcu.chip),
+                    Some(if family == build_target::ChipFamily::Rp2040 {
+                        "an RP2040 has `GPIO0` to `GPIO29` and `USB_DP`/`USB_DM`"
+                    } else {
+                        "an STM32 pin is written `P<port><n>`, for example \"PB13\""
+                    }),
+                );
+            }
+        }
     }
 
     // `normal="steady"` only means something on the status LED.

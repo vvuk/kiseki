@@ -12,6 +12,9 @@ kiseki-proto.workspace = true
 kiseki-motion-eval.workspace = true
 kiseki-link.workspace = true
 serde.workspace = true
+# The TMC2209 shared-UART transaction (`tmc_uart_bus`, feature `uart-bus`).
+embassy-time = { version = "0.5.1", optional = true }
+embedded-io-async = { version = "0.7.0", optional = true }
 # SPSC rings between execution contexts (the shared storage is the one
 # reviewed `unsafe` module there; fw-core stays free of `unsafe`).
 kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
@@ -22,6 +25,16 @@ kiseki-fw-support = { path = "../../fw/kiseki-fw-support" }
 # normal firmware images (nothing of it is built); the firmware's
 # `bench-stream` and the simulator turn it on.
 bench = []
+# `tmc_uart_bus::transact`: the driver bus transaction over any
+# `embedded-io-async` UART (embassy-time timers). Off for the host.
+uart-bus = ["dep:embassy-time", "dep:embedded-io-async"]
+
+[dev-dependencies]
+# Host tests of the transaction: embassy-time's mock driver (time moves
+# only when a test advances it) and a host critical section for it.
+embassy-time = { version = "0.5.1", features = ["mock-driver", "generic-queue-8"] }
+embedded-io-async = "0.7.0"
+critical-section = { version = "1.2.0", features = ["std"] }
 
 [lints]
 workspace = true

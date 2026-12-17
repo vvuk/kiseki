@@ -246,7 +246,10 @@ pub struct InPin {
     pub available: bool,
 }
 
-/// A pin as (GPIO port index, A = 0, and pin number), e.g. `PB13` -> (1, 13).
+/// An STM32 pin as (GPIO port index, A = 0, and pin number), e.g. `PB13`
+/// -> (1, 13). Any other name (an RP2040 `GPIO<n>`) is `None`: the board
+/// loader refuses a name of the wrong chip family, and this does not map
+/// one either.
 pub fn port_pin(pin: &str) -> Option<(u8, u8)> {
     let rest = pin.strip_prefix('P')?;
     let mut c = rest.chars();
@@ -256,6 +259,15 @@ pub fn port_pin(pin: &str) -> Option<(u8, u8)> {
         return None;
     }
     Some(((port as u8).checked_sub(b'A')?, n))
+}
+
+/// An RP2040 pin `GPIO<n>` (n 0..=29) as its pin number in the one 30-pin
+/// bank (no port letter). Canonical digits only (`GPIO05` and `GPIO+5` are
+/// not pin names); an STM32 name is `None`.
+pub fn bank_pin(pin: &str) -> Option<u8> {
+    let digits = pin.strip_prefix("GPIO")?;
+    let n: u8 = digits.parse().ok().filter(|n| *n <= 29)?;
+    (n.to_string() == digits).then_some(n)
 }
 
 /// Pins the panic handler forces to their safe level: (port, pin, high).
@@ -4246,6 +4258,37 @@ mod tests {
         let e = run(vec![p(3, 1, 100), p(3, 2, 200), None]).unwrap_err();
         assert!(e.contains("one frequency per timer"), "{e}");
         run(vec![p(3, 1, 100), p(3, 2, 100), p(15, 2, 25_000)]).unwrap();
+    }
+
+    /// RP2040 pins `GPIO<n>` are bank pins 0..=29, never STM32 port pins
+    /// (and the reverse): the tables do not map a name of the wrong chip
+    /// family, so an STM32 build keeps refusing `GPIO<n>` names.
+    #[test]
+    fn pin_names_of_the_other_chip_family_are_not_mapped() {
+        assert_eq!(bank_pin("GPIO0"), Some(0));
+        assert_eq!(bank_pin("GPIO19"), Some(19));
+        assert_eq!(bank_pin("GPIO29"), Some(29));
+        for bad in [
+            "GPIO30", "GPIO", "GPIO-1", "GPIO+5", "GPIO05", "GPIOA", "gpio5", "PA5", "PB13",
+        ] {
+            assert_eq!(bank_pin(bad), None, "{bad}");
+        }
+        for rp in ["GPIO0", "GPIO5", "GPIO21", "GPIO29"] {
+            assert_eq!(port_pin(rp), None, "{rp}");
+        }
+        assert_eq!(port_pin("PB13"), Some((1, 13)));
+        assert_eq!(port_pin("PA16"), None);
+        // The SKR's motor 0 with RP names (the board loader refuses such a
+        // file; a hand-built `Resources` is refused by the build checks as
+        // on any unknown pin).
+        let b = skr();
+        let d = b.resolve(&DeviceChoices::default()).unwrap();
+        let mut r = resources(&d, &[], None).unwrap();
+        r.motors[0].step.pin = "GPIO5".into();
+        r.motors[0].enable.pin = "GPIO21".into();
+        assert!(!safe_levels(&r).iter().any(|&(_, n, _)| n == 21 || n == 5));
+        let e = check_safe_ports(&r, &[0, 1, 2, 3]).unwrap_err();
+        assert!(e.contains("not a GPIO port pin"), "{e}");
     }
 
     #[test]

@@ -699,7 +699,69 @@ pub fn slot_words<const P: usize>(
     (on, off)
 }
 
-/// What [`emit`] drives: the board's STEP ports, DIR pins and tick counter.
+/// Pins in the RP2040's one GPIO bank (user bank 0: GPIO0..GPIO29).
+pub const SIO_PINS: u8 = 30;
+
+/// SIO words for one STEP edge of a set of motors on the RP2040's single
+/// bank: `set` goes to `GPIO_OUT_SET`, `clr` to `GPIO_OUT_CLR` (RP2040
+/// datasheet 2.3.1.2, Table 22 p. 29, printed). An active-high pin's
+/// active edge is in `set`, its inactive edge in `clr`; an active-low
+/// pin's the other way round. [`StepPin::port`] is ignored (one bank).
+/// A zero mask is not stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SioWords {
+    /// Pins driven high.
+    pub set: u32,
+    /// Pins driven low.
+    pub clr: u32,
+}
+
+impl SioWords {
+    /// Nothing to store.
+    pub fn is_empty(&self) -> bool {
+        self.set == 0 && self.clr == 0
+    }
+}
+
+impl SioWords {
+    /// Add `pin`'s edge to the active (`true`) or inactive level.
+    pub fn add(&mut self, pin: StepPin, active: bool) {
+        if pin.pin >= SIO_PINS {
+            return;
+        }
+        let bit = 1u32 << pin.pin;
+        if level(active, pin.active_low) {
+            self.set |= bit;
+        } else {
+            self.clr |= bit;
+        }
+    }
+
+    /// Drop `pin` (its motor is done).
+    pub fn remove(&mut self, pin: StepPin) {
+        if pin.pin >= SIO_PINS {
+            return;
+        }
+        let bit = 1u32 << pin.pin;
+        self.set &= !bit;
+        self.clr &= !bit;
+    }
+}
+
+/// The (active, inactive) edge words of step slot `slot` on the bank.
+pub fn slot_words_sio(pins: &[StepPin], counts: &[u32], slot: u32) -> (SioWords, SioWords) {
+    let mut on = SioWords::default();
+    let mut off = SioWords::default();
+    for (p, c) in pins.iter().zip(counts) {
+        if *c > slot {
+            on.add(*p, true);
+            off.add(*p, false);
+        }
+    }
+    (on, off)
+}
+
+/// What [`emit`] and [`emit_sio`] drive: the board's STEP ports, DIR pins and tick counter.
 pub trait StepIo {
     /// The device tick counter (free running, wrapping).
     fn now(&self) -> u32;
@@ -713,6 +775,15 @@ pub trait StepIo {
     fn settle(&mut self, index: usize);
     /// Drive motor `motor`'s DIR pin to the logical direction.
     fn set_dir(&mut self, motor: usize, forward: bool);
+    /// Wait at least `units` counter units, timed from a counter read
+    /// taken now (after the edge's stores and settle). The default is the
+    /// counter loop; a board with a cycle-counted loop overrides it, and
+    /// then `units` are that loop's units (`StepTiming` is computed for
+    /// them).
+    fn wait(&self, units: u32) {
+        let from = self.now();
+        while self.now().wrapping_sub(from) < units {}
+    }
     /// The board adds bits to the STEP edge words ([`StepIo::port_word`]);
     /// `false` (the default) leaves the emit code as without the hook.
     const PORT_WORD: bool = false;
@@ -725,6 +796,16 @@ pub trait StepIo {
         let _ = index;
         word
     }
+}
+
+/// A [`StepIo`] whose STEP pins are all in one GPIO bank (the RP2040's
+/// SIO), as [`emit_sio`] needs. A separate trait so that a board cannot
+/// pair [`emit_sio`] with a `StepIo` that has no bank store: the method
+/// has no default.
+pub trait BankIo: StepIo {
+    /// Store one edge of the bank ([`SioWords`]): `set` to its set
+    /// register, `clr` to its clear register, each only when non-zero.
+    fn write_bank(&mut self, set: u32, clr: u32);
 }
 
 fn wait_from<IO: StepIo>(io: &IO, from: u32, ticks: u32) {
@@ -788,6 +869,68 @@ pub fn emit<const M: usize, const P: usize, IO: StepIo>(
     while k < max {
         let next = next_count(&counts, k);
         pulse_run(io, &on, &off, next.saturating_sub(k), t);
+        k = next;
+        for (c, p) in counts.iter().zip(pins.iter()) {
+            if *c == k {
+                on.remove(*p);
+                off.remove(*p);
+            }
+        }
+    }
+}
+
+/// [`emit`] for a chip whose STEP pins are all in one GPIO bank (the
+/// RP2040's SIO): the same steps, DIR setup and waits, with the edge words
+/// of [`SioWords`] stored by [`BankIo::write_bank`]. Kept apart from
+/// [`emit`] so that the STM32 images' tick code is the one it always was.
+pub fn emit_sio<const M: usize, IO: BankIo>(
+    io: &mut IO,
+    pins: &[StepPin; M],
+    pending: &mut [i32; M],
+    forward: &mut [Option<bool>; M],
+    t: StepTiming,
+) {
+    if pending.iter().all(|p| *p == 0) {
+        return;
+    }
+    let mut counts = [0u32; M];
+    let mut dir_changed = false;
+    let mut max = 0u32;
+    for (i, ((p, f), c)) in pending
+        .iter_mut()
+        .zip(forward.iter_mut())
+        .zip(counts.iter_mut())
+        .enumerate()
+    {
+        let Some(b) = plan(core::mem::take(p), *f, u32::MAX) else {
+            continue;
+        };
+        if b.dir_change {
+            io.set_dir(i, b.forward);
+            *f = Some(b.forward);
+            dir_changed = true;
+        }
+        *c = b.count.min(256);
+        max = max.max(*c);
+    }
+    let (mut on, mut off) = slot_words_sio(pins, &counts, 0);
+    if dir_changed {
+        io.settle(0);
+        io.wait(t.dir_setup_ticks);
+    }
+    let mut k = 0u32;
+    while k < max {
+        let next = next_count(&counts, k);
+        let mut left = next.saturating_sub(k);
+        while left != 0 {
+            io.write_bank(on.set, on.clr);
+            io.settle(0);
+            io.wait(t.high_ticks);
+            io.write_bank(off.set, off.clr);
+            io.settle(0);
+            io.wait(t.low_ticks);
+            left = left.wrapping_sub(1);
+        }
         k = next;
         for (c, p) in counts.iter().zip(pins.iter()) {
             if *c == k {
@@ -1942,5 +2085,358 @@ mod tests {
             assert_eq!(F4_SLOT_COST.limit(ports), MAX_STEPS_PER_TICK, "{ports}");
             assert!(F4_SLOT_COST.slot_ns(ports) < 3_000, "{ports}");
         }
+    }
+
+    /// A simulated RP2040 bank for [`emit_sio`]: one
+    /// 30-pin output register moved by set and clear stores, a nanosecond
+    /// clock the stores advance, and a log of every pin change. `cycles`
+    /// overrides [`StepIo::wait`] with a cycle-counted wait (one unit =
+    /// `ns_per_unit`, no counter reads), as the RP2040 image does.
+    struct SioSim {
+        ns: core::cell::Cell<u64>,
+        tick_hz: u64,
+        /// `Some(ns per unit)`: wait is the cycle loop.
+        cycles: Option<u64>,
+        out: u32,
+        /// (time, pin, new level)
+        edges: Vec<(u64, u8, bool)>,
+        dirs: Vec<(u64, usize, bool)>,
+        /// (set, clr) per store pair, in order.
+        stores: Vec<(u32, u32)>,
+        reads: core::cell::Cell<u32>,
+    }
+
+    impl SioSim {
+        fn new(tick_hz: u64, cycles: Option<u64>) -> Self {
+            Self {
+                ns: core::cell::Cell::new(1_000_003),
+                tick_hz,
+                cycles,
+                out: 0,
+                edges: Vec::new(),
+                dirs: Vec::new(),
+                stores: Vec::new(),
+                reads: core::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl StepIo for SioSim {
+        fn now(&self) -> u32 {
+            self.reads.set(self.reads.get() + 1);
+            let v = (self.ns.get() * self.tick_hz / 1_000_000_000) as u32;
+            self.ns.set(self.ns.get() + 40); // a read takes 40 ns
+            v
+        }
+        fn write_port(&mut self, _index: usize, _word: u32) {
+            panic!("a bank is written through write_bank");
+        }
+        fn settle(&mut self, _index: usize) {}
+        fn set_dir(&mut self, motor: usize, forward: bool) {
+            self.ns.set(self.ns.get() + 10);
+            self.dirs.push((self.ns.get(), motor, forward));
+        }
+        fn wait(&self, units: u32) {
+            match self.cycles {
+                Some(per) => self.ns.set(self.ns.get() + u64::from(units) * per),
+                None => {
+                    let s = self.now();
+                    while self.now().wrapping_sub(s) < units {}
+                }
+            }
+        }
+    }
+
+    impl BankIo for SioSim {
+        fn write_bank(&mut self, set: u32, clr: u32) {
+            assert_ne!(set | clr, 0, "an empty edge is not stored");
+            assert_eq!((set | clr) >> 30, 0, "bank 0 has 30 pins");
+            assert_eq!(set & clr, 0);
+            self.stores.push((set, clr));
+            // One store per non-zero register, 10 ns each.
+            for (mask, level) in [(set, true), (clr, false)] {
+                if mask == 0 {
+                    continue;
+                }
+                self.ns.set(self.ns.get() + 10);
+                let new = if level {
+                    self.out | mask
+                } else {
+                    self.out & !mask
+                };
+                for pin in 0..30u8 {
+                    if (self.out ^ new) & (1 << pin) != 0 {
+                        self.edges.push((self.ns.get(), pin, new & (1 << pin) != 0));
+                    }
+                }
+                self.out = new;
+            }
+        }
+    }
+
+    fn sio_pins() -> [StepPin; 4] {
+        // The SKR Pico's STEP pins (GPIO6, 11, 14, 19), one active low.
+        let p = |pin: u8, active_low: bool| StepPin {
+            port: 0,
+            pin,
+            active_low,
+        };
+        [p(11, false), p(6, false), p(19, true), p(14, false)]
+    }
+
+    /// Every step once, every high and low time at least the pulse
+    /// minimum, DIR setup before the first edge, ends inactive.
+    fn check_sio(s: &SioSim, pins: &[StepPin], counts: &[u32], min_ns: u64) {
+        for (m, (p, c)) in pins.iter().zip(counts).enumerate() {
+            let e: Vec<_> = s.edges.iter().filter(|x| x.1 == p.pin).collect();
+            let rises = e.iter().filter(|x| x.2 != p.active_low).count() as u32;
+            assert_eq!(rises, *c, "motor {m}: every step exactly once");
+            assert_eq!(e.len() as u32, 2 * c, "motor {m}: ends inactive");
+            for w in e.windows(2) {
+                let dt = w[1].0 - w[0].0;
+                assert!(dt >= min_ns, "motor {m}: {dt} ns");
+            }
+        }
+        if let Some(last_dir) = s.dirs.iter().map(|d| d.0).max() {
+            let first = s.edges.iter().map(|e| e.0).min().unwrap();
+            assert!(first - last_dir >= DIR_SETUP_NS as u64, "DIR setup");
+        }
+    }
+
+    #[test]
+    fn sio_words_edges() {
+        let mut w = SioWords::default();
+        assert!(w.is_empty());
+        let hi = StepPin {
+            port: 7,
+            pin: 11,
+            active_low: false,
+        };
+        let lo = StepPin {
+            port: 0,
+            pin: 19,
+            active_low: true,
+        };
+        // The port index is ignored; an active edge is set for active-high
+        // and clear for active-low.
+        w.add(hi, true);
+        w.add(lo, true);
+        assert_eq!(
+            w,
+            SioWords {
+                set: 1 << 11,
+                clr: 1 << 19
+            }
+        );
+        let mut off = SioWords::default();
+        off.add(hi, false);
+        off.add(lo, false);
+        assert_eq!(
+            off,
+            SioWords {
+                set: 1 << 19,
+                clr: 1 << 11
+            }
+        );
+        // Pins outside the bank are dropped.
+        let mut w2 = SioWords::default();
+        w2.add(
+            StepPin {
+                port: 0,
+                pin: 30,
+                active_low: false,
+            },
+            true,
+        );
+        w2.add(
+            StepPin {
+                port: 0,
+                pin: 31,
+                active_low: true,
+            },
+            true,
+        );
+        assert!(w2.is_empty());
+        w.remove(hi);
+        assert_eq!(
+            w,
+            SioWords {
+                set: 0,
+                clr: 1 << 19
+            }
+        );
+        w.remove(lo);
+        assert!(w.is_empty());
+        let (on, off) = slot_words_sio(&sio_pins(), &[2, 0, 1, 3], 1);
+        assert_eq!(
+            on,
+            SioWords {
+                set: (1 << 11) | (1 << 14),
+                clr: 0
+            }
+        );
+        assert_eq!(
+            off,
+            SioWords {
+                set: 0,
+                clr: (1 << 11) | (1 << 14)
+            }
+        );
+    }
+
+    #[test]
+    fn sio_every_step_once_with_default_wait() {
+        let pins = sio_pins();
+        let mut pending = [25, 1, -3, 0];
+        let mut fwd = [None; 4];
+        let mut io = SioSim::new(8_000_000, None);
+        io.out = 1 << 19; // the active-low STEP idles high
+        emit_sio::<4, _>(
+            &mut io,
+            &pins,
+            &mut pending,
+            &mut fwd,
+            StepTiming::for_tick(8_000_000),
+        );
+        assert_eq!(pending, [0; 4]);
+        assert_eq!(fwd, [Some(true), Some(true), Some(false), None]);
+        check_sio(&io, &pins, &[25, 1, 3, 0], 250);
+        assert_eq!(io.dirs.len(), 3);
+        assert_eq!(io.out, 1 << 19);
+        // First slot: GPIO11, GPIO6 set and GPIO19 cleared, in one store
+        // pair; then its inverse.
+        assert_eq!(io.stores[0], ((1 << 11) | (1 << 6), 1 << 19));
+        assert_eq!(io.stores[1], (1 << 19, (1 << 11) | (1 << 6)));
+        // Slots 1..2: GPIO11 and GPIO19 only; then GPIO11 alone: 25 slots.
+        assert_eq!(io.stores.len(), 2 * 25);
+        assert_eq!(io.stores[2], (1 << 11, 1 << 19));
+        assert_eq!(io.stores[6], (1 << 11, 0));
+    }
+
+    /// The RP2040's wait: a cycle loop at 125 MHz (`StepTiming` for 125 MHz:
+    /// 33 units of 8 ns), no counter reads in the pulse loop.
+    #[test]
+    fn sio_cycle_wait_override_times_the_pulses() {
+        let t = StepTiming::for_tick(125_000_000);
+        assert_eq!((t.high_ticks, t.low_ticks, t.dir_setup_ticks), (33, 33, 33));
+        let pins = sio_pins();
+        let mut pending = [4, -2, 0, 7];
+        let mut fwd = [Some(true); 4];
+        let mut io = SioSim::new(125_000_000, Some(8));
+        emit_sio::<4, _>(&mut io, &pins, &mut pending, &mut fwd, t);
+        check_sio(&io, &pins, &[4, 2, 0, 7], 250);
+        assert_eq!(io.reads.get(), 0, "the cycle wait reads no counter");
+    }
+
+    /// The default wait is the counter loop: at least `units` elapse.
+    #[test]
+    fn default_wait_is_a_counter_loop() {
+        let io = SioSim::new(8_000_000, None);
+        let t0 = io.ns.get();
+        StepIo::wait(&io, 10);
+        assert!(io.ns.get() - t0 >= 9 * 125, "{}", io.ns.get() - t0);
+        assert!(io.reads.get() >= 2);
+    }
+
+    /// Same pending counts and pins on one STM32 port and on the RP2040
+    /// bank: the same stores (BSRR halves are SIO set and clear), the same
+    /// DIR stores and the same final state, for a deterministic spread of
+    /// counts, directions and polarities.
+    #[test]
+    fn sio_stores_equal_one_port_bsrr_stores() {
+        let mut seed = 0x1234_5678u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8
+        };
+        for _ in 0..200 {
+            let pins: [StepPin; 4] = core::array::from_fn(|i| StepPin {
+                port: 0,
+                pin: (i as u8) * 4 + (next() % 4) as u8, // distinct, < 16
+                active_low: next() % 3 == 0,
+            });
+            let pending: [i32; 4] =
+                core::array::from_fn(|_| (next() % 9) as i32 - (next() % 5) as i32);
+            let fwd0: [Option<bool>; 4] = core::array::from_fn(|_| match next() % 3 {
+                0 => None,
+                1 => Some(true),
+                _ => Some(false),
+            });
+            let t = StepTiming::for_tick(8_000_000);
+            let (mut pa, mut fa) = (pending, fwd0);
+            let mut port = Timed::<1> {
+                sim: core::cell::RefCell::new(Sim::new()),
+            };
+            let port_idle = pins
+                .iter()
+                .filter(|p| p.active_low)
+                .fold(0u16, |a, p| a | (1u16 << p.pin));
+            port.sim.borrow_mut().odr[0] = port_idle;
+            emit::<4, 1, _>(&mut port, &pins, &mut pa, &mut fa, t);
+            let port = port.sim.into_inner();
+            let (mut pb, mut fb) = (pending, fwd0);
+            let mut bank = SioSim::new(8_000_000, None);
+            bank.out = u32::from(port_idle);
+            emit_sio::<4, _>(&mut bank, &pins, &mut pb, &mut fb, t);
+            assert_eq!((pa, fa), (pb, fb));
+            let mapped: Vec<(u32, u32)> = port
+                .writes
+                .iter()
+                .map(|(_, w)| (w & 0xFFFF, w >> 16))
+                .collect();
+            assert_eq!(mapped, bank.stores, "{pins:?} {pending:?}");
+            let dirs_a: Vec<_> = port.dirs.iter().map(|d| (d.1, d.2)).collect();
+            let dirs_b: Vec<_> = bank.dirs.iter().map(|d| (d.1, d.2)).collect();
+            assert_eq!(dirs_a, dirs_b);
+            assert_eq!(u32::from(port.odr[0]), bank.out);
+        }
+    }
+
+    /// The counts above the 256-slot cap, and other motor counts than 4
+    /// (the EBB36 drives 1, the Manta 8): `emit_sio` still stores what
+    /// `emit` stores.
+    #[test]
+    fn sio_matches_emit_above_the_slot_cap_and_for_other_motor_counts() {
+        fn same<const M: usize>(pending: [i32; M]) {
+            let pins: [StepPin; M] = core::array::from_fn(|i| StepPin {
+                port: 0,
+                pin: (i as u8) * 2,
+                active_low: i % 2 == 1,
+            });
+            let fwd0: [Option<bool>; M] =
+                core::array::from_fn(|i| (i % 3 != 0).then_some(i % 2 == 0));
+            let t = StepTiming::for_tick(8_000_000);
+            let idle = pins
+                .iter()
+                .filter(|p| p.active_low)
+                .fold(0u16, |a, p| a | (1u16 << p.pin));
+            let (mut pa, mut fa) = (pending, fwd0);
+            let mut port = Timed::<1> {
+                sim: core::cell::RefCell::new(Sim::new()),
+            };
+            port.sim.borrow_mut().odr[0] = idle;
+            emit::<M, 1, _>(&mut port, &pins, &mut pa, &mut fa, t);
+            let port = port.sim.into_inner();
+            let (mut pb, mut fb) = (pending, fwd0);
+            let mut bank = SioSim::new(8_000_000, None);
+            bank.out = u32::from(idle);
+            emit_sio::<M, _>(&mut bank, &pins, &mut pb, &mut fb, t);
+            assert_eq!((pa, fa), (pb, fb));
+            let mapped: Vec<(u32, u32)> = port
+                .writes
+                .iter()
+                .map(|(_, w)| (w & 0xFFFF, w >> 16))
+                .collect();
+            assert_eq!(mapped, bank.stores);
+            // 256 slots, two stores each, whatever the count.
+            assert!(bank.stores.len() <= 512);
+            let dirs_a: Vec<_> = port.dirs.iter().map(|d| (d.1, d.2)).collect();
+            let dirs_b: Vec<_> = bank.dirs.iter().map(|d| (d.1, d.2)).collect();
+            assert_eq!(dirs_a, dirs_b);
+            assert_eq!(u32::from(port.odr[0]), bank.out);
+        }
+        same::<1>([300]);
+        same::<1>([-300]);
+        same::<8>([300, -5, 0, 7, 256, 1, -300, 2]);
     }
 }
