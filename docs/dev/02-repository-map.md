@@ -1,49 +1,79 @@
 # 2. Repository map
 
-This chapter says what each part of the repository is, how the crates
-depend on each other, and where to start reading.
+This chapter says what each part of the repository holds, how the crates
+depend on one another and where to start reading for a given question.
+Read [chapter 1](01-overview.md) first: it explains the host, the
+devices and the shared code that the crates implement.
+
+## Two workspaces
+
+The repository has two Cargo workspaces.
+
+The root workspace, `Cargo.toml`, holds every crate under `crates/`:
+the host programs and libraries, the simulator, and the device crates
+that are shared with the host. Its tests run on the PC.
+
+The firmware workspace, `fw/Cargo.toml`, holds the firmware images. It
+has its own `Cargo.lock`, `target/` and `.cargo/config.toml`, and builds
+for the microcontroller targets. `cargo test --workspace` at the root
+does not reach it. Images are built with `cargo fw`
+([chapter 11](11-build-system.md)), not with a bare `cargo build`.
+
+One crate belongs to both. `kiseki-fw-support` lives in `fw/` but is a
+dependency of `kiseki-fw-core`, `kiseki-sim` and `kiseki-fwbuild`, so
+the root workspace compiles and tests it too.
 
 ## Top level
 
 | path | contents |
 |---|---|
-| `crates/` | The root Cargo workspace: every host crate, and the device crates that also build for the host. |
-| `fw/` | A **separate** Cargo workspace for the firmware, with its own `Cargo.lock`, `target/` and `.cargo/config.toml`. `cargo test --workspace` at the root does not touch it. |
-| `configs/boards/` | Board definition files, `<id>.board.kdl`. |
-| `configs/printers/` | Printer configs for real hardware. |
-| `data/test-data/` | Test G-code used by tests, docs and hardware tests. |
-| `configs/sim/` | Simulator-only boards and the example printers that need them. |
-| `web/` | The web front end (Svelte 5, TypeScript, Vite, uPlot): the control, calibration and monitor pages. |
-| `docs/` | Design documents and decisions. `docs/user/` and `docs/dev/` are the two guides. |
-| `.beans/` | The work tracker: one Markdown file per work item. |
-| `.cargo/config.toml` | The cargo aliases `fw`, `test-quick`, `test-gate` and `test-realtime`. |
-| `.config/nextest.toml` | The test runner's configuration, including the list of slow tests and the serial step's. |
-| `clippy.toml` | The lint that forbids host code from using the OS clock, sleeps and blocking primitives directly. |
-| `scripts/` | The check scripts (`check-host.sh`, `check-fw-config.sh`, `check-fw.sh` normal and full, `check-web.sh`, `check-miri.sh`), the landing gate `landing-gate.sh`, and helpers: deploy and remote runner for the printer host, USB capture, agent sync. |
-| `AGENTS.md` | The working rules, and which check script runs when. |
+| `crates/` | the root workspace: every host crate, the simulator and the device crates the host shares |
+| `fw/` | the firmware workspace, its image guards and its test configs |
+| `configs/boards/` | board files, `<id>.board.kdl` |
+| `configs/printers/` | representative printer configs, pinned by tests and run on the simulator |
+| `configs/machines/` | the configs of the printers that hardware tests run on |
+| `configs/sim/` | simulator-only boards, and the printer configs that need them |
+| `data/test-data/` | G-code programs used by tests, documents and hardware tests |
+| `web/` | the web front end (Svelte 5, TypeScript, Vite, uPlot) |
+| `docs/` | the two guides (`docs/user/`, `docs/dev/`), the reference documents, the decisions and the proposals |
+| `scripts/` | the check scripts and the landing gate, release packaging and installation, deployment to a printer host, USB capture |
+| `.cargo/config.toml` | the cargo aliases `fw`, `test-quick`, `test-gate` and `test-realtime`, and the cross-build settings |
+| `.config/nextest.toml` | the test runner's profiles, with the list of slow tests and of the serial real-time tests |
+| `clippy.toml` | the lint that keeps host code from using the system clock, sleeps and blocking primitives directly |
+| `.github/workflows/` | the release build and the publication of the HTML guides |
+| `AGENTS.md` | the working rules for changing the code, and which check runs when |
+
+[`docs/development.md`](../development.md) explains the checks, the
+slow tests and the cross-build.
 
 ## Crates and their dependencies
 
 The crates fall into three groups:
 
-* **device crates**, which are `no_std`, do not allocate, and are compiled
-  into the firmware,
-* **host crates**,
-* the **simulator**, which joins the two by running the device logic on a
-  PC.
+* the *device crates*, which are `no_std`, never allocate and are
+  compiled into the firmware;
+* the *host crates*;
+* the *simulator*, which runs the device crates on a PC behind simulated
+  hardware.
 
-Device side and what both sides share:
+Three of the device crates, `kiseki-proto`, `kiseki-motion-eval` and
+`kiseki-link`, are also used by the host. They are the wire between the
+two halves, and the diagrams mark them so.
+
+### The device side
 
 ```mermaid
 flowchart BT
     proto["kiseki-proto<br/>wire types, codec"]:::wire
     eval["kiseki-motion-eval<br/>integer evaluator"]:::wire
     link["kiseki-link<br/>Link trait, framing"]:::wire
-    sup["kiseki-fw-support<br/>rings, step, guards"]:::device
-    core["kiseki-fw-core<br/>M, H, L cores"]:::device
-    stm["kiseki-fw-stm32<br/>firmware image"]:::device
+    sup["kiseki-fw-support<br/>rings, step output, guards"]:::device
+    core["kiseki-fw-core<br/>M, H and L cores"]:::device
+    stm["kiseki-fw-stm32<br/>STM32 image"]:::device
     rp["kiseki-fw-rp<br/>RP2040 image"]:::device
     sim["kiseki-sim<br/>simulated device"]:::host
+    host["kiseki-host<br/>client of a device"]:::host
+    sup --> proto
     core --> proto
     core --> eval
     core --> link
@@ -51,184 +81,229 @@ flowchart BT
     stm --> core
     rp --> core
     sim --> core
+    host --> proto
+    host --> eval
+    host --> link
 ```
 
-Host side:
+The firmware images also use the three wire crates directly, and
+`kiseki-sim` uses `kiseki-fw-support`; those edges are left out. Both
+firmware build scripts use `kiseki-board` to read the board file, and so
+does `kiseki-fw-support` when its `build` feature is on. On the host,
+`kiseki-link` uses `kiseki-time` (its `std` feature) for the waits of
+its host-side links.
+
+### The host libraries
 
 ```mermaid
 flowchart BT
-    host["kiseki-host<br/>client, clock, relay"]:::host
     kdl["kiseki-kdl"]:::host
     board["kiseki-board"]:::host
-    config["kiseki-config"]:::host
     thermal["kiseki-thermal"]:::host
+    api["kiseki-api"]:::host
+    config["kiseki-config"]:::host
+    host["kiseki-host"]:::host
+    tele["kiseki-telemetry"]:::host
     machine["kiseki-machine"]:::host
     gcode["kiseki-gcode"]:::host
-    cli["kiseki-cli"]:::host
-    dev["kiseki-device"]:::host
-    tele["kiseki-telemetry"]:::host
-    mon["kiseki-monitor"]:::host
-    api["kiseki-api"]:::host
-    daemon["kiseki-printer"]:::host
-    fwb["kiseki-fwbuild<br/>ks-fw, cargo fw"]:::host
-    flash["kiseki-flash"]:::host
-    uf2["kiseki-uf2"]:::host
-    term["kiseki-term"]:::host
     board --> kdl
     config --> kdl
     config --> board
     config --> thermal
-    machine --> host
+    config --> api
     machine --> config
     machine --> thermal
+    machine --> host
     machine --> tele
     gcode --> machine
-    cli --> gcode
-    cli --> machine
-    mon --> tele
-    daemon --> mon
-    cli --> mon
-    daemon --> gcode
-    daemon --> api
-    cli --> api
-    dev --> host
-    dev --> machine
-    dev --> config
-    dev --> board
-    dev --> gcode
-    dev --> sim
-    fwb --> config
-    fwb --> flash
-    fwb --> uf2
-    flash --> host
-    flash --> uf2
-    kdl --> term
-    daemon --> term
-    cli --> term
-    dev --> term
-    fwb --> term
-    flash --> term
+    gcode --> api
 ```
 
-The diagrams leave out some edges to stay readable. Every host crate that
-waits or sleeps uses `kiseki-time`; the four user programs (`ks-printer`,
-`ks`, `ks-device`, `ks-fw`) use `kiseki-term`. `kiseki-host` uses the three wire
-crates. The firmware's `build.rs` uses `kiseki-board`. `kiseki-monitor`
-is a library of `kiseki-telemetry` and `kiseki-httpd`: it holds a stream's
-history and serves it, shares no code with the machine layer, and is used by
-the daemon, `ks monitor` and `ks-printer replay`.
+This is the stack that turns a config and G-code into segments.
+`kiseki-machine` also uses `kiseki-board` and the wire crates, and with
+its `sim` feature it uses `kiseki-sim` to build a simulated printer.
+Every host crate that waits, sleeps or blocks does it through
+`kiseki-time`; those edges are left out of all the diagrams.
 
-### Device crates
+### The programs
+
+```mermaid
+flowchart BT
+    gcode["kiseki-gcode"]:::host
+    api["kiseki-api"]:::host
+    config["kiseki-config"]:::host
+    host["kiseki-host"]:::host
+    sim["kiseki-sim"]:::host
+    httpd["kiseki-httpd"]:::host
+    tele["kiseki-telemetry"]:::host
+    mon["kiseki-monitor"]:::host
+    uf2["kiseki-uf2<br/>ks-uf2"]:::host
+    flash["kiseki-flash"]:::host
+    daemon["kiseki-printer<br/>ks-printer"]:::host
+    cli["kiseki-cli<br/>ks"]:::host
+    tui["kiseki-tui<br/>ks-tui"]:::host
+    moon["kiseki-moonraker<br/>ks-moonraker"]:::host
+    dev["kiseki-device<br/>ks-device"]:::host
+    fwb["kiseki-fwbuild<br/>ks-fw"]:::host
+    mon --> tele
+    mon --> httpd
+    daemon --> gcode
+    daemon --> mon
+    daemon --> httpd
+    cli --> api
+    cli --> mon
+    tui --> cli
+    moon --> api
+    moon --> httpd
+    dev --> gcode
+    dev --> sim
+    flash --> host
+    flash --> uf2
+    fwb --> config
+    fwb --> flash
+    fwb --> httpd
+```
+
+The clients `ks`, `ks-tui` and `ks-moonraker` share no code with the
+machine layer: they reach the daemon only through the API types of
+`kiseki-api`. `ks-tui` uses the client, console runner and line editor
+of `kiseki-cli`'s library. `ks-device` and `ks-fw` work without a
+daemon, so they link the layers they need directly.
+
+The user programs print through `kiseki-term`, and so do `kiseki-kdl`
+for its diagnostics and `kiseki-flash` for its progress. Those edges are
+left out. Some edges that the diagrams
+would draw twice are also left out: the daemon uses `kiseki-api`,
+`kiseki-host` and `kiseki-config` as well as `kiseki-gcode`, and
+`kiseki-fwbuild` uses `kiseki-board`, `kiseki-uf2` and `kiseki-api`.
+
+### The binaries
+
+| binary | crate | what it is |
+|---|---|---|
+| `ks-printer` | `kiseki-printer` | the daemon (`serve`) and its one-shot modes (`check`, `run`, `exec`, `token`, `replay`) |
+| `ks` | `kiseki-cli` | the client of a running daemon |
+| `ks-tui` | `kiseki-tui` | the full-screen terminal interface; `ks tui` starts it |
+| `ks-moonraker` | `kiseki-moonraker` | a Moonraker-compatible API in front of the daemon |
+| `ks-device` | `kiseki-device` | the device-level debug and bench tool |
+| `ks-fw` | `kiseki-fwbuild` | the firmware build and flash tool, run as `cargo fw` |
+| `ks-uf2` | `kiseki-uf2` | converts an ELF file to a UF2 file for the RP2040 |
+| `ks-sim` | `kiseki-sim` | serves one simulated device on a pty or a SocketCAN interface |
+| `ks-schema-dump` | `kiseki-proto` | writes the protocol schema to a file, for calls by name to a device |
+
+## Device crates
 
 | crate | contents | start reading at |
 |---|---|---|
-| [`kiseki-proto`](../../crates/kiseki-proto/src/lib.rs) | The wire types, which are the schema; the endpoint and topic tables; `SCHEMA_HASH`; the codec. | the `kiseki_endpoints!` table near the end of `lib.rs` |
+| [`kiseki-proto`](../../crates/kiseki-proto/src/lib.rs) | The wire types, which are the protocol's schema; the endpoint and topic tables; `SCHEMA_HASH`; the codec. | the `kiseki_endpoints!` table near the end of `lib.rs` |
 | [`kiseki-motion-eval`](../../crates/kiseki-motion-eval/src/lib.rs) | The one definition of how a segment becomes motor position: `Segment`, `validate`, `prepare`, `Evaluator`. | the module documentation in `lib.rs` |
-| [`kiseki-link`](../../crates/kiseki-link/src/lib.rs) | The `Link` trait; stream framing (`cobs.rs`); CAN framing and discovery; the host-side links: in-memory, virtual-time, serial and SocketCAN. | `lib.rs`, then `cobs.rs` |
+| [`kiseki-link`](../../crates/kiseki-link/src/lib.rs) | The `Link` trait; stream framing (`cobs.rs`); CAN framing (`can.rs`) and discovery (`can_discovery.rs`); the host-side links: in memory, in virtual time, serial and SocketCAN. | `lib.rs`, then `cobs.rs` |
 | [`kiseki-fw-core`](../../crates/kiseki-fw-core/src/lib.rs) | All device logic that does not touch hardware, as three cores (`motion.rs`, `house.rs`, `link.rs`) joined by `shared.rs`. `ctx.rs` runs them the way the firmware and the simulator do. | the module documentation in `lib.rs`, then `ctx.rs` |
-| [`kiseki-fw-support`](../../fw/kiseki-fw-support/src/lib.rs) | Firmware pieces that can be tested on the host: SPSC rings, the interrupt-owned cell, step pulse generation, the overrun guard, the logger's ring, CAN bit timing, boot checks, the LDC1612 driver. | `step.rs` and `spsc.rs` |
+| [`kiseki-fw-support`](../../fw/kiseki-fw-support/src/lib.rs) | Firmware pieces that can be tested on the host: lock-free rings, the interrupt-owned cell, step pulse generation, the overrun guard, the logger's ring, CAN bit timing, boot checks, the LDC1612 driver, and the code generation the build scripts use. | `step.rs` and `spsc.rs` |
 
-`kiseki-fw-support` lives under `fw/` but is also a dependency of
-`kiseki-fw-core` and `kiseki-sim`, so the root workspace compiles it too.
-
-### Firmware workspace (`fw/`)
+## Firmware workspace
 
 | path | contents |
 |---|---|
-| [`fw/kiseki-fw-stm32`](../../fw/kiseki-fw-stm32/src/main.rs) | The one firmware crate for every STM32 family, on the Embassy HAL. Boards differ only in data that `build.rs` generates from the board file. Chip families differ in `src/chip/<family>.rs`. |
+| [`fw/kiseki-fw-stm32`](../../fw/kiseki-fw-stm32/src/main.rs) | The one firmware crate for every STM32 chip, on the Embassy HAL. Boards differ only in data that `build.rs` generates from the board file; chip families differ in `src/chip/` (`g0.rs`, `h7.rs`, `f1.rs`). |
 | [`fw/kiseki-fw-rp`](../../fw/kiseki-fw-rp/src/main.rs) | The RP2040 firmware: a probe-only device for the BTT Eddy USB ([`docs/rp2040.md`](../rp2040.md)). |
-| `fw/kiseki-fw-support` | See above. |
+| `fw/kiseki-fw-support` | Described above. |
 | `fw/step-time-bench` | A standalone benchmark of the timed step placement code ([chapter 6](06-step-output-and-drivers.md)). |
-| `fw/check-tick-code.sh` | Disassembles the image and fails if the motion tick's code calls wide-arithmetic helpers or outgrows its bounds ([chapter 10](10-simulator-and-tests.md)). |
-| `fw/check-stack-frames.sh`, `fw/check-stack-frames-test.sh` | Run by `cargo fw` after linking an image with the stack below the statics (STM32F103): fails on any function frame larger than the budget that keeps an overflow's first write in the reserved range below the SRAM, or one it cannot size; and its self-test. |
-| `fw/llvm-tools.sh` | Finds the LLVM tools for both guards, on PATH or in the Rust toolchain. |
-| [`fw/README.md`](../../fw/README.md) | The firmware reference: every build option, flashing, behaviour notes. |
+| `fw/test-configs/` | One image per file, built by the firmware check; variations in `full/`, expected refusals in `refusals/`. |
+| `fw/check-tick-code.sh` | Disassembles an image and fails if the motion tick calls wide-arithmetic helpers or outgrows its bounds ([chapter 10](10-simulator-and-tests.md)). |
+| `fw/check-stack-frames.sh` | Run by `cargo fw` on an STM32F103 image, whose stack sits below its statics. It fails on a function frame too large for an overflow to be caught, or one it cannot size. `check-stack-frames-test.sh` is its self-test. |
+| `fw/check-boot-stack.sh` | Walks the deepest call chain at boot of an STM32F103 image and fails if it exceeds the stack. |
+| `fw/check-h7-ram.sh` | Checks that an STM32H7 image places in the DTCM only the statics that DMA never touches. |
+| `fw/llvm-tools.sh` | Finds the LLVM tools for these guards, on `PATH` or in the Rust toolchain. |
+| `fw/rustc-remap.sh` | A compiler wrapper that keeps the build machine's paths out of the image, so the image size does not depend on where the tree is. |
+| [`fw/README.md`](../../fw/README.md) | The firmware reference: every build option, the images and their size budgets, flashing. |
 
 [Chapter 5](05-firmware-architecture.md) lists the firmware's source
 files.
 
-### Host crates
+## Host crates
 
 | crate | contents | start reading at |
 |---|---|---|
-| [`kiseki-time`](../../crates/kiseki-time/src/lib.rs) | `Clock` (real or virtual), `Monitor`, `Lock`, `World`. Every host timer, sleep and blocking wait goes through it. | the module documentation |
-| [`kiseki-host`](../../crates/kiseki-host/src/lib.rs) | The client of one device: `Client` (requests and events), `ClockModel`, `Mirror` and `Streamer` for motion, the relay `Hub`, triggered moves, TMC2209 configuration. | `Client` in `lib.rs`, then `clock.rs` |
-| [`kiseki-kdl`](../../crates/kiseki-kdl/src/lib.rs) | Strict KDL parsing shared by both file formats: diagnostics with locations, suggestions, the merge/remove layering of `include` and `based-on`. | `lib.rs`, `merge.rs` |
-| [`kiseki-board`](../../crates/kiseki-board/src/lib.rs) | Loads and validates board files; the board hash and the build hash; the firmware build options and the table from chip to build target. | `model.rs` |
-| [`kiseki-config`](../../crates/kiseki-config/src/lib.rs) | Loads a printer config and validates it against the board files, giving a typed `PrinterConfig`. Derives the firmware options a device needs. | `lib.rs`, then `parse.rs` |
-| [`kiseki-thermal`](../../crates/kiseki-thermal/src/lib.rs) | Pure thermal maths: sensor curves, controllers, model fit, runaway monitor, simulated plant. | `sensor.rs`, `control.rs` |
-| [`kiseki-machine`](../../crates/kiseki-machine/src/machine.rs) | The machine layer: bring-up, state machine, faults, kinematics, the print-time queue, lookahead, segment generation, homing, probing, Z tilt, bed mesh, thermal control. | `State` and `Machine` in `machine.rs`, then `queue.rs` |
-| [`kiseki-gcode`](../../crates/kiseki-gcode/src/lib.rs) | G-code parsing and modal state (`Interpreter`), macros, and the print job runner (`job.rs`). | the table at the top of `lib.rs` |
-| [`kiseki-api`](../../crates/kiseki-api/src/lib.rs) | The wire types of the daemon API: envelope, methods, results, errors, topics and the state document. No I/O. | `lib.rs` |
-| [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | The host daemon (binary `ks-printer`) and its one-shot modes: the command queue, the Unix socket and WebSocket server, uploads, the job journal, eddy calibration sessions. | `core.rs`, `oneshot.rs`, `server.rs` |
-| [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | The client (binary `ks`) of a running daemon: one function per command (`client.rs`), the interactive console with its line editor, and the full-screen TUI. | the usage text in `main.rs`, then `client.rs` |
-| [`kiseki-device`](../../crates/kiseki-device/src/main.rs) | The device-level (binary `ks-device`) debug tool. | the usage text in `main.rs` |
-| [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | A small synchronous HTTP and WebSocket front shared by the daemon and `ks-printer replay`. | `lib.rs` |
+| [`kiseki-time`](../../crates/kiseki-time/src/lib.rs) | `Clock` (real or virtual), `Monitor`, `Lock` and `World`. Every host timer, sleep and blocking wait goes through it. | the module documentation |
+| [`kiseki-host`](../../crates/kiseki-host/src/lib.rs) | The client of one device: `Client` (requests and events), `ClockModel`, `Mirror` and `Streamer` for motion, the relay `Hub` for triggered stops, triggered moves, CAN discovery, TMC2209 and TMC5160 configuration. | `Client` in `lib.rs`, then `clock.rs` |
+| [`kiseki-kdl`](../../crates/kiseki-kdl/src/lib.rs) | Strict KDL parsing shared by board files and printer configs: diagnostics with locations and suggestions, and the merging of `include` and `based-on`. | `lib.rs`, then `merge.rs` |
+| [`kiseki-board`](../../crates/kiseki-board/src/lib.rs) | Loads and validates board files. Computes the board hash and the build hash. Defines the firmware build options and the table from chip to build target. | `model.rs` |
+| [`kiseki-config`](../../crates/kiseki-config/src/lib.rs) | Loads a printer config and validates it against the board files, giving a typed `PrinterConfig`. Derives the firmware options each device needs, and the kinematics. | `lib.rs`, then `parse.rs` |
+| [`kiseki-thermal`](../../crates/kiseki-thermal/src/lib.rs) | Thermal arithmetic without I/O: sensor curves, controllers, model fit, runaway monitor, a simulated plant. | `sensor.rs`, `control.rs` |
+| [`kiseki-machine`](../../crates/kiseki-machine/src/machine.rs) | The machine layer: bring-up, the state machine, faults, the print-time queue, lookahead, input shaping, segment generation, homing, probing, Z tilt, bed mesh, resonance measurement, thermal control. | `State` and `Machine` in `machine.rs`, then `queue.rs` |
+| [`kiseki-gcode`](../../crates/kiseki-gcode/src/lib.rs) | G-code parsing and modal state (`Interpreter`), arcs, macros, object exclusion, and the print job runner (`job.rs`). | the table at the top of `lib.rs` |
+| [`kiseki-api`](../../crates/kiseki-api/src/lib.rs) | The types of the daemon's API: envelope, methods, results, errors, topics and the object model. No I/O. | `lib.rs` |
+| [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | The daemon and its one-shot modes: the command queue, the Unix socket and WebSocket server, API tokens and password, uploads, the job journal, the monitor feed, eddy calibration sessions, firmware requests. | `core.rs`, `oneshot.rs`, `server.rs` |
+| [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | The `ks` client. Nearly all of it is the library `kiseki_cli`: the command line (`cli.rs`), the connection and command words (`client.rs`), the console runner (`console.rs`), the line editor (`editor.rs`), the monitor's terminal view (`monitor_tui.rs`), and `ks tui`, which starts `ks-tui` (`tui.rs`). | `cli.rs`, then `client.rs` |
+| [`kiseki-tui`](../../crates/kiseki-tui/src/lib.rs) | `ks-tui`: the shell with its tabs, the dashboard, the console tab, and the emergency stop on its own thread and connection. | the module documentation in `lib.rs` |
+| [`kiseki-moonraker`](../../crates/kiseki-moonraker/src/lib.rs) | `ks-moonraker`: a client of the daemon that serves Moonraker's HTTP routes and JSON-RPC WebSocket, built from the daemon's object model. | the module documentation in `lib.rs` |
+| [`kiseki-device`](../../crates/kiseki-device/src/main.rs) | `ks-device`: talks to one device without a daemon, for debugging and bench work. | the command line in `cli.rs` |
+| [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | A small synchronous HTTP and WebSocket server, used by the daemon, `ks-printer replay`, `ks-moonraker` and `ks-fw`. | `lib.rs` |
 | [`kiseki-telemetry`](../../crates/kiseki-telemetry/src/lib.rs) | The record types of the telemetry stream (newline-delimited JSON). | `lib.rs` |
-| [`kiseki-monitor`](../../crates/kiseki-monitor/src/lib.rs) | The monitor's library: stream history (byte budget), the WebSocket feed and range reply the daemon serves, recordings and replay pacing. No binary: the terminal UI is `ks monitor`. | `lib.rs` |
-| [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | (binary `ks-fw`) `cargo fw`: resolves the build options of a device, picks the crate, target and profile, and runs cargo in `fw/`. | [chapter 11](11-build-system.md) |
-| [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | The flash step behind `ks-fw flash`: probe-rs, Katapult over USB and CAN, and the RP2040 ROM bootloader. All system access goes through one `Env` trait, so the flows are tested against simulated bootloaders. | `lib.rs`, then `flow.rs` |
-| [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | (binary `ks-uf2`) Converts an ELF to a UF2 file for the RP2040. | `lib.rs` |
-| [`kiseki-term`](../../crates/kiseki-term/src/lib.rs) | Terminal output of the programs (`docs/development.md`, "CLI messages"): the three styles (bold, yellow notice, red failure) on `anstyle`, `Message` (what happened, details, one `help:`, a list), the `Term` trait with `StdTerm` (`anstream`: styles stripped per stream), `banner`, `labelled`. | `lib.rs`, `message.rs`, `term.rs` |
+| [`kiseki-monitor`](../../crates/kiseki-monitor/src/lib.rs) | The monitor's library: the stream's history within a byte budget, the WebSocket feed and range reply the daemon serves, recordings and replay pacing. It has no binary; the terminal view is `ks monitor`. | `lib.rs` |
+| [`kiseki-fwbuild`](../../crates/kiseki-fwbuild/src/main.rs) | `ks-fw`, run as `cargo fw`: resolves a device's build options, picks the crate, target and profile, runs cargo in `fw/`, and flashes. | [chapter 11](11-build-system.md) |
+| [`kiseki-flash`](../../crates/kiseki-flash/src/lib.rs) | The flash step behind `ks-fw flash`: probe-rs, Katapult over USB and CAN, and the RP2040 ROM bootloader. All system access goes through one `Env` trait, so each flow can run against simulated bootloaders. | `lib.rs`, then `flow.rs` |
+| [`kiseki-uf2`](../../crates/kiseki-uf2/src/lib.rs) | `ks-uf2`: converts an ELF file to a UF2 file for the RP2040 ROM bootloader. | `lib.rs` |
+| [`kiseki-term`](../../crates/kiseki-term/src/lib.rs) | The terminal output of every program: three styles (bold, a yellow notice, a red failure), `Message` (what happened, details, one `help:` line, a list), and the `Term` trait with `StdTerm`, which strips the styles from a stream that is not a terminal. The rules are in "CLI messages" in [`docs/development.md`](../development.md). | `lib.rs`, `message.rs`, `term.rs` |
 
-### Simulator
+## The simulator
 
 [`kiseki-sim`](../../crates/kiseki-sim/src/lib.rs) runs the cores of
-`kiseki-fw-core` behind simulated hardware: a deliberately drifting clock,
-TMC2209 register files, an LDC1612, an ADXL345 or LIS2DW12 (`accel.rs`), a thermal plant and a model of the
+`kiseki-fw-core` behind simulated hardware: a clock that drifts on
+purpose, TMC2209 register files, an LDC1612, an ADXL345 or LIS2DW12
+accelerometer (`accel.rs`), a thermal plant, and a model of the
 firmware's transmit queue. It runs either on a thread in real time or as
 events of a virtual-time `World`. The `ks-sim` binary serves one
 simulated device on a pty or a SocketCAN interface.
 
-`kiseki_machine::sim` (behind the `sim` feature) builds a whole simulated
-printer from a printer config, with a mechanical plant (`sim/plant.rs`) for a
-config with an accelerometer. [Chapter 10](10-simulator-and-tests.md) has
-the details.
+`kiseki_machine::sim`, behind the `sim` feature, builds a whole
+simulated printer from a printer config. A config with an accelerometer
+also gets a mechanical plant (`sim/plant.rs`).
+[Chapter 10](10-simulator-and-tests.md) describes both.
 
 ## Data files
 
 | path | format | read by |
 |---|---|---|
-| `configs/boards/*.board.kdl` | board definition ([`docs/board-definition.md`](../board-definition.md)) | `kiseki-board`, and through it the firmware build and `kiseki-config` |
-| `configs/printers/*.kdl`, `configs/sim/*.kdl` | printer config ([`docs/config.md`](../config.md)) | `kiseki-config` |
-| `configs/printers/*.gcode` | test programs | `ks-printer run` and `exec --file`, tests |
+| `configs/boards/*.board.kdl` | board file ([`docs/board-definition.md`](../board-definition.md)) | `kiseki-board`, and through it the firmware build and `kiseki-config` |
+| `configs/printers/*.kdl`, `configs/machines/*.kdl`, `configs/sim/*.kdl` | printer config ([`docs/config.md`](../config.md)) | `kiseki-config` |
+| `data/test-data/*.gcode` | G-code programs | `ks-printer run`, `ks-printer exec --file`, tests |
+| `fw/test-configs/*.kdl` | firmware build options for one image | `cargo fw build --test-config` |
 
-A board file's id is its file name. The firmware is built from one board
-file for one of its links, and reports a *build hash* when it identifies
-itself: the board file's hash combined with the link and the image's build
-options. The host computes the same hash from the printer config and
-refuses a mismatch. An image built with other options than the config asks
-for is therefore caught at connect.
+A board file's id is its file name. A firmware image is built from one
+board file for one of its links. When it identifies itself it reports a
+*build hash*, made from the board file's hash, the link and the image's
+build options. The host computes the same value from the printer config
+and refuses a device whose hash differs, so an image built with other
+options than the config asks for is caught when the host connects
+([chapter 3](03-wire-protocol.md)).
 
 ## Documents
 
-`docs/decisions.md` holds the decisions that constrain future work, the
-register of `unsafe` code and the open questions. The subject documents
-(`protocol.md`, `motion.md`, `thermal.md` and others) hold the detail and
-are linked from the chapters of this guide.
+[`docs/decisions.md`](../decisions.md) holds the decisions that
+constrain future work, the register of `unsafe` code and the open
+questions. The reference documents at the top of `docs/`, such as
+[`protocol.md`](../protocol.md), [`motion.md`](../motion.md) and
+[`thermal.md`](../thermal.md), give the full facts of one subject each,
+and the chapters of this guide link to them. A design that is not yet
+fully built has a proposal in `docs/proposals/`.
 
-## Work tracking
+Work items, including every hardware test, are kept in the project's
+issue tracker, outside the repository.
+[Chapter 12](12-status.md) gives the state of each feature.
 
-Work items are *beans*: Markdown files in `.beans/`, managed with the
-`beans` CLI (`beans list`, `beans show <id>`). Ids look like `ksk-2823`.
-A completed bean ends with a "Summary of Changes" section, which records
-why the code looks as it does. Documents and code comments cite beans by
-id.
-
-Every test that needs real hardware is a bean titled `hwtest NNN`.
-[Chapter 12](12-status.md) summarises them.
-
-## Where to start for a given question
+## Where to start
 
 | question | start at |
 |---|---|
-| what does message X carry? | `crates/kiseki-proto/src/lib.rs`, the type and its doc comment |
-| what does the device do with request X? | `crates/kiseki-fw-core/src/link.rs` (routing), then `motion.rs` or `house.rs` |
-| why did the device fault? | `FaultCode` in `kiseki-proto`, then the raising site in fw-core |
-| how is a move planned? | `crates/kiseki-machine/src/queue.rs`, `lookahead.rs`, `trajectory.rs` |
-| what does the firmware do at boot? | `fw/kiseki-fw-stm32/src/main.rs` `main` |
-| what does one motion tick do? | `fw/kiseki-fw-stm32/src/motion.rs` `MotionSide::run`, then `kiseki_fw_core::MotionCtx` |
-| what does a board build option do? | `fw/kiseki-fw-stm32/build.rs`, `fw/README.md`, `crates/kiseki-board/src/build_options.rs` |
-| how is an image built or flashed? | `crates/kiseki-fwbuild/src/plan.rs`, `crates/kiseki-flash/src/lib.rs` |
-| what does the daemon do with request X? | `crates/kiseki-api` (method and class), then `crates/kiseki-printer/src/core.rs` |
-| what does a config node mean? | `docs/config.md`, `crates/kiseki-config/src/parse.rs` |
+| What does message X carry? | `crates/kiseki-proto/src/lib.rs`, the type and its doc comment |
+| What does the device do with request X? | `crates/kiseki-fw-core/src/link.rs` for the routing, then `motion.rs` or `house.rs` |
+| Why did the device fault? | `FaultCode` in `kiseki-proto`, then the place in `kiseki-fw-core` that raises it |
+| How is a move planned? | `crates/kiseki-machine/src/queue.rs`, `lookahead.rs`, `trajectory.rs` |
+| What does the firmware do at boot? | `main` in `fw/kiseki-fw-stm32/src/main.rs` |
+| What does one motion tick do? | `MotionSide::run` in `fw/kiseki-fw-stm32/src/motion.rs`, then `kiseki_fw_core::MotionCtx` |
+| What does a build option do? | `crates/kiseki-board/src/build_options.rs`, `fw/kiseki-fw-stm32/build.rs`, `fw/README.md` |
+| How is an image built or flashed? | `crates/kiseki-fwbuild/src/plan.rs`, `crates/kiseki-flash/src/lib.rs` |
+| What does the daemon do with request X? | `crates/kiseki-api` for the method, then `crates/kiseki-printer/src/core.rs` |
+| What does a config node mean? | [`docs/config.md`](../config.md), then `crates/kiseki-config/src/parse.rs` |
