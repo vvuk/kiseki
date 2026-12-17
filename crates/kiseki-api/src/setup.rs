@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 pub const MAX_FILE: usize = 512 * 1024;
 
 /// The `setup.*` method names, in the hello after [`crate::METHODS`].
-pub const METHODS: [&str; 14] = [
+pub const METHODS: [&str; 18] = [
     "setup.state",
     "setup.files",
     "setup.read",
@@ -39,6 +39,10 @@ pub const METHODS: [&str; 14] = [
     "setup.firmware.status",
     "setup.chips",
     "setup.chip_pins",
+    "setup.flash.plan",
+    "setup.flash.start",
+    "setup.flash.job",
+    "setup.flash.cancel",
 ];
 
 /// One `setup.*` request.
@@ -84,6 +88,18 @@ pub enum SetupCall {
     /// `setup.chip_pins` -> [`crate::setup_board::ChipPins`]: what
     /// Kiseki's tables know of a chip's pins.
     ChipPins(crate::setup_board::ChipPinsParams),
+    /// `setup.flash.plan` -> [`crate::setup_flash::FlashPlan`]: the
+    /// tool's dry run for one device.
+    FlashPlan(crate::setup_flash::FlashPlanParams),
+    /// `setup.flash.start` -> [`crate::setup_flash::FlashJob`]: flash one
+    /// device as a job (answered once the tool runs, or refused).
+    FlashStart(crate::setup_flash::FlashStartParams),
+    /// `setup.flash.job` -> [`crate::setup_flash::FlashJobResult`]: the
+    /// job and its log.
+    FlashJob(crate::setup_flash::FlashJobParams),
+    /// `setup.flash.cancel` -> [`crate::setup_flash::FlashJob`]: cancel a
+    /// job before its tool runs.
+    FlashCancel(crate::setup_flash::FlashCancelParams),
 }
 
 impl SetupCall {
@@ -104,6 +120,10 @@ impl SetupCall {
             Self::FirmwareStatus => "setup.firmware.status",
             Self::Chips => "setup.chips",
             Self::ChipPins(_) => "setup.chip_pins",
+            Self::FlashPlan(_) => "setup.flash.plan",
+            Self::FlashStart(_) => "setup.flash.start",
+            Self::FlashJob(_) => "setup.flash.job",
+            Self::FlashCancel(_) => "setup.flash.cancel",
         }
     }
 
@@ -123,6 +143,10 @@ impl SetupCall {
             Self::Schema(p) => serde_json::to_value(p),
             Self::BoardResources(p) => serde_json::to_value(p),
             Self::ChipPins(p) => serde_json::to_value(p),
+            Self::FlashPlan(p) => serde_json::to_value(p),
+            Self::FlashStart(p) => serde_json::to_value(p),
+            Self::FlashJob(p) => serde_json::to_value(p),
+            Self::FlashCancel(p) => serde_json::to_value(p),
         };
         v.unwrap_or_else(|_| Value::Object(serde_json::Map::new()))
     }
@@ -149,6 +173,10 @@ impl SetupCall {
             "setup.firmware.status" => Ok(Self::FirmwareStatus),
             "setup.chips" => Ok(Self::Chips),
             "setup.chip_pins" => p(method, params).map(Self::ChipPins),
+            "setup.flash.plan" => p(method, params).map(Self::FlashPlan),
+            "setup.flash.start" => p(method, params).map(Self::FlashStart),
+            "setup.flash.job" => p(method, params).map(Self::FlashJob),
+            "setup.flash.cancel" => p(method, params).map(Self::FlashCancel),
             _ => return None,
         };
         Some(c)
@@ -635,6 +663,10 @@ mod tests {
                 "setup.schema" => json!({"kind": "board"}),
                 "setup.board_resources" => json!({"board": "btt-skr-mini-e3-v3.0"}),
                 "setup.chip_pins" => json!({"chip": "RP2040"}),
+                "setup.flash.plan" => json!({"device": "main"}),
+                "setup.flash.start" => json!({"device": "main", "plan_hash": "00"}),
+                "setup.flash.job" => json!({"since": 3}),
+                "setup.flash.cancel" => json!({"job_id": "flash-1"}),
                 _ => json!({}),
             };
             let c = SetupCall::parse(m, params).unwrap().unwrap();

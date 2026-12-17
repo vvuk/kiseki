@@ -58,6 +58,8 @@ pub struct FwHost {
     pub data: Option<PathBuf>,
     /// The daemon simulates its devices (`--sim`).
     pub sim: bool,
+    /// How the daemon flashes a device itself (`setup.flash.*`).
+    pub flash: crate::setup_flash::FlashOptions,
 }
 
 /// What the daemon saw of the devices.
@@ -146,11 +148,22 @@ pub fn status(setup: &Setup, seen: &Observed) -> FirmwareStatus {
         sim: host.sim,
         session: seen.session,
         devices: Vec::new(),
+        flash_job: None,
     };
     let (r, status) = setup.load_with(&Default::default());
     st.config = status.kind;
     match r {
-        Ok(cfg) => st.devices = devices(&cfg, seen, saved_dir.as_deref()),
+        Ok(cfg) => {
+            st.devices = devices(&cfg, seen, saved_dir.as_deref());
+            let refusals: Vec<Option<String>> = st
+                .devices
+                .iter()
+                .map(|d| crate::setup_flash::refusal(&st, d, &host))
+                .collect();
+            for (d, r) in st.devices.iter_mut().zip(refusals) {
+                d.flash_refusal = r;
+            }
+        }
         Err(_) => {
             st.problem = status.diagnostics.first().map(|d| match d.line {
                 Some(l) => format!("{} line {l}: {}", d.path, d.message),
@@ -247,6 +260,7 @@ pub fn devices(cfg: &PrinterConfig, seen: &Observed, saved_dir: Option<&Path>) -
                 saved_image,
                 saved_path,
                 imported,
+                flash_refusal: None,
             }
         })
         .collect()

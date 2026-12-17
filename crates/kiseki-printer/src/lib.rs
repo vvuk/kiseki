@@ -48,12 +48,14 @@ pub mod server;
 pub mod setup;
 pub mod setup_board;
 pub mod setup_firmware;
+pub mod setup_flash;
 pub mod setup_schema;
 
 pub use crate::convert::SimDiag;
 pub use crate::core::{
-    ClientId, ConfigLoader, Daemon, DaemonHandle, DaemonOptions, FatalGuard, FatalHook, LinkSource,
-    Links, LocalClient, SIGNAL_CLIENT, SimDiagFn, Sink, bring_up_fault_is_benign,
+    ClientId, ConfigLoader, Daemon, DaemonHandle, DaemonOptions, FatalGuard, FatalHook,
+    FlashHookAt, LinkSource, Links, LocalClient, SIGNAL_CLIENT, SimDiagFn, Sink,
+    bring_up_fault_is_benign,
 };
 
 use kiseki_machine::sim::{SimOptions, SimPrinter};
@@ -169,9 +171,26 @@ pub fn sim_source(opts: SimOptions) -> (LinkSource, SimSlot) {
 /// the config of each bring-up; a name that is not one of its devices
 /// fails that bring-up ([`unknown_sim_devices`]).
 pub fn sim_source_with(opts: SimOptions, firmware_mismatch: Vec<String>) -> (LinkSource, SimSlot) {
+    let (source, slot, _) = sim_source_flashable(opts, firmware_mismatch);
+    (source, slot)
+}
+
+/// The `--sim-firmware-mismatch` devices of a [`sim_source_flashable`]:
+/// a name taken out runs the config's build from its next bring-up on (a
+/// flash from the Setup page with a stand-in tool, `--sim-flash`).
+pub type SimMismatch = Arc<Mutex<Vec<String>>>;
+
+/// [`sim_source_with`], with the mismatching devices shared.
+pub fn sim_source_flashable(
+    opts: SimOptions,
+    firmware_mismatch: Vec<String>,
+) -> (LinkSource, SimSlot, SimMismatch) {
     let slot = SimSlot::default();
     let s = slot.clone();
+    let shared: SimMismatch = Arc::new(Mutex::new(firmware_mismatch));
+    let names = shared.clone();
     let source: LinkSource = Box::new(move |cfg, _| {
+        let firmware_mismatch = names.lock().map(|g| g.clone()).unwrap_or_default();
         if let Some(e) = unknown_sim_devices(cfg, &firmware_mismatch) {
             return Err(e);
         }
@@ -224,7 +243,7 @@ pub fn sim_source_with(opts: SimOptions, firmware_mismatch: Vec<String>) -> (Lin
             })),
         })
     });
-    (source, slot)
+    (source, slot, shared)
 }
 
 /// A failed thread, as `ks-printer`'s panic hook records it: lock-free,

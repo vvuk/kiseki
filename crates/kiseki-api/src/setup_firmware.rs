@@ -56,6 +56,10 @@ pub struct FirmwareStatus {
     pub session: bool,
     /// The devices of the config, in its order.
     pub devices: Vec<FwDevice>,
+    /// The flash job running now, or the last one since the daemon
+    /// started (`setup.flash.job` has its log).
+    #[serde(default)]
+    pub flash_job: Option<crate::setup_flash::FlashJob>,
 }
 
 /// One device's firmware.
@@ -119,6 +123,12 @@ pub struct FwDevice {
     pub saved_path: Option<String>,
     /// When it was imported (its key's `info imported`), if it was.
     pub imported: Option<String>,
+    /// Why the daemon cannot flash this device itself
+    /// (`setup.flash.start`); `null`: it can, as far as the config, the
+    /// method and the image tell (the printer's state is checked at the
+    /// start).
+    #[serde(default)]
+    pub flash_refusal: Option<String>,
 }
 
 /// A way to flash one device.
@@ -154,6 +164,7 @@ mod tests {
             toolchain_note: "no cargo".into(),
             sim: true,
             session: true,
+            flash_job: None,
             devices: vec![FwDevice {
                 name: "main".into(),
                 board: "b".into(),
@@ -181,6 +192,7 @@ mod tests {
                 saved_image: false,
                 saved_path: None,
                 imported: None,
+                flash_refusal: None,
             }],
         };
         let v = serde_json::to_value(&s).unwrap();

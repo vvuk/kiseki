@@ -60,6 +60,7 @@ mod review2;
 mod rt_default;
 mod sensor_dma;
 mod sensorless;
+mod session_end;
 mod shaping;
 mod shaping_limits;
 mod single_approach;

@@ -64,6 +64,15 @@ pub enum ExitKind {
     InBootloader = 3,
 }
 
+/// The line `ks-fw` closes a refusal with when nothing was sent to the
+/// board ([`Failure::nothing`]). The daemon reads it to tell what a flash
+/// it ran left behind (`kiseki-printer`'s `setup_flash`).
+pub const NOTHING_TOUCHED: &str = "Nothing was touched.";
+
+/// The line `ks-fw` closes a refusal with when the board was reset (or its
+/// node id set) but nothing was written: the old image is intact.
+pub const NOTHING_WRITTEN: &str = "Nothing was written.";
+
 /// Why a flash run did not succeed: the exit kind and the text for the user
 /// (what happened, the board's likely state, how to recover).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +93,7 @@ impl Failure {
         Failure {
             kind: ExitKind::Refused,
             message: Box::new(m.into()),
-            nothing: Some("Nothing was touched."),
+            nothing: Some(NOTHING_TOUCHED),
         }
     }
     /// A refusal after the board was reset or its node id set: the old image
@@ -93,7 +102,7 @@ impl Failure {
         Failure {
             kind: ExitKind::Refused,
             message: Box::new(m.into()),
-            nothing: Some("Nothing was written."),
+            nothing: Some(NOTHING_WRITTEN),
         }
     }
     pub(crate) fn failed(m: impl Into<kiseki_term::Message>) -> Self {

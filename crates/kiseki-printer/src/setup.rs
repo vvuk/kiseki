@@ -270,6 +270,11 @@ impl Setup {
         *lock(&self.data) = data;
     }
 
+    /// The printer's data directory (backups, flash job records).
+    pub fn data_dir(&self) -> PathBuf {
+        lock(&self.data).clone()
+    }
+
     /// The config file (absolute).
     pub fn config_path(&self) -> &Path {
         &self.config
@@ -1227,6 +1232,19 @@ impl Setup {
             )),
             SetupCall::Chips => to_value(&crate::setup_board::chips()),
             SetupCall::ChipPins(p) => to_value(&crate::setup_board::chip_pins(&p.chip)?),
+            SetupCall::FlashPlan(p) => to_value(&crate::setup_flash::plan(
+                self,
+                &p.device,
+                &kiseki_time::Clock::real(),
+                &|| false,
+            )?),
+            // The job needs the daemon's core.
+            SetupCall::FlashStart(_) | SetupCall::FlashJob(_) | SetupCall::FlashCancel(_) => {
+                Err(err(
+                    ErrorCode::Unavailable,
+                    format!("{}: answered by the daemon only", call.method()),
+                ))
+            }
         }
     }
 }

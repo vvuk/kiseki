@@ -91,6 +91,7 @@ impl Rig {
             tool_from: Some("option"),
             data: Some(dir.join("data")),
             sim: true,
+            flash: Default::default(),
         });
         let lines = |e: kiseki_config::Error| -> Vec<String> {
             e.to_string().lines().map(String::from).collect()

@@ -327,6 +327,16 @@ pub struct DaemonApi {
     /// package; a checkout has none: give target/debug/ks-fw here).
     #[arg(long = "fw-tool", value_name = "PATH", help_heading = "Firmware")]
     pub fw_tool: Option<PathBuf>,
+    /// Let a `--sim` daemon run its `--fw-tool`'s flash from the Setup
+    /// page, for a stand-in tool (a real ks-fw would reach a real board on
+    /// this computer; without this, flashing from the page is off under
+    /// `--sim`).
+    #[arg(
+        long = "sim-flash",
+        requires_all = ["sim", "fw_tool"],
+        help_heading = "Firmware"
+    )]
+    pub sim_flash: bool,
     /// The data directory: print files in DIR/files/ (shared by every
     /// printer), the job journal, the latch and the tokens in DIR/state/<printer>/
     /// (default $KISEKI_DATA, else $XDG_DATA_HOME/kiseki, else

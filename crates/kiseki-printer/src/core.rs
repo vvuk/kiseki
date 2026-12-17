@@ -67,6 +67,25 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+#[path = "core_flash.rs"]
+mod flash;
+
+/// A test hook of a flash job ([`FlashHookAt`]).
+type FlashHook = Arc<dyn Fn() + Send + Sync>;
+
+/// Where a test hook runs in a flash job (on the command thread).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashHookAt {
+    /// Just before the session ends (the last checks are done).
+    SessionEnd,
+    /// After the session's end, just before the decision to start the
+    /// tool ([`DaemonHandle::set_flash_hook`]).
+    Commit,
+    /// After the decision, just before the tool is started.
+    Spawn,
+}
+
 /// How often the intake looks at the inbox when nothing wakes it (a
 /// thread outside a virtual world does not: see [`DaemonHandle::submit`]).
 pub const INTAKE_POLL: Duration = Duration::from_millis(10);
@@ -532,6 +551,10 @@ struct Live {
     /// is refused for the same reason (a retry that does not reach the
     /// device clears it too).
     fw_mismatch: Option<crate::setup_firmware::Mismatch>,
+    /// A flash job holds the devices (`setup.flash.start` accepted until
+    /// its job ended): nothing is queued, no output action taken, no
+    /// config file written, no job started (`core_flash.rs`).
+    flash_busy: bool,
 }
 
 /// The last look at the machine.
@@ -591,6 +614,15 @@ struct Shared {
     setup: Option<Arc<crate::setup::Setup>>,
     /// A config file is being written: `job.start` is refused (`JobGate`).
     config_writing: AtomicBool,
+    /// Firmware images are being imported (`PUT /api/firmware/images`): a
+    /// flash start is refused ([`DaemonHandle::images_gate`]).
+    images_importing: AtomicBool,
+    /// The flash job and its log (`setup.flash.*`, `core_flash.rs`).
+    flash: Mutex<crate::setup_flash::Jobs>,
+    /// Test hooks ([`DaemonHandle::set_flash_hook`],
+    /// [`DaemonHandle::set_flash_hook_at`]): run on the command thread at a
+    /// point of a flash job ([`FlashHookAt`]).
+    flash_hooks: Mutex<Vec<(FlashHookAt, FlashHook)>>,
     /// A config loaded (at start or by a reload): a machine can come up.
     config_ok: AtomicBool,
     /// `macros.list`: the macros of the config in use.
@@ -695,6 +727,9 @@ struct Shared {
     /// its mark and before its operation starts.
     #[cfg(feature = "test-hooks")]
     abort_before_op: AtomicBool,
+    /// Test hook ([`DaemonHandle::flash_tool_deaf`]).
+    #[cfg(feature = "test-hooks")]
+    flash_deaf: AtomicBool,
     /// The running command's request, with the command thread's id, until
     /// that thread answers it ([`Shared::respond`]): `running` in [`CmdQueue`] with this `None`
     /// is a command that has ended (the idle rule of `heater.off_all`,
@@ -1401,6 +1436,8 @@ pub struct Daemon {
     files: Option<Joiner<()>>,
     journal: Option<Joiner<()>>,
     publisher: Option<Joiner<()>>,
+    /// Follows a flash an earlier run left running (`core_flash.rs`).
+    flash: Option<Joiner<()>>,
 }
 
 impl std::fmt::Debug for Daemon {
@@ -1554,6 +1591,12 @@ impl Daemon {
             config: Mutex::new(config),
             setup,
             config_writing: AtomicBool::new(false),
+            images_importing: AtomicBool::new(false),
+            // Job ids name this run (its start, in ms, base 36).
+            flash: Mutex::new(crate::setup_flash::Jobs::new(&base36(
+                crate::setup_flash::wall_ms(),
+            ))),
+            flash_hooks: Mutex::new(Vec::new()),
             config_ok: AtomicBool::new(config_ok),
             macros: Mutex::new(cfg.as_ref().map(convert::macros).unwrap_or_default()),
             bed: Mutex::new(
@@ -1599,6 +1642,7 @@ impl Daemon {
                     .map(|r| format!("{r} (latched before the daemon restarted)")),
                 sim: None,
                 fw_mismatch: None,
+                flash_busy: false,
                 latch_file_error: restored
                     .as_ref()
                     .filter(|r| r.starts_with(LATCH_UNREADABLE))
@@ -1645,6 +1689,8 @@ impl Daemon {
             abort_in_window: AtomicBool::new(false),
             #[cfg(feature = "test-hooks")]
             abort_before_op: AtomicBool::new(false),
+            #[cfg(feature = "test-hooks")]
+            flash_deaf: AtomicBool::new(false),
             running_req: Mutex::new(None),
         });
         shared.init_model();
@@ -1699,6 +1745,8 @@ impl Daemon {
                 ),
             );
         }
+        // A flash an earlier run left running holds the first bring-up.
+        let flash_follower = flash::adopt(&shared);
         let command = {
             let s = shared.clone();
             clock.spawn("daemon-command", move || {
@@ -1779,6 +1827,7 @@ impl Daemon {
             files: Some(files),
             journal: Some(journal_writer),
             publisher: Some(publisher),
+            flash: flash_follower,
         })
     }
 
@@ -1902,6 +1951,9 @@ impl Daemon {
         if let Some(j) = self.files.take() {
             let _ = join_within(&s.clock, j, SHUTDOWN_JOIN_MAX);
         }
+        if let Some(j) = self.flash.take() {
+            let _ = join_within(&s.clock, j, SHUTDOWN_JOIN_MAX);
+        }
     }
 }
 
@@ -1958,7 +2010,49 @@ impl std::fmt::Debug for DaemonHandle {
     }
 }
 
+/// Holds flash starts off while firmware images are imported
+/// ([`DaemonHandle::images_gate`]); dropped, it lets them go again.
+pub struct ImagesGate(Arc<Shared>);
+
+impl Drop for ImagesGate {
+    fn drop(&mut self) {
+        self.0.images_importing.store(false, Ordering::SeqCst);
+    }
+}
+
+/// `n` in base 36 (lower case).
+fn base36(mut n: u64) -> String {
+    let mut d = Vec::new();
+    loop {
+        d.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize]);
+        n /= 36;
+        if n == 0 {
+            break;
+        }
+    }
+    d.reverse();
+    String::from_utf8(d).unwrap_or_default()
+}
+
 impl DaemonHandle {
+    /// Firmware images may be imported now: `Err` (`busy`) while a flash
+    /// job holds the devices, so that what is flashed is what was planned.
+    /// The flag is set before `live` is read and the flash intake reads it
+    /// under `live` as it takes its slot, so one of the two always sees
+    /// the other (as for config writes, `JobGate`).
+    pub fn images_gate(&self) -> Result<ImagesGate, ApiError> {
+        let s = &self.shared;
+        s.images_importing.store(true, Ordering::SeqCst);
+        let gate = ImagesGate(s.clone());
+        if lock(&s.live).flash_busy {
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "not while a flash job runs: the image flashed must be the one planned",
+            ));
+        }
+        Ok(gate)
+    }
+
     /// The daemon's clock.
     pub fn clock(&self) -> &Clock {
         &self.shared.clock
@@ -2194,6 +2288,37 @@ impl DaemonHandle {
     pub fn hold_commands(&self, on: bool) {
         self.shared.queue.lock().hold_take = on;
         self.shared.queue.notify_all();
+    }
+
+    /// For tests: run `f` on the command thread just before a flash job
+    /// starts its tool (the session has ended by then).
+    #[doc(hidden)]
+    pub fn set_flash_hook(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        self.set_flash_hook_at(FlashHookAt::Commit, f);
+    }
+
+    /// For tests: run `f` on the command thread at `at` of every flash job.
+    #[doc(hidden)]
+    pub fn set_flash_hook_at(&self, at: FlashHookAt, f: Arc<dyn Fn() + Send + Sync>) {
+        let mut h = lock(&self.shared.flash_hooks);
+        h.retain(|(a, _)| *a != at);
+        h.push((at, f));
+    }
+
+    /// For tests (feature `test-hooks`): mark the daemon as stopping, as
+    /// [`Daemon::shutdown`] does first, without stopping it.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn mark_stopping(&self) {
+        self.shared.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// For tests (feature `test-hooks`): the next flash tool is watched as
+    /// one that signals do not reach (a process stuck in the kernel).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn flash_tool_deaf(&self, on: bool) {
+        self.shared.flash_deaf.store(on, Ordering::SeqCst);
     }
 
     /// Test hook (feature `test-hooks`): while `on`, the command thread
@@ -2680,7 +2805,20 @@ fn files_loop(s: &Arc<Shared>) {
             Call::Setup(sc) => match &s.setup {
                 Some(setup) => {
                     let r = if sc == kiseki_api::setup::SetupCall::FirmwareStatus {
-                        to_value(&crate::setup_firmware::status(setup, &s.fw_observed()))
+                        let mut st = crate::setup_firmware::status(setup, &s.fw_observed());
+                        st.flash_job = lock(&s.flash).current(s.clock.now());
+                        to_value(&st)
+                    } else if let kiseki_api::setup::SetupCall::FlashPlan(p) = &sc {
+                        if lock(&s.flash).running() {
+                            Err(ApiError::new(
+                                ErrorCode::Busy,
+                                "setup.flash.plan: a flash job runs",
+                            ))
+                        } else {
+                            let stopping = || s.stopping.load(Ordering::SeqCst);
+                            crate::setup_flash::plan(setup, &p.device, &s.clock, &stopping)
+                                .and_then(|v| to_value(&v))
+                        }
                     } else {
                         setup.handle(&sc, s.quick_summary(), &JobGate(s))
                     };
@@ -2728,10 +2866,17 @@ impl crate::setup::Gate for JobGate<'_> {
     fn open(&self) -> Result<(), ApiError> {
         let s = self.0;
         s.config_writing.store(true, Ordering::SeqCst);
-        let busy = {
+        let (busy, flashing) = {
             let l = lock(&s.live);
-            l.starting || l.job.is_some()
+            (l.starting || l.job.is_some(), l.flash_busy)
         };
+        if flashing {
+            s.config_writing.store(false, Ordering::SeqCst);
+            return Err(ApiError::new(
+                ErrorCode::Busy,
+                "not while a flash job runs: the config applied after it is the one it read",
+            ));
+        }
         if busy {
             s.config_writing.store(false, Ordering::SeqCst);
             let summary = s.quick_summary();
@@ -2859,13 +3004,20 @@ fn estop(s: &Arc<Shared>, by: &str, reason: &str, answer: Option<ClientId>) -> E
     }
     // 2. Everything queued before the stop is refused, each with
     //    its own typed answer. Only this thread queues, so nothing
-    //    can slip in behind the drain.
+    //    can slip in behind the drain. A flash job past its queue is
+    //    told what the stop means for it (after the latch: one that has
+    //    not committed to its tool yet sees the stop and is cancelled).
+    let flash_note = s.flash_estop_note(by);
     let n = drop_queued(s, "cancelled by an emergency stop");
-    let note = if n == 0 {
+    let mut note = if n == 0 {
         String::new()
     } else {
         format!("; {n} queued command(s) cancelled")
     };
+    if let Some(f) = flash_note {
+        note.push_str("; ");
+        note.push_str(&f);
+    }
     // 3. The halt, whenever a machine exists: never decided from
     //    the published state. `Machine::halt` is idempotent (the
     //    heaters-off and the halts are sent again, the first fault
@@ -2961,6 +3113,7 @@ fn drop_queued(s: &Shared, why: &str) -> u32 {
         l.starting = false;
         l.job_file = None;
     }
+    flash::dropped(s, &dropped, why);
     for q in &dropped {
         let e = ApiError::new(ErrorCode::Cancelled, format!("{}: {why}", q.call.method()));
         s.respond(q.client, Some(q.id), Err(e));
@@ -3194,6 +3347,31 @@ fn objects_subscribe(s: &Shared, c: ClientId, id: u64, p: objects::ObjectsSubscr
 /// stops the world: the intake or the publisher blocks on the `std` lock
 /// holding the run token.)
 fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
+    use kiseki_api::setup::SetupCall;
+    // A flash job: its own slot (`core_flash.rs`); while one holds the
+    // devices nothing else is queued and no output action is taken.
+    let call = match call {
+        Call::Setup(SetupCall::FlashStart(p)) => return flash::intake_start(s, c, id, p),
+        Call::Setup(SetupCall::FlashCancel(p)) => return flash::intake_cancel(s, c, id, &p.job_id),
+        Call::Setup(SetupCall::FlashJob(p)) => {
+            let v = lock(&s.flash).view(p.since, s.clock.now());
+            return s.respond_ok(c, id, &v);
+        }
+        call if (call.class() == Class::Queued
+            || matches!(call, Call::HeaterSetTarget(_) | Call::FanSet(_)))
+            && lock(&s.live).flash_busy =>
+        {
+            let e = ApiError::new(
+                ErrorCode::Busy,
+                format!(
+                    "{}: a flash job holds the devices; try again when it has ended",
+                    call.method()
+                ),
+            );
+            return s.respond(c, Some(id), Err(e));
+        }
+        call => call,
+    };
     // A console line: to the running job's runner, refused, or queued,
     // decided under one look at the live state (section 16).
     let call = match call {
@@ -3870,6 +4048,17 @@ fn intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
                             );
                             return refuse(e);
                         }
+                        // A flash job holds the devices (taken under
+                        // this lock: `core_flash.rs`).
+                        if l.flash_busy {
+                            drop(l);
+                            drop(q);
+                            let e = ApiError::new(
+                                ErrorCode::Busy,
+                                "job.start: a flash job holds the devices",
+                            );
+                            return refuse(e);
+                        }
                         l.starting = true;
                         l.job_file = Some(p.run.clone().unwrap_or_else(|| p.file.clone()));
                     }
@@ -4079,6 +4268,7 @@ fn action_answer(s: &Shared, c: ClientId, id: u64, line: String, r: Result<Value
 /// against the config, then handed to the actions thread with the stop
 /// counters as they are now.
 fn action_intake(s: &Arc<Shared>, c: ClientId, id: u64, call: Call) {
+    // (Refused while a flash job holds the devices: [`intake`].)
     let method = call.method();
     let line = action_line(&call);
     let summary = s.quick_summary();
@@ -4747,6 +4937,10 @@ impl CommandThread {
                 s.event(Level::Error, format!("bring-up failed: {e}"));
             }
         };
+        // A flash an earlier daemon run started still holds the board.
+        if let Some(why) = s.flash_hold() {
+            return fail(why, None);
+        }
         let progress = {
             let s = s.clone();
             kiseki_host::can_discovery::Progress::new(move |m| s.event(Level::Info, m))
@@ -4873,7 +5067,16 @@ impl CommandThread {
     /// device halted, heaters off, motors released), the daemon itself
     /// stays. The telemetry tap keeps its sockets for the next machine.
     fn end_session(&mut self) {
+        let _ = self.end_session_checked();
+    }
+
+    /// [`Self::end_session`], with how every device took it
+    /// ([`kiseki_machine::Machine::shutdown_report`]): `Some(empty)` with
+    /// no machine, `None` for a machine that was already shut down (its end
+    /// was not seen here).
+    fn end_session_checked(&mut self) -> Option<Vec<kiseki_machine::DeviceEnd>> {
         let s = self.s.clone();
+        let mut report = Some(Vec::new());
         let m = {
             let mut l = lock(&s.live);
             l.job = None;
@@ -4891,10 +5094,16 @@ impl CommandThread {
             self.bound = t.detach();
         }
         if let Some(m) = m {
-            if m.state() != State::Shutdown
-                && let Err(e) = m.shutdown()
-            {
-                s.event(Level::Warn, format!("session end: {e}"));
+            report = m.shutdown_report();
+            for d in report.iter().flatten().filter(|d| !d.confirmed()) {
+                let mut what = d.unconfirmed.clone();
+                if let Some(why) = &d.link_failed {
+                    what.insert(0, format!("link failed ({why})"));
+                }
+                s.event(
+                    Level::Warn,
+                    format!("session end: device `{}`: {}", d.device, what.join("; ")),
+                );
             }
             m.set_recover_gate(None);
             drop(m);
@@ -4904,6 +5113,7 @@ impl CommandThread {
         }
         lock(&s.live).session = Session::None;
         s.event(Level::Info, "session ended (motors released, heaters off)");
+        report
     }
 
     fn close(&mut self) {
@@ -4922,6 +5132,7 @@ impl CommandThread {
         };
         // Queued and never started.
         let left: Vec<Queued> = s.queue.lock().items.drain(..).collect();
+        flash::dropped(s, &left, "the daemon is shutting down");
         for q in left {
             let e = ApiError::new(ErrorCode::Cancelled, "the daemon is shutting down");
             s.respond(q.client, Some(q.id), Err(e));
@@ -4950,6 +5161,12 @@ impl CommandThread {
             call,
             estop_seq,
         } = cmd;
+        let call = match call {
+            Call::Setup(kiseki_api::setup::SetupCall::FlashStart(p)) => {
+                return self.flash_start(client, id, p, estop_seq);
+            }
+            call => call,
+        };
         let method = call.method();
         // Taken from the queue as a stop or the shutdown arrived. (A stop
         // landing between this check and the operation's start is not

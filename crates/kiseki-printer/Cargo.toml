@@ -33,6 +33,9 @@ serde_json.workspace = true
 # removed); SIGUSR1 is an emergency stop. Its handler only writes to a
 # pipe; a thread reads it (`signal_hook::iterator`).
 signal-hook = "0.3.18"
+# SIGTERM to a `ks-fw flash` child past its time limit, and whether a
+# flash an earlier run started still runs (`src/setup_flash.rs`).
+nix = { workspace = true, features = ["signal", "feature"] }
 
 [features]
 # Test-only hooks (injected panics, the abort-window injection); enabled
@@ -47,6 +50,8 @@ kiseki-printer = { path = ".", features = ["test-hooks"] }
 kiseki-sim.workspace = true
 kiseki-link = { workspace = true, features = ["std"] }
 serialport.workspace = true
+# `ks-fw`'s closing lines, tied to the daemon's copy (tests/integration/setup_flash.rs).
+kiseki-flash = { path = "../kiseki-flash" }
 
 [[bin]]
 name = "ks-printer"

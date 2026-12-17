@@ -563,6 +563,31 @@ pub struct MotorGroupStatus {
     pub joined: bool,
 }
 
+/// How one device took the session's end ([`Machine::shutdown_report`]).
+#[derive(Debug)]
+pub struct DeviceEnd {
+    /// The device's name.
+    pub device: String,
+    /// Why its link failed, if it did (read after the shutdown's last
+    /// send): nothing was sent to it, it acts on its own host-loss rules.
+    pub link_failed: Option<String>,
+    /// The config's motors on it.
+    pub motors: usize,
+    /// What it did not confirm, each with why: a heater's zero duty that
+    /// could not be sent, a motor release refused or not answered.
+    pub unconfirmed: Vec<String>,
+    /// The first motor release error (what [`Machine::shutdown`] returns).
+    pub release_error: Option<HostError>,
+}
+
+impl DeviceEnd {
+    /// The device confirmed the end: its link works, every heater's zero
+    /// duty went out and every motor's release was answered.
+    pub fn confirmed(&self) -> bool {
+        self.link_failed.is_none() && self.unconfirmed.is_empty()
+    }
+}
+
 /// Per-device status.
 #[derive(Debug, Clone)]
 pub struct DeviceStatus {
@@ -3777,24 +3802,69 @@ impl Machine {
     /// shut down (final). Errors are collected, not fatal: every device is
     /// tried.
     pub fn shutdown(&self) -> Result<(), MachineError> {
+        let Some(r) = self.shutdown_report() else {
+            return Ok(());
+        };
+        match r
+            .into_iter()
+            .find_map(|d| d.release_error.map(|e| (d.device, e)))
+        {
+            Some((device, source)) => Err(MachineError::Device { device, source }),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Machine::shutdown`], with how every device took it (config
+    /// order); `None` when the machine was already shut down (nothing was
+    /// sent now, so nothing was confirmed now).
+    pub fn shutdown_report(&self) -> Option<Vec<DeviceEnd>> {
         let mut g = lock(&self.inner);
         if g.state == State::Shutdown {
-            return Ok(());
+            return None;
         }
-        g.heaters_off();
+        let heat = {
+            let Inner {
+                peripherals,
+                devs,
+                hub,
+                ..
+            } = &mut *g;
+            peripherals.all_off_checked(devs, &|i| hub.link_failed(i).is_some())
+        };
         g.halt_all(None);
         g.eddy_probe_cal_abort();
         let q = g.queue.clone();
         g.drop_queue(&q, "shut down");
-        let r = g.release_all();
+        let released = g.release_each();
         g.motor_fans_idle();
         g.state = State::Shutdown;
         g.homed = [false; 3];
         self.stop.store(true, Ordering::Relaxed);
-        r.map_err(|(d, e)| MachineError::Device {
-            device: d,
-            source: e,
-        })
+        let mut out: Vec<DeviceEnd> = (0..g.devs.len())
+            .map(|d| DeviceEnd {
+                device: g.dname(d),
+                // Read after every send: a link that failed during the
+                // shutdown counts as failed.
+                link_failed: g.hub.link_failed(d),
+                motors: g.motors.iter().filter(|m| m.device == d).count(),
+                unconfirmed: Vec::new(),
+                release_error: None,
+            })
+            .collect();
+        for (d, heater, why) in heat {
+            if let Some(e) = out.get_mut(d) {
+                e.unconfirmed
+                    .push(format!("heater `{heater}`: zero duty not sent ({why})"));
+            }
+        }
+        for (d, stepper, err) in released {
+            if let Some(e) = out.get_mut(d) {
+                e.unconfirmed
+                    .push(format!("motor `{stepper}`: release not confirmed ({err})"));
+                e.release_error.get_or_insert(err);
+            }
+        }
+        Some(out)
     }
 
     /// Stop whatever operation is running (from another thread, e.g. a
@@ -5395,31 +5465,36 @@ impl Inner {
     }
 
     pub(crate) fn release_all(&mut self) -> Result<(), (String, HostError)> {
-        let mut first = None;
+        match self.release_each().into_iter().next() {
+            Some((d, _, e)) => Err((self.dname(d), e)),
+            None => Ok(()),
+        }
+    }
+
+    /// Release every motor on a device whose link works; every refusal or
+    /// missing answer, in motor order: `(device, stepper, error)`.
+    pub(crate) fn release_each(&mut self) -> Vec<(usize, String, HostError)> {
+        let mut failed = Vec::new();
         for i in 0..self.motors.len() {
             let (d, m) = (self.motors[i].device, self.motors[i].index);
             if self.hub.link_failed(d).is_some() {
                 continue;
             }
+            let name = self.motors[i].stepper.clone();
             match self.devs[d].client.enable_motor(m, false) {
-                Ok(_) => {
-                    let name = self.motors[i].stepper.clone();
-                    self.peripherals.set_motor(&name, false);
-                }
-                Err(e) => {
-                    first.get_or_insert((self.dname(d), e));
-                }
+                Ok(_) => self.peripherals.set_motor(&name, false),
+                Err(e) => failed.push((d, name, e)),
             }
         }
         // Released motors lose what Z tilt tracked (max-skew restarts),
         // but only once the release is known to have worked: a motor left
         // energised keeps its racking, which is then unknown.
-        self.zt_skew = if first.is_none() {
+        self.zt_skew = if failed.is_empty() {
             Some(vec![0.0; self.motors.len()])
         } else {
             None
         };
-        first.map_or(Ok(()), Err)
+        failed
     }
 
     /// Set the host's per-stepper "driver energised" state (what motor

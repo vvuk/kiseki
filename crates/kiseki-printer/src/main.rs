@@ -237,6 +237,8 @@ struct Opts {
     sim_firmware_mismatch: Vec<String>,
     /// `--fw-tool` (daemon only).
     fw_tool: Option<PathBuf>,
+    /// `--sim-flash` (daemon only).
+    sim_flash: bool,
     unknown: Option<kiseki_gcode::UnknownPolicy>,
     stop_at_corners: bool,
     merge_tolerance: Option<f64>,
@@ -438,6 +440,7 @@ impl Opts {
             sim_bed_surface: None,
             sim_firmware_mismatch: Vec::new(),
             fw_tool: None,
+            sim_flash: false,
             unknown: None,
             stop_at_corners: false,
             merge_tolerance: None,
@@ -603,6 +606,7 @@ fn daemon(config: PathBuf, d: cli::ServeArgs) -> Result<Opts, String> {
     o.disable_token = a.disable_token;
     o.static_dir = a.static_dir;
     o.fw_tool = a.fw_tool;
+    o.sim_flash = a.sim_flash;
     o.data = a.data;
     o.no_telemetry = a.no_telemetry;
     o.history_mb = a.history_mb;
@@ -974,8 +978,12 @@ fn run(o: Opts) -> Result<i32, String> {
     };
     mopts.queue.stop_at_corners = o.stop_at_corners;
     mopts.queue.merge_tolerance = o.merge_tolerance;
+    let mut sim_mismatch: Option<kiseki_printer::SimMismatch> = None;
     let source = if o.sim {
-        kiseki_printer::sim_source_with(so, o.sim_firmware_mismatch.clone()).0
+        let (source, _, names) =
+            kiseki_printer::sim_source_flashable(so, o.sim_firmware_mismatch.clone());
+        sim_mismatch = Some(names);
+        source
     } else {
         // Against devices: the link threads ask for
         // real-time priority unless the config or `--no-rt` says not to.
@@ -1291,6 +1299,20 @@ fn run(o: Opts) -> Result<i32, String> {
             tool_from: fw_tool.as_ref().map(|(_, f)| *f),
             data: Some(root.clone()),
             sim: o.sim,
+            flash: kiseki_printer::setup_flash::FlashOptions {
+                sim_allowed: o.sim_flash,
+                // A simulated board flashed by the stand-in runs the
+                // config's build from then on.
+                on_flashed: sim_mismatch.filter(|_| o.sim_flash).map(|names| {
+                    let f: kiseki_printer::setup_flash::OnFlashed = Arc::new(move |d: &str| {
+                        if let Ok(mut g) = names.lock() {
+                            g.retain(|n| n != d);
+                        }
+                    });
+                    f
+                }),
+                ..Default::default()
+            },
         });
     }
     let firmware = match fw_tool.map(|(p, _)| p) {

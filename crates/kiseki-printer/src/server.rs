@@ -2096,6 +2096,12 @@ fn firmware(
     let origin = crate::firmware::origin(token, peer);
     let from = peer.map_or_else(|| "?".to_string(), |p| p.ip().to_string());
     let who = token.map_or_else(|| "no token".to_string(), |t| format!("token {t}"));
+    // Not while a flash job holds the devices: the image it flashes is the
+    // one its plan named (held until the import has ended).
+    let _gate = match h.images_gate() {
+        Ok(g) => g,
+        Err(e) => return fail(&mut s, &Failure::flashing(&e)),
+    };
     let result = up.import(&origin);
     // The staged file goes now, before the answer.
     drop(up);

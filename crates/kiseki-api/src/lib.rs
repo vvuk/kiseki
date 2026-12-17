@@ -36,6 +36,7 @@ pub mod objects;
 pub mod setup;
 pub mod setup_board;
 pub mod setup_firmware;
+pub mod setup_flash;
 pub mod setup_schema;
 pub mod text;
 

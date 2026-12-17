@@ -174,6 +174,11 @@ impl Failure {
         )
     }
 
+    /// `409`: a flash job runs (`e` is the daemon's `busy` answer).
+    pub fn flashing(e: &ApiError) -> Self {
+        Self::api("409 Conflict", e)
+    }
+
     /// `429`: another `what` (an upload, a request) is being served.
     pub fn busy(what: &str) -> Self {
         Self::api(
