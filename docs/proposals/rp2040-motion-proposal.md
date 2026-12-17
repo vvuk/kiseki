@@ -536,11 +536,11 @@ and details:
   period on the compare the reset latched, the written one from the
   first wrap (CC double-buffered); inputs released (no pull) until
   configured.
-* A pulled USB cable is not a session change on the RP2040 (embassy-rp
-  has no VBUS detection; the idle bus reads as a suspend, which the link
-  ignores): heaters go off at their command deadline (≤ 2.25 s), not at
-  once by `host_link_lost` as the "host loss, link loss" row assumed.
-  Whether a suspend should end the session is open.
+* A pulled USB cable reads as a USB suspend on the RP2040 (embassy-rp
+  has no VBUS detection), not as a disconnect as the "host loss, link
+  loss" row assumed; the link ends the session on the suspend, so
+  `host_link_lost` turns the heaters off about 5 ms after the pull
+  (`docs/thermal.md` "RP2040 firmware").
 * At a bootloader request fw-core turns only the heaters off; fans follow
   at the terminal force, 100 to 150 ms later.
 * The recoverable force's compare 0 acts at the slice's next wrap (CC is
@@ -727,7 +727,6 @@ for its hwtest (427 to 438, section 11; bench only). What is not built
 | `steps-per-tick-limit`, tick statistics, the `bench-stream` image | K-1035 |
 | a precise step output (`precise-pio`) | K-963 |
 | the motion tick on core 1 | K-962 |
-| ending the session on a USB suspend | K-1045 |
 
 Stage (b) still
 needs: the motion tick moved to core 1 (a pinned `IrqCell`, no critical

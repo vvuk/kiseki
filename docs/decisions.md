@@ -369,6 +369,11 @@ representative and machine configs, `PROTOCOL_VERSION`).
   devices by their USB strings, never by VID:PID; the OS sets the bridge's
   bit rate; the bridge keeps forwarding through the mainboard's own
   session end and faults (user, 2026-12-08; `docs/gs-usb-interface.md`).
+- On the RP2040 a USB suspend ends the host session (`host_link_lost`),
+  as a closed port or a bus reset does: without VBUS sensing a pulled
+  cable reads as a suspend, and a host that suspends the device has
+  stopped driving it. The STM32 USB images are unchanged until their
+  unplug behaviour is checked on the bench (K-1046) (user, 2026-12-17).
 
 ## Boards, firmware build, flashing
 

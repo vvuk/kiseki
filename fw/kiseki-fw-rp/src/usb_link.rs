@@ -9,8 +9,9 @@
 //! Duplicated rather than shared: the STM32 module is written against
 //! embassy-stm32's USB pin types, Katapult's 1200-baud touch and the
 //! STM32 lateness sites. What differs here: no bootloader touch (the
-//! RP2040 is re-flashed through BOOTSEL; a software entry is OPEN) and no
-//! site attribution.
+//! RP2040 is re-flashed through BOOTSEL; a software entry is OPEN), no
+//! site attribution, and a bus suspend ends the session (a pulled cable
+//! reads as one: no VBUS sensing; `docs/rp2040.md` "Host loss").
 
 use crate::motion;
 use crate::outbox::{ChannelOutbox, TX_MESSAGE, TxChannel};
@@ -20,8 +21,11 @@ use embassy_futures::join::join3;
 use embassy_futures::select::{Either, select};
 use embassy_rp::Peri;
 use embassy_rp::peripherals::USB;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_usb::class::cdc_acm::{CdcAcmClass, ControlChanged, Receiver, Sender, State};
 use embassy_usb::driver::Driver;
+use kiseki_fw_support::usb_session::{SuspendCount, UsbSession};
 use kiseki_link::cobs::{self, Decoder};
 
 embassy_rp::bind_interrupts!(struct UsbIrqs {
@@ -50,6 +54,28 @@ pub fn session_open() -> bool {
     SESSION.load(Ordering::Relaxed)
 }
 
+/// Bus suspends seen (written by [`SuspendWatch`] only).
+static SUSPENDS: SuspendCount = SuspendCount::new();
+/// Wakes the receive loop after a suspend.
+static SUSPEND_SEEN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// The USB stack's suspend callback. embassy-rp has no VBUS sensing, so a
+/// pulled cable (board powered from VIN) reads as an idle bus, which the
+/// controller reports as a suspend after 3 ms: the session ends there,
+/// as for a closed port (`docs/rp2040.md` "Host loss"). The callback runs
+/// in the USB task; it only counts and wakes the receive loop, which owns
+/// the session.
+struct SuspendWatch;
+
+impl embassy_usb::Handler for SuspendWatch {
+    fn suspended(&mut self, suspended: bool) {
+        if suspended {
+            SUSPENDS.bump();
+            SUSPEND_SEEN.signal(());
+        }
+    }
+}
+
 /// Bring up the USB device and run the link forever. The device id is the
 /// serial number (`/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`).
 pub async fn run(usb: Peri<'static, USB>, device_id: &kiseki_proto::DeviceId) {
@@ -65,6 +91,7 @@ pub async fn run(usb: Peri<'static, USB>, device_id: &kiseki_proto::DeviceId) {
     let mut bos_descriptor = [0u8; 256];
     let mut control_buf = [0u8; 64];
     let mut state = State::new();
+    let mut suspend = SuspendWatch;
     let mut builder = embassy_usb::Builder::new(
         driver,
         usb_config,
@@ -73,6 +100,7 @@ pub async fn run(usb: Peri<'static, USB>, device_id: &kiseki_proto::DeviceId) {
         &mut [],
         &mut control_buf,
     );
+    builder.handler(&mut suspend);
     let class = CdcAcmClass::new(&mut builder, &mut state, PACKET as u16);
     let mut usb = builder.build();
     let (tx, rx, ctl) = class.split_with_control();
@@ -84,7 +112,8 @@ pub async fn run(usb: Peri<'static, USB>, device_id: &kiseki_proto::DeviceId) {
     .await;
 }
 
-/// Start a new host session (configured, reset/unplug, DTR change):
+/// Start a new host session (configured, reset/unplug, DTR change,
+/// suspend):
 /// forget partial input and the old session's replies, cancel its eddy probe
 /// job and run fw-core's host-loss handling (groups disarmed).
 fn new_session<const N: usize>(dec: &mut Decoder<N>) {
@@ -95,26 +124,43 @@ fn new_session<const N: usize>(dec: &mut Decoder<N>) {
     });
 }
 
-/// DTR changed: true if the host session changed.
-fn line_changed(ctl: &ControlChanged<'_>) -> bool {
-    let dtr = ctl.dtr();
+/// The line changed or a suspend was reported: true if the host session
+/// ended (`usb_session`).
+fn session_changed(ctl: &ControlChanged<'_>, session: &mut UsbSession) -> bool {
+    let suspends = SUSPENDS.get();
+    let ended = session.changed(ctl.dtr(), suspends);
     // Thread mode is the only writer (no read-modify-write on the M0+).
-    let was = SESSION.load(Ordering::Relaxed);
-    SESSION.store(dtr, Ordering::Relaxed);
-    was != dtr
+    SESSION.store(session.dtr(), Ordering::Relaxed);
+    if ended {
+        info!(
+            "USB session change: DTR {}, suspends {}",
+            session.dtr(),
+            suspends
+        );
+    }
+    ended
 }
 
-/// Wait for a free transmit slot, watching the line meanwhile. False if
-/// the session ended first.
-async fn room_or_session_end(ctl: &ControlChanged<'_>, ch: &TxChannel) -> bool {
+/// A line change or a bus suspend.
+async fn line_or_suspend(ctl: &ControlChanged<'_>) {
+    select(ctl.control_changed(), SUSPEND_SEEN.wait()).await;
+}
+
+/// Wait for a free transmit slot, watching the line and the bus
+/// meanwhile. False if the session ended first.
+async fn room_or_session_end(
+    ctl: &ControlChanged<'_>,
+    session: &mut UsbSession,
+    ch: &TxChannel,
+) -> bool {
     if !ch.is_full() {
         return true;
     }
     loop {
-        match select(crate::outbox::wait_room(ch), ctl.control_changed()).await {
+        match select(crate::outbox::wait_room(ch), line_or_suspend(ctl)).await {
             Either::First(r) => return r.is_ok(),
             Either::Second(()) => {
-                if line_changed(ctl) {
+                if session_changed(ctl, session) {
                     return false;
                 }
             }
@@ -132,12 +178,14 @@ async fn rx_loop<'d, D: Driver<'d>>(
     let mut out = ChannelOutbox::new(ch);
     let mut pkt = [0u8; PACKET];
     let mut frame_errors: u32 = 0;
+    let mut session = UsbSession::new();
     loop {
         rx.wait_connection().await;
         info!("USB configured");
+        session.configured(SUSPENDS.get());
         new_session(&mut dec);
         loop {
-            match select(rx.read_packet(&mut pkt), ctl.control_changed()).await {
+            match select(rx.read_packet(&mut pkt), line_or_suspend(&ctl)).await {
                 Either::First(Ok(n)) => {
                     for &b in pkt.get(..n).unwrap_or(&[]) {
                         match dec.push(b) {
@@ -147,7 +195,7 @@ async fn rx_loop<'d, D: Driver<'d>>(
                                 let arrived = crate::hal::TickTimer::now_raw();
                                 let mut ended = false;
                                 loop {
-                                    if !room_or_session_end(&ctl, ch).await {
+                                    if !room_or_session_end(&ctl, &mut session, ch).await {
                                         ended = true;
                                         break;
                                     }
@@ -174,12 +222,13 @@ async fn rx_loop<'d, D: Driver<'d>>(
                 }
                 Either::First(Err(_)) => {
                     info!("USB disconnected");
+                    session.disconnected();
                     SESSION.store(false, Ordering::Relaxed);
                     new_session(&mut dec);
                     break;
                 }
                 Either::Second(()) => {
-                    if line_changed(&ctl) {
+                    if session_changed(&ctl, &mut session) {
                         new_session(&mut dec);
                     }
                 }

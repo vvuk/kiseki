@@ -78,6 +78,8 @@
 //!   hardware: where a circular receive DMA is (NDTR and the half-ring
 //!   count), the reader (no byte twice, overrun and restart), line errors
 //!   counted once.
+//! * [`usb_session`] (no_std): when a USB CDC-ACM link ends the host
+//!   session (configuration, DTR change, suspend, failed read).
 //! * [`tables`] (feature `build`, std): maps a resolved board file to the
 //!   firmware's resource tables (motors, exposed output pins) and renders them
 //!   as Rust source for `build.rs`.
@@ -153,6 +155,7 @@ pub mod tick_guard;
 pub mod tx_room;
 pub mod uart_link;
 pub mod uart_rx;
+pub mod usb_session;
 
 #[cfg(feature = "build")]
 pub mod tables;

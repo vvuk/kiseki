@@ -520,7 +520,8 @@ timeout, which is configurable, can be turned off, and is on by default.
   setup. `Machine::connect` reports and clears a `HostLost` left from a
   previous session.
 - **Link disconnect** (STM32 USB unplug or bus reset, configuration, DTR
-  change: every point the firmware starts a new session; simulator
+  change, on the RP2040 also a USB suspend, which a pulled cable reads
+  as: every point the firmware starts a new session; simulator
   `SimHandle::host_disconnect`): `Device::host_link_lost` stops motion at
   once (`HostLost` `StopMotion`, detail 0, if a stream or pin schedule ran),
   turns heaters off and leaves drivers enabled. The timer is not reset: a

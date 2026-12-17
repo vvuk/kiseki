@@ -107,7 +107,7 @@ temperatures.
 | hazard | mechanism | where | bound |
 |---|---|---|---|
 | host crashes, hangs, is killed; control loop stops | every command expires: duty 0 at its deadline (2 s after the report; device cap 3 s) | device | off ≤ 2.25 s after the last report answered (test: 2.15 s); +≤ 2 s × 2.7 °C/s ≈ 5 °C |
-| link lost / USB unplugged / DTR drop / CAN node id dropped or replaced (ASSIGN of another id) | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change); ≤ 2.25 s if the link dies silently (so on the RP2040's USB for a pulled cable, "RP2040 firmware" below; always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::tick` (thermal slot every 4th motion tick, host watch every 8th: +400/+800 µs in a G0 burst image at 10 kHz, +200/+400 µs at 20 kHz on the H723, +800 µs/+1.6 ms in a 5 kHz timed image), fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
+| link lost / USB unplugged / DTR drop / CAN node id dropped or replaced (ASSIGN of another id) | `host_link_lost`: heaters off at once; host-loss timeout (5 s) as second line | device | at once (session change; on the RP2040's USB a pulled cable is a suspend, which ends the session after 3 ms of idle bus, "RP2040 firmware" below); ≤ 2.25 s if the link dies silently (always so on CAN: a pulled cable, a stopped host or bus-off has no event; heater deadline and host-loss timer act from `Device::tick` (thermal slot every 4th motion tick, host watch every 8th: +400/+800 µs in a G0 burst image at 10 kHz, +200/+400 µs at 20 kHz on the H723, +800 µs/+1.6 ms in a 5 kHz timed image), fw-core test `dead_can_link_heater_deadline_and_host_loss_still_act`) |
 | host never configured the heater / wrong channel | heater refuses commands until `HeaterConfig` binds a channel and limits | device | never on |
 | control bug or wrong target drives too hot | `raw_hot` (= `max-temp`): `OverTemp` fault, all heaters off, power cut-off hook | device | ≤ 250 ms after the reading reaches `max-temp`; the host refuses targets above the heater's own `max-target` (config, strictly below `max-temp`) |
 | sensor open (wire broken, connector out) | range check: reading colder than `min-temp` → `SensorRange` (or `SensorJump` mid-report) | device | ≤ 250 ms (test 190 ms) |
@@ -214,7 +214,7 @@ longer, so it cannot starve the IWDG supervisor.
 | single failure | stops the heater | bound |
 |---|---|---|
 | host process dies / hangs | device deadline | ≤ 2.25 s |
-| link dies (USB unplug) | device disconnect handling | at once (CAN, and a pulled USB cable on the RP2040: no event; heater deadline, ≤ 2.25 s) |
+| link dies (USB unplug) | device disconnect handling (on the RP2040: the USB suspend a pulled cable causes) | at once (RP2040: about 5 ms, 3 ms of idle bus plus the link task's latency); CAN: no event, heater deadline, ≤ 2.25 s |
 | link dies silently | device deadline; host-loss timeout | ≤ 2.25 s; 5 s |
 | control or target bug | device hot limit; host target check | ≤ 250 ms at max-temp |
 | sensor open/short/glitch/ADC stall | device range/jump/stale rules | ≤ 0.5 s |
@@ -1078,9 +1078,9 @@ the range check (`SensorRange`). ADC1 on the Manta: hwtest 272.
 
 `kiseki-fw-rp` (the SKR Pico, [rp2040.md](rp2040.md) "Heaters, fans,
 thermistors, inputs") runs the same fw-core thermal code, so every
-device row of the safety argument above holds unchanged but one: a
-pulled USB cable is no session change on the RP2040 (row below), so
-there the heater deadline acts, not `host_link_lost`. The ADC task is
+device row of the safety argument above holds unchanged; a pulled USB
+cable reaches `host_link_lost` through the USB suspend it causes (row
+below). The ADC task is
 the STM32's `adc.rs` (one-shot conversions on the RP2040's ADC, a
 failed conversion gives no value and becomes `SensorStale`). The
 firmware rows become:
@@ -1093,7 +1093,7 @@ firmware rows become:
 | motion interrupt dead, executor dead | the watchdog (fed only while the motion tick and the supervisor beat move) and the two stall layers, as on the STM32 | 0.5 s; 100-150 ms, ≤ 350 ms |
 | watchdog reset leaves pins driven | PSM WDSEL read back at boot; a watchdog that would not reset the pads is a boot lock-out | – |
 | no watchdog (`watchdog "off"`) | fw-core refuses `heater/cfg` unless `heat-without-watchdog "1"` and the printer config agree; build warnings | never heats |
-| USB cable pulled, board on VIN | embassy-rp has no VBUS detection (it forces VBUS present), so the idle bus reads as a USB suspend, which the link does not act on: no `host_link_lost`. The heater's command deadline turns it off, the host-loss timeout (5 s) halts and releases the rest; the session ends at the next plug-in's bus reset. A DTR drop (port closed, host process gone) still ends the session at once | ≤ 2.25 s after the heater's last command |
+| USB cable pulled, board on VIN | embassy-rp has no VBUS detection (it forces VBUS present), so the idle bus reads as a USB suspend; the link's suspend callback ends the session: `host_link_lost` turns the heaters off by SIO clears, halts motion and disarms the stop groups; the host-loss timeout (5 s) releases the drivers. The command deadline (≤ 2.25 s) stays behind it; a thread mode stuck longer than the executor-dead row's bound is that row's case | about 5 ms after the pull: 3 ms of idle bus before the controller reports the suspend (USB 2.0, 7.1.7.6; the last start-of-frame came at most 1 ms before the pull and the idle time counts from it) plus thread mode's latency to the receive loop (the USB task's callback wakes it in the same task: microseconds, at most 2 ms while a session end's settle runs), then the heater clears are the first writes of `host_link_lost`. From analysis, not measured (hwtests 435, 448). A cable pulled during a USB control transfer (a millisecond or two) is seen only at the command deadline (≤ 2.25 s). A thread mode stuck longer is the executor-dead row (≤ 350 ms); the command deadline (≤ 2.25 s) stays behind both |
 
 Heaters are on software PWM through SIO, every write one store to
 `GPIO_OUT_SET`/`GPIO_OUT_CLR`; the HAL's link half drives them only off.
