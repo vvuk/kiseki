@@ -24,6 +24,7 @@
   import Home from './ui/Home.svelte';
   import Boards from './ui/Boards.svelte';
   import Editor from './ui/Editor.svelte';
+  import Firmware from './firmware/Firmware.svelte';
 
   let { api = null }: { api?: SetupApi | null } = $props();
 
@@ -105,17 +106,7 @@
         <Editor {session} {nav} id={route.id} />
       {/key}
     {:else if route.page === 'firmware'}
-      <section class="card notbuilt" data-testid="firmware">
-        <h2>Firmware and flashing</h2>
-        <p class="muted">
-          Not built yet. This tab will show, per device, the firmware the config needs and the one it runs, and flash from the daemon after a
-          confirmation.
-        </p>
-        <p class="muted">
-          Until then, build and flash with <span class="mono">ks-fw</span> (<span class="mono">ks-fw build --config printer.kdl --device main</span>, then
-          <span class="mono">ks-fw flash</span>), as the user guide's chapter "Flashing" says.
-        </p>
-      </section>
+      <Firmware {session} />
     {:else}
       <p class="card">No page <span class="mono">{route.path}</span> here. <a href="#/">Home</a></p>
     {/if}
@@ -222,9 +213,6 @@
     border: 1px dashed var(--border);
     border-radius: var(--r);
     padding: 4px 10px;
-  }
-  .notbuilt p {
-    max-width: 70ch;
   }
   @media (max-width: 700px) {
     .top {

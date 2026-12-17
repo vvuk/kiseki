@@ -898,6 +898,15 @@ config-error banner.
   diagnostic, save, save and apply until idle, a shipped board read
   only, a user board copied and saved. It writes
   into DIR; start each run from an empty one.
+- **Firmware tab** (`src/setup/firmware/`): its own types, client (the
+  `setup.firmware.status` method and the two firmware HTTP paths) and
+  mock. With the daemon serving a copy of
+  `configs/printers/ender3-skr-mini-eddy.kdl` as `DIR/printer.kdl`, started
+  with `--sim --fw-tool target/debug/ks-fw --sim-firmware-mismatch eddy`
+  (and the search directories above), `node
+  scripts/setup-firmware-check.mjs http://127.0.0.1:8780/setup/` checks
+  the device table and its tags, the hand-flashing commands, the request
+  download and two uploads `ks-fw import` refuses.
 
 ## Build (what `ks-printer` and its `replay` serve)
 
