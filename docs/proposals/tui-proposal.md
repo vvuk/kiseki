@@ -1057,6 +1057,151 @@ Deviations from the stage table and sections 6:
   (K-894).
 * The bed's own outline (its mesh or shape) is not drawn on the plate.
 
+### As built: stage 3
+
+Stage 3 (K-912) is two commits: `tui:` (the Calibrate tab) and its
+end-to-end tests with the fixes they found. Code:
+`crates/kiseki-tui/src/` `calib.rs` (the four panels and their helpers),
+`oper.rs` (the long operation: which requests are long, its progress
+lines, how it ended), `app.rs` (the gate's one-at-a-time rule, the
+operation's start, progress, end and abort), `shell.rs` (the
+operation's line on other tabs, Ctrl-C in the footer), `dashboard.rs`
+(the tab's layout), `dump.rs` (fixtures and screens).
+
+* **Layout.** Two columns at both sizes: Bed mesh over Heater models on
+  the left, Input shaper over Probe on the right (140 x 42 and
+  100 x 30; smaller terminals as on the other tabs).
+* **Bed mesh.** The mesh held (`mesh` object) as a heat map seen from
+  above, max Y at the top: in colour two samples per text row (`▀`, the
+  upper sample in its foreground, the lower in its background), the
+  five `ramp` tokens from lowest to highest interpolated; without
+  colour a shade per cell (`░▒▓█`, the lowest value `░`, never blank;
+the ramp beside it in the same shades). Beside it the ramp with its ends,
+  range, highest, lowest, mean, points and whether it is in force; under
+  it the cursor's point and value and the corners. The cursor (`◆`,
+  ←→↑↓) is kept by the point's coordinates: a new mesh with that point
+  keeps it, else the panel says the point is gone and the arrows start
+  again from where it was. Values that are not numbers, are infinite,
+  or beyond 1000 mm are invalid: drawn in the fault colour (`×` without
+  colour), counted, kept out of the range and mean. A mesh over 100
+  points a side is drawn cropped to its first 100 points a side, at
+  their own coordinates (the title says so); a ragged mesh's missing
+  points are invalid. The cursor stays inside the map when the map has
+  fewer cells than the mesh has points (it marks the cell its point is
+  drawn in). Zoomed: the figures (with RMS from plane, fade, zero point)
+  and the points table (a window around the cursor, the cursor's cell
+  marked), with the map beside it when the panel is wide enough. Keys:
+  `m` measure (asks; `BED_MESH_CALIBRATE`), `l` level Z (asks;
+  `Z_TILT_ADJUST`), `c` clear (`BED_MESH_CLEAR`, no question), `h` home
+  all when an axis is not homed (with the motors released, the reason
+  says to turn them on first). Measure and level need X, Y and Z homed
+  and an idle machine. Their questions say that `x` or Ctrl-C stops
+  them and halts the machine.
+* **Input shaper.** The shapers in force per axis (`shaper` object);
+  the last result of the picked axis (`resonance.last`, read once per
+  session and again after a measure ends) as a braille plot: the
+  measured gain, the gain with the picked candidate applied, the first
+  mode's peak as a dotted line, the frequency band on the axis. The
+  candidates table: frequency, vibration left, worst, length, corner
+  cut; `▸` picked, `★` suggested, `●` in force; flagged and unresolved
+  results say so. Not-a-number and absurd plot values are dropped from
+  the plot; a result with no candidates draws and turns apply off. Keys:
+  ←→ axis, ↑↓ candidate (by shaper name), `k` check (`resonance.check`,
+  moves nothing; its lines shown under the state), `r` measure (asks:
+  the toolhead shakes about a minute), `a` apply the picked candidate
+  (asks; bound to the axis, the shaper and the result's time).
+* **Probe.** The eddy probe's calibration state
+  (`calibration.eddy`): probe, problem, calibration, session (id and
+  step), sweep progress, last reading, last result, why the last session
+  closed. `e` starts a session (asks; X and Y homed), `s` sets the
+  nozzle's height as Z = 0 and starts the sweep (asks; bound to the
+  session's id), `d` ends an open session (`eddy.abort`, no question);
+  `x` is the long operation's abort, as in the other panels. The nozzle
+  is lowered with the console's `force-move`, which the hint names.
+  Without an eddy probe the panel says so. No `probe-at`.
+* **Heater models.** Each heater's control kind (bang-bang, model,
+  calibrating), now and target (while calibrating, the calibration's
+  target), max. `t` calibrates the picked heater:
+  a target field (above 0, at most the heater's max or 500 °C), then a
+  question bound to the heater, then `heater.calibrate` (no fan).
+* **The long operation** (`oper.rs`). A request that runs long (mesh
+  measure, level Z, resonance measure, heater calibrate, eddy accept)
+  becomes the operation once sent: what, phase, elapsed, the daemon's
+  progress lines (events with `progress` of its name, the name's prefix
+  cut). Ours ends by its own request's answer only: done (the answer's
+  output) on success; on an error, the daemon's text unchanged, read
+  "aborted" only when the error code is `cancelled`, "failed: the
+  machine faulted" when it is `fault`, else "failed". When the
+  connection is lost before its answer, the answer cannot come: it
+  reads "connection lost during WHAT: it may still be running on the
+  printer", never ended. After the reconnect, a state running its
+  method or a progress line of its name shows "running (started here
+  before the connection dropped; result not known here)"; a state newer
+  than the drop that runs no command ends it ("ended (started here
+  before the connection dropped; result not known here)"). Its abort
+  asks, since what runs may now be another client's: "Abort whatever
+  calibration is running? It may be another client's …". A halt in the
+  live state is shown beside it ("halted, waiting for its answer" while
+  it runs; "· machine halted" and the halt's reason after its answer),
+  never instead of the answer's reason. The daemon sends a client's
+  progress lines and its answer in order on one connection, so a line
+  after our answer is another client's. Progress events carry no run id
+  (K-944): while ours runs, lines of its name are taken as ours.
+  Another client's operation (a progress line while none of ours runs,
+  or a line of another name) is followed as "NAME" with "running
+  (started by another client)" while the state runs a command; when the
+  state, newer than its first line, runs none, it reads "ended (started
+  by another client; result not known here)", never done. It is drawn
+  at the bottom of its panel and stays there after it ends until the
+  next one. On every other tab the shell shows it in one line under the
+  tabs (an ended one for 10 s). One at a time: while one runs, every key
+  that would start another is off with "WHAT is running: one long
+  operation at a time", and the gate refuses it too (a question opened
+  before is withdrawn, its key being off now); the daemon's own queue
+  rule (`queue_running`) also turns them off.
+* **Abort.** `x` in the operation's panel (listed only while it runs)
+  and Ctrl-C send `machine.abort`, without a question, through the gate.
+  Ctrl-C works from every tab and every mode (help, a number field, a
+  question, zoom, a search), closing that mode; a running console line
+  keeps Ctrl-C for itself. One abort per operation: once the daemon has
+  answered an abort of ours, no further `machine.abort` goes out for it
+  (the key and the footer's Ctrl-C are off with "abort sent and
+  answered: waiting for WHAT to end"), since a later one could end
+  another client's command queued behind ours. Only an abort still
+  unanswered after 1 s is sent again (the first may be lost). After ours
+  ends, the key run that aborted it (Ctrl-C or `x`, events closer than
+  1 s, as for held keys) acts on nothing else: it neither opens nor
+  answers the question about another client's operation; a fresh press
+  does. Where the abort halts the machine (mesh measure, level Z) the
+  footer and the panel say so before the key is pressed: "abort …
+  (halts the machine: recover and home after)", for another client's
+  operation too; no question is added for ours. For another client's
+  operation the footer offers "abort… WHAT (another client's)" and `x`
+  or Ctrl-C asks first, naming it as another client's; ours waiting
+  behind another client's command asks the same way. While the abort is
+  off, Ctrl-C shows off in the footer and refuses with the same reason.
+  An abort answered "nothing running" says so. `q` while ours runs asks,
+  saying what goes on and how to end it ("Quit? The heater calibration
+  keeps running on the printer and the heater stays on; abort it first
+  with Ctrl-C."; for a mesh measure, Z levelling or the eddy sweep "the
+  toolhead keeps moving", for a resonance measure "keeps shaking");
+  quitting does not mark it failed.
+
+Deviations and choices:
+
+* Apply asks, which the web page does not: the brief binds it to the
+  candidate, and it changes motion until a restart.
+* The heat map uses the five sequential ramp tokens (the mock-up), not
+  the web page's diverging scale around zero.
+* Not served by the daemon, offered anyway, the daemon's refusal shown
+  with its reason: whether a probe (K-898), z-tilt (K-865) or an
+  accelerometer (K-898) exists. When a mesh was measured is not served
+  (K-897): the title says "measured —". A resonance result's time is the
+  daemon's clock, not wall time (K-900).
+* No Z nudge in the Probe panel (the hint names `force-move`): K-942. Hardware tests: hwtest 421
+  (K-940, Sovol Zero, resonance) and hwtest 422 (K-941, Ender 3, eddy
+  calibration, mesh, heater calibration).
+
 ## 14. Where older text disagrees
 
 - `docs/user/06-running-kiseki.md` "The TUI": "There is no single-key
@@ -1119,6 +1264,46 @@ Stage 2's fix rounds (as built, section 13 "As built: stage 2"):
   abandoned upload landing after a new one of the same name, a file
   growing while sent, the upload path opened on the UI thread,
   `--token-file` with loose permissions.
+
+Stage 3 (as built, section 13 "As built: stage 3"):
+
+- One long operation at a time in the TUI, aborted with `x` in its
+  panel or Ctrl-C from any tab and any mode, without a question
+  (stopping); another client's asks first. A console line running
+  keeps Ctrl-C. An abort that halts the machine says so on its label.
+- Asked: mesh measure, level Z, resonance measure, apply a shaper,
+  eddy start and accept, heater calibrate. Not asked: clear the mesh,
+  resonance check, home, the eddy session's abort.
+- An ended operation stays in its panel until the next; on other tabs
+  its line shows for 10 s.
+- Fix round (review findings 1-8, coordinator's rulings): three
+  heuristics were removed. (1) "A progress line after an operation's
+  answer is still its own for 3 s" is replaced by the connection's order:
+  a line after our answer is another client's. (2) "A failed answer just
+  before a halt is counted as the halt" is replaced by the answer's own
+  code and text, the halt shown beside it from the state. (3) "aborted"
+  read from the text containing "abort" is replaced by the error code
+  (`cancelled`) only; the daemon answers `refused` to a heater
+  calibration or resonance aborted mid-run (K-945), which therefore
+  reads "failed" with the daemon's text "… aborted …". Another client's
+  operation ends "ended (result not known here)", never done; the API
+  lacks a run id (K-944).
+- Final round (delta review): one abort per operation, and the key run
+  that aborted ours acts on nothing after it; the 1 s resend only for an
+  abort still unanswered. A connection lost while ours runs leaves it
+  "connection lost during WHAT: it may still be running on the printer"
+  (not ended); after the reconnect its abort asks at once ("abort
+  whatever calibration is running? it may be another client's"), and the
+  state or a progress line showing it running reads "running (started
+  here before the connection dropped; result not known here)". The quit
+  question names what keeps running (the heater stays on; the toolhead
+  keeps moving or shaking).
+- Keys: Heater models calibrate is `t` (Bed mesh keeps `h` home all);
+  Probe set-Z is `s` and the session's end `d` (Input shaper keeps `a`
+  apply, every panel `x` abort). Within a tab no letter means two
+  machine actions (a test over every tab's panels; the stage 1 and 2
+  exceptions, Dashboard `r`/`c` and Machine `e`, are K-946).
+- A mesh over 100 points a side is cropped, not sampled.
 
 ### 16.2 OPEN
 

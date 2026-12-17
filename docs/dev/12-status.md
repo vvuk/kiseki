@@ -157,7 +157,7 @@ Image sizes and their budgets are in "Size" in
 |---|---|---|
 | `ks`, `ks console` | tested | user guide, [Running Kiseki](../user/06-running-kiseki.md) |
 | web interface: Dashboard, Monitor and Calibrate tabs, your own tabs, phone layout, camera panel | built | `web/README.md`, user guide, [The web interface](../user/07-web-interface.md) |
-| `ks-tui` | partly built: the shell, the emergency stop, and the Dashboard, Tune, Files, Console and Machine tabs | `docs/proposals/tui-proposal.md` |
+| `ks-tui` | partly built: the shell, the emergency stop, and the Dashboard, Tune, Files, Calibrate, Console and Machine tabs | `docs/proposals/tui-proposal.md` |
 | `ks monitor` | built | `docs/monitor.md` |
 | `ks-moonraker` | built; not yet tried with a real Fluidd or Mainsail | user guide, [Fluidd and Mainsail](../user/16-moonraker-shim.md) |
 | `ks-device` | tested, except `home`, `sync-toggle` and CAN | user guide, [Talking to a device](../user/13-talking-to-a-device.md) |
@@ -185,7 +185,7 @@ Image sizes and their budgets are in "Size" in
 |---|---|
 | Python extensions and extension sessions | `docs/proposals/extensions-proposal.md` |
 | extension hosts, streams and motion stages for plugins | `docs/proposals/plugin-interface-proposal.md`, `docs/proposals/plugin-proposal-phase-correction.md` |
-| the remaining `ks-tui` tabs: Calibrate and Monitor | `docs/proposals/tui-proposal.md` |
+| the remaining `ks-tui` tab: Monitor | `docs/proposals/tui-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
