@@ -215,6 +215,8 @@ scripts below; it runs `fw-config` and `host` unless told `no-fw-config` or
   documentation only; the gate suggests it). Never run the check scripts
   directly, Miri, `cargo test-gate` or `fw-full` for your own validation;
   `skip-miri` only on the user's word.
+- Run `cargo fmt` (and in `fw/` when you changed it) before every gate
+  run: the gate's first host step is `cargo fmt --check`.
 - Iterate on one crate first: `cargo test-quick -E 'package(x)'`, rerun
   failing tests with `cargo nextest run -E 'test(=...)'`, then a gate run
   with `affected`; never `-p x` (it rebuilds the dependencies).
