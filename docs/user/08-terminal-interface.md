@@ -101,18 +101,33 @@ or typed, the Console log says `paste too large or too slow: ignored`,
 and its rest is thrown away up to its end mark (or until nothing has
 come for 0.1 s). Its Enters and keys never act; a Ctrl-\ character in
 that rest is a stop press, so such a paste cannot hold back the stop
-for longer than 1 s. Esc followed at once by
-a paste or a mouse report is the Esc key and then that paste or report.
-A `[` or `O` typed within 0.2 s after Esc is taken as the rest of a key
-cut after its Esc and thrown away with what follows it.
+for longer than 1 s. Mouse motion in that rest is dropped and does not
+keep it going: a key 0.1 s after the paste's last byte is read. Esc
+followed at once by a paste or a mouse report is the Esc key and then
+that paste or report. A `[` or `O` typed within 0.2 s after Esc is
+taken as the rest of a key cut after its Esc and thrown away with what
+follows it.
+
+Alt-], Alt-_, Alt-^, Alt-Shift-P and Alt-Shift-X are no keys: the
+terminal sends them as the start of a control string (the form a
+terminal's answers take), so for 0.2 s after one what follows is read
+as that string, and the rest of it for at most 0.2 s more; then keys
+are read again. A string's escape character always starts afresh: a
+paste, a mouse report or a Ctrl-\ in any form right after Alt-] is
+itself, never part of the string. Ctrl-\ as its usual single byte
+stops in every case.
 
 What is still lost: Ctrl-\ sent as an escape sequence (a terminal in
 the kitty keyboard protocol or with xterm's `modifyOtherKeys`) whose
 bytes a slow link cuts with a pause of more than 0.1 s (the usual
-single byte Ctrl-\ sends is never lost); a report whose rest comes more
-than 0.1 s after it was dropped (that rest is read as typed); and 8-bit
-control bytes, which no terminal sends by default. In xterm with its
-default Meta setting Alt-Ctrl-\ arrives as the character U+009C, not
+single byte Ctrl-\ sends is never lost); a key or report whose rest
+comes more than 0.1 s after its previous byte, or runs on for more than
+64 bytes after it was cut, and the rest of a control string that comes
+more than 0.2 s after the string was dropped (such a rest is read as
+typed; a paste start or a mouse report whose bytes trickle in less
+than 0.1 s apart is still a paste or a report); and 8-bit control
+bytes, which no terminal sends by default. In xterm with its default
+Meta setting Alt-Ctrl-\ arrives as the character U+009C, not
 as Ctrl-\, and does not stop.
 
 A key with modifiers `ks-tui` has no use for does nothing: Ctrl-Up is
@@ -179,6 +194,80 @@ label stands out.
 and symbols (borders in `+-|`, bars in `#`, charts in letters, the heat
 map one sample per cell), for fonts and terminals without them.
 
+## Graphics
+
+In a terminal that can draw pictures, three things are drawn in true
+pixels instead of character cells: the bed mesh's heat map (smooth
+colour, the picked point outlined), and the zoomed Temperatures chart
+and the zoomed resonance plot of Input shaper (lines in pixels).
+Labels, axes and numbers stay text, and the picture shows nothing the
+cell form does not. Three picture protocols are used: Sixel (xterm
+started with `-ti vt340`, foot, WezTerm, mlterm, Windows Terminal 1.22
+and later), the kitty graphics protocol (kitty, Ghostty, WezTerm) and
+iTerm2's inline images (iTerm2, WezTerm).
+
+`--graphics` (or `graphics` in the settings file) picks:
+
+| value | what happens |
+|---|---|
+| `auto` (default) | `ks-tui` asks the terminal once at start which protocol it has and uses it; inside tmux or GNU screen, and when `TERM` is unset, `dumb`, `linux` (the Linux console) or a VT100, VT220 or VT52 type, it draws cells and asks nothing |
+| `on` | asks the terminal everywhere, inside tmux and screen too |
+| `off` | cells only; nothing is asked |
+| `sixel`, `kitty`, `iterm2` | that protocol without asking which (only the cell size is asked) |
+
+With `NO_COLOR` or `--colour none` everything is cells. The Console log
+says what was decided (`graphics: sixel (cell 10x20 px)`, or `graphics:
+cells (...)` and why). The question takes no time from you: cells are
+drawn until the terminal answers, at most 0.5 s; a terminal that never
+answers gets cells. The terminal's answers are never read as keys and
+never touch the stop. A terminal that does not understand the questions
+may show a few stray characters at start (`[c`, `[16t`, `[>q` or
+similar): a terminal emulator whose `TERM` says it is an xterm but that
+is not, or a serial console. `--graphics off` (or `graphics "off"` in the
+settings file) asks nothing.
+
+The cell size in pixels comes from the kernel's window size when the
+terminal reports it there (read again on every resize, so a font size
+change is followed), else from the terminal's answer, else 10 x 20 for
+a protocol forced with `sixel`, `kitty` or `iterm2`; any value outside 4
+to 64 pixels a side is taken as 4 or 64. A picture never covers more
+than its panel's area (a Sixel one leaves the area's last row in cells:
+a terminal may scroll after a Sixel picture that ends on it). Sixel
+pictures use at most as many colours as the terminal says it has (16
+when it does not say), each other colour drawn as the nearest one kept.
+
+The mesh picture is shaded between the measured points (each point a
+small mark, the picked one outlined); a point with no measurement is
+drawn in the fault colour and nothing is shaded across it. The zoomed
+Temperatures chart's picture marks, on its left and bottom edges, the
+heights of the Y labels and the two ends of the time axis; its lines
+begin where its history begins (a chart shorter than its window is
+empty on the left).
+
+A picture is never drawn over the top bar, the STOP chip, a banner, the
+footer, the key reference or the console line; it goes away with its
+panel, a tab change, a zoom, a resize, and when `ks-tui` leaves. A stale
+panel (no live state) is drawn in cells, dimmed. A changing chart's
+picture is drawn again at most once a second. A picture larger than
+1.5 million pixels (Sixel) or 1 MiB stays cells. Pictures are written
+without waiting on the terminal: if the terminal has not taken a
+frame's pictures within 0.5 s in all (a slow ssh link, a terminal that
+stopped reading), `ks-tui` turns graphics off for the run, says so in
+the log, and ends the picture cut short before anything else is
+written. Text frames are still written as before and wait while the
+terminal takes nothing; the screen then stands still. The stop never
+waits for a frame: it is read and sent by its own threads on its own
+connection. SIGTERM and SIGHUP end `ks-tui` within 1 s even when the
+terminal takes nothing. The terminal is then put back only as far as it
+takes the bytes, so after such a forced exit the mouse, pastes and the
+alternate screen may stay on until `reset` is run.
+
+tmux 3.4 and later can pass Sixel pictures through when built with
+Sixel support: `--graphics sixel` uses it. The kitty and iTerm2
+protocols are wrapped in tmux's passthrough, which works only with
+`set -g allow-passthrough on` in tmux (ks-tui never changes tmux's
+settings) and is known to misplace pictures.
+
 ## The settings file
 
 `ks-tui` reads `$XDG_CONFIG_HOME/kiseki/tui.kdl`, or
@@ -196,7 +285,7 @@ accent "teal"          // blue | violet | teal | magenta | slate
 colour "auto"          // auto | truecolor | 256 | 16 | none
 ascii #false           // plain ASCII in place of drawing characters
 mouse #true            // #false: as --no-mouse
-graphics "auto"        // auto | on | off (kept for pictures, not drawn yet)
+graphics "auto"        // auto | on | off | sixel | kitty | iterm2
 tab "dashboard"        // the tab shown first
 monitor-window 120     // the Monitor tab's window in seconds: 10 30 60 120 300 1800
 ```
@@ -305,6 +394,7 @@ records the feed.
 | `--colour auto\|truecolor\|256\|16\|none` | how many colours |
 | `--ascii` | ASCII in place of drawing characters |
 | `--no-mouse` | leave the mouse to the terminal |
+| `--graphics auto\|on\|off\|sixel\|kitty\|iterm2` | pictures for the mesh and the zoomed charts ("Graphics") |
 | `--settings FILE`, `--check-settings` | the settings file; print the settings in force |
 | `--http ADDR:PORT` | the daemon's TCP port for uploads (and the default Monitor feed) |
 | `--monitor-url HOST:PORT\|none` | the Monitor feed |

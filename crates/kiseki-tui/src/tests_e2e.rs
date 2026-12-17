@@ -336,6 +336,8 @@ impl Out {
 }
 
 struct Session {
+    /// Sixel images on (as if detected), written to a buffer.
+    gfx: bool,
     size: (u16, u16),
     keys: Vec<(u64, Event)>,
     shots: Vec<u64>,
@@ -352,6 +354,7 @@ struct Session {
 impl Session {
     fn new(size: (u16, u16), keys: Vec<(u64, Event)>, shots: &[u64]) -> Session {
         Session {
+            gfx: false,
             size,
             keys,
             shots: shots.to_vec(),
@@ -426,6 +429,14 @@ impl Rig {
         }
         app.share_chip(spot);
         app.screen.mouse = s.mouse;
+        if s.gfx {
+            app.gfx.state = crate::gfx::State::On(crate::gfx::Caps {
+                proto: crate::gfx::Proto::Sixel,
+                cell: (10, 20),
+                regs: 256,
+                tmux: false,
+            });
+        }
         let app = Rc::new(RefCell::new(app));
         Started {
             app,
@@ -578,6 +589,35 @@ fn scrollback_follows_again_on_end_and_the_view_is_compact_when_small() {
 }
 
 // --- The emergency stop ---------------------------------------------------
+
+/// Stage 6: with Sixel images on, on the Calibrate tab, two presses halt
+/// the machine at the second press as without graphics, and graphics stay
+/// on (no image write took long).
+#[test]
+fn the_stop_halts_with_graphics_on() {
+    let r = Rig::up(26);
+    let mut keys = typed(0, "enable");
+    keys.extend(typed(100, "G4 S600"));
+    keys.push((3_000, stop_key()));
+    keys.push((3_300, stop_key()));
+    keys.extend(typed(8_000, "quit"));
+    let mut s = Session::new((140, 42), keys, &[3_350]);
+    s.gfx = true;
+    s.tab = Tab::Calibrate;
+    let o = r.tui(s);
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Faulted);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    let got = o.got.borrow();
+    let sent_at = got
+        .iter()
+        .find(|(_, m)| matches!(m, ToMain::Stop(StopNote::Sent { .. })))
+        .unwrap()
+        .0;
+    assert!(sent_at < Duration::from_millis(3_400), "{sent_at:?}");
+    drop(got);
+    assert!(o.app.borrow().gfx.caps().is_some());
+}
 
 /// Two presses within the window send one `estop` on the stop line and
 /// the machine halts, while the session's line runs a long dwell; the key

@@ -27,6 +27,7 @@ pub mod dashboard;
 pub mod dump;
 pub mod feed;
 pub mod field;
+pub mod gfx;
 pub mod held;
 pub mod history;
 pub mod input;
@@ -65,5 +66,9 @@ mod tests_s5;
 mod tests_s5final;
 #[cfg(test)]
 mod tests_s5fix;
+#[cfg(test)]
+mod tests_s6;
+#[cfg(test)]
+mod tests_s6fix;
 #[cfg(test)]
 mod tests_screens;

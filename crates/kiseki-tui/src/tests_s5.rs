@@ -31,7 +31,7 @@ fn now() -> Instant {
 /// the extra screens of stages 1 to 4 (zoom, question, field, `:` line
 /// with its popup, key reference, Calibrate and Monitor states), the
 /// Console fixtures.
-fn screens(th: Theme, t: Instant) -> Vec<(String, Screen)> {
+pub(crate) fn screens(th: Theme, t: Instant) -> Vec<(String, Screen)> {
     let fx = dump::fixture_dir();
     let mut v = Vec::new();
     for f in DashFixture::ALL {
@@ -87,7 +87,7 @@ fn looks() -> Vec<(&'static str, Theme)> {
 }
 
 /// The sizes at which the layout changes, and either side.
-const THRESHOLDS: [(u16, u16); 12] = [
+pub(crate) const THRESHOLDS: [(u16, u16); 12] = [
     (19, 5),
     (20, 1),
     (20, 4),

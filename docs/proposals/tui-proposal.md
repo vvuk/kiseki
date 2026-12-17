@@ -1,8 +1,7 @@
 # TUI redesign: `ks-tui`, a standalone terminal front end
 
 Status: **design; direction accepted by the user (2026-12-16); stages 0
-to 5 built (section 13, "As built: stage 0" to "As built: stage 5"),
-stage 6 (graphics) not built.** Section 2 lists what the user decided; everything else marked
+to 6 built (section 13, "As built: stage 0" to "As built: stage 6").** Section 2 lists what the user decided; everything else marked
 PROPOSED is this document's choice, OPEN is unsettled, and section 16
 ends with the decisions still needed.
 Lific: epic K-908, plan K-PLAN-28, stages K-909 (0) to K-915 (6).
@@ -1394,6 +1393,92 @@ frame's last pass), `mouse.rs` (the hit map, the chip's click),
   thread); the terminal restore's bytes; settings parsing, precedence
   and the bounded read.
 
+### As built: stage 6
+
+- **Where**: the bed mesh's heat map (basic and zoomed, the picked
+  point outlined in pixels), the zoomed Temperatures chart and the
+  zoomed resonance plot (Input shaper) as images over the cells their
+  cell forms are drawn in; labels and axes stay cells. A chart's plot
+  area is found in the drawn buffer (the axes' corner, or the X axis
+  when there is no Y axis). Not built: the G-code thumbnail (K-894
+  serves none yet), the Monitor tab's charts (not in 8.1).
+- **Not `ratatui-image`** (differs from 8.2): its picker reads stdin
+  itself and every `Picker` constructor runs `tmux set -p
+  allow-passthrough on` inside tmux; detection had to be ours anyway
+  (answers through `tty.rs`). The encoders are ours (`gfx.rs`, about
+  300 lines): Sixel with our own palette (no quantiser: the pictures are
+  palette pictures; the ramp shortened to the terminal's colour
+  registers), kitty RGB zlib-compressed in 4096-byte chunks with
+  direct placement (`C=1`, `q=2`, the old image deleted first), iTerm2
+  PNG; zlib and CRC from `flate2` (already in the tree, MIT or
+  Apache-2.0). No new crate. Lines are 1 to 4 pixels wide, not
+  anti-aliased.
+- **Detection** (8.3, as decided; `--graphics auto|on|off` plus
+  `sixel|kitty|iterm2` forcing a protocol, which asks only the cell
+  size): the queries (kitty `a=q`, XTSMGRAPHICS colour registers,
+  `CSI 16 t`, XTVERSION, DA1 last) are written once after raw mode is
+  on; nothing waits: cells until DA1's answer or 500 ms. Choice: kitty
+  if it answered OK; Sixel if DA1 has 4, a cell size is known (`CSI 6`
+  or the window size over the cell count) and there are 16 or more
+  registers; iTerm2 if XTVERSION names iTerm2 or WezTerm; else cells.
+  tmux: `TMUX`, `TERM` starting `tmux` or `TERM_PROGRAM=tmux`; screen:
+  `STY`.
+- **Decoder** (`tty.rs`): control strings (APC, DCS, OSC, SOS, PM)
+  end at ST or BEL, are bounded at 512 bytes and 200 ms from the
+  opener (not moved by later bytes; I3), and a control byte inside one
+  is its key (0x1C a stop press, I1), the rest discarded for at most
+  200 ms after the drop. A dropped CSI's or SS3's rest is bounded by its
+  bytes instead, not by time: its final byte, any ESC, a byte from 0x80
+  or 64 bytes end it (so a paste start marker or a mouse report that
+  trickles in is still one). An ESC inside a string or a discarded rest
+  ends it and starts afresh (I4): `ESC \` is the terminator, anything
+  else is what it begins (a paste, a CSI-u Ctrl-\, a mouse report, an
+  Alt key). An ignored paste's rest ends at its end marker or 100 ms
+  after its last paste byte; whole SGR mouse reports in it are dropped
+  and are no paste bytes. The CSI answers (`?...c`, `?...S`, `6;h;w t`,
+  `4;h;w t`) and the kitty and XTVERSION strings are reported beside
+  the events (`Side::Reply`), never seen by the stop. While answers are
+  expected (500 ms), an ESC alone at a read's end waits for its rest.
+  An `ESC 0x1C` (one stop press) discards what follows it as a rest.
+  `ESC P`, `ESC ]`, `ESC _` alone are dropped (were Alt keys).
+- **Drawing**: images are placed after the frame, only inside the
+  content area and clear of overlays (help, popup, console line), never
+  on a stale panel; their cells are `CellDiffOption::Skip`; each is
+  written with the cursor saved and restored. A change in the set of
+  (image, area) or the size clears the screen (kitty: `a=d,d=A`) and
+  draws it whole; leaving writes `CSI 2 J` (and the kitty delete when
+  kitty was used) before the main screen comes back, on quit, panic of
+  the main thread and SIGTERM alike. Encoding on the UI thread, at most
+  1.5 Mpixel (Sixel; kitty and iTerm2 halve the resolution until under
+  0.75 Mpixel and let the terminal scale) and 1 MiB out, once a second
+  per image at most. Pictures go through a second, non-blocking open of
+  the terminal (`/proc/self/fd/1`, else `/dev/tty`) in 16 KiB chunks;
+  a frame's pictures not taken within 500 ms in all turn graphics off
+  for the run (one log line), and a cut picture is ended with ST before
+  the next bytes. Text frames are written blocking as before: a
+  terminal that takes nothing stalls the UI thread (not the input
+  thread, which writes nothing, nor the stop). SIGTERM and SIGHUP end
+  the process within 1 s even then: a watchdog thread writes the
+  restore without blocking and exits (code 130). Every way out writes
+  ST before the restore.
+- **Fix round** (review of stage 6): the cell size prefers the kernel's
+  `TIOCGWINSZ` pixels (read on every frame, so a font change is
+  followed), then the answer, then 10 x 20 for a forced protocol,
+  clamped to 4 to 64 px a side; pictures stay inside their area (Sixel:
+  whole bands, the last row left in cells). Sixel uses at most the
+  reported registers (16 when unknown), other colours mapped to the
+  nearest kept. kitty's delete is wrapped for tmux. On `auto`, a `TERM`
+  of `linux`, `dumb`, a VT100, VT220 or VT52 type, or none, is not
+  asked. The heat map is shaded bilinearly between sample centres
+  (never across an invalid sample, which keeps the fault colour), each
+  sample marked; the zoomed Temperatures picture carries ticks at the
+  Y labels' rows and the X axis's ends. `ks-tui`'s backend never asks
+  the terminal for the cursor position: ratatui's `Terminal::clear`
+  (on a change of pictures and on Ctrl-L) asked, and crossterm read the
+  answer from stdin on the main thread for up to 2 s, taking bytes (a
+  Ctrl-\ among them) from the input thread; found in the fix round's
+  live run, present on `main` for Ctrl-L.
+
 ## 14. Where older text disagrees
 
 - `docs/user/06-running-kiseki.md` "The TUI": "There is no single-key
@@ -1432,9 +1517,28 @@ protocol, the NOT-sent and no-answer notes (4.1, 4.2); stay up and
 reconnect when the session drops (10); one question at a time owning the
 keyboard, `y`/`n` as the answer keys, any other key withdraws (6.3);
 the tab arrangement (6.1); the settings file's place, format and
-read-only use (9); graphics off inside tmux unless asked, no libchafa
+read-only use (9); graphics off inside tmux unless asked (built: section 13, stage 6, without `ratatui-image`), no libchafa
 (8); the screens example for reviewers (11); a graphics stage of its
 own (6).
+
+Stage 6's fix round (as built, section 13 "As built: stage 6"):
+
+- An ESC always starts afresh (I4), outside a marked paste and an
+  ignored paste's rest, where ESC is text and only the end marker or
+  100 ms without paste bytes ends it.
+- Alt-], Alt-_, Alt-^, Alt-Shift-P and Alt-Shift-X are no keys (they
+  open a control string); what follows them for up to 400 ms is read
+  as that string and its rest, unless it starts with ESC.
+- A slow terminal: pictures are written without blocking and give up
+  after 500 ms (graphics off for the run); text frames still block.
+  SIGTERM and SIGHUP end the process within 1 s regardless.
+- A dropped string's rest is discarded for at most 200 ms after the
+  drop, however steadily it keeps coming; what comes later is read as
+  typed. A dropped CSI's or SS3's rest is bounded by its bytes (final
+  byte, ESC, 64 bytes) and a 100 ms gap, not by time: bounding it by
+  time too turned a paste start marker trickling in at 60 ms a byte
+  into typed keys. Before, every rest was discarded for as long as its
+  bytes came less than 100 ms apart.
 
 Stage 2's fix rounds (as built, section 13 "As built: stage 2"):
 

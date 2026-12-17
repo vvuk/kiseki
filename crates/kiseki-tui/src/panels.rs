@@ -417,13 +417,52 @@ impl TempsPanel {
         v
     }
 
-    fn chart(&self, buf: &mut Buffer, area: Rect, cx: &Cx, span: Duration) {
-        let th = cx.th;
-        if area.height < 3 || area.width < 12 {
+    /// The zoomed chart as an image over its plot area (graphics on): the
+    /// same series, bounds and colours as [`Self::chart`] drew.
+    fn chart_image(&self, buf: &Buffer, area: Rect, cx: &Cx, span: Duration) {
+        if !cx.graphics() || cx.hist.series.is_empty() {
             return;
         }
+        let Some(plot) = crate::gfx::plot_area(buf, area) else {
+            return;
+        };
+        let th = cx.th;
+        let (data, top) = self.chart_data(cx, span.as_secs_f64());
+        let mut series = Vec::new();
+        for (_, _, g) in &data {
+            series.push(crate::gfx::Series {
+                rgb: th.rgb(theme::TEXT_3),
+                pts: g.clone(),
+                dots: true,
+            });
+        }
+        for (tok, t, _) in &data {
+            series.push(crate::gfx::Series {
+                rgb: th.rgb(*tok),
+                pts: t.clone(),
+                dots: false,
+            });
+        }
+        // Ticks beside the cell form's labels: the Y labels' rows, the X
+        // labels at the axis's ends (the span's start and now).
+        let ticks = crate::gfx::Ticks {
+            rgb: th.rgb(theme::BORDER),
+            x: vec![0.0, 1.0],
+            y: crate::gfx::label_rows(buf, area, plot),
+        };
+        let pic = crate::gfx::Picture::Lines {
+            bg: th.rgb(theme::SURFACE),
+            x: (-span.as_secs_f64(), 0.0),
+            y: (0.0, top),
+            series,
+            ticks,
+        };
+        cx.want(crate::gfx::Slot::Temps, plot, pic);
+    }
+
+    /// Each heater's series over the last `secs` and the chart's top.
+    fn chart_data(&self, cx: &Cx, secs: f64) -> (Vec<Series>, f64) {
         let now = cx.now;
-        let secs = span.as_secs_f64();
         let mut data: Vec<Series> = Vec::new();
         let mut hi: f64 = 50.0;
         for (i, (name, s)) in cx.hist.series.iter().enumerate() {
@@ -455,7 +494,16 @@ impl TempsPanel {
             }
             data.push((tok, t, g));
         }
-        let top = ((hi * 1.1) / 50.0).ceil() * 50.0;
+        (data, ((hi * 1.1) / 50.0).ceil() * 50.0)
+    }
+
+    fn chart(&self, buf: &mut Buffer, area: Rect, cx: &Cx, span: Duration) {
+        let th = cx.th;
+        if area.height < 3 || area.width < 12 {
+            return;
+        }
+        let secs = span.as_secs_f64();
+        let (data, top) = self.chart_data(cx, secs);
         let mut sets = Vec::new();
         for (_, _, g) in &data {
             sets.push(
@@ -599,6 +647,7 @@ impl Panel for TempsPanel {
                     .spacing(2)
                     .split(area);
                 self.chart(buf, cols[0], cx, SPANS[self.span.min(2)]);
+                self.chart_image(buf, cols[0], cx, SPANS[self.span.min(2)]);
                 // Room for the picked heater's details and the note below.
                 let rows = (cols[1].height as usize).saturating_sub(12).max(4);
                 let mut v = self.rows_lines(cx, 46, true, rows);

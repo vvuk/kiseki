@@ -542,6 +542,59 @@ pub fn heat(
     mw as u16
 }
 
+/// The cells [`heat`] draws the map of `g` in, within `area`.
+pub fn heat_cells(area: Rect, g: &Grid, th: &Theme) -> Rect {
+    if g.nx == 0 || g.ny == 0 || area.width == 0 || area.height == 0 {
+        return Rect::new(area.x, area.y, 0, 0);
+    }
+    let w = area.width as usize;
+    let mw = if w >= g.nx {
+        g.nx * (w / g.nx).clamp(1, 6)
+    } else {
+        w
+    };
+    let cw = (mw / g.nx).max(1);
+    let per = if th.colour && !th.ascii { 2 } else { 1 };
+    let h = area.height as usize * per;
+    let mh = if h >= g.ny {
+        g.ny * (h / g.ny).clamp(1, cw.max(1) * per / 2 + usize::from(per == 1))
+    } else {
+        h
+    };
+    let rows = mh.div_ceil(per).min(area.height as usize);
+    Rect::new(area.x, area.y, mw as u16, rows as u16)
+}
+
+/// Ask for the heat map of `g` as an image over the cells [`heat`] drew
+/// in `area` (graphics on): the same samples and cursor, the ramp
+/// smooth.
+pub fn heat_image(cx: &Cx, area: Rect, g: &Grid, cur: Option<(usize, usize)>) {
+    if !cx.graphics() {
+        return;
+    }
+    let th = cx.th;
+    let rgb = |c: ratatui::style::Color| match c {
+        ratatui::style::Color::Rgb(r, g, b) => (r, g, b),
+        _ => (128, 128, 128),
+    };
+    let mut t = Vec::with_capacity(g.nx * g.ny);
+    for j in 0..g.ny {
+        for i in 0..g.nx {
+            t.push(g.at(i, j).map(|v| g.t(v) as f32));
+        }
+    }
+    let pic = crate::gfx::Picture::Heat {
+        nx: g.nx,
+        ny: g.ny,
+        t,
+        cur,
+        ramp: (0..64).map(|k| rgb(th.ramp(f64::from(k) / 63.0))).collect(),
+        fault: th.rgb(theme::FAULT),
+        mark: (th.rgb(theme::TEXT), th.rgb(theme::BG)),
+    };
+    cx.want(crate::gfx::Slot::Mesh, heat_cells(area, g, th), pic);
+}
+
 /// The point the cursor is on, kept by its coordinates (by its row and
 /// column when the mesh's corners are not numbers).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -824,6 +877,7 @@ impl Panel for MeshPanel {
                     area.height.saturating_sub(1),
                 );
                 heat(buf, m, &g, self.picked(&g), th);
+                heat_image(cx, m, &g, self.picked(&g));
             } else {
                 Paragraph::new(self.table(cx, &g, rest)).render(rest, buf);
             }
@@ -838,6 +892,7 @@ impl Panel for MeshPanel {
             ..area
         };
         let mapw = heat(buf, map, &g, self.picked(&g), th);
+        heat_image(cx, map, &g, self.picked(&g));
         let below = Rect::new(area.x, map.bottom(), area.width, area.height - map.height);
         let corners = format!(
             "X {} → {} · Y {} (bottom) → {}",
@@ -1107,7 +1162,8 @@ impl ShaperPanel {
         }
     }
 
-    fn plot(&self, buf: &mut Buffer, area: Rect, cx: &Cx, r: &ResonanceResult) {
+    /// The resonance plot; `image`: also asked for as an image (zoomed).
+    fn plot(&self, buf: &mut Buffer, area: Rect, cx: &Cx, r: &ResonanceResult, image: bool) {
         let th = cx.th;
         let meas = series(&r.plot.frequency, &r.plot.gain);
         if meas.len() < 2 || area.height < 3 || area.width < 12 {
@@ -1182,6 +1238,34 @@ impl ShaperPanel {
                     .style(th.fg(theme::BORDER)),
             )
             .render(area, buf);
+        if image
+            && cx.graphics()
+            && let Some(p) = crate::gfx::plot_area(buf, area)
+        {
+            use crate::gfx::Series;
+            let s = |tok, pts: &[(f64, f64)], dots| Series {
+                rgb: th.rgb(tok),
+                pts: pts.to_vec(),
+                dots,
+            };
+            let pic = crate::gfx::Picture::Lines {
+                bg: th.rgb(theme::SURFACE),
+                x: (f0, f1),
+                y: (0.0, top),
+                series: vec![
+                    s(theme::TEXT_3, &peak, true),
+                    s(theme::OK, &shaped, false),
+                    s(theme::ACCENT, &meas, false),
+                ],
+                // The X labels are at the axis's ends (no Y axis).
+                ticks: crate::gfx::Ticks {
+                    rgb: th.rgb(theme::BORDER),
+                    x: vec![0.0, 1.0],
+                    y: Vec::new(),
+                },
+            };
+            cx.want(crate::gfx::Slot::Psd, p, pic);
+        }
     }
 
     fn table(&self, cx: &Cx, r: &ResonanceResult, w: usize) -> Vec<Line<'static>> {
@@ -1354,6 +1438,7 @@ impl Panel for ShaperPanel {
                 Rect::new(rest.x, rest.y + 1, rest.width, plot_h),
                 cx,
                 r,
+                view == View::Zoomed,
             );
         }
         let ty = rest.y + 1 + plot_h;

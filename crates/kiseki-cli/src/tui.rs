@@ -74,6 +74,7 @@ pub fn args(sock: Option<&Path>, a: &TuiArgs) -> Launch {
         ("--theme", &a.theme),
         ("--accent", &a.accent),
         ("--colour", &a.colour),
+        ("--graphics", &a.graphics),
     ] {
         if let Some(x) = val {
             v.extend([flag.into(), x.into()]);

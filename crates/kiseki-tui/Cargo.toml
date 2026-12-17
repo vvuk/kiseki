@@ -24,6 +24,9 @@ serde_json.workspace = true
 # MIT. The same version as kiseki-cli (crossterm re-exported as
 # ratatui::crossterm).
 ratatui = "0.30.2"
+# MIT or Apache-2.0, already used by kiseki-monitor: zlib for the kitty
+# and PNG image encodings (crate::gfx).
+flate2 = { version = "1.0.30", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 kiseki-cli = { path = "../kiseki-cli", features = ["test-support"] }

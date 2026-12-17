@@ -335,9 +335,25 @@ pub struct Cx<'a> {
     pub stale: bool,
     /// Calls read beside the objects, the upload under way.
     pub extra: &'a Extra,
+    /// Where images are asked for, when graphics are on
+    /// ([`crate::gfx`]).
+    pub pics: Option<&'a std::cell::RefCell<Vec<crate::gfx::Want>>>,
 }
 
 impl Cx<'_> {
+    /// Images can be asked for: graphics are on and the state is live (a
+    /// stale panel is dimmed, which an image could not show).
+    pub fn graphics(&self) -> bool {
+        self.pics.is_some() && !self.stale
+    }
+
+    /// Ask for an image over cells this panel drew its cell form in.
+    pub fn want(&self, slot: crate::gfx::Slot, area: Rect, pic: crate::gfx::Picture) {
+        if let Some(p) = self.pics.filter(|_| !self.stale) {
+            p.borrow_mut().push(crate::gfx::Want { slot, area, pic });
+        }
+    }
+
     /// The job object, when there is a job.
     pub fn job(&self) -> Option<&JobObj> {
         self.m?.job().filter(|j| j.state != "none")

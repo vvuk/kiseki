@@ -215,6 +215,10 @@ pub struct Screen {
     /// The settings file's problems, one line (the banner shows it until
     /// the next key).
     pub settings_note: Option<String>,
+    /// Graphics are on: panels ask for images ([`crate::gfx`]).
+    pub gfx_on: bool,
+    /// The images asked for while drawing.
+    pub pics: std::cell::RefCell<Vec<crate::gfx::Want>>,
 }
 
 /// The completion popup: the candidates for the word before the cursor,
@@ -264,6 +268,8 @@ impl Screen {
             flash_log: false,
             mouse: false,
             settings_note: None,
+            gfx_on: false,
+            pics: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -334,7 +340,7 @@ impl Screen {
 /// The panels' view of a screen (the fields it borrows, so that a
 /// caller can hold the Dashboard's panels mutably beside it).
 pub fn cx_of(s: &Screen, now: Instant) -> Cx<'_> {
-    cx_parts(
+    let mut cx = cx_parts(
         s.blocked(),
         s.live_doc().map(|d| d.summary),
         s.stale(),
@@ -344,7 +350,9 @@ pub fn cx_of(s: &Screen, now: Instant) -> Cx<'_> {
         &s.hist,
         &s.model,
         &s.extra,
-    )
+    );
+    cx.pics = s.gfx_on.then_some(&s.pics);
+    cx
 }
 
 /// The panels of tab `t` among the Dashboard's and the others' (the
@@ -384,6 +392,7 @@ pub fn cx_parts<'a>(
         log,
         stale,
         extra,
+        pics: None,
     }
 }
 
@@ -399,6 +408,10 @@ pub struct Drawn {
     pub cursor: Option<Position>,
     /// What each cell is, for the mouse.
     pub hits: Hits,
+    /// Where images may go: the content area of a tab with panels.
+    pub room: Rect,
+    /// What is drawn over the panels there (overlays): no image under.
+    pub covers: Vec<Rect>,
 }
 
 /// The shell (full) from this size; smaller terminals get the compact
@@ -565,6 +578,7 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
             };
             if let Some(b) = s.board() {
                 drawn.cursor = dashboard::draw(buf, content, b, &cx, &over, &mut drawn.hits);
+                drawn.room = content;
             }
         }
         t => {
@@ -577,16 +591,19 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
         let line_row = row(content, content.height - 1);
         if s.line_open && s.tab != Tab::Console {
             drawn.cursor = Some(line_overlay(buf, s, line_row));
+            drawn.covers.push(line_row);
         }
         if let Some(p) = &s.popup
             && (s.line_open || (s.tab == Tab::Console && s.line_focus))
         {
             let r = popup(buf, s, p, content, line_row);
             drawn.hits.add(r, Hit::Overlay);
+            drawn.covers.push(r);
         }
         if s.help {
             let r = help(buf, s, content, now);
             drawn.hits.add(r, Hit::Overlay);
+            drawn.covers.push(r);
         }
     }
     footer(buf, s, now, row(area, area.height - 1), &mut drawn.hits);

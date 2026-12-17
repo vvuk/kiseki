@@ -65,6 +65,12 @@ struct Args {
     /// anything.
     #[arg(long)]
     no_mouse: bool,
+    /// Pictures for the bed mesh and the zoomed charts (default: the
+    /// settings file's, else auto: ask the terminal, outside tmux and
+    /// screen and on a TERM with graphics); on asks everywhere; sixel,
+    /// kitty, iterm2 use that protocol unasked; off draws cells only.
+    #[arg(long, value_name = "auto|on|off|sixel|kitty|iterm2", value_parser = parse_graphics)]
+    graphics: Option<kiseki_tui::settings::Graphics>,
     /// The settings file (default $XDG_CONFIG_HOME/kiseki/tui.kdl, else
     /// ~/.config/kiseki/tui.kdl). It is only read.
     #[arg(long, value_name = "FILE")]
@@ -102,6 +108,11 @@ struct Args {
 fn parse_colour(s: &str) -> Result<kiseki_tui::settings::Colour, String> {
     kiseki_tui::settings::Colour::parse(s)
         .ok_or_else(|| "one of: auto, truecolor, 256, 16, none".to_string())
+}
+
+fn parse_graphics(s: &str) -> Result<kiseki_tui::settings::Graphics, String> {
+    kiseki_tui::settings::Graphics::parse(s)
+        .ok_or_else(|| "one of: auto, on, off, sixel, kitty, iterm2".to_string())
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -218,6 +229,7 @@ fn settings(
         ascii: args.ascii,
         no_mouse: args.no_mouse,
         tab: args.tab.map(Tab::from),
+        graphics: args.graphics,
     };
     (
         st::effective(&flags, &file, &st::Env::of_process()),
@@ -304,6 +316,10 @@ fn real_main() -> Result<u8, Fail> {
             &format!("settings: {}", kiseki_tui::settings::line(d)),
         );
     }
+    app.start_graphics(
+        eff.graphics,
+        &kiseki_tui::gfx::Facts::of_process(eff.theme.colour),
+    );
     let spot = kiseki_tui::mouse::ChipSpot::new();
     app.share_chip(spot.clone());
     let credential = kiseki_api::credential_or_default_from_env(token.as_deref());
@@ -322,6 +338,9 @@ fn real_main() -> Result<u8, Fail> {
     // an escape sequence that never ends cannot hold back a Ctrl-\).
     let mut tty = kiseki_tui::tty::Tty::open(&clock)
         .map_err(|e| Fail::failed(format!("terminal input: {e}")))?;
+    if matches!(app.gfx.state, kiseki_tui::gfx::State::Asking { .. }) {
+        tty.expect_answers(clock.now() + kiseki_tui::gfx::WAIT);
+    }
     let side = tx.clone();
     tty.set_sink(Box::new(move |x| {
         let _ = side.send(kiseki_tui::input::ToMain::Tty(x));

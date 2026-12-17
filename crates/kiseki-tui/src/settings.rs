@@ -12,7 +12,7 @@
 //! colour "auto"           // auto | truecolor | 256 | 16 | none
 //! ascii #false            // #true: ASCII for box, block and braille characters
 //! mouse #true
-//! graphics "auto"         // auto | on | off (read; not used yet)
+//! graphics "auto"         // auto | on | off | sixel | kitty | iterm2
 //! tab "dashboard"         // the tab shown first
 //! monitor-window 60       // the Monitor tab's window, s: 10 30 60 120 300 1800
 //! ```
@@ -41,26 +41,49 @@ pub const KEYS: [&str; 8] = [
     "monitor-window",
 ];
 
-/// The graphics setting (stage 6 uses it; read and checked now).
+/// The graphics setting ([`crate::gfx`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Graphics {
-    /// Detect (cells inside tmux).
+    /// Ask the terminal; cells inside tmux and GNU screen.
     #[default]
     Auto,
-    /// Query everywhere.
+    /// Ask the terminal, inside tmux and screen too.
     On,
-    /// Cells only.
+    /// Cells only; nothing is asked.
     Off,
+    /// Sixel, not asked (the cell size is).
+    Sixel,
+    /// The kitty graphics protocol, not asked.
+    Kitty,
+    /// iTerm2's inline images, not asked.
+    Iterm2,
 }
 
 impl Graphics {
+    /// Every word, in the order they are listed.
+    pub const WORDS: [(&'static str, Graphics); 6] = [
+        ("auto", Graphics::Auto),
+        ("on", Graphics::On),
+        ("off", Graphics::Off),
+        ("sixel", Graphics::Sixel),
+        ("kitty", Graphics::Kitty),
+        ("iterm2", Graphics::Iterm2),
+    ];
+
     /// Its word.
     pub fn word(self) -> &'static str {
-        match self {
-            Graphics::Auto => "auto",
-            Graphics::On => "on",
-            Graphics::Off => "off",
-        }
+        Graphics::WORDS
+            .iter()
+            .find(|(_, g)| *g == self)
+            .map_or("auto", |(w, _)| w)
+    }
+
+    /// The setting of `word`.
+    pub fn parse(word: &str) -> Option<Graphics> {
+        Graphics::WORDS
+            .iter()
+            .find(|(w, _)| *w == word)
+            .map(|(_, g)| *g)
     }
 }
 
@@ -109,7 +132,7 @@ pub struct File {
     pub ascii: Option<bool>,
     /// The mouse.
     pub mouse: Option<bool>,
-    /// Graphics (stage 6).
+    /// Graphics.
     pub graphics: Option<Graphics>,
     /// The first tab.
     pub tab: Option<Tab>,
@@ -333,12 +356,8 @@ pub fn parse(path: &Path, src: &str) -> (File, Vec<Diagnostic>) {
                 f.graphics = word(
                     &mut ctx,
                     n,
-                    "auto, on or off",
-                    &[
-                        ("auto", Graphics::Auto),
-                        ("on", Graphics::On),
-                        ("off", Graphics::Off),
-                    ],
+                    "auto, on, off, sixel, kitty or iterm2",
+                    &Graphics::WORDS,
                 );
             }
             "tab" => {
@@ -425,6 +444,8 @@ pub struct Flags {
     pub no_mouse: bool,
     /// `--tab`.
     pub tab: Option<Tab>,
+    /// `--graphics`.
+    pub graphics: Option<Graphics>,
 }
 
 /// The environment the colour depth is detected from.
@@ -457,7 +478,7 @@ pub struct Effective {
     pub theme: Theme,
     /// The mouse.
     pub mouse: bool,
-    /// Graphics (stage 6).
+    /// Graphics.
     pub graphics: Graphics,
     /// The first tab.
     pub tab: Tab,
@@ -505,8 +526,8 @@ pub fn effective(flags: &Flags, file: &File, env: &Env) -> Effective {
     table.push(("ascii", ascii.to_string(), f));
     let (mouse, f) = pick(flags.no_mouse.then_some(false), file.mouse, true);
     table.push(("mouse", mouse.to_string(), f));
-    let (graphics, f) = pick(None, file.graphics, Graphics::Auto);
-    table.push(("graphics", format!("{} (not used yet)", graphics.word()), f));
+    let (graphics, f) = pick(flags.graphics, file.graphics, Graphics::Auto);
+    table.push(("graphics", graphics.word().to_string(), f));
     let (tab, f) = pick(flags.tab, file.tab, Tab::Dashboard);
     table.push(("tab", tab.word().to_string(), f));
     let (win, f) = pick(None, file.monitor_window, crate::monitor::SPAN_FIRST);

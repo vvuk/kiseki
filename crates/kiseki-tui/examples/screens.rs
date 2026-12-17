@@ -34,6 +34,10 @@ fn main() -> std::process::ExitCode {
         );
         return std::process::ExitCode::from(64);
     };
+    if let Err(e) = images(&dir) {
+        let _ = writeln!(std::io::stderr(), "screens: images: {e}");
+        return std::process::ExitCode::FAILURE;
+    }
     match run(&dir) {
         Ok(n) => {
             let _ = writeln!(
@@ -259,6 +263,57 @@ fn stage5(o: &mut Out<'_>, now: Instant) -> Result<(), String> {
                 h,
                 th.colour.then_some(th),
             )?;
+        }
+    }
+    Ok(())
+}
+
+/// The terminal graphics' pictures themselves (the text screens cannot
+/// show pixels): each image a screen asks for at 140 x 42, drawn for
+/// cells of 10 x 20 pixels, as `img-<screen>-<slot>.png`.
+fn images(dir: &Path) -> Result<(), String> {
+    use kiseki_tui::gfx;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let now = kiseki_time::World::new(1).now();
+    let fx = dump::fixture_dir();
+    let th = Theme::dark();
+    let mut all = dump::dash_variants(fx, th, now)?;
+    let s3 = |n: &str| -> Result<Screen, String> {
+        dump::stage3_variants(fx, th, now)?
+            .into_iter()
+            .find(|(m, _)| m == n)
+            .map(|x| x.1)
+            .ok_or_else(|| n.to_string())
+    };
+    for (name, s) in dump::stage3_variants(fx, th, now)? {
+        let n = s.board().map_or(0, |b| b.panels.len());
+        for i in 0..n {
+            let mut z = s3(&name)?;
+            if let Some(b) = z.board_mut() {
+                b.focus = i;
+                b.zoom = true;
+            }
+            all.push((format!("{name}-zoom{i}"), z));
+        }
+        all.push((name, s));
+    }
+    let mut done = std::collections::BTreeSet::new();
+    for (name, mut s) in all {
+        s.gfx_on = true;
+        let mut b = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 140, 42));
+        kiseki_tui::shell::draw(&mut b, &s, now);
+        for w in s.pics.take() {
+            let key = format!("{:?}-{:?}", w.slot, w.pic);
+            if !done.insert(key) {
+                continue;
+            }
+            let (pw, ph) = (
+                usize::from(w.area.width) * 10,
+                usize::from(w.area.height) * 20,
+            );
+            let r = gfx::raster(&w.pic, pw, ph, 256);
+            let p = dir.join(format!("img-{name}-{:?}.png", w.slot).to_lowercase());
+            std::fs::write(&p, gfx::png(&r)).map_err(|e| format!("{}: {e}", p.display()))?;
         }
     }
     Ok(())

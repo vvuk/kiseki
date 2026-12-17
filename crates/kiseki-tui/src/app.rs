@@ -63,11 +63,28 @@ impl Inbox for Receiver<ToMain> {
 /// The TUI's main-thread state over a ratatui back end.
 pub struct App<B: Backend> {
     term: Terminal<B>,
+    /// Terminal graphics ([`crate::gfx`]).
+    pub gfx: crate::gfx::Gfx,
+    /// Where images and queries are written (the terminal; tests: a
+    /// buffer), after each frame.
+    pub raw: Box<dyn std::io::Write>,
+    /// Where pictures are written without blocking (the terminal opened
+    /// again, non-blocking); `None`: through [`App::raw`].
+    pub pic_out: Option<Box<dyn crate::gfx::PicOut>>,
+    /// A picture was cut short: its string terminator is written before
+    /// anything else.
+    pic_cut: bool,
+    /// The window's size in pixels, as the kernel has it (`None`: not
+    /// told; tests: what they set).
+    pub window_px: Box<dyn FnMut() -> Option<(u16, u16)>>,
     /// What is shown.
     pub screen: Screen,
     comp: ConsoleCompleter,
     inbox: Box<dyn Inbox>,
     sig: Option<Arc<AtomicBool>>,
+    /// Set when a signal was taken: the process ends within
+    /// [`EXIT_GRACE`] whatever the terminal does ([`exit_watch`]).
+    leaving: Arc<AtomicBool>,
     hist: Option<PathBuf>,
     clock: Clock,
     /// The log view's height at the last draw.
@@ -150,10 +167,16 @@ impl<B: Backend> App<B> {
     pub fn with(term: Terminal<B>, inbox: Box<dyn Inbox>, screen: Screen, clock: Clock) -> App<B> {
         App {
             term,
+            gfx: crate::gfx::Gfx::off("not started"),
+            raw: Box::new(std::io::sink()),
+            pic_out: None,
+            pic_cut: false,
+            window_px: Box::new(|| None),
             screen,
             comp: term::completer(),
             inbox,
             sig: None,
+            leaving: Arc::new(AtomicBool::new(false)),
             hist: None,
             clock,
             view_h: 1,
@@ -287,17 +310,103 @@ impl<B: Backend> App<B> {
         self.term.size().map_or(80, |s| s.width as usize)
     }
 
-    /// Draw now.
+    /// Start graphics as `mode` asks in the environment `facts`: the
+    /// queries written now; their answers come as [`ToMain::Tty`].
+    pub fn start_graphics(&mut self, mode: crate::settings::Graphics, facts: &crate::gfx::Facts) {
+        let (g, ask) = crate::gfx::Gfx::start(mode, facts, self.clock.now());
+        self.gfx = g;
+        if let Some(q) = ask {
+            let _ = self.raw.write_all(q);
+            let _ = self.raw.flush();
+        }
+        if let crate::gfx::State::Cells(why) = &self.gfx.state
+            && mode != crate::settings::Graphics::Off
+        {
+            let n = format!("graphics: cells ({why})");
+            self.say(Kind::Info, None, &n);
+        }
+    }
+
+    /// Draw now: the frame, then the images placed in it.
     pub fn draw(&mut self) {
         let now = self.clock.now();
+        let size = self.term.size().ok().map(|s| (s.width, s.height));
+        if self.pic_cut {
+            // A picture was cut short: the terminal takes what follows as
+            // its data until this.
+            let _ = self.raw.write_all(crate::gfx::ST);
+            let _ = self.raw.flush();
+            self.pic_cut = false;
+        }
+        let px = (self.window_px)();
+        self.gfx.window_px(px, size);
+        if let Some(n) = self.gfx.tick(now, size) {
+            self.say(Kind::Info, None, &n);
+        }
+        self.screen.gfx_on = self.gfx.caps().is_some();
+        self.screen.pics.borrow_mut().clear();
         let s = &self.screen;
+        let g = &mut self.gfx;
         let mut d = shell::Drawn::default();
+        let mut placed = Vec::new();
         let _ = self.term.draw(|f| {
             d = shell::draw(f.buffer_mut(), s, now);
             if let Some(p) = d.cursor {
                 f.set_cursor_position(p);
             }
+            let wants = s.pics.take();
+            placed = g.place(wants, &d.covers, d.room, now);
+            skip_cells(f.buffer_mut(), &placed);
         });
+        let steps = self.gfx.steps(&placed, size.unwrap_or((0, 0)));
+        if steps.clear {
+            // The set of images changed: none left behind, the frame whole.
+            let _ = self.raw.write_all(&self.gfx.clear_bytes());
+            let _ = self.raw.flush();
+            let _ = self.term.clear();
+            let _ = self.term.draw(|f| {
+                let _ = shell::draw(f.buffer_mut(), s, now);
+                if let Some(p) = d.cursor {
+                    f.set_cursor_position(p);
+                }
+                s.pics.borrow_mut().clear();
+                skip_cells(f.buffer_mut(), &placed);
+            });
+        }
+        if !steps.write.is_empty() {
+            let mut bytes = Vec::new();
+            for &i in &steps.write {
+                if let Some(p) = placed.get(i) {
+                    bytes.extend(crate::gfx::image_bytes(p));
+                }
+            }
+            let t0 = self.clock.now();
+            let done = match &mut self.pic_out {
+                // Without blocking: at most SLOW in all.
+                Some(o) => {
+                    crate::gfx::write_within(&mut **o, &bytes, &self.clock, t0 + crate::gfx::SLOW)
+                }
+                None => {
+                    let _ = self.raw.write_all(&bytes);
+                    let _ = self.raw.flush();
+                    if self.clock.elapsed(t0) > crate::gfx::SLOW {
+                        Err(bytes.len())
+                    } else {
+                        Ok(())
+                    }
+                }
+            };
+            if let Err(n) = done {
+                // Cut inside a picture: ended before anything else.
+                self.pic_cut = n > 0 && n < bytes.len();
+                let why = format!(
+                    "the terminal took more than {} ms to take the pictures: graphics off",
+                    crate::gfx::SLOW.as_millis()
+                );
+                self.say(Kind::Error, None, &why);
+                self.gfx.turn_off(why);
+            }
+        }
         self.view_h = d.log_rows.max(1);
         self.chip.set(d.hits.stop());
         self.hits = d.hits;
@@ -659,10 +768,16 @@ impl<B: Backend> App<B> {
     }
 
     /// What the terminal's decoder found beside the events.
-    fn tty_side(&mut self, x: crate::tty::Side) {
+    pub(crate) fn tty_side(&mut self, x: crate::tty::Side) {
         match x {
             crate::tty::Side::PasteIgnored => {
                 self.say(Kind::Error, None, "paste too large or too slow: ignored");
+            }
+            crate::tty::Side::Reply(r) => {
+                let size = self.term.size().ok().map(|s| (s.width, s.height));
+                if let Some(n) = self.gfx.reply(&r, size) {
+                    self.say(Kind::Info, None, &n);
+                }
             }
         }
     }
@@ -2191,6 +2306,9 @@ impl<B: Backend> App<B> {
             .as_ref()
             .is_some_and(|s| s.swap(false, Ordering::SeqCst))
         {
+            // The process ends soon even if the terminal blocks the way
+            // out ([`exit_watch`]).
+            self.leaving.store(true, Ordering::SeqCst);
             return Some(Input::Terminate);
         }
         // The state the runner applied since the last poll (objects,
@@ -2360,8 +2478,91 @@ pub fn word_why(word: &str, cx: &crate::panel::Cx) -> Option<String> {
     }
 }
 
+/// Leave the cells of the images `placed` out of the frame's diff: the
+/// image covers them.
+fn skip_cells(buf: &mut ratatui::buffer::Buffer, placed: &[crate::gfx::Placed]) {
+    for p in placed {
+        let a = p.cells.intersection(buf.area);
+        for y in a.top()..a.bottom() {
+            for x in a.left()..a.right() {
+                buf[(x, y)].set_diff_option(ratatui::buffer::CellDiffOption::Skip);
+            }
+        }
+    }
+}
+
+/// A backend that never asks the terminal where its cursor is: the
+/// cursor position is the last one set (the origin before any).
+///
+/// ratatui's [`Terminal::clear`] asks (crossterm's `cursor::position`),
+/// and crossterm reads that answer from stdin on the calling thread for up
+/// to 2 s: a second reader beside the input thread's, which took the bytes
+/// it found, a Ctrl-\ among them, and held the frame meanwhile. Nothing
+/// but the input thread reads the terminal.
+pub struct NoAsk<B> {
+    inner: B,
+    at: ratatui::layout::Position,
+}
+
+impl<B> NoAsk<B> {
+    /// `inner`, its cursor at the origin.
+    pub fn new(inner: B) -> NoAsk<B> {
+        NoAsk {
+            inner,
+            at: ratatui::layout::Position::ORIGIN,
+        }
+    }
+}
+
+impl<B: ratatui::backend::Backend> ratatui::backend::Backend for NoAsk<B> {
+    type Error = B::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> Result<(), B::Error>
+    where
+        I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+    {
+        self.inner.draw(content)
+    }
+    fn append_lines(&mut self, n: u16) -> Result<(), B::Error> {
+        self.inner.append_lines(n)
+    }
+    fn hide_cursor(&mut self) -> Result<(), B::Error> {
+        self.inner.hide_cursor()
+    }
+    fn show_cursor(&mut self) -> Result<(), B::Error> {
+        self.inner.show_cursor()
+    }
+    fn get_cursor_position(&mut self) -> Result<ratatui::layout::Position, B::Error> {
+        Ok(self.at)
+    }
+    fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+        &mut self,
+        p: P,
+    ) -> Result<(), B::Error> {
+        let p = p.into();
+        self.inner.set_cursor_position(p)?;
+        self.at = p;
+        Ok(())
+    }
+    fn clear(&mut self) -> Result<(), B::Error> {
+        self.inner.clear()
+    }
+    fn clear_region(&mut self, t: ratatui::backend::ClearType) -> Result<(), B::Error> {
+        self.inner.clear_region(t)
+    }
+    fn size(&self) -> Result<ratatui::layout::Size, B::Error> {
+        self.inner.size()
+    }
+    fn window_size(&mut self) -> Result<ratatui::backend::WindowSize, B::Error> {
+        self.inner.window_size()
+    }
+    fn flush(&mut self) -> Result<(), B::Error> {
+        self.inner.flush()
+    }
+}
+
 /// The TUI on the process's terminal.
-pub type RealApp = App<ratatui::backend::CrosstermBackend<std::io::Stdout>>;
+pub type RealApp = App<NoAsk<ratatui::backend::CrosstermBackend<std::io::Stdout>>>;
 
 impl RealApp {
     /// The alternate screen, raw mode and bracketed paste on, the history
@@ -2382,20 +2583,85 @@ impl RealApp {
             restore();
             return Err(fail(e));
         }
-        let t = match Terminal::new(ratatui::backend::CrosstermBackend::new(out)) {
+        let t = match Terminal::new(NoAsk::new(ratatui::backend::CrosstermBackend::new(out))) {
             Ok(t) => t,
             Err(e) => {
                 restore();
                 return Err(fail(e));
             }
         };
-        let mut a = App::with(t, inbox, screen, Clock::real());
+        let clock = Clock::real();
+        let mut a = App::with(t, inbox, screen, clock.clone());
         a.screen.ed = editor::Editor::new(editor::load_history(hist.as_deref()));
         a.hist = hist;
+        let nb = crate::gfx::open_nonblocking();
+        let _ = exit_watch(
+            &clock,
+            sig.clone(),
+            a.leaving.clone(),
+            nb.as_ref().and_then(|f| f.try_clone().ok()),
+        );
         a.sig = Some(sig);
         a.real = true;
+        a.raw = Box::new(std::io::stdout());
+        if let Some(f) = nb {
+            a.pic_out = Some(Box::new(f));
+        }
+        a.window_px = Box::new(|| {
+            ratatui::crossterm::terminal::window_size()
+                .ok()
+                .map(|w| (w.width, w.height))
+                .filter(|p| p.0 > 0 && p.1 > 0)
+        });
         Ok(a)
     }
+}
+
+/// After SIGTERM or SIGHUP the process ends within this long even when
+/// the terminal takes nothing (a stalled terminal blocks the way out).
+pub const EXIT_GRACE: Duration = Duration::from_millis(800);
+
+/// Watch for a signal (`sig` still set: the main thread has not taken
+/// it, or `leaving`: it has): if the process is still there
+/// [`EXIT_GRACE`] later, put the terminal back without blocking (one
+/// write to `out`, the terminal opened non-blocking, of what fits; raw
+/// mode off) and end it (status 130).
+pub fn exit_watch(
+    clock: &Clock,
+    sig: Arc<AtomicBool>,
+    leaving: Arc<AtomicBool>,
+    mut out: Option<std::fs::File>,
+) -> std::io::Result<()> {
+    let c = clock.clone();
+    clock
+        .spawn_daemon("ks-tui-exit", move || {
+            let mut since: Option<Instant> = None;
+            loop {
+                c.sleep(Duration::from_millis(50));
+                if since.is_none() && (sig.load(Ordering::SeqCst) || leaving.load(Ordering::SeqCst))
+                {
+                    since = Some(c.now());
+                }
+                if since.is_some_and(|s| c.elapsed(s) >= EXIT_GRACE) {
+                    if let Some(o) = &mut out {
+                        let _ = std::io::Write::write(o, &restore_bytes());
+                    }
+                    let _ = ratatui::crossterm::terminal::disable_raw_mode();
+                    std::process::exit(130);
+                }
+            }
+        })
+        .map(|_| ())
+}
+
+/// What [`restore_to`] writes, in one piece (raw mode aside).
+pub fn restore_bytes() -> Vec<u8> {
+    use ratatui::crossterm::{cursor, event, queue, terminal};
+    let mut v = crate::gfx::ST.to_vec();
+    let _ = queue!(v, event::DisableMouseCapture, event::DisableBracketedPaste);
+    v.extend(crate::gfx::leave_bytes());
+    let _ = queue!(v, terminal::LeaveAlternateScreen, cursor::Show);
+    v
 }
 
 /// Take the terminal: the alternate screen, bracketed paste, and the
@@ -2425,14 +2691,17 @@ pub fn restore() {
 
 /// [`restore`] writing to `out`, with `raw_off` turning raw mode off
 /// (after the mouse and the paste, before the main screen comes back).
+/// A string terminator comes first: a picture cut short ends there.
 pub fn restore_to(out: &mut impl std::io::Write, raw_off: impl FnOnce()) {
     use ratatui::crossterm::{cursor, event, execute, terminal};
+    let _ = out.write_all(crate::gfx::ST);
     let _ = execute!(
         out,
         event::DisableMouseCapture,
         event::DisableBracketedPaste
     );
     raw_off();
+    crate::gfx::leave(out);
     let _ = execute!(out, terminal::LeaveAlternateScreen, cursor::Show);
 }
 

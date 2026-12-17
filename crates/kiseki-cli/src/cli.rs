@@ -507,6 +507,9 @@ pub struct TuiArgs {
     /// No mouse: the terminal keeps every click and the wheel.
     #[arg(long)]
     pub no_mouse: bool,
+    /// Terminal graphics for the mesh and the zoomed charts.
+    #[arg(long, value_name = "auto|on|off|sixel|kitty|iterm2")]
+    pub graphics: Option<String>,
     /// The settings file (default $XDG_CONFIG_HOME/kiseki/tui.kdl).
     #[arg(long, value_name = "FILE")]
     pub settings: Option<PathBuf>,
