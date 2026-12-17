@@ -9,8 +9,10 @@
 #
 # Linux packages are cross-built with cargo-zigbuild against glibc 2.31.
 # The macOS programs are built on a macOS runner and packaged on Linux
-# (--bin-dir). Windows is not built: the host programs do not build there
-# yet (K-772).
+# (--bin-dir: the script wants GNU tar and coreutils). The Linux packages
+# do not wait for the macOS build; publish waits for every package, so a
+# release gets all its packages or none. Windows is not built: the host
+# programs do not build there yet (K-772).
 name: release packages
 
 on:
@@ -47,26 +49,20 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Every package waits for the macOS programs: a release gets all its
-  # packages or none (publish needs every leg).
-  package:
-    needs: macos-programs
+  # The Linux packages build their programs themselves and start at once.
+  package-linux:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: x86_64-unknown-linux-gnu.2.31
-            rust-target: x86_64-unknown-linux-gnu
-          - target: aarch64-unknown-linux-gnu.2.31
-            rust-target: aarch64-unknown-linux-gnu
-          - target: aarch64-apple-darwin
-            prebuilt: true
+        target:
+          - x86_64-unknown-linux-gnu.2.31
+          - aarch64-unknown-linux-gnu.2.31
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust-target }}
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -74,30 +70,20 @@ jobs:
           cache-dependency-path: web/package-lock.json
       # Host links on x86_64 Linux ask for mold (.cargo/config.toml).
       - name: Install mold
-        if: ${{ !matrix.prebuilt }}
         run: sudo apt-get update && sudo apt-get install -y mold
       - uses: mlugg/setup-zig@v2
-        if: ${{ !matrix.prebuilt }}
         with:
           version: 0.17.1
       - uses: taiki-e/install-action@v2
-        if: ${{ !matrix.prebuilt }}
         with:
           tool: cargo-zigbuild
-      - uses: actions/download-artifact@v8
-        if: ${{ matrix.prebuilt }}
-        with:
-          name: programs-${{ matrix.target }}
-          path: ${{ runner.temp }}/programs
       - name: Build the package
         env:
           TARGET: ${{ matrix.target }}
-          BIN_DIR: ${{ matrix.prebuilt && format('{0}/programs', runner.temp) || '' }}
           # The tag names the release; a run by hand is named by its commit.
           RELEASE_ID: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
           set -- "$TARGET"
-          [ -z "$BIN_DIR" ] || set -- "$@" --bin-dir "$BIN_DIR"
           [ -z "$RELEASE_ID" ] || set -- "$@" --id "$RELEASE_ID"
           scripts/build-release-package.sh "$@"
       - uses: actions/upload-artifact@v7
@@ -106,10 +92,43 @@ jobs:
           path: target/release-package/kiseki-*.tar.gz
           if-no-files-found: error
 
+  # The macOS package: the programs from macos-programs, packaged here.
+  package-macos:
+    needs: macos-programs
+    runs-on: ubuntu-latest
+    env:
+      TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      # Cargo for the script's cargo metadata and cargo vendor of fw/.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs-${{ env.TARGET }}
+          path: ${{ runner.temp }}/programs
+      - name: Build the package
+        env:
+          BIN_DIR: ${{ runner.temp }}/programs
+          RELEASE_ID: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -- "$TARGET" --bin-dir "$BIN_DIR"
+          [ -z "$RELEASE_ID" ] || set -- "$@" --id "$RELEASE_ID"
+          scripts/build-release-package.sh "$@"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ env.TARGET }}
+          path: target/release-package/kiseki-*.tar.gz
+          if-no-files-found: error
+
   publish:
     # Only a pushed tag publishes; a run by hand never does, even on a tag.
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-    needs: package
+    needs: [package-linux, package-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
