@@ -1,4 +1,4 @@
- KISEKI  ender3-skr-…  ● printing 61% · 28s left              press Ctrl-\ again to stop  STOP ^\^\ 
+ KISEKI  ender3-skr-…  ● printing 61% · 28s left              press Ctrl-\ again to stop  ^\ AGAIN? 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                  
  ender3-skr-mini-test-fixture ────   job ─────────────────────────────   thermal ───────────────────
 state   printing                    file    cube.gcode                  hotend   61.4 /  60 °C      

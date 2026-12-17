@@ -59,16 +59,29 @@ struct Out<'a> {
 
 impl Out<'_> {
     fn shot(&mut self, name: &str, s: &Screen, w: u16, h: u16, colour: bool) -> Result<(), String> {
+        self.shot_th(name, s, w, h, colour.then_some(s.theme))
+    }
+
+    /// One screen; the page's default colours from `th` (`None`: no
+    /// colour, grey on black).
+    fn shot_th(
+        &mut self,
+        name: &str,
+        s: &Screen,
+        w: u16,
+        h: u16,
+        th: Option<Theme>,
+    ) -> Result<(), String> {
         let b = dump::render(s, w, h, self.now);
         let write = |ext: &str, body: &str| {
             let p = self.dir.join(format!("{name}.{ext}"));
             std::fs::write(&p, body).map_err(|e| format!("{}: {e}", p.display()))
         };
         write("ans", &dump::ansi(&b))?;
-        let (fg, bg) = if colour {
-            (theme::TEXT.rgb, theme::BG.rgb)
-        } else {
-            ((0xd0, 0xd0, 0xd0), (0x10, 0x10, 0x10))
+        let (fg, bg) = match th.filter(|t| t.colour) {
+            Some(t) if t.depth == theme::Depth::C16 => ((0xd0, 0xd0, 0xd0), (0x10, 0x10, 0x10)),
+            Some(t) => (t.rgb(theme::TEXT), t.rgb(theme::BG)),
+            None => ((0xd0, 0xd0, 0xd0), (0x10, 0x10, 0x10)),
         };
         let pre = dump::html(&b, fg, bg);
         write(
@@ -90,7 +103,7 @@ fn run(dir: &Path) -> Result<usize, String> {
         dir,
         index: String::from(
             "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>ks-tui screens</title></head>\n\
-             <body style=\"background:#222;color:#ddd;font-family:sans-serif\">\n<h1>ks-tui screens (stage 2)</h1>\n",
+             <body style=\"background:#222;color:#ddd;font-family:sans-serif\">\n<h1>ks-tui screens</h1>\n",
         ),
         n: 0,
         now,
@@ -98,7 +111,7 @@ fn run(dir: &Path) -> Result<usize, String> {
     let fx = dump::fixture_dir();
     for colour in [true, false] {
         let depth = if colour { "truecolor" } else { "none" };
-        let th = Theme { colour };
+        let th = Theme::with_colour(colour);
         o.index += &format!("<h2>Dashboard, colour: {depth}</h2>\n");
         for f in DashFixture::ALL {
             for (w, h) in DASH_SIZES {
@@ -163,8 +176,90 @@ fn run(dir: &Path) -> Result<usize, String> {
             }
         }
     }
+    stage5(&mut o, now)?;
     o.index += "</body></html>\n";
     let p = dir.join("index.html");
     std::fs::write(&p, &o.index).map_err(|e| format!("{}: {e}", p.display()))?;
     Ok(o.n)
+}
+
+/// Stage 5: every tab at 80 x 24 (one panel at a time), the compact view
+/// below it, and each look: light, 256 and 16 colours, none, ASCII.
+fn stage5(o: &mut Out<'_>, now: Instant) -> Result<(), String> {
+    use kiseki_tui::shell::Tab;
+    use theme::{Depth, Scheme};
+    let fx = dump::fixture_dir();
+    let looks: [(&str, Theme); 7] = [
+        ("dark", Theme::dark()),
+        (
+            "light",
+            Theme {
+                scheme: Scheme::Light,
+                ..Theme::dark()
+            },
+        ),
+        ("dark-256", Theme::dark().at_depth(Depth::C256)),
+        (
+            "light-256",
+            Theme {
+                scheme: Scheme::Light,
+                ..Theme::dark().at_depth(Depth::C256)
+            },
+        ),
+        ("dark-16", Theme::dark().at_depth(Depth::C16)),
+        ("none", Theme::plain()),
+        (
+            "ascii",
+            Theme {
+                ascii: true,
+                ..Theme::dark()
+            },
+        ),
+    ];
+    for (look, th) in looks {
+        o.index += &format!("<h2>Stage 5: every tab at 80 x 24, {look}</h2>\n");
+        for t in Tab::ALL {
+            let mut s = dump::dash(DashFixture::Printing, fx, th, now)?;
+            s.tab = t;
+            s.line_focus = t == Tab::Console;
+            let sizes: &[(u16, u16)] = if look == "dark" || look == "light" {
+                &[(80, 24), (100, 30)]
+            } else {
+                &[(80, 24)]
+            };
+            for (w, h) in sizes {
+                o.shot_th(
+                    &format!("s5-{}-{w}x{h}-{look}", t.word()),
+                    &s,
+                    *w,
+                    *h,
+                    th.colour.then_some(th),
+                )?;
+            }
+        }
+        // The STOP chip armed by a first click.
+        let mut s = dump::dash(DashFixture::Idle, fx, th, now)?;
+        s.stop.chip_armed_until = Some(now + std::time::Duration::from_millis(1200));
+        for (w, h) in [(140u16, 42u16), (79, 23), (40, 12)] {
+            o.shot_th(
+                &format!("s5-chip-armed-{w}x{h}-{look}"),
+                &s,
+                w,
+                h,
+                th.colour.then_some(th),
+            )?;
+        }
+        let mut s = dump::dash(DashFixture::Halted, fx, th, now)?;
+        s.tab = Tab::Dashboard;
+        for (w, h) in [(140u16, 42u16), (79, 23), (40, 12), (20, 4)] {
+            o.shot_th(
+                &format!("s5-halted-{w}x{h}-{look}"),
+                &s,
+                w,
+                h,
+                th.colour.then_some(th),
+            )?;
+        }
+    }
+    Ok(())
 }

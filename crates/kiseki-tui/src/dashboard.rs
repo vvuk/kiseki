@@ -12,6 +12,7 @@
 
 use crate::ask::Question;
 use crate::field::{Field, FieldKind};
+use crate::mouse::{Hit, Hits};
 use crate::panel::{self, Cx, Effect, KeyHint, KeyId, Panel, PanelId, View};
 use crate::panels;
 use crate::shell::Tab;
@@ -27,6 +28,14 @@ use std::time::Instant;
 pub const THREE: (u16, u16) = (140, 32);
 /// Two columns from this size.
 pub const TWO: (u16, u16) = (100, 28);
+/// One panel at a time, under a strip naming the tab's panels, from this
+/// size (below it the shell's compact view).
+pub const ONE: (u16, u16) = (80, 24);
+
+/// The panels are one at a time at a terminal of `term`.
+pub fn one_at_a_time(term: (u16, u16)) -> bool {
+    term.0 >= ONE.0 && term.1 >= ONE.1 && !(term.0 >= TWO.0 && term.1 >= TWO.1)
+}
 
 /// How a tab's panels sit in columns: the columns' relative widths, and
 /// in each the panels (by index) with their relative heights. A hidden
@@ -205,6 +214,13 @@ impl Dash {
         }
     }
 
+    /// The focused panel's place among the shown ones (from 0).
+    pub fn focus_rank(&self) -> usize {
+        (0..self.focus)
+            .filter(|i| self.shown.get(*i).copied().unwrap_or(true))
+            .count()
+    }
+
     /// Focus the panel `id`.
     pub fn focus_on(&mut self, id: PanelId) {
         if let Some(i) = self.panels.iter().position(|p| p.id() == id) {
@@ -234,12 +250,27 @@ impl Dash {
     pub fn layout(&self, area: Rect, term: (u16, u16), cx: &Cx) -> Option<Vec<Option<Rect>>> {
         let three = term.0 >= THREE.0 && term.1 >= THREE.1;
         let two = term.0 >= TWO.0 && term.1 >= TWO.1;
-        if self.panels.is_empty() || !(three || two) {
+        let one = term.0 >= ONE.0 && term.1 >= ONE.1;
+        if self.panels.is_empty() || !(three || two || one) {
             return None;
         }
-        let a = if three { &self.three } else { &self.two };
         let shown: Vec<bool> = self.panels.iter().map(|p| p.shown(cx)).collect();
         let mut out = vec![None; self.panels.len()];
+        if !(three || two) {
+            // One panel at a time: the focused one under the strip that
+            // names the tab's panels.
+            if shown.get(self.focus).copied().unwrap_or(false)
+                && let Some(o) = out.get_mut(self.focus)
+            {
+                *o = Some(Rect {
+                    y: area.y.saturating_add(1).min(area.bottom()),
+                    height: area.height.saturating_sub(1),
+                    ..area
+                });
+            }
+            return Some(out);
+        }
+        let a = if three { &self.three } else { &self.two };
         let tw: u32 = a.widths.iter().sum();
         let cols = Layout::horizontal(a.widths.iter().map(|w| Constraint::Ratio(*w, tw.max(1))))
             .split(area);
@@ -307,7 +338,14 @@ pub struct Over<'a> {
 }
 
 /// Draw the Dashboard in `area`; where the cursor goes (a field).
-pub fn draw(buf: &mut Buffer, area: Rect, d: &Dash, cx: &Cx, over: &Over) -> Option<Position> {
+pub fn draw(
+    buf: &mut Buffer,
+    area: Rect,
+    d: &Dash,
+    cx: &Cx,
+    over: &Over,
+    hits: &mut Hits,
+) -> Option<Position> {
     let th = cx.th;
     let term = (buf.area.width, buf.area.height);
     let rects = d.layout(area, term, cx);
@@ -315,19 +353,95 @@ pub fn draw(buf: &mut Buffer, area: Rect, d: &Dash, cx: &Cx, over: &Over) -> Opt
         && rects.is_some()
         && let Some(p) = d.focused().filter(|p| p.shown(cx))
     {
+        hits.add(area, Hit::Panel(d.tab, p.id()));
         return draw_panel(buf, area, p, cx, View::Zoomed, true, over);
     }
     let Some(rects) = rects else {
         too_small(buf, area, th, d.tab);
         return None;
     };
+    if one_at_a_time(term) && area.height > 0 {
+        strip(buf, Rect { height: 1, ..area }, d, cx, hits);
+    }
     let mut cur = None;
     for (i, (p, r)) in d.panels.iter().zip(rects).enumerate() {
         let Some(r) = r else { continue };
+        hits.add(r, Hit::Panel(d.tab, p.id()));
         let c = draw_panel(buf, r, &**p, cx, d.view_of(i), i == d.focus, over);
         cur = cur.or(c);
     }
     cur
+}
+
+/// The one-panel layout's strip: the tab's shown panels by name, the
+/// focused one marked (`[Name]`, in the accent), Tab and Shift-Tab move.
+fn strip(buf: &mut Buffer, r: Rect, d: &Dash, cx: &Cx, hits: &mut Hits) {
+    let th = cx.th;
+    buf.set_style(r, th.base());
+    let mut x = r.x;
+    let mut put = |buf: &mut Buffer, t: &str, st: ratatui::style::Style| -> Rect {
+        let w = (panel::width(t) as u16).min(r.right().saturating_sub(x));
+        let a = Rect::new(x, r.y, w, 1);
+        if w > 0 {
+            Paragraph::new(Span::styled(panel::fit(t, w as usize), st)).render(a, buf);
+        }
+        x = x.saturating_add(w);
+        a
+    };
+    let shown: Vec<usize> = (0..d.panels.len())
+        .filter(|i| d.shown.get(*i).copied().unwrap_or(true))
+        .collect();
+    let n = shown.len();
+    let items: Vec<(usize, String)> = shown
+        .iter()
+        .filter_map(|i| {
+            let p = d.panels.get(*i)?;
+            let t = if *i == d.focus {
+                format!("[{}]", p.title())
+            } else {
+                format!(" {} ", p.title())
+            };
+            Some((*i, t))
+        })
+        .collect();
+    // The names from the first one, or, when the focused one would not
+    // fit, from the first that lets it fit whole (`<` says some are
+    // left out on the left).
+    let fits = |from: usize| -> bool {
+        let w: usize = 1 + items
+            .iter()
+            .skip(from)
+            .take_while(|(i, _)| *i != d.focus)
+            .chain(items.iter().filter(|(i, _)| *i == d.focus))
+            .map(|(_, t)| panel::width(t))
+            .sum::<usize>();
+        w <= r.width as usize
+    };
+    let first = (0..items.len()).find(|f| fits(*f)).unwrap_or(0);
+    put(buf, if first > 0 { "<" } else { " " }, th.dim());
+    for (i, t) in items.iter().skip(first) {
+        let Some(p) = d.panels.get(*i) else { continue };
+        let st = if *i == d.focus {
+            let st = th.bold(th.on(theme::ACCENT_TEXT, theme::ACCENT_SOFT));
+            if th.colour {
+                st
+            } else {
+                st.add_modifier(ratatui::style::Modifier::REVERSED)
+            }
+        } else {
+            th.fg(theme::TEXT_2)
+        };
+        let a = put(buf, t, st);
+        if a.width > 0 {
+            hits.add(a, Hit::Strip(d.tab, p.id()));
+        }
+    }
+    let hint = format!("{}/{} · Tab moves ", d.focus_rank() + 1, n);
+    let hw = hint.chars().count() as u16;
+    if x + hw + 1 < r.right() {
+        Paragraph::new(Span::styled(hint, th.dim()))
+            .render(Rect::new(r.right() - hw, r.y, hw, 1), buf);
+    }
 }
 
 fn too_small(buf: &mut Buffer, area: Rect, th: &Theme, tab: Tab) {
@@ -342,14 +456,10 @@ fn too_small(buf: &mut Buffer, area: Rect, th: &Theme, tab: Tab) {
                 } else {
                     format!("{} tab", tab.names().0)
                 },
-                TWO.0,
-                TWO.1
+                ONE.0,
+                ONE.1
             ),
             th.bold(th.fg(theme::TEXT)),
-        ),
-        Line::styled(
-            "One panel at a time for smaller terminals comes with TUI stage 5 (K-914).",
-            th.fg(theme::TEXT_2),
         ),
         Line::raw(""),
         Line::styled(
@@ -449,14 +559,7 @@ fn question_lines(q: &Question, th: &Theme, now: Instant, w: usize) -> Vec<Line<
         .into_iter()
         .map(|l| Line::styled(l, th.bold(th.fg(theme::TEXT))))
         .collect();
-    let yes = if th.colour {
-        ratatui::style::Style::new()
-            .fg(theme::STOP_TEXT)
-            .bg(theme::FAULT.color())
-            .add_modifier(ratatui::style::Modifier::BOLD)
-    } else {
-        th.bold(ratatui::style::Style::new().add_modifier(ratatui::style::Modifier::REVERSED))
-    };
+    let yes = th.on_fault();
     lines.extend(panel::pack(
         vec![
             vec![

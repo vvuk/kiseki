@@ -12,9 +12,9 @@
 │    │                                                                                                                                     │
 │    │                                                                                      History: what ks-tui has seen since it         │
 │    │                                                                                      started, one sample a second, 30 minutes kept  │
-│    │                                                                                      (the daemon serves none: K-892). Presets come  │
-│    │                                            ⡴⠲⠤⣄⡀    ⢠⠔⠢⠤⣀     ⡰⠒⠦⢄⣀⣀⣀⡀  ⡤⠒⠤⢄⡀    ⢀⠔  with the settings file (stage 5; K-891 on the  │
-│    │                                 ⠈⠉⠉⠉⠉⢀⠖⠒⠤⢄⡸⠉⠉⠉⠉⠉⠙⠲⠤⣄⡎⠉⠉⠉⠉⠉⠑⠢⠤⣠⠃⠉⠉⠉⠉⠉⠉⠱⢤⣰⠁⠉⠉⠉⠈⠉⠒⠤⢄⡸⠉  daemon).                                       │
+│    │                                                                                      (the daemon serves none: K-892). No presets    │
+│    │                                            ⡴⠲⠤⣄⡀    ⢠⠔⠢⠤⣀     ⡰⠒⠦⢄⣀⣀⣀⡀  ⡤⠒⠤⢄⡀    ⢀⠔  yet (K-891 on the daemon).                     │
+│    │                                 ⠈⠉⠉⠉⠉⢀⠖⠒⠤⢄⡸⠉⠉⠉⠉⠉⠙⠲⠤⣄⡎⠉⠉⠉⠉⠉⠑⠢⠤⣠⠃⠉⠉⠉⠉⠉⠉⠱⢤⣰⠁⠉⠉⠉⠈⠉⠒⠤⢄⡸⠉                                                 │
 │    │                                      ⡸                                                                                              │
 │    │                                     ⢠⠃                                                                                              │
 │ 50 │                                     ⡜                                                                                               │

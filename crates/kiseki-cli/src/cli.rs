@@ -489,6 +489,30 @@ pub struct TuiArgs {
     /// in clear.
     #[arg(long, value_name = "FILE")]
     pub token_file: Option<PathBuf>,
+    /// The tab shown first (ks-tui checks the word).
+    #[arg(long, value_name = "TAB")]
+    pub tab: Option<String>,
+    /// The colour scheme: dark or light.
+    #[arg(long, value_name = "dark|light")]
+    pub theme: Option<String>,
+    /// The accent: blue, violet, teal, magenta or slate.
+    #[arg(long, value_name = "ACCENT")]
+    pub accent: Option<String>,
+    /// How many colours to use.
+    #[arg(long, value_name = "auto|truecolor|256|16|none")]
+    pub colour: Option<String>,
+    /// Plain ASCII in place of box, block and braille characters.
+    #[arg(long)]
+    pub ascii: bool,
+    /// No mouse: the terminal keeps every click and the wheel.
+    #[arg(long)]
+    pub no_mouse: bool,
+    /// The settings file (default $XDG_CONFIG_HOME/kiseki/tui.kdl).
+    #[arg(long, value_name = "FILE")]
+    pub settings: Option<PathBuf>,
+    /// Print the settings in force and the settings file's problems.
+    #[arg(long)]
+    pub check_settings: bool,
 }
 
 fn finite(v: &str) -> Result<f64, String> {

@@ -52,9 +52,9 @@ pub struct Launch {
     pub token: Option<String>,
 }
 
-/// `ks tui`: `--socket` when `ks` was given one, and `--http`,
-/// `--monitor-url`, `--token-file` when `ks tui` was; `--token` goes in
-/// the environment.
+/// `ks tui`: `--socket` when `ks` was given one, and every flag `ks tui`
+/// was given (`ks-tui`'s own, checked by `ks-tui`); `--token` goes in the
+/// environment.
 pub fn args(sock: Option<&Path>, a: &TuiArgs) -> Launch {
     let mut v: Vec<OsString> = Vec::new();
     if let Some(s) = sock {
@@ -68,6 +68,28 @@ pub fn args(sock: Option<&Path>, a: &TuiArgs) -> Launch {
     }
     if let Some(f) = &a.token_file {
         v.extend(["--token-file".into(), f.as_os_str().to_owned()]);
+    }
+    for (flag, val) in [
+        ("--tab", &a.tab),
+        ("--theme", &a.theme),
+        ("--accent", &a.accent),
+        ("--colour", &a.colour),
+    ] {
+        if let Some(x) = val {
+            v.extend([flag.into(), x.into()]);
+        }
+    }
+    for (flag, on) in [
+        ("--ascii", a.ascii),
+        ("--no-mouse", a.no_mouse),
+        ("--check-settings", a.check_settings),
+    ] {
+        if on {
+            v.push(flag.into());
+        }
+    }
+    if let Some(f) = &a.settings {
+        v.extend(["--settings".into(), f.as_os_str().to_owned()]);
     }
     Launch {
         args: v,
@@ -237,6 +259,55 @@ mod tests {
         let e = check_version(&p).unwrap_err();
         assert!(e.msg.contains("does not say its version"), "{e:?}");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Review note 7 of TUI stage 5: the look, the mouse and the settings
+    /// flags are passed on as given.
+    #[test]
+    fn the_look_and_settings_flags_are_passed_on() {
+        use clap::Parser as _;
+        let cli = crate::cli::Cli::try_parse_from([
+            "ks",
+            "tui",
+            "--no-mouse",
+            "--theme",
+            "light",
+            "--colour",
+            "16",
+            "--ascii",
+            "--accent",
+            "teal",
+            "--tab",
+            "console",
+            "--settings",
+            "/c/tui.kdl",
+            "--check-settings",
+        ])
+        .unwrap();
+        let a = match &cli.cmd {
+            crate::cli::Cmd::Tui(a) => a.clone(),
+            c => unreachable!("{c:?}"),
+        };
+        assert_eq!(
+            args(None, &a).args,
+            [
+                "--tab",
+                "console",
+                "--theme",
+                "light",
+                "--accent",
+                "teal",
+                "--colour",
+                "16",
+                "--ascii",
+                "--no-mouse",
+                "--check-settings",
+                "--settings",
+                "/c/tui.kdl"
+            ]
+            .map(OsString::from)
+            .to_vec()
+        );
     }
 
     #[test]

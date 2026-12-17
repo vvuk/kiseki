@@ -22,7 +22,7 @@ fn now() -> Instant {
 }
 
 fn screen(f: Fixture, colour: bool) -> Screen {
-    dump::fixture(f, dump::fixture_dir(), Theme { colour }, now()).unwrap()
+    dump::fixture(f, dump::fixture_dir(), Theme::with_colour(colour), now()).unwrap()
 }
 
 const SIZES: [(u16, u16); 3] = [(140, 42), (100, 30), (80, 24)];
@@ -84,7 +84,7 @@ fn the_stop_and_halted_styles() {
     assert!(b[(x, y)].modifier.contains(Modifier::BOLD));
     let (x, y) = find(&b, " HALTED  emergency stop (api)");
     assert_eq!(y, 2, "the banner is under the tabs");
-    assert_eq!(b[(x + 1, y)].bg, theme::FAULT.color());
+    assert_eq!(b[(x + 1, y)].bg, theme::ESTOP.color());
     assert_eq!(b[(x + 10, y)].bg, theme::FAULT_BG);
     let b = dump::render(&screen(Fixture::Halted, false), 140, 42, now());
     let (x, y) = find(&b, "STOP ^\\^\\");
@@ -114,7 +114,14 @@ fn the_top_bar_drops_in_order() {
         for f in Fixture::ALL {
             let t = top(f, w);
             assert!(
-                t.trim_end().ends_with("STOP ^\\^\\") || t.contains("STOP (no link)"),
+                t.trim_end().ends_with("STOP ^\\^\\")
+                    || t.trim_end().ends_with("^\\ AGAIN?")
+                    || t.contains("STOP (no link)")
+                    || t.contains("AGAIN? down")
+                    || (w < crate::shell::NARROW
+                        && (t.trim_end().ends_with("STOP")
+                            || t.trim_end().ends_with("AGAIN?")
+                            || t.contains("STOP down"))),
                 "{w}: {t}"
             );
         }
@@ -213,7 +220,7 @@ fn tiny_terminals_do_not_panic() {
             let b = dump::render(&s, w, h, now());
             if w >= 16 {
                 let r = &dump::text(&b)[0];
-                assert!(r.contains("STOP"), "{w}x{h}: {r}");
+                assert!(r.contains("STOP") || r.contains("AGAIN?"), "{w}x{h}: {r}");
             }
         }
     }
@@ -351,11 +358,14 @@ fn the_stop_note_never_covers_the_pill() {
                 s.stop.armed_until = Some(now() + std::time::Duration::from_secs(1));
             }
             let pill = crate::shell::pill(&s).0;
-            for w in 16..=140u16 {
+            for w in crate::shell::MIN_WIDTH..=140u16 {
                 for h in [5u16, 12, 23, 24, 30] {
                     let b = dump::render(&s, w, h, now());
                     let r0 = &dump::text(&b)[0];
-                    assert!(r0.contains("STOP"), "{f:?} {w}x{h}: {r0}");
+                    assert!(
+                        r0.contains("STOP") || r0.contains("AGAIN?"),
+                        "{f:?} {w}x{h}: {r0}"
+                    );
                     if w >= pill.chars().count() as u16 + 2 + 18 {
                         assert!(r0.contains(pill.as_str()), "{f:?} v{variant} {w}x{h}: {r0}");
                     }
@@ -375,7 +385,7 @@ fn dashboard_snapshots() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots");
     let fx = dump::fixture_dir();
     let update = std::env::var_os("KISEKI_UPDATE_SNAPSHOTS").is_some();
-    let th = Theme { colour: true };
+    let th = Theme::dark();
     let mut cases: Vec<(String, Screen)> = Vec::new();
     let mut failed = Vec::new();
     for (w, h) in [(140u16, 42u16), (100, 30)] {
@@ -414,9 +424,9 @@ fn the_dashboard_at_any_size_does_not_panic() {
     let t = now();
     let fx = dump::fixture_dir();
     for f in DashFixture::ALL {
-        let mut screens = vec![dump::dash(f, fx, Theme { colour: true }, t).unwrap()];
+        let mut screens = vec![dump::dash(f, fx, Theme::dark(), t).unwrap()];
         screens.extend(
-            dump::dash_variants(fx, Theme { colour: false }, t)
+            dump::dash_variants(fx, Theme::plain(), t)
                 .unwrap()
                 .into_iter()
                 .map(|v| v.1),
@@ -437,9 +447,9 @@ fn the_dashboard_at_any_size_does_not_panic() {
                     (300, 100),
                 ] {
                     let b = dump::render(s, w, h, t);
-                    if w >= 16 {
+                    if w >= crate::shell::MIN_WIDTH {
                         let r = &dump::text(&b)[0];
-                        assert!(r.contains("STOP"), "{w}x{h}: {r}");
+                        assert!(r.contains("STOP") || r.contains("AGAIN?"), "{w}x{h}: {r}");
                     }
                 }
             }
@@ -454,7 +464,7 @@ fn a_disabled_key_is_crossed_out() {
     let t = now();
     for colour in [true, false] {
         let fx = dump::fixture_dir();
-        let mut s = dump::dash(DashFixture::Printing, fx, Theme { colour }, t).unwrap();
+        let mut s = dump::dash(DashFixture::Printing, fx, Theme::with_colour(colour), t).unwrap();
         s.dash.focus_on(crate::panel::PanelId::Job);
         let b = dump::render(&s, 140, 42, t);
         let rows = dump::text(&b);
@@ -476,8 +486,8 @@ fn a_disabled_key_is_crossed_out() {
 fn odd_names_keep_the_layout() {
     let t = now();
     let fx = dump::fixture_dir();
-    let mut all = dump::stage2_variants(fx, Theme { colour: true }, t).unwrap();
-    all.extend(dump::stage3_variants(fx, Theme { colour: true }, t).unwrap());
+    let mut all = dump::stage2_variants(fx, Theme::dark(), t).unwrap();
+    all.extend(dump::stage3_variants(fx, Theme::dark(), t).unwrap());
     for (name, s) in all {
         for (w, h) in [(140u16, 42u16), (100, 30)] {
             let b = dump::render(&s, w, h, t);

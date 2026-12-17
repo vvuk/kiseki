@@ -1,4 +1,4 @@
- KISEKI  ender3-skr-mini-test-fixture  ● printing 61% · 28s left   hotend 61/60  bed 33/40            press Ctrl-\ again to stop  STOP ^\^\ 
+ KISEKI  ender3-skr-mini-test-fixture  ● printing 61% · 28s left   hotend 61/60  bed 33/40            press Ctrl-\ again to stop  ^\ AGAIN? 
   1 Dashboard   2 Tune   3 Files   4 Calibrate   5 Monitor   6 Console   7 Machine                               unix socket · daemon 0.1.0 
  ender3-skr-mini-test-fixture ──────────────────   job ────────────────────────────────────────────   thermal ──────────────────────────────
 state   printing                                  file    cube.gcode                                 hotend   61.4 /  60 °C                 

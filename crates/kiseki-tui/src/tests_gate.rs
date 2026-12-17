@@ -45,7 +45,7 @@ type Tui = App<TestBackend>;
 fn app(f: DashFixture, size: (u16, u16)) -> (Tui, Clock, Script) {
     let clock = kiseki_time::World::new(1);
     let now = clock.now();
-    let s = dump::dash(f, dump::fixture_dir(), Theme { colour: true }, now).unwrap();
+    let s = dump::dash(f, dump::fixture_dir(), Theme::dark(), now).unwrap();
     let inbox = Script::default();
     let mut a = App::with(
         Terminal::new(TestBackend::new(size.0, size.1)).unwrap(),

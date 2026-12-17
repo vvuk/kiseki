@@ -32,6 +32,7 @@ pub mod history;
 pub mod input;
 pub mod macros;
 pub mod monitor;
+pub mod mouse;
 pub mod numbers;
 pub mod oper;
 pub mod panel;
@@ -39,9 +40,11 @@ pub mod panels;
 pub mod panels2;
 pub mod rules;
 pub mod session;
+pub mod settings;
 pub mod shell;
 pub mod stop;
 pub mod theme;
+pub mod tty;
 pub mod upload;
 
 #[cfg(test)]
@@ -56,5 +59,11 @@ mod tests_gate;
 mod tests_s2fix;
 #[cfg(test)]
 mod tests_s3;
+#[cfg(test)]
+mod tests_s5;
+#[cfg(test)]
+mod tests_s5final;
+#[cfg(test)]
+mod tests_s5fix;
 #[cfg(test)]
 mod tests_screens;

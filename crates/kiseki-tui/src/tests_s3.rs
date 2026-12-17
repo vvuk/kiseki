@@ -174,7 +174,7 @@ fn odd_meshes_draw_without_panic() {
         }));
         let gr = calib::grid(m);
         for colour in [true, false] {
-            a.screen.theme = Theme { colour };
+            a.screen.theme = Theme::with_colour(colour);
             let cx = a.screen.cx(clock.now());
             let mut p = MeshPanel::default();
             p.sync(&cx, View::Basic);
@@ -1084,7 +1084,8 @@ fn the_cursor_stays_inside_the_map() {
                 ] {
                     let area = Rect::new(2, 1, w, h);
                     let mut buf = Buffer::empty(Rect::new(0, 0, 80, 40));
-                    let mw = calib::heat(&mut buf, area, &g, Some(cur), &Theme { colour });
+                    let mw =
+                        calib::heat(&mut buf, area, &g, Some(cur), &Theme::with_colour(colour));
                     let mut at = None;
                     for y in 0..40u16 {
                         for x in 0..80u16 {
@@ -1136,7 +1137,7 @@ fn without_colour_the_lowest_value_shows() {
     let g = calib::grid(&mesh(z, [0.0, 0.0], [100.0, 100.0]));
     let area = Rect::new(0, 0, 20, 5);
     let mut buf = Buffer::empty(area);
-    let mw = calib::heat(&mut buf, area, &g, None, &Theme { colour: false });
+    let mw = calib::heat(&mut buf, area, &g, None, &Theme::plain());
     for y in 0..5 {
         for x in 0..mw {
             assert!(
@@ -1149,7 +1150,7 @@ fn without_colour_the_lowest_value_shows() {
     // The legend's row runs from the lowest shade to the highest.
     let (mut a, clock) = app(DashFixture::Idle, (140, 42));
     calibrating(&mut a, false, false);
-    a.screen.theme = Theme { colour: false };
+    a.screen.theme = Theme::plain();
     on_calibrate(&mut a, PanelId::Mesh);
     let b = dump::render(&a.screen, 140, 42, clock.now());
     let all = dump::text(&b).join("\n");

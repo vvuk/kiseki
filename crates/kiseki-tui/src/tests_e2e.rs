@@ -309,7 +309,7 @@ fn notes(got: &Got) -> Vec<StopNote> {
     got.borrow()
         .iter()
         .filter_map(|(_, m)| match m {
-            ToMain::Stop(n) => Some(n.clone()),
+            ToMain::Stop(n) | ToMain::Chip(n) => Some(n.clone()),
             _ => None,
         })
         .collect()
@@ -345,6 +345,8 @@ struct Session {
     port: Option<crate::upload::Port>,
     /// The Monitor tab's feed: its connector and where it points.
     feed: Option<(crate::feed::Connector, crate::feed::FeedConfig)>,
+    /// The mouse on (`--no-mouse`: off).
+    mouse: bool,
 }
 
 impl Session {
@@ -358,6 +360,7 @@ impl Session {
             tab: Tab::Console,
             port: None,
             feed: None,
+            mouse: true,
         }
     }
 
@@ -395,14 +398,17 @@ impl Rig {
                 .collect(),
             probes: s.probes,
         };
-        crate::input::spawn(&self.clock, Box::new(src), self.stop_line(s.reachable), tx).unwrap();
+        let spot = crate::mouse::ChipSpot::new();
+        let core =
+            crate::input::InputCore::with_mouse(self.stop_line(s.reachable), s.mouse, spot.clone());
+        crate::input::spawn_with(&self.clock, Box::new(src), core, tx).unwrap();
         let inbox = Rec {
             rx,
             clock: self.clock.clone(),
             t0,
             got: got.clone(),
         };
-        let screen = Screen::new("", Theme { colour: true }, s.tab);
+        let screen = Screen::new("", Theme::dark(), s.tab);
         let mut app = App::with(
             Terminal::new(TestBackend::new(s.size.0, s.size.1)).unwrap(),
             Box::new(inbox),
@@ -418,6 +424,8 @@ impl Rig {
             app.feed_connector = c;
             app.set_monitor(Some(cfg));
         }
+        app.share_chip(spot);
+        app.screen.mouse = s.mouse;
         let app = Rc::new(RefCell::new(app));
         Started {
             app,
@@ -906,7 +914,7 @@ fn a_paste_never_stops_and_never_runs_a_line() {
 fn the_app_leaves_when_the_input_thread_is_gone() {
     let clock = Clock::real();
     let (tx, rx) = std::sync::mpsc::channel::<ToMain>();
-    let screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    let screen = Screen::new("p", Theme::plain(), Tab::Console);
     let mut app = App::with(
         Terminal::new(TestBackend::new(100, 30)).unwrap(),
         Box::new(rx),
@@ -921,7 +929,7 @@ fn the_app_leaves_when_the_input_thread_is_gone() {
     drop(tx);
     let (tx, rx) = std::sync::mpsc::channel::<ToMain>();
     drop(tx);
-    let screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    let screen = Screen::new("p", Theme::plain(), Tab::Console);
     let mut app = App::with(
         Terminal::new(TestBackend::new(100, 30)).unwrap(),
         Box::new(rx),
@@ -963,7 +971,7 @@ fn the_newest_stop_outcome_wins() {
         ToMain::Stop(StopNote::Sent { at: now }),
         ToMain::Stop(StopNote::Answered(halted)),
     ]));
-    let mut screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    let mut screen = Screen::new("p", Theme::plain(), Tab::Console);
     screen.session = crate::shell::Session::Up;
     let mut app = App::with(
         Terminal::new(TestBackend::new(120, 30)).unwrap(),
@@ -981,7 +989,7 @@ fn the_newest_stop_outcome_wins() {
         ToMain::Stop(StopNote::NoAnswer { lost: false }),
         ToMain::Stop(StopNote::NotSent { why: "x".into() }),
     ]));
-    let mut screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    let mut screen = Screen::new("p", Theme::plain(), Tab::Console);
     screen.session = crate::shell::Session::Up;
     let mut app = App::with(
         Terminal::new(TestBackend::new(120, 30)).unwrap(),
@@ -1310,7 +1318,7 @@ fn fixtures_parse_and_can_be_captured_again() {
     }
     let now = kiseki_time::World::new(1).now();
     for f in crate::dump::Fixture::ALL {
-        crate::dump::fixture(f, dir, Theme { colour: true }, now).unwrap();
+        crate::dump::fixture(f, dir, Theme::dark(), now).unwrap();
     }
 }
 
@@ -1385,7 +1393,7 @@ fn dash_fixtures_parse_and_can_be_captured_again() {
     }
     let now = kiseki_time::World::new(1).now();
     for f in crate::dump::DashFixture::ALL {
-        let s = crate::dump::dash(f, dir, Theme { colour: true }, now).unwrap();
+        let s = crate::dump::dash(f, dir, Theme::dark(), now).unwrap();
         assert!(s.objs.is_some());
         let text = std::fs::read_to_string(dir.join(f.file())).unwrap();
         let home = std::env::var("HOME").unwrap_or_default();
@@ -1538,7 +1546,7 @@ fn stop_notes_are_logged_as_they_mean() {
     }
     v.push(ToMain::Stop(StopNote::NotSent { why: "x".into() }));
     v.push(ToMain::Stop(StopNote::NotSent { why: cap.into() }));
-    let mut screen = Screen::new("p", Theme { colour: false }, Tab::Console);
+    let mut screen = Screen::new("p", Theme::plain(), Tab::Console);
     screen.session = crate::shell::Session::Up;
     let app = Rc::new(RefCell::new(App::with(
         Terminal::new(TestBackend::new(120, 30)).unwrap(),
@@ -3157,4 +3165,184 @@ fn a_queued_calibration_after_ours_is_another_clients() {
     );
     assert!(o.shots[1].contains("another client's"), "{}", o.shots[1]);
     assert!(!op_of(&o).ours());
+}
+
+/// A mouse event at `ms` (left button or wheel) at a cell.
+fn mouse_at(
+    ms: u64,
+    kind: ratatui::crossterm::event::MouseEventKind,
+    x: u16,
+    y: u16,
+) -> (u64, Event) {
+    (
+        ms,
+        Event::Mouse(ratatui::crossterm::event::MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    )
+}
+
+/// A click (press, then release 80 ms later) at a cell.
+fn click_at(ms: u64, x: u16, y: u16) -> Vec<(u64, Event)> {
+    use ratatui::crossterm::event::{MouseButton, MouseEventKind as K};
+    vec![
+        mouse_at(ms, K::Down(MouseButton::Left), x, y),
+        mouse_at(ms + 80, K::Up(MouseButton::Left), x, y),
+    ]
+}
+
+/// Two clicks on the STOP chip within 1.5 s send the stop at once, on
+/// the stop's own line, with the keys' notes; the machine halts. The
+/// first click only arms (the chip's hint), nothing is sent.
+#[test]
+fn a_click_on_the_stop_chip_halts() {
+    let r = Rig::up(71);
+    let mut keys = colon(0, "enable");
+    // The chip is the top bar's last 11 cells at 140 columns.
+    keys.extend(click_at(5_000, 133, 0));
+    keys.extend(click_at(5_600, 135, 0));
+    keys.extend(keys_at(9_000, "q"));
+    let o = r.tui(Session::dash((140, 42), keys, &[4_900, 5_300, 7_000]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    let top = o.shots[0].lines().next().unwrap_or("");
+    assert!(top.ends_with("STOP ^\\^\\ "), "{top}");
+    let armed = o.shots[1].lines().next().unwrap_or("");
+    assert!(
+        armed.ends_with("click STOP again to stop   AGAIN?   "),
+        "{armed}"
+    );
+    assert_eq!(r.summary(), Summary::Faulted);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    assert!(o.shots[2].contains("● HALTED "), "{}", o.shots[2]);
+    assert!(
+        o.log().contains("STOP sent (the STOP chip clicked twice)"),
+        "{}",
+        o.log()
+    );
+}
+
+/// One click on the STOP chip arms it and sends nothing; the hint goes
+/// after 1.5 s, and a click after that arms again (a click that only
+/// brings the window to the front never stops the machine).
+#[test]
+fn one_click_on_the_stop_chip_only_arms() {
+    let r = Rig::up(76);
+    let mut keys = colon(0, "enable");
+    keys.extend(click_at(5_000, 133, 0));
+    keys.extend(click_at(6_700, 133, 0));
+    keys.extend(keys_at(9_000, "q"));
+    let o = r.tui(Session::dash((140, 42), keys, &[5_300, 6_650]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert!(
+        o.shots[0]
+            .lines()
+            .next()
+            .unwrap_or("")
+            .contains("click STOP again to stop"),
+        "{}",
+        o.shots[0]
+    );
+    assert!(
+        !o.shots[1]
+            .lines()
+            .next()
+            .unwrap_or("")
+            .contains("again to stop"),
+        "{}",
+        o.shots[1]
+    );
+    assert_eq!(r.summary(), Summary::Idle);
+    assert_eq!(
+        o.count(|n| matches!(n, StopNote::Sent { .. } | StopNote::NotSent { .. })),
+        0
+    );
+    assert_eq!(o.count(|n| matches!(n, StopNote::Armed { .. })), 2);
+}
+
+/// A press on the chip dragged off before the release takes it back; a
+/// press elsewhere released on the chip, the wheel and another button
+/// are no click on it either.
+#[test]
+fn a_click_taken_off_the_chip_sends_nothing() {
+    use ratatui::crossterm::event::{MouseButton, MouseEventKind as K};
+    let r = Rig::up(72);
+    let mut keys = colon(0, "enable");
+    keys.push(mouse_at(5_000, K::Down(MouseButton::Left), 133, 0));
+    keys.push(mouse_at(5_050, K::Drag(MouseButton::Left), 60, 10));
+    keys.push(mouse_at(5_100, K::Up(MouseButton::Left), 60, 10));
+    keys.push(mouse_at(6_000, K::Down(MouseButton::Left), 20, 0));
+    keys.push(mouse_at(6_100, K::Up(MouseButton::Left), 133, 0));
+    keys.push(mouse_at(6_500, K::ScrollUp, 133, 0));
+    keys.push(mouse_at(6_600, K::Down(MouseButton::Right), 133, 0));
+    keys.push(mouse_at(6_650, K::Up(MouseButton::Right), 133, 0));
+    keys.extend(keys_at(9_000, "q"));
+    let o = r.tui(Session::dash((140, 42), keys, &[]));
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Idle);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 0);
+}
+
+/// With the mouse off no mouse sequence does anything: a click on the
+/// chip sends nothing, a click on a tab shows nothing else, and no mouse
+/// event reaches the main thread.
+#[test]
+fn with_the_mouse_off_no_click_does_anything() {
+    let r = Rig::up(73);
+    let mut keys = colon(0, "enable");
+    keys.extend(click_at(5_000, 133, 0));
+    // "2 Tune" in the tab strip.
+    keys.extend(click_at(5_500, 9, 1));
+    keys.extend(keys_at(9_000, "q"));
+    let o = r.tui(Session {
+        mouse: false,
+        ..Session::dash((140, 42), keys, &[7_000])
+    });
+    assert_eq!(o.res, Ok(EXIT_OK));
+    assert_eq!(r.summary(), Summary::Idle);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 0);
+    assert!(o.shots[0].contains("[Job]") || o.shots[0].contains("╭ Job"));
+    assert!(
+        !o.got
+            .borrow()
+            .iter()
+            .any(|(_, m)| matches!(m, ToMain::Mouse(..))),
+        "a mouse event reached the main thread"
+    );
+}
+
+/// The keys' stop works with mouse events between the presses that do
+/// not disarm (the wheel, motion); a click on the chip after one Ctrl-\
+/// disarms the keys and only arms the chip: one Ctrl-\ and one click send
+/// nothing.
+#[test]
+fn the_keys_stop_beside_the_mouse() {
+    use ratatui::crossterm::event::MouseEventKind as K;
+    let r = Rig::up(74);
+    let mut keys = colon(0, "enable");
+    keys.push((5_000, stop_key()));
+    keys.push(mouse_at(5_100, K::ScrollDown, 60, 10));
+    keys.push(mouse_at(5_150, K::Moved, 61, 10));
+    keys.push((5_200, stop_key()));
+    keys.extend(keys_at(9_000, "q"));
+    let o = r.tui(Session::dash((140, 42), keys, &[]));
+    assert_eq!(r.summary(), Summary::Faulted);
+    assert_eq!(o.count(|n| matches!(n, StopNote::Sent { .. })), 1);
+    drop(o);
+    drop(r);
+    let r = Rig::up(75);
+    let mut keys = colon(0, "enable");
+    keys.push((5_000, stop_key()));
+    keys.extend(click_at(5_100, 133, 0));
+    keys.extend(keys_at(9_000, "q"));
+    let o = r.tui(Session::dash((140, 42), keys, &[]));
+    assert_eq!(r.summary(), Summary::Idle);
+    assert_eq!(
+        o.count(|n| matches!(n, StopNote::Sent { .. } | StopNote::NotSent { .. })),
+        0
+    );
+    // The keys disarmed by the click, the chip by its window passing.
+    assert_eq!(o.count(|n| matches!(n, StopNote::Disarmed)), 2);
 }

@@ -559,11 +559,7 @@ pub fn draw(
             if scroll > 0 {
                 title.push(Span::styled(
                     format!(" ↑ {scroll} rows back · End follows "),
-                    if th.colour {
-                        Style::new().fg(theme::BG.color()).bg(theme::WARN.color())
-                    } else {
-                        Style::new().add_modifier(Modifier::REVERSED)
-                    },
+                    th.filled(theme::WARN),
                 ));
             }
             block = block

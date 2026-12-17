@@ -43,11 +43,46 @@ fn rgb(c: Color) -> Option<(u8, u8, u8)> {
         Color::Gray => (229, 229, 229),
         Color::DarkGray => (102, 102, 102),
         Color::White => (255, 255, 255),
+        Color::Indexed(i) => crate::theme::xterm(i),
         _ => return None,
     })
 }
 
-/// The buffer as ANSI escapes (24-bit colour), one line per row.
+/// The SGR parameters of a colour as the terminal is sent it (`fg`: the
+/// foreground's): 24-bit, an xterm index, or a named colour.
+fn sgr(c: Color, fg: bool) -> Option<String> {
+    let base = if fg { 30 } else { 40 };
+    let named = |i: u8| {
+        Some(format!(
+            ";{}",
+            if i < 8 { base + i } else { base + 60 + i - 8 }
+        ))
+    };
+    match c {
+        Color::Reset => None,
+        Color::Rgb(r, g, b) => Some(format!(";{};2;{r};{g};{b}", base + 8)),
+        Color::Indexed(i) => Some(format!(";{};5;{i}", base + 8)),
+        Color::Black => named(0),
+        Color::Red => named(1),
+        Color::Green => named(2),
+        Color::Yellow => named(3),
+        Color::Blue => named(4),
+        Color::Magenta => named(5),
+        Color::Cyan => named(6),
+        Color::Gray => named(7),
+        Color::DarkGray => named(8),
+        Color::LightRed => named(9),
+        Color::LightGreen => named(10),
+        Color::LightYellow => named(11),
+        Color::LightBlue => named(12),
+        Color::LightMagenta => named(13),
+        Color::LightCyan => named(14),
+        Color::White => named(15),
+    }
+}
+
+/// The buffer as ANSI escapes (the colours as the terminal is sent them:
+/// 24-bit, 256 or named), one line per row.
 pub fn ansi(b: &Buffer) -> String {
     let mut o = String::new();
     for y in 0..b.area.height {
@@ -57,11 +92,11 @@ pub fn ansi(b: &Buffer) -> String {
             let key = (c.fg, c.bg, c.modifier);
             if last != Some(key) {
                 o.push_str("\x1b[0");
-                if let Some((r, g, bl)) = rgb(c.fg) {
-                    let _ = write!(o, ";38;2;{r};{g};{bl}");
+                if let Some(p) = sgr(c.fg, true) {
+                    o.push_str(&p);
                 }
-                if let Some((r, g, bl)) = rgb(c.bg) {
-                    let _ = write!(o, ";48;2;{r};{g};{bl}");
+                if let Some(p) = sgr(c.bg, false) {
+                    o.push_str(&p);
                 }
                 if c.modifier.contains(Modifier::BOLD) {
                     o.push_str(";1");

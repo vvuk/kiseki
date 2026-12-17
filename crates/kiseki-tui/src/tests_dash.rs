@@ -38,7 +38,7 @@ pub(crate) type Tui = App<TestBackend>;
 pub(crate) fn app(f: DashFixture, size: (u16, u16)) -> (Tui, Clock) {
     let clock = kiseki_time::World::new(1);
     let now = clock.now();
-    let s = dump::dash(f, dump::fixture_dir(), Theme { colour: true }, now).unwrap();
+    let s = dump::dash(f, dump::fixture_dir(), Theme::dark(), now).unwrap();
     let mut a = App::with(
         Terminal::new(TestBackend::new(size.0, size.1)).unwrap(),
         Box::new(NoInbox),
@@ -735,13 +735,21 @@ fn layouts_by_width() {
         rows[2]
     );
     assert!(!rows[2].contains("╭ Console"));
+    // Below 100 x 28: one panel at a time under the strip.
     let (mut a, _) = app(DashFixture::Idle, (99, 30));
     a.draw();
-    let all = dump::text(a.terminal().backend().buffer()).join("\n");
+    let rows = dump::text(a.terminal().backend().buffer());
     assert!(
-        all.contains("needs a terminal of at least 100 x 28"),
-        "{all}"
+        rows[2].contains("[Job]") && rows[2].contains("Toolhead"),
+        "{}",
+        rows[2]
     );
+    assert!(rows[3].contains("╭ Job") && !rows[3].contains("╭ Temperatures"));
+    // Below 80 x 24 the compact view says what the tab needs.
+    let (mut a, _) = app(DashFixture::Idle, (79, 30));
+    a.draw();
+    let all = dump::text(a.terminal().backend().buffer()).join("\n");
+    assert!(all.contains("needs at least 80 x 24"), "{all}");
     // And the keys there are the global ones: no panel key acts.
     let r = a.handle(TermEvent::Key(Key::Char('t')), a.clock().now());
     assert!(r.is_none() && a.screen.field.is_none());

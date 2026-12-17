@@ -15,12 +15,14 @@ use crate::console_tab::{self, Model};
 use crate::dashboard::{self, Dash, Over};
 use crate::field::Field;
 use crate::history::History;
+use crate::mouse::{Hit, Hits};
 use crate::panel::{Cx, Extra, PanelId};
 use crate::rules;
 use crate::theme::{self, Theme, Token};
 use kiseki_api::objects::Model as Objects;
 use kiseki_api::{StateDoc, Summary, text};
-use kiseki_cli::editor::Editor;
+use kiseki_cli::editor::{Editor, Key};
+use kiseki_cli::term::TermEvent;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Position, Rect};
 use ratatui::style::Style;
@@ -146,6 +148,8 @@ pub struct StopView {
     pub link: bool,
     /// Armed by a first press until then.
     pub armed_until: Option<Instant>,
+    /// Armed by a first click on the STOP chip until then.
+    pub chip_armed_until: Option<Instant>,
     /// The top bar's note (sent, answered, no answer).
     pub note: Option<Note>,
     /// The banner's alarm (NOT sent, refused).
@@ -206,6 +210,11 @@ pub struct Screen {
     /// The footer shows the newest log line until the next key (after a
     /// line run from the `:` line).
     pub flash_log: bool,
+    /// The mouse is on (the key reference says what it does).
+    pub mouse: bool,
+    /// The settings file's problems, one line (the banner shows it until
+    /// the next key).
+    pub settings_note: Option<String>,
 }
 
 /// The completion popup: the candidates for the word before the cursor,
@@ -253,6 +262,8 @@ impl Screen {
             notes: BTreeMap::new(),
             flash: None,
             flash_log: false,
+            mouse: false,
+            settings_note: None,
         }
     }
 
@@ -380,29 +391,78 @@ pub fn cx_parts<'a>(
 pub const STATE_BAD: &str = "the state does not parse (see the log)";
 
 /// What the layout came out as (for the caller: paging, the cursor).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drawn {
     /// The log view's height (Console tab).
     pub log_rows: usize,
     /// Where the terminal cursor goes.
     pub cursor: Option<Position>,
+    /// What each cell is, for the mouse.
+    pub hits: Hits,
 }
 
 /// The shell (full) from this size; smaller terminals get the compact
 /// view (section 5.2: below 80x24).
 pub const FULL: (u16, u16) = (80, 24);
 
-/// The STOP chip's text.
-pub fn stop_chip_text(s: &StopView) -> &'static str {
-    if s.link {
-        " STOP ^\\^\\ "
+/// Below this many columns nothing is drawn (the state pill and the STOP
+/// chip no longer fit side by side); Ctrl-\ twice stops as ever.
+pub const MIN_WIDTH: u16 = 20;
+
+/// Below this many columns the STOP chip is its short form.
+pub const NARROW: u16 = 40;
+
+/// What the stop is armed by at `now`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmedBy {
+    /// Not armed.
+    No,
+    /// One Ctrl-\.
+    Keys,
+    /// One click on the STOP chip.
+    Chip,
+}
+
+/// What the stop is armed by at `now`.
+pub fn armed_by(s: &StopView, now: Instant) -> ArmedBy {
+    if s.armed_until.is_some_and(|u| now <= u) {
+        ArmedBy::Keys
+    } else if s.chip_armed_until.is_some_and(|u| now <= u) {
+        ArmedBy::Chip
     } else {
-        " STOP (no link) "
+        ArmedBy::No
+    }
+}
+
+/// The STOP chip's text. While armed it says so in the same cells (the
+/// width never changes, so the second click lands where the first did).
+pub fn stop_chip_text(s: &StopView, a: ArmedBy) -> &'static str {
+    match (s.link, a) {
+        (true, ArmedBy::No) => " STOP ^\\^\\ ",
+        (true, ArmedBy::Keys) => " ^\\ AGAIN? ",
+        (true, ArmedBy::Chip) => "  AGAIN?   ",
+        (false, ArmedBy::No) => " STOP (no link) ",
+        (false, ArmedBy::Keys) => " ^\\ AGAIN? down ",
+        (false, ArmedBy::Chip) => "  AGAIN?   down ",
+    }
+}
+
+/// The STOP chip's text in a narrow terminal (below [`NARROW`]), armed
+/// or not, in the same cells.
+pub fn stop_chip_short(s: &StopView, a: ArmedBy) -> &'static str {
+    match (s.link, a == ArmedBy::No) {
+        (true, true) => " STOP ",
+        (true, false) => "AGAIN?",
+        (false, true) => " STOP down ",
+        (false, false) => "AGAIN? down",
     }
 }
 
 /// The hint while armed.
 pub const ARMED_HINT: &str = "press Ctrl-\\ again to stop";
+
+/// The hint while the STOP chip is armed by a first click.
+pub const CHIP_ARMED_HINT: &str = "click STOP again to stop";
 
 /// Draw the whole screen into `buf`.
 pub fn draw(buf: &mut Buffer, s: &Screen, now: Instant) -> Drawn {
@@ -412,12 +472,17 @@ pub fn draw(buf: &mut Buffer, s: &Screen, now: Instant) -> Drawn {
     }
     let th = &s.theme;
     buf.set_style(area, th.base());
+    if area.width < MIN_WIDTH {
+        theme::finish(buf, th);
+        return Drawn::default();
+    }
     let d = if area.width >= FULL.0 && area.height >= FULL.1 {
         draw_full(buf, s, now, area)
     } else {
         draw_compact(buf, s, now, area)
     };
     scrub_controls(buf);
+    theme::finish(buf, th);
     d
 }
 
@@ -459,8 +524,10 @@ fn row(area: Rect, y: u16) -> Rect {
 
 fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
     let th = &s.theme;
-    top_bar(buf, s, now, row(area, 0));
-    tab_strip(buf, s, row(area, 1));
+    let mut drawn = Drawn::default();
+    let chip = top_bar(buf, s, now, row(area, 0));
+    drawn.hits.add(chip, Hit::Stop);
+    tab_strip(buf, s, row(area, 1), &mut drawn.hits);
     let banners = banners(s, now);
     let nb = banners.len().min(2) as u16;
     for (i, (line, st)) in banners.into_iter().take(2).enumerate() {
@@ -474,9 +541,9 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
         area.width,
         area.height.saturating_sub(3 + nb),
     );
-    let mut drawn = Drawn::default();
     match s.tab {
         Tab::Console => {
+            drawn.hits.add(content, Hit::Log);
             let (h, cur) = console_tab::draw(
                 buf,
                 content,
@@ -497,7 +564,7 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
                 notes: &s.notes,
             };
             if let Some(b) = s.board() {
-                drawn.cursor = dashboard::draw(buf, content, b, &cx, &over);
+                drawn.cursor = dashboard::draw(buf, content, b, &cx, &over, &mut drawn.hits);
             }
         }
         t => {
@@ -514,13 +581,15 @@ fn draw_full(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
         if let Some(p) = &s.popup
             && (s.line_open || (s.tab == Tab::Console && s.line_focus))
         {
-            popup(buf, s, p, content, line_row);
+            let r = popup(buf, s, p, content, line_row);
+            drawn.hits.add(r, Hit::Overlay);
         }
         if s.help {
-            help(buf, s, content, now);
+            let r = help(buf, s, content, now);
+            drawn.hits.add(r, Hit::Overlay);
         }
     }
-    footer(buf, s, now, row(area, area.height - 1));
+    footer(buf, s, now, row(area, area.height - 1), &mut drawn.hits);
     drawn
 }
 
@@ -545,12 +614,12 @@ fn line_overlay(buf: &mut Buffer, s: &Screen, r: Rect) -> Position {
 }
 
 /// The completion popup above the console line.
-fn popup(buf: &mut Buffer, s: &Screen, p: &Popup, content: Rect, line: Rect) {
+fn popup(buf: &mut Buffer, s: &Screen, p: &Popup, content: Rect, line: Rect) -> Rect {
     let th = &s.theme;
     let n = p.cands.len().min(10) as u16;
     let h = (n + 2).min(line.y.saturating_sub(content.y));
     if h < 3 {
-        return;
+        return Rect::default();
     }
     let w = content.width.min(72);
     let area = Rect::new(content.x + 1, line.y - h, w.saturating_sub(1), h);
@@ -593,10 +662,11 @@ fn popup(buf: &mut Buffer, s: &Screen, p: &Popup, content: Rect, line: Rect) {
         lines.push(Line::from(v));
     }
     Paragraph::new(lines).render(inner, buf);
+    area
 }
 
-/// The key reference (`?`).
-fn help(buf: &mut Buffer, s: &Screen, content: Rect, now: Instant) {
+/// The key reference (`?`); its area.
+fn help(buf: &mut Buffer, s: &Screen, content: Rect, now: Instant) -> Rect {
     let th = &s.theme;
     let w = content.width.min(80);
     let h = content.height.min(30);
@@ -645,6 +715,16 @@ fn help(buf: &mut Buffer, s: &Screen, content: Rect, now: Instant) {
          goes after 10 s.",
         th.dim(),
     );
+    if s.mouse {
+        k(
+            "mouse",
+            "click a tab, a panel (twice: zoom) or a footer key that changes the view; the \
+             wheel scrolls the Console's log; the STOP chip clicked twice within 1.5 s \
+             stops (the first click only arms it). \
+             Shift + drag selects text (the terminal's own selection).",
+            t2,
+        );
+    }
     if let Some(b) = s.board()
         && let Some(p) = b.focused()
     {
@@ -663,6 +743,7 @@ fn help(buf: &mut Buffer, s: &Screen, content: Rect, now: Instant) {
         }
     }
     Paragraph::new(v).render(inner, buf);
+    area
 }
 
 /// The compact view: one status line with the STOP chip at its right, the
@@ -670,7 +751,9 @@ fn help(buf: &mut Buffer, s: &Screen, content: Rect, now: Instant) {
 fn draw_compact(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn {
     let th = &s.theme;
     let h = area.height;
-    status_line(buf, s, now, row(area, 0));
+    let mut drawn = Drawn::default();
+    let chip = status_line(buf, s, now, row(area, 0));
+    drawn.hits.add(chip, Hit::Stop);
     let mut top = 1;
     if h >= 8
         && let Some((line, st)) = banners(s, now).into_iter().next()
@@ -681,26 +764,33 @@ fn draw_compact(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn
         top = 2;
     }
     let footer_rows = u16::from(h >= 4);
-    let mut drawn = Drawn::default();
     if h >= 2 {
         let content = Rect::new(area.x, area.y + top, area.width, h - top - footer_rows);
         match s.tab.not_built() {
             None if s.board().is_some() => {
+                let name = if s.tab == Tab::Dashboard {
+                    "The Dashboard".to_string()
+                } else {
+                    format!("The {} tab", s.tab.names().0)
+                };
                 Paragraph::new(vec![
                     Line::styled(
-                        if s.tab == Tab::Dashboard {
-                            "The Dashboard needs at least 100 x 28.".to_string()
-                        } else {
-                            format!("The {} tab needs at least 100 x 28.", s.tab.names().0)
-                        },
+                        format!(
+                            "{name} needs at least {} x {} (this terminal: {} x {}).",
+                            FULL.0, FULL.1, area.width, area.height
+                        ),
                         th.bold(th.fg(theme::TEXT)),
                     ),
-                    Line::styled("6: the Console works at any size.", th.fg(theme::TEXT_2)),
+                    Line::styled(
+                        "6: the Console works at any size; Ctrl-\\ twice stops.",
+                        th.fg(theme::TEXT_2),
+                    ),
                 ])
                 .wrap(Wrap { trim: true })
                 .render(content, buf);
             }
             None => {
+                drawn.hits.add(content, Hit::Log);
                 let (rows, cur) = console_tab::draw(
                     buf,
                     content,
@@ -717,7 +807,7 @@ fn draw_compact(buf: &mut Buffer, s: &Screen, now: Instant, area: Rect) -> Drawn
         }
     }
     if footer_rows == 1 {
-        footer(buf, s, now, row(area, h - 1));
+        footer(buf, s, now, row(area, h - 1), &mut drawn.hits);
     }
     drawn
 }
@@ -806,15 +896,20 @@ fn chips(d: Option<&StateDoc>) -> Vec<Chip> {
 fn stop_text(s: &Screen, now: Instant) -> Option<(String, Style)> {
     let th = &s.theme;
     if let Some(n) = s.stop.note.as_ref().filter(|n| n.live(now)) {
+        // The stop's red as text is the lighter `--fault` (the darker
+        // `--estop` reads at 3.2:1 on the bar).
         let st = if n.alarm {
             th.alarm()
         } else {
-            th.bold(th.fg(theme::ESTOP))
+            th.bold(th.fg(theme::FAULT))
         };
         return Some((n.text.clone(), st));
     }
     if s.stop.armed_until.is_some_and(|u| now <= u) {
         return Some((ARMED_HINT.into(), th.bold(th.fg(theme::FAULT))));
+    }
+    if s.stop.chip_armed_until.is_some_and(|u| now <= u) {
+        return Some((CHIP_ARMED_HINT.into(), th.bold(th.fg(theme::FAULT))));
     }
     None
 }
@@ -829,7 +924,8 @@ struct Fit {
     name: bool,
 }
 
-fn top_bar(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) {
+/// The top bar; the STOP chip's cells.
+fn top_bar(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) -> Rect {
     let th = &s.theme;
     buf.set_style(r, th.bar());
     let doc = s.live_doc().or(s.model.doc.as_ref());
@@ -839,7 +935,7 @@ fn top_bar(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) {
         let up = m.devices.iter().filter(|d| d.link_failed.is_none()).count();
         (up, m.devices.len())
     });
-    let chip = stop_chip_text(&s.stop);
+    let chip = stop_chip_text(&s.stop, armed_by(&s.stop, now));
     let stop = stop_text(s, now);
     let build = |f: Fit| -> Vec<Span<'static>> {
         let mut v = vec![Span::styled(
@@ -972,6 +1068,7 @@ fn top_bar(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) {
     if let Some((t, st)) = stop {
         stop_text_at(buf, s, r, chip_r.x, r.x + left_w, &t, st);
     }
+    chip_r
 }
 
 /// The stop's text `t` right-aligned against the chip at `chip_x`, in the
@@ -995,11 +1092,19 @@ fn stop_text_at(buf: &mut Buffer, s: &Screen, r: Rect, chip_x: u16, from: u16, t
 
 /// The compact view's status line: the pill, the job, the heaters, and
 /// the STOP chip with the stop's text at the right.
-fn status_line(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) {
+fn status_line(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) -> Rect {
     let th = &s.theme;
     buf.set_style(r, th.bar());
     let (ptext, pf, pb) = pill(s);
-    let pill_text = format!(" {ptext} ");
+    let chip = if r.width < NARROW {
+        stop_chip_short(&s.stop, armed_by(&s.stop, now))
+    } else {
+        stop_chip_text(&s.stop, armed_by(&s.stop, now))
+    };
+    let chip_w = (chip.chars().count() as u16).min(r.width);
+    // The pill never runs under the chip: cut with "…" to the room left.
+    let room = r.width.saturating_sub(chip_w + 1) as usize;
+    let pill_text = crate::panel::fit(&format!(" {ptext} "), room);
     let pill_w = Line::from(pill_text.as_str()).width() as u16;
     let mut v = vec![Span::styled(pill_text, th.pill(pf, pb))];
     for c in chips(s.model.doc.as_ref()) {
@@ -1009,21 +1114,28 @@ fn status_line(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) {
         v.push(Span::styled(format!("{}{}", c.now, c.target), st));
     }
     Paragraph::new(Line::from(v)).render(r, buf);
-    let chip = stop_chip_text(&s.stop);
-    let chip_w = (chip.chars().count() as u16).min(r.width);
     let chip_r = Rect::new(r.right() - chip_w, r.y, chip_w, 1);
     Paragraph::new(Span::styled(chip, th.stop_chip())).render(chip_r, buf);
     // The stop's text over the heaters, never over the pill.
     if let Some((t, st)) = stop_text(s, now) {
         stop_text_at(buf, s, r, chip_r.x, r.x + pill_w, &t, st);
     }
+    chip_r
 }
 
-fn tab_strip(buf: &mut Buffer, s: &Screen, r: Rect) {
+fn tab_strip(buf: &mut Buffer, s: &Screen, r: Rect, hits: &mut Hits) {
     let th = &s.theme;
     let short = r.width < 100;
     let mut v = vec![Span::raw(" ")];
+    let mut x = r.x + 1;
     for t in Tab::ALL {
+        let (long, sh) = t.names();
+        let w = (format!(" {} ", t.key()).chars().count()
+            + if short { sh } else { long }.chars().count()
+            + 1) as u16;
+        let cut = w.min(r.right().saturating_sub(x));
+        hits.add(Rect::new(x, r.y, cut, 1), Hit::Tab(t));
+        x = x.saturating_add(w + u16::from(!short));
         let (long, sh) = t.names();
         let name = if short { sh } else { long };
         let on = t == s.tab;
@@ -1122,6 +1234,15 @@ fn banners(s: &Screen, now: Instant) -> Vec<(Line<'static>, Style)> {
             th.warn_banner(),
         ));
     }
+    if let Some(n) = &s.settings_note {
+        v.push((
+            Line::from(vec![
+                Span::styled(" settings: ", th.bold(th.warn_banner())),
+                Span::styled(n.clone(), th.warn_banner()),
+            ]),
+            th.warn_banner(),
+        ));
+    }
     v
 }
 
@@ -1200,6 +1321,9 @@ pub struct FKey {
     pub what: String,
     /// Enabled (a disabled key is dimmed; its reason is in its panel).
     pub on: bool,
+    /// The key a click on it presses (`None`: a click does nothing): only
+    /// keys that change the view, never a machine key or an answer.
+    pub press: Option<TermEvent>,
 }
 
 fn fk(k: &str, w: &str) -> FKey {
@@ -1207,6 +1331,15 @@ fn fk(k: &str, w: &str) -> FKey {
         key: k.into(),
         what: w.into(),
         on: true,
+        press: None,
+    }
+}
+
+/// A footer key a click presses (`press`).
+fn fkp(k: &str, w: &str, press: TermEvent) -> FKey {
+    FKey {
+        press: Some(press),
+        ..fk(k, w)
     }
 }
 
@@ -1214,8 +1347,8 @@ fn fk(k: &str, w: &str) -> FKey {
 /// terminal large enough).
 pub fn dash_live(s: &Screen, term: (u16, u16)) -> bool {
     s.board().is_some()
-        && term.0 >= dashboard::TWO.0
-        && term.1 >= dashboard::TWO.1
+        && term.0 >= dashboard::ONE.0
+        && term.1 >= dashboard::ONE.1
         && !s.line_open
         && !s.help
 }
@@ -1225,6 +1358,7 @@ pub fn dash_live(s: &Screen, term: (u16, u16)) -> bool {
 /// first: it is the only dispatch of a panel's keys.
 pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
     let mut v = Vec::new();
+    let esc = TermEvent::Key(Key::Esc);
     let busy = s.model.busy.is_some();
     if let Some(q) = &s.question {
         v.push(fk("y", &q.yes));
@@ -1235,27 +1369,27 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
             (FieldKind::Form { .. }, _) => {
                 v.push(fk("Enter", "run"));
                 v.push(fk("↑↓", "parameter"));
-                v.push(fk("Esc", "leave it"));
+                v.push(fkp("Esc", "leave it", esc));
             }
             (_, FieldUse::Search) => {
                 v.push(fk("Enter", "keep"));
-                v.push(fk("Esc", "clear"));
+                v.push(fkp("Esc", "clear", esc));
             }
             (_, FieldUse::Upload) => {
                 v.push(fk("Enter", "upload"));
-                v.push(fk("Esc", "leave it"));
+                v.push(fkp("Esc", "leave it", esc));
             }
             _ => {
                 v.push(fk("Enter", "set"));
-                v.push(fk("Esc", "leave it"));
+                v.push(fkp("Esc", "leave it", esc));
             }
         }
     } else if s.help {
-        v.push(fk("any key", "close"));
+        v.push(fkp("any key", "close", esc));
     } else if s.popup.is_some() {
         v.push(fk("↑↓", "choose"));
         v.push(fk("Tab/Enter", "insert"));
-        v.push(fk("Esc", "close"));
+        v.push(fkp("Esc", "close", esc));
     } else if s.line_open && s.tab != Tab::Console {
         if busy {
             v.push(fk("Ctrl-C", "abort the line"));
@@ -1265,7 +1399,7 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
         }
         v.push(fk("Tab", "complete"));
         v.push(fk("↑↓", "history"));
-        v.push(fk("Esc", "close the line"));
+        v.push(fkp("Esc", "close the line", esc));
         v.push(fk("Alt-1..7", "tabs"));
     } else {
         match (s.tab, s.line_focus, busy) {
@@ -1281,11 +1415,11 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
                 v.push(fk("↑↓", "history"));
                 v.push(fk("Ctrl-R", "search"));
                 v.push(fk("PgUp/PgDn", "scroll"));
-                v.push(fk("Esc", "leave the line"));
+                v.push(fkp("Esc", "leave the line", esc));
                 v.push(fk("Alt-1..7", "tabs"));
             }
             (Tab::Console, false, _) => {
-                v.push(fk("Enter", "console line"));
+                v.push(fkp("Enter", "console line", TermEvent::Key(Key::Enter)));
                 v.push(fk("1-7", "tabs"));
                 v.push(fk("PgUp/PgDn", "scroll"));
                 v.push(fk("q", "quit"));
@@ -1301,6 +1435,7 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
                             key: h.shown.clone(),
                             what: h.label.clone(),
                             on: h.enabled.is_ok(),
+                            press: None,
                         });
                     }
                 }
@@ -1308,19 +1443,19 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
                     v.push(fk("Ctrl-C", "abort the line"));
                 }
                 if b.is_some_and(|b| b.zoom) {
-                    v.push(fk("Esc", "back"));
+                    v.push(fkp("Esc", "back", esc));
                 } else {
-                    v.push(fk("Tab", "next panel"));
-                    v.push(fk("z", "zoom"));
+                    v.push(fkp("Tab", "next panel", TermEvent::Key(Key::Tab)));
+                    v.push(fkp("z", "zoom", TermEvent::Key(Key::Char('z'))));
                 }
-                v.push(fk(":", "command"));
+                v.push(fkp(":", "command", TermEvent::Key(Key::Char(':'))));
                 v.push(fk("1-7", "tabs"));
-                v.push(fk("?", "keys"));
+                v.push(fkp("?", "keys", TermEvent::Key(Key::Char('?'))));
                 v.push(fk("q", "quit"));
             }
             _ => {
-                v.push(fk(":", "command"));
-                v.push(fk("6", "console"));
+                v.push(fkp(":", "command", TermEvent::Key(Key::Char(':'))));
+                v.push(fkp("6", "console", TermEvent::Key(Key::Char('6'))));
                 v.push(fk("1-7", "tabs"));
                 v.push(fk("q", "quit"));
             }
@@ -1344,7 +1479,7 @@ pub fn keys(s: &Screen, now: Instant, term: (u16, u16)) -> Vec<FKey> {
     v
 }
 
-fn footer(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) {
+fn footer(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect, hits: &mut Hits) {
     let th = &s.theme;
     buf.set_style(r, th.base());
     let span = |k: &FKey| {
@@ -1396,8 +1531,19 @@ fn footer(buf: &mut Buffer, s: &Screen, now: Instant, r: Rect) {
         v.push(Span::styled(n, th.fg(theme::WARN)));
         v.push(Span::raw(" ".repeat(pad + 1)));
     }
+    let mut x = r.x + Line::from(v.clone()).width() as u16;
     for k in ks.iter().chain(stop.as_ref()) {
-        v.extend(span(k));
+        let sp = span(k);
+        let w = Line::from(sp.clone()).width() as u16;
+        // The key and its label, without the two spaces after it.
+        let cells = Rect::new(x, r.y, w.saturating_sub(2), 1).intersection(r);
+        match (&k.press, k.on) {
+            (Some(e), true) => hits.add(cells, Hit::Key(k.key.clone(), *e)),
+            (_, false) => hits.add(cells, Hit::Off(k.key.clone())),
+            (None, true) => {}
+        }
+        x = x.saturating_add(w);
+        v.extend(sp);
     }
     Paragraph::new(Line::from(v)).render(r, buf);
 }

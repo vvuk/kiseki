@@ -47,7 +47,7 @@ fn app_on(
 ) -> (Tui, Clock) {
     let clock = kiseki_time::World::new(1);
     let now = clock.now();
-    let mut s = dump::dash(f, dump::fixture_dir(), Theme { colour: true }, now).unwrap();
+    let mut s = dump::dash(f, dump::fixture_dir(), Theme::dark(), now).unwrap();
     let m = model(f, edit);
     s.model.doc = Some(m.state_doc(0.0));
     s.objs = Some(m);

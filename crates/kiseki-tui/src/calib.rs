@@ -423,25 +423,10 @@ impl Grid {
     }
 }
 
-/// The ramp colour at `t` (0 to 1): the five `ramp` tokens interpolated.
+/// The ramp colour at `t` (0 to 1) of the dark scheme: the five `ramp`
+/// tokens interpolated ([`Theme::ramp`] for a theme's).
 pub fn ramp(t: f64) -> Color {
-    let r = [
-        theme::RAMP_0,
-        theme::RAMP_1,
-        theme::RAMP_2,
-        theme::RAMP_3,
-        theme::RAMP_4,
-    ];
-    let t = if t.is_finite() {
-        t.clamp(0.0, 1.0)
-    } else {
-        0.5
-    } * 4.0;
-    let i = (t.floor() as usize).min(3);
-    let f = t - i as f64;
-    let (a, b) = (r[i].rgb, r[i + 1].rgb);
-    let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * f).round() as u8;
-    Color::Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+    Theme::dark().ramp(t)
 }
 
 /// The shade of `t` without colour (one sample per cell): four visible
@@ -479,7 +464,7 @@ pub fn heat(
     };
     let cw = (mw / g.nx).max(1);
     // Pixels down: half rows in colour, rows without.
-    let per = if th.colour { 2 } else { 1 };
+    let per = if th.colour && !th.ascii { 2 } else { 1 };
     let h = area.height as usize * per;
     let mh = if h >= g.ny {
         g.ny * (h / g.ny).clamp(1, cw.max(1) * per / 2 + usize::from(per == 1))
@@ -492,8 +477,8 @@ pub fn heat(
         (i, g.ny - 1 - jt)
     };
     let colour_of = |s: (usize, usize)| match g.at(s.0, s.1) {
-        Some(v) => ramp(g.t(v)),
-        None => theme::FAULT.color(),
+        Some(v) => th.ramp(g.t(v)),
+        None => th.c(theme::FAULT),
     };
     let rows = mh.div_ceil(per);
     for r in 0..rows.min(area.height as usize) {
@@ -501,7 +486,14 @@ pub fn heat(
             let Some(cell) = buf.cell_mut((area.x + px as u16, area.y + r as u16)) else {
                 continue;
             };
-            if th.colour {
+            if th.colour && per == 1 {
+                // ASCII in colour: one sample per cell, its colour the
+                // cell's background (no half block to split it).
+                let s = sample(px, r);
+                let st = Style::new().bg(colour_of(s));
+                cell.set_symbol(if g.at(s.0, s.1).is_some() { " " } else { "x" })
+                    .set_style(st);
+            } else if th.colour {
                 let up = sample(px, r * 2);
                 let st = if r * 2 + 1 < mh {
                     Style::new()
@@ -535,10 +527,10 @@ pub fn heat(
         let rows_drawn = rows.min(area.height as usize).max(1);
         let y = (mid(mh, g.ny, jt) / per).min(rows_drawn - 1);
         if let Some(cell) = buf.cell_mut((area.x + x as u16, area.y + y as u16)) {
-            let bg = g.at(ci, cj).map_or(theme::FAULT.color(), |v| ramp(g.t(v)));
+            let bg = g.at(ci, cj).map_or(th.c(theme::FAULT), |v| th.ramp(g.t(v)));
             let st = if th.colour {
                 Style::new()
-                    .fg(theme::BG.color())
+                    .fg(th.c(theme::BG))
                     .bg(bg)
                     .add_modifier(Modifier::BOLD)
             } else {
@@ -876,7 +868,7 @@ impl Panel for MeshPanel {
             for k in 0..n {
                 let t = k as f64 / (n - 1) as f64;
                 l.spans.push(if th.colour {
-                    Span::styled("█", Style::new().fg(ramp(t)))
+                    Span::styled("█", Style::new().fg(th.ramp(t)))
                 } else {
                     Span::raw(shade(t))
                 });

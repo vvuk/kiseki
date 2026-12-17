@@ -650,10 +650,12 @@ pub fn chart(
                 .data(&t.pts),
         );
     }
-    for t in traces.iter().filter(|t| !t.dotted) {
+    let lines: Vec<&Trace> = traces.iter().filter(|t| !t.dotted).collect();
+    let marks = th.line_markers(&lines.iter().map(|t| t.tok).collect::<Vec<_>>());
+    for (t, m) in lines.into_iter().zip(marks) {
         sets.push(
             Dataset::default()
-                .marker(Marker::Braille)
+                .marker(m)
                 .graph_type(GraphType::Line)
                 .style(th.fg(t.tok))
                 .data(&t.pts),

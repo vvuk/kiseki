@@ -35,7 +35,7 @@ use std::time::Duration;
 /// A token as a colour for the canvas and the chart (none without
 /// colour).
 fn col(th: &Theme, t: Token) -> Color {
-    if th.colour { t.color() } else { Color::Reset }
+    if th.colour { th.c(t) } else { Color::Reset }
 }
 
 /// The reasons for the panels from `cx` (the rules of `controls.ts`).
@@ -466,10 +466,11 @@ impl TempsPanel {
                     .data(g),
             );
         }
-        for (tok, t, _) in &data {
+        let marks = th.line_markers(&data.iter().map(|(tok, _, _)| *tok).collect::<Vec<_>>());
+        for ((tok, t, _), m) in data.iter().zip(marks) {
             sets.push(
                 Dataset::default()
-                    .marker(Marker::Braille)
+                    .marker(m)
                     .graph_type(GraphType::Line)
                     .style(th.fg(*tok))
                     .data(t),
@@ -645,8 +646,8 @@ impl Panel for TempsPanel {
                 v.push(Line::raw(""));
                 v.push(Line::styled(
                     "History: what ks-tui has seen since it started, one sample a second, \
-                     30 minutes kept (the daemon serves none: K-892). Presets come with the \
-                     settings file (stage 5; K-891 on the daemon).",
+                     30 minutes kept (the daemon serves none: K-892). No presets yet (K-891 \
+                     on the daemon).",
                     th.dim(),
                 ));
                 Paragraph::new(v)
@@ -872,8 +873,8 @@ impl Panel for ToolheadPanel {
                 }
             }
             v.push(Line::styled(
-                "Per-axis home, the endstops and extrude come with the Machine and Tune \
-                 tabs (stage 2); whether the motors are enabled is not served (K-896).",
+                "Per-axis home, the endstops and extrude are on the Machine and Tune \
+                 tabs; whether the motors are enabled is not served (K-896).",
                 th.dim(),
             ));
         }

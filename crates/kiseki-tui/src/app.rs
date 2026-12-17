@@ -12,6 +12,7 @@ use crate::dashboard::{self, Press};
 use crate::field::{FieldStep, FieldUse};
 use crate::held::{Held, RUN};
 use crate::input::ToMain;
+use crate::mouse::{ChipSpot, Hit, Hits, LastClick, Mouse, MouseKind};
 use crate::oper::OpEnd;
 use crate::panel::{Effect, KeyId, PanelId, Plate, Req, UploadView};
 use crate::panels::job_key;
@@ -130,6 +131,14 @@ pub struct App<B: Backend> {
     pub feed_connector: crate::feed::Connector,
     /// The feed's thread, from the first time the Monitor tab is shown.
     feed: Option<crate::feed::Feed>,
+    /// What each cell of the last drawn frame was (a click is resolved
+    /// against it).
+    hits: Hits,
+    /// The STOP chip's cells, published after each draw for the input
+    /// thread.
+    chip: Arc<ChipSpot>,
+    /// The last click (a double click zooms).
+    last_click: LastClick,
 }
 
 /// Records taken from the feed per poll at most (the feed thread takes
@@ -178,7 +187,21 @@ impl<B: Backend> App<B> {
             feed_timing: crate::feed::Timing::default(),
             feed_connector: crate::feed::tcp(),
             feed: None,
+            hits: Hits::default(),
+            chip: ChipSpot::new(),
+            last_click: LastClick::default(),
         }
+    }
+
+    /// The STOP chip's cells go to `spot` after each draw (the input
+    /// thread's).
+    pub fn share_chip(&mut self, spot: Arc<ChipSpot>) {
+        self.chip = spot;
+    }
+
+    /// The targets of the last drawn frame.
+    pub fn hits(&self) -> &Hits {
+        &self.hits
     }
 
     /// Where the Monitor tab's feed is (`None`: no monitor configured).
@@ -276,6 +299,8 @@ impl<B: Backend> App<B> {
             }
         });
         self.view_h = d.log_rows.max(1);
+        self.chip.set(d.hits.stop());
+        self.hits = d.hits;
         let total = log_height(&self.screen.model, self.width());
         self.screen.model.scroll = self
             .screen
@@ -406,7 +431,7 @@ impl<B: Backend> App<B> {
     /// Tests: the stop line says a stop was sent at `at`.
     #[cfg(test)]
     pub(crate) fn stop_sent(&mut self, at: Instant) {
-        self.stop_note(StopNote::Sent { at });
+        self.stop_note(StopNote::Sent { at }, Via::Keys);
     }
 
     /// Tests: `call` through the gate as `panel`'s key `origin` at `at`.
@@ -513,16 +538,24 @@ impl<B: Backend> App<B> {
     /// What the stop did. One outcome is shown at a time, the newest:
     /// a note (sent, answered, no answer) takes the place of an alarm (NOT
     /// sent, refused) and the other way round.
-    fn stop_note(&mut self, n: StopNote) {
+    /// `via`: the keys' chain or the chip's (their armed hints are their
+    /// own; a stop's log line says which sent it).
+    fn stop_note(&mut self, n: StopNote, via: Via) {
         let now = self.clock.now();
         let s = &mut self.screen.stop;
         let until = Some(now + NOTE_FOR);
         match n {
             StopNote::Armed { until } => {
-                s.armed_until = Some(until);
+                match via {
+                    Via::Keys => s.armed_until = Some(until),
+                    Via::Chip => s.chip_armed_until = Some(until),
+                }
                 s.note = None;
             }
-            StopNote::Disarmed => s.armed_until = None,
+            StopNote::Disarmed => match via {
+                Via::Keys => s.armed_until = None,
+                Via::Chip => s.chip_armed_until = None,
+            },
             StopNote::Sent { at } => {
                 // A sent stop withdraws every open question and makes the
                 // open field stale.
@@ -534,6 +567,7 @@ impl<B: Backend> App<B> {
                 // The hint is for the first press; a further press in the
                 // chain stops again, which the note says.
                 s.armed_until = None;
+                s.chip_armed_until = None;
                 s.alarm = None;
                 let stamp = shell::stamp(&self.screen, at);
                 self.screen.stop.note = Some(Note {
@@ -541,11 +575,11 @@ impl<B: Backend> App<B> {
                     alarm: false,
                     until: None,
                 });
-                self.say(
-                    Kind::Event(kiseki_api::Level::Error),
-                    None,
-                    "STOP sent (Ctrl-\\ twice)",
-                );
+                let how = match via {
+                    Via::Chip => "STOP sent (the STOP chip clicked twice)",
+                    Via::Keys => "STOP sent (Ctrl-\\ twice)",
+                };
+                self.say(Kind::Event(kiseki_api::Level::Error), None, how);
             }
             StopNote::Answered(r) => {
                 let t = if r.halted {
@@ -596,6 +630,7 @@ impl<B: Backend> App<B> {
             }
             StopNote::NotSent { why } => {
                 s.armed_until = None;
+                s.chip_armed_until = None;
                 let t = format!("STOP NOT SENT: {why}");
                 s.note = None;
                 s.alarm = Some(Note {
@@ -603,7 +638,10 @@ impl<B: Backend> App<B> {
                     alarm: true,
                     until,
                 });
-                self.say_not_sent(t);
+                self.say_not_sent(match via {
+                    Via::Keys => t,
+                    Via::Chip => format!("STOP NOT SENT (the STOP chip clicked twice): {why}"),
+                });
             }
             StopNote::LineUp => s.link = true,
             // Said by the stop line when it was up, and once per new reason
@@ -737,6 +775,87 @@ impl<B: Backend> App<B> {
             TermEvent::Resize | TermEvent::BackTab => {}
         }
         None
+    }
+
+    /// A mouse event read at `at` (the mouse is on; tests drive it
+    /// directly). It is resolved against the frame the user saw (the last
+    /// drawn) and dropped when the target at that cell has changed since.
+    /// A click never answers a question (it withdraws it), never presses a
+    /// panel's machine key, and acts on a footer key only through the
+    /// key's own path ([`App::handle`]).
+    pub(crate) fn mouse(&mut self, m: Mouse, at: Instant) -> Option<Input> {
+        if matches!(m.kind, MouseKind::Up | MouseKind::Drag) {
+            return None;
+        }
+        let then = self.hits.at(m.x, m.y).cloned();
+        let now_hit = {
+            let (w, h) = self.term_size();
+            let mut b = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, w, h));
+            shell::draw(&mut b, &self.screen, self.clock.now())
+                .hits
+                .at(m.x, m.y)
+                .cloned()
+        };
+        if m.kind == MouseKind::Down && self.screen.question.is_some() {
+            // Never an answer: the question goes, nothing acts.
+            self.withdraw("a click is not an answer; nothing sent");
+            return None;
+        }
+        if then != now_hit {
+            if m.kind == MouseKind::Down && then.is_some() {
+                self.screen.flash =
+                    Some("click dropped: what was under the pointer changed".into());
+            }
+            return None;
+        }
+        let hit = then?;
+        if matches!(m.kind, MouseKind::WheelUp | MouseKind::WheelDown) {
+            if hit == Hit::Log {
+                let sm = &mut self.screen.model;
+                if m.kind == MouseKind::WheelUp {
+                    sm.scroll += crate::mouse::WHEEL_LINES;
+                } else {
+                    sm.scroll = sm.scroll.saturating_sub(crate::mouse::WHEEL_LINES);
+                }
+            }
+            return None;
+        }
+        let double = self.last_click.double(&hit, at);
+        match hit {
+            // The input thread acts on the chip; a control drawn disabled
+            // does nothing; the log takes no click.
+            Hit::Stop | Hit::Log => None,
+            Hit::Off(k) => {
+                self.screen.flash = Some(format!("{k} is off: a click does nothing"));
+                None
+            }
+            // As Alt-N, the tab key that works from every mode.
+            Hit::Tab(t) => {
+                let c = char::from_digit(t.key() as u32, 10)?;
+                self.handle(TermEvent::Key(Key::Alt(c)), at)
+            }
+            Hit::Panel(tab, id) | Hit::Strip(tab, id) => {
+                // Only while no field, line or question has the keyboard.
+                if tab != self.screen.tab || self.mode() != Mode::None {
+                    return None;
+                }
+                let focused = self
+                    .screen
+                    .board()
+                    .and_then(|b| b.focused())
+                    .is_some_and(|p| p.id() == id);
+                if !focused && let Some(b) = self.screen.board_mut() {
+                    b.focus_on(id);
+                    b.zoom = false;
+                }
+                if double {
+                    return self.handle(TermEvent::Key(Key::Char('z')), at);
+                }
+                None
+            }
+            Hit::Key(_, e) => self.handle(e, at),
+            Hit::Overlay => self.handle(TermEvent::Key(Key::Esc), at),
+        }
     }
 
     /// A key read at `at`. Two rules come first, in this one place, before
@@ -2079,9 +2198,11 @@ impl<B: Backend> App<B> {
             && let Some(m) = self.inbox.next()
         {
             match m {
-                ToMain::Stop(n) => self.stop_note(n),
+                ToMain::Stop(n) => self.stop_note(n, Via::Keys),
+                ToMain::Chip(n) => self.stop_note(n, Via::Chip),
                 ToMain::Term(e, at) => got = self.handle(e, at),
                 ToMain::Paste(p, _) => self.paste(&p),
+                ToMain::Mouse(m, at) => got = self.mouse(m, at),
                 ToMain::Ended(why) => {
                     // No key and no stop works any more: leave (the
                     // caller restores the terminal and says why).
@@ -2123,6 +2244,17 @@ impl<B: Backend> App<B> {
             b.sync(&cx);
         }
     }
+}
+
+/// Which chain a stop note comes from: the keys' (Ctrl-\\ twice; also
+/// every answer, which the stop line gives for either) or the STOP chip's
+/// (two clicks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// Ctrl-\\ pressed twice (and the stop line's answers).
+    Keys,
+    /// The STOP chip clicked twice.
+    Chip,
 }
 
 /// The methods the app sends by itself ([`App::fetch`]): reads only.
@@ -2225,7 +2357,7 @@ impl RealApp {
     /// The alternate screen, raw mode and bracketed paste on, the history
     /// loaded.
     pub fn open(inbox: Box<dyn Inbox>, screen: Screen) -> kiseki_cli::client::Res<RealApp> {
-        use ratatui::crossterm::{event::EnableBracketedPaste, execute, terminal};
+        use ratatui::crossterm::terminal;
         panic_hook();
         let sig = term::signal_flag();
         let hist = editor::history_path();
@@ -2236,7 +2368,7 @@ impl RealApp {
         // it for the main thread only.
         terminal::enable_raw_mode().map_err(fail)?;
         let mut out = std::io::stdout();
-        if let Err(e) = execute!(out, terminal::EnterAlternateScreen, EnableBracketedPaste) {
+        if let Err(e) = enter(&mut out, screen.mouse) {
             restore();
             return Err(fail(e));
         }
@@ -2256,14 +2388,42 @@ impl RealApp {
     }
 }
 
-/// Put the terminal back: bracketed paste off, raw mode off, the main
-/// screen, the cursor shown.
+/// Take the terminal: the alternate screen, bracketed paste, and the
+/// mouse unless `mouse` is off (`--no-mouse`): button presses, drags and
+/// the wheel. Shift + drag stays the terminal's own selection in most
+/// terminals.
+pub fn enter(out: &mut impl std::io::Write, mouse: bool) -> std::io::Result<()> {
+    use ratatui::crossterm::{event, execute, terminal};
+    execute!(
+        out,
+        terminal::EnterAlternateScreen,
+        event::EnableBracketedPaste
+    )?;
+    if mouse {
+        execute!(out, event::EnableMouseCapture)?;
+    }
+    Ok(())
+}
+
+/// Put the terminal back: mouse reporting off, bracketed paste off, raw
+/// mode off, the main screen, the cursor shown.
 pub fn restore() {
-    let _ = ratatui::crossterm::execute!(
-        std::io::stdout(),
-        ratatui::crossterm::event::DisableBracketedPaste
+    restore_to(&mut std::io::stdout(), || {
+        let _ = ratatui::crossterm::terminal::disable_raw_mode();
+    });
+}
+
+/// [`restore`] writing to `out`, with `raw_off` turning raw mode off
+/// (after the mouse and the paste, before the main screen comes back).
+pub fn restore_to(out: &mut impl std::io::Write, raw_off: impl FnOnce()) {
+    use ratatui::crossterm::{cursor, event, execute, terminal};
+    let _ = execute!(
+        out,
+        event::DisableMouseCapture,
+        event::DisableBracketedPaste
     );
-    term::restore_terminal();
+    raw_off();
+    let _ = execute!(out, terminal::LeaveAlternateScreen, cursor::Show);
 }
 
 /// A panic's report while the terminal is the TUI's, kept to be printed
