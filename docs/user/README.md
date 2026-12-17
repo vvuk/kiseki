@@ -1,59 +1,64 @@
 # Kiseki user guide
 
-This guide explains how to set up and run Kiseki: install a release (or
-build from source), try a simulated printer, describe your printer, put
-firmware on its boards and print. [Getting started](01-getting-started.md)
-walks through all of it in short steps.
+Kiseki is control software for 3D printers. A host program on a small
+Linux computer reads G-code and plans every move. Firmware on the
+printer's controller boards carries the moves out. This guide explains
+how to install Kiseki, describe your printer to it, put the firmware on
+your boards, and print.
 
-**Kiseki is early, and meant for testers.** A whole printer runs on the
-simulator. On real hardware two printers have printed: an Ender 3 printed
-simple test files, and a Sovol Zero has printed several objects. Read
-[Safety and limits](02-safety-and-limits.md) before you connect motors or
-heaters, and see [Hardware status](11-hardware-status.md) for exactly
-what has run.
+You can try all of it without a printer. Kiseki includes a simulator
+that runs a complete printer on your computer, and
+[Getting started](01-getting-started.md) begins there.
+
+Kiseki is young. Two printers print with it, and some features have not
+yet been used on a real machine.
+[Hardware status](14-hardware-status.md) says which. Read
+[Safety and limits](02-safety-and-limits.md) before you connect motors
+or heaters.
 
 ## Chapters
 
-**Start here**
+**Starting out**
 
-| # | chapter | what it covers |
+| | chapter | what it covers |
 |---|---|---|
-| 1 | [Getting started](01-getting-started.md) | installing a release, a first session on the simulator, a real printer step by step, building from source, the data directory |
-| 2 | [Safety and limits](02-safety-and-limits.md) | what the firmware protects against and what it does not |
+| 1 | [Getting started](01-getting-started.md) | installing a release, a first session on the simulator, setting up a real printer |
+| 2 | [Safety and limits](02-safety-and-limits.md) | what the firmware protects against, and what it does not |
 
 **Setting up a printer**
 
-| # | chapter | what it covers |
+| | chapter | what it covers |
 |---|---|---|
 | 3 | [Printer configuration](03-printer-configuration.md) | the config file, with a worked example |
-| 4 | [Building firmware](04-building-firmware.md) | `ks-fw` (`cargo fw` in a checkout) and the firmware options |
-| 5 | [Flashing](05-flashing.md) | writing firmware to a board, building images on another machine, installing Katapult, troubleshooting |
+| 4 | [Building firmware](04-building-firmware.md) | making a firmware image for each board |
+| 5 | [Flashing](05-flashing.md) | writing an image to a board |
 
 **Using the printer**
 
-| # | chapter | what it covers |
+| | chapter | what it covers |
 |---|---|---|
-| 6 | [Running Kiseki](06-running-kiseki.md) | `ks-printer`, `ks`, the console, printing, homing, calibration, the web pages |
-| 7 | [Other commands](07-other-commands.md) | one-shot commands and the monitor |
-| 8 | [Supported G-code](08-supported-gcode.md) | every command Kiseki accepts, and what happens to the rest |
-| 9 | [Macros](09-macros.md) | your own G-code commands |
+| 6 | [Running Kiseki](06-running-kiseki.md) | the daemon, the `ks` command, the console, printing, homing |
+| 7 | [The web interface](07-web-interface.md) | the pages the daemon serves to a browser |
+| 8 | [The terminal interface](08-terminal-interface.md) | `ks-tui`, the full-screen front end for a terminal |
+| 9 | [Calibration](09-calibration.md) | Z tilt, bed mesh, the eddy probe, resonances |
+| 10 | [Other commands](10-other-commands.md) | running a file without the daemon, the monitor |
 
 **Reference**
 
-| # | chapter | what it covers |
+| | chapter | what it covers |
 |---|---|---|
-| 10 | [Talking to a device](10-talking-to-a-device.md) | `ks-device`, the board-level debug tool |
-| 11 | [Hardware status](11-hardware-status.md) | what has run on real hardware |
-| 12 | [Compared with Klipper](12-compared-with-klipper.md) | how Kiseki differs in design and implementation |
-| 13 | [Fluidd and Mainsail](13-moonraker-shim.md) | `ks-moonraker`, a Moonraker-compatible API for the Klipper front ends |
+| 11 | [Supported G-code](11-supported-gcode.md) | every command Kiseki accepts |
+| 12 | [Macros](12-macros.md) | writing your own G-code commands |
+| 13 | [Talking to a device](13-talking-to-a-device.md) | `ks-device`, the tool for one board |
+| 14 | [Hardware status](14-hardware-status.md) | which boards and features have run on real printers |
+| 15 | [Compared with Klipper](15-compared-with-klipper.md) | how Kiseki's design differs |
+| 16 | [Fluidd and Mainsail](16-moonraker-shim.md) | using the Klipper web front ends with Kiseki |
 
-To learn how Kiseki works inside, read the
-[developer guide](../dev/README.md).
+The [developer guide](../dev/README.md) explains how Kiseki works
+inside.
 
-## HTML version
+## Reading this guide as a web site
 
-```sh
-docs/build-html.sh          # writes docs/_site/; open docs/_site/index.html
-```
-
-See [`docs/tools/README.md`](../tools/README.md).
+The guide is plain Markdown. `docs/build-html.sh` turns it into a static
+site in `docs/_site/`, with navigation and rendered diagrams
+([`docs/tools/README.md`](../tools/README.md)).

@@ -27,7 +27,7 @@ execute per-motor polynomial segments, pin schedules and sensors over a
 transport-abstract protocol (USB, CAN). Everything runs end to end on the
 simulator in deterministic virtual time.
 
-What runs on which hardware: `docs/user/11-hardware-status.md` and
+What runs on which hardware: `docs/user/14-hardware-status.md` and
 `docs/dev/12-status.md`. A hardware claim counts as tested only when its
 hwtest issue says it ran. Hardware target order: Ender 3 (SKR Mini E3
 V3.0), Voron Trident (Manta M8P V2.0 + EBB36), Sovol Zero; the Octopus
@@ -83,6 +83,7 @@ open questions) and `docs/dev/README.md` (how the internals work; chapter
 |---|---|
 | `docs/overview.md` | goals, host/firmware split, timing domains, glossary |
 | `docs/development.md` | checks in detail, slow tests, lints, CLI messages, cross-build, deploy |
+| `docs/writing.md` | house style for every document; the status chapters' four words |
 | `docs/user/` | user guide: building, flashing, config, programs, G-code, safety, hardware status |
 | `docs/protocol.md` | wire protocol as implemented |
 | `docs/motion.md` | segment format, fixed point, limits, error bounds, step output |
@@ -136,6 +137,11 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
 - Licence MPL-2.0. No personal names or emails in files.
 - **The code is the truth.** If a doc disagrees with code, fix the doc or
   open an issue.
+- **Docs describe the system as it is**, in the style of
+  `docs/writing.md`: no issue numbers, slice names, dates or test
+  evidence in a manual (history is the issue's job). In the status
+  chapters a feature has one row; change the row, never append an
+  account of the work.
 - **Decisions.** `docs/decisions.md` holds only what constrains future
   work: user decisions on direction, safety or architecture (with their
   date), standing rules, the `unsafe` register, open questions. Your own

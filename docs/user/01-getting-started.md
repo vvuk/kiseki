@@ -65,12 +65,12 @@ the repository root ([Building from source](#building-from-source)).
 
 | program | what it does | chapter |
 |---|---|---|
-| `ks-printer` | Runs the printer described by a config, on real devices or, with `--sim`, on simulated ones. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md) |
-| `ks` | Talks to a running `ks-printer`: status, G-code, files, prints, calibration, an interactive console, and `ks monitor`, the live statistics of a running printer. | [Running Kiseki](06-running-kiseki.md), [Other commands](07-other-commands.md#telemetry-and-the-monitor) |
+| `ks-printer` | Runs the printer described by a config, on real devices or, with `--sim`, on simulated ones. | [Running Kiseki](06-running-kiseki.md), [Other commands](10-other-commands.md) |
+| `ks` | Talks to a running `ks-printer`: status, G-code, files, prints, calibration, an interactive console, and `ks monitor`, the live statistics of a running printer. | [Running Kiseki](06-running-kiseki.md), [Other commands](10-other-commands.md#telemetry-and-the-monitor) |
 | `ks-tui` | The full-screen terminal front end of a running `ks-printer` (`ks tui` starts it), with Ctrl-\ twice as the emergency stop. | [Running Kiseki](06-running-kiseki.md#the-tui) |
 | `ks-fw` | Builds and flashes firmware (`cargo fw` in a checkout). | [Building firmware](04-building-firmware.md), [Flashing](05-flashing.md) |
-| `ks-device` | Debug tool that talks to one board without a printer config. | [Talking to a device](10-talking-to-a-device.md) |
-| `ks-moonraker` | A Moonraker-compatible API for the Klipper web front ends. | [Fluidd and Mainsail](13-moonraker-shim.md) |
+| `ks-device` | Debug tool that talks to one board without a printer config. | [Talking to a device](13-talking-to-a-device.md) |
+| `ks-moonraker` | A Moonraker-compatible API for the Klipper web front ends. | [Fluidd and Mainsail](16-moonraker-shim.md) |
 
 Every program starts with `ks`; the crates keep their `kiseki-` names
 (`-p kiseki-cli` builds `ks`), and the systemd unit is `kiseki.service`.
@@ -147,13 +147,13 @@ ks-printer run --config ~/kiseki/configs/printers/ender3-skr-mini-test-fixture.k
 ```
 
 From here: [Running Kiseki](06-running-kiseki.md) explains the daemon,
-`ks` and the web pages, and [Other commands](07-other-commands.md) the
+`ks` and the web pages, and [Other commands](10-other-commands.md) the
 one-shot commands.
 
 ## Setting up a real printer
 
 **Read [Safety and limits](02-safety-and-limits.md) before you connect a
-real motor or heater.** [Hardware status](11-hardware-status.md) says
+real motor or heater.** [Hardware status](14-hardware-status.md) says
 which boards and features have run on real hardware.
 
 What you may need besides the release, depending on the printer:

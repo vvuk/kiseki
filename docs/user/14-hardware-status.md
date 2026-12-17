@@ -1,0 +1,120 @@
+# 14. Hardware status
+
+Kiseki is young, and not every part of it has been used on a real
+printer. This chapter says which parts have. Read it before you choose a
+board, and before you rely on a feature that you cannot easily watch.
+
+Everything this guide describes is built and runs on the simulator. Here,
+*tested* means that it has also run on a real printer or board, and
+*not tested* means that it has not yet.
+
+## Printers
+
+Two printers print with Kiseki.
+
+| printer | boards | config |
+|---|---|---|
+| Sovol Zero | its own main board on USB; its toolhead board on CAN, through the main board | `configs/printers/sovol-zero.kdl` |
+| Ender 3 | BTT SKR Mini E3 V3.0 and BTT Eddy USB, both on USB | `configs/printers/ender3-skr-mini-eddy.kdl` |
+
+The Sovol Zero has printed a number of objects. The Ender 3 has printed
+simple test objects. Both home Z with an eddy probe.
+
+## Boards
+
+| board | chip | state |
+|---|---|---|
+| BTT SKR Mini E3 V3.0 | STM32G0B1 | tested |
+| BTT Eddy USB | RP2040 | tested |
+| Sovol Zero main board | STM32H750 | tested |
+| Sovol Zero toolhead | STM32F103 | tested |
+| BTT EBB36 CAN V1.2 | STM32G0B1 | not tested |
+| BTT Manta M8P V2.0 | STM32H723 | not tested |
+| BTT Octopus V1.1 | STM32H723 | not tested |
+| Sovol SV06 ACE main board and toolhead | GD32F425, STM32F103xE | no firmware yet |
+
+Three notes on these boards:
+
+* The Eddy USB has a thermistor beside its coil. It reads about 11 °C
+  above room temperature, and the cause is not known. Do not use it.
+* The Sovol Zero toolhead has little flash. An image with the eddy
+  probe, the accelerometer and logging all turned on has no room for the
+  extruder. The eddy probe and the accelerometer share hardware on this
+  board and work one at a time.
+* The SV06 ACE has board files and a printer config for the simulator.
+  Firmware for its chips is not built.
+
+## Features
+
+### Links and flashing
+
+| feature | state |
+|---|---|
+| USB | tested |
+| CAN through a main board's CAN bridge | tested on the Sovol Zero |
+| CAN through another adapter | not tested |
+| flashing through Katapult over USB | tested |
+| flashing through Katapult over CAN | tested |
+| flashing an RP2040 through its ROM bootloader | tested |
+| flashing with a debug probe | not tested |
+| flashing every board of a printer in one run | not tested |
+| images built on another machine | not tested |
+
+### Motion
+
+| feature | state |
+|---|---|
+| cartesian and CoreXY printers | tested |
+| TMC2209 drivers | tested |
+| TMC5160 drivers, soldered to the board | tested |
+| TMC5160 and TMC2209 modules in driver sockets (Manta, Octopus) | not tested |
+| `burst` step output | tested |
+| `precise-dma` step output | tested on the Sovol Zero |
+| `precise-interrupt` and `precise-ring` step output | experimental; not tested with motors |
+| input shaping, pressure advance | not tested |
+| resonance measurement with an accelerometer | not tested |
+
+### Homing and levelling
+
+| feature | state |
+|---|---|
+| homing on endstop switches | tested |
+| Z homing with an eddy probe | tested |
+| eddy probe calibration | tested |
+| sensorless homing | not tested |
+| switch probe | not tested |
+| Z tilt | not tested |
+| bed mesh | not tested |
+
+### Heating
+
+| feature | state |
+|---|---|
+| thermistors, heaters, bang-bang control | tested |
+| fans, LEDs | tested |
+| model-based control, `heater calibrate` | not tested |
+| addressable LEDs | not tested |
+| thermal faults | not tested |
+
+The last row deserves a plain statement. The firmware watches every
+heater and turns it off when a sensor fails, a temperature leaves its
+limits or the host goes silent
+([Safety and limits](02-safety-and-limits.md)). These reactions run on
+the simulator on every change to the code. Nobody has yet provoked one
+on a real board. Do not leave a printer running Kiseki unattended.
+
+### Programs
+
+| feature | state |
+|---|---|
+| `ks-printer`: start-up, emergency stop, a lost link, reconnect, shutdown, the systemd unit | tested |
+| printing: upload, print, pause, cancel | tested |
+| `ks` and its console | tested |
+| the web interface | tested in its earlier form; the current one is not yet |
+| `ks-tui` | not tested |
+| macros, excluding an object | not tested |
+| `ks-moonraker` with Fluidd or Mainsail | not tested |
+| `ks-device` | tested on the SKR, except `home`, `sync-toggle` and CAN |
+
+Developers will find a finer breakdown in the developer guide's
+[Status](../dev/12-status.md) chapter.

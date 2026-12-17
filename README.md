@@ -15,7 +15,7 @@ a Sovol Zero (main board on USB, toolhead on CAN, Z homed on its eddy
 probe) has printed several objects. The Voron Trident's boards (Manta M8P
 V2.0, EBB36) and the Octopus H723 build but have never run. Input shaping,
 pressure advance, Z tilt and bed mesh have run only on the simulator.
-[Hardware status](docs/user/11-hardware-status.md) says exactly what has
+[Hardware status](docs/user/14-hardware-status.md) says exactly what has
 run.
 
 **Read [Safety and limits](docs/user/02-safety-and-limits.md) before you
@@ -176,7 +176,7 @@ and firmware is built with `cargo fw` from the repository root.
 covers the build, `scripts/deploy.sh` and release packages;
 [`docs/development.md`](docs/development.md) the checks and tests. The
 board-level debug tool `ks-device` (also with a simulated device, `--sim`)
-is in [Talking to a device](docs/user/10-talking-to-a-device.md); the
+is in [Talking to a device](docs/user/13-talking-to-a-device.md); the
 firmware itself in [`fw/README.md`](fw/README.md).
 
 ## Documentation

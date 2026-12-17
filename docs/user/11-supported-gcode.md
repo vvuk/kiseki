@@ -1,4 +1,4 @@
-# 8. Supported G-code
+# 11. Supported G-code
 
 Kiseki accepts a deliberately small set of G-code: moves and arcs, homing,
 positioning modes, heaters and fans, and a number of extended commands. A
@@ -276,7 +276,7 @@ most 1024 objects, and a name can be at most 128 bytes.
 
 A macro defined in the printer config is called like an extended command:
 `PA_TOWER START=0 END=1`. A macro may not take the name of a command in
-this chapter. See [Macros](09-macros.md).
+this chapter. See [Macros](12-macros.md).
 
 ## Everything else: the unknown-command policy
 

@@ -400,7 +400,7 @@ measures the busy per write at the new lead (profiles a and c) and
 | test configs | `zero-main-precise-ring.kdl` (normal set: the Zero main image with the drivers' SPI bus, the CAN bridge); `full/zero-main-precise-ring-mirror.kdl` (bench stream, crankyfrank's mirrors plus X STEP on PA10); `full/zero-main-precise-ring-limit.kdl` (K-697 `steps-per-tick-limit`); `full/octopus-precise-ring.kdl` (H723, eight motors, four STEP ports: limit 2, so the H723 and W = 4 build) |
 | `scripts/check-fw-config.sh` | `--print` lines for the three Zero configs and the H723 one, and the refusal |
 | `fw/check-tick-code.sh` | no H7 bound (no RAM code); unchanged |
-| docs | `fw/README.md` "Precise-ring step output" (H7 section), `docs/motion.md`, `docs/config.md`, `docs/user/04`, `11-hardware-status.md`, `docs/dev/12-status.md`, the `unsafe` register row of `precise_ring.rs` (same `unsafe`, now on two families: the coordinator words it) |
+| docs | `fw/README.md` "Precise-ring step output" (H7 section), `docs/motion.md`, `docs/config.md`, `docs/user/04`, `14-hardware-status.md`, `docs/dev/12-status.md`, the `unsafe` register row of `precise_ring.rs` (same `unsafe`, now on two families: the coordinator words it) |
 
 **Sizes (ESTIMATE).** The G0 ring added about 4.9 KiB over burst (SKR
 137 660 against 132 744 bytes); the H7 adds the same code plus the port

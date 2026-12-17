@@ -23,7 +23,7 @@ fixture), `crates/kiseki-printer/src/core.rs` and `convert.rs`
 (`Shared::refresh`, the publisher, `same_but_time`, the state words),
 `crates/kiseki-config/src/macros/expr.rs` (`StateRef`) and `mod.rs`
 (the `printer.` name resolver), `crates/kiseki-gcode/src/macros.rs`
-(`StateView::read`), `docs/user/09-macros.md`, the shipped configs in
+(`StateView::read`), `docs/user/12-macros.md`, the shipped configs in
 `configs/printers/`, [extensions-proposal.md](extensions-proposal.md) section 3,
 `web/src/lib/api/`, `web/src/lib/control/view.svelte.ts`.
 
@@ -447,7 +447,7 @@ Macro names for toolheads (section 3.2):
 The built names come from the code: `StateRef`
 (`kiseki-config/src/macros/expr.rs`), the resolver
 (`kiseki-config/src/macros/mod.rs`) and `StateView::read`
-(`kiseki-gcode/src/macros.rs`); `docs/user/09-macros.md` lists the same
+(`kiseki-gcode/src/macros.rs`); `docs/user/12-macros.md` lists the same
 set. The new names follow from the toolhead shape of section 3.2.
 **R** marks a rename and **V** a value change. Both are user-visible:
 macros are built and documented, though nothing is promised
@@ -490,7 +490,7 @@ choice 2, every other object field.
 
 That is about 40 lines. `printer.state`, `printer.position`,
 `printer.now.position` and the rest appear only in docs and tests. Also
-touched: `docs/user/09-macros.md` and the tests of `kiseki-config` and
+touched: `docs/user/12-macros.md` and the tests of `kiseki-config` and
 `kiseki-gcode`.
 
 An old name gets a **load error naming the new one** ("`printer.state`
@@ -660,7 +660,7 @@ serves; `daemon.version` names the build.
 
 | step | what moves | what keeps working |
 |---|---|---|
-| OM0 | the macro renames and the job state words of section 7.2 (`kiseki-config`, `kiseki-gcode`, shipped configs, `docs/user/09-macros.md`); old names are load errors naming the new ones | everything else; the API is untouched |
+| OM0 | the macro renames and the job state words of section 7.2 (`kiseki-config`, `kiseki-gcode`, shipped configs, `docs/user/12-macros.md`); old names are load errors naming the new ones | everything else; the API is untouched |
 | OM1 | the model (toolheads included), `objects.*`, topic `objects`, console replay, `seq` on responses, the new readings and static fields | `state.get` and topic `state` (built from the model), every existing method |
 | OM1b | macros resolve through the model's schema (`printer.toolheads.t0.*` and every other field); `ObjectSource`; the rule test | macro names as renamed in OM0 |
 | OM2 (built) | the `web/` control and calibration pages, `ks status` and `tui` read objects | the `state` topic, for anything not moved (`ks-printer`'s one-shot `run`, the daemon's tests) |

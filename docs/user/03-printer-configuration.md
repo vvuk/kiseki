@@ -52,7 +52,7 @@ every motor and input exists, and that each driver answers.
 | `configs/printers/ender3-skr-mini-test-fixture.kdl` | An example for the simulator, not a real printer: Ender 3 style, SKR Mini E3 V3.0, an eddy probe wired to the SKR. |
 | `configs/printers/ender3-skr-mini-eddy.kdl` | A real Ender 3: SKR Mini E3 V3.0 plus a BTT Eddy USB as a second device that homes Z. |
 | `configs/printers/trident-manta-ebb36.kdl` | A real Voron Trident: Manta M8P V2.0 on USB, three Z motors, an EBB36 toolhead on CAN with the Z probe, sensorless X and Y. |
-| `configs/printers/sovol-zero.kdl` | A real Sovol Zero: its H750 main board on USB as the host's CAN interface, the F103 toolhead on CAN with the hotend, the X endstop, the LIS2DW12 and the LDC1612 eddy probe (Z homes on it). It has printed ([Hardware status](11-hardware-status.md)); calibrate the eddy probe on your machine. |
+| `configs/printers/sovol-zero.kdl` | A real Sovol Zero: its H750 main board on USB as the host's CAN interface, the F103 toolhead on CAN with the hotend, the X endstop, the LIS2DW12 and the LDC1612 eddy probe (Z homes on it). It has printed ([Hardware status](14-hardware-status.md)); calibrate the eddy probe on your machine. |
 | `configs/sim/trident-manta-extras.kdl` | The Trident plus simulator-only fans, sensors and a case light. |
 | `configs/sim/trident-eddy.kdl` | The Trident with an eddy probe on the EBB36's I2C header as the Z endstop instead of its switch probe: Z tilt with the eddy probe on the simulator (a test fixture, not a hardware config). |
 | `configs/sim/corexy-4z-ebb36.kdl` | Simulator only: CoreXY, four Z motors, EBB36 toolhead. |
@@ -290,7 +290,7 @@ default) and `zvd`. `frequency` is the axis's resonance in Hz, and
 `damping` defaults to 0.1. Homing and probing moves are never shaped.
 
 To find the frequency, print the
-[ringing tower](09-macros.md#ringing-tower): `RINGING_RESULT` prints this
+[ringing tower](12-macros.md#ringing-tower): `RINGING_RESULT` prints this
 line for you. The tower has not been printed on hardware yet. With an
 accelerometer, [measuring resonances](06-running-kiseki.md#measuring-resonances)
 is meant to replace the tower (simulator only so far).
@@ -551,7 +551,7 @@ exclude-object { retraction-correction #true; }
 ```
 
 When a print skips an
-[excluded object](08-supported-gcode.md#object-labels-and-excluding-an-object),
+[excluded object](11-supported-gcode.md#object-labels-and-excluding-an-object),
 Kiseki replays the file's retraction around the skipped part, so the
 filament ends retracted or not as the file expects. This is the default,
 with or without the node.

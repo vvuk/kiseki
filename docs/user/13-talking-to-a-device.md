@@ -1,4 +1,4 @@
-# 10. Talking to a device
+# 13. Talking to a device
 
 `ks-device` is a debug tool. It talks to one board directly, without a
 printer config: it can identify the board, set up a driver, move a motor,

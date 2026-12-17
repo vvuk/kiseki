@@ -4,7 +4,7 @@
 
 //! `ks-moonraker`: serve a Moonraker-compatible API in front of a running
 //! `ks-printer`, so that Fluidd or Mainsail can drive a Kiseki printer
-//! (`docs/user/13-moonraker-shim.md`).
+//! (`docs/user/16-moonraker-shim.md`).
 // A real-time process from end to end (real sockets, the system clock):
 // it never takes part in a virtual world, so its waits are not
 // `kiseki-time`'s. The same reason as the library's.

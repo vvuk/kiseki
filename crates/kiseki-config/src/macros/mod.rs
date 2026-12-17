@@ -1105,7 +1105,7 @@ fn homed_derived(p: &[&str]) -> Option<(String, String)> {
 
 /// `printer.job.objects` names, which the job's file supplies and which
 /// are not schema leaves (a list): `count`, `all.<x|y|z>.<min|max|center>`
-/// and `<index>.<x|y|z>.<min|max|center>` (`docs/user/09-macros.md`).
+/// and `<index>.<x|y|z>.<min|max|center>` (`docs/user/12-macros.md`).
 fn job_objects(p: &[&str]) -> Option<Result<String, String>> {
     if !matches!(p, ["job", "objects", ..]) {
         return None;

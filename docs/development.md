@@ -384,7 +384,7 @@ With `--sim`, the one-shots (`check`, `run`, `exec`) run in **virtual
 time** (as fast as the CPU allows; `--sim-seed N` seeds the simulated link
 jitter; `--sim-pace N` holds it to N times real time); the daemon, `--sim-pty`
 and `--sim-realtime` run in real time (`--sim-scale` applies there only).
-`docs/user/07-other-commands.md` and `06-running-kiseki.md` have the full grammar.
+`docs/user/10-other-commands.md` and `06-running-kiseki.md` have the full grammar.
 
 Firmware: images are built only with `cargo fw` from the top directory
 (`docs/user/04-building-firmware.md`); every checked image is a test

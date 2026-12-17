@@ -2,7 +2,7 @@
 
 > **Read this before connecting a motor or a heater.** The protections
 > below are implemented and tested on the simulator. Few have been
-> exercised on a real board; see [Hardware status](11-hardware-status.md).
+> exercised on a real board; see [Hardware status](14-hardware-status.md).
 > Do not leave a printer running Kiseki unattended, and keep a hand on the
 > power switch.
 

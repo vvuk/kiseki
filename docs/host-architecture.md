@@ -1176,7 +1176,7 @@ the job ends Done).
   as a cancel. Files are decoded lossily; a line over 64 KiB ends the job.
   Exit codes 0 done, 1 failed, 2 cancelled. Every end restores the
   config's toolhead limits and the shapers in force at the job's start.
-* Command line use: [user/07-other-commands.md](user/07-other-commands.md).
+* Command line use: [user/10-other-commands.md](user/10-other-commands.md).
   G28 is not interruptible until it returns; the executed view lags at
   most 25 lines.
 

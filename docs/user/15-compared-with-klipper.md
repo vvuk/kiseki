@@ -1,4 +1,4 @@
-# 12. Kiseki compared with Klipper
+# 15. Kiseki compared with Klipper
 
 This chapter is for readers who know Klipper (or Kalico) and want to know
 how Kiseki differs underneath.
@@ -92,7 +92,7 @@ latency does not move the reference and the board keeps no step history.
 | | Klipper | Kiseki |
 |---|---|---|
 | host process | a Python event loop with C code for step generation | Rust; a command thread and a motion thread split at the planner, with the daemon's intake, files and publisher threads around them |
-| API | Klipper's socket; Moonraker in front of it for web front ends | a typed JSON API in the daemon itself (Unix socket and WebSocket); every method is classed as queued, immediate or read, and G-code is one client of the same calls. `ks-moonraker` serves Moonraker's API in front of it for the Klipper front ends ([chapter 13](13-moonraker-shim.md)) |
+| API | Klipper's socket; Moonraker in front of it for web front ends | a typed JSON API in the daemon itself (Unix socket and WebSocket); every method is classed as queued, immediate or read, and G-code is one client of the same calls. `ks-moonraker` serves Moonraker's API in front of it for the Klipper front ends ([chapter 13](16-moonraker-shim.md)) |
 | macros and extensions | G-code macros with templates; Python modules loaded into the host | G-code macros defined in the config, with typed parameters and expressions. Extensions are not built; they are designed as clients of the API, not code inside the host |
 | one board, two programs | whoever opens the port | an exclusive lock per board, taken before any open |
 
@@ -139,7 +139,7 @@ without a board:
 * The build fails if the motion tick's code grows past its bound or an
   image exceeds its share of the flash.
 * A claim that needs real hardware is a recorded hardware test;
-  [Hardware status](11-hardware-status.md) summarises them.
+  [Hardware status](14-hardware-status.md) summarises them.
 
 The developer guide's
 [Simulator and tests](../dev/10-simulator-and-tests.md) chapter has the

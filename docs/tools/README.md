@@ -26,6 +26,16 @@ A *set* is a directory under `docs/` with a `README.md` (its contents page)
 and chapter files, ordered by file name. A chapter's title is its first
 heading; a leading number ("4. Motion") becomes the chapter number.
 
+## Checking links
+
+```sh
+node docs/tools/check-links.mjs    # every document under docs/, and the READMEs
+```
+
+Checks that every relative link names a file that exists and, where it
+has an `#anchor`, a heading of that file. It needs no dependencies and
+exits 1 on a broken link. Run it after renaming a chapter or a heading.
+
 ## Publishing
 
 Links from the guides to source files and other documents are written

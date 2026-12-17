@@ -1,4 +1,4 @@
-# 7. Other commands
+# 10. Other commands
 
 `ks-printer` can also run a single command and exit, without staying
 up as a service. This is useful for checking a config, for scripts and for
@@ -89,7 +89,7 @@ before or after the command) and the command's own arguments in any order:
 | `--sim-start X,Y,Z` | Where the simulated toolhead is before homing. |
 | `--sim-bed-tilt C,BX,BY`, `--sim-bed-surface BOWL,TWIST,BUMPS` | An uneven simulated bed. |
 | `--sim-pty`, `--sim-scale S` | With `--sim --sim-realtime`: put the simulated devices on ptys; run simulated time at S times real time. |
-| `--unknown POLICY` | What to do with unknown G-code: `harmless` (default), `error`, `warn` or `ignore=M201,...`. See [Supported G-code](08-supported-gcode.md#everything-else-the-unknown-command-policy). |
+| `--unknown POLICY` | What to do with unknown G-code: `harmless` (default), `error`, `warn` or `ignore=M201,...`. See [Supported G-code](11-supported-gcode.md#everything-else-the-unknown-command-policy). |
 | `--stop-at-corners` | Turn lookahead off. |
 | `--merge-tolerance U` | The segment merge tolerance in microsteps, 0 to 1. |
 | `--allow-firmware-mismatch` | Bring the printer up although a device's firmware was not built for this config (other options, board, link or CPU), with a warning per device. Command line only, in every mode. For tests. |

@@ -4,7 +4,7 @@ The printer config (format 1, `crates/kiseki-config`): a key reference.
 Each key gives its syntax, default and limits and links to the doc that
 explains the mechanism. The user guide is
 [user/03-printer-configuration.md](user/03-printer-configuration.md);
-macros are explained in [user/09-macros.md](user/09-macros.md). Board
+macros are explained in [user/12-macros.md](user/12-macros.md). Board
 definition files are a separate format:
 [board-definition.md](board-definition.md).
 
@@ -651,7 +651,7 @@ or safety: `M73`, `M117`, `M118`, `M300`, `M75`, `M77`, `M31`, `M115`,
 `warn` and `ignore=` never skip them. CLI `--unknown error` (every unknown
 is an error), `ignore=M...` (adds names), `warn` (skips everything:
 unsafe on a real printer). Supported commands:
-[user/08-supported-gcode.md](user/08-supported-gcode.md).
+[user/11-supported-gcode.md](user/11-supported-gcode.md).
 
 ### Value ranges
 
@@ -1094,7 +1094,7 @@ On `axis "x"` and `axis "y"` only (a top-level node is refused). Type
 shapers. What they do and their limits: [host-architecture.md](host-architecture.md)
 "Input shaping and pressure advance". The frequency comes from a ringing
 tower (`RINGING_TOWER`, `RINGING_RESULT`, `SHAPER_TOWER`:
-[user/09-macros.md](user/09-macros.md) "Ringing tower"; leave `damping`
+[user/12-macros.md](user/12-macros.md) "Ringing tower"; leave `damping`
 at 0.1 then) or an accelerometer measurement.
 
 ### Pressure advance
@@ -1483,7 +1483,7 @@ gets a warning that it is no longer read; calibrate again.
 
 ## Macros
 
-User guide: [user/09-macros.md](user/09-macros.md); design:
+User guide: [user/12-macros.md](user/12-macros.md); design:
 [extensions-proposal.md](proposals/extensions-proposal.md) section 4.
 
 ```kdl
@@ -1501,7 +1501,7 @@ gcode-macro "PA_TOWER" {
 |---|---|
 | `gcode-macro "NAME"` | top-level, named (one namespace); upper-case name, not a `G`/`M`/`T` number, not a built-in command or control word; `restore-modes=#false` keeps the modes the body sets (default: `G90`/`G91` and `M82`/`M83` restored when it ends, ASSUMED); `visible=#false` (default `#true`) and `group="name"` (non-empty string, default none): hints for front ends, listed by `macros.list`, no effect on calling |
 | `description "..."` | optional, once |
-| `param "NAME" type="number\|bool\|string" [default=] [min=] [max=] [required=] [description=]` | upper-case name; `default` a value of the type or `"{expr}"` (reads `printer.` names only; for a number or bool parameter one whole expression of that type, for a string parameter a template of text and expressions, always a string); no default = required (`required=#true` states it, a load error with `default`); `min`/`max` for numbers; `description` a hint for front ends. A call's value may be quoted: `T="Hello World"`, escapes `\"` and `\\`; a quoted value is a string, refused for a number or bool parameter (`docs/user/09-macros.md`); in a body a call's values are handed over as values, quoted or not. A quoted `LET` value is a string template (`LET s="a {x}"`). In a body and a string `default`, `{{` and `}}` are literal braces and a lone `}` is a load error |
+| `param "NAME" type="number\|bool\|string" [default=] [min=] [max=] [required=] [description=]` | upper-case name; `default` a value of the type or `"{expr}"` (reads `printer.` names only; for a number or bool parameter one whole expression of that type, for a string parameter a template of text and expressions, always a string); no default = required (`required=#true` states it, a load error with `default`); `min`/`max` for numbers; `description` a hint for front ends. A call's value may be quoted: `T="Hello World"`, escapes `\"` and `\\`; a quoted value is a string, refused for a number or bool parameter (`docs/user/12-macros.md`); in a body a call's values are handed over as values, quoted or not. A quoted `LET` value is a string template (`LET s="a {x}"`). In a body and a string `default`, `{{` and `}}` are literal braces and a lone `}` is a load error |
 | `gcode "..."` or `gcode file="rel/path.gcode"` | the body: a (multi-line, raw) KDL string, common indentation removed, or a file relative to this config file; exactly once |
 
 The whole config is built first; then every body is compiled against it

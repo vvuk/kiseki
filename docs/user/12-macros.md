@@ -1,4 +1,4 @@
-# 9. Macros
+# 12. Macros
 
 A macro is a G-code command of your own, defined in the printer config.
 Its body is ordinary G-code, with `{}` expressions that can use the
