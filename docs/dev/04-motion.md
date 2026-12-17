@@ -1,12 +1,17 @@
 # 4. Motion
 
-The host plans motion and sends each motor a stream of short polynomial
-pieces. The device evaluates them with integer arithmetic at a fixed rate
-and emits the resulting steps. Host and device run the same arithmetic, so
-the host always knows the device's position exactly without asking.
+This chapter follows a move from the G-code layer to the step pins. The
+host plans motion and sends each motor a stream of short polynomial
+pieces, the *segments*. The device evaluates them with integer arithmetic
+once per motion tick and turns the result into steps. Host and device run
+the same arithmetic, so the host always knows the device's position
+exactly without asking for it.
 
-The reference is [`docs/motion.md`](../motion.md): the format, limits,
-error bounds and the planner.
+Read [chapter 1](01-overview.md) for the timing domains and
+[chapter 3](03-wire-protocol.md) for streams and credit first. The
+reference for the segment format, its limits, its error bounds and the
+planner is [`docs/motion.md`](../motion.md). What happens to the steps
+after the evaluator is in [chapter 6](06-step-output-and-drivers.md).
 
 ## The pipeline
 
@@ -18,197 +23,262 @@ flowchart TB
     D["Host: segments per motor"]:::host
     E["Stream under credit"]:::wire
     F["Device: queue per motor"]:::device
-    G["Device: evaluator at 10-20 kHz"]:::device
-    H["Device: step pulses"]:::device
+    G["Device: evaluator, 5 to 20 kHz"]:::device
+    H["Device: step output"]:::device
     A --> B --> C --> D --> E --> F --> G --> H
 ```
 
+The host turns G-code into straight moves in pose space, decides how fast
+each may be entered and left, and cuts the result into pieces of constant
+acceleration. For each motor it fits those pieces with segments, which go
+to the device as a stream. The device keeps a queue of segments per motor
+and samples the front one once per motion tick. The motion tick runs at
+5, 10 or 20 kHz, depending on the chip and the step output
+([chapter 6](06-step-output-and-drivers.md)).
+
 ## Segments and the evaluator
 
-A **segment** is a polynomial of order at most 3 in time, for one motor,
-sampled once per motion tick. It is stored as forward differences, so
-evaluating a sample needs additions only:
+A *segment* is a polynomial in time, of order at most 3, for one motor.
+It is sampled once per motion tick. It is stored as forward differences,
+so each sample needs additions only:
 
 ```text
 position += d1;   d1 += d2;   d2 += d3;
 ```
 
-Position carries over from the previous segment, so the trajectory is
-continuous by construction, and position is never sent on the wire. Each
-segment supplies fresh `d1`, `d2`, `d3` and a duration in motion ticks.
+A segment carries fresh `d1`, `d2`, `d3` and a duration in motion ticks.
+It carries no position. Position carries over from the previous segment,
+so the trajectory is continuous by construction.
 
-**Fixed point.** All internal quantities use one scale with 55 fractional
-bits (`FRAC_BITS`). `d1`, `d2`, `d3` are `i64`. Position is kept as a whole
-microstep count plus a 55-bit fraction, so one sample costs a few 64-bit
-additions, a shift and a mask, with no 128-bit arithmetic on the per-tick
-path. The carry out of the fraction is the number of whole microsteps to
-emit in that tick, so the evaluator generates the steps as a by-product.
+**Fixed point.** Every internal quantity uses one scale with 55
+fractional bits (`FRAC_BITS`). `d1`, `d2` and `d3` are `i64`. Position is
+a whole microstep count plus a 55-bit fraction, so a sample costs a few
+64-bit additions, a shift and a mask, with no 128-bit arithmetic. The
+carry out of the fraction is the number of whole microsteps to emit in
+that tick: the evaluator produces the steps as a by-product.
 
-**Wire format.** `WireSegment` carries only as many fractional bits per term
-as its duration needs (`d1_frac_bits`, `d2_frac_bits`, `d3_frac_bits`), so a
-typical segment is 14 to 19 bytes with its header. `Segment::internal` shifts
-the wire terms up to the internal scale exactly; everything after that is the
-same integer arithmetic on both sides.
+**Wire format.** A `WireSegment` carries only as many fractional bits per
+term as its duration needs (`d1_frac_bits`, `d2_frac_bits`,
+`d3_frac_bits`). A typical segment is 14 to 19 bytes with its header.
+`Segment::internal` shifts the wire terms up to the internal scale
+exactly. From there on host and device run the same integer arithmetic.
 
-**Limits.** `validate` rejects any segment whose intermediate values could
-leave the documented ranges: position within ±2^30 microsteps
-(`POSITION_LIMIT`), per-tick delta at most 127 microsteps (`D1_LIMIT`),
-duration at most 2^24 ticks (`MAX_DURATION`), cubic segments at most 2^18
-ticks (`MAX_CUBIC_DURATION`). Inside those ranges nothing can overflow. The
-sample loop uses wrapping arithmetic regardless, so it cannot panic on any
-input.
+**Limits.** `validate` refuses a segment whose intermediate values could
+leave these ranges:
 
-**Error.** The evaluator is exact; nothing accumulates per tick. The only
-error is the host rounding ideal coefficients to the wire grid, which
-`docs/motion.md` bounds ("Error bounds"). The host's generator also anchors
-every segment on the ideal position of its last sample, so errors do not
-accumulate across segments either.
+| limit | value | constant |
+|---|---|---|
+| position | ±2^30 microsteps | `POSITION_LIMIT` |
+| change per tick | 127 microsteps | `D1_LIMIT` |
+| duration | 2^24 motion ticks | `MAX_DURATION` |
+| duration of a cubic | 2^18 motion ticks | `MAX_CUBIC_DURATION` |
 
-Code: `Segment`, `validate`, `prepare`, `Prepared`, `end_state`,
-`Evaluator::{load, load_prepared, tick, advance, stop}`.
+Inside these ranges nothing can overflow. The sample loop uses wrapping
+arithmetic all the same, so it cannot panic on any input.
+
+**Error.** The evaluator is exact, so no error accumulates from tick to
+tick. The only error is the host's rounding of ideal coefficients to the
+wire grid, which "Error bounds" in `docs/motion.md` bounds. The host also
+anchors every segment on the ideal position of its last sample, so
+rounding does not accumulate from segment to segment either.
+
+The evaluator is `crates/kiseki-motion-eval`: `Segment`, `validate`,
+`prepare`, `Prepared`, `end_state`, and `Evaluator` with `load`,
+`load_prepared`, `tick`, `advance` and `stop`.
 
 ## Bit-exactness
 
-The requirement: for identical segments, host and device produce identical
-positions, bit for bit.
+For identical segments, host and device compute identical positions, bit
+for bit. Three things make that hold:
 
-* The device runs the sample loop (`Evaluator::advance`).
-* The host keeps a `Mirror` per motor (`kiseki_host::motion::Mirror`) and
-  advances it with the closed form (`end_state`, `state_after`), which is
-  proven equal to the loop by the property tests in
-  `crates/kiseki-motion-eval/tests/prop.rs`.
-* The host checks periodically and at the end of every run that the position
-  the device reports (`kiseki/motion/pos`) equals the mirror exactly. A
-  difference is `HostError::PositionMismatch` and faults the machine.
+* The device runs the sample loop, `Evaluator::advance`.
+* The host keeps one `Mirror` per motor (`kiseki_host::motion::Mirror`)
+  and advances it with the closed form, `end_state` and `state_after`.
+  The property tests in `crates/kiseki-motion-eval/tests/prop.rs` prove
+  the closed form equal to the loop.
+* The host reads the device's position (`kiseki/motion/pos`)
+  periodically and at the end of every run, and compares it with the
+  mirror. Any difference is `HostError::PositionMismatch`, which faults
+  the machine.
 
-This has two consequences. The host can turn a trigger tick reported by a
-device into an exact motor position, without the device keeping any step
-history ([chapter 8](08-triggered-stops.md)). And a move that ends
-anywhere but at the mirror's position is detected.
+Two things follow. The host can turn a trigger tick reported by a device
+into an exact motor position, and the device keeps no step history to
+make that possible ([chapter 8](08-triggered-stops.md)). And a move that
+ends anywhere but at the mirror's position is caught.
 
-Any change to the evaluator is a protocol change. The schema hash covers the
-wire types but cannot see arithmetic, so evaluator changes also keep a frozen
-reference copy (`kiseki-motion-eval`'s test-only `reference` module) to
-compare against.
+Any change to the evaluator is a change to the protocol. The schema hash
+covers the wire types but cannot see arithmetic, so an evaluator change
+also bumps `SEMANTIC_REVISION`, which changes `SCHEMA_HASH`. A frozen copy
+of the earlier evaluator, the test-only `reference` module of
+`kiseki-motion-eval`, is compared against the current one over random,
+extreme and boundary cases.
 
 ## Host side: from moves to segments
 
-Code: [`crates/kiseki-machine/src/`](../../crates/kiseki-machine/src/)
-`lookahead.rs`, `trajectory.rs`, `queue.rs`, `planner.rs`.
+The code is in [`crates/kiseki-machine/src/`](../../crates/kiseki-machine/src/):
+`lookahead.rs`, `trajectory.rs`, `queue.rs` and `planner.rs`, with the
+kinematics in `kiseki-config`.
 
 ### Pose and kinematics
 
-The pose is `(x, y, z, e)` in millimetres, with `e` the filament position.
-`Kinematics` maps a pose to motor positions. Two models exist, cartesian and
-CoreXY (`a = x + y`, `b = x - y` in belt travel); both are linear, which the
-generator relies on. The type lives in `kiseki-config`
-([`kinematics.rs`](../../crates/kiseki-config/src/kinematics.rs), re-exported
-as `kiseki_machine::kinematics`): the `KinematicsModel` trait (maps, shares,
-`linear()`, homing kind, workspace checks), the `Kinematics` enum of
-implementations the machine holds (one variant, `Linear`, built from the
-rows of a `LinearMap`), chosen by `Kinematics::from_config`. Config validation
-refuses a kinematics without `linear()` ("needs fitted segments",
-`kinematics::exact_map`), so such a config fails to load and nothing is
-opened; bring-up takes `linear()` once (`machine.rs` `exact_map`, the
-same check as a backstop, stored as `Inner::lin`); the exact-segment path (`motor_map`, the shaping
-step-rate proof, the resonance excitation) builds its `MotorMap`s from it.
-Per-motor limits ask the trait: `share_along` for a move whose start is
-known (the print-time queue's `move_spec`, `move_toolhead`, the guarded
-travel), `const_share` for moves planned without a position (homing,
-`force_move`, Z tilt corrections), `worst_axis_share` for the bring-up
-step-rate check, the TMC2209 TCOOLTHRS and the excitation's `max-accel`.
+The *pose* is `(x, y, z, e)` in millimetres, `e` being the filament
+position. The kinematics maps a pose to motor positions. Two models
+exist, cartesian and CoreXY (`a = x + y`, `b = x - y` in belt travel).
+Both are linear, and the segment generator relies on that. A role such
+as `x`, `a`, `z` or `e` can drive several steppers.
+
+The kinematics lives in
+[`crates/kiseki-config/src/kinematics.rs`](../../crates/kiseki-config/src/kinematics.rs),
+re-exported as `kiseki_machine::kinematics`. The `KinematicsModel` trait
+says what a kinematics answers: the forward and inverse maps, each
+motor's share of a direction, `linear()`, how each axis homes, and
+whether a move stays in the workspace. The `Kinematics` enum holds the
+implementations; its one variant, `Linear`, is built from the rows of a
+`LinearMap`, which `Linear::from_roles` writes from the config's roles.
+`Kinematics::from_config` picks the variant.
+
+Kiseki generates exact segments only, and those need a linear map.
+Config validation calls `kinematics::exact_map`, so a kinematics without
+`linear()` fails at load ("this kinematics needs fitted segments") and
+nothing is opened. Bring-up repeats the check as a backstop
+(`exact_map` in `machine.rs`) and keeps the map as `Inner::lin`. Every
+exact-segment path builds its `MotorMap`s from it: the queue's
+`motor_map`, the shaping step-rate proof and the resonance excitation.
+
+Per-motor limits come from the motor's share of a move's direction. The
+trait offers three ways to ask:
+
+| method | used for |
+|---|---|
+| `share_along` | moves whose start is known: the print-time queue's `move_spec`, `move_toolhead`, the guarded travel |
+| `const_share` | moves planned without a position: homing, `force_move`, Z tilt corrections |
+| `worst_axis_share` | the bring-up step-rate check, the TMC2209's TCOOLTHRS, the excitation's `max-accel` |
+
 Every queued move (`move_spec`) and every single toolhead move
-(`move_toolhead`, the guarded travel) is checked against the kinematics
-before anything is queued or sent (`check_move` and the forward map;
-always `Ok` for the linear kinematics); homing, `force_move`, Z tilt
-corrections, probe descents and the resonance excitation are not. Homing
-asks `homing(axis)`: `PerAxis` (both linear kinds, every axis) moves and
-references the axis through each motor's `const_share` and needs no
-toolhead position before its reference is set (`Inner::homing_coord`:
-the toolhead's coordinate when the kinematics gives one, else the axis's
-travel on its own motors) nor after it when the axis's motors move only
-it (`Inner::retract_axis_to`); `Motors` (towers, a polar angle) is refused
-before anything moves. Config validation asks the same kinematics, built
-from the resolved roles: which motors move an axis, the sensorless homing
-speed's share, `exact_map`, and that every motor of a homing axis has a
-constant share (`per_axis_homing_shares`). The rows are written once, in
-`Linear::from_roles`. Adding a kinematics (a kind and its roles, a type
-implementing the trait, a variant of the enum, what each method answers,
-what stays refused) is described in the module docs of
-[`kinematics.rs`](../../crates/kiseki-config/src/kinematics.rs).
-A role
-(`x`, `a`, `z`, `e`, ...) can drive several steppers. Bed-mesh compensation is applied in the machine layer by adding a
-Z offset per point and subdividing long moves (`mesh.rs`).
+(`move_toolhead`, the guarded travel) passes `check_move` and the forward
+map before anything is queued or sent. For the linear kinematics the
+check always passes. Homing, `force_move`, Z tilt corrections, probe
+descents and the resonance excitation are not checked.
+
+Homing asks `homing(axis)`, which answers a `HomeKind`:
+
+* `PerAxis`, for every axis of both linear kinematics, moves the axis
+  and sets its reference through each motor's `const_share`. It needs
+  no toolhead position before the reference is set
+  (`Inner::homing_coord` in `homing.rs` uses the kinematics' coordinate
+  where it has one, else the axis's travel on its own motors). It needs
+  none afterwards either when the axis's motors move only that axis
+  (`Inner::retract_axis_to`).
+* `Motors`, as towers or a polar angle would need, is refused before
+  anything moves.
+
+Config validation builds the same kinematics from the resolved roles and
+asks it which motors move an axis, the share for the sensorless homing
+speed, `exact_map`, and whether every motor of a homing axis has a
+constant share (`per_axis_homing_shares`). How to add a kinematics, and
+what stays refused for one that is not linear, is in the module
+documentation of `kinematics.rs`.
+
+Bed-mesh compensation is applied in the machine layer (`mesh.rs`). It
+adds a Z offset at each point and subdivides long moves.
 
 ### Lookahead
 
-A move is a straight line in pose space with its own limits along its
-direction: feed rate, toolhead velocity and acceleration, each axis's limits
-over its share of the direction, the extruder's limits, and each motor's
-device step limit (`Capabilities::max_steps_per_tick`). The limits are
-constant along a move, which holds for the linear kinematics (a motor's
-share of a direction is the same everywhere); a non-linear one would split
-moves where shares change (proposal section 5.2, not built).
+A *move* is a straight line in pose space. Its limits along its
+direction are the feed rate, the toolhead's velocity and acceleration,
+each axis's limits over its share of the direction, the extruder's
+limits, and each motor's device step limit
+(`Capabilities::max_steps_per_tick`). These limits are constant along a
+move because a motor's share of a direction is the same everywhere under
+a linear kinematics.
 
-`lookahead::junction_speed` gives the speed at which two moves may join. The
-path is not rounded; the speed is that of circular motion on an arc tangent
-to both lines that deviates from the corner by a fixed distance, derived from
-the config's `square-corner-velocity`. Extra rules limit the step in
-extruder speed and in Z speed at a junction.
+`lookahead::junction_speed` gives the speed at which two moves may join.
+The path is not rounded. The speed is that of circular motion on an arc
+tangent to both lines, deviating from the corner by a fixed distance
+derived from the config's `square-corner-velocity`. Further rules limit
+the change in extruder speed and in Z speed at a junction.
 
 `lookahead::plan` then runs a backward pass from rest at the end of the
 window and a forward pass from the current speed. Each move gets a
-`Trapezoid` (entry, peak and exit speeds), which `pieces` turns into `Piece`s
-of constant acceleration in print time.
+`Trapezoid` of entry, peak and exit speeds. `pieces` turns it into
+`Piece`s of constant acceleration in print time.
 
 ### Segment generation
 
-For each device, a `SampleGrid` gives the print time of each of that
-device's motion ticks, from its clock model. Within one piece a motor's ideal
-positions at those samples are exactly a quadratic in the sample index, so
-one order-2 segment per piece per motor reproduces the piece, up to wire
-rounding. `MotorGen` builds them:
+For each device a `SampleGrid` gives the print time of each of that
+device's motion ticks, from its clock model. Within one piece, a motor's
+ideal positions at those samples are exactly a quadratic in the sample
+index. One order-2 segment per piece and motor therefore reproduces the
+piece, up to wire rounding. `MotorGen` builds the segments:
 
-* `d2` is the ideal second difference rounded to the wire grid; `d1` is then
-  chosen from the mirror's exact position so the segment ends on the ideal
-  position of its last sample.
-* At a corner a motor's velocity steps between two samples. If the resulting
-  position offset would exceed the corner tolerance (the merge tolerance, at
-  least `KINK_TOLERANCE` = 0.01 microstep) a one-sample segment takes the
-  step; below it the offset is spread over the segment.
-* Adjacent pieces merge into one segment when one quadratic stays within the
-  device's merge tolerance of all of them (0.25 microstep on CAN, 0.1
-  otherwise by default). Where no quadratic does (fine-chord arcs, polyline
-  corners, shaped corners), one cubic (order 3, the wire's `d3`) is tried
-  under the same check. This is what keeps the segment rate inside a CAN
-  bus's capacity and the device queues holding their 100 ms. Every sample
-  stays within the merge tolerance plus 0.01 microstep of the ideal
-  (`docs/motion.md`, "Error bound of the fit").
-* The last piece of a run is a deceleration onto each motor's whole-microstep
+* `d2` is the ideal second difference rounded to the wire grid. `d1` is
+  then chosen from the mirror's exact position, so that the segment ends
+  on the ideal position of its last sample.
+* At a corner, a motor's velocity changes between two samples. If the
+  position offset that causes would exceed the corner tolerance, a
+  one-sample segment takes the change. Below the tolerance, the offset is
+  spread over the segment. The corner tolerance is the merge tolerance,
+  and at least `KINK_TOLERANCE` (0.01 microstep).
+* Adjacent pieces merge into one segment when a single quadratic stays
+  within the device's merge tolerance of all of them. The tolerance is
+  the device's `merge-tolerance`: by default 0.25 microstep on CAN and
+  0.1 otherwise. Where no quadratic fits, as with fine-chord arcs,
+  polyline corners and shaped corners, one cubic is tried under the same
+  check. Merging keeps the segment rate within a CAN bus's capacity and
+  the device queues holding their 100 ms. Every sample stays within the
+  merge tolerance plus 0.01 microstep of the ideal ("Error bound of the
+  fit" in `docs/motion.md`).
+* The last piece of a run decelerates onto each motor's whole-microstep
   target and carries the end flag.
 
-Targets are aimed at the middle of a microstep (`n + 1/2`), so rounding can
-never tip a motor onto the neighbouring step.
+Targets are aimed at the middle of a microstep (`n + 1/2`), so rounding
+can never tip a motor onto the neighbouring step.
 
 ### The print-time queue
 
-`queue.rs` runs on the machine's motion thread and owns the stream to every
-motor. Its central invariant is that **the planned window always ends at
-rest**, so whatever has been committed can always be completed without new
-input. Chapter 9 describes the queue (window, horizon, runs, flush points,
-queue-time guarantee) as part of the host.
+`queue.rs` runs on the machine's motion thread and owns the stream to
+every motor. Its central invariant is that **the planned window always
+ends at rest**: whatever has been committed can always be completed
+without new input. [Chapter 9](09-host.md) describes the queue's window,
+horizon, runs, flush points and queue-time guarantee.
 
 ### The single-move planner
 
 `planner.rs` plans one straight move from rest to rest as a symmetric
 trapezoid, with one order-2 segment per phase. `Machine::move_to` and
-homing use it, because their moves must run alone.
+homing use it, because their moves run alone.
+
+### Shaping and pressure advance
+
+Input shaping and pressure advance are a transform stage on the host,
+between the planner's pieces and the segment generators
+(`crates/kiseki-machine/src/shaping.rs`). The stage turns each motor's
+trajectory into a sum of time-shifted copies of itself. Such a sum is
+still exactly piecewise quadratic, so neither the wire format nor the
+evaluator changes. "Input shaping and pressure advance" in
+[`docs/host-architecture.md`](../host-architecture.md) has the detail.
+
+### Motor groups
+
+Motors that always take identical steps, such as the three Z motors of a
+gantry, can form a *motor group* in an image built with
+`step-output "precise-ring"`. While a group is joined, the host streams
+only its leader. The device derives each follower's position from the
+leader's with a fixed offset, and the host derives it the same way
+(`crates/kiseki-machine/src/motor_groups.rs`), so the mirrors stay
+bit-exact. Every stream start compares the device's positions of the
+moving motors and their followers with the host's. "Motor groups" in
+`docs/host-architecture.md` and
+[`docs/proposals/motor-groups-proposal.md`](../proposals/motor-groups-proposal.md)
+describe the design.
 
 ## Device side: from queue to steps
 
-Code: [`crates/kiseki-fw-core/src/link.rs`](../../crates/kiseki-fw-core/src/link.rs)
+The code is in `crates/kiseki-fw-core/src/`: `link.rs`
 (`LinkCore::enqueue`, `EnqueuePrep`), `motion.rs` (`MotionCore::fast_path`,
-`start_segment`, `segment_done`, `step_out`), `ring.rs`, `shared.rs`.
+`start_segment`, `segment_done`, `step_out`), `ring.rs` and `shared.rs`.
+In the diagram, L is the link core and M the motion core of
+[chapter 5](05-firmware-architecture.md).
 
 ```mermaid
 flowchart LR
@@ -216,70 +286,62 @@ flowchart LR
     V --> Q["segment ring<br/>per motor, 64 slots"]:::device
     Q --> S["M: start_segment<br/>(copy terms)"]:::device
     S --> E["M: advance<br/>one sample per tick"]:::device
-    E --> P["board: step pulses"]:::device
+    E --> P["step output"]:::device
 ```
 
-1. **Validation at enqueue.** The link core (L) checks the sequence number,
-   the stream state, credit, the driver gate and stop-group rules, then
-   validates the segment against the position at the tail of the queue, which
-   is where the segment will start. `prepare` returns the internal-scale terms
-   and `prepared_end_state` the next tail position. This is the only place
-   wide (128-bit) arithmetic runs.
-2. **Queue slot.** A `Queued` entry holds the prepared terms, sequence number,
-   end flag, start tick, the *stop epoch* and a 32-bit check word of the tail
-   position. The ring is single-producer (L), single-consumer (M).
-3. **Segment start.** The motion core (M) copies the terms into the evaluator
-   (`Evaluator::load_prepared`). It compares the check word with its own
-   position first; a mismatch raises `PositionMismatch`. No known path leads
-   there; it is a defensive check.
-4. **Sampling.** Every motion tick M advances each active motor by the
-   samples that are due. Work is decided from the device tick counter, not
-   from the interrupt count, so a late tick catches up and loses nothing.
-5. **Steps.** The whole-microstep delta of a sample goes to
-   `StepOutput::step`; the board code emits the pulses (chapter 6).
-6. **Completion.** `segment_done` advances the completed count that the host
-   sees in replies and `Credit` topics.
+1. **Validation at enqueue.** The link core checks the sequence number,
+   the stream state, credit, the driver gate and the stop-group rules.
+   It then validates the segment against the position at the tail of the
+   queue, which is where the segment will start. `prepare` returns the
+   terms at the internal scale, and `prepared_end_state` gives the next
+   tail position. This is the only place where 128-bit arithmetic runs.
+2. **Queue slot.** A `Queued` entry holds the prepared terms, the
+   sequence number, the end flag, the stream start, the *stop epoch* and
+   `at`, a 32-bit check word of the tail position it was validated at.
+   The ring has one producer (L) and one consumer (M).
+3. **Segment start.** The motion core copies the terms into the
+   evaluator (`Evaluator::load_prepared`). It first compares the check
+   word with its own position (`Evaluator::position_check`). A mismatch
+   loads nothing and raises `PositionMismatch`. No known path leads
+   there; the check is defensive.
+4. **Sampling.** Every motion tick, M advances each active motor by the
+   samples that are due. What is due is decided from the device tick
+   counter, not from a count of interrupts, so a late tick catches up and
+   loses nothing.
+5. **Steps.** The whole-microstep change of each sample goes to the
+   board's step output ([chapter 6](06-step-output-and-drivers.md)).
+6. **Completion.** `segment_done` advances the completed count, which the
+   host sees in replies and in `Credit` topics.
 
-**Stops and epochs.** A stop (halt, fault, trigger, host loss) bumps the
-motor's stop epoch. Entries queued under an older epoch are dropped when
-popped, so a stop that races an enqueue cannot let a stale segment run. M
-publishes the stop position for L, which resets the stream's tail to it.
+**Stops and epochs.** A stop, whether a halt, a fault, a trigger or the
+loss of the host, bumps the motor's stop epoch. Entries queued under an
+older epoch are dropped when popped, so a stop that races an enqueue
+cannot let a stale segment run. M publishes the stop position, and L
+resets the stream's tail to it.
 
-**No wide arithmetic in the tick.** Validation runs outside the motion
-interrupt because of its cost. `fw/check-tick-code.sh` disassembles the firmware and
-fails the build check if the tick's functions call a wide-arithmetic helper
-(chapter 10).
+**No wide arithmetic in the tick.** Validation is kept out of the motion
+interrupt because of its cost. `fw/check-tick-code.sh` disassembles the
+firmware and fails if a function of the tick calls a wide-arithmetic
+helper ([chapter 10](10-simulator-and-tests.md)).
 
-## Step-rate limit
+## The step limit
 
-A sample may ask for many steps. The board code can emit a bounded number
-per motion tick; it reports that bound as `Capabilities::max_steps_per_tick`
-(12 on the SKR Mini E3, 25 on the EBB36, 16 on the H723 boards;
-[chapter 6](06-step-output-and-drivers.md) explains how it is derived). The host plans every motor just below its device's limit. A sample
-that still exceeds it is emitted in full, so position stays right, and then
-raises a `Late` fault on that motor.
+One sample may ask for many steps. The step output can emit only a
+bounded number per motor in one motion tick, and the device reports that
+bound as `Capabilities::max_steps_per_tick`. The host plans every motor
+0.05 steps per tick below its device's limit. A sample that still
+exceeds the limit is emitted in full, so the position stays right, and
+then raises the fault `Late` on that motor. The limits of each board and
+step output, and how they are derived, are in
+[chapter 6](06-step-output-and-drivers.md).
 
 ## Invariants
 
 | invariant | why |
 |---|---|
 | host and device evaluators are bit-identical | the host derives positions, trigger references and end checks from its mirror |
-| position is never sent per segment | it would be redundant and could disagree; continuity is by construction |
+| no segment carries a position | it would be redundant and could disagree; continuity holds by construction |
 | a segment is validated once, at enqueue, against the queue tail | keeps wide arithmetic out of the interrupt; the check word guards the assumption |
 | the planned window always ends at rest | a healthy host can never be forced into an underrun by lack of input |
-| every run ends with an end segment at rest | an empty queue without it is a fault, because devices are synchronised |
+| every run ends with an end segment at rest | devices are synchronised, so an empty queue without one is a fault |
 | the motion tick works from device time | a late or lost tick delays work but never loses steps |
-
-## Shaping, advance and step timing
-
-Input shaping and pressure advance are a transform stage on the host,
-between the planner's pieces and the segment generators
-(`crates/kiseki-machine/src/shaping.rs`). The stage turns each motor's
-trajectory into a sum of time-shifted copies. Such a sum is still exactly
-piecewise quadratic, so the wire format and the evaluator are unchanged.
-See "Input shaping and pressure advance" in
-[`docs/host-architecture.md`](../host-architecture.md).
-
-Steps are emitted in a burst at the start of each motion tick.
-[Chapter 6](06-step-output-and-drivers.md) describes this and the timed
-step output that is in progress.

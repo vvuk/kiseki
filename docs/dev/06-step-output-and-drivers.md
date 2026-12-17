@@ -1,20 +1,81 @@
 # 6. Step output and drivers
 
 For every motor and every motion tick, the evaluator produces a signed
-count of whole microsteps. This chapter covers how the firmware turns
-those counts into STEP and DIR signals, and how the stepper drivers are
-enabled and configured.
+count of whole microsteps. This chapter explains how the firmware turns
+those counts into STEP and DIR signals, how many steps a motor may take
+in one tick, and how the stepper drivers are enabled and configured.
+Read [chapter 4](04-motion.md) and [chapter 5](05-firmware-architecture.md)
+first.
 
-References: "Step output and the step-rate limit" in
-[`docs/motion.md`](../motion.md), and [`docs/tmc2209.md`](../tmc2209.md)
-for every driver fact with its datasheet page.
+The references are "Step output and the step-rate limit" and the
+sections after it in [`docs/motion.md`](../motion.md) for the rules of
+each output, [`docs/tmc2209.md`](../tmc2209.md) and
+[`docs/tmc5160.md`](../tmc5160.md) for every driver fact with its
+datasheet page, and [`fw/README.md`](../../fw/README.md) for per-board
+notes and image sizes.
+
+## Four step outputs
+
+The firmware has four ways to put steps on the pins. An image is built
+with one of them, chosen by the device's
+`firmware { step-output "..." }` node; the default is `burst`.
+
+| output | chips | motion tick | how the steps reach the pins | state |
+|---|---|---|---|---|
+| `burst` | STM32G0, STM32F103, STM32H7 | 10 kHz (G0, F103), 20 kHz (H7) | the motion interrupt writes all of a tick's steps at the start of the tick | tested |
+| `precise-interrupt` | STM32G0 | 5 kHz | each step at its own time, from per-motor step queues, by a timer compare interrupt | built, experimental |
+| `precise-ring` | STM32G0, STM32H7 | 5 kHz (G0), 10 kHz (H7) | the motion tick merges every motor's steps into one ring of timed events, which a timer compare interrupt plays | built, experimental |
+| `precise-dma` | STM32H7 | 20 kHz | the motion tick writes pin changes into rings in RAM; a timer-paced DMA copies one word per microsecond to each GPIO port | tested on the H750, built on the H723 |
+
+The three *precise* outputs place each step at its proper instant inside
+the tick. `burst` places all of a tick's steps at the tick's start, so a
+step can be up to one motion tick early or late against its ideal time.
+`precise-interrupt` and `precise-ring` are experimental options: their
+cost models are partly estimated, the firmware says so in its boot log,
+and neither has yet been tested on a printer. The state column uses the
+words of [chapter 12](12-status.md).
+
+The build refuses an output on a chip that does not have it, and a
+precise output on an image with no driven motor. The STM32G0 cannot have
+`precise-dma` because its DMA cannot reach the GPIO ports (RM0444 Rev 6
+pp. 58-59).
+
+The Sovol Zero's main board runs `precise-dma`
+(`configs/printers/sovol-zero.kdl`). The other printer configs use
+`burst`, except one variant of the Trident's config that uses
+`precise-ring` with motor groups
+(`configs/printers/trident-manta-ebb36-precise-ring.kdl`).
+
+### What the outputs share
+
+Whatever the output, the pins carry exactly the evaluator's count. The
+host's mirror is the position, so a dropped step would be a silent
+error. Positions, step counts and the evaluator do not depend on which
+output an image has.
+
+The outputs plug into fw-core through the `StepOutput` trait
+(`crates/kiseki-fw-core/src/lib.rs`):
+
+* `burst` takes each sample through `step` and emits the tick's steps in
+  `flush_steps`.
+* A precise output returns a non-zero `step_lead`: the time by which
+  fw-core evaluates each sample *before* its instant, so the output can
+  place the sample's steps inside the sample's own window. fw-core then
+  hands each sample to `step_timed`, with the evaluator, whose chord
+  gives the step times. All three precise outputs use a lead of two
+  motion ticks.
+* An ordinary stop (a halt, a triggered stop, the end of a host session,
+  a `StopMotion` fault) lets the steps already handed over play out, so
+  the reported position never leads the motor. A lock-out or a
+  `Shutdown` fault calls `discard_steps`, which drops what has not
+  reached the pins.
 
 ## Burst output
 
-The firmware emits a tick's steps as a **burst** at the start of that
-tick. Pulses are not spread across the tick. Step timing therefore has up
-to one motion tick of jitter (100 µs at 10 kHz, 50 µs at 20 kHz), and
-within a burst the steps follow each other about 1 µs apart.
+The burst output emits a tick's steps at the start of that tick. Pulses
+are not spread across the tick, so step timing has up to one motion tick
+of jitter: 100 µs at 10 kHz, 50 µs at 20 kHz. Within a burst on the G0,
+the steps of one motor follow each other about 1 µs apart.
 
 ```mermaid
 flowchart LR
@@ -24,18 +85,25 @@ flowchart LR
     D --> E["step slots:<br/>all motors in parallel"]:::device
 ```
 
-1. fw-core hands each sample to `StepOutput::step(motor, steps)`. The board
-   code (`hal.rs` `BoardHal`) buffers it.
-2. After every motor's sample, fw-core calls `StepOutput::flush_steps` once.
-   `BoardHal::emit_pending` runs `kiseki_fw_support::step::emit`.
-3. Every DIR pin whose direction changes is written, followed by one setup
+1. fw-core hands each sample to `StepOutput::step(motor, steps)`. The
+   board code (`BoardHal` in `hal.rs`) buffers it.
+2. After every motor's sample, fw-core calls `StepOutput::flush_steps`
+   once. `BoardHal::emit_pending` runs `kiseki_fw_support::step::emit`.
+3. Every DIR pin whose direction changes is written, followed by one
+   setup wait.
+4. Then come the *step slots*. In slot `k`, every motor with more than
+   `k` steps left pulses. All STEP pins on one GPIO port switch in a
+   single write to the port's BSRR register: active, wait, inactive,
    wait.
-4. Then **step slots**. In slot `k` every motor with more than `k` steps left
-   pulses. All STEP pins on one GPIO port switch in a single register write
-   (BSRR): active, wait, inactive, wait.
 
-The cost of a burst therefore depends on the *largest* step count of any
-motor, not on the sum over the motors.
+A burst therefore costs as much as the *largest* step count of any
+motor, not the sum over the motors.
+
+On a board whose STEP pins are on several ports, each slot writes one
+word per port with a pulse in it. On the H7, stores to the GPIO ports are
+posted, so `chip::settle_gpio` reads the last port's output register back
+and executes a DSB before the wait starts. A G0 board with STEP pins on
+more than one port is refused at build time.
 
 ### Pulse rules
 
@@ -45,100 +113,191 @@ motor, not on the sum over the motors.
 | STEP inactive time | at least 250 ns | `STEP_LOW_NS` |
 | DIR change to first STEP edge | at least 250 ns | `DIR_SETUP_NS` |
 
-Each wait is timed on TIM2 from a read taken after the pin write, so every
-high and low time is at least the stated value. The TMC2209 needs about
-100 ns for each (datasheet Rev. 1.09 p. 63). The extra margin allows for
-series resistors, input capacitance and slew. Pulse widths have not been
-measured with a logic analyser yet.
+Each wait is timed on TIM2 from a counter read taken after the pin write
+has reached the pins, so every high and low time is at least the stated
+value. The TMC2209 needs about 100 ns for each (datasheet Rev. 1.09
+p. 63). The margin covers series resistors, input capacitance and slew.
 
-### The step limit
-
-A motor may take at most `board::MAX_STEPS_PER_TICK` steps in one tick. The
-build derives it from the chip, the number of GPIO ports that carry STEP
-pins and, on the G0, the number of driven motors
-(`step::max_steps_per_tick`):
-
-| build | motion tick | STEP ports | driven motors | steps per tick | steps per second per motor |
-|---|---|---|---|---|---|
-| STM32G0B1, SKR Mini E3 V3.0 | 10 kHz | 1 | 4 | 12 | 120 000 |
-| STM32G0B1, EBB36 | 10 kHz | 1 | 1 | 25 | 250 000 |
-| STM32H723 (Octopus V1.1) | 20 kHz | 4 | 8 | 16 | 320 000 |
-
-A G0 board with STEP pins on more than one port is refused at build time.
-
-The G0 figures come from a cost model of the burst tick that was fitted to
-bench measurements (`step::G0_BURST_COST`; "Burst cost model" in
-`docs/motion.md`). The limit keeps the modelled tick at or below 3/4 of
-the period, and a catch-up tick within 3/2 of it. The H723 figure is an
-estimate.
-
-The device reports the limit in `Capabilities::max_steps_per_tick`, and
-the host plans just below it. A sample above the limit is still emitted in
-full, so the pins always carry the evaluator's count. The motor then
-raises the fault `Late`.
+### Catch-up
 
 A tick that runs late has to catch up, which means two samples per motor
-in one tick. A second sample in the same direction is merged into the same
-burst. A second sample in the other direction goes into a second burst. A
-catch-up tick is therefore at most two bursts, however many motors
-reverse.
+in one tick; fw-core runs at most two (`CATCH_UP`). A second sample in
+the same direction is merged into the same burst. A second sample in the
+other direction goes into a second burst. A catch-up tick is therefore at
+most two bursts, however many motors reverse. Per motor, the order is
+kept and each DIR change precedes its steps.
+
+## The step limit
+
+A motor may take at most `board::MAX_STEPS_PER_TICK` steps in one motion
+tick. The build computes it from a cost model of the chosen output, the
+chip, the number of driven motors and the GPIO ports their pins are on.
+The device reports it as `Capabilities::max_steps_per_tick`, and the host
+plans every motor just below it ([chapter 4](04-motion.md)). A sample
+above the limit is still emitted in full, so the pins carry the
+evaluator's count. The motor then raises the fault `Late`.
+
+| output | board | motion tick | steps per tick | steps per second per motor |
+|---|---|---|---|---|
+| `burst` | SKR Mini E3 V3.0 (four motors, one STEP port) | 10 kHz | 12 | 120 000 |
+| `burst` | EBB36 (one motor) | 10 kHz | 25 | 250 000 |
+| `burst` | Sovol Zero main board (three STEP ports) | 20 kHz | 17 | 340 000 |
+| `burst` | Octopus V1.1 H723 (four STEP ports) | 20 kHz | 16 | 320 000 |
+| `precise-interrupt` | SKR Mini E3 V3.0 | 5 kHz | 2 | 10 000 |
+| `precise-interrupt` | EBB36 | 5 kHz | 11 | 55 000 |
+| `precise-ring` | SKR Mini E3 V3.0 | 5 kHz | 5 | 25 000 |
+| `precise-ring` | EBB36 | 5 kHz | 26 | 130 000 |
+| `precise-ring` | Sovol Zero main board | 10 kHz | 14 | 140 000 |
+| `precise-ring` | Octopus H723, eight motors | 10 kHz | 1 | 10 000 |
+| `precise-dma` | Sovol Zero main board | 20 kHz | 21 | 420 000 |
+| `precise-dma` | a board with every motor's DIR on its STEP's port | 20 kHz | 24 | 480 000 |
+
+The models and their limits:
+
+* **`burst` on the G0** (`step::G0_BURST_COST`) is fitted to bench
+  measurements on the SKR ("Burst cost model (G0)" in `docs/motion.md`).
+  The limit keeps the modelled tick within 3/4 of the period and a
+  catch-up tick within 3/2 of it. The F103 uses the G0's model at the
+  same 10 kHz; it has not been measured on the F103.
+* **`burst` on the H7** (`step::H7_SLOT_COST`) is an estimate of the slot
+  loop's cost per STEP port, kept within 35 µs of the 50 µs tick: 20
+  steps per tick with one port, 19 with two, 17 with three, 16 with four.
+  Until the loop is measured these limits may only go down.
+* **`precise-interrupt`** (`step_interval::g0_timed`) keeps the step
+  event interrupt within half the core and the whole tick within the
+  overrun guard's budget, with every step costed as its own entry.
+* **`precise-ring`** (`step_event_ring::g0_ring` and `h7_ring`) adds the
+  merge in the motion tick and the player's events. Its costs are mostly
+  estimates; on the H7 the cost of an event and of the fill was measured
+  on the H750.
+* **`precise-dma`** (`step_ring::h7_dma`) is the lowest of three rules,
+  explained in [chapter 6a](06a-dma-step-output.md#limits).
+
+The step limit is per motor. The firmware has no budget for all motors
+together in one tick.
+
+## Precisely timed steps
+
+The precise outputs share one front end. fw-core evaluates each sample
+two motion ticks early and hands it over with `step_timed`.
+`step_interval::Filler::entry` turns the sample into an *entry*: the
+device tick of the first step, the interval between steps (both with a
+16-bit fraction), the end of the sample's window and the signed count. An
+entry costs the same whatever the count. What the output does with the
+entries differs.
+
+### `precise-interrupt`
+
+Each motor has a queue of four entries, filled by the motion tick and
+emptied by the *step event interrupt*: the TIM2 compare interrupt, which
+runs at priority level 0, above the motion tick
+([chapter 5](05-firmware-architecture.md#interrupt-priorities)). The
+handler pulses every motor that is due within 0.5 µs in one BSRR write,
+advances each by its interval, and arms the compare for the earliest
+next step. It writes DIR changes as actions of their own, at least 1 µs
+after the motor's last STEP edge and 1 µs before its next. The least
+period of one motor's steps is 2 µs. A late handler fires what is due at
+once, in order, and drops nothing.
+
+A full queue holds one entry back and merges later entries of the same
+direction into it. Steps that still cannot be queued latch the lock-out
+`InternalError` (`INTERNAL_STEPS_LOST`).
+
+The code is `fw/kiseki-fw-stm32/src/step_events.rs` (the TIM2 glue) and
+`fw/kiseki-fw-support/src/step_interval.rs` (filler, queues, handler,
+cost model). "Precise-interrupt step output" in `docs/motion.md` and in
+`fw/README.md` have the full rules.
+
+### `precise-ring`
+
+The motion tick stages each sample's entry and, at the end of the tick,
+merges every motor's entries in time order into one ring of 256 events
+(`step_event_ring::Merger`). An event is a ready-made BSRR word per STEP
+port with the device tick at which to write it. A STEP event pulses every
+motor due within the group window (0.5 µs) whose least period and DIR
+setup have passed; a DIR change is an event of its own. The step event
+interrupt (TIM2 compare, level 0) does almost nothing but play events: it
+waits for the event's tick, writes the set words, holds them high, writes
+the reset words, and plays the next event in the same run when it is
+within 2 µs.
+
+When a tick has more events than its budget, the group window widens, so
+that steps of different motors share events and arrive up to 7 µs early.
+Steps of one motor are never merged. Steps the merger cannot place (a
+full ring, a third sample of a motor in one tick) latch `InternalError`.
+
+On the H7, an event carries one word per STEP port (up to five), and the
+ring, the player and its statistics live in the DTCM. The code is
+`fw/kiseki-fw-stm32/src/precise_ring.rs` and
+`fw/kiseki-fw-support/src/step_event_ring.rs`. The design is
+[`docs/proposals/h7-precise-ring-proposal.md`](../proposals/h7-precise-ring-proposal.md);
+"Precise-ring step output" in `docs/motion.md` has the rules.
+
+**Motor groups.** A `precise-ring` image may be built with *motor
+groups*: motors that always take identical steps, such as the three Z
+motors of a gantry. While the host has a group joined, the group is one
+track of the merger and costs one schedule, not one per motor, so the
+step limit rises. Each grouping (which groups are joined) has its own
+limit, computed at build time; the `Late` check follows the grouping in
+force. The motion interrupt applies a join or split only with every
+motor idle. The code is `kiseki_fw_support::motor_group`; the design is
+[`docs/proposals/motor-groups-proposal.md`](../proposals/motor-groups-proposal.md).
+
+### `precise-dma`
+
+On the STM32H7, `precise-dma` writes each step into per-port rings of
+BSRR words, which timer-paced DMA plays at one word per microsecond
+behind a hardware dead-man gate. Nothing runs in an interrupt at step
+time. [Chapter 6a](06a-dma-step-output.md) explains it.
+
+### Stops in the interrupt-driven outputs
+
+The safe-level paths (panic, hard fault, an overrun guard trip, a refused
+tick, the motion stall supervisor, bootloader entry) first stop the step
+event interrupt until reset, then force the STEP pins low, so no event
+can raise STEP again. `MotionStalled` can be cleared, but the step event
+interrupt stays stopped. The first tick afterwards that has steps to play
+drops them and latches `InternalError`, so a motion stall on such an
+image needs a reset before the next move.
 
 ### Where the code is
 
 | what | where |
 |---|---|
-| pulse generation, slot words, limits, cost model (host-tested) | [`fw/kiseki-fw-support/src/step.rs`](../../fw/kiseki-fw-support/src/step.rs): `emit`, `pulse_run_one`, `plan`, `max_steps_per_tick`, `SlotCost` |
-| board glue | [`fw/kiseki-fw-stm32/src/hal.rs`](../../fw/kiseki-fw-stm32/src/hal.rs): `BoardHal::emit_pending`, `impl StepOutput for BoardHal` |
-| the trait | [`crates/kiseki-fw-core/src/lib.rs`](../../crates/kiseki-fw-core/src/lib.rs): `StepOutput` |
-| the call site | `crates/kiseki-fw-core/src/motion.rs`: `step_out`, `MotionCore::fast_path` |
-
-## Precisely timed steps
-
-Two build options place steps at their proper instants inside each motion
-tick instead of in a burst. Their rules are in
-[`docs/motion.md`](../motion.md).
-
-On the STM32H7, `firmware { step-output "precise-dma" }` plays per-port
-rings of BSRR words through timer-paced DMA, one word per microsecond,
-behind a hardware dead-man gate. [Chapter 6a](06a-dma-step-output.md)
-explains how it works. The Sovol Zero's config uses it; it has run on the
-Zero's main board only.
-
-The G0 firmware has an experimental timed build
-(`firmware { step-output "precise-interrupt" }`). It plays per-motor step intervals
-from a TIM2 compare interrupt and uses a 5 kHz motion tick. It has been
-measured on a bench and has never driven a motor. See
-"Precise-interrupt step output" in `docs/motion.md` and `fw/README.md`.
-
-The pieces are the timing hooks in fw-core's `StepOutput` trait, a
-placement library (`fw/kiseki-fw-support/src/step_interval.rs`), a
-simulator back end (`crates/kiseki-sim/src/timed.rs`) and a benchmark
-crate (`fw/step-time-bench`). Positions, step counts and the evaluator do
-not depend on which back end is used.
+| the trait and its call sites | `crates/kiseki-fw-core/src/lib.rs` `StepOutput`; `crates/kiseki-fw-core/src/motion.rs` `step_out`, `MotionCore::fast_path` |
+| board glue for every output | [`fw/kiseki-fw-stm32/src/hal.rs`](../../fw/kiseki-fw-stm32/src/hal.rs): `BoardHal::emit_pending`, `impl StepOutput for BoardHal` |
+| `burst`: pulse generation, slot words, limits, cost models | [`fw/kiseki-fw-support/src/step.rs`](../../fw/kiseki-fw-support/src/step.rs): `emit`, `pulse_run_one`, `plan`, `max_steps_per_tick`, `SlotCost` |
+| entries, `precise-interrupt` | `fw/kiseki-fw-support/src/step_interval.rs`, `fw/kiseki-fw-stm32/src/step_events.rs` |
+| `precise-ring`, motor groups | `fw/kiseki-fw-support/src/step_event_ring.rs`, `motor_group.rs`; `fw/kiseki-fw-stm32/src/precise_ring.rs` |
+| `precise-dma` | `fw/kiseki-fw-support/src/step_ring.rs`, `fw/kiseki-fw-stm32/src/precise_dma.rs` |
+| the simulator's outputs | `crates/kiseki-sim/src/timed.rs` (`SimStepOutput`), `crates/kiseki-sim/src/precise_dma.rs` |
+| a benchmark of the placement code under QEMU | `fw/step-time-bench` |
 
 ## Enable handling
 
-Every driver starts **released**: the ENABLE pins are driven inactive by the
-first instructions of `main` and stay so until the host asks.
+Every driver starts **released**: the first instructions of `main` drive
+the ENABLE pins inactive, and they stay so until the host asks.
 
 * `kiseki/motor/enable` is the only way to energise a driver
   (`StepOutput::set_enabled`).
 * A stream start on a released motor is refused (`MotorDisabled`).
-* A halt and a `StopMotion` fault keep drivers enabled, so a Z axis keeps
-  holding. A `Shutdown` fault, the host-loss timeout, a panic and the reboot
-  into the bootloader release them.
-* The firmware has no enable-to-first-step delay. The host waits
-  `kiseki_host::tmc2209::ENABLE_SETTLE` (130 ms) after an enable before the
-  first step.
+* A halt and a `StopMotion` fault keep the drivers enabled, so a Z axis
+  keeps holding. A `Shutdown` fault, the host-loss timeout, a panic and
+  the reboot into the bootloader release them.
+* The firmware has no delay between enable and the first step. The host
+  waits `kiseki_host::tmc2209::ENABLE_SETTLE` (130 ms) after an enable
+  before the first step.
 
 The firmware option `unused-motors` makes named steppers inert at build
-time: the motor keeps its index, its ENABLE is held inactive, the device reports it in
-`Capabilities::unavailable_motors` and refuses every request to it.
+time. The motor keeps its index, its ENABLE is held inactive, the device
+reports it in `Capabilities::unavailable_motors`, and every request to it
+is refused.
 
-## TMC2209 configuration
+## Driver configuration
 
-As elsewhere in the system, the device moves bytes and the host knows what
-they mean.
+As elsewhere in Kiseki, the device moves bytes and the host knows what
+they mean. The host sets up each TMC2209 or TMC5160 by reading and
+writing its registers through the device.
 
 ```mermaid
 sequenceDiagram
@@ -157,86 +316,110 @@ sequenceDiagram
     L-->>H: Ok: motor may now be enabled
 ```
 
-**Device side.** `kiseki/driver/reg` reads or writes one register. The bus
-transaction takes milliseconds, so it does not run inside request
-handling. The link core records a job, the one driver task takes it
-(`LinkCtx::take_driver_job`, `fw/kiseki-fw-stm32/src/drivers.rs`), runs
-the exchange on the transport the build-time driver table gives the motor
-(`board::DRIVER_ROUTE`: the UART bus, the motor's line or the SPI bus),
-and hands back the result (`finish_driver_job`), which sends the reply.
-One job runs at a time, whatever the mix of transports in the image; a
-transport no entry uses is not built. The datagram codec with its CRC is
-`kiseki_fw_core::tmc_uart`, shared by the firmware and the simulator.
+### Device side
 
-Three kinds of bus exist:
+`kiseki/driver/reg` reads or writes one register. A bus transaction takes
+milliseconds, so it does not run inside request handling. The link core
+records a job. The one driver task (`fw/kiseki-fw-stm32/src/drivers.rs`)
+takes it with `LinkCtx::take_driver_job`, runs the exchange on the
+transport that the build-time driver table gives the motor
+(`board::DRIVER_ROUTE`), and hands back the result with
+`finish_driver_job`, which sends the reply. One job runs at a time,
+whatever mix of transports the image has. A transport that no entry uses
+is not built. The TMC2209 datagram codec, with its CRC, is
+`kiseki_fw_core::tmc_uart`; the TMC5160 one is `kiseki_fw_core::tmc_spi`.
+Both are shared by the firmware and the simulator.
+
+There are three kinds of driver bus:
 
 | bus | boards | code |
 |---|---|---|
-| a shared UART for all drivers, addressed | SKR Mini E3 V3.0 (USART4, shared line through resistors), EBB36 (USART2 half duplex on one pin) | `driver_bus.rs` |
-| one single-wire line per driver socket at 115200 baud, moved by timer-paced DMA (TIM7 + DMA2 writing BSRR, TIM6 + DMA2 sampling IDR at 16x) and decoded afterwards; STM32H7 (H723, H750). STM32F103: one line, on PA12, TIM1 at the bit rate with DMA1 channels 6 (BSRR) and 2 (IDR, one sample per bit), the receiver re-synchronised on TIM1_ETR | Octopus V1.1 H723, Manta M8P V2.0 (the module in each socket is a config fact); Sovol Zero main board (a soldered TMC2209 on its own line PA6, board facts); Sovol Zero toolhead (its extruder's TMC2209 on PA12) | `socket_bus.rs`, `socket_bus_f1.rs`, `kiseki_fw_support::sw_uart` |
-| SPI (TMC5160), one chip select per driver: a soldered `cs=` or a socket module's comm pin, push-pull high from boot | Octopus and Manta sockets with a `tmc5160` module, Sovol Zero main board X/Y; only when the config declares the bus | `driver_spi.rs`, `kiseki_fw_support::soft_spi` ([tmc5160.md](../tmc5160.md)) |
+| one UART shared by all drivers, which are addressed | SKR Mini E3 V3.0 (USART4, a shared line through resistors); EBB36 (USART2, half duplex on one pin) | `driver_bus.rs` |
+| one single-wire line per driver at 115200 baud | Octopus V1.1 H723 and Manta M8P V2.0 (a line per socket); Sovol Zero main board (the soldered TMC2209 on PA6); Sovol Zero toolhead (the extruder's TMC2209 on PA12) | `socket_bus.rs` (H7), `socket_bus_f1.rs` (F103), `kiseki_fw_support::sw_uart` |
+| SPI (TMC5160), one chip select per driver | Octopus and Manta sockets with a `tmc5160` module; Sovol Zero main board, X and Y; only when the config declares the bus | `driver_spi.rs`, `kiseki_fw_support::soft_spi` |
 
-A socket's module is a build fact (the image's driver table, from the
-printer config's `socket-modules`): like
-a soldered driver, its motor is gated from boot until configured, and
-bring-up sets up every driver alike (there is no attach). A module fitted
-where the config says `plain` or nothing has no entry: never addressed,
-ungated, current from VREF. The comm pin of a
-socket without a module is an input with pull-up from boot. Nothing is masked and nothing runs in an
-interrupt for the line (two timer starts excepted), so a socket job follows
-the board-bus rules: reads at any time (during motion, homing, probing),
-writes refused while that motor moves (on an enabled idle motor only to the
-retune registers). The transmit phase
-holds thread mode (460 us for a read); the reply is captured while the
-task awaits. Design and numbers: `docs/tmc2209.md` "Socket lines".
+A single-wire line is driven by timer-paced DMA and decoded afterwards.
+On the H7, TIM7 with DMA2 writes the line through BSRR, and TIM6 with
+DMA2 samples it through IDR at 16 times the bit rate. On the F103, TIM1
+at the bit rate drives DMA1 channel 6 (BSRR) and channel 2 (IDR, one
+sample per bit), and the receiver is resynchronised on TIM1_ETR. Nothing
+is masked and nothing runs in an interrupt for the line, apart from two
+timer starts. The transmit phase holds thread mode, 460 µs for a read;
+the reply is captured while the task awaits. "Socket lines" in
+`docs/tmc2209.md` has the design and its numbers.
 
-**Host side.** `kiseki_host::tmc2209::setup` validates the settings, reads
-the driver's version and status, writes GCONF, CHOPCONF, IHOLD_IRUN and
-TPOWERDOWN, checks the write counter (IFCNT) advanced by the number of writes,
-reads the registers back, checks the status flags, and only then marks the
-motor configured. Current is computed from physical units
-(`current_setting`): of the two sense-voltage ranges it picks the setting
-closest to the requested RMS current without exceeding it.
+**Which motors have a driver.** The driver of a socket is a build fact:
+the image's driver table, made from the printer config's `driver` lines
+(or `socket-modules` in a board build). Like a soldered driver, such a
+motor is gated from boot until configured, and bring-up sets up every
+driver alike. A module fitted where the config says `plain`, or nothing,
+has no entry: it is never addressed, its motor is not gated, and its
+current comes from the board's reference voltage. The communication pin
+of a socket without a module is an input with pull-up from boot. An SPI
+chip select is driven high from boot.
 
 ### The configuration gate
 
-After every boot a motor whose driver has a register bus is **unconfigured**.
-Until `kiseki/driver/configured` marks it configured, which the device
-accepts only after a successful register write, the device refuses to enable
-it, start a stream on it or put it in a stop group. Register writes are
-refused while the motor moves; on an enabled motor at standstill only the
-retune registers (current, chopper, StallGuard: GCONF, GSTAT, IHOLD_IRUN,
-TPOWERDOWN, TPWMTHRS, TCOOLTHRS, SGTHRS, COOLCONF, CHOPCONF, PWMCONF) may
-be written, and the motor stays configured (user decision 2026-12-06). The
-configured flag is refused while the motor is enabled or moving.
-`kiseki_host::tmc2209::retune` uses this to change the current and the
-chopper without a release (sensorless homing): only the registers that
-differ, ordered so that no coil current between two writes exceeds the
-higher of the old and the new current, with IFCNT read after every write
-and the sequence stopped at the first lost one; a failure after a write
-marks the motor unconfigured, which releases it (`docs/tmc2209.md`
-"Changing the drive of an enabled motor").
+After every boot, a motor whose driver has a register bus is
+**unconfigured**. The device refuses to enable it, start a stream on it
+or put it in a stop group until `kiseki/driver/configured` marks it
+configured. The device accepts that only after a successful register
+write since boot, and never while the motor is enabled or moving.
+Clearing the flag on an enabled motor releases it.
 
-The gate exists because the power-up current of a TMC2209 on these boards
-is undefined (the reference pin is unconnected on the SKR Mini). A driver
-must not be energised before the host has set its current. Plain STEP/DIR drivers
-without a bus are not gated.
+Register writes are refused while the motor moves. On an enabled motor at
+standstill, only the *retune registers* may be written, and the motor
+stays configured:
 
-The drivers answer on the UART only when the motor supply is on. On USB
-power alone, driver setup fails with no reply.
+* TMC2209: GCONF, GSTAT, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS, TCOOLTHRS,
+  SGTHRS, COOLCONF, CHOPCONF, PWMCONF.
+* TMC5160: GCONF, GSTAT, IHOLD_IRUN, TPOWERDOWN, TPWMTHRS, TCOOLTHRS,
+  THIGH, CHOPCONF, COOLCONF, PWMCONF.
 
-**Known gap.** If the motor supply dips while the MCU stays up, the driver
-resets to its defaults but the device still believes it is configured. Only a
-host status read notices, through the `reset` flag in GSTAT, and nothing
-polls it yet.
+Reads are allowed at any time, during motion, homing and probing alike.
+
+The gate exists because the power-up current of a TMC2209 on these
+boards is undefined; on the SKR Mini the reference pin is not connected.
+A driver must not be energised before the host has set its current.
+Plain STEP/DIR drivers without a bus are not gated.
+
+The drivers answer only when the motor supply is on. On USB power alone,
+driver setup fails with no reply.
+
+If the motor supply dips while the microcontroller stays up, the driver
+resets to its defaults but the device still takes it as configured. Only
+a host status read notices, through the `reset` flag in GSTAT, and
+nothing polls it yet.
+
+### Host side
+
+`kiseki_host::tmc2209::setup` validates the settings, reads the driver's
+version and status, writes GCONF, CHOPCONF, IHOLD_IRUN and TPOWERDOWN,
+checks that the write counter (IFCNT) advanced by the number of writes,
+reads the registers back, checks the status flags, and only then marks
+the motor configured. Current is computed from physical units
+(`current_setting`): of the two sense-voltage ranges, it picks the
+setting closest to the requested RMS current without exceeding it.
+`kiseki_host::tmc5160` does the same for the TMC5160 ("Host side" in
+`docs/tmc5160.md`).
+
+`kiseki_host::tmc2209::retune` changes the current and the chopper of an
+enabled TMC2209 without releasing it, as sensorless homing needs. It
+writes only the registers that differ, in an order in which no coil
+current between two writes exceeds the higher of the old and the new
+current. It reads IFCNT after every write and stops at the first write
+that was lost. A failure after a write marks the motor unconfigured,
+which releases it ("Changing the drive of an enabled motor" in
+`docs/tmc2209.md`).
 
 ## Invariants
 
 | invariant | why |
 |---|---|
 | the pins always carry exactly the evaluator's step count | the host's mirror is the position; a dropped step would be a silent error |
-| DIR changes only at the start of a burst, with setup time | driver timing rules |
+| a DIR change comes before its steps, with setup time, on every output | driver timing rules |
 | a sample above the step limit faults after being emitted | bounded tick cost without losing position |
+| ordinary stops play out what was handed over; only a lock-out or `Shutdown` drops it | the reported position never leads the motor |
 | drivers start released and are enabled only on request | the device never energises a motor on its own |
-| a bus-configurable driver cannot be enabled before it is configured | undefined power-up current |
+| a driver with a register bus cannot be enabled before it is configured | undefined power-up current |
 | a slow bus transaction never runs inside request handling or the motion interrupt | it would stall the link or the tick |
