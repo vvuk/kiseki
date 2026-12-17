@@ -180,10 +180,18 @@ pub fn output_hw(i: u8) -> bool {
 /// Hardware-PWM output `i`: `duty` (0..=65 535) as its channel's compare
 /// (`kiseki_fw_support::pwm::compare`: 0 -> 0, never active; 65 535 ->
 /// TOP + 1, always active; DS 4.5.2.2), from the slice's next wrap. A
-/// read-modify-write of the slice's CC register, from the motion
-/// interrupt only (fw-core's link half never sets a duty), which nothing
-/// else on the core preempts; the forces' single stores come before or
-/// after it, never inside.
+/// read-modify-write of the slice's CC register, from the motion tick on
+/// core 1 only (fw-core's link half never sets a duty), which nothing else
+/// on core 1 preempts. Core 0's forces are single stores, and a store can
+/// land between this read and write: the write then puts back the other
+/// channel's compare as it was before the force. Core 0 forces only when
+/// the tick has not advanced for 100 ms (the stall layer), after a core
+/// left a stop note (core 1 then no longer runs), or right before core 1
+/// is held in reset (the bootloader entry, core 0's own fault, both with
+/// the terminal force's pad overrides, which hold whatever is written
+/// after). Only a tick that resumes just as the stall layer forces can
+/// race with it, and then only for a fan: heaters are SIO outputs, never
+/// on a slice ("Heaters, fans, thermistors, inputs" in `docs/rp2040.md`).
 pub fn set_duty(i: u8, duty: u16) {
     let Some(g) = board::PWM_OUTPUTS.get(usize::from(i)) else {
         return;

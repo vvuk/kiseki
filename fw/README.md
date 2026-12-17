@@ -3494,7 +3494,10 @@ link fails when the stack would be smaller than 16 KiB, i.e. above
 240 KiB of static RAM (code, read-only data, the vector table copy and the
 statics). Eddy USB, `--board btt-eddy-usb`: 107 288 bytes of code and
 read-only data, 252 of `.data`, 9 356 of `.bss`, 144 640 bytes of stack;
-the flash image ends at 0x1001_a800. The boot copy takes about a second
+the flash image ends at 0x1001_a800 (`--test-config
+fw/test-configs/eddy-usb.kdl`, two cores, log on: 109 076 bytes of code,
+18 704 of `.bss` with core 1's stack and its pad, 133 632 bytes of core
+0's stack). The boot copy takes about a second
 on the ring oscillator, before USB enumerates. `fw/check-rp-ram.sh` (run by
 the firmware check) fails an image that leaves anything but the boot path
 in flash (self-test `fw/check-rp-ram-test.sh`, run with the fixed steps; a
@@ -3504,6 +3507,17 @@ microseconds of the boot and forced on every fault path
 `watchdog "on|off"` (default on) work as on the STM32 images; a board
 file with `placeholder` is refused unless `--set allow-placeholder=1`
 (test image, never flash it).
+
+Two cores (`docs/rp2040.md` "Two cores"): core 1 runs the motion tick
+(its own SysTick, nothing else), core 0 the executor and every HAL
+interrupt. Core 1 has an 8 KiB stack (a static, painted, an MPU guard on
+its lowest 32 bytes, a 1 KiB unused pad below it) and takes no critical
+section and logs nothing. `fw/check-rp-ram.sh` walks the code reachable
+from SysTick and `core1_main` in every executable section and fails on
+a `cpsid`, the spinlock 31 address, the critical-section acquire, the
+logger or an indirect transfer there (the compiler's jump tables
+excepted). It also bounds core 1's worst-case stack use from the image
+and fails above half the stack (the SKR Pico image: 1 040 bytes).
 
 **SKR Pico V1.0** (`docs/rp2040.md` "A main board"): the image drives
 the four motors (burst output, cycle-counted pulse waits from SRAM), the
@@ -3528,17 +3542,15 @@ cargo fw build --test-config fw/test-configs/full/skr-pico-mirror.kdl   # motors
 cargo fw build --test-config fw/test-configs/full/skr-pico-software-pwm.kdl  # fans on software PWM, no watchdog, marker on GPIO29
 ```
 
-Sizes (`skr-pico.kdl`, log on, the LED chain): 127 004 bytes of code and
-read-only data in SRAM, 252 of `.data`, 23 472 of `.bss` (151 152 bytes of
-static RAM with the vector table copy, 61 % of the 240 KiB the stack
-floor leaves), 110 848 bytes of stack (16 384 the floor); the flash image
-ends at 0x1001_f500 (128 256 bytes, 24 % of the 512 KiB budget). The
-proposal's estimate was 180 to 205 KB with a 16 KiB stack; the image is
-the Eddy's plus 19.7 KB of code and 13.9 KB of statics (the segment
-queues, the LED buffers). The LED chain added 4.2 KB of code and 864
-bytes of statics; the heaters, fans and inputs 6.4 KB of code to the
-motors-only image. Logging off: 111 760 bytes of code, 127 488 of stack.
-The budgets were not changed. `fw/check-rp-ram.sh` also checks
+Sizes (`skr-pico.kdl`, log on, the LED chain): 129 016 bytes of code and
+read-only data in SRAM, 252 of `.data`, 32 836 of `.bss` with core 1's
+8 KiB stack and 1 KiB pad (162 308 bytes of static RAM with the vector
+table copy, 66 % of the 240 KiB core 0's stack floor leaves), 99 584
+bytes of core 0's stack (16 384 the floor); the flash image ends at 0x1001_fd00
+(130 304 bytes, 25 % of the 512 KiB budget). The proposal's estimate was
+180 to 205 KB with a 16 KiB stack. Core 1 cost 1.3 KB of code and 9.3 KB
+of statics. Logging off: 118 000 bytes of code, 111 872 of stack. The
+budgets were not changed. `fw/check-rp-ram.sh` also checks
 the step pulse wait's instructions (`docs/rp2040.md` "Step pulse
 timing"). Step limit 16 per motor per tick (the cost model's 25, capped
 until hardware test 431).

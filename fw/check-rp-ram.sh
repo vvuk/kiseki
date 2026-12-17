@@ -165,6 +165,336 @@ trap 'rm -f "$dis"' EXIT
     }
 ' || fail "$ELF: SRAM placement wrong (docs/rp2040.md \"Image in SRAM\")"
 
+# Core 1 (docs/rp2040.md, "Two cores") runs the motion tick and nothing
+# else, takes no critical section, and stays inside its stack. Checked on
+# the instructions of the linked image (so LTO's inlining is seen), every
+# executable section disassembled (`.kiseki_ram`, the RAM functions in
+# `.data`, the boot code).
+#
+# The walk. From core 1's roots, every instruction control can reach:
+# fall-through, branches and calls (`b`, `b<cc>`, `bl`) to any address
+# that is a disassembled instruction, the middle of another function
+# included (that function is then walked from there). A call falls
+# through only once the callee is seen to return (a return reached in it,
+# or a tail branch to a function that returns), so the bytes after a call
+# to a function that never returns (a panic) are not taken for code. Not
+# walked: what follows an unconditional transfer (`b`, `pop {..., pc}`,
+# `bx`, `mov pc`, `udf`) unless something branches there; data words.
+# An indirect transfer (`blx rN`, `bx rN` other than `bx lr`, `mov pc`
+# or `add pc` with a register) fails the check, except:
+#  * a jump table: `mov pc, rN` or `add pc, rN` with, among the eight
+#    instructions before it in the same function and with no branch
+#    between, a PC-relative base (`adr rT`, `add rT, pc`) and a load
+#    through it (`ldr`, `ldrh`, `ldrb rX, [rT, ...]`). The compiler's switch
+#    lowering, whose targets are its own function's code: every
+#    instruction of that function is then walked;
+#  * the transfers in CORE1_INDIRECT below, one per line as
+#    `function~instruction~target~reason`, followed to the target once the
+#    nearest instruction before it (within eight, same function) that
+#    names the register first is an `ldr` from a literal holding the
+#    target's address (Thumb bit set); anything else there fails.
+# A branch to an address with no disassembled instruction (the ROM, a
+# section not executable, the middle of an instruction) fails.
+#
+# 1. No critical section, no log. From SysTick and `core1_main` (this
+# crate's entry, kept out of line for this), up to the panic entry
+# (`core::panicking::panic_fmt`, `rust_begin_unwind`: the fault path,
+# which forces the pins before anything else and logs only on core 0),
+# no instruction reached is a `cpsid`, no function reached holds the
+# literal word 0xd000017c (hardware spinlock 31) or is
+# `_critical_section_1_0_acquire` or `_defmt_acquire`. embassy-rp's
+# critical section masks interrupts on the calling core and spins on
+# spinlock 31, which core 0 holds in each of its own, so one taken on core
+# 1 would stall the tick behind core 0; the defmt logger's gate is one.
+# Not covered: embassy-rp's `core1_startup`, which runs before
+# `core1_main` and takes one critical section (`gpio::init` sets an NVIC
+# priority under one) before the tick exists.
+#
+# 2. The stack bound. Walked again from every root core 1 can run, with no
+# stop at the panic entry (the panic and fault handlers run on the same
+# stack): the thread (`core1_startup`, the launch closure, `core1_main`),
+# the handlers (SysTick; DefaultHandler for any other exception, from its
+# vector entry: cortex-m-rt's trampoline, found by the address of the
+# symbol `DefaultHandler` because the disassembly may label that address
+# with another symbol there, such as `__kiseki_ram_start`) and HardFault.
+# A function's frame is every push and SP decrement among its reached
+# instructions (on every path at once: an overestimate): `push` (a
+# register range, which llvm-objdump does not print, fails rather than
+# be miscounted), `sub sp, #imm`, `add sp, rN` with a negative constant loaded
+# from a literal by the instruction before; an SP write it cannot follow
+# (`mov sp`, `msr msp`, `sub sp, rN`, `add sp, rN` without that literal)
+# fails, except HardFault's own `mov sp` (to the top of the stack) and a
+# return to the frame pointer (`subs rN, r7, #i` [`subs rN, #j`] `mov sp,
+# rN` with i + j at most r7's offset from SP after the push: a release).
+# A function's depth is its frame plus the deepest of the functions it
+# reaches; a recursion fails. Then:
+#   bound = max(LAUNCH + thread + 36 + max(SysTick, DefaultHandler) + 36,
+#               HardFault)
+# LAUNCH (8) is the two words `spawn_core1` puts on the stack's top for
+# `core1_startup`; 36 is an exception frame (32 bytes and 4 of alignment):
+# one for the handler preempting the thread at its deepest, one for a
+# fault at the handler's deepest, whose entry stacks a frame before it
+# moves SP to the top of the stack (`panic.rs`), where HardFault's own
+# path starts. The bound must be at most CORE1_LIMIT, half the stack:
+# the bound is an overestimate of what the code can do, the other half is
+# room for the code to grow and for whatever the frame model misses
+# before an overflow could follow, and it is what the guard alone cannot
+# give (below). The largest single frame plus an exception frame must fit
+# in CORE1_PAD, the unused bytes below the stack (core1.rs `PAD_BYTES`):
+# the guard faults only on an access into its 32 bytes, so the one frame
+# that steps over it lands in the pad. Calls made from below the guard go
+# further down unguarded: the pad does not contain an overflow, the bound
+# does. The static
+# `kiseki_fw_rp::core1::STACK` must be the pad and the stack (its size
+# CORE1_PAD + CORE1_STACK, plus up to 32 bytes for the cell's flag), which
+# holds CORE1_STACK and CORE1_PAD to core1.rs's numbers.
+#
+# An image without core 1's entry fails.
+CORE1_STACK=8192
+CORE1_PAD=1024
+CORE1_LIMIT=$((CORE1_STACK / 2))
+CORE1_INDIRECT='HardFault~bx r2~kiseki_fw_rp::panic::hard_fault_entry~the entry (panic.rs, assembly) branches to its Rust handler through a literal: ldr r2, =hard_fault_entry'
+cdis=$(mktemp)
+trap 'rm -f "$dis" "$cdis"' EXIT
+"$OBJDUMP" -d -C --no-show-raw-insn "$ELF" >"$cdis" || fail "$OBJDUMP -d -C $ELF failed"
+ssyms=$("$NM" -S -C "$ELF") || fail "$NM -S $ELF failed"
+{
+    printf '%s\n' "$ssyms" | sed 's/^/N /'
+    sed 's/^/D /' "$cdis"
+} | awk -v cs_roots='SysTick|kiseki_fw_rp::core1::core1_main' \
+    -v thread_root='embassy_rp::multicore::spawn_core1::core1_startup' \
+    -v handler_roots='SysTick|DefaultHandler' -v vectors='DefaultHandler' \
+    -v fault_root='HardFault' \
+    -v forbid='_critical_section_1_0_acquire|_defmt_acquire' \
+    -v stops='core::panicking::panic_fmt|__rustc::rust_begin_unwind|rust_begin_unwind' \
+    -v allowed="$CORE1_INDIRECT" -v stack_bytes="$CORE1_STACK" -v pad="$CORE1_PAD" \
+    -v limit="$CORE1_LIMIT" -v stack_sym='kiseki_fw_rp::core1::STACK' '
+    function hex(s,   i, v) { v = 0; s = tolower(s); sub(/^0x/, "", s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
+    function num(s) { sub(/^#/, "", s); return (s ~ /^0x/) ? hex(s) : s + 0 }
+    # Each message once (the walk repeats until it settles).
+    function err(m) { if (!(m in said)) printf "check-rp-ram: core 1: %s\n", m > "/dev/stderr"; said[m] = 1; bad = 1 }
+    function at(a) { return sprintf("0x%08x in %s", a, fn[a]) }
+    function isbr(o) { return o ~ /^b(l|eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|al)?(\.n|\.w)?$/ }
+    function iscond(o) { return o ~ /^b(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)(\.n|\.w)?$/ }
+    function isret(a) { return (op[a] == "bx" && a1[a] == "lr") || (op[a] == "pop" && txt[a] ~ /pc\}/) || (op[a] == "mov" && a1[a] == "pc" && a2[a] == "lr") }
+    # The function named R or a monomorphisation of it ("R::<...>").
+    function named(f, r) { return f == r || index(f, r "::<") == 1 }
+    # A jump table at A: the idiom in the header.
+    function jumptable(a,   p, i, base, ld) {
+        p = pv[a]; base = 0; ld = 0
+        for (i = 0; i < 8 && p != "" && fn[p] == fn[a]; i++) {
+            if (isbr(op[p]) || isret(p) || op[p] ~ /^\./) break
+            if (op[p] ~ /^ldr[hb]?$/ && txt[p] ~ /\[r[0-7], /) ld = 1
+            if (op[p] == "adr" || (op[p] == "add" && a2[p] == "pc")) base = 1
+            p = pv[p]
+        }
+        return base && ld
+    }
+    # The nearest instruction before A (within eight, same function) that
+    # names register R first is an ldr from a literal word V.
+    function loads(a, r, v,   p, i) {
+        p = pv[a]
+        for (i = 0; i < 8 && p != "" && fn[p] == fn[a]; i++) {
+            if (a1[p] == r) return op[p] == "ldr" && (p in lit) && (lit[p] in word) && word[lit[p]] == v
+            p = pv[p]
+        }
+        return 0
+    }
+    # Control reaches B from the instruction at FROM.
+    function reach(b, from) {
+        if (!(b in op)) { err(sprintf("flow from %s reaches 0x%08x, where no instruction is disassembled", at(from), b)); return }
+        if (fn[b] != fn[from] && !((fn[from], fn[b]) in edge)) { edge[fn[from], fn[b]] = 1; elist[fn[from]] = elist[fn[from]] SUBSEP fn[b] }
+        if (b in reached) return
+        reached[b] = 1; rfn[fn[b]] = 1
+        if (!(usestops && (fn[b] in stop))) q[qt++] = b
+    }
+    # Every instruction reachable from the roots (names, "|"-separated);
+    # with US, not into the stop functions. Repeated until the set of
+    # functions that return stops growing.
+    function walk(roots, us,   r, nr, i, k, a, o, t, j, key, hit, changed, more) {
+        usestops = us
+        do {
+            delete reached; delete rfn; delete edge; delete elist; delete whole; delete ind; qh = 0; qt = 0
+            nr = split(roots, r, "|")
+            for (i = 1; i <= nr; i++) {
+                hit = 0
+                for (k in start) if (named(k, r[i]) && (start[k] in op)) { hit = 1; a = start[k]; if (!(a in reached)) { reached[a] = 1; rfn[k] = 1; q[qt++] = a } }
+                if (!hit) err("root " r[i] " not found in the disassembly")
+            }
+            while (qh < qt) {
+                a = q[qh++]; o = op[a]
+                if (o ~ /^\./) continue
+                if (isbr(o)) {
+                    if (a1[a] !~ /^0x/) { err("branch without a target at " at(a) ": " txt[a]); continue }
+                    t = hex(a1[a]); reach(t, a)
+                    if ((o == "bl" && (t in fn) && (fn[t] in ret)) || iscond(o)) {
+                        if (a in nxt) reach(nxt[a], a); else err("code runs off the end at " at(a))
+                    }
+                    continue
+                }
+                if (isret(a) || o == "udf" || o == "bkpt") continue
+                if (o == "blx" || o == "bx" || a1[a] == "pc") {
+                    if (a1[a] == "pc" && (o == "mov" || o == "add") && jumptable(a)) {
+                        if (!(fn[a] in whole)) { whole[fn[a]] = 1; for (j in fn) if (fn[j] == fn[a]) reach(j + 0, a) }
+                        continue
+                    }
+                    key = fn[a] "~" o " " a1[a]
+                    if (key in allow) {
+                        if (!(allow[key] in start)) { err("the target " allow[key] " of " txt[a] " in " fn[a] " (CORE1_INDIRECT) is not in the image"); continue }
+                        if (!loads(a, a1[a], start[allow[key]] + 1)) { err(sprintf("%s at %s does not branch to %s: no ldr %s from a literal holding its address before it (CORE1_INDIRECT)", txt[a], at(a), allow[key], a1[a])); continue }
+                        reach(start[allow[key]], a)
+                        if (o == "blx" && (allow[key] in ret) && (a in nxt)) reach(nxt[a], a)
+                        continue
+                    }
+                    ind[a] = 1
+                    if (o == "blx" && (a in nxt)) reach(nxt[a], a)
+                    continue
+                }
+                if (a in nxt) reach(nxt[a], a); else err("code runs off the end at " at(a))
+            }
+            changed = 0
+            for (a in reached) if (isret(a) && !(fn[a] in ret)) { ret[fn[a]] = 1; changed = 1 }
+            do {
+                more = 0
+                for (a in reached) if ((op[a] == "b" || op[a] ~ /^b\.[nw]$/ || iscond(op[a])) && a1[a] ~ /^0x/) {
+                    t = hex(a1[a])
+                    if ((t in fn) && fn[t] != fn[a] && (fn[t] in ret) && !(fn[a] in ret)) { ret[fn[a]] = 1; more = 1; changed = 1 }
+                }
+            } while (more)
+        } while (changed)
+    }
+    # The frame of F (the rule in the header); an SP write it cannot
+    # follow is noted in unb[F].
+    function frame(f,   a, s, v, p, fp) {
+        s = 0; fp = -1
+        for (a in reached) if (fn[a] == f && op[a] == "add" && a1[a] == "r7" && a2[a] == "sp") fp = num(a3[a])
+        for (a in reached) {
+            if (fn[a] != f) continue
+            if (op[a] == "push" && txt[a] ~ /-/) { unb[f] = unb[f] sprintf(" 0x%08x %s (a register range);", a, txt[a]); continue }
+            if (op[a] == "push") { v = txt[a]; s += 4 * (gsub(/,/, ",", v) + 1); continue }
+            if (op[a] == "sub" && a1[a] == "sp" && a2[a] ~ /^#/) { s += num(a2[a]); continue }
+            if (op[a] == "sub" && a1[a] == "sp" && a2[a] == "sp" && a3[a] ~ /^#/) { s += num(a3[a]); continue }
+            if (op[a] == "add" && a1[a] == "sp" && a2[a] ~ /^#/) continue
+            if (op[a] == "add" && a1[a] == "sp" && a2[a] ~ /^r[0-7]$/ && a3[a] == "") {
+                p = pv[a]
+                if (op[p] == "ldr" && a1[p] == a2[a] && (p in lit) && (lit[p] in word)) {
+                    v = word[lit[p]]
+                    if (v >= 2147483648) s += 4294967296 - v
+                    continue
+                }
+            }
+            if (op[a] == "mov" && a1[a] == "sp" && f == fault_root) continue
+            if (op[a] == "mov" && a1[a] == "sp") {
+                p = pv[a]; v = 0
+                if (op[p] == "subs" && a1[p] == a2[a] && a2[p] ~ /^#/ && a3[p] == "") { v = num(a2[p]); p = pv[p] }
+                if (op[p] == "subs" && a1[p] == a2[a] && a2[p] == "r7" && a3[p] ~ /^#/ && fp >= 0 && v + num(a3[p]) <= fp) continue
+            }
+            if (a1[a] == "sp" || (op[a] == "msr" && a1[a] ~ /sp$/)) unb[f] = unb[f] sprintf(" 0x%08x %s;", a, txt[a])
+        }
+        return s
+    }
+    function depth(f,   n, i, e, d, best, c) {
+        if (f in memo) return memo[f]
+        if (f in onstk) { err("recursion through " f " (the stack cannot be bounded)"); return 0 }
+        onstk[f] = 1; best = 0; c = ""
+        n = split(elist[f], e, SUBSEP)
+        for (i = 2; i <= n; i++) { d = depth(e[i]); if (d > best) { best = d; c = e[i] } }
+        delete onstk[f]
+        memo[f] = fr[f] + best; deeper[f] = c
+        return memo[f]
+    }
+    # The deepest of the roots R ("|"-separated): its depth, its name in
+    # top[R].
+    function deepest(roots,   r, n, i, k, d, b) {
+        n = split(roots, r, "|"); b = 0; top[roots] = ""
+        for (i = 1; i <= n; i++) for (k in start) if (named(k, r[i]) && (k in rfn)) { d = depth(k); if (top[roots] == "" || d > b) { b = d; top[roots] = k } }
+        return b
+    }
+    function chain(f,   s) { s = ""; for (; f != ""; f = deeper[f]) s = s sprintf("\ncheck-rp-ram:   %5d %s", fr[f], substr(f, 1, 100)); return s }
+    BEGIN {
+        bad = 0; nfn = 0; prev = ""
+        n = split(allowed, al, "\n")
+        for (i = 1; i <= n; i++) if (al[i] != "") { split(al[i], x, "~"); allow[x[1] "~" x[2]] = x[3] }
+        n = split(stops, st, "|"); for (i = 1; i <= n; i++) stop[st[i]] = 1
+        n = split(forbid, fb, "|"); for (i = 1; i <= n; i++) badfn[fb[i]] = 1
+        n = split(vectors, vc, "|"); for (i = 1; i <= n; i++) isvec[vc[i]] = 1
+    }
+    # The symbol table with sizes: "N addr size type name".
+    $1 == "N" && NF >= 5 && $3 ~ /^[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]$/ && $4 ~ /^[a-zA-Z]$/ {
+        name = $5; for (i = 6; i <= NF; i++) name = name " " $i
+        sa[name] = hex($2); ss[name] = hex($3)
+        # A vector entry: its address names its code, whatever label the
+        # disassembly prints there.
+        if (name in isvec) vecat[hex($2)] = name
+        next
+    }
+    $1 == "N" { next }
+    { sub(/^D /, "") }
+    # A label: "20023600 <name>:", every symbol of every executable section.
+    /^[0-9a-f]+ <.*>:$/ {
+        cur = $0; sub(/^[0-9a-f]+ </, "", cur); sub(/>:$/, "", cur); start[cur] = hex($1); nfn++
+        if (hex($1) in vecat) { cur = vecat[hex($1)]; start[cur] = hex($1) }
+        next
+    }
+    /^Disassembly of section/ { prev = ""; next }
+    /^ *[0-9a-f]+:[ \t]/ {
+        line = $0
+        match(line, /^ *[0-9a-f]+:/); s = substr(line, 1, RLENGTH); sub(/:$/, "", s); gsub(/ /, "", s)
+        rest = substr(line, RLENGTH + 1); sub(/^[ \t]+/, "", rest)
+        # Data words keep their bytes even with --no-show-raw-insn.
+        sub(/^([0-9a-f][0-9a-f] )+[ \t]*/, "", rest)
+        a = hex(s)
+        # A PC-relative load names its literal: "@ 0x...".
+        if (match(rest, /@ 0x[0-9a-f]+/)) lit[a] = hex(substr(rest, RSTART + 2, RLENGTH - 2))
+        sub(/[ \t]+@ .*$/, "", rest); sub(/[ \t]+<.*$/, "", rest)
+        split(rest, w, /[ \t,]+/)
+        op[a] = w[1]; txt[a] = rest; fn[a] = cur; a1[a] = w[2]; a2[a] = w[3]; a3[a] = w[4]
+        if (prev != "") nxt[prev] = a
+        pv[a] = prev; prev = a
+        if (w[1] == ".word") { word[a] = hex(w[2]); if (tolower(w[2]) == "0xd000017c") sl[cur]++ }
+        next
+    }
+    END {
+        if (nfn == 0) { err("no function parsed in the disassembly (did the llvm-objdump format change?)"); exit 1 }
+        # 1. No critical section, no log, no indirect transfer.
+        walk(cs_roots, 1)
+        nreach = 0
+        for (f in rfn) {
+            nreach++
+            if (f in stop) continue
+            if (f in badfn) err("reaches " f)
+            if (f in sl) err(sprintf("spinlock 31 address in %s", f))
+        }
+        for (a in reached) {
+            if (fn[a] in stop) continue
+            if (op[a] == "cpsid") err("cpsid at " at(a) " (a critical section on core 1?)")
+            if (a in ind) err("indirect transfer at " at(a) ": " txt[a] " (not followed; CORE1_INDIRECT)")
+        }
+        if (bad) exit 1
+        printf "check-rp-ram: core 1: %d functions reachable from SysTick and core 1'\''s entry, none masks interrupts, takes spinlock 31, logs or transfers control indirectly\n", nreach
+        # 2. The stack.
+        walk(thread_root "|" handler_roots "|" fault_root, 0)
+        for (a in reached) if (a in ind) err("indirect transfer at " at(a) ": " txt[a] " (the stack cannot be bounded; CORE1_INDIRECT)")
+        maxf = -1
+        for (f in rfn) { fr[f] = frame(f); if (fr[f] > maxf) { maxf = fr[f]; maxn = f } }
+        for (f in unb) err("SP written in " f " in a way the bound cannot follow:" unb[f])
+        dt = deepest(thread_root); dh = deepest(handler_roots); df = deepest(fault_root)
+        if (bad) exit 1
+        b1 = 8 + dt + 36 + dh + 36
+        b = (b1 > df) ? b1 : df
+        if (!(stack_sym in ss)) err(stack_sym " not in the symbol table")
+        else if (ss[stack_sym] < pad + stack_bytes || ss[stack_sym] > pad + stack_bytes + 32)
+            err(sprintf("%s is %d bytes, not the %d-byte pad and the %d-byte stack (core1.rs PAD_BYTES and STACK_BYTES against CORE1_PAD and CORE1_STACK)", stack_sym, ss[stack_sym], pad, stack_bytes))
+        if (b > limit) err(sprintf("stack bound %d bytes, above %d (half of the %d-byte stack): the deepest path is%s", b, limit, stack_bytes, (b == df) ? chain(top[fault_root]) : chain(top[handler_roots])))
+        if (maxf + 36 > pad) err(sprintf("the largest frame, %d bytes (%s), and an exception frame do not fit in the %d-byte pad below the stack", maxf, maxn, pad))
+        if (bad) exit 1
+        # What lies below the static (beyond the pad): for the record.
+        below = "nothing"; bb = -1
+        for (k in sa) if (sa[k] < sa[stack_sym] && sa[k] > bb && ss[k] > 0) { bb = sa[k]; below = k }
+        printf "check-rp-ram: core 1 stack: bound %d of %d bytes (limit %d): launch 8 + thread %d + exception 36 + %s %d + fault entry 36 = %d; HardFault from the top %d; largest frame %d (%s), pad %d bytes, below it %s\n", b, stack_bytes, limit, dt, top[handler_roots], dh, b1, df, maxf, maxn, pad, below
+    }
+' || fail "$ELF: core 1's code takes a critical section, logs, transfers control in a way not followed, or its stack is not bounded within the limit (docs/rp2040.md \"Two cores\")"
+
 # The step pulse wait of an image with motors (`kiseki_fw_rp::stepper::
 # step_wait`; docs/rp2040.md "Step pulse timing"): the pulse-width
 # argument assumes its loop is exactly `subs rN, #1` followed by `bne` back

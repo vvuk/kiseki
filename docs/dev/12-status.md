@@ -39,7 +39,7 @@ the next target. Its config runs on the simulator and its images build.
 | board | chip | link | state |
 |---|---|---|---|
 | BTT SKR Mini E3 V3.0 | STM32G0B1 | USB | tested |
-| BTT Eddy USB | RP2040 | USB | tested |
+| BTT Eddy USB | RP2040 | USB | tested; the image with the motion tick on core 1 built |
 | Sovol Zero main board | STM32H750 | USB, with a CAN bridge | tested |
 | Sovol Zero toolhead | STM32F103 | CAN | tested |
 | BTT EBB36 CAN V1.2 | STM32G0B1 | CAN or USB | built |
@@ -60,7 +60,8 @@ board file, its
 RP2040 build options and a simulated printer
 (`configs/sim/cartesian-skr-pico.kdl`); its image drives the four motors
 and their TMC2209s, the heaters, the fans on PWM slices, the thermistors,
-the inputs and the RGB LED chain, on one core with the burst step output;
+the inputs and the RGB LED chain, with the motion tick and the burst step
+output on core 1;
 a `motors-only` bench image drives the motors only. What is not built on
 the RP2040 is listed in [`docs/rp2040.md`](../rp2040.md) "What the image
 drives".
@@ -96,6 +97,7 @@ Image sizes and their budgets are in "Size" in
 | hardware watchdog | tested | [chapter 5](05-firmware-architecture.md) |
 | RP2040 image run from SRAM, stack below it; safe pin levels from the first microseconds of the boot and on every fault path; watchdog reset scope checked | built | `docs/rp2040.md` "Image in SRAM", "Safe states" |
 | RP2040 motors (SKR Pico): burst output with cycle-counted pulse waits, TMC2209s on UART1, step limit 16, analyser mirrors on GPIO0, GPIO1, GPIO29 | built | `docs/rp2040.md` "Motors", "Step pulse timing" |
+| RP2040 motion tick on core 1 (every RP2040 image): the motion state pinned to core 1, no critical section or log on core 1 and its stack use bounded (both checked on the code), the doorbell to core 0, faults on either core force the pins and stop or tell the other, watchdog fed only while core 1 ticks | built | `docs/rp2040.md` "Two cores" |
 | motors released when the host is lost | tested | `docs/protocol.md` "Host liveness" |
 | overrun guard, lock-outs, panic handling | built | [chapter 5](05-firmware-architecture.md) |
 | one host process per device, by lock file | built | `docs/protocol.md` |
@@ -207,7 +209,7 @@ Image sizes and their budgets are in "Size" in
 | extension hosts, streams and motion stages for plugins | `docs/proposals/plugin-interface-proposal.md`, `docs/proposals/plugin-proposal-phase-correction.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
-| an RP2040 main board (BTT SKR Pico V1.0; everything on one core with the `burst` step output is built): the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
+| an RP2040 main board (BTT SKR Pico V1.0; the `burst` step output with the motion tick on core 1 is built): a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 

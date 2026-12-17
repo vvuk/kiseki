@@ -1088,15 +1088,19 @@ firmware rows become:
 | hazard | RP2040 mechanism | bound |
 |---|---|---|
 | boot, reset | heater and fan gates are SIO outputs driven low by the boot code's first instructions (`__pre_init`), before the image copy; held by the pad pull-downs and the board's gate pull-downs from reset to there and again during `embassy_rp::init` (milliseconds) | reset to `__pre_init`: the second stage plus a few µs (hwtest 429) |
-| panic, HardFault, unhandled exception, bootloader entry | the terminal force: every gate's pad override (OUTOVER low, OEOVER enable) holds it low whatever its function select (SIO or PWM) until a reset; then the watchdog resets (or the ROM's reset) | at once |
+| panic, HardFault, unhandled exception (on either core), bootloader entry | the terminal force: every gate's pad override (OUTOVER low, OEOVER enable) holds it low whatever its function select (SIO or PWM) and whatever the other core still writes, until a reset; core 0 then holds core 1 in reset, core 1 leaves a stop note that ends the watchdog feeding; then the watchdog resets (or the ROM's reset) | at once; after a fault the watchdog's reset 450 to 500 ms later (its last feed came 0 to 50 ms before; `docs/rp2040.md` "Two cores"); after the bootloader entry the ROM's reset |
 | lock-outs, stall layer 2, tick overrun | the recoverable force: SIO clears for the heaters and software-PWM fans, compare 0 on every hardware-PWM fan's slice (SIO does not reach a pin on the PWM function); repeated every motion tick after a trip, every supervisor period while stalled | heaters at once; hardware-PWM fans from the slice's next wrap (one PWM period: 10 ms at 100 Hz, 100 ms at 10 Hz) |
-| motion interrupt dead, executor dead | the watchdog (fed only while the motion tick and the supervisor beat move) and the two stall layers, as on the STM32 | 0.5 s; 100-150 ms, ≤ 350 ms |
+| motion interrupt dead (core 1 hung), executor dead (core 0 hung) | the watchdog (fed by core 0's supervisor only while core 1's tick count moves and no core left a stop note) and the two stall layers, as on the STM32; a hung core 0 leaves the tick and fw-core's own watches running | core 1 hung: forced 100-150 ms, reset 500-550 ms; core 0 hung: `SupervisorLost` 250-350 ms, reset 450-500 ms (after the hang; `docs/rp2040.md` "Two cores") |
 | watchdog reset leaves pins driven | PSM WDSEL read back at boot; a watchdog that would not reset the pads is a boot lock-out | – |
 | no watchdog (`watchdog "off"`) | fw-core refuses `heater/cfg` unless `heat-without-watchdog "1"` and the printer config agree; build warnings | never heats |
 | USB cable pulled, board on VIN | embassy-rp has no VBUS detection (it forces VBUS present), so the idle bus reads as a USB suspend; the link's suspend callback ends the session: `host_link_lost` turns the heaters off by SIO clears, halts motion and disarms the stop groups; the host-loss timeout (5 s) releases the drivers. The command deadline (≤ 2.25 s) stays behind it; a thread mode stuck longer than the executor-dead row's bound is that row's case | about 5 ms after the pull: 3 ms of idle bus before the controller reports the suspend (USB 2.0, 7.1.7.6; the last start-of-frame came at most 1 ms before the pull and the idle time counts from it) plus thread mode's latency to the receive loop (the USB task's callback wakes it in the same task: microseconds, at most 2 ms while a session end's settle runs), then the heater clears are the first writes of `host_link_lost`. From analysis, not measured (hwtests 435, 448). A cable pulled during a USB control transfer (a millisecond or two) is seen only at the command deadline (≤ 2.25 s). A thread mode stuck longer is the executor-dead row (≤ 350 ms); the command deadline (≤ 2.25 s) stays behind both |
 
 Heaters are on software PWM through SIO, every write one store to
 `GPIO_OUT_SET`/`GPIO_OUT_CLR`; the HAL's link half drives them only off.
+The motion half lives in the motion state pinned to core 1, so only the
+motion tick on core 1 can turn a heater on; core 0 (thread mode, its
+interrupts) holds only the link half ([rp2040.md](rp2040.md) "Two
+cores").
 Fans on a PWM slice keep their duty while the chip hangs with the motion
 interrupt dead (the slice runs on its own) until the watchdog resets the
 chip, which resets the PWM block; as on the STM32 timers, faults and

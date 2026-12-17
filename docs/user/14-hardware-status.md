@@ -25,7 +25,7 @@ simple test objects. Both home Z with an eddy probe.
 | board | chip | state |
 |---|---|---|
 | BTT SKR Mini E3 V3.0 | STM32G0B1 | tested |
-| BTT Eddy USB | RP2040 | tested |
+| BTT Eddy USB | RP2040 | tested; the current image, with the motion tick on the second core, not tested |
 | Sovol Zero main board | STM32H750 | tested |
 | Sovol Zero toolhead | STM32F103 | tested |
 | BTT EBB36 CAN V1.2 | STM32G0B1 | not tested |

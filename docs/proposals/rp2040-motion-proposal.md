@@ -1,6 +1,6 @@
 # RP2040 main board that drives motors: BTT SKR Pico V1.0 (proposal)
 
-Status: stage (a) built (slices A1 to A5); stages (b) and (c) designed, not built. The user decided the stage order, the
+Status: stages (a) (slices A1 to A5) and (b) built; stage (c) designed, not built. The user decided the stage order, the
 PIO mode, the 125 MHz clock and bench-only hardware, and the eight
 decisions of section 14 (all 2026-12-16); those choices are marked
 DECIDED. Every other choice is PROPOSED or OPEN. Plan: Lific K-PLAN-29
@@ -727,12 +727,9 @@ for its hwtest (427 to 438, section 11; bench only). What is not built
 | bench options `test-pwm-outputs`, `test-neopixel`, `boot-marker` | K-1051 |
 | `steps-per-tick-limit`, tick statistics, the `bench-stream` image | K-1035 |
 | a precise step output (`precise-pio`) | K-963 |
-| the motion tick on core 1 | K-962 |
+| the motion tick on core 1 | K-962 (built: "As built (b)" in section 5) |
 
-Stage (b) still
-needs: the motion tick moved to core 1 (a pinned `IrqCell`, no critical
-section in the tick, the doorbell, the cross-core panic, the logger gate,
-open points 6 to 9). Stage (c) still needs: the `precise-pio` step output
+Stage (b) is built since ("As built (b)" in section 5). Stage (c) still needs: the `precise-pio` step output
 on PIO0 (slot words fed by two chained DMA channels, the countdown gate
 on SM1, the renderer's resolve pass, a simulator back end) and its cost
 model from the bench, which also wants the RP2040 tick statistics.
@@ -804,6 +801,69 @@ Miri tests with threads); core 1's stack (`static mut` borrowed once
 for `spawn_core1`); core 1's SysTick and NVIC priority writes (per core,
 as today's). PAC writes in embassy-rp (PSM, SIO, IO_BANK0) are safe
 calls.
+
+*As built (b).* Every RP2040 image runs the motion tick on core 1, the
+Eddy USB's included (`fw/kiseki-fw-rp/src/core1.rs`; `docs/rp2040.md`
+"Two cores"). There is no build option for one core: the crate has one
+code path. So no build hash changes and no reflash is forced, and an Eddy
+USB flashed before this stage keeps its one-core behaviour (everything
+on core 0) until it is flashed again; bring-up accepts either image
+(hardware test 452 runs the new one). The open points: OPEN 6, core 1's
+stack is 8 KiB with a 1 KiB unused pad below it, its worst-case use
+bounded by `fw/check-rp-ram.sh` (at most half the stack) and measured
+by its paint on the bench; OPEN 7, core 1
+logs nothing (core 0's supervisor logs the overrun guard's trip and a
+stop note); OPEN 8, fw-core needed no change: its relaxed accesses are a
+writer re-reading its own word, a nothing-new check followed by an
+Acquire fence, the words of a sequence lock between its fences, or
+statistics, and its two-thread tests already run under Miri; OPEN 9, H
+stays in core 1's tick. Differences from the design above:
+
+* Core 1 has no NVIC line enabled at all, not embassy's FIFO interrupt:
+  its entry disables the two lines `spawn_core1` enabled there
+  (IO_IRQ_BANK0, SIO_IRQ_PROC1) and starts the tick only if NVIC ISER
+  then reads zero. Without SIO_IRQ_PROC1 on core 1 embassy-rp's
+  `pause_core1` (its flash writes) would hang: nothing writes flash once
+  core 1 runs (the flash unique id is read before the launch).
+* Core 1's SysTick keeps its reset priority (0, the highest; nothing else
+  runs on core 1), and core 0's SysTick priority write is gone: no
+  priority-write `unsafe` for core 1.
+* The stack is a static in `.bss` taken from a `ConstStaticCell`, not
+  SRAM4 or a `static mut`: no `unsafe` for it. Below the stack, in the
+  same static, lies a 1 KiB pad that holds nothing, so the one frame that
+  steps over embassy-rp's 32-byte MPU guard lands there and not in another
+  static; calls made from below the guard go further down unguarded, so
+  the pad does not contain an overflow. Both are painted with 0xC5 before the launch. The protection
+  is a check, not the guard: `fw/check-rp-ram.sh` bounds the worst-case
+  stack use from the linked image and refuses an image above half the
+  stack (the SKR Pico image: 1 040 bytes). SRAM4 and SRAM5 stay unused:
+  the datasheet does not say where the boot ROM's code for core 1 keeps
+  its stack while it waits for the launch, and `spawn_core1` writes its
+  two launch words at the stack's top before that code runs. The
+  HardFault entry picks the faulting core's stack by SIO CPUID (core 1's
+  bounds are two words core 0 stores before the launch).
+* A SysTick on a core other than core 1 returns at once (counted), rather
+  than tripping the guard: the pinned cell refuses it anyway, and the
+  guard's word has one writer.
+* `LINK_WORK` stays an embassy `Signal`, signalled only on core 0 by the
+  doorbell's interrupt (SIO_IRQ_PROC0); the doorbell is
+  `kiseki_fw_support::dual_core::Doorbell` (a flag with one ring
+  outstanding, `SeqCst` fences on both sides, a re-ring after 100
+  skipped rings, which is 10 ms or more).
+* A core 1 panic or fault does not power core 0 off: it leaves a stop
+  note (`dual_core::StopNote`); core 0's supervisor then logs it, stops
+  feeding the watchdog, forces the outputs and latches `MotionStalled`,
+  so the host sees the fault until the reset.
+* embassy-rp's start-up code on core 1 takes one critical section
+  (`gpio::init`) before core 1's entry; nothing after the entry does.
+  `fw/check-rp-ram.sh` checks the code reachable from SysTick and
+  `core1_main`, in every executable section, for `cpsid`, the spinlock 31
+  address, the critical-section acquire, the logger and indirect
+  transfers (the compiler's jump tables excepted, walked whole).
+* The XIP counter stays in the tick; it now counts both cores' accesses
+  during the tick (both run from SRAM, so it still proves the placement).
+* Tick statistics are not part of this stage (K-1035): hardware test 431
+  part B still waits for them.
 
 ## 6. Stage (c): a PIO step output (`precise-pio`)
 
@@ -1022,11 +1082,12 @@ A pointer to this proposal is added at the top of section 9.
    16 until then).
 5. OPEN: whether `reset_to_usb_boot` resets the pads (hwtest 429; safe
    either way).
-6. OPEN (b): core 1 stack size; measured by the stack paint.
-7. OPEN (b): logging from core 1: a spinlock try-claim gate or none.
-8. OPEN (b): the fw-core ordering audit's result (54 sites).
-9. OPEN (b): H (housekeeping) stays in core 1's tick as today, or
-   moves to core 0 (firmware-contexts step 4); PROPOSED: stays.
+6. Built (b): core 1's stack is 8 KiB, with a 1 KiB pad below it; its
+   worst-case use is bounded by `fw/check-rp-ram.sh` (at most half) and
+   measured by the paint on the bench (hardware test 449).
+7. Built (b): no logging from core 1.
+8. Built (b): the fw-core ordering audit changed nothing ("As built (b)").
+9. Built (b): H stays in core 1's tick.
 10. OPEN (c): the M0+ cost of `step_ring` placement and of
     `Filler::entry`'s divisions; whether the SIO divider is needed.
 11. OPEN (c): DMA channel numbers and PIO0 SM numbers fixed in the

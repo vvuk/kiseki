@@ -1067,7 +1067,7 @@ of this chapter describes.
 The daemon drives only the methods `ks-fw` can run with no one at the
 board: [Katapult over USB](#katapult-over-usb),
 [Katapult over CAN](#katapult-over-can) and the
-[RP2040 ROM bootloader](#rp2040-rom-bootloader-btt-eddy-usb), each as
+[RP2040 ROM bootloader](#rp2040-rom-bootloader), each as
 the method `ks-fw` chooses for the board and link. A debug probe needs
 wiring and leaves the heater outputs as they are, copying a UF2 file
 needs the board's drive mounted, and a board with no method needs a

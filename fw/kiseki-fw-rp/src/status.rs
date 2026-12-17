@@ -6,9 +6,11 @@
 //!
 //! The watchdog (`board::WATCHDOG`, default on; embassy-rp's driver of the
 //! RP2040 watchdog, datasheet section 4.7) is fed every [`PERIOD_MS`] by
-//! this task only while the motion interrupt keeps ticking, so a stuck
-//! executor or a stopped motion tick resets the chip within
-//! [`WATCHDOG_TIMEOUT_MS`]. `__pre_init` stops the watchdog at boot
+//! this task (core 0) only while the motion interrupt (core 1) keeps
+//! ticking and neither core has stopped on a panic or fault
+//! (`kiseki_fw_support::dual_core::supervise`), so a stuck executor (core
+//! 0), a stopped motion tick (core 1) or a stopped core resets the chip
+//! within [`WATCHDOG_TIMEOUT_MS`] of the last feed. `__pre_init` stops the watchdog at boot
 //! (ramimage.rs); `main` arms it ([`start_watchdog`]) before the motion
 //! interrupt starts. A reset ends the session and the host sees the device
 //! vanish (its triggered stops then fault by keepalive on the device that
@@ -32,14 +34,18 @@
 //! plus one period of this task (`PERIOD_MS`) plus the delay.
 //!
 //! Stall layer 2 (`kiseki_fw_support::stall`, as on the STM32): when the
-//! motion interrupt stops ticking, this task forces the safe levels
+//! motion interrupt stops ticking, or core 1 left a stop note
+//! (`panic::STOP`), this task forces the safe levels
 //! (`safe::force_recoverable`) every period and latches `MotionStalled`;
-//! the motion interrupt in turn watches [`SUPERVISOR_BEAT`].
+//! the motion interrupt in turn watches [`SUPERVISOR_BEAT`]. This task
+//! also logs what the motion tick may not (it logs nothing itself): the
+//! overrun guard's trip and core 1's stop note.
 
 use crate::motion::MOTION_TICKS;
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_rp::watchdog::{ResetReason, Watchdog};
 use embassy_time::{Duration, Timer};
+use kiseki_fw_support::dual_core::supervise;
 use kiseki_fw_support::stall::StallWatch;
 use kiseki_fw_support::status_led::{Blinker, Pattern, STEP_MS};
 use kiseki_proto::ResetCause;
@@ -143,6 +149,9 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
     // and the periods until the next look (at most one line a second).
     let mut xip_logged = 0u32;
     let mut xip_wait = 0u32;
+    // The overrun guard's trip and core 1's stop note, logged once each.
+    let mut trip_logged = false;
+    let mut stop_logged = false;
     loop {
         Timer::after_millis(PERIOD_MS).await;
         xip_wait = xip_wait.saturating_sub(1);
@@ -161,7 +170,27 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
         let b = SUPERVISOR_BEAT.load(Ordering::Relaxed);
         SUPERVISOR_BEAT.store(b.wrapping_add(1), Ordering::Relaxed);
         let ticks = MOTION_TICKS.load(Ordering::Relaxed);
-        if motion.check(ticks, PERIOD_MS as u32) {
+        let stalled = motion.check(ticks, PERIOD_MS as u32);
+        let stopped = crate::panic::STOP.get();
+        let act = supervise(watchdog, ticks != last, stalled, stopped.is_some());
+        if let Some(st) = stopped
+            && !stop_logged
+        {
+            stop_logged = true;
+            defmt::error!(
+                "core {=u8} stopped ({}, detail {=u32:#010x}): pins forced safe, watchdog no longer fed",
+                st.core,
+                st.kind,
+                st.detail
+            );
+        }
+        if crate::motion::tick_tripped() && !trip_logged {
+            trip_logged = true;
+            defmt::error!(
+                "motion tick over budget: TickOverrun, motion interrupt reduced to intake until reset"
+            );
+        }
+        if act.force {
             crate::safe::force_recoverable();
             if !forced {
                 defmt::error!("motion tick stalled: drivers, heaters and fans forced off");
@@ -171,7 +200,7 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
         } else {
             forced = false;
         }
-        if watchdog && ticks != last {
+        if act.feed {
             wd.feed(timeout);
         }
         last = ticks;
@@ -193,6 +222,8 @@ pub async fn run(mut wd: Watchdog, watchdog: bool, mut led: Option<crate::Led>) 
             // turned them off before setting the flag), the fans here.
             cortex_m::interrupt::disable();
             crate::safe::force_terminal();
+            // Core 1 held in reset: nothing runs beside the ROM's reboot.
+            crate::core1::stop();
             embassy_rp::rom_data::reset_to_usb_boot(0, 0);
         }
         if let Some(led) = led.as_mut() {

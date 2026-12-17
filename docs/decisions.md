@@ -677,9 +677,10 @@ comment.
 | `fw/kiseki-fw-stm32/src/panic.rs` | `hard_fault_vector` (`global_asm!`, F103 and H7 images): moves SP to the stack top before the Rust handler | after a stack overflow SP is outside the SRAM and a Rust prologue would lock the core up |
 | `fw/kiseki-fw-stm32/src/logger.rs` | `_SEGGER_RTT`, `Sync` impls, the `&mut` in `with_frame`, `impl defmt::Logger` | a global logger cannot be written without them |
 | `fw/kiseki-fw-stm32/src/ramtext.rs` | the `tick-in-ram` boot copy | code must be in RAM before it runs |
-| `fw/kiseki-fw-stm32/src/chip/{g0,h7,f1,f4}.rs`, `fw/kiseki-fw-rp/src/main.rs` | NVIC and SysTick priority stores | no safe API sets priorities |
+| `fw/kiseki-fw-stm32/src/chip/{g0,h7,f1,f4}.rs`, `fw/kiseki-fw-rp/src/main.rs` | NVIC and SysTick priority stores (the RP2040: core 0's NVIC lines only; core 1's SysTick keeps its reset priority) | no safe API sets priorities |
 | `fw/kiseki-fw-rp/src/ramimage.rs` | `global_asm!` of `__wrap___pre_init`: the watchdog stopped, PSM reset of SIO and core 1, safe pin levels, the whole image and the vector table copied to SRAM and read back, VTOR; the `extern` block of its linker symbols | runs before RAM is initialised and before any `.text` exists in SRAM, so it can be neither Rust nor call Rust |
-| `fw/kiseki-fw-rp/src/panic.rs` | the `HardFault` entry (`global_asm!`, `hard_fault_vector`): a fresh stack pointer when SP is outside the stack, then the Rust handler; `DefaultHandler` declared `unsafe fn` | after a stack overflow no Rust code may push on the faulting SP; cortex-m-rt requires the handler's signature (its body is safe: terminal force, halt) |
+| `fw/kiseki-fw-rp/src/panic.rs` | the `HardFault` entry (`global_asm!`, `hard_fault_vector`): picks the faulting core's stack by SIO CPUID, a fresh stack pointer at its top, then the Rust handler; `DefaultHandler` declared `unsafe fn` | after a stack overflow no Rust code may push on the faulting SP; cortex-m-rt requires the handler's signature (its body is safe: terminal force, the other core stopped or told, halt) |
+| `fw/kiseki-fw-rp/src/core1.rs` | `unsafe impl irq_cell::Core for MotionCore` (the calling core from SIO CPUID); the SIO_IRQ_PROC0 enable on core 0 (NVIC unmask) | the pinned cell's `Sync` rests on a true core id, which only the hardware gives; no safe API unmasks an NVIC line |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request`: one `STRD` | the AXI SRAM's 64-bit ECC word needs one 64-bit store; no `AtomicU64` on the M7 |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `store_katapult_request_dtcm` (H750): stores to fixed DTCM addresses | the installed Katapult may read its slot there, where no Rust object exists |
 | `fw/kiseki-fw-stm32/src/chip/h7.rs` | `dtcm_clear` (`__pre_init`, `global_asm!`) | DTCM words must be written whole before any read; only pre-Rust code can zero the statics there |
@@ -689,7 +690,7 @@ comment.
 | `fw/kiseki-fw-stm32/src/precise_ring.rs` | `NVIC::unmask(TIM2)`; the player's `UnsafeCell` state | as `step_events.rs` |
 | `fw/kiseki-fw-stm32/src/can_bridge.rs` | `ccu_ccfg` register by address; `NVIC::unmask(FDCAN1_IT0)` | `stm32-metapac` has no CCU block; no safe unmask |
 | `fw/kiseki-fw-support/src/spsc.rs` | SPSC slot write and read, `Sync` (Miri-tested) | shared ring storage needs interior mutability |
-| `fw/kiseki-fw-support/src/irq_cell.rs` | `IrqCell` write, `&mut` in `with`, `Sync` with `single-core` (Miri-tested) | the motion interrupt owns `MotionCtx` without a lock |
+| `fw/kiseki-fw-support/src/irq_cell.rs` | `IrqCell` write, `&mut` in `with`, `Sync` with `single-core`, or with `pinned-core` for a cell pinned to cores (the `unsafe trait Core`: its id must be the calling core's) (Miri-tested, two threads as two cores) | the motion interrupt owns `MotionCtx` without a lock, on one core or pinned to core 1 of the RP2040 |
 | `fw/step-time-bench` | `no_mangle` / `link_section` items | QEMU bench, not shipped |
 
 ## Open

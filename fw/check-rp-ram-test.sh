@@ -11,8 +11,24 @@
 # too small) plus the two ways it could go blind (an empty disassembly,
 # one in a format it does not parse), which must fail; and the step pulse
 # wait of an image with motors, right and changed ten ways (among them
-# three ways of a count the check cannot establish). Run by
-# scripts/check-fw.sh with its fixed steps.
+# three ways of a count the check cannot establish); and core 1's code
+# (SysTick and `core1_main`), clean, reaching a `cpsid`, the spinlock 31
+# address, the critical-section acquire, the logger or an indirect call,
+# a `cpsid` behind the panic entry (allowed), and core 1's entry missing;
+# the walk's blind spots: a branch into the middle of another function,
+# the bytes after a return and after a call that never returns (not code),
+# the instruction after a call that returns, `bx rN`, `mov pc`, `add pc`,
+# jump tables (allowed, and walked whole), code in another section, a
+# branch to nothing disassembled, HardFault's listed branch to its
+# handler, the same through another literal, and another one; and core
+# 1's stack bound: clean, over the limit (by a literal, in the HardFault
+# and the panic paths), the maximum over paths (the deepest of three
+# callees, DefaultHandler deeper than SysTick, from its vector entry),
+# two pushes on two paths of one function, a push of a register range,
+# a frame larger than the pad, SP written in ways it cannot follow or
+# can (back to the frame pointer), recursion, `core1_startup` or the
+# DefaultHandler symbol missing, and the stack static without its pad.
+# Run by scripts/check-fw.sh with its fixed steps.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
@@ -27,7 +43,7 @@ case "\$1" in
     *) cat "$tmp/sections" ;;
 esac
 EOF
-printf '#!/bin/sh\ncat "%s/nm"\n' "$tmp" >"$tmp/nm-tool"
+printf '#!/bin/sh\nif [ "$1" = -S ]; then cat "%s/nm-sized"; else cat "%s/nm"; fi\n' "$tmp" "$tmp" >"$tmp/nm-tool"
 printf '#!/bin/sh\ncat "%s/dis"\n' "$tmp" >"$tmp/objdump"
 chmod +x "$tmp/readobj" "$tmp/nm-tool" "$tmp/objdump"
 : >"$tmp/elf"
@@ -55,14 +71,231 @@ good_nm() {
 20023660 t kiseki_fw_rp::main
 EOF
 }
-good_dis() {
+# The SRAM image's code, up to core 1's entry `core1_main` (last), whose
+# body the core 1 cases extend before its idle loop (c1_tail).
+# DefaultHandler's vector entry is cortex-m-rt's trampoline, labelled by
+# another symbol at its address (PendSV here, `__kiseki_ram_start` in
+# the real images), which calls this crate's handler.
+dis_head() {
     cat <<'EOF'
 20023600 <HardFault>:
  20023600:      	bl	0x20023660 <kiseki_fw_rp::main>
  20023604:      	b.n	0x20023640 <SysTick>
  20023608:      	.word	0x20023661
+20023620 <PendSV>:
+ 20023620:      	push	{r7, lr}
+ 20023622:      	bl	0x20023630 <kiseki_fw_rp::panic::__cortex_m_rt_DefaultHandler>
+20023630 <kiseki_fw_rp::panic::__cortex_m_rt_DefaultHandler>:
+ 20023630:      	push	{r7, lr}
+ 20023632:      	b.n	0x20023632 <kiseki_fw_rp::panic::__cortex_m_rt_DefaultHandler+0x2>
+20023640 <SysTick>:
+ 20023640:      	push	{r4, r5, r6, r7, lr}
+ 20023642:      	sub	sp, #0x10
+ 20023644:      	bl	0x20023680 <kiseki_fw_rp::motion::tick>
+ 20023648:      	add	sp, #0x10
+ 2002364a:      	pop	{r4, r5, r6, r7, pc}
+20023660 <kiseki_fw_rp::main>:
+ 20023660:      	bx	lr
+20023680 <kiseki_fw_rp::motion::tick>:
+ 20023680:      	bx	lr
+20023690 <embassy_rp::multicore::spawn_core1::core1_startup::<kiseki_fw_rp::core1::launch::{closure#0}>>:
+ 20023690:      	push	{r7, lr}
+ 20023692:      	bl	0x200236a0 <kiseki_fw_rp::core1::core1_main>
+200236a0 <kiseki_fw_rp::core1::core1_main>:
+ 200236a0:      	bl	0x20023680 <kiseki_fw_rp::motion::tick>
 EOF
 }
+c1_tail() {
+    printf ' 200236f0:      \twfi\n'
+    printf ' 200236f2:      \tb.n\t0x200236f0 <kiseki_fw_rp::core1::core1_main+0x50>\n'
+}
+good_dis() { dis_head; c1_tail; }
+# core1_main extended by the lines on stdin, then the functions FUNCS
+# prints after it.
+c1() { dis_head; cat; c1_tail; ${FUNCS:-:}; }
+f_cs() { printf '20023b00 <_critical_section_1_0_acquire>:\n 20023b00:      \tbx\tlr\n'; }
+f_log() { printf '20023b00 <_defmt_acquire>:\n 20023b00:      \tbx\tlr\n'; }
+dis_c1_cpsid() { printf ' 200236a4:      \tcpsid\ti\n' | c1; }
+dis_c1_lock() { dis_c1_lock_lines | c1; }
+dis_c1_lock_lines() {
+    printf ' 200236a4:      \tldr\tr0, [pc, #0x0]        @ 0x200236a8 <kiseki_fw_rp::core1::core1_main+0x8>\n'
+    printf ' 200236a6:      \tb.n\t0x200236f0 <kiseki_fw_rp::core1::core1_main+0x50>\n'
+    printf ' 200236a8: 7c 01 00 d0  \t.word\t0xd000017c\n'
+}
+dis_c1_cs() { printf ' 200236a4:      \tbl\t0x20023b00 <_critical_section_1_0_acquire>\n' | FUNCS=f_cs c1; }
+dis_c1_log() { printf ' 200236a4:      \tbl\t0x20023b00 <_defmt_acquire>\n' | FUNCS=f_log c1; }
+dis_c1_indirect() { printf ' 200236a4:      \tblx\tr3\n' | c1; }
+f_panic() {
+    printf '20023b00 <core::panicking::panic_fmt>:\n 20023b00:      \tcpsid\ti\n'
+    printf ' 20023b02:      \tb.n\t0x20023b02 <core::panicking::panic_fmt+0x2>\n'
+}
+dis_c1_panic() { printf ' 200236a4:      \tbne\t0x20023b00 <core::panicking::panic_fmt>\n' | FUNCS=f_panic c1; }
+dis_c1_missing() { good_dis | sed 's/core1::core1_main/core1::other/'; }
+# A branch into the middle of another function (a shared tail): that
+# function is walked from there, and its cpsid is found.
+f_poll() {
+    printf '20023b00 <kiseki_fw_rp::usb_link::poll>:\n 20023b00:      \tbx\tlr\n'
+    printf ' 20023b02:      \tcpsid\ti\n 20023b04:      \tbx\tlr\n'
+}
+dis_c1_midfn() { printf ' 200236a4:      \tbl\t0x20023b02 <kiseki_fw_rp::usb_link::poll+0x2>\n' | FUNCS=f_poll c1; }
+# Bytes after a return that decode as a branch into that place: not code.
+f_pad() {
+    printf '20023a00 <kiseki_fw_rp::stepper::step_wait>:\n 20023a00:      \tbx\tlr\n'
+    printf ' 20023a02:      \tbmi\t0x20023b02 <kiseki_fw_rp::usb_link::poll+0x2>\n'
+    f_poll
+}
+dis_c1_padding() { printf ' 200236a4:      \tbl\t0x20023a00 <kiseki_fw_rp::stepper::step_wait>\n' | FUNCS=f_pad c1; }
+# Bytes after a call to a function that never returns: not code.
+f_noret() {
+    printf '20023a00 <core::panicking::panic_bounds_check>:\n'
+    printf ' 20023a00:      \tb.n\t0x20023a00 <core::panicking::panic_bounds_check>\n'
+    f_cs
+}
+dis_c1_noreturn() { dis_c1_noreturn_lines | FUNCS=f_noret c1; }
+dis_c1_noreturn_lines() {
+    printf ' 200236a4:      \tbne\t0x200236ac <kiseki_fw_rp::core1::core1_main+0xc>\n'
+    printf ' 200236a6:      \tbl\t0x20023a00 <core::panicking::panic_bounds_check>\n'
+    printf ' 200236aa:      \tbl\t0x20023b00 <_critical_section_1_0_acquire>\n'
+    printf ' 200236ac:      \tnop\n'
+}
+# The same with a callee that returns: the call after it is reached.
+f_ret() { printf '20023a00 <kiseki_fw_rp::motion::step>:\n 20023a00:      \tbx\tlr\n'; f_cs; }
+dis_c1_returns() {
+    printf ' 200236a6:      \tbl\t0x20023a00 <kiseki_fw_rp::motion::step>\n 200236aa:      \tbl\t0x20023b00 <_critical_section_1_0_acquire>\n' |
+        FUNCS=f_ret c1
+}
+# Indirect tail branches and PC writes.
+dis_c1_bx() { printf ' 200236a4:      \tbx\tr1\n' | c1; }
+dis_c1_movpc() { printf ' 200236a4:      \tmov\tpc, r1\n' | c1; }
+dis_c1_addpc() { printf ' 200236a4:      \tadd\tpc, r0\n' | c1; }
+# A jump table (the compiler's: base by adr, a load through it, mov pc):
+# the whole function is walked, so a cpsid only its table reaches is
+# found.
+jt() {
+    printf ' 200236a4:      \tlsls\tr0, r1, #0x2\n'
+    printf ' 200236a6:      \tadr\tr1, #4 <kiseki_fw_rp::core1::core1_main+0x9>\n'
+    printf ' 200236a8:      \tldr\tr0, [r1, r0]\n'
+    printf ' 200236aa:      \tmov\tpc, r0\n'
+    printf ' 200236ac: b1 36 02 20  \t.word\t0x200236b1\n'
+    printf ' 200236b0:      \t%s\n' "$1"
+    printf ' 200236b2:      \tb.n\t0x200236f0 <kiseki_fw_rp::core1::core1_main+0x50>\n'
+}
+dis_c1_jt() { jt nop | c1; }
+dis_c1_jt_cpsid() { jt 'cpsid	i' | c1; }
+# The same table read through `add rT, pc` and a halfword offset.
+dis_c1_jt_add() {
+    jt nop | sed 's/adr\tr1, #4 <[^>]*>/add\tr1, pc/; s/ldr\tr0, \[r1, r0\]/ldrh\tr0, [r1, r0]/; s/mov\tpc, r0/add\tpc, r0/' | c1
+}
+# A function only in another executable section (.data: embassy-rp's
+# RAM functions), reached from core 1: walked like the rest.
+f_data() {
+    printf '\nDisassembly of section .data:\n\n20038200 <embassy_rp::flash::in_ram>:\n'
+    printf ' 20038200:      \tcpsid\ti\n 20038202:      \tbx\tlr\n'
+}
+dis_c1_data() { printf ' 200236a4:      \tbl\t0x20038200 <embassy_rp::flash::in_ram>\n' | FUNCS=f_data c1; }
+# A branch to an address nothing disassembles (the ROM).
+dis_c1_rom() { printf ' 200236a4:      \tbl\t0x00002400 <x>\n' | c1; }
+# HardFault's branch to its Rust handler (CORE1_INDIRECT): followed, and
+# that handler's frame counts.
+hf() {
+    printf '20023600 <HardFault>:\n'
+    printf ' 20023600:      \tldr\tr2, [pc, #0x0]        @ 0x20023604 <HardFault+0x4>\n'
+    printf ' 20023602:      \t%s\n' "$1"
+    printf ' 20023604: 01 3c 02 20  \t.word\t0x20023c01\n'
+    printf ' 20023608:      \tb.n\t0x20023640 <SysTick>\n'
+}
+f_hfe() {
+    printf '20023c00 <kiseki_fw_rp::panic::hard_fault_entry>:\n 20023c00:      \tpush\t{r7, lr}\n'
+    printf ' 20023c02:      \tsub\tsp, #%s\n' "${HFE_FRAME:-0x20}"
+    printf ' 20023c04:      \tb.n\t0x20023c04 <kiseki_fw_rp::panic::hard_fault_entry+0x4>\n'
+}
+# HardFault replaced by hf (its four lines in dis_head dropped).
+dis_hf() { hf "${1:-bx	r2}"; good_dis | sed '1,4d'; f_hfe; }
+dis_hf_other() { dis_hf 'bx	r3'; }
+# The listed branch, but its literal holds another address.
+dis_hf_wrong_literal() { dis_hf | sed 's/\.word\t0x20023c01/.word\t0x20023661/'; }
+dis_hf_deep() {
+    hf 'bx	r2'
+    good_dis | sed '1,4d'
+    printf '20023c00 <kiseki_fw_rp::panic::hard_fault_entry>:\n 20023c00:      \tpush\t{r7, lr}\n'
+    i=0
+    while [ "$i" -lt 9 ]; do
+        printf ' %x:      \tsub\tsp, #0x1fc\n' $((0x20023c02 + 2 * i))
+        i=$((i + 1))
+    done
+    printf ' 20023c14:      \tb.n\t0x20023c14 <kiseki_fw_rp::panic::hard_fault_entry+0x14>\n'
+}
+# The stack: frames, SP writes, recursion (SysTick's frame changed).
+dis_st() { good_dis | sed "s/sub\tsp, #0x10/$1/"; }
+dis_st_big() { dis_st 'sub	sp, #0x1fc\n 20023643:      \tsub\tsp, #0x1fc'; }
+# 4 KiB by a literal: SP plus -4096, the next SP write the release.
+dis_st_lit() {
+    dis_st "ldr	r6, [pc, #0x0]        @ 0x20023b00 <lit>\\n 20023643:      \\tadd\\tsp, r6"
+    printf '20023b00 <lit>:\n 20023b00: %s  \t.word\t%s\n' "$1" "$2"
+}
+dis_st_literal() { dis_st_lit '00 f0 ff ff' 0xfffff000; }
+dis_st_literal_ok() { dis_st_lit '00 fe ff ff' 0xfffffe00; }
+dis_st_movsp() { dis_st 'mov	sp, r0'; }
+dis_st_unknown_add() { dis_st 'add	sp, r6'; }
+# Back to the frame pointer (r7 = sp + 12 after the push): a release when
+# it lands at or above the pushed registers.
+dis_st_fp() {
+    good_dis | sed 's/sub\tsp, #0x10/add\tr7, sp, #0xc/; s/add\tsp, #0x10/subs\tr6, r7, #0x7\n 20023649:      \tsubs\tr6, #0x5\n 2002364b:      \tmov\tsp, r6/'
+}
+dis_st_fp_bad() {
+    good_dis | sed 's/sub\tsp, #0x10/add\tr7, sp, #0xc/; s/add\tsp, #0x10/subs\tr6, r7, #0x20\n 20023649:      \tmov\tsp, r6/'
+}
+dis_st_recursion() {
+    good_dis | sed 's/^ 20023680:      \tbx\tlr/ 20023680:      \tbl\t0x20023640 <SysTick>\n 20023684:      \tbx\tlr/'
+}
+# A deep panic path: the stack walk does not stop at the panic entry.
+f_deep_panic() {
+    printf '20023b00 <core::panicking::panic_fmt>:\n 20023b00:      \tpush\t{r7, lr}\n'
+    printf ' 20023b02:      \tbl\t0x20023c00 <__rustc::rust_begin_unwind>\n'
+    printf '20023c00 <__rustc::rust_begin_unwind>:\n'
+    i=0
+    while [ "$i" -lt 9 ]; do
+        printf ' %x:      \tsub\tsp, #0x1fc\n' $((0x20023c00 + 2 * i))
+        i=$((i + 1))
+    done
+    printf ' 20023c12:      \tudf\t#0xfe\n'
+}
+dis_st_panic() { printf ' 200236a4:      \tbne\t0x20023b00 <core::panicking::panic_fmt>\n' | FUNCS=f_deep_panic c1; }
+dis_no_startup() { good_dis | sed 's/spawn_core1::core1_startup/spawn_core1::other/'; }
+# The symbol table with sizes (`llvm-nm -S`): core 1's stack static.
+good_nm_sized() {
+    cat <<'EOF'
+20023620 0000001c T DefaultHandler
+200382c0 00000004 b kiseki_fw_rp::adc::LATEST (.0)
+200382e0 00002420 b kiseki_fw_rp::core1::STACK
+EOF
+}
+nm_sized_no_pad() { good_nm_sized | sed 's/00002420/00002020/'; }
+nm_sized_no_default() { good_nm_sized | sed '/ DefaultHandler$/d'; }
+# The bound is the maximum over paths, not one path. Three callees from
+# core1_main, the deepest (84 bytes) between two shallow ones (8): the
+# first or the last callee alone gives a thread of 16, not 92.
+f_callees() {
+    printf '20023a00 <kiseki_fw_rp::motion::a>:\n 20023a00:      \tpush\t{r7, lr}\n 20023a02:      \tpop\t{r7, pc}\n'
+    printf '20023a10 <kiseki_fw_rp::motion::b>:\n 20023a10:      \tpush\t{r4, r5, r6, r7, lr}\n'
+    printf ' 20023a12:      \tsub\tsp, #0x40\n 20023a14:      \tadd\tsp, #0x40\n 20023a16:      \tpop\t{r4, r5, r6, r7, pc}\n'
+    printf '20023a20 <kiseki_fw_rp::motion::c>:\n 20023a20:      \tpush\t{r7, lr}\n 20023a22:      \tpop\t{r7, pc}\n'
+}
+dis_st_callees() {
+    printf ' 200236a4:      \tbl\t0x20023a00 <kiseki_fw_rp::motion::a>\n 200236a8:      \tbl\t0x20023a10 <kiseki_fw_rp::motion::b>\n 200236ac:      \tbl\t0x20023a20 <kiseki_fw_rp::motion::c>\n' |
+        FUNCS=f_callees c1
+}
+# The maximum over handlers: DefaultHandler (trampoline 8, handler 8 +
+# 256) deeper than SysTick (36).
+dis_st_default_deep() {
+    good_dis | sed 's/^ 20023632:      \tb\.n\t0x20023632 <\([^>]*\)>/ 20023632:      \tsub\tsp, #0x100\n 20023634:      \tb.n\t0x20023634 <\1>/'
+}
+# Two pushes on two paths of one function (tick): both count, 8 + 12.
+dis_st_two_pushes() {
+    good_dis | sed 's/^ 20023680:      \tbx\tlr/ 20023680:      \tbeq\t0x20023686 <kiseki_fw_rp::motion::tick+0x6>\n 20023682:      \tpush\t{r4, r5}\n 20023684:      \tbx\tlr\n 20023686:      \tpush\t{r4, r5, r6}\n 20023688:      \tbx\tlr/'
+}
+# A push printed as a register range: fails rather than counting 2.
+dis_st_push_range() { good_dis | sed 's/push\t{r4, r5, r6, r7, lr}/push\t{r4-r7, lr}/'; }
 
 failed=0
 # case_ NAME EXPECTED-EXIT [PATTERN]: the case is what good_sections,
@@ -72,6 +305,7 @@ failed=0
 case_() {
     ${C_SECTIONS:-good_sections} >"$tmp/sections"
     ${C_NM:-good_nm} >"$tmp/nm"
+    ${C_NM_SIZED:-good_nm_sized} >"$tmp/nm-sized"
     ${C_DIS:-good_dis} >"$tmp/dis"
     rc=0
     READOBJ="$tmp/readobj" NM="$tmp/nm-tool" OBJDUMP="$tmp/objdump" \
@@ -164,6 +398,47 @@ dis_wait_two_movs() { wait_fn 0xb 20023708 'subs	r0, #0x1' 3 | sed 's/mov\tr8, r
 dis_wait_midcall() { dis_wait; printf ' 20023900:      \tbl\t0x20023708 <kiseki_fw_rp::stepper::step_wait+0x8>\n'; }
 
 case_ 'a clean image' 0 'branches and'
+case_ 'core 1 clean' 0 'core 1: 3 functions reachable'
+case_ 'core 1 stack clean' 0 'core 1 stack: bound 124 of 8192 bytes'
+C_DIS=dis_c1_cpsid case_ 'core 1 masks interrupts' 1 'cpsid at 0x200236a4 in kiseki_fw_rp::core1::core1_main'
+C_DIS=dis_c1_lock case_ 'core 1 takes spinlock 31' 1 'spinlock 31 address'
+C_DIS=dis_c1_cs case_ 'core 1 calls the critical-section acquire' 1 'reaches _critical_section_1_0_acquire'
+C_DIS=dis_c1_log case_ 'core 1 logs' 1 'reaches _defmt_acquire'
+C_DIS=dis_c1_indirect case_ 'core 1 calls indirectly' 1 'indirect transfer at 0x200236a4'
+C_DIS=dis_c1_panic case_ 'a cpsid behind the panic entry on core 1' 0 'core 1: '
+C_DIS=dis_c1_missing case_ 'no core 1 entry' 1 'root kiseki_fw_rp::core1::core1_main not found'
+C_DIS=dis_c1_midfn case_ 'core 1 branches into the middle of another function' 1 'cpsid at 0x20023b02 in kiseki_fw_rp::usb_link::poll'
+C_DIS=dis_c1_padding case_ 'bytes after a return that decode as a branch' 0 'core 1: 4 functions reachable'
+C_DIS=dis_c1_noreturn case_ 'bytes after a call that never returns' 0 'core 1: 4 functions reachable'
+C_DIS=dis_c1_returns case_ 'the instruction after a call that returns' 1 'reaches _critical_section_1_0_acquire'
+C_DIS=dis_c1_bx case_ 'core 1 branches through a register' 1 'indirect transfer at 0x200236a4 in kiseki_fw_rp::core1::core1_main: bx'
+C_DIS=dis_c1_movpc case_ 'core 1 writes PC by mov' 1 'indirect transfer at 0x200236a4 in kiseki_fw_rp::core1::core1_main: mov'
+C_DIS=dis_c1_addpc case_ 'core 1 writes PC by add' 1 'indirect transfer at 0x200236a4 in kiseki_fw_rp::core1::core1_main: add'
+C_DIS=dis_c1_jt case_ 'a jump table on core 1' 0 'core 1 stack: bound'
+C_DIS=dis_c1_jt_add case_ 'a halfword jump table on core 1' 0 'core 1 stack: bound'
+C_DIS=dis_c1_jt_cpsid case_ 'a cpsid behind a jump table' 1 'cpsid at 0x200236b0'
+C_DIS=dis_c1_data case_ 'a cpsid in .data reached from core 1' 1 'cpsid at 0x20038200 in embassy_rp::flash::in_ram'
+C_DIS=dis_c1_rom case_ 'a branch to where nothing is disassembled' 1 'reaches 0x00002400, where no instruction is disassembled'
+C_DIS=dis_hf case_ 'HardFault'"'"'s branch to its handler (allowed)' 0 'HardFault from the top 40'
+C_DIS=dis_hf_other case_ 'another indirect branch in HardFault' 1 'the stack cannot be bounded'
+C_DIS=dis_hf_wrong_literal case_ 'HardFault'"'"'s listed branch through another literal' 1 'does not branch to kiseki_fw_rp::panic::hard_fault_entry'
+C_DIS=dis_hf_deep case_ 'a deep HardFault handler' 1 'stack bound 4580 bytes, above 4096'
+C_DIS=dis_st_big case_ 'a frame larger than the pad' 1 'do not fit in the 1024-byte pad'
+C_DIS=dis_st_literal case_ 'a 4 KiB frame by a literal' 1 'stack bound 4204 bytes, above 4096'
+C_DIS=dis_st_literal_ok case_ 'a 512-byte frame by a literal' 0 'SysTick 532'
+C_DIS=dis_st_movsp case_ 'SP written by mov' 1 'SP written in SysTick'
+C_DIS=dis_st_unknown_add case_ 'SP plus an unknown register' 1 'SP written in SysTick'
+C_DIS=dis_st_fp case_ 'SP back to the frame pointer' 0 'SysTick 20 '
+C_DIS=dis_st_fp_bad case_ 'SP below the frame pointer'"'"'s pushes' 1 'SP written in SysTick'
+C_DIS=dis_st_callees case_ 'the deepest of three callees' 0 'thread 92 '
+C_DIS=dis_st_default_deep case_ 'DefaultHandler deeper than SysTick' 0 'DefaultHandler 272 '
+C_NM_SIZED=nm_sized_no_default case_ 'no DefaultHandler symbol' 1 'root DefaultHandler not found'
+C_DIS=dis_st_two_pushes case_ 'two pushes on two paths of one function' 0 'SysTick 56 '
+C_DIS=dis_st_push_range case_ 'a push of a register range' 1 'register range'
+C_DIS=dis_st_recursion case_ 'recursion on core 1' 1 'recursion through'
+C_DIS=dis_st_panic case_ 'a deep panic path' 1 'stack bound'
+C_DIS=dis_no_startup case_ 'no core1_startup' 1 'root embassy_rp::multicore::spawn_core1::core1_startup not found'
+C_NM_SIZED=nm_sized_no_pad case_ 'core 1'"'"'s stack static without the pad' 1 'not the 1024-byte pad and the 8192-byte stack'
 C_NM=nm_wait C_DIS=dis_wait case_ 'the step wait loop' 0 'step_wait loop'
 C_NM=nm_wait C_DIS=dis_wait_body case_ 'a step wait loop counting by 2' 1 'not subs rN, #0x1'
 C_NM=nm_wait C_DIS=dis_wait_unaligned case_ 'an unaligned step wait loop' 1 'not 8-byte aligned'

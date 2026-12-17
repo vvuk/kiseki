@@ -7,23 +7,30 @@
 //!
 //! The same split as the STM32 firmware (`docs/proposals/firmware-contexts-proposal.md`
 //! step 3): fw-core's [`Shared`] state is split once at boot into
-//! `MotionCtx` (M and H), owned by the **SysTick exception** alone
-//! ([`MOTION`], an `IrqCell`: no lock), and `LinkCtx` (L) in thread mode
-//! behind a thread-mode mutex. M's fast path evaluates the motors' segments
+//! `MotionCtx` (M and H), owned by **core 1's SysTick exception** alone
+//! ([`MOTION`], an `IrqCell` pinned to core 1: no lock), and `LinkCtx` (L)
+//! in core 0's thread mode behind a thread-mode mutex. M's fast path evaluates the motors' segments
 //! and emits their steps (burst output, `stepper.rs`); without motors it is
 //! the stop group work: the eddy probe trigger check against the latest sample and the
 //! group keepalives, then `Triggered`/`GroupStopped` reports; H's rotation
 //! runs as on every device (credits, host-loss watch, eddy probe batch flush).
 //!
-//! SysTick runs from the core clock (125 MHz) at [`MOTION_HZ`]; the device
-//! tick is the system timer (1 MHz, the same crystal), so they do not
-//! drift apart. fw-core decides from the device tick, so a late SysTick
-//! delays work but loses nothing.
+//! SysTick (core 1's own) runs from the core clock (125 MHz) at
+//! [`MOTION_HZ`]; the device tick is the system timer (1 MHz, the same
+//! crystal), so they do not drift apart. fw-core decides from the device
+//! tick, so a late SysTick delays work but loses nothing.
 //!
-//! Core 1 is never launched (it stays in the boot ROM's wait loop,
-//! RP2040 datasheet 2.8.2), so the single-core argument of `IrqCell`
-//! holds: every context that touches [`MOTION`] runs on core 0.
+//! Two cores (`docs/rp2040.md`, "Two cores"): core 0 installs [`MOTION`]
+//! before it starts core 1 (`core1.rs`), core 1's SysTick is then its only
+//! user (the cell checks the core on every access). Everything else the
+//! two halves share is fw-core's single-writer words and rings (Release
+//! and Acquire), the ADC results (`adc.rs`, one word each), the
+//! supervisor's beat and [`MOTION_TICKS`] (counters), and SIO and PWM
+//! register writes. The tick takes no lock and no critical section and
+//! logs nothing; it wakes thread mode's link work through the doorbell
+//! (`core1::ring`).
 
+use crate::core1::MotionCore;
 use crate::hal::{LinkHal, MotionHal, TICK_HZ};
 use crate::outbox::{ChannelOutbox, TxChannel};
 use core::cell::RefCell;
@@ -33,6 +40,7 @@ use cortex_m::peripheral::syst::SystClkSource;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, ThreadModeRawMutex};
 use kiseki_fw_core::{LinkCtx, MotionCtx, Shared};
+use kiseki_fw_support::dual_core::RingCount;
 use kiseki_fw_support::irq_cell::{Entry, IrqCell, TickHold};
 use kiseki_fw_support::stall::StallWatch;
 use kiseki_fw_support::tick_guard::{TickGuard, Verdict};
@@ -84,25 +92,36 @@ pub struct MotionSide {
     guard: TickGuard,
     /// The supervisor's beat watch and the ticks since its last check.
     watch: Option<(StallWatch, u32)>,
+    /// Doorbell rings skipped while one was pending (`core1::ring`).
+    bell: RingCount,
 }
 
 /// Motion ticks between two supervisor beat checks (50 ms).
 const BEAT_CHECK_TICKS: u32 = MOTION_HZ / 20;
 
-/// Ticks whose body read XIP (flash) at least once (`docs/rp2040.md`,
-/// "Image in SRAM": the image runs from SRAM, so this stays 0), and the
-/// most accesses seen in one tick.
+/// Ticks during whose body XIP (flash) was read at least once, by either
+/// core (`docs/rp2040.md`, "Image in SRAM": both run from SRAM, so this
+/// stays 0), and the most accesses seen in one tick.
 pub static XIP_TICKS: AtomicU32 = AtomicU32::new(0);
 /// See [`XIP_TICKS`].
 pub static XIP_MAX: AtomicU32 = AtomicU32::new(0);
 
-/// The motion interrupt's state (installed once before SysTick starts).
-static MOTION: IrqCell<MotionSide> = IrqCell::new();
+/// The motion interrupt's state: installed by core 0 before core 1
+/// starts, used by core 1's SysTick only (`MotionCore`).
+static MOTION: IrqCell<MotionSide, MotionCore> = IrqCell::pinned();
 
-/// The guard tripped, or a refused tick's fault owed.
+/// The guard tripped, or a refused tick's fault owed (written by core 1's
+/// SysTick only; read by the supervisor).
 static TICK_HOLD: TickHold = TickHold::new();
 
-/// Motion ticks since boot (liveness for the supervisor's watchdog feed).
+/// The overrun guard tripped (the supervisor logs it: the tick logs
+/// nothing).
+pub fn tick_tripped() -> bool {
+    TICK_HOLD.tripped()
+}
+
+/// Motion ticks since boot (liveness for the supervisor's watchdog feed;
+/// written by core 1's SysTick only).
 pub static MOTION_TICKS: AtomicU32 = AtomicU32::new(0);
 
 /// What thread mode owns: L and the board's link half.
@@ -167,16 +186,26 @@ pub fn end_session(f: impl FnOnce(&mut LinkSide)) {
     crate::outbox::end_session(&TX);
 }
 
-/// Wakes [`link_work`].
+/// Wakes [`link_work`]: signalled on core 0 only (the doorbell's
+/// interrupt, `core1.rs`), so its critical section never involves core 1.
 static LINK_WORK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ()> =
     embassy_sync::signal::Signal::new();
 
+/// Core 0: wake [`link_work`] (the doorbell's interrupt).
+pub fn wake_link() {
+    LINK_WORK.signal(());
+}
+
 /// Thread mode: L's transmit path and eddy probe batch flush, woken by the
-/// motion interrupt.
+/// motion interrupt's doorbell.
 pub async fn link_work() {
     loop {
         LINK_WORK.wait().await;
         loop {
+            // The ring is taken in before each pass reads what core 1
+            // published: anything published after it rings again
+            // (`kiseki_fw_support::dual_core::Doorbell`).
+            crate::core1::DOORBELL.take();
             let more = with_link(|l| {
                 let mut out = ChannelOutbox::new(&TX);
                 #[cfg(eddy_probe_bus)]
@@ -195,18 +224,18 @@ pub async fn link_work() {
     }
 }
 
-/// Split fw-core's state, store both halves, apply the boot lock-outs and
-/// start SysTick.
+/// Split fw-core's state, store both halves and apply the boot lock-outs
+/// (core 0, before core 1 starts: [`start_tick`]). `false` if nothing was
+/// installed (called twice).
 pub fn install(
     hal: MotionHal,
     link_hal: LinkHal,
     cfg: kiseki_fw_core::Config,
     lock_outs: &[Option<Fault>],
-    mut syst: SYST,
-) {
+) -> bool {
     let Some(sh) = SHARED.try_init_with(Shared::new) else {
         defmt::error!("motion::install called twice: ignored");
-        return;
+        return false;
     };
     let mut link_hal = Some(link_hal);
     let mut hal = Some(hal);
@@ -224,16 +253,23 @@ pub fn install(
             hal: h,
             guard: TickGuard::new(),
             watch: None,
+            bell: RingCount::new(),
         }
     });
     let (true, Some(link)) = (installed, link) else {
-        return;
+        return false;
     };
     LINK.lock(|cell| {
         if let Ok(mut g) = cell.try_borrow_mut() {
             *g = Some(link);
         }
     });
+    true
+}
+
+/// Start the motion tick: SysTick of the calling core (core 1, from its
+/// entry in `core1.rs`), at its reset priority 0.
+pub fn start_tick(mut syst: SYST) {
     syst.set_clock_source(SystClkSource::Core);
     syst.set_reload(SYSTICK_RELOAD);
     syst.clear_current();
@@ -263,13 +299,13 @@ impl MotionSide {
     fn run(&mut self, start: u32) {
         let done = self.ctx.tick(&mut self.hal);
         if done.link || done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
-            LINK_WORK.signal(());
+            crate::core1::ring(&mut self.bell);
         }
         #[cfg(motors)]
         self.step_faults(start);
         if self.supervisor_stalled() {
             self.ctx.supervisor_lost(&mut self.hal);
-            LINK_WORK.signal(());
+            crate::core1::ring(&mut self.bell);
         }
         let end = crate::hal::TickTimer::now_raw();
         if self.guard.tick_split(start, end, 0, MOTION_TICK_TICKS) == Verdict::Trip {
@@ -278,10 +314,7 @@ impl MotionSide {
             self.ctx
                 .tick_overrun(&mut self.hal, end.wrapping_sub(start));
             crate::safe::force_recoverable();
-            LINK_WORK.signal(());
-            defmt::error!(
-                "motion tick over budget: TickOverrun, motion interrupt reduced to intake until reset"
-            );
+            crate::core1::ring(&mut self.bell);
         }
     }
 }
@@ -309,7 +342,7 @@ impl MotionSide {
                     detail: kiseki_fw_support::step::overrun_detail(steps),
                 },
             );
-            LINK_WORK.signal(());
+            crate::core1::ring(&mut self.bell);
         }
         let now = crate::hal::TickTimer::now_raw();
         let cost = now.wrapping_sub(start);
@@ -325,7 +358,7 @@ impl MotionSide {
                     detail: cost,
                 },
             );
-            LINK_WORK.signal(());
+            crate::core1::ring(&mut self.bell);
         }
     }
 }
@@ -345,18 +378,35 @@ fn latch_refused(m: &mut MotionSide, refusals: u8) {
             detail: kiseki_proto::INTERNAL_TICK_REFUSED | u32::from(refusals),
         },
     );
-    LINK_WORK.signal(());
+    crate::core1::ring(&mut m.bell);
 }
+
+/// SysTick entries on a core other than core 1 (never: only core 1
+/// enables its SysTick; the vector table is shared, so the handler checks).
+/// Nothing reports it: it is read over SWD (probe-rs) when a SysTick on
+/// core 0 is suspected, as `XIP_TICKS` can be.
+pub static WRONG_CORE_TICKS: AtomicU32 = AtomicU32::new(0);
 
 #[cortex_m_rt::exception]
 fn SysTick() {
+    // The vector table is shared by both cores: a SysTick on core 0 (its
+    // own SysTick is never started) touches nothing but this count. The
+    // motion state would refuse it anyway (pinned to core 1).
+    if crate::core1::current() != 1 {
+        WRONG_CORE_TICKS.store(
+            WRONG_CORE_TICKS.load(Ordering::Relaxed).wrapping_add(1),
+            Ordering::Relaxed,
+        );
+        return;
+    }
     let start = crate::hal::TickTimer::now_raw();
     // The analyser's motion-tick marker (`step-mirror`), if any.
     #[cfg(step_mirror)]
     crate::stepper::toggle_marker();
     // XIP accesses during the body (RP2040 datasheet 2.6.3, CTR_ACC,
-    // printed p. 128: saturating, cleared by any write). One core, and
-    // the body cannot be preempted (level 0), so the count is this body's.
+    // printed p. 128: saturating, cleared by any write). The counter is the
+    // XIP block's, so it counts both cores' accesses in this window; both
+    // run from SRAM, so any count is a defect on one of them.
     let xip = embassy_rp::pac::XIP_CTRL;
     xip.ctr_acc().write_value(0);
     // Only this interrupt writes it: plain load and store (no RMW on the M0+).
@@ -369,9 +419,11 @@ fn SysTick() {
         Entry::Tripped => {
             // Locked out for good: the levels again every period.
             crate::safe::force_recoverable();
-            if MOTION.with(|m| m.ctx.intake_only(&mut m.hal)) == Some(true) {
-                LINK_WORK.signal(());
-            }
+            let _ = MOTION.with(|m| {
+                if m.ctx.intake_only(&mut m.hal) {
+                    crate::core1::ring(&mut m.bell);
+                }
+            });
         }
     }
     let n = xip.ctr_acc().read();

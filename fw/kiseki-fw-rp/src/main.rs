@@ -9,20 +9,22 @@
 //!
 //! Brings up the clocks (12 MHz crystal, 125 MHz system clock), the
 //! device tick (the system timer, 1 MHz), fw-core's contexts (the motion
-//! interrupt on SysTick runs the motors' burst output, the probe trigger
-//! check and housekeeping, `motion.rs`), the USB CDC-ACM link with the
+//! interrupt on core 1's SysTick runs the motors' burst output, the probe
+//! trigger check and housekeeping, `motion.rs`, `core1.rs`; core 0 runs
+//! everything else), the USB CDC-ACM link with the
 //! Kiseki stream framing (`usb_link.rs`), the driver bus task
 //! (`drivers.rs`), the eddy probe sampling task (`ldc1612.rs`), the
 //! thermistor ADC task (`adc.rs`, shared source), the LED chain
 //! (`neopixel.rs`) and the supervisor (`status.rs`: watchdog, LED, reboot
-//! into the ROM's USB bootloader). Core 1 stays in the boot ROM. defmt
-//! logs go over RTT through the STM32 image's logger (`logger.rs`, shared
-//! source). `docs/rp2040.md` has the design.
+//! into the ROM's USB bootloader). defmt logs go over RTT through the
+//! STM32 image's logger (`logger.rs`, shared source), from core 0 only.
+//! `docs/rp2040.md` has the design.
 #![no_std]
 #![no_main]
 // `deny`, not `forbid`: the exceptions, each allowed on its item and listed
-// in docs/decisions.md, are the shared defmt logger's (logger.rs) and the
-// SysTick/NVIC priority writes below.
+// in docs/decisions.md, are the shared defmt logger's (logger.rs), the
+// NVIC priority writes below, the boot and fault assembly (ramimage.rs,
+// panic.rs) and core 1's pinning and doorbell interrupt (core1.rs).
 #![deny(unsafe_code)]
 
 // Shared source with the STM32 image (`logger.rs`, `outbox.rs`,
@@ -30,6 +32,7 @@
 #[cfg(adc)]
 #[path = "../../kiseki-fw-stm32/src/adc.rs"]
 mod adc;
+mod core1;
 #[cfg(driver_uart)]
 mod drivers;
 mod hal;
@@ -146,10 +149,11 @@ static IMAGE_ID: core::sync::atomic::AtomicU32 =
 /// most significant bits of each 8-bit field, four levels).
 const PRIO_BITS: u8 = 2;
 
-/// SysTick (the motion interrupt) above every NVIC line: the same scheme
-/// as the STM32 G0 burst image (`kiseki_fw_support::irq_prio`).
+/// Core 0's NVIC lines at the HAL level (`kiseki_fw_support::irq_prio`).
+/// The motion interrupt is core 1's SysTick at its reset priority 0, the
+/// highest, alone on core 1 (`core1.rs`).
 fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
-    use kiseki_fw_support::irq_prio::{HAL, MOTION, encode};
+    use kiseki_fw_support::irq_prio::{HAL, encode};
     let level = u32::from(encode(HAL, PRIO_BITS));
     let word = level | (level << 8) | (level << 16) | (level << 24);
     for ipr in cp.NVIC.ipr.iter() {
@@ -164,15 +168,6 @@ fn set_interrupt_priorities(cp: &mut cortex_m::Peripherals) {
             ipr.write(word)
         };
     }
-    // SAFETY: SHPR3's SysTick byte; `unsafe` because a priority change can
-    // break priority-based critical sections, and none are used.
-    #[allow(unsafe_code)]
-    unsafe {
-        cp.SCB.set_priority(
-            cortex_m::peripheral::scb::SystemHandler::SysTick,
-            encode(MOTION, PRIO_BITS),
-        )
-    };
 }
 
 #[embassy_executor::main]
@@ -394,8 +389,25 @@ async fn main(_spawner: Spawner) {
             detail: kiseki_proto::INTERNAL_WATCHDOG_SCOPE | (w & 0xFFFF),
         }),
     ];
+    // The motion state installed here (core 0), then core 1 started on
+    // it: from its first tick it is core 1's alone. No core 1, no motion
+    // tick: the supervisor then latches `MotionStalled` and stops feeding
+    // the watchdog (`status.rs`).
     match cp.take() {
-        Some(cp) => motion::install(hal, link_hal, cfg, &lock_outs, cp.SYST),
+        Some(cp) => {
+            if motion::install(hal, link_hal, cfg, &lock_outs) {
+                let parts = core1::Core1Parts {
+                    syst: cp.SYST,
+                    nvic: cp.NVIC,
+                };
+                if core1::launch(p.CORE1, parts) {
+                    info!(
+                        "core 1 started: motion tick, {=usize}-byte stack",
+                        core1::STACK_BYTES
+                    );
+                }
+            }
+        }
         None => defmt::error!("core peripherals already taken: no motion interrupt"),
     }
 
