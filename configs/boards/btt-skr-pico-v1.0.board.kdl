@@ -14,9 +14,8 @@
 //         (connector placement and silkscreen names only)
 // No other firmware's sources or configs were consulted.
 //
-// The firmware drives everything on this board but the RGB LED chain:
-// `cargo fw build` refuses a config that uses the chain, and builds every
-// other (docs/rp2040.md, "What the image drives").
+// The firmware drives everything on this board but the servo output and
+// the laser header's own use (docs/rp2040.md, "What the image drives").
 
 format-version 1
 

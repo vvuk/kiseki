@@ -2,18 +2,22 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Kiseki firmware for RP-series boards (RP2040), stage 1: an eddy-probe-only
-//! device (BTT Eddy USB: RP2040 + LDC1612 on I2C, its own USB link).
+//! Kiseki firmware for RP-series boards (RP2040): a main board (BTT SKR
+//! Pico V1.0: motors, drivers, heaters, fans, thermistors, inputs, the
+//! RGB LED chain) or a probe-only device (BTT Eddy USB: an LDC1612 on
+//! I2C), whatever the board file has.
 //!
 //! Brings up the clocks (12 MHz crystal, 125 MHz system clock), the
-//! device tick (the system timer, 1 MHz), fw-core's contexts with no
-//! motors (the motion interrupt on SysTick runs the eddy probe trigger check
-//! and housekeeping, `motion.rs`), the USB CDC-ACM link with the Kiseki
-//! stream framing (`usb_link.rs`), the eddy probe sampling task (`ldc1612.rs`),
-//! the thermistor ADC task (`adc.rs`, shared source) and the supervisor
-//! (`status.rs`: watchdog, LED, reboot into the ROM's USB bootloader). defmt logs go over
-//! RTT through the STM32 image's logger (`logger.rs`, shared source).
-//! `docs/rp2040.md` has the design.
+//! device tick (the system timer, 1 MHz), fw-core's contexts (the motion
+//! interrupt on SysTick runs the motors' burst output, the probe trigger
+//! check and housekeeping, `motion.rs`), the USB CDC-ACM link with the
+//! Kiseki stream framing (`usb_link.rs`), the driver bus task
+//! (`drivers.rs`), the eddy probe sampling task (`ldc1612.rs`), the
+//! thermistor ADC task (`adc.rs`, shared source), the LED chain
+//! (`neopixel.rs`) and the supervisor (`status.rs`: watchdog, LED, reboot
+//! into the ROM's USB bootloader). Core 1 stays in the boot ROM. defmt
+//! logs go over RTT through the STM32 image's logger (`logger.rs`, shared
+//! source). `docs/rp2040.md` has the design.
 #![no_std]
 #![no_main]
 // `deny`, not `forbid`: the exceptions, each allowed on its item and listed
@@ -47,6 +51,8 @@ mod logger {
     }
 }
 mod motion;
+#[cfg(neopixel)]
+mod neopixel;
 #[path = "../../kiseki-fw-stm32/src/outbox.rs"]
 mod outbox;
 mod panic;
@@ -252,7 +258,39 @@ async fn main(_spawner: Spawner) {
         }
     }
     let hal = hal::MotionHal::new(uid);
-    let link_hal = hal::LinkHal::new(uid);
+    #[cfg_attr(not(neopixel), allow(unused_mut))]
+    let mut link_hal = hal::LinkHal::new(uid);
+    // The LED chain: PIO1 state machine 0 and DMA channel 0, the data pin
+    // moved from SIO (low) to PIO1 (low) once the state machine runs.
+    #[cfg(neopixel)]
+    {
+        let (pio, dma, pin) = board::neopixel_parts!(p);
+        let chain = kiseki_fw_support::neopixel::Timing::for_pio(board::SYSCLK_HZ)
+            .and_then(|t| {
+                let c = neopixel::Chain::new(t, board::NEOPIXEL_PIN, pio, dma, pin);
+                if c.is_some() {
+                    info!(
+                        "neopixel `{=str}` on GPIO{=u8}: PIO1 SM0, clock divider {=u32}, {=u16} cycles per bit (0: {=u8}, 1: {=u8} high), DMA channel 0, up to {=usize} bytes per frame",
+                        board::NEOPIXEL_NAME,
+                        board::NEOPIXEL_PIN,
+                        t.pio_div(),
+                        t.period,
+                        t.t0h,
+                        t.t1h,
+                        kiseki_fw_core::MAX_LED_BYTES
+                    );
+                }
+                c
+            });
+        if chain.is_none() {
+            defmt::error!(
+                "neopixel `{=str}`: no PIO program for a {=u32} Hz system clock: no chain",
+                board::NEOPIXEL_NAME,
+                board::SYSCLK_HZ
+            );
+        }
+        link_hal.set_leds(neopixel::port(), chain);
+    }
     let device_id = kiseki_fw_core::DeviceIdentity::device_id(&link_hal);
     info!(
         "kiseki-fw-rp {} on {} ({}, opt-level {}), board hash {=u64:016x}, device id {} ({}){}",
@@ -394,6 +432,9 @@ async fn main(_spawner: Spawner) {
     };
     #[cfg(not(adc))]
     let adc_task = core::future::pending::<()>();
+    // The LED chain's frame sequencing (neopixel.rs), beside the ADC task.
+    #[cfg(neopixel)]
+    let adc_task = embassy_futures::join::join(adc_task, neopixel::run());
     #[cfg(driver_uart)]
     {
         let (u, tx, rx) = board::driver_uart_parts!(p);

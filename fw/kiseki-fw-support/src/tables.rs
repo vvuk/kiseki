@@ -334,6 +334,36 @@ pub fn rp2040_safe_words_of<'a>(
     Ok(w)
 }
 
+/// [`rp2040_neopixel`]'s result: the chain (name, GPIO number) and the
+/// warnings.
+pub type Rp2040Neopixel = (Option<(String, u8)>, Vec<String>);
+
+/// The LED chain an RP2040 image drives (`kiseki-fw-rp`'s `neopixel.rs`):
+/// the board's first `neopixel`, as (name, GPIO number), and a warning for
+/// each further one (its data line only rests low: [`rp2040_safe_words`]
+/// holds every `neopixel` pin low). Any GPIO works: the PIO reaches every
+/// pin (RP2040 datasheet 2.19.2, Table 280: F6 PIO0, F7 PIO1 on GPIO0 to
+/// GPIO29). Error: a pin that is not `GPIO0`..`GPIO29`.
+pub fn rp2040_neopixel(board: &kiseki_board::Board) -> Result<Rp2040Neopixel, String> {
+    let mut chain = None;
+    let mut warn = Vec::new();
+    for r in &board.resources {
+        let ResourceKind::Neopixel { pin, .. } = &r.kind else {
+            continue;
+        };
+        let n = bank_pin(pin.as_str())
+            .ok_or_else(|| format!("neopixel `{}`: {pin} is not GPIO0..GPIO29", r.name))?;
+        match &chain {
+            None => chain = Some((r.name.clone(), n)),
+            Some((first, _)) => warn.push(format!(
+                "neopixel `{}`: this firmware drives one chain per device (`{first}`); the pin stays low",
+                r.name
+            )),
+        }
+    }
+    Ok((chain, warn))
+}
+
 /// One motor of an RP2040 image (`kiseki-fw-rp`), pins as `GPIOn` numbers
 /// of the one SIO bank ([`bank_pin`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4265,6 +4295,22 @@ mod tests {
         for n in [10, 5, 28, 13, 8, 9, 4, 3, 25, 16, 22, 26, 27, 0, 1, 29] {
             assert_eq!((w.high | w.low) & 1 << n, 0, "GPIO{n}");
         }
+    }
+
+    /// The LED chain of each RP2040 board: the SKR Pico's RGB on GPIO24,
+    /// held low by the safe words; none on the Eddy USB.
+    #[test]
+    fn rp2040_neopixel_per_board() {
+        let b = rp_board("btt-skr-pico-v1.0");
+        let (chain, warn) = rp2040_neopixel(&b).unwrap();
+        assert_eq!(chain, Some(("RGB".to_string(), 24)));
+        assert!(warn.is_empty());
+        let w = rp2040_safe_words(&b).unwrap();
+        assert_ne!(w.low & 1 << 24, 0);
+        assert_eq!(w.high & 1 << 24, 0);
+        let (chain, warn) = rp2040_neopixel(&rp_board("btt-eddy-usb")).unwrap();
+        assert_eq!(chain, None);
+        assert!(warn.is_empty());
     }
 
     /// The SKR Pico's motor table against its board file: X, Y, Z, E in

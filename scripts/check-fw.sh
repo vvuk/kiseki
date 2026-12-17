@@ -181,10 +181,10 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
         env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/f1-precise-ring.options.kdl" DEFMT_LOG=off \
         cargo build --profile release-small -p kiseki-fw-stm32 --target thumbv7m-none-eabi \
         --features stm32f103cb
-    # The SKR Pico with its RGB LED chain in use: the RP2040 image does
-    # not drive LED chains yet.
-    expect_refusal 'kiseki-fw-rp does not drive `output`s or LED chains yet' \
-        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/skr-pico.options.kdl" DEFMT_LOG=info \
+    # The SKR Pico with a `status-pin`: an option the RP2040 image does
+    # not build yet (its LED chain in use passes).
+    expect_refusal '`status-pin`: not built in kiseki-fw-rp yet' \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/skr-pico-status-pin.options.kdl" DEFMT_LOG=info \
         cargo build --profile release -p kiseki-fw-rp --target thumbv6m-none-eabi \
         --features rp2040
 fi

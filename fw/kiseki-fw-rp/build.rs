@@ -128,25 +128,24 @@ fn main() {
         ));
     }
     // The image drives motors, drivers, heaters, fans (`pwm-output`s),
-    // thermistors and inputs; not yet `output`s or LED chains
-    // (docs/rp2040.md, "What the image drives"). An image built for a
-    // board that has an `output`, or an LED chain the config uses
-    // (`neopixel "board"`, or no `neopixel` option: the board's chain),
-    // would flash and silently ignore it: refused, unless the explicit
-    // bench opt-in `motors-only=1` (a bench option: its own build hash
-    // term, so bring-up of a printer config never accepts the image). An
-    // LED chain the config does not use (`neopixel "off"`) is held at its
-    // safe level (data low) by the boot code's masks.
+    // thermistors, inputs and the LED chain; not yet plain `output`s
+    // (docs/rp2040.md, "What the image drives"). An image built
+    // for a board that has an `output` would flash and silently ignore
+    // it: refused, unless the explicit bench opt-in `motors-only=1` (a
+    // bench option: its own build hash term, so bring-up of a printer
+    // config never accepts the image). An LED chain the config does not
+    // use (`neopixel "off"`) is held at its safe level (data low) by the
+    // boot code's masks.
     //
     // The `motors-only` image drives the motors and drivers and reads the
-    // thermistors only: its heater and fan gates stay at the boot code's
-    // safe levels (`board::SAFE_LOW`), its inputs are not read, and the
-    // image says so in identify (the firmware version's `-motors`) and in
-    // its boot log. The `neopixel` option a config derives for a board
-    // with an LED chain is accepted (and hashed) in such an image although
-    // nothing drives the chain: the `motors-only` hash term already keeps
-    // every printer bring-up from accepting the image, and the boot log
-    // names the chain.
+    // thermistors only: its heater and fan gates and LED data stay at the
+    // boot code's safe levels (`board::SAFE_LOW`), its inputs are not
+    // read, and the image says so in identify (the firmware version's
+    // `-motors`) and in its boot log. The `neopixel` option a config
+    // derives for a board with an LED chain is accepted (and hashed) in
+    // such an image although nothing drives the chain: the `motors-only`
+    // hash term already keeps every printer bring-up from accepting the
+    // image, and the boot log names the chain.
     let motors_only = match opt(OptionKey::MotorsOnly).as_deref().map(str::trim) {
         None => false,
         Some("1") => true,
@@ -161,21 +160,20 @@ fn main() {
         .resources
         .iter()
         .filter(|r| match r.kind {
-            ResourceKind::Heater(_) | ResourceKind::PwmOutput(_) | ResourceKind::Input(_) => {
-                motors_only
-            }
+            ResourceKind::Heater(_)
+            | ResourceKind::PwmOutput(_)
+            | ResourceKind::Input(_)
+            | ResourceKind::Neopixel { .. } => motors_only,
             ResourceKind::Output(_) => true,
-            ResourceKind::Neopixel { .. } => motors_only || neopixel_used,
             _ => false,
         })
         .map(|r| format!("{} `{}`", r.kind.node_type(), r.name))
         .collect();
     if !undriven.is_empty() && !motors_only {
         fail(format!(
-            "board {}: kiseki-fw-rp does not drive `output`s or LED chains yet; an image would \
-             ignore {}. Not built (docs/rp2040.md, \"What the image drives\"). A printer config \
-             that does not use the LED chain derives `neopixel \"off\"` (as board mode does); a \
-             bench image that holds every gate off: `--set motors-only=1`.",
+            "board {}: kiseki-fw-rp does not drive plain `output`s yet; an image would ignore {}. \
+             Not built (docs/rp2040.md, \"What the image drives\"). A bench image that \
+             holds every gate off: `--set motors-only=1`.",
             board.id,
             undriven.join(", ")
         ));
@@ -481,6 +479,38 @@ fn main() {
         power_tables(&board, hardware_pwm, &safe, &mut rs);
         let driven = safe.high | safe.low | motor_pins | led_pin.map_or(0, |n| 1u32 << n);
         input_tables(&device, driven, &mut rs);
+    }
+
+    // The LED chain (`neopixel.rs`): the board's first `neopixel`, unless
+    // the config does not use it (`neopixel "off"`) or the image is the
+    // `motors-only` one. Its pin is in `SAFE_LOW` (every `neopixel` pin
+    // is), so the boot code holds it low until the PIO takes it.
+    println!("cargo::rustc-check-cfg=cfg(neopixel)");
+    let (chain, warns) = kiseki_fw_support::tables::rp2040_neopixel(&board)
+        .unwrap_or_else(|e| fail(format!("board {}: {e}", board.id)));
+    match chain.filter(|_| neopixel_used && !motors_only) {
+        Some((name, n)) => {
+            for w in warns {
+                println!("cargo::warning=board {}: {w}", board.id);
+            }
+            if safe.low & (1u32 << n) == 0 {
+                fail(format!(
+                    "neopixel `{name}`: GPIO{n} is not in the safe low mask"
+                ));
+            }
+            println!("cargo::rustc-cfg=neopixel");
+            let _ = writeln!(
+                rs,
+                "/// The addressable LED chain `{name}`: its data pin (GPIO number).\npub const NEOPIXEL_PIN: u8 = {n};\n/// Its name.\npub const NEOPIXEL_NAME: &str = {name:?};\n\
+                 /// (PIO1, DMA channel 0, the data pin) for the LED chain.\nmacro_rules! neopixel_parts {{ ($p:ident) => {{ ($p.PIO1, $p.DMA_CH0, $p.PIN_{n}) }}; }}\npub(crate) use neopixel_parts;"
+            );
+        }
+        None => {
+            let _ = writeln!(
+                rs,
+                "/// No addressable LED chain driven.\n#[allow(dead_code)]\npub const NEOPIXEL_NAME: &str = \"none\";"
+            );
+        }
     }
 
     // The I2C bus, the eddy probe's: only with the `i2c-bus` option (a

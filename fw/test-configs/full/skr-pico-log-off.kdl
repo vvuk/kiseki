@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Pico, the most complete image (skr-pico.kdl: every motor, heaters,
+// fans, thermistors, inputs, the RGB LED chain) with logging off: the
+// `cfg(not(log))` paths of the RP2040 image build and its SRAM placement
+// holds without the logger.
+test-build board="btt-skr-pico-v1.0" {
+    clippy
+}
+firmware { log #false; }
+neopixel "led" output="main:RGB" { count 1; }

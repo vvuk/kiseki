@@ -1,0 +1,13 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// An options file (not a test config) for scripts/check-fw.sh full: the
+// SKR Pico with its RGB LED chain in use (no `neopixel` option: the
+// board's chain, which the RP2040 image drives) and a `status-pin`,
+// which it does not build yet: build.rs refuses it rather than carry the
+// option in its build hash and ignore it (docs/rp2040.md, "What the image
+// drives"). `cargo fw plan` refuses nothing here, so the script
+// feeds build.rs this file directly.
+board "btt-skr-pico-v1.0"
+status-pin "GPIO0"

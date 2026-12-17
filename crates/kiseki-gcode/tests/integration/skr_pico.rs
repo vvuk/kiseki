@@ -75,6 +75,14 @@ fn heated_print_on_the_skr_pico() {
     // FAN3, the controller fan, runs while the motors are enabled.
     m.clock().sleep(Duration::from_millis(500));
     assert!(sim.device(0).thermal().lock().unwrap().pwm_on[2], "FAN3");
+    // The status LED (one GRB LED on the RGB chain, GPIO24) shows its
+    // default colour: the device offers the chain and took the frame.
+    {
+        let o = sim.device(0).outputs();
+        assert_eq!(o.leds.errors, 0, "waveform or timing errors");
+        assert_eq!(o.leds.shown.len(), 3, "{:?}", o.leds.frames);
+        assert_ne!(o.leds.shown, [0, 0, 0], "default colour not shown");
+    }
 
     // The hand-written test print (heat, home, prime, perimeters, infill,
     // retractions, part fan, speed factor), without its final M84 so the

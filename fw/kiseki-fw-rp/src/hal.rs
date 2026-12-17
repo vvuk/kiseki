@@ -14,7 +14,8 @@
 //! `adc.rs`, shared with the STM32 image). The motion interrupt's half
 //! ([`MotionHal`]) and thread mode's half ([`LinkHal`]) are two types of
 //! one generic struct; neither holds a peripheral (the LED and the I2C
-//! bus belong to their own tasks). As on the STM32 images, the link half
+//! bus belong to their own tasks; the link half lends fw-core the LED
+//! port, `neopixel.rs`). As on the STM32 images, the link half
 //! drives heaters only off and sets no PWM output: that is fixed by its
 //! type (`LINK` is a constant, checked below), and `motion.rs` stores
 //! only a [`LinkHal`] on the link side.
@@ -60,6 +61,10 @@ pub struct Hal<const LINK: bool> {
     /// link half's stays empty).
     #[cfg(motors)]
     pub steps: crate::stepper::Steps,
+    /// The LED port (`neopixel.rs`; the link half's only, its buffers in
+    /// a static). Only in an image with the LED chain.
+    #[cfg(neopixel)]
+    leds: Option<&'static mut kiseki_fw_core::LedPort<crate::neopixel::Driver>>,
 }
 
 /// The motion interrupt's half.
@@ -79,6 +84,8 @@ impl<const LINK: bool> Hal<LINK> {
             adc_seen: [0; crate::board::ADC_COUNT],
             #[cfg(motors)]
             steps: crate::stepper::Steps::new(),
+            #[cfg(neopixel)]
+            leds: None,
         }
     }
 }
@@ -214,7 +221,54 @@ impl<const LINK: bool> Thermal for Hal<LINK> {
     }
 }
 
-impl<const LINK: bool> Leds for Hal<LINK> {}
+/// The motion half has no LED chain: fw-core's LED requests are the link
+/// core's.
+impl Leds for MotionHal {}
+
+/// The addressable LED chain is thread mode's (`neopixel.rs`); `None`
+/// until `set_leds` (an image whose port could not be taken answers as
+/// one without a chain).
+#[cfg(neopixel)]
+impl Leds for LinkHal {
+    const LEDS: bool = true;
+    fn led_info(&mut self) -> kiseki_proto::LedInfo {
+        match self.leds.as_mut() {
+            Some(p) => p.info(),
+            None => kiseki_proto::LedInfo {
+                chains: 0,
+                max_bytes: 0,
+                frames: 0,
+                refused: 0,
+            },
+        }
+    }
+    fn led_write(&mut self, w: &kiseki_proto::LedWrite, now: Tick) -> bool {
+        self.leds.as_mut().is_some_and(|p| p.write(w, now))
+    }
+    fn led_poll(&mut self, now: Tick) -> bool {
+        self.leds.as_mut().is_some_and(|p| p.poll(now))
+    }
+}
+/// No chain in this image: fw-core's LED requests are compiled out.
+#[cfg(not(neopixel))]
+impl Leds for LinkHal {}
+
+#[cfg(neopixel)]
+impl LinkHal {
+    /// Install the LED port with its chain (`None`: the PIO program could
+    /// not be made; the device then reports no chain).
+    pub fn set_leds(
+        &mut self,
+        port: Option<&'static mut kiseki_fw_core::LedPort<crate::neopixel::Driver>>,
+        chain: Option<crate::neopixel::Chain>,
+    ) {
+        self.leds = port;
+        if let Some(p) = self.leds.as_mut() {
+            p.drv_mut().0 = chain;
+        }
+    }
+}
+
 impl<const LINK: bool> kiseki_fw_core::Accelerometers for Hal<LINK> {}
 
 impl<const LINK: bool> EddyProbes for Hal<LINK> {

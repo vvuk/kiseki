@@ -13,13 +13,19 @@
 //!   datasheet 2.3.1.7, Table 17, printed p. 40), for the pins SIO drives,
 //!   and compare 0 on the PWM slices of the hardware-PWM outputs
 //!   (`power::force_off`; inactive from each slice's next wrap). The
-//!   outputs can run again afterwards (stall layer 2, lock-outs).
+//!   outputs can run again afterwards (stall layer 2, lock-outs). It does
+//!   not touch the LED chain: its data pin is on the PIO function, which
+//!   SIO does not reach, so the state machine keeps running (a frame in
+//!   progress finishes; the LEDs keep their colours), as on the STM32
+//!   images (`neopixel.rs`).
 //! * [`force_terminal`]: `GPIOn_CTRL` OUTOVER = the safe level and OEOVER =
 //!   enable for every safe pin (DS 2.19.6.1, Table 286, printed
 //!   pp. 240-241): the pad drives that level whatever FUNCSEL selects (SIO,
 //!   PWM, PIO) and whatever is written to SIO later. For the panic,
 //!   HardFault, unhandled exception and bootloader entry paths; it holds
-//!   until a reset puts IO_BANK0 back in its reset state.
+//!   until a reset puts IO_BANK0 back in its reset state. The LED data
+//!   pin is one of the safe pins, so the override beats its PIO function;
+//!   then the LED chain's DMA channel and state machine are stopped.
 //!
 //! The SIO masks are written first in [`force_terminal`] too, so a pin is
 //! at its level both before and after the override takes effect.
@@ -65,6 +71,10 @@ pub fn force_terminal() {
             w.set_oeover(pac::io::vals::Oeover::ENABLE);
         });
     }
+    // The LED chain's data line is overridden low above; its DMA channel
+    // and state machine stop too (no further FIFO or pin write).
+    #[cfg(neopixel)]
+    crate::neopixel::stop();
 }
 
 /// After `embassy_rp::init` (which resets IO_BANK0 and PADS_BANK0, so the

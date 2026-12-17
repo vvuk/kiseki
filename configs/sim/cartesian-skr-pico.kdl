@@ -3,9 +3,9 @@
 // owner's `configs/machines/skr-pico-bench.kdl`); the tests run this
 // config under the simulator, where the device runs at the RP2040
 // firmware's rates (1 MHz device tick, 10 kHz motion tick) and step
-// limit. The RP2040 firmware drives everything here but the RGB LED
-// chain, which this config uses: `cargo fw build` refuses it until the
-// chain is driven (docs/rp2040.md, "What the image drives").
+// limit. `cargo fw build --config configs/sim/cartesian-skr-pico.kdl
+// --device main` builds its image (docs/rp2040.md, "What the image
+// drives").
 format-version 1
 
 device "main" board="btt-skr-pico-v1.0" {
