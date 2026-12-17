@@ -104,6 +104,10 @@ struct KFake {
     kat_open_interrupts: bool,
     /// The running board does not answer Identify (another firmware).
     silent: bool,
+    /// Opening the running board's port fails with this.
+    open_error: Option<String>,
+    /// The kernel driver of the running board's port.
+    driver: Option<String>,
 }
 
 impl KFake {
@@ -142,6 +146,8 @@ impl KFake {
             kat_open_vanishes: false,
             kat_open_interrupts: false,
             silent: false,
+            open_error: None,
+            driver: Some("cdc_acm".into()),
         }
     }
     fn log(&self) -> Vec<String> {
@@ -248,6 +254,9 @@ impl Env for KFake {
     fn open(&mut self, path: &str) -> Result<Box<dyn Session>, String> {
         self.s.borrow_mut().log.push(format!("open {path}"));
         let ident = match (path, self.s.borrow().phase) {
+            ("/dev/ttyACM0", Phase::App) if self.open_error.is_some() => {
+                return Err(format!("{path}: {}", self.open_error.clone().unwrap()));
+            }
             ("/dev/ttyACM0", Phase::App) => ident(self.app_hash, self.schema),
             ("/dev/ttyACM2", Phase::New) => Identity {
                 device_id: DeviceId::new(&self.back_id).unwrap(),
@@ -260,7 +269,8 @@ impl Env for KFake {
             ident,
             state: self.state.clone(),
             entry: self.entry.clone(),
-            silent: self.silent,
+            // The new image written answers.
+            silent: self.silent && path == "/dev/ttyACM0",
         }))
     }
     fn run(&mut self, c: &ExtCommand, _t: Duration) -> Result<Option<i32>, String> {
@@ -296,6 +306,11 @@ impl Env for KFake {
             });
         }
         v
+    }
+    fn tty_driver(&self, node: &Path) -> Option<String> {
+        (node == Path::new("/dev/ttyACM0"))
+            .then(|| self.driver.clone())
+            .flatten()
     }
     fn touch_1200(&mut self, path: &str) -> Result<Option<String>, String> {
         let mut s = self.s.borrow_mut();
@@ -1524,29 +1539,357 @@ fn an_interrupt_before_the_confirmation_stops_before_the_bootloader_request() {
     );
 }
 
-/// A board on USB that does not answer Identify (another firmware, e.g.
-/// Klipper, K-925): refused before anything is sent to it (no bootloader
-/// request, no 1200-baud touch); the help names the way by hand and --port.
+/// The request of a run on a board that runs other firmware without a
+/// terminal: named by --port, its unknown state accepted, its unchecked
+/// identity accepted by --port with --yes (the shared rule, confirm.rs).
+fn other_fw() -> Request {
+    Request {
+        port: Some("/dev/ttyACM0".into()),
+        accept_unknown_state: true,
+        yes: true,
+        ..Request::default()
+    }
+}
+
+/// K-929 (user decision 2026-12-16): a board on USB that answers neither
+/// as Kiseki (no Identify reply) nor as Katapult (another firmware, e.g.
+/// Klipper) gets the 1200-baud touch directly, no bootloader request, and
+/// is then written through the Katapult that appears on its USB path.
 #[test]
-fn a_board_that_runs_other_firmware_is_not_reset_over_usb() {
+fn a_board_that_runs_other_firmware_is_reset_by_the_touch_and_written() {
     let mut f = KFake::new();
     f.silent = true;
+    let ok = run_with(&mut f, other_fw()).unwrap();
+    assert!(ok.contains("ready as 'a'"), "{ok}");
+    assert_eq!(f.dev().image(3000), image().as_slice());
+    let log = f.log();
+    let pos = |p: &str| log.iter().position(|l| l.starts_with(p)).unwrap();
+    assert!(!f.logged("enter") && !f.logged("state"), "{log:?}");
+    assert!(pos("identify") < pos("touch /dev/ttyACM0"));
+    assert!(pos("touch /dev/ttyACM0") < pos("open katapult /dev/ttyACM1"));
+    for want in [
+        "State unknown: /dev/ttyACM0 does not answer Identify",
+        "/dev/ttyACM0 does not answer Identify and is not in Katapult",
+        "Which board is on /dev/ttyACM0 is not checked",
+        "No other host (Klipper or another) may be using this board",
+    ] {
+        assert!(log.iter().any(|l| l.contains(want)), "{want}: {log:?}");
+    }
+    // The notice comes before the touch.
+    let notice = log
+        .iter()
+        .position(|l| l.contains("No other host"))
+        .unwrap();
+    assert!(notice < pos("touch"));
+}
+
+/// No Katapult appears after the touch: fails, nothing written, and says
+/// the board may not have Katapult.
+#[test]
+fn a_touch_without_katapult_fails_with_nothing_written() {
+    let mut f = KFake::new();
+    f.silent = true;
+    f.touch_resets = false;
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("nothing was written") && m.contains("may not have Katapult"),
+        "{m}"
+    );
+    assert!(f.logged("touch /dev/ttyACM0"));
+    assert!(!f.logged("open katapult"), "{:?}", f.log());
+    assert!(f.dev().commands.is_empty());
+}
+
+/// A port another process holds (busy: an exclusive open, such as another
+/// firmware's host) is refused, at the first open as at the touch; nothing
+/// is tried harder and nothing is written.
+#[test]
+fn a_port_another_process_holds_is_refused() {
+    let mut f = KFake::new();
+    f.open_error = Some("Device or resource busy".into());
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(m.contains("another process holds the port"), "{m}");
+    assert!(m.contains("Klipper"), "{m}");
+    assert!(!f.logged("identify") && !f.logged("touch"), "{:?}", f.log());
+    assert_eq!(
+        f.log().iter().filter(|l| l.starts_with("open ")).count(),
+        1,
+        "{:?}",
+        f.log()
+    );
+
+    // Another process's flock (serialport's exclusive lock): the same
+    // refusal, never a --dead-board help (review finding 4).
+    let mut f = KFake::new();
+    f.open_error = Some("Unable to acquire exclusive lock on serial port".into());
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(m.contains("another process holds the port"), "{m}");
+    assert!(!m.contains("--dead-board"), "{m}");
+    assert!(!f.logged("identify") && !f.logged("touch"), "{:?}", f.log());
+    // Any other open failure: refused, no --dead-board help either.
+    let mut f = KFake::new();
+    f.open_error = Some("Permission denied".into());
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    let m = e.message.to_string();
+    assert!(
+        m.contains("Permission denied") && m.contains("dialout"),
+        "{m}"
+    );
+    assert!(!m.contains("--dead-board"), "{m}");
+
+    let mut f = KFake::new();
+    f.silent = true;
+    f.touch = Err("/dev/ttyACM0: Unable to acquire exclusive lock on serial port".into());
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    assert!(
+        e.message
+            .to_string()
+            .contains("another process holds the port"),
+        "{e}"
+    );
+    assert!(f.dev().commands.is_empty());
+
+    // Taken between the Identify and the touch.
+    let mut f = KFake::new();
+    f.silent = true;
+    f.touch = Err("/dev/ttyACM0: Device or resource busy".into());
+    let e = run_with(&mut f, other_fw()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(
+        e.message
+            .to_string()
+            .contains("another process holds the port"),
+        "{e}"
+    );
+    assert_eq!(f.log().iter().filter(|l| l.starts_with("touch")).count(), 1);
+    assert!(!f.logged("open katapult"));
+    assert!(f.dev().commands.is_empty());
+}
+
+/// The state is unknown, so the unknown-state confirmation applies: no
+/// terminal and no --accept-unknown-state (--yes does not accept it) is
+/// refused before the touch; a terminal is asked, and a no stops it; the
+/// pre-check sends nothing.
+#[test]
+fn the_touch_of_other_firmware_needs_the_unknown_state_confirmed() {
+    let base = || KFake {
+        silent: true,
+        ..KFake::new()
+    };
+    let port = || Request {
+        port: Some("/dev/ttyACM0".into()),
+        ..Request::default()
+    };
+    // No terminal, no flag; --yes alone does not do.
+    for r in [
+        port(),
+        Request {
+            yes: true,
+            ..port()
+        },
+    ] {
+        let yes = r.yes;
+        let mut f = base();
+        let e = run_with(&mut f, r).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused);
+        let m = e.message.to_string();
+        assert!(
+            m.contains("state unknown") && m.contains("--accept-unknown-state"),
+            "{m}"
+        );
+        // Every flag the run needs is named at once (K-929).
+        assert_eq!(m.contains("--port /dev/ttyACM0 --yes"), !yes, "{m}");
+        assert!(!f.logged("touch"), "{:?}", f.log());
+    }
+    // A terminal: asked once; no stops before the touch.
+    let mut f = base();
+    f.interactive = true;
+    f.answer = false;
+    let e = run_with(&mut f, port()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
+    assert!(!f.logged("touch"), "{:?}", f.log());
+    // Yes: written.
+    let mut f = base();
+    f.interactive = true;
+    run_with(&mut f, port()).unwrap();
+    assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
+    assert!(f.logged("touch /dev/ttyACM0"));
+    // --accept-unknown-state on a terminal still asks before the reset
+    // (without --yes), as on the other paths.
+    let mut f = base();
+    f.interactive = true;
+    f.answer = false;
+    run_with(
+        &mut f,
+        Request {
+            yes: false,
+            ..other_fw()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
+    assert!(!f.logged("touch"), "{:?}", f.log());
+    // --accept-unknown-state --port --yes on a terminal: no question.
+    let mut f = base();
+    f.interactive = true;
+    run_with(&mut f, other_fw()).unwrap();
+    assert!(!f.logged("ask") && f.logged("touch"), "{:?}", f.log());
+
+    // The pre-check: passes, nothing sent but the Identify.
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut f = base();
+    let p = plan(target(), other_fw()).unwrap();
+    let r = crate::precheck(&p, &mut f).unwrap();
+    assert!(r.contains("checks passed, nothing written"), "{r}");
+    assert!(!f.logged("touch") && !f.logged("ask"), "{:?}", f.log());
+    // Without --yes and no terminal the pre-check refuses (identity).
+    let mut f = base();
+    let p = plan(
+        target(),
+        Request {
+            yes: false,
+            ..other_fw()
+        },
+    )
+    .unwrap();
+    let e = crate::precheck(&p, &mut f).unwrap_err();
+    assert!(
+        e.message.to_string().contains("identity not checked"),
+        "{e}"
+    );
+}
+
+/// Review finding 1 (K-929): the identity of a board that did not answer
+/// Identify is not checked, so the shared rule (confirm.rs, user decision
+/// 2026-12-02) applies: without a terminal, --accept-unknown-state is not
+/// enough, the run needs --port with --yes; nothing is touched before.
+#[test]
+fn the_touch_of_other_firmware_needs_port_and_yes_without_a_terminal() {
+    let mut f = KFake::new();
+    f.silent = true;
+    assert!(!f.interactive);
     let e = run_with(
         &mut f,
         Request {
-            port: Some("/dev/ttyACM0".into()),
-            yes: true,
-            accept_unknown_state: true,
-            ..Request::default()
+            yes: false,
+            ..other_fw()
         },
     )
     .unwrap_err();
     assert_eq!(e.kind, ExitKind::Refused);
     let m = e.message.to_string();
     assert!(
-        m.contains("does not answer Identify") && m.contains("Klipper") && m.contains("--port"),
+        m.contains("identity not checked") && m.contains("--port /dev/ttyACM0 --yes"),
         "{m}"
     );
-    assert!(!m.contains("--dead-board"), "{m}");
-    assert!(!f.logged("touch") && !f.logged("enter"), "{:?}", f.log());
+    assert!(!f.logged("touch") && !f.logged("ask"), "{:?}", f.log());
+    assert!(
+        f.log()
+            .iter()
+            .any(|l| l.contains("Which board is on /dev/ttyACM0 is not checked")),
+        "{:?}",
+        f.log()
+    );
+    // With --yes: no question, and the flags are said.
+    let mut f = KFake::new();
+    f.silent = true;
+    run_with(&mut f, other_fw()).unwrap();
+    assert!(
+        f.logged("say --yes with --port /dev/ttyACM0: continuing"),
+        "{:?}",
+        f.log()
+    );
+    assert!(!f.logged("ask"));
+}
+
+/// User decision 2026-12-16 (review finding 2): a board found by its
+/// Kiseki id (its USB serial number) that does not answer Identify (a
+/// Kiseki image that hangs) is touched too, under the same rules: without
+/// a terminal it needs --port with --yes (not given here: refused before
+/// the touch); on a terminal it is asked once, even with --yes.
+#[test]
+fn a_board_found_by_its_id_that_does_not_answer_is_touched_when_confirmed() {
+    let by_id = || Request {
+        accept_unknown_state: true,
+        yes: true,
+        ..Request::default()
+    };
+    let mut f = KFake::new();
+    f.silent = true;
+    let e = run_with(&mut f, by_id()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("identity not checked") && m.contains("--port"),
+        "{m}"
+    );
+    assert!(!f.logged("touch"), "{:?}", f.log());
+    // A terminal: one question, then touched and written.
+    let mut f = KFake::new();
+    f.silent = true;
+    f.interactive = true;
+    let ok = run_with(&mut f, by_id()).unwrap();
+    assert!(ok.contains("ready as 'a'"), "{ok}");
+    assert_eq!(f.log().iter().filter(|l| l.starts_with("ask")).count(), 1);
+    let log = f.log();
+    assert!(
+        log.iter()
+            .any(|l| l.contains("has its Kiseki id but does not answer Identify")),
+        "{log:?}"
+    );
+    let pos = |p: &str| log.iter().position(|l| l.starts_with(p)).unwrap();
+    assert!(pos("ask") < pos("touch /dev/ttyACM0"));
+    // A no stops it before the touch.
+    let mut f = KFake::new();
+    f.silent = true;
+    f.interactive = true;
+    f.answer = false;
+    run_with(&mut f, by_id()).unwrap_err();
+    assert!(!f.logged("touch"), "{:?}", f.log());
+}
+
+/// Review finding 3: a USB-to-UART adapter (ttyUSB, FTDI, CH340) is never
+/// touched: Katapult cannot appear behind it, and its DTR may reset the
+/// board behind it. Refused before anything but the Identify is sent; a
+/// port whose driver is unknown likewise.
+#[test]
+fn a_usb_serial_adapter_is_not_touched() {
+    for driver in [Some("ftdi_sio"), Some("ch341"), None] {
+        let mut f = KFake::new();
+        f.silent = true;
+        f.driver = driver.map(Into::into);
+        let e = run_with(&mut f, other_fw()).unwrap_err();
+        assert_eq!(e.kind, ExitKind::Refused);
+        let m = e.message.to_string();
+        assert!(
+            m.contains("not the board's own USB") && m.contains("not cdc_acm"),
+            "{m}"
+        );
+        assert!(m.contains("enter Katapult by hand"), "{m}");
+        assert!(!f.logged("touch") && !f.logged("ask"), "{:?}", f.log());
+    }
+}
+
+/// --dead-board stays refused for the katapult method; its message names
+/// --port for a board that runs other firmware.
+#[test]
+fn dead_board_stays_refused_for_katapult_and_names_port() {
+    let e = plan(
+        target(),
+        Request {
+            dead_board: true,
+            ..Request::default()
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(m.contains("other firmware") && m.contains("--port"), "{m}");
 }

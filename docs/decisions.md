@@ -399,6 +399,21 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   - a bootloader is written only if the tool watched the named board turn
     into it or the user named it; ambiguity refuses; Katapult's bus-wide
     clear is never sent;
+  - a board's own USB serial port (`cdc_acm`, never a USB-to-UART
+    adapter) that answers neither Kiseki's Identify nor as Katapult
+    (other firmware such as Klipper, named by `--port`) gets the
+    1200-baud touch directly, then is flashed through the Katapult that
+    appears on its USB port path; no flag of its own, but its state is
+    unknown (a terminal question, or `--accept-unknown-state`) and its
+    identity is not checked (the shared rule: `--port` with `--yes`, or
+    the terminal question), the notice before the touch says no other
+    host may be using it, a port another process holds (busy or locked)
+    is refused, and no Katapult after the touch fails with nothing
+    written (user, 2026-12-16, K-929);
+  - the same touch, under the same rules, for a board found by its
+    Kiseki id (its USB serial number) that does not answer Identify (a
+    Kiseki image that hangs), rather than refusing it (user, 2026-12-16,
+    K-929);
   - success only when the board answers under its id with the build hash
     (and image id) just written; a prebuilt `--elf` is checked against the
     config's hash before anything is touched.

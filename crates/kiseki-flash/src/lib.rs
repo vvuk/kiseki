@@ -982,8 +982,9 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     }
     if method == Method::Katapult && request.dead_board {
         return Err(Failure::refused(
-            "--dead-board is for the probe-rs method: Katapult is reached through the running image, \
-             or, for a board already waiting in Katapult (double reset, button, empty application), by naming its node with --port",
+            "--dead-board is for the probe-rs method: Katapult is reached through the running image; \
+             a board that runs other firmware (reset by the 1200-baud touch) or already waits in Katapult \
+             (double reset, button, empty application) is named by its node with --port",
         ));
     }
     if method == Method::Katapult && request.probe.is_some() {

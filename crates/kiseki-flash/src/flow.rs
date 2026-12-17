@@ -66,6 +66,26 @@ pub(crate) fn owned(name: &str, e: &OwnershipError) -> Failure {
     }
 }
 
+/// Whether an open failure says another process holds the serial port:
+/// `EBUSY` from the exclusive open (`TIOCEXCL`, such as another firmware's
+/// host), or another process's `flock` on it (serialport's "Unable to
+/// acquire exclusive lock on serial port").
+pub(crate) fn held_by_another(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    e.contains("busy") || e.contains("exclusive lock")
+}
+
+/// The refusal of a serial port another process holds: nothing is sent,
+/// nothing is tried harder (K-929).
+pub(crate) fn port_held(name: &str, e: &str) -> Failure {
+    Failure::refused(
+        Message::error(format!(
+            "{name}: {e}: another process holds the port, nothing was sent"
+        ))
+        .help("stop the program that uses it (another firmware's host such as Klipper, a serial terminal, ModemManager), then run this again"),
+    )
+}
+
 /// What is known of the board before the flash.
 pub(crate) enum Known {
     State(BoardState),
@@ -325,6 +345,8 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
                 let seen = id_list(&devs);
                 let help = if p.method == Method::Rp2040Rom {
                     "an RP2040 in its ROM bootloader is written only when named: --usb-path <its USB port path>"
+                } else if p.method == Method::Katapult {
+                    "a board that runs other firmware (Klipper) or waits in Katapult is named with --port <its serial node>"
                 } else {
                     "--dead-board flashes a board that runs no Kiseki image, through the debug probe (state and identity unknown)"
                 };
@@ -347,6 +369,7 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
     let mut usb_before: Option<String> = None;
     let mut answered_id: Option<String> = None;
     let mut schema_ok = false;
+    let mut no_identify = false;
     let known = match (&path, &p.finding) {
         (None, Finding::ProbeOnly { .. }) => {
             Known::Unknown("the board is not looked for on its link".into())
@@ -362,6 +385,17 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
                 Err(e) if req.dead_board => {
                     Known::Unknown(format!("{shown} cannot be opened ({e})"))
                 }
+                Err(e) if p.method == Method::Katapult && held_by_another(&e) => {
+                    return Err(port_held(&name, &e));
+                }
+                // --dead-board is refused for the katapult method.
+                Err(e) if p.method == Method::Katapult => {
+                    return Err(Failure::refused(
+                        Message::error(format!("{name}: {e}: nothing was sent")).help(
+                            "`Permission denied`: check the udev rule and the `dialout` group (docs/user/05-flashing.md)",
+                        ),
+                    ));
+                }
                 Err(e) => {
                     return Err(Failure::refused(
                         Message::error(format!("{name}: {e}"))
@@ -372,14 +406,40 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
                     Err(e) if req.dead_board => {
                         Known::Unknown(format!("{shown} does not answer Identify ({e})"))
                     }
+                    // Neither Kiseki nor Katapult (a Katapult node named
+                    // by --port was taken above): other firmware (Klipper)
+                    // on a --port, or, found by its Kiseki id, a Kiseki
+                    // image that hangs. The katapult method resets it by
+                    // the 1200-baud touch (K-929, user decisions
+                    // 2026-12-16), its state unknown and its identity not
+                    // checked (`katflow::run`). Only a board's own USB
+                    // (cdc_acm): Katapult cannot appear behind a
+                    // USB-to-UART adapter, whose DTR may reset the board
+                    // behind it.
                     Err(e) if p.method == Method::Katapult => {
-                        return Err(Failure::refused(
-                            Message::error(format!("{name} does not answer Identify ({e})"))
-                                .help("if it runs other firmware (Klipper): this tool does not reset it over USB; stop that \
-                                       firmware's host, put the board into Katapult by hand (docs/user/05-flashing.md, \
-                                       \"First flash from other firmware\") and name the Katapult port with --port")
-                                .help("a Kiseki image that hangs: power-cycle the board, or enter Katapult by hand as above"),
-                        ));
+                        let driver = env.tty_driver(path);
+                        if driver.as_deref() != Some("cdc_acm") {
+                            return Err(Failure::refused(
+                                Message::error(format!(
+                                    "{name}: {shown} does not answer Identify ({e}) and is not the board's own USB \
+                                     serial port (driver {}, not cdc_acm): a USB serial adapter, where Katapult cannot \
+                                     appear; the 1200-baud touch is not sent, nothing was sent but the Identify",
+                                    driver.as_deref().map_or("unknown".into(), |d| format!("`{d}`"))
+                                ))
+                                .help("enter Katapult by hand (docs/user/05-flashing.md, \"First flash from other firmware\") \
+                                       and name its port with --port, or flash the board through a debug probe"),
+                            ));
+                        }
+                        no_identify = true;
+                        Known::Unknown(if matches!(p.finding, Finding::ById { .. }) {
+                            format!(
+                                "{shown} has its Kiseki id but does not answer Identify ({e}): its image may hang"
+                            )
+                        } else {
+                            format!(
+                                "{shown} does not answer Identify ({e}): it does not run Kiseki (other firmware?)"
+                            )
+                        })
                     }
                     Err(e) => {
                         return Err(Failure::refused(
@@ -469,6 +529,7 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
         confirm,
         unknown_state,
         schema_ok,
+        no_identify,
         check,
     };
     match (p.method, image, rp) {
@@ -533,9 +594,17 @@ pub(crate) fn check_known(
                 // probe's identity cannot be checked: name every flag the
                 // run needs, not one per refusal.
                 let identity = if p.method == Method::ProbeRs && !(req.yes && req.probe.is_some()) {
-                    " --probe VID:PID:SERIAL --yes"
+                    " --probe VID:PID:SERIAL --yes".to_string()
+                } else if p.method == Method::Katapult && !(req.yes && req.port.is_some()) {
+                    // Only a board that did not answer Identify gets here
+                    // on the katapult method: its identity is not checked
+                    // either (K-929).
+                    format!(
+                        " --port {} --yes",
+                        req.port.as_deref().unwrap_or("<its serial node>")
+                    )
                 } else {
-                    ""
+                    String::new()
                 };
                 return Err(Failure::refused(
                     Message::error(format!(
@@ -571,6 +640,9 @@ pub(crate) struct Pre {
     pub(crate) confirm: Vec<String>,
     pub(crate) unknown_state: bool,
     pub(crate) schema_ok: bool,
+    /// The port opened but did not answer Identify (katapult method only):
+    /// other firmware, reset by the 1200-baud touch (K-929).
+    pub(crate) no_identify: bool,
     /// [`precheck`]: the method's part stops before its confirmation.
     pub(crate) check: bool,
 }

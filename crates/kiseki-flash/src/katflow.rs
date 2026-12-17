@@ -5,7 +5,8 @@
 //! The `katapult` method over USB serial (flash slice 2): after the common
 //! checks of `flow.rs`, ask the running image to enter its bootloader (the
 //! frozen request on any schema, K-924; the 1200-baud touch for an image
-//! too old to know it), wait for Katapult's USB
+//! too old to know it, and for a board that does not answer Identify at
+//! all, other firmware such as Klipper, K-929), wait for Katapult's USB
 //! device on the USB port path the board was on, CONNECT and check what it
 //! reports against the board file, write every block, EOF, read every block
 //! back and compare, COMPLETE, then the come-back check of slice 1.
@@ -132,6 +133,11 @@ pub fn check_extent(
     Ok(())
 }
 
+/// What is checked of a board that did not answer Identify before it is
+/// sent the 1200-baud touch (K-929).
+const UNCHECKED_TOUCHED: &str =
+    "only Katapult's chip family and application start are checked, after the touch and CONNECT";
+
 /// The refusal of [`confirm_reset`] when something must be confirmed and
 /// there is no terminal to ask (a pre-check's too, `flow::precheck`).
 pub(crate) fn unconfirmable(env: &dyn Env, name: &str, reasons: &[String]) -> Result<(), Failure> {
@@ -188,6 +194,7 @@ pub(crate) fn run(
         new_id,
         confirm: reasons,
         schema_ok,
+        no_identify,
         check,
         ..
     } = pre;
@@ -209,6 +216,25 @@ pub(crate) fn run(
             .help("a board already waiting in Katapult is named with --port <its node>"),
         ));
     };
+    // K-929: a board that did not answer Identify has its identity
+    // unchecked: the shared rule (confirm.rs, user decision 2026-12-02),
+    // --port being the naming flag; a board found by its Kiseki id is
+    // named by --port too to go ahead without a question.
+    let identity = if no_identify {
+        env.notice(&format!(
+            "Which board is on {shown} is not checked: {UNCHECKED_TOUCHED}"
+        ));
+        Some(crate::confirm::decide(
+            env,
+            p.request.yes,
+            p.request.port.is_some(),
+            &format!("--port {shown}"),
+            &name,
+            UNCHECKED_TOUCHED,
+        )?)
+    } else {
+        None
+    };
     if check {
         unconfirmable(env, &name, &reasons)?;
         return Ok(crate::flow::prechecked(&name));
@@ -216,72 +242,105 @@ pub(crate) fn run(
     // Before the notice that says the reset is about to happen (K-776).
     crate::flow::stop_if_interrupted(env, &name)?;
     env.gap();
-    env.notice(&format!(
-        "Resetting into Katapult to write {} bytes",
-        img.len()
-    ));
-    confirm_reset(p, env, &name, &reasons)?;
+    if no_identify {
+        // K-929 (user decisions 2026-12-16): neither Kiseki nor Katapult
+        // answers, so the touch is sent directly; the identity and the
+        // state are confirmed below (one question).
+        env.notice(&format!(
+            "{shown} does not answer Identify and is not in Katapult: resetting it into Katapult by the 1200-baud touch to write {} bytes",
+            img.len()
+        ));
+        env.notice(
+            "No other host (Klipper or another) may be using this board: the touch resets it under that host",
+        );
+    } else {
+        env.notice(&format!(
+            "Resetting into Katapult to write {} bytes",
+            img.len()
+        ));
+    }
+    if identity == Some(crate::confirm::Unchecked::Ask) && reasons.is_empty() {
+        // --accept-unknown-state --yes without --port: the identity is
+        // still asked (confirm_reset asks nothing after --yes).
+        crate::flow::stop_if_interrupted(env, &name)?;
+        env.gap();
+        if !crate::confirm::go_ahead(env) {
+            return Err(Failure::refused("not confirmed"));
+        }
+    } else {
+        // Asks once on a terminal unless --yes, and always with reasons.
+        confirm_reset(p, env, &name, &reasons)?;
+    }
 
     env.hold_interrupts(true);
     let r = (|| {
         // Enter the bootloader: the frozen request on any schema (K-924);
         // an image too old to know it (or one whose port cannot be opened
-        // for it, on another schema) gets the 1200-baud touch.
-        let touch = match env.open(&shown) {
-            Ok(mut s) => match s.enter_bootloader() {
-                Ok(
-                    kiseki_proto::BootloaderKind::Katapult
-                    | kiseki_proto::BootloaderKind::Simulated,
-                ) => {
-                    env.gap();
-                    env.line("Entering Katapult");
-                    false
-                }
-                Ok(k) => {
-                    return Err(Failure::refused_written(
+        // for it, on another schema) gets the 1200-baud touch, and so does
+        // a board that does not answer Identify (K-929).
+        let touch = if no_identify {
+            true
+        } else {
+            match env.open(&shown) {
+                Ok(mut s) => match s.enter_bootloader() {
+                    Ok(
+                        kiseki_proto::BootloaderKind::Katapult
+                        | kiseki_proto::BootloaderKind::Simulated,
+                    ) => {
+                        env.gap();
+                        env.line("Entering Katapult");
+                        false
+                    }
+                    Ok(k) => {
+                        return Err(Failure::refused_written(
                         Message::error(format!(
                             "{name} runs an image built for bootloader {k:?}, not Katapult: it would not reset into Katapult"
                         ))
                         .help("flash it by the method its image was built for"),
                     ));
-                }
-                Err(e @ EnterError::Refused(_)) => {
-                    return Err(Failure::refused_written(format!(
-                        "{name} refused to enter its bootloader ({e})"
-                    )));
-                }
-                Err(EnterError::NotUnderstood(e)) => {
-                    env.gap();
-                    env.notice(&format!(
+                    }
+                    Err(e @ EnterError::Refused(_)) => {
+                        return Err(Failure::refused_written(format!(
+                            "{name} refused to enter its bootloader ({e})"
+                        )));
+                    }
+                    Err(EnterError::NotUnderstood(e)) => {
+                        env.gap();
+                        env.notice(&format!(
                         "The image does not know the bootloader request ({e}): entering Katapult by the 1200-baud touch"
                     ));
-                    true
+                        true
+                    }
+                    Err(EnterError::NoReply(e)) => {
+                        // The board resets right after its reply, so the reply
+                        // can be lost; whether it reset is what the wait for
+                        // Katapult on its USB path shows.
+                        env.gap();
+                        env.notice(&format!(
+                            "No reply to the bootloader request ({e}); it may be resetting"
+                        ));
+                        false
+                    }
+                },
+                Err(e) if schema_ok => {
+                    return Err(Failure::refused(format!("{name}: {e}")));
                 }
-                Err(EnterError::NoReply(e)) => {
-                    // The board resets right after its reply, so the reply
-                    // can be lost; whether it reset is what the wait for
-                    // Katapult on its USB path shows.
+                Err(e) => {
                     env.gap();
                     env.notice(&format!(
-                        "No reply to the bootloader request ({e}); it may be resetting"
-                    ));
-                    false
-                }
-            },
-            Err(e) if schema_ok => {
-                return Err(Failure::refused(format!("{name}: {e}")));
-            }
-            Err(e) => {
-                env.gap();
-                env.notice(&format!(
                     "{shown} cannot be opened for the bootloader request ({e}): entering Katapult by the 1200-baud touch"
                 ));
-                true
+                    true
+                }
             }
         };
         if touch {
             let doubt = env.touch_1200(&shown).map_err(|e| {
-                Failure::refused(format!("{name}: the 1200-baud touch failed ({e})"))
+                if crate::flow::held_by_another(&e) {
+                    crate::flow::port_held(&name, &e)
+                } else {
+                    Failure::refused(format!("{name}: the 1200-baud touch failed ({e})"))
+                }
             })?;
             if let Some(e) = doubt {
                 // The board resets on DTR falling, so that request can
@@ -292,7 +351,7 @@ pub(crate) fn run(
                 ));
             }
         }
-        let node = wait_for_katapult(p, env, &name, &usb)?;
+        let node = wait_for_katapult(p, env, &name, &usb, no_identify)?;
         let port = crate::env::retry_open(
             env,
             |env| node_on(env, &node, Some(&usb)),
@@ -389,12 +448,14 @@ fn node_on(env: &dyn Env, node: &Path, usb: Option<&str>) -> bool {
     })
 }
 
-/// Poll for exactly one Katapult USB device on `usb`.
+/// Poll for exactly one Katapult USB device on `usb`. `other`: the board
+/// did not answer as Kiseki and was sent the 1200-baud touch (K-929).
 fn wait_for_katapult(
     p: &FlashPlan,
     env: &mut dyn Env,
     name: &str,
     usb: &str,
+    other: bool,
 ) -> Result<PathBuf, Failure> {
     let clock = env.clock();
     let end = clock.now() + p.timeouts.bootloader;
@@ -439,17 +500,23 @@ fn wait_for_katapult(
                 .iter()
                 .map(|t| format!("{} (USB {}, {})", t.node.display(), t.usb_path, t.usb_id))
                 .collect();
-            return Err(Failure::failed(
-                Message::error(format!(
-                    "no Katapult device appeared on USB {usb}, where {name} was, within {} s: nothing was written",
-                    p.timeouts.bootloader.as_secs()
+            let m = Message::error(format!(
+                "no Katapult device appeared on USB {usb}, where {name} was, within {} s: nothing was written",
+                p.timeouts.bootloader.as_secs()
+            ));
+            let m = if other {
+                m.detail(format!(
+                    "{name} may not have Katapult, or its firmware does not reset on the 1200-baud touch; \
+                     it probably runs that firmware still"
                 ))
-                .detail(format!(
+                .help("install Katapult (docs/user/05-flashing.md), or enter it by hand (double reset, button) and name it with --port")
+            } else {
+                m.detail(format!(
                     "{name} is probably running its old image (the reset did not reach Katapult)"
                 ))
                 .help("check `ks-device devices`, or name a waiting Katapult with --port")
-                .list("USB serial devices", seen),
-            ));
+            };
+            return Err(Failure::failed(m.list("USB serial devices", seen)));
         }
         clock.sleep(p.timeouts.poll);
     }

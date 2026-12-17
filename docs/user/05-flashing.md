@@ -180,11 +180,9 @@ bootloader by hand and flash it alone, naming the waiting board:
    come with Katapult.
 3. **Enter the bootloader by hand.** Katapult: a double press of reset
    if it was built with that option, a button if it has one, or what the
-   old firmware offers. On USB, Katapult's own `flashtool.py -r -d
-   <node>` makes a board running Klipper enter it
-   ([Using Katapult's own tool](#using-katapults-own-tool)). On CAN,
-   `ks-fw flash` does this step itself for a board running Klipper with
-   Katapult installed (next section). A board with no application waits
+   old firmware offers. For a board running Klipper with Katapult
+   installed, `ks-fw flash` does this step itself, on CAN and on USB
+   (the next two sections). A board with no application waits
    in Katapult by itself. RP2040: hold BOOT while plugging it in.
 4. **Flash each board alone**, in this order: a mainboard that is the CAN
    adapter first (its Kiseki image brings `can0`); then set up the CAN
@@ -262,12 +260,57 @@ catches a session that talks within that short window.
 
 A Klipper USB-to-CAN bridge board (the one that provides `can0`) is not
 moved this way: once it reboots, `can0` is gone, and the run fails
-although the board waits in Katapult over USB. Move it over USB by hand,
-as below.
+although the board waits in Katapult over USB. It has no serial port to
+name either (it is a USB CAN adapter): put it into Katapult by hand (step
+3 above) and name the Katapult port with `--port`.
 
-Over USB `ks-fw flash` does not reach a board that runs Klipper (it does
-not answer Kiseki's Identify): put it into Katapult by hand (step 3
-above) and name the Katapult port with `--port`.
+### A USB board running Klipper
+
+A USB board that runs Klipper (or other firmware with a USB serial port)
+and has Katapult installed is moved to Kiseki in one run: name its serial
+port, and `ks-fw flash` resets it into Katapult by the 1200-baud touch
+(open the port at 1200 baud, DTR up, DTR down), then flashes it as any
+Katapult board over USB: it waits for Katapult on the same USB port,
+writes and reads back the image, and waits for the board to come back
+under the config's id.
+
+```sh
+ks-fw flash --device main --port /dev/serial/by-id/usb-Klipper_<...> --accept-unknown-state
+# without a terminal (a script), also --yes:
+ks-fw flash --device main --port /dev/serial/by-id/usb-Klipper_<...> --accept-unknown-state --yes
+```
+
+* The touch is sent only to a board's own USB serial port (`cdc_acm`,
+  `ttyACM*`) that answers neither Kiseki's Identify nor as Katapult: one
+  named by `--port`, or one found by its Kiseki id (its USB serial
+  number) whose image does not answer (a Kiseki image that hangs). A
+  USB-to-UART adapter (`ttyUSB*`: FTDI, CH340, CP210x) is refused with
+  nothing sent but the Identify: Katapult cannot appear behind it, and
+  its DTR may reset the board behind it.
+* **No other host may use the board.** Stop the Klipper host first
+  (`sudo systemctl disable --now klipper`): the touch resets the board
+  whatever it is doing (heaters off, motors released, a Z axis on it may
+  drop). The notice before the touch says so. What is detected: a port
+  another program opened exclusively (`Device or resource busy`) or
+  holds a lock on (`Unable to acquire exclusive lock`) is refused with
+  nothing sent. What is not: a program that opens it without either,
+  and, when `ks-fw` runs as root, an exclusive open (root is let
+  through it); do not run `ks-fw` under `sudo` (use the udev rule and
+  the `dialout` group).
+* The board's state is unknown, and which board is on that port is not
+  checked (only Katapult's chip family and application start, after the
+  touch and CONNECT). On a terminal you are asked once (with
+  `--accept-unknown-state --yes --port`, not at all). Without a terminal
+  the run needs `--accept-unknown-state` and `--port <its node> --yes`
+  (the rule for every write whose identity is not checked); `--yes`
+  alone does not accept the unknown state. A board found by its id
+  without `--port` is asked on a terminal even with `--yes`.
+* A board without Katapult (or whose firmware does not reset on the
+  touch) shows no Katapult within the wait: the run fails with nothing
+  written. Install Katapult first
+  ([Installing Katapult](#installing-katapult)).
+
+This has not run on hardware yet (hardware test 420).
 
 ## Katapult over USB
 

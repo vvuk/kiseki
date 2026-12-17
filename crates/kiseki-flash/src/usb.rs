@@ -180,6 +180,31 @@ pub fn write_uf2(dir: &Path, uf2: &[u8]) -> Result<(), Uf2WriteError> {
     synced
 }
 
+/// The kernel driver serving the serial node `node`: the first sysfs
+/// directory with a `driver` link between the tty and its USB device
+/// (`cdc_acm` for a board's own USB serial port, the USB interface's; a
+/// USB-to-UART adapter's `ftdi_sio`, `ch341`, `cp210x`, `pl2303`, the
+/// `ttyUSB*` port's). `None`: not a USB node, or no driver bound.
+pub fn tty_driver(sys: &Path, node: &Path) -> Option<String> {
+    let m = std::fs::metadata(node).ok()?;
+    if !std::os::unix::fs::FileTypeExt::is_char_device(&m.file_type()) {
+        return None;
+    }
+    let r = m.rdev();
+    let major = ((r >> 8) & 0xfff) | ((r >> 32) & !0xfff);
+    let minor = (r & 0xff) | ((r >> 12) & !0xff);
+    tty_driver_of_char(sys, major, minor)
+}
+
+fn tty_driver_of_char(sys: &Path, major: u64, minor: u64) -> Option<String> {
+    let tty = std::fs::canonicalize(sys.join("dev/char").join(format!("{major}:{minor}"))).ok()?;
+    let usb = usb_ancestor(sys, &tty)?;
+    tty.ancestors()
+        .take_while(|d| *d != usb)
+        .find_map(|d| std::fs::read_link(d.join("driver")).ok())
+        .and_then(|l| name_of(&l))
+}
+
 /// Whether the USB device behind `node` has Katapult's USB ids.
 pub fn is_katapult(sys: &Path, node: &Path) -> bool {
     usb_dir(sys, node).is_some_and(|d| {
@@ -278,6 +303,52 @@ mod tests {
         assert_eq!(v[0].node, PathBuf::from("/dev/ttyACM0"));
         assert_eq!(v[0].usb_path, "1-1.3");
         assert!(v[0].is_katapult());
+    }
+
+    /// K-929: a board's own USB serial port is `cdc_acm` (on its USB
+    /// interface); a USB-to-UART adapter's port has its own driver.
+    #[test]
+    fn tty_driver_tells_cdc_acm_from_a_uart_adapter() {
+        let sys = tmp("drv");
+        let drivers = sys.join("bus/usb/drivers");
+        std::fs::create_dir_all(drivers.join("cdc_acm")).unwrap();
+        std::fs::create_dir_all(sys.join("bus/usb-serial/drivers/ftdi_sio")).unwrap();
+        std::fs::create_dir_all(sys.join("dev/char")).unwrap();
+        // ttyACM0: .../1-1.3/1-1.3:1.0/tty/ttyACM0, the interface bound to cdc_acm.
+        let acm = sys.join("devices/usb1/1-1.3");
+        std::fs::create_dir_all(acm.join("1-1.3:1.0/tty/ttyACM0")).unwrap();
+        std::fs::write(acm.join("idVendor"), "1d50\n").unwrap();
+        std::os::unix::fs::symlink(drivers.join("cdc_acm"), acm.join("1-1.3:1.0/driver")).unwrap();
+        std::os::unix::fs::symlink(
+            "../../devices/usb1/1-1.3/1-1.3:1.0/tty/ttyACM0",
+            sys.join("dev/char/166:0"),
+        )
+        .unwrap();
+        assert_eq!(tty_driver_of_char(&sys, 166, 0).as_deref(), Some("cdc_acm"));
+        // ttyUSB0: .../1-1.4/1-1.4:1.0/ttyUSB0/tty/ttyUSB0, the port bound
+        // to ftdi_sio on the usb-serial bus (the interface too).
+        let ftdi = sys.join("devices/usb1/1-1.4");
+        std::fs::create_dir_all(ftdi.join("1-1.4:1.0/ttyUSB0/tty/ttyUSB0")).unwrap();
+        std::fs::write(ftdi.join("idVendor"), "0403\n").unwrap();
+        std::os::unix::fs::symlink(
+            sys.join("bus/usb-serial/drivers/ftdi_sio"),
+            ftdi.join("1-1.4:1.0/ttyUSB0/driver"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(drivers.join("ftdi_sio")).unwrap();
+        std::os::unix::fs::symlink(drivers.join("ftdi_sio"), ftdi.join("1-1.4:1.0/driver"))
+            .unwrap();
+        std::os::unix::fs::symlink(
+            "../../devices/usb1/1-1.4/1-1.4:1.0/ttyUSB0/tty/ttyUSB0",
+            sys.join("dev/char/188:0"),
+        )
+        .unwrap();
+        assert_eq!(
+            tty_driver_of_char(&sys, 188, 0).as_deref(),
+            Some("ftdi_sio")
+        );
+        // Nothing bound, or not a node: none.
+        assert_eq!(tty_driver_of_char(&sys, 166, 1), None);
     }
 
     #[test]

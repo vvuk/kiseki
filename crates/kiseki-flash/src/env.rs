@@ -260,6 +260,11 @@ pub trait Env: kiseki_term::Term {
     fn usb_ttys(&self) -> Vec<crate::usb::TtyDevice> {
         Vec::new()
     }
+    /// The kernel driver of the serial node `node` (`cdc_acm`: a board's
+    /// own USB; `ftdi_sio`, `ch341`...: a USB-to-UART adapter), if known.
+    fn tty_driver(&self, _node: &Path) -> Option<String> {
+        None
+    }
     /// The 1200-baud touch on `path` (open at 1200 baud, DTR up, DTR down,
     /// close): the reboot request an image on another schema understands.
     /// `Err`: the port could not be claimed or opened, nothing was sent.
@@ -731,6 +736,10 @@ impl Env for SystemEnv {
 
     fn usb_ttys(&self) -> Vec<crate::usb::TtyDevice> {
         crate::usb::usb_ttys(&kiseki_link::owner::identity_roots().sys, &self.dev_root)
+    }
+
+    fn tty_driver(&self, node: &Path) -> Option<String> {
+        crate::usb::tty_driver(&kiseki_link::owner::identity_roots().sys, node)
     }
 
     fn touch_1200(&mut self, path: &str) -> Result<Option<String>, String> {
