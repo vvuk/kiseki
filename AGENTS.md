@@ -229,6 +229,10 @@ scripts below; it runs `fw-config` and `host` unless told `no-fw-config` or
   timeout is a failure to diagnose, not to retry. No repeated or "under
   load" runs unless chasing a timing bug. Every wait loop in a threaded
   test has an iteration cap. Leave no background processes.
+- Never generate artificial load (busy loops, stress runs, parallel repeat
+  runs) without the user's explicit permission, even to chase a timing
+  bug: it can freeze the machine. A coordinator asks the user first and
+  names the permission in the brief.
 - A new board or build option gets a `cargo fw plan` line in
   `check-fw-config.sh` and its most complete image as a test config in
   `fw/test-configs/` (variations in `full/`).
