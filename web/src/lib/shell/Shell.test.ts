@@ -919,12 +919,10 @@ describe('keyboard shortcuts', () => {
     press('/');
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('');
-    expect(q('console-typing')!.textContent).toMatch(/Typing to the printer: Enter sends the line; Esc leaves it/);
     expect(requests(s, before)).toEqual([]);
     // `/`, Esc, then text and Enter: typed on the page, nothing sent.
     press('Escape');
     expect(document.activeElement).toBe(document.body);
-    expect(q('console-typing')).toBeNull();
     for (const c of 'g1 x50') press(c);
     press('Enter');
     expect(input.value).toBe('');
@@ -935,13 +933,12 @@ describe('keyboard shortcuts', () => {
     for (const c of 'M117 hi') press(c);
     press('Enter');
     expect(s.sent.slice(before).filter((r) => r.method === 'gcode.run').map((r) => r.params)).toEqual([{ line: 'M117 hi' }]);
-    // A recalled line is said; the first Esc drops it, the second leaves.
+    // A recalled line: the first Esc drops it, the second leaves.
     (document.activeElement as HTMLElement).blur();
     const n = s.sent.length;
     press('/');
     press('ArrowUp');
     expect(input.value).toBe('M117 hi');
-    expect(q('console-typing')!.textContent).toMatch(/From the history: Enter sends this line to the printer; Esc drops it/);
     press('Escape');
     expect(input.value).toBe('');
     expect(document.activeElement).toBe(input);

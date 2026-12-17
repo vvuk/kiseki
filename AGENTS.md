@@ -240,10 +240,10 @@ named.
   test of 10 s or more joins the slow list. Tests need `cargo-nextest`
   0.9.123 or newer.
 - Run each check once; long runs outside the gate under `timeout 600`. A
-  timeout is a failure to diagnose, not to retry. No repeated or "under
-  load" runs unless chasing a timing bug. Every wait loop in a threaded
+  timeout is a failure to be diagnosed, not retried until it passes.
+  Every wait loop in a threaded
   test has an iteration cap. Leave no background processes.
-- Never generate artificial load (busy loops, stress runs, parallel repeat
+- Never generate artificial load (busy loops, stress runs, parallel identical
   runs) without the user's explicit permission, even to chase a timing
   bug: it can freeze the machine. A coordinator asks the user first and
   names the permission in the brief.

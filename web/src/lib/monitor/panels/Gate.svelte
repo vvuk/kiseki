@@ -32,8 +32,8 @@
   const why = $derived.by((): { title: string; text: string; kind: string } | null => {
     if (view.link === 'open') return null;
     const a = view.away;
-    if (!a) return { title: 'Connecting to the monitor', text: 'Opening the telemetry feed of the server that served this page.', kind: 'connecting' };
-    if (a.status === 404) return { title: 'Telemetry off', text: `${a.message} Start it without --no-telemetry to see this panel.`, kind: 'off' };
+    if (!a) return { title: 'Connecting to the monitor', text: '', kind: 'connecting' };
+    if (a.status === 404) return { title: 'Telemetry off', text: `${a.message} Start the daemon without --no-telemetry to see this panel.`, kind: 'off' };
     if (a.status === 401) return { title: 'Not logged in', text: a.message, kind: 'login' };
     if (a.status === 503) return { title: 'Monitor not available', text: `${a.message} Retrying.`, kind: 'busy' };
     if (a.status === 0) return { title: 'No answer', text: `${a.message} Retrying.`, kind: 'gone' };

@@ -88,7 +88,7 @@
 {#if view.problem}<p class="banner" role="alert">{view.problem}</p>{/if}
 {#if view.link === 'reconnecting'}
   <p class="banner warn" role="status" data-testid="away">
-    The daemon does not answer. A measurement belongs to the daemon and is not stopped by a lost connection: when the daemon is back the page reads the state again. Nothing is sent again.
+    No connection to the printer.
   </p>
 {/if}
 {#if view.note}<p class="banner note" role="status">{view.note}</p>{/if}

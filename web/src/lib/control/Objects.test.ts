@@ -21,7 +21,7 @@ import { ASK_GUARD_MS, askGuard } from './AskLine.svelte';
 askGuard.ms = 0;
 
 /** What the panel says with no labelled objects to show. */
-const NONE = 'No labelled objects. A job whose file labels its objects shows them here, to stop printing one.';
+const NONE = 'No labelled objects in job.';
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const base = fixture.results['state.get'] as unknown as StateDoc;
 const jobBase = fixture.notifications.job.data;

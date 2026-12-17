@@ -39,7 +39,7 @@ without needing to run on hardware.
 Kiseki supports the Katapult bootloader, meaning it is easy to switch back and forth
 between Kiseki and Klipper/Kalico.
 
-Check out [Hardware status](docs/user/14-hardware-status.md) for more information.
+Check out [Hardware status](https://vvuk.github.io/kiseki/user/14-hardware-status.html) for more information.
 
 ## Install
 
@@ -53,7 +53,7 @@ curl -fsSL https://raw.githubusercontent.com/vvuk/kiseki/main/scripts/install.sh
 This installs the latest release into `~/kiseki` and puts `~/kiseki/bin`
 on your `PATH`; open a new shell afterwards. To install a particular
 release or a pre-release, add `KISEKI_VERSION=<tag>` before `bash`.
-[Getting started](docs/user/01-getting-started.md) explains the rest,
+[Getting started](https://vvuk.github.io/kiseki/user/01-getting-started.html) explains the rest,
 including how to set up a real printer.
 
 ## Try it on the simulator
@@ -79,14 +79,14 @@ and print a G-code file.
 
 The same printer answers on the command line. In a second terminal, try
 `ks status`, or `ks console` for a G-code prompt.
-[A first session on the simulator](docs/user/01-getting-started.md#a-first-session-on-the-simulator)
+[A first session on the simulator](https://vvuk.github.io/kiseki/user/01-getting-started.html#a-first-session-on-the-simulator)
 goes further.
 
 ## Documentation
 
-* The [user guide](docs/user/README.md) explains how to install Kiseki,
+* The [user guide](https://vvuk.github.io/kiseki/user/) explains how to install Kiseki,
   describe your printer, flash its boards and print.
-* The [developer guide](docs/dev/README.md) explains how Kiseki works
+* The [developer guide](https://vvuk.github.io/kiseki/dev/) explains how Kiseki works
   inside. [`docs/overview.md`](docs/overview.md) is the place to start,
   and [`docs/decisions.md`](docs/decisions.md) records what is decided.
 * The firmware is described in [`fw/README.md`](fw/README.md).
@@ -102,7 +102,7 @@ cargo fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device main
 ```
 
 The programs are then in `target/release/`, and `cargo fw` builds and
-flashes firmware. [Building from source](docs/user/01-getting-started.md#building-from-source)
+flashes firmware. [Building from source](https://vvuk.github.io/kiseki/user/01-getting-started.html#building-from-source)
 lists what firmware and the web interface need, and
 [`docs/development.md`](docs/development.md) explains the checks and
 tests.

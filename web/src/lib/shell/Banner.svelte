@@ -75,28 +75,25 @@
 {/if}
 {#if none}
   <!-- A recording: its line is in the flow part; no link banner. -->
-{:else if app.link === 'reconnecting' && !app.everOpen}
-  <p class="banner warn" role="status" data-testid="banner-link">
-    <WifiOffIcon class="icon" aria-hidden="true" />
-    <span>
-      Cannot connect to the daemon; retrying{app.attempt > 1 ? ` (attempt ${app.attempt})` : ''}. This page talks to
-      <code>ks-printer</code> on the port that served it.
-    </span>
-  </p>
 {:else if app.link === 'reconnecting'}
   <p class="banner warn" role="status" data-testid="banner-link">
     <WifiOffIcon class="icon" aria-hidden="true" />
-    <span>
-      Lost the connection to the daemon; reconnecting{app.attempt > 1 ? ` (attempt ${app.attempt})` : ''}. This page talks to
-      <code>ks-printer</code> on the port that served it. The printer's state is shown again once it is back.
-    </span>
+    {#if app.everOpen}
+      <span>
+        Lost the connection to the daemon; reconnecting{app.attempt > 1 ? ` (attempt ${app.attempt})` : ''}.
+      </span>
+    {:else}
+      <span>
+        Cannot connect to the daemon; retrying{app.attempt > 1 ? ` (attempt ${app.attempt})` : ''}.
+      </span>
+    {/if}
   </p>
 {/if}
 {#snippet faultWords()}
-  <b>Faulted:</b> {machine?.reason ?? 'no reason given'}. Heaters are off and every device is halted.
-  {#if machine?.release_in_s != null}The motors are released in {clock(machine.release_in_s)}.{/if}
-  {#if machine?.fault_released}The motors are released.{/if}
-  Nothing recovers by itself: fix the cause, then Recover.
+  <b>Faulted:</b> {machine?.reason ?? 'no reason given'}. Heaters off, devices halted.
+  {#if machine?.release_in_s != null}Motors released in {clock(machine.release_in_s)}.{/if}
+  {#if machine?.fault_released}Motors released.{/if}
+  Fix the cause, then Recover.
 {/snippet}
 {#if faulted}
   <div class="banner fault" class:compact={small} class:open={small && faultOpen} role="alert" data-testid="banner-fault">

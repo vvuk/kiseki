@@ -445,7 +445,7 @@ function homeHtml(sets) {
     cols += '</ol></section>\n';
   }
   const page = { out: path.join(outDir, 'index.html'), title: 'Kiseki documentation', toc: [], index: true };
-  page.html = `<p class="lede">Kiseki is a 3D-printer control stack in Rust: a host program on a small Linux machine and firmware on the printer's microcontroller boards. These pages are built from the Markdown files in <code>docs/</code>, which remain the source.</p>
+  page.html = `<p class="lede">Kiseki, a 3D-printer control stack in Rust: host, firmware, and web and TUI front ends.</p>
 <div class="contents-grid">${cols}</div>`;
   return pageHtml({ sets, set: null, page, prev: null, next: null });
 }

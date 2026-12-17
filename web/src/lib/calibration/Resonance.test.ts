@@ -283,13 +283,13 @@ describe('resonance section', () => {
     }
   });
 
-  it('disconnected: says the measurement is not stopped by it; nothing enabled but nothing', async () => {
+  it('disconnected: says so; nothing enabled', async () => {
     const p = await page(await rig(state(), result('last-after-x')));
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     p.s.close();
     flushSync();
     vi.useRealTimers();
-    expect(p.q('away')!.textContent).toContain('is not stopped by a lost connection');
+    expect(p.q('away')!.textContent).toContain('No connection to the printer.');
     expect(p.b('check-x')!.disabled).toBe(true);
     expect(p.b('apply-x-zv')!.disabled).toBe(true);
   });

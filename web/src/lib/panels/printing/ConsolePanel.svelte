@@ -123,9 +123,8 @@
   let recall = new Recall(history);
   let candidates = $state<string[]>([]);
   /** The history line put in the field (Up or Down), while it is there
-   *  unchanged: said under the field, and Esc drops it. */
+   *  unchanged: Esc drops it. */
   let recalled = $state<string | null>(null);
-  let focused = $state(false);
   function submit(e: SubmitEvent) {
     e.preventDefault();
     const text = line.trim();
@@ -260,7 +259,7 @@
           </li>
         {/if}
       {:else}
-        <li class="empty">{cleared ? 'Cleared. New lines show here.' : 'Nothing yet. M114 reports the position, G28 homes; every client\'s lines show here.'}</li>
+        <li class="empty">{cleared ? 'Cleared. New lines show here.' : 'Nothing yet.'}</li>
       {/each}
     </ol>
     <p class="vh" aria-live="polite" data-testid="console-announce">{mineError}</p>
@@ -273,11 +272,6 @@
     <p class="hint m cands" data-testid="console-candidates">{candidates.join('  ')}</p>
   {/if}
   <LockLine reason={blocked} id={`${uid}-lock`} testid="console-lock" />
-  {#if focused && blocked === null}
-    <p class="hint m typing" data-testid="console-typing">
-      {#if recalled !== null && line === recalled}From the history: Enter sends this line to the printer; Esc drops it.{:else}Typing to the printer: Enter sends the line; Esc leaves it.{/if}
-    </p>
-  {/if}
   <form class="row send" onsubmit={submit}>
     <input
       class="field grow"
@@ -288,9 +282,7 @@
         history = readHistory();
         recall = new Recall(history);
         recalled = null;
-        focused = true;
       }}
-      onblur={() => (focused = false)}
       placeholder={view === 'advanced' ? 'G-code or macro · ↑ history · Tab completes' : 'G-code or macro · ↑ for history'}
       aria-label="G-code line"
       inputmode="text"
@@ -314,9 +306,6 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
     box-shadow: 0 0 0 1px var(--accent);
-  }
-  .typing {
-    color: var(--accent-text);
   }
   .filters {
     row-gap: 6px;

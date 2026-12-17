@@ -259,7 +259,7 @@
 {:else}
   <div class="none" data-testid="objects-none">
     <svg viewBox="0 0 40 28" aria-hidden="true"><rect x="1" y="1" width="38" height="26" rx="3" /><rect x="7" y="7" width="9" height="7" rx="1.5" /><rect x="22" y="12" width="10" height="9" rx="1.5" /></svg>
-    <p>No labelled objects. A job whose file labels its objects shows them here, to stop printing one.</p>
+    <p>No labelled objects in job.</p>
   </div>
 {/if}
 

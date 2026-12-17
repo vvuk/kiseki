@@ -48,14 +48,14 @@
 
 {#if view.problem}<p class="banner" role="alert">{view.problem}</p>{/if}
 {#if view.link === 'reconnecting'}
-  <p class="banner warn" role="status">The daemon does not answer. Nothing is sent again when it is back: the page reads the state and you press again.</p>
+  <p class="banner warn" role="status">No connection to the printer.</p>
 {/if}
 {#if view.note}<p class="banner note" role="status">{view.note}</p>{/if}
 {#if view.failure}<p class="banner warn" role="status">{view.failure}</p>{/if}
 
 {#if step === 'none'}
   <p class="muted">
-    {#if !daemon}Waiting for the daemon's state.{:else if !m}No machine: the daemon is {daemon.summary}.{:else}This printer has no eddy probe in its config.{/if}
+    {#if !daemon}Waiting for the printer's state.{:else if !m}No machine: the printer is {daemon.summary}.{:else}This printer has no eddy probe in its config.{/if}
   </p>
 {:else if e}
   {#if e.problem}<p class="banner warn" role="status">Probe: {e.problem}</p>{/if}
@@ -65,7 +65,7 @@
     <section class="card" aria-labelledby="h-start">
       <h3 id="h-start">Step 1: start</h3>
       <p>Move the sensor over the bed, then start.</p>
-      {#if !idle}<p class="muted">The daemon is {daemon?.summary}: calibration needs it idle.</p>{/if}
+      {#if !idle}<p class="muted">The printer is {daemon?.summary}: calibration needs it idle.</p>{/if}
       <div class="row secondary">
         <button data-testid="centre" disabled={view.centreWhy !== null} title={view.centreWhy ?? 'Move X and Y to the middle of the travel; Z stays'} onclick={() => view.moveToCentre()}>Move to centre</button>
         {#if view.centreWhy}<span class="muted" data-testid="centre-why">{view.centreWhy}</span>{/if}
