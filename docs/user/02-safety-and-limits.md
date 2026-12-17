@@ -1,174 +1,225 @@
 # 2. Safety and limits
 
-> **Read this before connecting a motor or a heater.** The protections
-> below are implemented and tested on the simulator. Few have been
-> exercised on a real board; see [Hardware status](14-hardware-status.md).
-> Do not leave a printer running Kiseki unattended, and keep a hand on the
-> power switch.
+This chapter says what Kiseki does to keep a printer safe, what it cannot
+protect against, and the limits of the firmware. Read it before you
+connect a motor or a heater to a board running Kiseki.
+
+Kiseki is young. The protections described here run on the simulator
+with every change to the code, but few of them have yet been provoked on
+a real board. In particular, no thermal fault has yet been triggered on
+real hardware; [Hardware status](14-hardware-status.md) says what has
+been tested. Do not leave a printer running Kiseki unattended, keep the
+power switch within reach, and fit a thermal fuse or another hardware
+cut-off to every heater.
+
+## Faults
+
+When a device detects a problem it raises a *fault*. A fault stops all
+motion on that device at once, without slowing down, and discards the
+queued motion. It stays *latched*, refusing new motion and heating, until
+it is cleared: `ks recover` (or `M999`) clears it once you have dealt
+with the cause. The host reacts to a fault on one device by stopping
+every device of the printer and turning every heater off.
+
+Most faults keep the motor drivers enabled, so that an axis that falls
+when released, such as a Z axis on lead screws, keeps holding. The few
+that release the drivers are named below.
 
 ## What the firmware protects against
 
-When the firmware detects a problem it raises a *fault*. A fault stops all
-motion at once, without deceleration, discards queued motion and stays
-latched until it is cleared.
+The firmware enforces these rules by itself, whatever the host does.
 
 ### Motion
 
 | situation | reaction |
 |---|---|
 | power-on or reset | Every driver is disabled from the first instructions. Nothing is energised until the host asks. |
-| a driver whose current was never set | Its motor cannot be enabled or moved. |
+| a driver whose current was never set | Its motor can be neither enabled nor moved. |
 | the host stops feeding a moving motor | Fault `QueueUnderrun`. |
-| a motion segment arrives out of order, late or malformed | It is refused, or a fault is raised. |
-| too many steps in one tick, or the motion interrupt runs late three ticks in a row | Fault `Late`. |
-| the motion interrupt is so slow that it would starve USB | Every output is made safe and `TickOverrun` latches until the board is reset. The link keeps working. |
-
-A halt or a motion fault **keeps the drivers enabled**, so Z keeps holding.
+| a motion segment that arrives out of order, late or malformed | It is refused, or the device faults. |
+| more steps in one motion tick than the board can make, or three ticks in a row that overrun their time | Fault `Late`. |
+| the motion interrupt running so long that it starves the rest of the firmware | Every output is forced safe, drivers released, and the fault `TickOverrun` stays latched until the board is reset. The link keeps working, so you can still read and reflash the board. |
 
 ### Host loss
 
+The device watches for its host. It treats the host as lost when the
+link closes, and when it has heard no command for the *host-loss
+timeout*: 5 seconds by default, set per device with `host-loss-timeout`
+in the printer config.
+
 | situation | reaction |
 |---|---|
-| USB unplugged, or the port closed | Motion and heaters stop at once. Drivers stay enabled. |
-| the host dies or hangs | After the host-loss timeout (5 s by default) motion stops and **every driver is released**. |
-| a CAN cable is pulled | The heater deadlines (2 s) and the host-loss timeout act. |
-| Ctrl-C on `ks-printer` | The job is cancelled, every device is halted, heaters are turned off and **the motors are released**. A second Ctrl-C is an emergency stop. |
+| USB unplugged, or the port closed (also when the host program is killed) | Motion and heaters stop at once. The drivers stay enabled. If the host does not come back within the host-loss timeout, every driver is released. |
+| the host program hangs | Each heater turns off within about 2 seconds, when its last command expires. At the host-loss timeout motion stops and every driver is released. |
+| a CAN cable is pulled | CAN gives the device no event, so the heater deadlines and the host-loss timeout act, as for a host that hangs. |
+| Ctrl-C or SIGTERM to `ks-printer serve` | The running job is cancelled, every device is halted, the heaters are turned off and the motors are released. A second Ctrl-C ends the program at once. Each device then reacts as to a closed port, or, on CAN, as to a host that hangs. |
+| Ctrl-C to a one-shot `ks-printer run` or `exec` | The job is cancelled, or the command aborted. A second Ctrl-C is an emergency stop. At the end the motors are released. |
 
-Only commands and the printer's own keep-alive restart the host-loss
-timer. A program that merely reads, such as a monitor, does not.
+Only commands restart the host-loss timer: the host's own keep-alive,
+motion, heater and fan commands, and other messages that set something.
+A program that merely reads a device, however often, does not. A
+monitor left polling a board cannot keep a dead host's motors and
+heaters energised.
 
-Motors are released:
+With `host-loss-timeout "off"`, the motors hold until a host connects
+again, and that host's bring-up releases them.
 
-* at the end of every one-shot `ks-printer` run,
-* on `disable` or `M84`,
-* on `reconnect`, and on a `reload` that changed the config,
-* 5 s after the host dies,
-* when flashing,
-* 10 minutes after a fault (`faulted-release-timeout`).
-* at once, the one motor concerned, when a driver setting change fails
-  part way (homing, `STALLGUARD_TUNE`); the machine faults.
+The motors are released:
 
-With the host-loss timeout turned off (`host-loss-timeout "off"`), motors
-hold until the next host connects. Any bring-up then releases them.
+* at the end of every one-shot `ks-printer` command;
+* on `ks disable` or `M84`;
+* on `ks reconnect`, and on a `ks reload` that changed the config;
+* at the host-loss timeout;
+* when a board is flashed, which resets it;
+* 10 minutes after the printer faulted, unless you recover it first
+  (`faulted-release-timeout` in the `machine` node);
+* for one motor at once, when a change of its driver's settings fails
+  part way (as in homing or `STALLGUARD_TUNE`). The printer then faults.
 
-Only one Kiseki program can own a board at a time. Ownership is tracked
-with lock files in `$XDG_RUNTIME_DIR/kiseki` (`/run/lock/kiseki` for root,
-or `KISEKI_LOCK_DIR`). (This won't catch multiple users trying to run
-Kiseki at the same time.)
+Only one Kiseki program can own a board at a time. Kiseki tracks this
+with lock files in `$XDG_RUNTIME_DIR/kiseki`, in `/run/lock/kiseki` for
+root, or in `$KISEKI_LOCK_DIR` when that is set. Programs run by
+different users use different directories, so the locks do not stop two
+users from driving the same printer.
 
 ### Heat
 
 | situation | reaction |
 |---|---|
-| power-on or reset | Heater and PWM outputs are inactive from the first instructions. |
-| a heater that was never configured | It cannot be switched on. |
-| the host stops sending | Every heater command carries a deadline (2 s, at most 3 s). When it passes, the output goes to 0. |
-| a reading at or above `max-temp` | Fault `OverTemp`: all heaters off. |
-| a sensor that is open, shorted, jumping, stale or stuck | All heaters off. |
-| a heater is on and the temperature does not rise | Fault `HeatingStalled`: all heaters off. |
-| any latched fault | Every heater is off and stays disarmed until configured again. |
-| the hotend is warm and the host is gone | The device forces the hotend's fan on. |
-| a panic or processor fault | Heater, PWM, enable and STEP pins are forced inactive. |
-| the motion interrupt dies | Outputs are safe after 100 ms. |
-| the firmware's supervisor hangs | Heaters are off after 300 ms. |
-| extruding with a cold hotend | Refused below `min-extrude-temp`. |
+| power-on or reset | Heater and fan outputs are driven inactive from the first instructions. Before those, for a few milliseconds after the reset, the pins float and only the board's pull-down resistor holds a heater off. |
+| a heater the host never configured | It cannot be switched on. |
+| the host stops sending | Every heater command carries a deadline of 2 seconds, which the device caps at 3. When it passes, the output goes to 0. |
+| a reading at or above `max-temp` | Fault `OverTemp` within 250 ms: all heaters off. |
+| a sensor that reads open or shorted, jumps by more than 20 °C between readings, or stops updating | A sensor fault within half a second: all heaters off. |
+| a sensor whose reading is frozen while its heater is on | A sensor fault after 60 seconds (`stuck-time`). |
+| a heater at 90 % power or more whose reading does not rise by 2 °C (`device-rise`) | Fault `HeatingStalled` after 30 seconds for a hotend, 90 for a bed (`device-window`). |
+| any latched fault | Every heater is off, and stays off until the host configures it again. A heater command that arrives late does nothing. |
+| a fan linked to a heater (`heater` and `on-above` on the fan) | The device keeps the fan running whenever that heater reads above `on-above`, with or without the host. |
+| a firmware panic or processor fault | Heater, fan, driver enable and STEP pins are forced inactive at once, which also releases the motors. The watchdog then resets the chip. |
+| the motion interrupt stops | The firmware's supervisor forces every output safe within about 150 ms. |
+| the supervisor stops while the motion interrupt runs | Every heater is off within about 350 ms. |
 
-Dropping the hotend target below `min-extrude-temp` while the nozzle is
-still hot (`M104 S0`, `TURN_OFF_HEATERS`, or a fault followed by `recover`)
-and then extruding is refused, even though the nozzle is hot; a print
-job ends failed at that line. Set a target at or above `min-extrude-temp`
-again first. When the target drops while extruding moves are already
-queued (an `M104 S0` mid-stream, or the target set to 0 from elsewhere
-during a print), those moves stop with a machine fault instead.
+The host adds checks that need the target temperature: a heater that
+does not heat, a reading that falls while the heater works at full
+power, a temperature that drops well below a target it had reached, and,
+with model-based control, a heater that behaves differently from its
+calibrated model. Each faults the printer and turns every heater off.
+They react within a few seconds to a few minutes, depending on the
+rule and the heater. Their settings are in the `runaway` node
+of each heater ([Printer configuration](03-printer-configuration.md)).
+
+**Cold extrusion.** The host refuses to extrude below the hotend's
+`min-extrude-temp`, 170 °C by default. It also refuses once the hotend's
+target has been lowered below that temperature, by `M104 S0`,
+`TURN_OFF_HEATERS` or a fault followed by `recover`, even while the
+nozzle is still hot. A print job then ends as failed at that line. Set a
+target at or above `min-extrude-temp` again before you extrude. If the
+target drops while extruding moves are already queued, as with an
+`M104 S0` in the middle of a file, those moves stop with a fault
+instead.
 
 ### The watchdog
 
-A hardware watchdog resets a chip that hangs for 500 ms. It is on in every
-image. `firmware { watchdog #false }` on a device builds an image without
-it, for bench work only.
+A hardware watchdog resets a chip that stops responding for 500 ms. It is
+on in every image. `firmware { watchdog #false }` on a device builds an
+image without it, for bench work.
 
-By default, a watchdog is required to enable any heater, as a safety precaution.
-To enable heaters anyway, you can set `heat-without-watchdog #true` on the device.
-**Never leave such a machine unattended, as a firmware hang may result in a
-runaway heater.**
+An image without a watchdog refuses to heat, because a firmware that
+hangs with a heater on would otherwise leave it on. To heat without a
+watchdog anyway, set `heat-without-watchdog #true` on the device: the
+image is then built to heat, and the daemon accepts it and warns at
+every bring-up. A firmware hang on such a machine can leave a heater on at
+full power. Never leave it unattended.
 
 ### Recovery
 
-A board that fails a boot check, or locks itself out after an internal
-error, keeps its outputs safe and its link up. It can still be identified
-and reflashed.
+A board that fails a check at boot, or locks itself out after an
+internal error, keeps its outputs safe and its link up. You can still
+identify it and flash it.
 
-If the firmware does not start at all, double-press reset to enter
-Katapult (if configured), or use the chip's ROM bootloader. See [Flashing](05-flashing.md).
+If the firmware does not start at all, double-press the reset button to
+enter Katapult, if the board has it, or use the chip's ROM bootloader.
+[Flashing](05-flashing.md) explains both.
 
 ## What is not protected against
 
-* **A shorted heater switch.** A MOSFET that failed closed keeps heating.
-  Only a thermal fuse and your power switch help.
-* **A driver that resets on its own**, for example after a dip in the
+* **A heater switch that fails shorted.** A MOSFET or relay that has
+  failed closed keeps heating, and nothing in software can switch it
+  off. The host notices a heater that warms while it should be off and
+  faults the printer: a full short of a hotend within about 25 seconds,
+  a partial short later or not at all. The heater goes on heating all
+  the same. Only a thermal fuse and your power switch help.
+* **A sensor that reads wrong but plausibly,** such as the wrong
+  `sensor-type` in the config, a wrong pull-up resistor or a thermistor
+  half out of its bore. With model-based control the host may notice
+  after a few minutes; with bang-bang control nothing notices. Check
+  every sensor at room temperature, and the hotend against a separate
+  thermometer.
+* **Overshoot past `max-temp`.** `max-temp` limits the reading, not the
+  heater block. When a sensor comes loose from a hot block, the block
+  goes on heating until a rule sees the fault, and a real thermistor in
+  air cools slowly, which delays that.
+* **A driver that resets by itself,** for example after a dip in the
   motor supply. It returns to its power-on defaults while the firmware
-  still believes it is configured.
-* **Crashes into the frame.** A wrong endstop polarity or motor direction
-  drives an axis into its end. Limits are checked only on a homed machine,
-  and `FORCE_MOVE` checks nothing.
-* **A wrong Z direction or rotation distance.** Every probing bound is in
-  the millimetres the config believes in. Check both before the first
-  probe homing.
-* **An eddy probe that never triggers**, for example with no metal under the
-  coil. Z homing then stops only at the end of the Z travel, and only the
-  motor current limits the force. On a new setup, check that `eddy status`
-  reads a plausible height and watch the first homings.
+  believes it is still configured.
+* **Crashes into the frame.** A wrong endstop polarity or motor
+  direction drives an axis into its end. Travel limits are checked only
+  on a homed machine, and `FORCE_MOVE` checks nothing.
+* **A wrong Z direction or rotation distance.** Every probing limit is
+  in the millimetres the config believes in. Check both before the first
+  homing with a probe.
+* **An eddy probe that never triggers,** for example with no metal under
+  the coil. Z homing then stops only at the end of the Z travel, and only
+  the motor current limits the force. On a new printer, check that
+  `ks eddy status` reads a plausible height, and watch the first homings.
 * **A motion tick that never returns.** Only the watchdog catches it.
-* **A stack overflow in the firmware.** On the SKR, EBB36, Octopus, Manta,
-  Sovol Zero main board and Eddy USB it is not detected: it overwrites the
-  firmware's data first. On the Sovol Zero toolhead (STM32F103) the stack
-  sits below the data, so an overflow faults instead: outputs off, the
-  device halts and the watchdog resets it (not yet run on hardware). This
-  relies on an overflow's first write landing in the 2032 bytes just
-  below the chip's RAM. `cargo fw` checks every image it builds for
-  the toolhead, the one you flash included: no function may lower the
-  stack by more than 1536 bytes (448 without saving registers first), and
-  an image it cannot check this way is not built. It checks each
-  function's own frame, not how deep calls nest; the depth is limited
-  separately by a link check that keeps at least 5 KiB of stack. An image
-  flashed with `flash --elf` (or a saved image) is not checked again.
-* **Access from the network.** On an address that is not loopback the
+* **A stack overflow in the firmware.** On the SKR Mini, EBB36, Octopus,
+  Manta, Sovol Zero main board and Eddy USB it is not detected, and it
+  overwrites the firmware's data. On the Sovol Zero toolhead the stack
+  is placed so that an overflow faults instead: outputs off, device
+  halted, then a reset by the watchdog. `ks-fw` checks every toolhead
+  image it builds for functions whose stack frames are too large to be
+  caught this way, and refuses to build one it cannot check. An image
+  flashed with `ks-fw flash --elf`, or a saved image, is not checked
+  again. The details are in [`fw/README.md`](../../fw/README.md).
+* **A failed fan.** Kiseki has no fan speed sensing.
+* **Access from the network.** On an address other than loopback, the
   daemon's port needs the printer config's password or an API token for
-  everything, the emergency stop included. The password is `kiseki` until
-  you set your own (the daemon warns while it is); with the password
-  turned off the daemon refuses to start without a token. Both travel in
-  clear text (no TLS; a password as its hash): they keep out accidents
-  and casual access on a trusted network, not someone watching the
-  traffic. `ks-printer replay`
-  has no authentication at all. Keep both on loopback where that matters; see
-  [Running Kiseki](06-running-kiseki.md#access). Without a login or a
-  client, the printer is stopped by SIGUSR1, the Unix socket, the
-  firmware's own limits and the power switch.
+  everything, the emergency stop included. The password is `kiseki`
+  until you set your own, and the daemon warns while it is. With the
+  password turned off, the daemon refuses to start without a token.
+  There is no encryption: the password, as a hash, and tokens cross the
+  network in the clear. They keep out accidents and casual access on a
+  network you trust, not someone who can watch the traffic.
+  `ks-printer replay` has no authentication at all. Keep the port on
+  loopback where that matters ([Access](06-running-kiseki.md#access)).
+  Without a login, you can still stop the printer with SIGUSR1 to the
+  daemon, through its Unix socket, or with the power switch.
 
 ## Limits
 
 | limit | value |
 |---|---|
-| motion tick | 10 kHz on the STM32G0 (SKR Mini, EBB36), 20 kHz on the STM32H7 (H723, H750), 5 kHz on the STM32G0 with the experimental precise-interrupt or precise-ring step output, 10 kHz on the STM32H7 with precise-ring |
-| step rate per motor | SKR Mini 120 000 steps/s, EBB36 250 000, H723 about 320 000 (estimated); with the experimental precise-ring step output on the STM32H7: Sovol Zero main board about 140 000 (refitted to hardware measurements), the eight-motor boards (Octopus, Manta, all eight motors moving) 10 000 (estimated; usable for tests, not for printing) |
+| motion tick | 10 kHz on the STM32G0 and STM32F103; 20 kHz on the STM32H7. With the experimental `precise-interrupt` or `precise-ring` step output: 5 kHz on the STM32G0, 10 kHz on the STM32H7. |
+| step rate per motor | SKR Mini 120 000 steps/s; EBB36 250 000; Sovol Zero main board, with its `precise-dma` step output, 420 000; Octopus H723 with `burst` about 320 000 (an estimate). With `precise-ring` on the eight-motor boards, all eight motors moving: 10 000, enough for tests but not for printing. |
 | segment queue per motor | 64 |
 | stop groups per device | 2 |
-| heaters, PWM outputs (fans and LEDs), thermistors per device | 4 of each |
+| heaters, fan and LED outputs, thermistors per device | 4 of each |
 | tools | 1 |
 | kinematics | cartesian, CoreXY |
 | links | USB, or classic CAN up to 1 Mbit/s; one link per image |
-| boards with firmware | SKR Mini E3 V3.0, EBB36 CAN V1.2, Octopus V1.1 H723, Manta M8P V2.0, BTT Eddy USB (RP2040, probe only) |
+| boards with firmware | BTT SKR Mini E3 V3.0, BTT EBB36 CAN V1.2, BTT Octopus V1.1 (H723), BTT Manta M8P V2.0, Sovol Zero main board and toolhead, BTT Eddy USB (probe only) |
 
 ## Before real hardware
 
 Bring a new machine up in steps:
 
-1. Boot the board and check that it identifies over USB.
+1. Boot each board and check that it identifies itself to the host.
 2. Check the signals with no motors connected.
 3. Check the polarity of each heater output, either with a multimeter
-   before the heater is connected or with a short, watched heat pulse while
-   reading the thermistor.
-4. Verify every value marked `VERIFY` in the example config against your
+   before the heater is connected, or with a short heat pulse that you
+   watch while reading the thermistor.
+4. Check every value marked `VERIFY` in the shipped config against your
    machine.
 
 The project's own hardware tests follow the same order; their setup is in
