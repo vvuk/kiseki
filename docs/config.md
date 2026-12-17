@@ -731,6 +731,16 @@ link kind, bootloader offset and `flash-kib` are in its must-match word
 flash time; any other change is a note there and a refusal at startup
 until reflashed). On an RP2040 a bootloader offset is refused.
 
+**An RP2040 device** derives its options as an STM32 one does (the
+`neopixel` option included, so a device without one has `neopixel
+"off"` in its hash). Its firmware node takes `watchdog`, `log`,
+`step-output "burst"`, `unused-motors` and `hardware-pwm`; `tick-in-ram`
+is refused (the image always runs from SRAM), and so are the precise
+step outputs, `spare-pins` and `status-pin` (not built for an RP2040 yet). `cargo fw build` builds no
+image yet for an RP2040 board with motors, heaters, fans, inputs or an
+LED chain, nor one with `stepper-mirror`:
+[rp2040.md](rp2040.md).
+
 **Options from the steppers** (in the build hash: a change of used motors
 or modules needs a new image):
 
@@ -1113,8 +1123,11 @@ stepper-mirror {
   "precise-ring"` a STEP mirror may be on the port of any of the device's
   STEP pins ([proposals/h7-precise-ring-proposal.md](proposals/h7-precise-ring-proposal.md)
   decision 7).
-* STM32 only. The node gives the `step-mirror` build option (a normal
-  image; in the build hash: changing it means a new image).
+* The node gives the `step-mirror` build option (a normal image; in the
+  build hash: changing it means a new image). On an RP2040 the mirror
+  pins are GPIO0, GPIO1 and GPIO29 only (the SKR Pico's free header
+  pins); its image does not drive mirrors yet, so `cargo fw build`
+  refuses the option there.
 * Layering: a later layer's node merges into the included one (its
   `stepper` entries keyed by name); `remove stepper-mirror` drops it. An
   empty `stepper-mirror {}` changes nothing over an included mirror and is

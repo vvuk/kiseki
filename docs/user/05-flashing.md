@@ -407,6 +407,13 @@ ks-fw flash --config configs/printers/ender3-skr-mini-eddy.kdl --device eddy
 bootloader, writes and verifies the image, reboots the board and waits
 for it to come back.
 
+**An Eddy USB flashed with an earlier Kiseki** needs this flash once:
+its build hash changed when the RP2040 began to take the same build
+options as the STM32 boards (the `neopixel` option). Until then the
+printer refuses it at startup as "not built for this config" and names
+both hashes. The flash itself is the usual one; the different config
+hash is only a note.
+
 **A blank board, or one left in its bootloader.** Hold the BOOT button
 while you plug the board in. It appears as a USB drive named `RPI-RP2`.
 This state is called *BOOTSEL*. Find its USB port path:

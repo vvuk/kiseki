@@ -8,7 +8,7 @@ chain merged, each line with the file and line that wrote it (saved as
 
 Examples, in `configs/boards/`: `btt-skr-mini-e3-v3.0.board.kdl`,
 `btt-ebb36-v1.2.board.kdl`, `btt-eddy-usb.board.kdl` (RP2040, with an
-on-board eddy probe) and `btt-octopus-v1.1.board.kdl` (an abstract base
+on-board eddy probe), `btt-skr-pico-v1.0.board.kdl` (RP2040 main board) and `btt-octopus-v1.1.board.kdl` (an abstract base
 with driver sockets) with its MCU variants
 `btt-octopus-v1.1-{f446,f429,f407,h723}`; `btt-manta-m8p-v2.0` and
 `sovol-zero-main` (STM32H750; no schematic published, sourced from the
@@ -53,11 +53,11 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `uart-bus`/`spi-bus`/`i2c-bus` | name (`<X>-BUS` by convention, "One namespace per board" below), `peripheral=` R (the chip's peripheral instance; on an `spi-bus` `"none"` means plain pins the firmware bit-bangs, driver buses only), the pins: `uart-bus` `tx= rx=` (each O, at least one), `spi-bus` `sck= miso= mosi=` R, `i2c-bus` `scl= sda=` R | `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O; an `spi-bus` takes none | only buses that the board wiring dedicates to something; "Buses" and "I2C bus settings" below |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
 | `driver` (in `stepper`) | `"tmc2209"`\|`"tmc5160"`\|`"socket"` | `uart-bus "<bus>" address=` O, `spi-bus "<bus>" cs=` O (`tmc5160`: required, with its chip select; `socket`: without `cs=`, the socket's SPI bus, its `comm-pin` being an SPI module's chip select), `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`; `address=` required on a `tmc2209`, refused on a `socket`), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); a soldered `tmc2209` on its own line is `comm-pin "<pin>" address=<0..3>` (see "Socketed drivers"); more kinds are added as boards need them |
-| `heater`, `pwm-output` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `pwm-output` only: `pwm="TIMx_CHy"` O, `pwm-hz=` O | | PWM-capable switched power output; a `pwm-output` is generic (a fan or a light is a printer-config role placed on one; the old keyword `fan` is an error); "Hardware PWM" below |
+| `heater`, `pwm-output` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `pwm-output` only: `pwm="TIMx_CHy"` (RP2040: `pwm="PWM<s>_<A\|B>"`) O, `pwm-hz=` O | | PWM-capable switched power output; a `pwm-output` is generic (a fan or a light is a printer-config role placed on one; the old keyword `fan` is an error); "Hardware PWM" below |
 | `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; "Thermistors" below |
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
 | `output`, `led` | name, `pin=`, `active-low=` O; `led` only: `normal=` O (`"blink"` default, or `"steady"`) | | `normal="steady"`: the status LED is a light (Sovol Zero chamber light) and stays on in normal operation; see the `led` paragraph below. In the board hash |
-| `neopixel` | name, `pin=`, `timer=` O (`"TIMx_CHy"` or `"TIMx_CHyN"`) | | addressable LED data line; "Neopixel timer" below |
+| `neopixel` | name, `pin=`, `timer=` O (`"TIMx_CHy"` or `"TIMx_CHyN"`; none on an RP2040) | | addressable LED data line; "Neopixel timer" below |
 | `eeprom`, `sd-card`, `accelerometer`, `rtd` | name, `kind=` (optional for `sd-card` only), exactly one of `spi-bus= cs=` or `i2c-bus= address=`, `connector=` O; `sd-card`: `detect=` O (name of an `input`) | `rtd`: `reference-ohm` O | on-board devices; an `accelerometer kind="adxl345"` or `kind="lis2dw12"` on a `spi-bus` is what the STM32G0 firmware reads (the kind picks the driver) (`accelerometer` with its bus in `spi-bus`, `fw/README.md`; its bus's pins must be a G0B1 SPI's, `cs=` is driven as a GPIO) |
 | `header` | name | `label` O; `pin <n> "<mcu pin>" label= external-pull= pull=` (all O; pulls as on `input`, default `none`) or `pin <n> power=`\|`gnd=#true`\|`reset=#true` | generic connectors |
 | `jumper` | name, `connects=`, `to=` (references) | | a user-selectable shared path; the position is set in the printer config |
@@ -133,6 +133,11 @@ is 10..=50 000, default 100, and only allowed with `pwm=`.
   (`crates/kiseki-board/src/timers.rs`, from the datasheet; a pin not
   listed is an error naming the file). One `pwm-output` per channel, one frequency
   per timer.
+* On an RP2040 `pwm=` names the pin's PWM slice channel,
+  `"PWM<slice>_<A|B>"`: checked by the datasheet's formula (GPIO n is
+  slice (n / 2) mod 8, channel A for an even n; RP2040 datasheet
+  2.19.2, Table 280); a timer channel is refused there, and a slice
+  channel on an STM32. One frequency per slice.
 * A heater takes neither property: heaters stay on software PWM.
 * The firmware build also refuses timers it uses itself (TIM2, TIM3, on
   the G0 TIM16): [thermal.md](thermal.md) "PWM outputs: hardware timer or software".
@@ -157,6 +162,9 @@ config cannot use it.
   "Addressable LEDs".
 * SKR Mini E3 V3.0 `Neopixel1` PA8 = TIM1_CH1; EBB36 `RGB` PD3 =
   TIM1_CH2N.
+* An RP2040 drives the line from a PIO state machine on any GPIO: a
+  `neopixel` there has no `timer=` (one is refused) and a printer config
+  can use it.
 * An absent `timer=` is left out of the hash.
 
 **On-board eddy probe**. The node holds board facts only: its

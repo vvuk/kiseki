@@ -48,12 +48,17 @@ the next target. Its config runs on the simulator and its images build.
 | BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
 | Sovol SV06 ACE main board | GD32F425 | UART | board file only |
 | Sovol SV06 ACE toolhead | STM32F103xE | USB | board file only |
+| BTT SKR Pico V1.0 | RP2040 | USB | board file only |
 
 The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. No firmware builds for them yet. The main board's
 GD32F425 is built as part of the STM32F4 family, but its UART host link
 and its drivers' single-wire lines are not built for the F4; the
-toolhead's STM32F103xE has no build.
+toolhead's STM32F103xE has no build. The SKR Pico has a board file, its
+RP2040 build options and a simulated printer
+(`configs/sim/cartesian-skr-pico.kdl`); its firmware build is refused
+until the RP2040 image drives motors, heaters and fans
+([`docs/rp2040.md`](../rp2040.md)).
 
 Image sizes and their budgets are in "Size" in
 [`fw/README.md`](../../fw/README.md).
@@ -192,7 +197,7 @@ Image sizes and their budgets are in "Size" in
 | the rest of `ks-tui`: the settings file, small-terminal layouts, graphics | `docs/proposals/tui-proposal.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
-| an RP2040 main board that drives motors (BTT SKR Pico V1.0): `burst` on one core, the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
+| an RP2040 main board that drives motors (BTT SKR Pico V1.0; its board file, build options and simulated printer are built): `burst` on one core, the motion tick on core 1, a PIO step output | `docs/proposals/rp2040-motion-proposal.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 

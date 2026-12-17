@@ -1,6 +1,6 @@
 # RP2040 main board that drives motors: BTT SKR Pico V1.0 (proposal)
 
-Status: designed, not built. The user decided the stage order, the
+Status: designed; slices A1 and A2 built. The user decided the stage order, the
 PIO mode, the 125 MHz clock and bench-only hardware, and the eight
 decisions of section 14 (all 2026-12-16); those choices are marked
 DECIDED. Every other choice is PROPOSED or OPEN. Plan: Lific K-PLAN-29
@@ -78,7 +78,7 @@ from the schematic; settled by hwtest 427 (inspection) or a later test.
 | crystal | X1 12 MHz, 10 pF load caps | schematic |
 | flash | U1 W25Q16 (2 MB), QSPI, boot2 `generic-03h` as on the Eddy USB | schematic; part marking UNVERIFIED |
 | SWD | header P9: SWCLK, SWDIO, GND, 3.3 V, RUN | schematic |
-| reset / BOOTSEL | K2 button on RUN; BOOTSEL button UNVERIFIED (the QSPI_SS net has R4 1 kOhm to a footprint "JP1"/button, not legible) | schematic |
+| reset / BOOTSEL | K2 button on RUN; BOOTSEL is the jumper JP1 (QSPI_SS through R4 1 kOhm to JP1 to GND); whether a button is fitted on its footprint UNVERIFIED | schematic |
 | power | VIN 12/24 V -> TPS5450 -> 5 V -> AMS1117 -> 3.3 V. USB VBUS reaches the 5 V rail only through F1, D16 and the jumper **JP3** | schematic |
 | ADC reference | ADC_VREF = AVDD through R5 0 Ohm (R3 to 3.3 V not fitted): the thermistor pull-ups and the ADC share AVDD, so readings are ratiometric | schematic |
 
@@ -90,10 +90,10 @@ needs.
 
 | motor | STEP | DIR | EN (active low) | UART address (MS1_AD0, MS2_AD1) | DIAG jumper | connectors |
 |---|---|---|---|---|---|---|
-| X | GPIO11 | GPIO10 | GPIO12 | 0 (GND, GND) | X-DIAG (P2) to X-STOP | XM |
-| Y | GPIO6 | GPIO5 | GPIO7 | 2 (GND, 3.3 V) | Y-DIAG (P10) to Y-STOP | YM |
-| Z | GPIO19 | GPIO28 | GPIO2 | 1 (3.3 V, GND) | Z-DIAG (P18) to Z-STOP | ZAM, ZBM in parallel |
-| E | GPIO14 | GPIO13 | GPIO15 | 3 (3.3 V, 3.3 V) | E0-DIAG (P26) to E0-STOP | EM |
+| X | GPIO11 | GPIO10 | GPIO12 | 0 (GND, GND) | X-DIAG (P2) to X-STOP | X |
+| Y | GPIO6 | GPIO5 | GPIO7 | 2 (GND, 3.3 V) | Y-DIAG (P10) to Y-STOP | Y |
+| Z | GPIO19 | GPIO28 | GPIO2 | 1 (3.3 V, GND) | Z-DIAG (P18) to Z-STOP | Z1, Z2 in parallel |
+| E | GPIO14 | GPIO13 | GPIO15 | 3 (3.3 V, 3.3 V) | E0-DIAG (P26) to E0-STOP | E |
 
 Common to all four (schematic): STEP, DIR, EN through 100 Ohm networks
 RN1-RN4; ENN pulled up to 3.3 V by 20 kOhm (R6, R32, R41, R70), so a
@@ -154,8 +154,9 @@ Mini. GPIO26..29 are AIN0..3 (DS 4.9.1).
 
 The endstops reach the MCU through buffers, so the MCU pull has no
 effect on them (the board file says `external-pull="up"`, buffered).
-PROBE: UNVERIFIED whether a pull-up sits on the PROBE net; the board file
-defaults the MCU pull-up, as the SKR Mini's Z-PROBE.
+No pull-up is drawn on the PROBE net; the board file defaults the MCU
+pull-up, as the SKR Mini's Z-PROBE (`pull "none"` when P21 selects the
+proximity input).
 
 ### Other pins
 
@@ -391,7 +392,7 @@ EN X/Y/Z/E high (inactive), STEP low, HE, HB, FAN1-3 low, RGB low.
 | `__pre_init`, before the image copy | SIO outputs, low | SIO output, high | SIO outputs, low | first instructions; register writes, no HAL |
 | running | as driven | inactive until `kiseki/motor/enable` on a configured driver | off until a configured, armed, commanded heater | fw-core, unchanged |
 | ROM bootloader entered by the host (`kiseki/bootloader/enter`) | driven low by fw-core's `all_off`, then the terminal force, then `reset_to_usb_boot(0, 0)` | driven high | driven low | as on the Eddy; the ROM's own handling of the pads after its watchdog reboot is UNVERIFIED: either the drive stays or the pads reset to pull-down; both are inactive (hwtest 429) |
-| BOOTSEL held at power-on or reset | pad reset state (row 1) | row 1 | row 1 | the ROM drives only the QSPI pins and, if asked, an activity LED (DS 2.8.3.1.5); UNVERIFIED that it touches no other pad (hwtest 429) |
+| JP1 (BOOTSEL) fitted at power-on or reset | pad reset state (row 1) | row 1 | row 1 | the ROM drives only the QSPI pins and, if asked, an activity LED (DS 2.8.3.1.5); UNVERIFIED that it touches no other pad (hwtest 429) |
 | watchdog reset | reset state (row 1) | row 1 | row 1 | embassy-rp's `Watchdog::start` writes PSM WDSEL = every block except ROSC and XOSC (embassy-rp 0.10.0 `watchdog.rs`), which includes RESETS; resetting RESETS puts every peripheral it controls back in reset, IO_BANK0 and PADS_BANK0 included (DS 2.13.4, Table 200, printed p. 168; RESETS RESET reset value all 1, Table 203). The firmware reads PSM WDSEL back after `start` and latches a boot lock-out if RESETS is not set |
 | panic, HardFault, DefaultHandler | terminal force: low | terminal force: high | terminal force: low | `force_safe_terminal`, then `udf` / halt; the watchdog resets 0.5 s later |
 | lock-out (`TickOverrun`, boot checks, refused tick) | recoverable force; the tick then only re-forces each period | high | low, heaters disarmed | as the STM32 images |
@@ -464,9 +465,9 @@ mcu "RP2040" { hse-hz 12_000_000; bootloader "none"; flash-kib 2048 }   // swd: 
 link "usb" { usb dp="USB_DP" dm="USB_DM" }
 link "pi-uart" { uart "UART0" tx="GPIO0" rx="GPIO1"; connector "P5" }   // not built (K-904)
 uart-bus "TMC-UART-BUS" peripheral="UART1" tx="GPIO8" rx="GPIO9" { mode "single-wire-resistor" }
-stepper "X" connector="XM" { step "GPIO11"; dir "GPIO10"; enable "GPIO12" active-low=#true
+stepper "X" connector="X" { step "GPIO11"; dir "GPIO10"; enable "GPIO12" active-low=#true
     driver "tmc2209" { uart-bus "TMC-UART-BUS" address=0; sense-ohm 0.11; diag "GPIO4" jumper="X-DIAG" } }
-// Y (6/5/7, address 2), Z (19/28/2, address 1, also-connector "ZBM"), E (14/13/15, address 3)
+// Y (6/5/7, address 2), Z (19/28/2, address 1, also-connector "Z2"), E (14/13/15, address 3)
 heater "HB" pin="GPIO21" active-low=#false connector="HB"
 heater "HE" pin="GPIO23" active-low=#false connector="HE"
 pwm-output "FAN1" pin="GPIO17" active-low=#false pwm="PWM0_B"
@@ -524,6 +525,27 @@ Eddy USB must be reflashed once** with an image built from its config
 | `fw/test-configs/skr-pico.kdl` | board mode, every motor, the LED, log on: the most complete image |
 | `fw/test-configs/full/skr-pico-*.kdl` | log off; `unused-motors "E"`; software PWM fans (`hardware-pwm #false`) |
 | `fw/README.md` "Size" | flash budget 512 KiB (unchanged); new RAM budget (4.3) |
+
+*As built (A1).* The board file follows the snippet above, with
+`connector=` on the fans and a header `PI` (P5: GPIO0, GPIO1) added; P5
+pins 1-2 are 5 V through fuse F4 (3.5 A); only the flash part marking and
+a button on the JP1 footprint are marked UNVERIFIED. The PROBE net has no pull-up drawn. The `PWM<s>_<A|B>` form is a `slice` flag
+on `HwPwm` (serialised only when set, so STM32 board hashes are
+unchanged); a timer channel on an RP2040 and a slice on an STM32 are
+refused. The options are as in the table; `stepper-mirror` on an RP2040
+is checked by the config loads (GPIO0, GPIO1, GPIO29 only) and derives
+`step-mirror` as on the STM32. The Eddy USB's hash changed from
+0x01a4144012d1698e to 0x01a41440bf9d460e (only `neopixel "off"`
+added; the must-match word is unchanged). Not in the design: since no
+firmware drives the SKR Pico before A3 and A4, `kiseki-fw-rp`'s build
+script refuses any board with steppers, heaters, PWM outputs, inputs,
+outputs or neopixels, and the `status-pin`, `spare-pins` and
+`step-mirror` options (A3 to A5 lift what they build): `cargo fw plan`
+works, `cargo fw build` fails with that reason. `check-fw-config.sh`
+plans the board, the sim config (its `neopixel "board"`), the bench
+machine config, a refused precise output and a flash dry run in board
+mode. In the simulator an RP2040 device always gets burst output.
+`configs/machines/skr-pico-bench.kdl` (section 8) is built here.
 
 ### 4.9 Behaviour on fault, stop, host loss and restart
 
@@ -776,12 +798,12 @@ flash`, or UF2 copy). Each test names what must be connected.
 
 | hwtest | checks | needs connected |
 |---|---|---|
-| 427 | board facts by inspection: chip, crystal, flash part marking, TMC2209 markings, sense resistors, jumper positions (JP3, DIAG, P21), BOOTSEL button, silkscreen revision | nothing (eyes, magnifier) |
+| 427 | board facts by inspection: chip, crystal, flash part marking, TMC2209 markings, sense resistors, jumper positions (JP3, DIAG, P21), JP1 (BOOTSEL), silkscreen revision | nothing (eyes, magnifier) |
 | 428 | first boot: identify, USB, reset cause, ROM flash and reboot to the ROM, tick statistics with the XIP access count 0, RAM use | USB with JP3 fitted |
 | 429 | safe levels: EN voltage at reset and in BOOTSEL (the 20 k / pad pull-down divider), gate levels of HE/HB/FAN1-3 at power-on, in BOOTSEL, after a watchdog reset (`watchdog-test` image), a panic (`panic-test`), a lock-out; PSM WDSEL read-back logged | USB with JP3; multimeter or logic analyser on the gates (buffer outputs) and an EN pad |
 | 430 | driver UART: read IOIN and GCONF of all four drivers at addresses 0-3, the echo check, a full `tmc2209::setup` without enabling | motor supply 12/24 V on VIN (the drivers answer only with VS); no motor |
 | 431 | step timing: STEP high/low and DIR setup >= 250 ns, slots of four motors in parallel; tick-bench sweep fitting `RP2040_BURST_COST`; the advertised limit | logic analyser on the driver-side pads of RN1-RN4 (or the mirror pins GPIO0, GPIO1, GPIO29, decision 5); USB only (drivers unpowered) |
-| 432 | one motor moves: enable, `ks-device move` both ways, step count on the analyser equals the commanded steps, release on host loss | one stepper motor on XM, motor supply |
+| 432 | one motor moves: enable, `ks-device move` both ways, step count on the analyser equals the commanded steps, release on host loss | one stepper motor on X, motor supply |
 | 433 | thermistors: TH0 and THB at room temperature within 3 °C of a reference; open and short give `SensorRange` | a 100 k NTC (or a 100 kOhm resistor = 25 °C) on each input; USB with JP3 |
 | 434 | power outputs: HE, HB, FAN1-3 switched by the host, indicator LEDs, fan PWM frequency and duty on the analyser, compare-0 force on a lock-out | motor supply on VIN (LEDs light from VIN); analyser on the FAN gate side |
 | 435 | a controlled heat: hotend block to 60 °C under host control and back, runaway monitor armed, then a provoked `HeatingStalled` (thermistor pulled out of the block) | heater cartridge and thermistor in a block, VIN supply |
