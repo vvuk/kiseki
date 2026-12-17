@@ -646,6 +646,24 @@ Parallel work:
 - `setup.chip_pins` is left to S4; no separate board list method (S1a's
   `setup.files` lists boards).
 
+**S1a, S1b and S2 together.**
+
+- Every `setup.*` method, `setup.schema` and `setup.board_resources`
+  included, is a `SetupCall` (`kiseki_api::setup`), answered by the
+  daemon's `Setup`; none is in `kiseki_api::METHODS` or the web
+  fixture, and the hello lists `setup::METHODS` after the others. The
+  Setup page's types (`web/src/setup/types.ts`) are written by hand
+  against them. `setup.board_resources` searches the Setup's board
+  directories, the user board directory included.
+- The page runs against the daemon unchanged but for two points: a
+  `conflict` over a file deleted since it was read carries a `null`
+  hash, and "New board, based on a shipped board" is offered disabled,
+  since a board's base is looked up only beside the board file (that
+  rule is shared with `ks-fw` and the firmware build script; changing
+  it is a decision of its own). New boards are copies or blank.
+- `web/scripts/setup-daemon-check.mjs` drives the built page against
+  `ks-printer serve --sim` on an empty config.
+
 ## Decisions needed from the user
 
 1. **Where Setup lives.** (a) a second Vite entry at `/setup/` sharing

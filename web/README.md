@@ -856,6 +856,16 @@ config-error banner.
   apply, a conflict, backups, a new board, the keyboard), and
   `node scripts/setup-shots.mjs URL DIR` takes screenshots of the main
   screens in both schemes at three widths.
+- **Against the daemon**: with `web/dist` built and
+  `ks-printer serve --sim --listen 127.0.0.1 --config DIR/printer.kdl`
+  on an empty `printer.kdl` (with `--board-dir configs/boards
+  --include-dir configs` from a checkout),
+  `CONFIG_DIR=DIR node scripts/setup-daemon-check.mjs
+  http://127.0.0.1:8780/setup/` drives the built page against the real
+  daemon: a printer from a template, a form edit and a raw edit, a
+  diagnostic, save, save and apply until the simulated printer is idle,
+  a shipped board read only, a user board copied and saved. It writes
+  into DIR; start each run from an empty one.
 
 ## Build (what `ks-printer` and its `replay` serve)
 
