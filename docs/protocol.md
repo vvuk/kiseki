@@ -432,8 +432,8 @@ latches the old staging bytes for that range until the next frame. Design:
 - Release while a stream runs or is queued: `EnableError::Busy` (would lose
   steps). Enable while a fault is latched: `Faulted`; release is always
   allowed.
-- Halt and `StopMotion` faults **keep** drivers enabled, so an axis that
-  drops when released (Z on a lead screw) keeps holding. A `Shutdown`
+- Halt and `StopMotion` faults **keep** drivers enabled, so every axis
+  holds its position. A `Shutdown`
   fault, panic, bootloader entry and host-loss expiry release every driver.
 - `PositionReport::enabled` reports the state.
 - The enable-to-first-step delay is host-side: the first segment starts at
@@ -525,7 +525,7 @@ timeout, which is configurable, can be turned off, and is on by default.
   once (`HostLost` `StopMotion`, detail 0, if a stream or pin schedule ran),
   turns heaters off and leaves drivers enabled. The timer is not reset: a
   host that does not come back loses the drivers at the timeout, while a
-  quick reconnect does not drop an unbraked Z.
+  quick reconnect finds them still enabled.
 - **Ordering with stop groups**: a homing move with a remote sensor stops
   on the group keepalive (50 ms default) long before the host-loss timeout
   (>= 1 s). `KeepaliveLost` is latched first and stays latched; `HostLost`

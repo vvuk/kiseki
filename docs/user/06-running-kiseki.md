@@ -235,9 +235,6 @@ says what to put in it.
 | SIGUSR1 | Emergency stop. The daemon keeps running. |
 | SIGHUP | Reload the config, and with it the password, and read the token file again. |
 
-> **Warning:** shutting down releases the motors. On a printer whose Z
-> axis falls when its motors are off, the bed or the gantry drops.
-
 ## A first session with ks
 
 ```sh
@@ -502,8 +499,8 @@ Nothing reconnects automatically: once the board is back, run `ks
 reconnect`.
 
 **`reconnect`** ends the session and brings the boards up again. Heaters
-are turned off and the motors are released, so Z may drop. Homing, heater
-targets and the G-code modes are lost.
+are turned off and the motors are released. Homing, heater targets and
+the G-code modes are lost.
 
 **On CAN, a reconnect, a reload and a restart wait.** The boards on a CAN
 bus do not know that the session ended. They keep their node ids until

@@ -2980,7 +2980,7 @@ hwtest 75-87):
 
 Host side (Linux SocketCAN, USB-CAN adapter or CAN bridge board). These
 `ip link` lines last until the adapter leaves USB; a printer sets the
-interface up with systemd-networkd instead (`docs/user/03-printer-configuration.md`,
+interface up with systemd-networkd instead (`docs/user/03j-can-adapter.md`,
 "Setting up the interface so that it survives a reset"), which a Kiseki
 mainboard's CAN bridge needs (a new interface after every reset):
 
@@ -3870,7 +3870,7 @@ link (FDCAN1; on the Manta PD0/PD1 through its SN65HVD1050, on the Sovol
 Zero main board PB8/PB9, transceiver not documented) as a gs_usb
 interface beside the CDC-ACM link, so Linux's `gs_usb` driver makes it
 `can0` (user setup in
-`docs/user/03-printer-configuration.md`, "A mainboard as the CAN
+`docs/user/03j-can-adapter.md`, "A mainboard as the CAN
 adapter"). A printer config's `bridge "can" interface="can0"` on the
 device makes `cargo fw` build it; by hand:
 

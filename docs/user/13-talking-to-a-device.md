@@ -54,9 +54,8 @@ ks-device --serial $DEV host-timeout 30       # 1 to 86400 s
 ks-device --serial $DEV host-timeout off      # never release
 ```
 
-> **Warning:** with `host-timeout off`, an enabled motor stays energised
-> after `ks-device` exits. Support a Z axis that can fall before you
-> release its motor.
+> **Note:** with `host-timeout off`, an enabled motor stays energised
+> after `ks-device` exits, until you release it.
 
 ## Identifying a board
 

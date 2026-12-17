@@ -381,8 +381,7 @@ fault `HostLost` with severity `Shutdown`, which releases every driver
 
 A link-level disconnect, such as a closed USB port, is handled
 differently. Motion stops at once, but the drivers stay enabled until
-the timer expires, so a quick reconnect does not drop an axis that has
-no brake.
+the timer expires, so a quick reconnect finds the motors still holding.
 
 ## Invariants
 

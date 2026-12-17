@@ -21,9 +21,8 @@ it is cleared: `ks recover` (or `M999`) clears it once you have dealt
 with the cause. The host reacts to a fault on one device by stopping
 every device of the printer and turning every heater off.
 
-Most faults keep the motor drivers enabled, so that an axis that falls
-when released, such as a Z axis on lead screws, keeps holding. The few
-that release the drivers are named below.
+Most faults keep the motor drivers enabled, so that every axis holds its
+position. The few that release the drivers are named below.
 
 ## What the firmware protects against
 
@@ -106,7 +105,7 @@ with model-based control, a heater that behaves differently from its
 calibrated model. Each faults the printer and turns every heater off.
 They react within a few seconds to a few minutes, depending on the
 rule and the heater. Their settings are in the `runaway` node
-of each heater ([Printer configuration](03-printer-configuration.md)).
+of each heater ([Runaway rules](03g-heaters-fans-and-lights.md#runaway-rules)).
 
 **Cold extrusion.** The host refuses to extrude below the hotend's
 `min-extrude-temp`, 170 °C by default. It also refuses once the hotend's

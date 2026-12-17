@@ -7,7 +7,9 @@
 //   node build.mjs [--out DIR] [--repo-url URL] [SET ...]
 //
 // A SET is a directory under docs/ that holds a README.md (its contents
-// page) and chapter files; the default sets are `user` and `dev`. The
+// page) and chapter files; the default sets are `user` and `dev`. A file
+// whose number carries a letter (`03a-...md`) is a sub-page of the chapter
+// with that number (`03-...md`): the sidebar lists it under its chapter. The
 // Markdown stays the source of truth: nothing here needs anything in the
 // .md files beyond standard Markdown and fenced `mermaid` blocks.
 //
@@ -254,20 +256,32 @@ function loadSets() {
       .filter((f) => f.endsWith('.md') && f !== 'README.md')
       .sort();
     const pages = [{ src: path.join(abs, 'README.md'), out: path.join(outDir, dir, 'index.html'), index: true }];
+    // `03a-x.md` is a sub-page of the chapter `03-y.md`, when there is one.
+    const chapters = new Map();
     for (const f of files) {
-      pages.push({
+      const page = {
         src: path.join(abs, f),
         out: path.join(outDir, dir, f.replace(/\.md$/, '.html')),
-      });
+        parent: null,
+        children: [],
+      };
+      const m = /^(\d+)([a-z]?)-/.exec(f);
+      if (m && !m[2]) chapters.set(m[1], page);
+      if (m && m[2] && chapters.has(m[1])) {
+        page.parent = chapters.get(m[1]);
+        page.parent.children.push(page);
+      }
+      pages.push(page);
     }
     sets.push({ dir, pages });
   }
   return sets;
 }
 
-/// "4. Motion" -> { num: "4", name: "Motion" }.
+/// "4. Motion" -> { num: "4", name: "Motion" }; a sub-page's "4a. Rings"
+/// -> { num: "4a", name: "Rings" }.
 function splitTitle(title) {
-  const m = /^(\d+)\.\s+(.*)$/.exec(title);
+  const m = /^(\d+[a-z]?)\.\s+(.*)$/.exec(title);
   return m ? { num: m[1], name: m[2] } : { num: null, name: title };
 }
 
@@ -336,9 +350,21 @@ function sidebar(sets, current, rel) {
     const idx = set.pages[0];
     const here = (p) => (p === current ? ' aria-current="page"' : '');
     h += `<section class="nav-set"><a class="nav-set-title" href="${rel(idx.outRel)}"${here(idx)}>${esc(idx.title)}</a><ol>\n`;
-    for (const p of set.pages.slice(1)) {
+    const item = (p) => {
       const { num, name } = splitTitle(p.title);
-      h += `<li><a href="${rel(p.outRel)}"${here(p)}>${num ? `<span class="n">${num}</span>` : ''}<span>${esc(name)}</span></a></li>\n`;
+      return `<a href="${rel(p.outRel)}"${here(p)}>${num ? `<span class="n">${num}</span>` : ''}<span>${esc(name)}</span></a>`;
+    };
+    for (const p of set.pages.slice(1)) {
+      if (p.parent) continue;
+      if (p.children.length === 0) {
+        h += `<li>${item(p)}</li>\n`;
+        continue;
+      }
+      // A chapter with sub-pages: they show while the reader is in it.
+      const open = p === current || p.children.includes(current);
+      h += `<li class="has-sub${open ? ' open' : ''}">${item(p)}<ol class="sub">\n`;
+      for (const c of p.children) h += `<li>${item(c)}</li>\n`;
+      h += `</ol></li>\n`;
     }
     h += `</ol></section>\n`;
   }
@@ -363,7 +389,11 @@ function pageHtml({ sets, set, page, prev, next }) {
   const head = page.index
     ? `<header class="page-head"><h1>${esc(page.title)}</h1><div class="ticks" aria-hidden="true"></div></header>`
     : `<header class="page-head${num ? ' numbered' : ''}">` +
-      `<p class="crumb"><a href="index.html">${esc(setTitle)}</a></p>` +
+      `<p class="crumb"><a href="index.html">${esc(setTitle)}</a>` +
+      (page.parent
+        ? `<span class="crumb-sep" aria-hidden="true">/</span><a href="${path.basename(page.parent.out)}">${esc(splitTitle(page.parent.title).name)}</a>`
+        : '') +
+      `</p>` +
       `<h1>${num ? `<span class="chapter-num">${num}</span>` : ''}<span>${esc(name)}</span></h1>` +
       `<div class="ticks" aria-hidden="true"></div></header>`;
   const pn = (p, cls, label) =>
@@ -410,7 +440,7 @@ function homeHtml(sets) {
 <p class="blurb">${esc(SET_BLURB[set.dir] || '')}</p><ol>\n`;
     for (const p of set.pages.slice(1)) {
       const { num, name } = splitTitle(p.title);
-      cols += `<li><a href="${p.outRel}"><span class="n">${num || ''}</span><span>${esc(name)}</span></a></li>\n`;
+      cols += `<li${p.parent ? ' class="sub"' : ''}><a href="${p.outRel}"><span class="n">${num || ''}</span><span>${esc(name)}</span></a></li>\n`;
     }
     cols += '</ol></section>\n';
   }

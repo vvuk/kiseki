@@ -206,8 +206,8 @@ Configured and Ready; Faulted refuses them until `recover`. Details:
 * **SIGKILL or a crash**: on USB (STM32 CDC-ACM) DTR drops and the
   firmware stops motion at once (`HostLost`); on CAN, a pty or the
   simulator the queued segments run to their end at rest. Either way the
-  drivers stay enabled until the host-loss timeout (default 5 s), when an
-  unbraked Z may drop; the next connect reports the latched `HostLost`.
+  drivers stay enabled until the host-loss timeout (default 5 s); the
+  next connect reports the latched `HostLost`.
 
 ### Clock maintenance
 

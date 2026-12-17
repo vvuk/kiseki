@@ -183,7 +183,7 @@ later moves follow.
 
 Both need a Z probe, a switch or an eddy probe, and X, Y and Z homed. The
 config's `z-tilt` and `bed-mesh` nodes say where to probe
-([Printer configuration](03-printer-configuration.md)).
+([Probes and bed levelling](03h-probes-and-bed-levelling.md)).
 
 ### Measuring one point
 

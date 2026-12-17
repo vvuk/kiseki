@@ -26,6 +26,15 @@ A *set* is a directory under `docs/` with a `README.md` (its contents page)
 and chapter files, ordered by file name. A chapter's title is its first
 heading; a leading number ("4. Motion") becomes the chapter number.
 
+A long chapter can be split into *sub-pages*. A file whose number carries
+a letter, `03a-configuration-overview.md`, is a sub-page of the chapter
+with that number, `03-printer-configuration.md`, and its title carries the
+same number and letter ("3a. Configuration overview"). The sidebar lists
+a chapter's sub-pages under it while the reader is in that chapter, the
+home page lists them indented, and a sub-page's heading links back to its
+chapter. The chapter page itself should list its sub-pages in a table, so
+that the plain Markdown reads the same way.
+
 ## Checking links
 
 ```sh
@@ -56,7 +65,7 @@ from the repository's Actions page.
 
 | feature | how |
 |---|---|
-| navigation | a sidebar with every set and chapter, a table of contents for the page, previous and next links, an anchor on every heading |
+| navigation | a sidebar with every set and chapter, and the sub-pages of the chapter being read; a table of contents for the page; previous and next links; an anchor on every heading |
 | links | links between the guides are rewritten from `.md` to `.html`; links to source files and other documents stay links into the repository |
 | code | highlighted at build time (Rust, shell, TOML, JSON, and small grammars for KDL and G-code in `build.mjs`) |
 | diagrams | fenced `mermaid` blocks are rendered in the browser with a theme taken from the page's colours; click one to enlarge it; a diagram that fails to parse is shown as its source |

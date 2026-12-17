@@ -202,6 +202,15 @@ article img { display: block; max-width: 100%; height: auto; border: 1px solid v
   background: color-mix(in srgb, var(--host) 13%, transparent);
 }
 .nav-set a[aria-current='page'] .n { color: var(--host); }
+/* A chapter's sub-pages (03a-...): listed under it while the reader is in
+   that chapter; a mark on the chapter says there are some. */
+.nav-set ol.sub { display: none; margin: 0.1rem 0 0.35rem 0.55rem; padding-left: 0.5rem; border-left: 1px solid var(--rule); }
+.nav-set li.open > ol.sub { display: block; }
+/* no negative margin: the highlight stays right of the rule */
+.nav-set ol.sub li a { margin-left: 0; grid-template-columns: 1.9rem 1fr; padding-top: 0.22rem; padding-bottom: 0.22rem; font-size: 0.82rem; }
+.nav-set li.has-sub > a { grid-template-columns: 1.5rem 1fr auto; }
+.nav-set li.has-sub > a::after { content: '\203A'; color: var(--muted); padding-left: 0.4rem; }
+.nav-set li.has-sub.open > a::after { transform: rotate(90deg); }
 .sidebar-foot { margin-top: auto; padding-top: 1rem; }
 
 .theme-toggle {
@@ -252,6 +261,7 @@ article img { display: block; max-width: 100%; height: auto; border: 1px solid v
 .crumb { margin: 0 0 0.9rem; font-family: var(--sans); font-size: 0.86rem; }
 .crumb a { color: var(--muted); text-decoration: none; }
 .crumb a:hover { color: var(--ink); text-decoration: underline; }
+.crumb-sep { color: var(--muted); padding: 0 0.45rem; }
 
 h1 {
   margin: 0;
@@ -494,6 +504,8 @@ dialog.zoom::backdrop { background: rgb(8 12 18 / 0.62); }
 .contents li a { display: grid; grid-template-columns: 2rem 1fr; padding: 0.5rem 0; color: var(--ink); text-decoration: none; }
 .contents li a:hover span:last-child { text-decoration: underline; text-underline-offset: 0.18em; }
 .contents .n { color: var(--host); font-variant-numeric: tabular-nums; }
+.contents li.sub a { padding: 0.32rem 0 0.32rem 2rem; grid-template-columns: 2.2rem 1fr; font-size: 0.88rem; color: var(--ink-soft); }
+.contents li.sub .n { color: var(--muted); }
 
 /* ---------------------------------------------------------------- narrow */
 

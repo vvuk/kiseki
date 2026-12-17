@@ -6,10 +6,10 @@ each method in turn, and what to do when a flash fails. Read
 [Building firmware](04-building-firmware.md) first; `ks-fw flash` builds
 the image as that chapter describes before it writes it.
 
-> **Warning:** flashing resets the board, and a reset releases its
-> motors. A Z axis without a brake drops. Support it before you flash.
-
 ## What a flash does
+
+A flash resets the board, which turns its heaters off and releases its
+motors.
 
 A board's flash memory holds two programs. The *bootloader* sits at the
 start and runs first after every reset. The *application*, the Kiseki
@@ -207,7 +207,7 @@ That line lasts until the adapter leaves USB. For a printer, let
 systemd-networkd set the interface up so that it comes back by itself.
 That matters most for a mainboard that is the CAN adapter, because its
 interface is new after each reset; see
-[Setting up the interface so that it survives a reset](03-printer-configuration.md#setting-up-the-interface-so-that-it-survives-a-reset).
+[Setting up the interface so that it survives a reset](03j-can-adapter.md#setting-up-the-interface-so-that-it-survives-a-reset).
 
 **The command.**
 
@@ -480,7 +480,7 @@ are refused without `--device`:
 | flag | without `--device` |
 |---|---|
 | `--yes` | every checked board is reset without a question, one after another |
-| `--force-release` | every board's enabled drivers are released, the toolhead's too: support every axis |
+| `--force-release` | every board's enabled drivers are released, the toolhead's too |
 | `--accept-unknown-state` | every board whose state cannot be read is flashed |
 | `--can-interface` | the interface of every CAN device |
 | `--elf`, `--port`, `--probe`, `--usb-path`, `--uf2-dir`, `--katapult-uuid`, `--dead-board`, `--force-firmware-change`, `--allow-link-change`, `--flash-method` | refused: each says something about one board. Give `--device NAME`. |
@@ -536,7 +536,7 @@ alone, naming the waiting board:
 4. **Flash each board alone**, in this order: a mainboard that is the CAN
    adapter first, since its Kiseki image provides `can0`; then set up the
    CAN interface
-   ([Printer configuration](03-printer-configuration.md#setting-up-the-interface-so-that-it-survives-a-reset));
+   ([A mainboard as the CAN adapter](03j-can-adapter.md#setting-up-the-interface-so-that-it-survives-a-reset));
    then the CAN boards.
 
    ```sh
@@ -567,7 +567,7 @@ waiting in Katapult.
 1. Stop the Klipper host (`sudo systemctl disable --now klipper`) and
    power-cycle the board. Making sure that no Klipper host runs for the
    board is your job: the reboot ends whatever the board is doing, turns
-   its heaters off and releases its motors, so a Z axis on it may drop.
+   its heaters off and releases its motors.
    `ks-fw` asks a board to reboot only when it answers Katapult's query,
    and it assumes that a board a Klipper host holds does not answer it.
    That assumption has not yet been tested on a board. Your answer to the
@@ -618,8 +618,7 @@ Katapult board over USB.
 
 1. Stop the Klipper host (`sudo systemctl disable --now klipper`). No
    other program may be using the board: the touch resets it whatever it
-   is doing, so its heaters turn off, its motors are released and a Z
-   axis it holds may drop.
+   is doing, so its heaters turn off and its motors are released.
 2. Flash it, naming its port:
 
    ```sh
@@ -1073,7 +1072,7 @@ python3 flashtool.py -i can0 -u <UUID> -f kiseki.bin
 `ks-device ... bootloader` is refused while a motor is moving. It works
 on an image of another schema too, with a notice naming both schema
 hashes; the board's state is not read then, and the reset releases its
-drivers, so support the axes. On CAN it prints the board's Katapult UUID
+drivers. On CAN it prints the board's Katapult UUID
 when the image reports its chip id. For an older image,
 `flashtool.py -i can0 -q` lists the waiting nodes, and the board is the
 one that was not there before.
@@ -1091,7 +1090,7 @@ serial number. Its node is
 `ks-device devices` lists it. An image with a CAN bridge presents
 `1d50:606f` instead; its node ends in `-if01`, and its CAN interface
 appears too
-([A mainboard as the CAN adapter](03-printer-configuration.md#a-mainboard-as-the-can-adapter)).
+([A mainboard as the CAN adapter](03j-can-adapter.md)).
 Kiseki finds its boards by the manufacturer `Kiseki` and the serial
 number, never by the USB id.
 

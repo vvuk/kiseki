@@ -3,7 +3,9 @@
 The printer config (format 1, `crates/kiseki-config`): a key reference.
 Each key gives its syntax, default and limits and links to the doc that
 explains the mechanism. The user guide is
-[user/03-printer-configuration.md](user/03-printer-configuration.md);
+[user/03-printer-configuration.md](user/03-printer-configuration.md)
+and its sub-pages, with every top-level node listed in
+[user/03a-configuration-overview.md](user/03a-configuration-overview.md);
 macros are explained in [user/12-macros.md](user/12-macros.md). Board
 definition files are a separate format:
 [board-definition.md](board-definition.md).
@@ -173,7 +175,7 @@ machine".
   interface ([host-architecture.md](host-architecture.md) "State machine").
 * `host-loss-timeout`: the device boots with 5 s whatever the config says,
   so the setting holds only while a host has set it since the last reset.
-  `"off"` keeps an unbraked Z holding when the host dies, but every bring-up
+  `"off"` keeps the motors holding when the host dies, but every bring-up
   by a new host releases the drivers anyway (setup, or the cleanup of a
   failed bring-up), so it holds only while no host connects.
 
@@ -583,7 +585,7 @@ the move and back, the motors kept enabled. `current=A` sets every axis
 motor's run current for the homing (hold follows `hold-fraction`); tune
 `threshold` at that current. Z may home this way like X and Y. If a
 register write of the chopper or current change fails part way, that
-motor is released and the machine faults (an unbraked Z can drop). Errors:
+motor is released and the machine faults. Errors:
 
 * no such stepper, or one that does not move the axis; no TMC2209 on its
   register line; a board that does not route that DIAG; one stepper as the
@@ -1162,8 +1164,8 @@ extruder {
 ### Heaters and fans
 
 Mechanism, safety argument and sensor sources: [thermal.md](thermal.md).
-User guide: [user/03-printer-configuration.md](user/03-printer-configuration.md)
-"Heaters".
+User guide:
+[user/03g-heaters-fans-and-lights.md](user/03g-heaters-fans-and-lights.md).
 
 ```kdl
 heater "hotend" output="main:HE0" sensor="main:TH0" {

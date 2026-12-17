@@ -906,7 +906,7 @@ The client's tests are in `crates/kiseki-cli/src/tests_client.rs` and
 | host code takes time only from `kiseki-time` | every simulated test is deterministic |
 | the machine's state is locked with `kiseki_time::Lock`, never a std mutex held across a wait | a blocked std mutex would stall a virtual world |
 | any machine fault sends duty 0 to every heater first | heaters must not outlive a faulted machine |
-| a device is opened only by the process holding its lock | two hosts on one board would kill a print or drop an unbraked Z |
+| a device is opened only by the process holding its lock | two hosts on one board would kill a print |
 | reads never restart a device's host-loss timer | only a live host may keep motors energised |
 | the emergency stop never waits behind the command queue | a stop must act at once whatever is running |
 | server threads never touch the machine | a slow or hostile client cannot hold the machine |

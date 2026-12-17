@@ -425,7 +425,7 @@ Real CAN bus (EBB36 CAN firmware, `fw/README.md` "CAN link"): the OS sets
 the bit rate, which must equal the firmware's `can-bitrate` and the
 printer config's `link "can" bitrate=`. These lines last until the adapter
 leaves USB (a Kiseki mainboard's CAN bridge: every reset); the setup that
-survives it is systemd-networkd (`docs/user/03-printer-configuration.md`,
+survives it is systemd-networkd (`docs/user/03j-can-adapter.md`,
 "Setting up the interface so that it survives a reset"):
 
 ```sh

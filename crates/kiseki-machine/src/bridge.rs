@@ -28,7 +28,7 @@ pub const BRIDGE_POLL: Duration = Duration::from_millis(100);
 /// Where the user guide describes the bridge's host setup (named in the
 /// errors).
 pub const BRIDGE_SETUP_DOC: &str =
-    "docs/user/03-printer-configuration.md, \"A mainboard as the CAN adapter\"";
+    "docs/user/03j-can-adapter.md, \"A mainboard as the CAN adapter\"";
 
 /// How bring-up sees a network interface.
 pub trait NetProbe {

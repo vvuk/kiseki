@@ -93,7 +93,7 @@ the bed, then `G28 Z`. Homing itself is described in
 
 `G10` pulls the filament back and raises Z by `z-hop`; `G11` reverses
 both. The settings are the extruder's `retraction` block
-([Printer configuration](03-printer-configuration.md)).
+([Firmware retraction](03f-motion.md#firmware-retraction)).
 
 * Without a `retraction` block, both are refused. Add the block, or turn
   firmware retraction off in the slicer.
@@ -247,7 +247,7 @@ the first layer while it prints.
 These commands first wait for the queued moves to finish. Their settings
 are in the printer config. [Calibration](09-calibration.md) explains Z
 tilt and the bed mesh, and
-[Printer configuration](03-printer-configuration.md) explains sensorless
+[Motion](03f-motion.md#sensorless-homing) explains sensorless
 homing.
 
 | command | parameters | effect |
@@ -306,7 +306,7 @@ cannot be excluded; cancel the print instead. After an exclusion:
   cancelled object.
 * The filament is retracted or not, as the file expects where printing
   continues. The config can turn this off
-  ([Printer configuration](03-printer-configuration.md)).
+  ([Excluding an object](03i-other-settings.md#excluding-an-object)).
 * Heater and fan settings in the skipped lines still take effect.
 * Exclusions survive a pause, and the print's output lists them.
 

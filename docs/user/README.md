@@ -34,7 +34,17 @@ Questions, test reports and discussion go on the
 
 | | chapter | what it covers |
 |---|---|---|
-| 3 | [Printer configuration](03-printer-configuration.md) | the config file, with a worked example |
+| 3 | [Printer configuration](03-printer-configuration.md) | board files and printer configs, and what each says |
+| 3a | [Configuration overview](03a-configuration-overview.md) | every top-level node, with a link to its description |
+| 3b | [An example board configuration](03b-example-board.md) | one board file, section by section |
+| 3c | [An example printer configuration](03c-example-printer.md) | one printer config, section by section |
+| 3d | [Your own printer's file](03d-your-own-printers-file.md) | the shipped configs, includes, saved data, checking a config |
+| 3e | [Devices and links](03e-devices-and-links.md) | boards, links, device ids, jumpers, buses |
+| 3f | [Motion](03f-motion.md) | kinematics, steppers, the extruder, axes, homing, input shaping |
+| 3g | [Heaters, fans and lights](03g-heaters-fans-and-lights.md) | heaters, fans, temperature sensors, LEDs |
+| 3h | [Probes and bed levelling](03h-probes-and-bed-levelling.md) | the eddy probe, switch probes, bed mesh, Z tilt |
+| 3i | [Other settings](03i-other-settings.md) | the G-code offset, excluded objects, macros, the accelerometer |
+| 3j | [A mainboard as the CAN adapter](03j-can-adapter.md) | a mainboard that carries the CAN bus to the host |
 | 4 | [Building firmware](04-building-firmware.md) | making a firmware image for each board |
 | 5 | [Flashing](05-flashing.md) | writing an image to a board |
 

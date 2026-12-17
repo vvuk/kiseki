@@ -19,10 +19,10 @@
 // `<stem>.saved-data.kdl` beside the top-level config (`ks eddy start`,
 // then `accept`; not committed).
 //
-// Z: belt-driven through a geared motor; it drops when the motor is not
-// energised (the end of a `ks-printer` one-shot, `disable`, 5 s after
-// the host dies, reset). Under `ks-printer` the motors stay energised
-// between client commands. Support the carriage before a release.
+// Z: belt-driven through a geared motor. The motors are released at the
+// end of a `ks-printer` one-shot, on `disable`, 5 s after the host dies
+// and at a reset; under `ks-printer` they stay energised between client
+// commands.
 //
 // Heaters: keep one hand on the power switch until a print has run.
 format-version 1

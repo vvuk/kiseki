@@ -100,6 +100,9 @@ packs a whole design into one sentence.
 
 * Markdown, wrapped at 76 columns. Headings in sentence case.
 * Chapters of a guide are numbered files, with the number in the title.
+  A long chapter is split into sub-pages, files numbered `03a-`, `03b-`
+  with "3a." in the title; the chapter page lists them
+  (`docs/tools/README.md`).
 * Anything typed or printed is in a code block or code span. Buttons,
   tabs and panels are in bold, spelled as on the screen.
 * Tables are for reference: things with the same few attributes. A cell

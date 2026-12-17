@@ -959,7 +959,7 @@ Files, Machine), `kiseki-cli`'s `client::upload_progress`.
   rule withdraws its question). Print does not ask (the web page does
   not; it is enabled only with no job); skip dwell and motors on do not
   ask (the web page does not). Release the motors asks, which the web
-  page does not (a Z without a brake may drop).
+  page does not.
 * **Fields**: the search (live: each edit filters, Enter keeps, Esc
   clears; never stale, it sends nothing), the upload path (up to 1024
   characters) and the macro form (a row per parameter, 255 characters

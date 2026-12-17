@@ -1,0 +1,164 @@
+# 3e. Devices and links
+
+This page describes the nodes that tell Kiseki which controller boards a
+printer has and how the host reaches them: `device` with its `link`, its
+jumpers and its other settings, the bus nodes `i2c-bus` and `spi-bus`,
+and `machine`. Read
+[Boards and printers](03-printer-configuration.md#boards-and-printers)
+first.
+
+## The `device` node
+
+```kdl
+device "main" board="btt-skr-mini-e3-v3.0" {
+    link "usb" id="replace-with-your-id"
+    jumper "X-DIAG" off
+    jumper "Y-DIAG" off
+    jumper "Z-DIAG" off
+}
+```
+
+A `device` node declares one controller board. Its argument is the
+device's name, which you choose: `main`, `tool`, `eddy`. `board=` names
+the board file by its id. From here on the file refers to the board's
+connectors as `main:<name>`.
+
+A printer has one `device` node for each board that runs Kiseki
+firmware. A device must have a `link`. Everything else in the block is
+optional.
+
+## Links
+
+`link` says how the host reaches the device:
+
+| link | meaning |
+|---|---|
+| `link "usb" id="<device id>"` | USB, found by its device id |
+| `link "usb" path="/dev/serial/by-id/..."` | a serial port, by its path |
+| `link "can" interface="can0" id="<device id>"` | CAN, through a Linux SocketCAN interface, found by its device id |
+| `link "usb" sim=#true` | a simulated device |
+
+The board file lists the links a board has, and the firmware for a
+device is built for the one its `link` names. A board on CAN needs a CAN
+interface on the host. That is a USB CAN adapter, or a mainboard that
+carries the bus; see
+[A mainboard as the CAN adapter](03j-can-adapter.md). A CAN link also
+takes `bitrate=`, which must be the rate the interface is set to.
+
+## Device ids
+
+The *device id* is a name you choose for the board. It is built into the
+board's firmware ([Building firmware](04-building-firmware.md)), and the
+host finds the board by it. `ks-device devices` lists the ids of the
+boards connected to the computer.
+
+When you change an id, add `previous-id="<old id>"` to the link. A board
+that still runs the old firmware is then reported as needing new
+firmware, not as missing.
+
+Several identical boards, such as the toolheads of a toolchanger, can
+share one firmware image; see
+[Identical boards with one image](05-flashing.md#identical-boards-with-one-image-toolchangers).
+
+## Jumpers
+
+`jumper` states the position of a jumper on the board, `on` or `off`.
+On the SKR Mini E3 a jumper can connect each endstop input to the
+stepper driver's stall output, which sensorless homing uses. With
+switches as endstops the jumpers must be off, and the config says so.
+The board file lists the jumpers a board has; see
+[Jumpers](03b-example-board.md#jumpers) in the board example.
+
+## Other device settings
+
+| setting | meaning |
+|---|---|
+| `host-loss-timeout` | Seconds without word from the host before the device stops and releases its motors: 1 to 86400, or `"off"`. The default is 5. See [Safety and limits](02-safety-and-limits.md). |
+| `max-clock-uncertainty-us` | Moves and homing wait, and are then refused, while the host's estimate of this board's clock is less certain than this many microseconds: 50 to 5000, default 350. Raise it for a board on a noisy link. |
+| `heat-without-watchdog #true` | Allows heating with a firmware image built without the watchdog. |
+| `firmware { }` | Options of the board's firmware image; see [Firmware options](04-building-firmware.md#firmware-options). |
+| `bridge "can" interface="can0"` | The board carries a CAN bus to the host; see [A mainboard as the CAN adapter](03j-can-adapter.md). |
+| `bootloader`, `flash-kib` | Replace the board file's bootloader and flash size, for a board whose bootloader differs from the usual one. |
+| `merge-tolerance` | How far the host may simplify a board's motion; see [`docs/config.md`](../config.md). |
+
+## Several devices
+
+A printer with more than one board has a `device` node for each, and
+the rest of the config says which board a thing is on by the first half
+of its reference. In `configs/printers/trident-manta-ebb36.kdl` the
+mainboard is on USB and the toolhead board on CAN. Shortened:
+
+```kdl
+device "main" board="btt-manta-m8p-v2.0" {
+    link "usb" id="trident-manta"
+}
+device "tool" board="btt-ebb36-v1.2" {
+    link "can" interface="can0" id="trident-ebb36-7572" id-suffix="chip"
+}
+
+stepper "extruder" motor="tool:E" { ... }
+heater "hotend" output="tool:HE0" sensor="tool:TH0" { ... }
+heater "bed" output="main:HE0" sensor="main:TB" { ... }
+```
+
+`id-suffix="chip"` marks an id that identical boards share, each adding
+a suffix of its own; see [Device ids](#device-ids).
+
+Motors on different boards move together: the host plans every move and
+sends each board its part. A few things must be on one board. A heater's
+output and its thermistor are on the same device, and so are the motors
+of a [motor group](03f-motion.md#several-motors-on-one-role).
+
+Each device needs firmware of its own, built with `--device <name>`
+([Building firmware](04-building-firmware.md)).
+
+## Buses
+
+A device's firmware opens an I2C or SPI bus only when the config
+declares it. Two nodes do that.
+
+`i2c-bus` declares an I2C bus, which an
+[eddy probe](03h-probes-and-bed-levelling.md#the-eddy-probe) needs. It
+names the bus by its two pins, or takes a bus that the board file
+describes:
+
+```kdl
+i2c-bus "probe" scl="main:EXP1.4" sda="main:EXP1.5" {
+    speed-khz 400
+}
+
+i2c-bus "ldc-i2c" from="eddy:LDC-I2C"
+```
+
+The firmware is built for the bus you declare, and the board refuses any
+other. The bus speed, 400 kHz by default or 100 kHz for a sensor board
+without pull-up resistors, and `internal-pull-ups`, which turns on the
+chip's weak pull-ups, are set at run time and need no new firmware.
+
+`spi-bus` declares an SPI bus, for TMC5160 stepper drivers or for an
+[accelerometer](03i-other-settings.md#accelerometer-and-resonance-test):
+
+```kdl
+spi-bus "accel" from="tool:SPI2"
+```
+
+A device has at most one `i2c-bus` and one `spi-bus`. The node that
+uses a bus names it with `bus=`.
+
+## Machine settings
+
+```kdl
+machine {
+    faulted-release-timeout 600
+    password "kiseki"
+}
+```
+
+`machine` holds the settings of the printer as a whole. The node is
+optional, and so is each of its children.
+
+| setting | meaning |
+|---|---|
+| `faulted-release-timeout` | Seconds a faulted machine keeps its motor drivers enabled before the host releases them: 1 to 86400, or `"off"` to keep them enabled until you act. The default is 600. See [Faults](02-safety-and-limits.md#faults). |
+| `password` | The password of the daemon's network port. The default is `"kiseki"`. `#false` turns the password off, so that only API tokens are accepted. See [Access](06-running-kiseki.md#access). |
+| `realtime-priority` | `#false` stops the host asking the operating system for real-time priority for the threads that pass a probe's trigger between boards. The default is `#true`. |

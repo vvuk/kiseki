@@ -247,8 +247,10 @@ The steps are these.
    the shipped device stays, and the toolhead keeps its own id,
    `zero-toolhead`. The programs find `printers/<name>.kdl` in the
    installed package by themselves.
-   [Printer configuration](03-printer-configuration.md) lists the shipped
-   configs and explains every setting. Check the file:
+   [Printer configuration](03-printer-configuration.md) explains every
+   setting, and
+   [Your own printer's file](03d-your-own-printers-file.md) lists the
+   shipped configs. Check the file:
 
    ```sh
    ks-printer check
@@ -292,7 +294,7 @@ The steps are these.
 
 4. **Set up the CAN interface,** if a board is on CAN, so that it comes
    back after every reset.
-   [Printer configuration](03-printer-configuration.md#a-mainboard-as-the-can-adapter)
+   [A mainboard as the CAN adapter](03j-can-adapter.md#setting-up-the-interface-so-that-it-survives-a-reset)
    explains how.
 
 5. **Flash** every board of the config. Stop the daemon first, because it
@@ -303,9 +305,6 @@ The steps are these.
    ks-fw flash --dry-run
    ks-fw flash
    ```
-
-   > **Warning:** flashing resets the board, and a reset releases the
-   > motors. A Z axis without a brake drops.
 
    Plain `ks-fw flash` reaches a board's bootloader only through a
    running Kiseki image. A board that still runs other firmware, such as

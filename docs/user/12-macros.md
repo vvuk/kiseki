@@ -598,7 +598,7 @@ Both example configs, `ender3-skr-mini-eddy.kdl` and
 `trident-manta-ebb36.kdl`, contain three macros that find the resonance
 frequency of X and Y with a test print and a ruler. The result is the
 `input-shaper` line of an axis in the config
-([Printer configuration](03-printer-configuration.md)).
+([Input shaping](03f-motion.md#input-shaping)).
 
 | macro | effect |
 |---|---|
