@@ -139,8 +139,14 @@ is 10..=50 000, default 100, and only allowed with `pwm=`.
   2.19.2, Table 280); a timer channel is refused there, and a slice
   channel on an STM32. One frequency per slice.
 * A heater takes neither property: heaters stay on software PWM.
-* The firmware build also refuses timers it uses itself (TIM2, TIM3, on
-  the G0 TIM16): [thermal.md](thermal.md) "PWM outputs: hardware timer or software".
+* The firmware build also refuses timers it uses itself (G0: TIM2,
+  TIM4, TIM16; H7: TIM2, TIM3, and TIM5 and TIM8 with `step-output
+  "precise-dma"`) and timers it does not drive for PWM (it drives TIM1,
+  TIM3, TIM4, TIM8, TIM15, TIM16, TIM17): [thermal.md](thermal.md) "PWM
+  outputs: hardware timer or software". The board check warns about such
+  a channel (`timers::pwm_refusal`, the table the build reads); a warning,
+  not an error, since the channel is the chip's and `hardware-pwm "off"`
+  builds it on software PWM.
 * An absent `pwm=` is left out of the hash.
 
 **Thermistors.** `series-ohm=` is a resistance in the sensor leg inside
@@ -159,7 +165,8 @@ config cannot use it.
 * The firmware build refuses timers it cannot use or uses itself (G0: only
   TIM1, TIM16 and TIM17 have the update DMA request the driver needs, and
   TIM16 is reserved) and a hardware-PWM output's timer: `fw/README.md`
-  "Addressable LEDs".
+  "Addressable LEDs". The board check warns about a timer the driver
+  cannot use (`timers::led_refusal`), and on a family without the driver.
 * SKR Mini E3 V3.0 `Neopixel1` PA8 = TIM1_CH1; EBB36 `RGB` PD3 =
   TIM1_CH2N.
 * An RP2040 drives the line from a PIO state machine on any GPIO: a

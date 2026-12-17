@@ -721,6 +721,39 @@ Parallel work:
   directory only; the key is not compared. The toolchain is a look
   (`cargo` on the `PATH`, firmware sources present), not S5c's probe.
 
+**S4 (board editor).**
+
+- `setup.chips` (new) lists the build table for the MCU picker;
+  `setup.chip_pins {chip}` answers `{chip, known, info, pins_exact,
+  notation, pins, sources, unknown, firmware_timers}` in place of §10's
+  `{chip, pins} | {known: false}`: each pin's `functions` are objects
+  (`kind`, `name`, `af`, `pwm_refused`, `led_refused`, `reserved_when`),
+  and what the tables do not know is listed. Which timers the firmware
+  drives is `kiseki_board::timers` (`reserved`, `pwm_refusal`,
+  `led_refusal`), which the firmware build reads and a `kiseki-fw-support`
+  test pins to its own checks; the board check warns about a `pwm=` or
+  `timer=` on such a channel (a warning: a build option can leave it
+  unused). Types:
+  `kiseki_api::setup_board`; daemon: `kiseki-printer/src/setup_board.rs`.
+  Only `kiseki-board`'s tables are read: the timer-channel tables
+  (STM32G0B1, STM32H723), the RP2040's GPIO and PWM-slice rule, the build
+  table. The firmware's own peripheral pin tables (`kiseki-fw-support`
+  `tables.rs`: SPI, I2C, USART per family) are not exposed; no package
+  pin lists or ADC tables exist.
+- `setup.validate` of a board adds `summary.board` (chip, build facts,
+  profile, flash, bootloader, offset, links, board hash, pin users with
+  header aliases). `Board::pin_map` shares one enumeration with the
+  board's pin-conflict check.
+- The page computes a draft's pin users from its outline while it does
+  not load (the daemon's summary once it does), so the picker works on a
+  board with errors; it says the list is partial, and a `based-on` file
+  keeps its base's users from the last summary that loaded. "Based on a shipped board" stays disabled (the base
+  search rule is unchanged).
+- A blank board is written from the schema's required nodes; values the
+  page cannot know (vendor, revision, flash size, the bootloader but an
+  RP2040's) are left out for the check to name. The check's help for a
+  missing bootloader says what each answer means.
+
 ## Decisions needed from the user
 
 1. **Where Setup lives.** (a) a second Vite entry at `/setup/` sharing

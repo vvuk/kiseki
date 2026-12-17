@@ -505,9 +505,19 @@ option it came from.
   includes the template and adds your changes;
 * **Boards**, the board files Kiseki ships and your own. **New board**
   makes one of yours in `boards/` beside the config: a copy of a shipped
-  board or a blank file. (A file *based on* a shipped board, naming only
-  what differs, is not offered yet: a board of yours cannot build on a
-  shipped one.) A board id is lower case letters, digits, `-` and `.`.
+  board, or a blank file for a chip from the list of chips Kiseki builds
+  firmware for (any other name can be typed, but no image is built for
+  it). A blank board starts with the board's name and its chip; the first
+  check then names what is still missing: the vendor and revision, the
+  flash size, the bootloader and a link. The bootloader is how the board
+  ships: `bootloader "<kind>" offset=` when one (Katapult, the vendor's)
+  stays at the start of flash and the image goes after it, `bootloader
+  "none"` when the image starts at the flash start, which overwrites any
+  bootloader there when written by a debug probe. Only an RP2040 starts
+  with `bootloader "none"`: its bootloader is in ROM. (A file *based on* a
+  shipped board, naming only what differs, is not offered yet: a board of
+  yours cannot build on a shipped one.) A board id is lower case letters,
+  digits, `-` and `.`.
 
 With no printer defined, the page offers to start one: built from its
 main board, from a template, or from a `.kdl` file you import. A new
@@ -635,6 +645,57 @@ as it is.
 While the text does not parse (an unclosed brace, a stray quote) the
 tree and the form are turned off and say why, with a button to the
 place in the raw view. Fix the text and they come back.
+
+### Board files
+
+A board file's editor has a line under the toolbar with its chip, the
+firmware build target of that chip, the board hash (the one `ks-device
+board check` prints, from which an image's build hash is made; shown
+once the file loads) and whether it is valid.
+
+The `mcu` node's form offers the chips Kiseki builds firmware for, and
+above its fields says what follows from the chip, read only: the Rust
+target, firmware crate and chip feature of the build, the build profile
+for its flash size, whether it can be the host's USB-to-CAN bridge or run
+USB and CAN at once, and from the last check the flash size, the
+bootloader with the image's start and the links. It also says what
+Kiseki's chip tables know of the pins and what they do not, and which
+timers the firmware keeps for itself on that chip. Kiseki does not check
+the board's pin names or `flash-kib` against the chip's package or flash
+size: after changing the chip, check them in its datasheet.
+
+Every pin field has a picker over the chip's pins. Each tile names the
+pin, its functions from the chip tables (timer channels, an RP2040's
+PWM slice), the header pins wired to it and who else uses it on this
+board, with the names the board check uses (`X.step`, ``link `usb` dp``,
+`HE0`). Free pins come first; pins already used are folded under **Used
+on this board**. A PWM output with `pwm=` or a neopixel with `timer=`
+lists the pins with that channel first and marks the others. A channel
+the firmware does not drive for that use (on the STM32G0B1 TIM2 is the
+device tick, TIM4 the time driver, TIM16 the CAN entropy source; LEDs
+only from TIM1, TIM16 or TIM17) is marked "not driven by the firmware"
+and never listed first; the check warns about it, as the firmware build
+refuses it. The picker only advises: any pin can be chosen or typed, and
+the daemon's check decides. A pin used twice is its error, naming both
+users; a sharing the board really has is declared with `jumper` or
+`shared`.
+
+While the draft does not load, the users come from the file's own text
+and the picker says so. For a file `based-on` another board it adds the
+base's users from the last check that loaded, marked "last check"; with
+none yet it calls no pin free.
+
+What the tables know depends on the chip. For an RP2040 they list every
+pin (`GPIO0` to `GPIO29`, `USB_DP`, `USB_DM`) with its PWM slice
+channel. For the STM32 chips they hold the timer channels of the pins
+shipped boards use (STM32G0B1, STM32H723) or none; which pins the
+package has, ADC inputs and the pins of the UART, SPI, I2C, CAN and USB
+peripherals are not in them, so the picker lists the pins the board
+names and those with known functions, and the field takes any
+`P<port><n>` name Kiseki accepts (ports A to K, pins 0 to 15), whether or
+not the chip has it. Check those against the chip's datasheet. For a chip
+of a known family that Kiseki builds no firmware for (another package),
+the tables listed are those of the family's die.
 
 ### Saving
 
