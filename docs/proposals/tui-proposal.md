@@ -1202,6 +1202,80 @@ Deviations and choices:
   (K-940, Sovol Zero, resonance) and hwtest 422 (K-941, Ender 3, eddy
   calibration, mesh, heater calibration).
 
+### As built: stage 4
+
+Stage 4 (K-913) is two commits, `tui:` the Monitor tab and `docs:` its
+documentation. Code:
+`crates/kiseki-tui/src/` `feed.rs` (the feed's thread and connection),
+`monitor.rs` (what the tab keeps, `Mon`, and its six panels), `app.rs`
+(the feed started when the tab is first shown, at most 400 records taken
+per poll), `main.rs` (`--monitor-url`), `dump.rs` (screens);
+`crates/kiseki-cli/src/` `tui.rs` (`ks tui` and `ks monitor` start
+`ks-tui`), `monitor_cmd.rs` (`--plain` and `--record` only). The feed,
+its limits and the panels are described in `docs/monitor.md` "Terminal
+view".
+
+* **Panels.** Queue health, Toolhead speed, Segment queues, Heaters,
+  Links and clocks (host timing in it), Events: three columns at
+  140 x 42 and 100 x 30, the Monitor tab needing 100 x 28 like the
+  others. The set differs from 6.1: Heaters is added (the stream has
+  them, and a heater's trace is the usual reason to look), and Host is
+  folded into Links and clocks. Each panel's zoom is the larger chart or
+  table of `ks monitor`'s views.
+* **The feed.** Its own TCP connection and thread, never the session's
+  socket; the address is `--monitor-url` (default the `--http` address,
+  `none` turns it off), the credential the one uploads use
+  (`--token-file`, `--token`, `KISEKI_TOKEN`), else the default
+  password, as `ks monitor`, sent to that host in clear (said in the
+  tab strip for another computer). Everything it holds is bounded by
+  40 MiB, counted in bytes of what is held (parsed records included) plus
+  the allocator's measured share; a message is at most 64 KiB and 2,048
+  JSON containers, a snapshot at most its hello's devices, heaters and
+  fans; an event's text is cut. A full channel stops the thread reading
+  (back-pressure) rather than drop the backlog; live records over 200 a
+  second are dropped and counted. No complete message for 10 s ends the
+  connection at any byte rate. A refusal waits 30 s; a redirect is said,
+  not followed.
+* **What the display says.** Live (a record that adds data within 2 s,
+  after the backlog), stale (dimmed, "STALE: no data for …" with the
+  connection's state), connected with no snapshot yet, connecting with
+  the last failure, refused with what to pass, no monitor configured
+  with what to pass. The telemetry hello names no instance, so a
+  reconnect continues the history only when its backlog holds a
+  snapshot held at full rate with the same `seq` and line; otherwise the
+  backlog replaces the history, a pause is released and Events says
+  "feed reconnected: …, so the history held was cleared (it may have
+  been another run)". A different hello or a `seq` that goes back is a
+  new stream, said as such. A feed that is not the session's daemon
+  (another address than `--http`, or another printer in its hello) is
+  said on every panel with the printer the stop acts on; a recording is
+  said as one and never reads live. Invalid values are counted and
+  said, never drawn.
+* **Launchers.** `ks monitor` on a terminal without `--plain` or
+  `--record` starts `ks-tui --tab monitor --monitor-url URL` (with
+  `--socket` when given); its own full-screen view (`monitor_tui.rs`)
+  is gone. Without `ks-tui` of the same version, or without a session
+  socket, it shows the plain summary with one line saying why. `ks tui` and `ks monitor` hand a `--token` to `ks-tui` as
+  `KISEKI_TOKEN` in its environment, never on its command line;
+  `ks tui` passes `--monitor-url` on.
+* **Tests.** Fake monitor servers in virtual time over an in-memory
+  pipe (well-behaved, slow and endless handshakes, silent and trickling
+  feeds, a flood, garbage, a close mid-message, a wrong token, a
+  redirect, 404 and 503; from the review: a trickle faster than the
+  read poll, a flood of the largest messages let through against the
+  byte budget, a backlog taken whole, the backlog cap with a drained
+  channel, every failure's text without the credential, a silent server
+  backed off, a restarted daemon with the same hello), the app on the
+  tab (live, stale, reconnect without a reset, refused without the token
+  on screen, not configured, another printer or a recording said), the
+  tab in the footer and dispatch properties and the
+  one-letter rule, every key on the tab sending nothing, the stop
+  halting with the feed stalled (end to end), and the TCP connector
+  against `ks-printer replay` (real time, bounded).
+* Not in the stream: each device's load (K-984), an instance id in the
+  telemetry hello (K-997). The stream has no snapshots while G28
+  homes (K-677).
+
 ## 14. Where older text disagrees
 
 - `docs/user/06-running-kiseki.md` "The TUI": "There is no single-key
@@ -1305,15 +1379,47 @@ Stage 3 (as built, section 13 "As built: stage 3"):
   exceptions, Dashboard `r`/`c` and Machine `e`, are K-946).
 - A mesh over 100 points a side is cropped, not sampled.
 
+Stage 4 (as built, section 13 "As built: stage 4"):
+
+- The Monitor feed's address defaults to the `--http` address (one
+  daemon address for uploads and the feed); `--monitor-url none` turns
+  the feed off. Alternative: `kiseki_api::DEFAULT_ADDR` always (3.6).
+- With no token given, the feed sends the default password, as
+  `ks monitor` does (the daemon listens on every address and wants one).
+- The window starts at 60 s (steps 10 s, 30 s, 60 s, 2 min, 5 min,
+  30 min); the request asks for 60 s of backlog at full rate, then one
+  snapshot a second.
+- Data is live only while a record that adds data came within 2 s after
+  the backlog (the feed sends 20 a second); the connection is made again
+  after 10 s without a complete message, whatever the byte rate.
+- Everything the feed holds: 40 MiB (history 20 MiB, a reconnect's
+  backlog 6 MiB, events 4 MiB, channel 2 MiB, the message in flight
+  2 MiB, the allocator's share 6 MiB); a message 64 KiB. A full channel
+  stops the reading (back-pressure); live records over 200 a second are
+  dropped.
+- A reconnect continues the history only on a snapshot in common (same
+  `seq`, same line); otherwise the backlog replaces it, said in Events.
+  Alternative: keep the old history behind a break.
+- A feed that is not the session's daemon, or a recording, is said on
+  every Monitor panel with what the stop acts on; the session and its
+  stop stay (no monitor-only mode).
+- `ks monitor` on a terminal without `ks-tui` of its version or a
+  session socket shows the plain summary and says why.
+- The panel set: Heaters added, Host folded into Links and clocks (6.1
+  listed Queue health, Segment queues, Toolhead speed, Links and clocks,
+  Host, Events).
+- `ks monitor` on a terminal starts `ks-tui` (3.5); a token is handed
+  over in the environment, not on `ks-tui`'s command line.
+
 ### 16.2 OPEN
 
 - The Monitor tab's feed is TCP while the session is the Unix socket.
-  On a daemon started with `--no-listen` the tab says the feed needs the
-  TCP port; on a non-loopback `--listen` (the default since K-938; `ks
+  On a daemon started with `--no-listen` the tab says the connection
+  failed and that the feed is on the TCP port; on a non-loopback `--listen` (the default since K-938; `ks
   monitor` then sends the default password when given no token) it gets
   `401` and says
-  "the daemon needs an API token: start ks-tui with --token TOKEN|PASSWORD (or KISEKI_TOKEN)"
-  (the text `monitor_cmd::why` has). The rest of the TUI works in both.
+  "401: the daemon refused the token or password: start ks-tui with
+  --token-file FILE (or KISEKI_TOKEN)" (as built). The rest of the TUI works in both.
   Serving the feed over the Unix socket would remove both cases; not
   designed here (decision 6).
 

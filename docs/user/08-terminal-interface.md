@@ -5,9 +5,10 @@ printer's state and takes the same commands as the console, and
 `ks tui` starts it.
 
 The terminal interface is being redesigned, and this chapter will be
-written when the new one is in place. Until then, use the
+written in full when the new one is in place. Until then, use the
 [web interface](07-web-interface.md) or the console described in
-[Running Kiseki](06-running-kiseki.md).
+[Running Kiseki](06-running-kiseki.md); the sections below describe
+what is already there.
 
 ## The emergency stop
 
@@ -44,3 +45,59 @@ panel says "connection lost during …: it may still be running on the
 printer". Once `ks-tui` is connected again it shows the calibration
 running, or ended when the daemon runs nothing. Its abort then asks
 first, since what runs may by then be another client's.
+
+## The Monitor tab
+
+The Monitor tab (`5`) shows the daemon's monitor feed (the stream the
+web Monitor page and `ks monitor` read, [Monitor](../monitor.md)) as six
+panels: Queue health (queued motion per device against the
+guarantee), Toolhead speed, Segment queues (each motor's queue on one
+device), Heaters, Links and clocks (round trips, clock drift, the
+host's timing) and Events. `z` zooms the focused panel to a larger
+chart or table. The tab only shows: no key on it sends anything to the
+printer.
+
+Its keys: Space pauses and resumes the display (data keeps arriving);
+`[` and `]` narrow and widen the window, 10 s to 30 min (60 s at
+first); Left and Right move a cursor that reads every panel at one
+moment (moving it pauses); Up and Down pick the device in Segment
+queues and Links and clocks; PgUp and PgDn scroll Events.
+
+The feed comes over the daemon's TCP port, not the Unix socket, on a
+connection of its own opened the first time the tab is shown. By
+default it is the `--http` address (the port the Files tab uploads to,
+`127.0.0.1:8780` unless given); `--monitor-url HOST:PORT` points it
+elsewhere, `--monitor-url none` turns it off. The token or password of
+`--token-file` or `KISEKI_TOKEN` is sent with it; with neither, the
+default password is sent, as `ks monitor` does. Either goes to the host
+`--monitor-url` names in clear: the feed has no TLS, so point it at
+another computer only over a network you trust, or through an SSH
+tunnel. The tab strip names the feed's address, and says when a token
+or password goes to another computer in clear. `ks tui --token` hands
+the token to `ks-tui` in its environment, not on its command line,
+where the process list would show it.
+
+When the feed is not the printer in the top bar (`--monitor-url` names
+another daemon, or the feed's printer has another name), every panel
+says so first: `feed: ADDRESS: not the printer in the top bar; the stop
+acts on PRINTER`. A recording played by `ks-printer replay` is said as
+`a recording, not live`. The emergency stop always acts on the printer
+in the top bar, never on the feed's.
+
+The data reads live while new data came in the last 2 s. Older data is
+dimmed and each panel says `STALE: no data for …` with the reason (the
+daemon gone, the connection refused, the feed silent); the tab connects
+again by itself, waiting 1 s, then longer, up to 30 s. A refused token
+is said with what to pass, and asked again only after 30 s. A value
+that cannot be right (not a number, or far out of range) is counted and
+said, never drawn.
+
+After a reconnect the tab keeps its history only when the feed's
+records continue it. Otherwise (the daemon restarted, or the feed is
+another run) Events says `feed reconnected: …, so the history held was
+cleared`, and a pause is released. The tab holds at most about 40 MiB
+of the feed, however much the feed sends.
+
+`ks monitor` on a terminal starts `ks-tui` on this tab; `ks monitor
+--plain` prints one summary line a second instead, and `--record FILE`
+records the feed.

@@ -823,8 +823,10 @@ object model (`view.rs`). A client thread never waits for the daemon; a
 method that needs a daemon call is answered later from the reader
 thread. The daemon knows nothing of it.
 
-**`ks monitor`** (`monitor_cmd.rs`, `monitor_tui.rs`) is a terminal view
-and recorder of the monitor feed, a WebSocket client of `/monitor/ws`.
+**`ks monitor`** (`monitor_cmd.rs`) is the plain summary and recorder
+of the monitor feed, a WebSocket client of `/monitor/ws`; on a terminal
+it starts `ks-tui --tab monitor`, whose Monitor tab (`kiseki-tui`
+`feed.rs`, `monitor.rs`) is the full-screen view (`docs/monitor.md`).
 
 ## Virtual time
 

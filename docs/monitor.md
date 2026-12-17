@@ -3,8 +3,10 @@
 Live statistics while a print runs: queue health, segment rates, motion,
 links, clocks, heaters, events. The host renders nothing and spends as
 little as possible on it. The feed runs **in the daemon process** on its
-TCP port; the terminal UI and recording are `ks monitor`; a recording is
-served by `ks-printer replay`; the web UI is `web/` ("Web UI" below).
+TCP port; the terminal view is `ks-tui`'s Monitor tab (`ks monitor` on
+a terminal starts it); the one-line summary and recording are
+`ks monitor --plain` and `--record`; a recording is served by
+`ks-printer replay`; the web UI is `web/` ("Web UI" below).
 
 The tap is a **diagnostic stream, not the host's public API**: fields may change with any release.
 
@@ -17,7 +19,8 @@ The tap is a **diagnostic stream, not the host's public API**: fields may change
 | host | `ks-printer` (daemon: on unless `--no-telemetry`; a one-shot with `--telemetry --listen ADDR`) | starts the tap and the feed |
 | daemon feed | `crates/kiseki-printer/src/monitor.rs` | the `monitor-feed` thread, history, `/monitor/ws` and `/monitor/history` on the TCP port; panics contained |
 | monitor library | `crates/kiseki-monitor` | `history`, `feed` (hub, WebSocket loop, range reply), `recording` (gzip files, replay pacing); no binary |
-| terminal client | `crates/kiseki-cli` (`monitor`, `monitor_cmd.rs`, `monitor_tui.rs`) | WebSocket reader, TUI, `--plain`, `--record` (proposed: the full-screen view moves to `ks-tui`'s Monitor tab, `docs/proposals/tui-proposal.md`) |
+| terminal view | `crates/kiseki-tui` (`feed.rs`, `monitor.rs`) | `ks-tui`'s Monitor tab: its own feed connection on a helper thread, six panels ("Terminal view" below) |
+| terminal client | `crates/kiseki-cli` (`monitor`, `monitor_cmd.rs`) | on a terminal: starts `ks-tui --tab monitor`; else WebSocket reader, `--plain`, `--record` |
 | replay | `crates/kiseki-printer/src/replay.rs` (`ks-printer replay FILE`) | the feed code over a recording, plus the web app's files |
 | in-process sink | `telemetry.rs` `TapOptions::sink` | the sampler's `try_send` channel to the feed |
 
@@ -31,6 +34,107 @@ feed sees snapshots every 50 ms of *virtual* time and drops what a client
 cannot read; a recording writes the backlog's events on a reconnect unless
 it has them (the last 4096 event lines are remembered); at most 8 feed
 WebSockets are served at once (a ninth is `503`).
+
+### Terminal view (`ks-tui`, Monitor tab)
+
+The tab opens its own connection to `/monitor/ws` the first time it is
+shown, on a helper thread (`feed.rs`); the main thread only takes what
+the thread handed over, at most 400 records per poll. The address is
+`--monitor-url` (default: the `--http` address; `none` turns it off);
+the credential is `--token-file`, `--token` or `KISEKI_TOKEN`, else the
+default password, sent only in the `Authorization` header (it is in no
+state text, error or `Debug`). It goes to whatever host `--monitor-url`
+names, in clear: `ws://` has no TLS. The request asks for 60 s of
+backlog at full rate, then one snapshot a second, 1,800 at most
+(`?full_s=60&every_s=1&cap=1800`).
+
+Everything taken from the server is bounded, in bytes of what is held
+(the parsed form included):
+
+- the handshake's answer: 64 KiB within the 2 s connect wait;
+- a message: 64 KiB (21 times the largest real snapshot, 3.0 KB with
+  two devices; a longer one ends the connection) and 2,048 JSON objects
+  and arrays, counted before it is parsed; a snapshot or hello names at
+  most 32 devices of 32 motors, 64 heaters and 64 fans, and a snapshot
+  no more than its hello. Anything over is not a record;
+- an event's text: its message is cut to 256 bytes, its source and
+  level to 64;
+- the channel to the main thread: 1,024 records and 2 MiB. When it is
+  full the thread stops reading the socket until there is room, so the
+  backlog is never dropped for lack of room;
+- the backlog: 4,000 records; live records: 200 a second. Over these:
+  dropped and counted.
+
+Dropped records and messages that are no record (not the feed's own
+`monitor` line) are counted; Events' title shows both counts when not
+zero.
+
+All the tab holds of the feed is bounded by 40 MiB: the history's
+snapshots, lines and parsed (20 MiB), a reconnect's backlog held apart
+(6 MiB), the events of both (4 MiB), the channel (2 MiB), the message
+being read and parsed (2 MiB), and 6 MiB for what the allocator keeps of
+the memory the messages churn through. A flood that fills every part
+(real TCP, 60 KB messages, 120 s) grew `ks-tui` from 13 MB to 49 MB
+resident.
+
+Time: no complete message for 10 s ends the connection, whatever rate
+the bytes trickle in at (the deadline is checked on every read of the
+socket), so a message has at most 10 s from its first byte; waiting for
+room in the channel does not count. Attempts back off from 1 s, doubling
+to 30 s, back to 1 s after a connection that held 10 s and gave a
+snapshot (a server that accepts and stays silent keeps backing off). A
+refusal (`401`, `403`, `404`, a redirect) is said and asked again after
+30 s; a redirect is said with where the server redirected and not
+followed. `503` is retried. Leaving the tab's program shuts the socket
+down at once; the thread ends within its 250 ms read poll. The lookup
+of the feed's host name has no time limit (the system resolver); only
+the feed's thread waits on it.
+
+The tab keeps a `History` within its 20 MiB (the newest at full rate in
+half of it, 300 s at most, then two a second, 30 min at most). The
+telemetry hello names no instance, so a restarted daemon with the same
+config sends the same hello as before. A reconnect with the hello held
+therefore holds the new backlog apart until it shows a snapshot the
+history holds at full rate, with the same `seq` and the same line: then
+the history continues (with a pause kept) and the backlog's snapshots
+held already are skipped. A backlog that passes the newest `seq` held, or
+ends, without one is another stream: it replaces the history, a pause
+is released, and Events says `feed reconnected: …, so the history held
+was cleared (it may have been another run)`. A different hello, or a
+`seq` that goes back within a stream, is a new stream too, said as
+such. Until the backlog decides, nothing held reads live.
+
+The data reads live only while records that add data (a newer snapshot,
+a new event, after the backlog) came within 2 s; otherwise it is stale:
+dimmed, and each panel's first row says `STALE: no data for …` with the
+connection's state. A feed connected with no snapshot yet says so. A
+value that is not finite or out of its plausible range is counted, said
+and never drawn or used for a chart's scale.
+
+The tab strip's right side names the feed's address on the Monitor tab,
+and, for a host other than this computer, that the token or default
+password goes there in clear. When the feed is not the session's daemon
+(its address is not `--http`, or its hello names another printer than
+the top bar), every panel's first rows say `feed: ADDRESS: not the
+printer in the top bar; the stop acts on PRINTER`; a recording (the
+feed's `monitor` line says `replay`) is said as `a recording, not live`
+and never reads live. The emergency stop always acts on the session's
+daemon, the printer in the top bar.
+
+Panels (each basic and zoomed): Queue health (queued time per device,
+the guarantee dotted; zoomed: a table with the least in the window and
+ever, time below the guarantee, messages in flight), Toolhead speed
+(speed, position, planning; zoomed adds planned ahead over the window,
+segment and merge rates, the last fault), Segment queues
+(each motor's outstanding segments on the picked device, segments a
+second against the link's limit; zoomed: fill over the window and steps
+a second), Heaters (temperature and target; zoomed adds power), Links
+and clocks (round trip, jitter, drift per device, host timing; zoomed:
+round trip and longest send, longest motion pass and latest wake over
+the window) and Events. The stream does not carry each device's load
+yet. Keys change only the display: Space pause, `[` `]` window
+(10 s, 30 s, 60 s, 2 min, 5 min, 30 min), Left/Right cursor (moving it
+pauses), Up/Down device, PgUp/PgDn Events.
 
 ### Web (the daemon's port, or `ks-printer replay`)
 

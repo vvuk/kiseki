@@ -223,14 +223,24 @@ ks monitor            # in a second terminal
 
 | command | does |
 |---|---|
-| `ks monitor` | A full-screen view of the daemon at `127.0.0.1:8780`. |
-| `ks monitor --url HOST:PORT` | Another daemon, or a replay. |
-| `ks monitor --token TOKEN\|PASSWORD` | Log in to a daemon that needs it. Without `--token`, `KISEKI_TOKEN` is used. |
-| `ks monitor --plain` | One line of text per second instead of the full-screen view. |
+| `ks monitor` | A full-screen view of the daemon at `127.0.0.1:8780`: on a terminal it starts `ks-tui` on its Monitor tab ([The terminal interface](08-terminal-interface.md#the-monitor-tab)). |
+| `ks monitor --url HOST:PORT` | Another daemon, or a replay. The full-screen view then says on every panel that the feed is not the printer in the top bar, or that it is a recording. |
+| `ks monitor --token TOKEN\|PASSWORD` | Log in to a daemon that needs it. Without `--token`, `KISEKI_TOKEN` is used, else the default password. Either is sent to the `--url` host in clear. `ks-tui` gets the token in its environment, not on its command line. |
+| `ks monitor --plain` | One line of text per second instead of the full-screen view (also what it does when not on a terminal). |
 | `ks monitor --record FILE` | Also record the feed to FILE, gzipped when the name ends in `.gz`. |
 
 The feed has no TLS. Across a network, use an SSH tunnel
 ([Access](06-running-kiseki.md#access)).
+
+The full-screen view is `ks-tui`, installed beside `ks`. When `ks-tui`
+is missing or of another version, or when there is no session socket
+for it (`XDG_RUNTIME_DIR` unset and no `ks --socket`), `ks monitor` on a
+terminal says why in one line and shows the `--plain` summary instead.
+
+Its keys are the Monitor tab's: Space pauses, `[` and `]` narrow and
+widen the window, Up and Down pick the device, `q` quits. The keys of
+the older built-in view do not act there: `p` (use Space), `+` and `-`
+(use `]` and `[`), Tab and `d` (use Up and Down), Esc (use `q`).
 
 ### Playing back a recording
 
