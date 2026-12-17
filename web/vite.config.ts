@@ -43,6 +43,25 @@ function notices(): Plugin {
   };
 }
 
+// The Setup page's mock (`src/setup/mock/`, dev builds only, `?mock=1`)
+// reads the repository's shipped configs and boards through this module:
+// `virtual:setup-mock-files` is `{ [path under configs/]: text }`.
+function mockFiles(): Plugin {
+  const id = 'virtual:setup-mock-files';
+  const root = fileURLToPath(new URL('../configs', import.meta.url));
+  const walk = (dir: string, rel: string): [string, string][] =>
+    readdirSync(join(dir, rel), { withFileTypes: true }).flatMap((e) => {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) return walk(dir, r);
+      return e.name.endsWith('.kdl') ? [[r, readFileSync(join(dir, r), 'utf8')] as [string, string]] : [];
+    });
+  return {
+    name: 'kiseki-setup-mock-files',
+    resolveId: (s) => (s === id ? '\0' + id : null),
+    load: (s) => (s === '\0' + id ? `export default ${JSON.stringify(Object.fromEntries(walk(root, '')))};` : null),
+  };
+}
+
 // `npm run dev` proxies the API and the monitor's feed to a running
 // `ks-printer` (KISEKI_DAEMON overrides the address). The daemon checks
 // the Origin of the WebSockets: start it with
@@ -53,7 +72,7 @@ export default defineConfig({
   // Tailwind 4 reads `src/styles/app.css` (not under vitest: the tests
   // need no styles); `$lib` is the alias the shadcn-svelte components in
   // `src/lib/ui` import from.
-  plugins: [...(process.env.VITEST ? [] : [tailwindcss()]), svelte(), notices()],
+  plugins: [...(process.env.VITEST ? [] : [tailwindcss()]), svelte(), notices(), mockFiles()],
   base: './',
   server: {
     proxy: {
@@ -67,7 +86,20 @@ export default defineConfig({
   // The main chunk is about 500 kB (167 kB gzipped) with the Dashboard
   // (gridstack is its own chunk); splitting the routes is K-852. The
   // limit stays at 500 kB so the next panel shows the warning.
-  build: { outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 500 },
+  // Two pages: the printer page (`index.html`) and Setup
+  // (`setup/index.html`, served at `/setup/`), sharing `$lib` through
+  // common chunks; neither loads the other's code.
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+    chunkSizeWarningLimit: 500,
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        setup: fileURLToPath(new URL('./setup/index.html', import.meta.url)),
+      },
+    },
+  },
   test: { include: ['src/**/*.test.ts'], environment: 'node' },
   resolve: {
     alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) },

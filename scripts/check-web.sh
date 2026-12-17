@@ -16,4 +16,6 @@ step npm run check
 step npm run lint
 step npm test
 step npm run build
+# Both pages are built: the printer page and Setup (`/setup/`).
+step test -f dist/index.html -a -f dist/setup/index.html
 finish

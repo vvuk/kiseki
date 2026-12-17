@@ -17,6 +17,7 @@
   import PencilIcon from '@lucide/svelte/icons/pencil';
   import * as Tooltip from '$lib/ui/tooltip';
   import SettingsMenu from './SettingsMenu.svelte';
+  import WrenchIcon from '@lucide/svelte/icons/wrench';
   import Lazy from './Lazy.svelte';
   import { settingsChunk } from './chunk';
   import Popout from './Popout.svelte';
@@ -189,6 +190,8 @@
         <PencilIcon class="size-4" aria-hidden="true" /><span class="etext">Edit layout</span>
       </button>
     {/if}
+    <!-- The Setup page (config files and boards): its own entry, `setup/`. -->
+    <a class="edit-btn" href="setup/" title="Setup: write the printer config and board files" data-testid="setup-link"><WrenchIcon class="size-4" aria-hidden="true" /><span class="etext">Setup</span></a>
     <SettingsMenu {theme} {prefs} bind:trigger={menuEl} onsettings={() => toggle({ kind: 'settings' })} />
     {#if loggedIn}
       <button
@@ -434,6 +437,9 @@
     align-items: center;
     gap: var(--s1);
     flex: none;
+  }
+  a.edit-btn {
+    text-decoration: none;
   }
   .edit-btn {
     display: inline-flex;

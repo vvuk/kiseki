@@ -39,12 +39,16 @@ export class ApiFailure extends Error {
    *  send it on (code `io`); `lost`: sent, but the answer was lost with
    *  the connection, so the daemon may or may not have acted (code `io`). */
   delivery: Delivery;
+  /** The error's `data` when the daemon sent one (a `conflict`'s current
+   *  text and hash), else undefined. */
+  data: unknown;
   constructor(e: ApiError, delivery: Delivery = 'answered') {
     super(e.message);
     this.name = 'ApiFailure';
     this.code = e.code;
     this.summary = e.summary;
     this.delivery = delivery;
+    this.data = (e as ApiError & { data?: unknown }).data;
   }
 }
 

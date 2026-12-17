@@ -1,0 +1,256 @@
+/*
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at https://mozilla.org/MPL/2.0/.
+*/
+
+/* The Setup page's shared look, on the theme's tokens (theme.css): the
+   controls and boxes every Setup view uses. Scoped to `.setup` so
+   nothing reaches the printer page. */
+
+.setup {
+  min-height: 100vh;
+}
+.setup .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control-h);
+  padding: 0 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.setup .btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.setup .btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.setup .btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+.setup .btn.danger {
+  border-color: var(--fault);
+  color: var(--danger-text);
+  background: var(--danger-bg);
+}
+.setup .btn.sm {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: var(--f-sm);
+}
+.setup .btn.link {
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent-text);
+  padding: 0 4px;
+}
+@media (pointer: coarse) {
+  .setup .btn,
+  .setup .btn.sm {
+    min-height: 40px;
+  }
+}
+.setup .card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--shadow);
+  padding: var(--s4);
+  min-width: 0;
+}
+.setup .card > h2,
+.setup .card > h3 {
+  margin: 0 0 var(--s2);
+  font-size: var(--f-md);
+}
+.setup .muted {
+  color: var(--text-2);
+}
+.setup .dim {
+  color: var(--text-3);
+}
+.setup .small {
+  font-size: var(--f-sm);
+}
+.setup .mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.setup .tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--f-xs);
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  font-weight: 500;
+}
+.setup .tag.ok {
+  color: color-mix(in srgb, var(--ok) var(--tone-ink), var(--text));
+  border-color: currentColor;
+  background: transparent;
+}
+.setup .tag.warn {
+  color: color-mix(in srgb, var(--warn) var(--tone-ink), var(--text));
+  border-color: currentColor;
+  background: transparent;
+}
+.setup .tag.fault {
+  color: var(--danger-text);
+  border-color: currentColor;
+  background: transparent;
+}
+.setup .tag.accent {
+  color: var(--accent-text);
+  border-color: currentColor;
+  background: transparent;
+}
+.setup .dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.setup .dot.ok {
+  background: var(--ok);
+}
+.setup .dot.warn {
+  background: var(--warn);
+}
+.setup .dot.fault {
+  background: var(--fault);
+}
+.setup .banner {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 14px;
+  border-radius: var(--r);
+  border: 1px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 9%, var(--surface));
+  margin-bottom: var(--s3);
+}
+.setup .banner.fault {
+  border-color: var(--fault);
+  background: color-mix(in srgb, var(--fault) 8%, var(--surface));
+}
+.setup .banner.ok {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 8%, var(--surface));
+}
+.setup .banner .dot {
+  margin-top: 6px;
+}
+.setup .banner p {
+  margin: 0;
+}
+.setup .list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.setup .list > li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 4px;
+  border-top: 1px solid var(--border);
+}
+.setup .list > li:first-child {
+  border-top: 0;
+}
+.setup .grow {
+  flex: 1;
+  min-width: 0;
+}
+.setup input[type='text'],
+.setup input[type='search'],
+.setup input:not([type]),
+.setup select,
+.setup textarea {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  min-height: var(--control-h);
+  padding: 0 10px;
+  width: 100%;
+  min-width: 0;
+}
+.setup textarea {
+  padding: 6px 10px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.setup input[aria-invalid='true'],
+.setup select[aria-invalid='true'],
+.setup textarea[aria-invalid='true'] {
+  border-color: var(--fault);
+}
+.setup .diag {
+  border: 1px solid var(--fault);
+  border-radius: var(--r);
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--fault) 7%, var(--surface));
+  font-size: 13px;
+}
+.setup .diag.warning {
+  border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+}
+.setup .diag .loc {
+  font-family: var(--mono);
+  font-size: var(--f-sm);
+  color: var(--text-2);
+}
+.setup .diag .help {
+  margin-top: 2px;
+  color: var(--text-2);
+}
+.setup .sev-error {
+  color: var(--danger-text);
+  font-weight: 600;
+}
+.setup .sev-warning {
+  color: color-mix(in srgb, var(--warn) var(--tone-ink), var(--text));
+  font-weight: 600;
+}
+.setup .seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+}
+.setup .seg button {
+  border: 0;
+  background: transparent;
+  padding: 5px 12px;
+  font-size: var(--f-sm);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.setup .seg button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}

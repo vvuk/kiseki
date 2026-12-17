@@ -1,0 +1,105 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Setup page's connection and what it knows of the daemon: the
+// config state, the files, the schemas. One `ApiClient` of its own (the
+// printer page's `App` is not loaded here), or the mock in a dev build.
+import { ApiClient, apiProblem, type Link } from '../lib/api/client';
+import { asSetupError, WsSetupApi, type SetupApi } from './api';
+import type { FileId, FileInfo, Schema, SetupState } from './types';
+
+export class Session {
+  api: SetupApi;
+  /** The real connection (null with the mock). */
+  client: ApiClient | null = null;
+  link = $state<Link>('connecting');
+  /** Why this page cannot use the daemon (an API version mismatch). */
+  problem = $state<string | null>(null);
+  state = $state.raw<SetupState | null>(null);
+  files = $state.raw<FileInfo[]>([]);
+  /** The last failure to read the state or the files. */
+  error = $state<string | null>(null);
+  /** Bumped on every (re)connection: open editors read again. */
+  epoch = $state(0);
+  readonly mock: boolean;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not shown
+  private schemas = new Map<string, Promise<Schema>>();
+  /** Text to open a file's editor with (a new printer, a copied board). */
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- read once, not shown
+  private seeds = new Map<FileId, string>();
+
+  constructor(api: SetupApi | null, opts: { onClosed?: () => void } = {}) {
+    if (api) {
+      this.api = api;
+      this.mock = true;
+      this.link = 'open';
+      return;
+    }
+    this.mock = false;
+    this.client = new ApiClient({
+      hello: (h) => {
+        this.problem = apiProblem(h);
+        this.schemas.clear();
+        this.epoch++;
+        void this.refresh();
+      },
+      note: () => {},
+      change: () => {
+        this.link = this.client!.link;
+      },
+      closed: () => opts.onClosed?.(),
+    });
+    this.api = new WsSetupApi(this.client);
+  }
+
+  start(): void {
+    if (this.client) this.client.start();
+    else {
+      this.epoch++;
+      void this.refresh();
+    }
+  }
+
+  stop(): void {
+    this.client?.stop();
+  }
+
+  async refresh(): Promise<void> {
+    try {
+      const [s, f] = await Promise.all([this.api.state(), this.api.files()]);
+      this.state = s;
+      this.files = f;
+      this.error = null;
+    } catch (e) {
+      const err = asSetupError(e);
+      // A daemon older than Setup does not know its methods.
+      this.error = err.code === 'unknown-method' ? 'this daemon does not offer Setup (it is older than this page).' : err.message;
+    }
+  }
+
+  schema(kind: 'printer' | 'board'): Promise<Schema> {
+    let p = this.schemas.get(kind);
+    if (!p) {
+      p = this.api.schema(kind);
+      p.catch(() => this.schemas.delete(kind));
+      this.schemas.set(kind, p);
+    }
+    return p;
+  }
+
+  info(id: FileId): FileInfo | null {
+    return this.files.find((f) => f.id === id) ?? null;
+  }
+
+  seed(id: FileId, text: string): void {
+    this.seeds.set(id, text);
+  }
+
+  /** The seed for a file's editor, once. */
+  takeSeed(id: FileId): string | undefined {
+    const s = this.seeds.get(id);
+    this.seeds.delete(id);
+    return s;
+  }
+}

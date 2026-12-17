@@ -1,0 +1,4718 @@
+{
+  "kind": "printer",
+  "nodes": [
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "1"
+          ],
+          "help": "The format version: 1",
+          "many": false,
+          "name": "version",
+          "repeat": "single",
+          "required": true,
+          "type": "u32"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#format-1",
+      "example": "format-version 1",
+      "help": "Version of the config format. Required, the first line of the top-level file.",
+      "name": "format-version",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "File name relative to this file, then each --include-dir, then a release package's configs/ (no absolute path)",
+          "many": false,
+          "name": "file",
+          "repeat": "single",
+          "required": true,
+          "type": "path"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#board-and-include-search",
+      "example": "include \"printers/ender3-skr-mini-eddy.kdl\"",
+      "help": "Another config file this one builds on: its nodes come first, this file's merge into them. Before every node but `format-version`; repeatable.",
+      "name": "include",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "list",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The node type to remove (`stepper`, `probe-offset`, `jumper`, ...)",
+          "many": false,
+          "name": "type",
+          "repeat": "single",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "help": "Its name, for a named or keyed node; left out otherwise (for a list, removes the whole set)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#board-and-include-search",
+      "example": "remove stepper \"z3\"",
+      "help": "Removes a node an earlier layer (an include, or this file above) defined. Allowed at the top level and inside any block (`axis \"z\" { remove probe-offset }`).",
+      "name": "remove",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "list",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#the-machine-node",
+      "example": "machine {\n    faulted-release-timeout 600\n    idle-timeout 1800\n}",
+      "help": "Machine-level settings: timeouts, thread priority and the API password. Optional.",
+      "name": "machine",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 600.0,
+          "enum": [
+            "off"
+          ],
+          "help": "Release every driver after the machine has been Faulted this long; \"off\" keeps them enabled",
+          "many": false,
+          "name": "faulted-release-timeout",
+          "range": [
+            1.0,
+            86400.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64|enum",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "default": "off",
+          "enum": [
+            "off"
+          ],
+          "help": "Release the motors and turn heaters and free fans off once nothing has acted on the machine this long; \"off\": never",
+          "many": false,
+          "name": "idle-timeout",
+          "range": [
+            1.0,
+            86400.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64|enum",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "default": true,
+          "help": "Relay threads ask for SCHED_FIFO (never in the simulator; --no-rt also turns it off)",
+          "many": false,
+          "name": "realtime-priority",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "default": "kiseki",
+          "help": "Password of the daemon's TCP port; #false: no password, API tokens only. Not empty, no space at either end, not 64 hex characters",
+          "many": false,
+          "name": "password",
+          "repeat": "single",
+          "required": false,
+          "type": "string|bool"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Name references use, `<device>:<resource>` (`main:X`)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [
+        "link",
+        "jumper",
+        "bridge",
+        "bootloader",
+        "firmware"
+      ],
+      "doc": "config.md#devices-and-links",
+      "example": "device \"main\" board=\"btt-skr-mini-e3-v3.0\" {\n    link \"usb\" id=\"q0eysk1s87ex\"\n}",
+      "help": "One board the host talks to: its board file and how it is connected.",
+      "name": "device",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "Board file id, the stem of `<id>.board.kdl` (a bare id, no `/`)",
+          "kind": "board",
+          "many": false,
+          "name": "board",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "Overrides the board file's total flash size",
+          "many": false,
+          "name": "flash-kib",
+          "range": [
+            1.0,
+            null
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32",
+          "unit": "KiB"
+        },
+        {
+          "count": 1,
+          "default": 5.0,
+          "enum": [
+            "off"
+          ],
+          "help": "Without a host message this long the device stops motion and releases every driver; \"off\": never",
+          "many": false,
+          "name": "host-loss-timeout",
+          "range": [
+            1.0,
+            86400.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64|enum",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "default": false,
+          "help": "Accept an image built without the independent watchdog",
+          "many": false,
+          "name": "heat-without-watchdog",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "help": "How far a merged step segment may deviate from the ideal trajectory; 0: exact merging only (default 0.25 on CAN, 0.1 on USB/UART)",
+          "many": false,
+          "name": "merge-tolerance",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "µstep"
+        },
+        {
+          "count": 1,
+          "default": 350,
+          "help": "Largest clock-model uncertainty to start a move; raise it for a noisy link",
+          "many": false,
+          "name": "max-clock-uncertainty-us",
+          "range": [
+            50.0,
+            5000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32",
+          "unit": "µs"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The board's link name (\"usb\", \"can\", a UART link)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#devices-and-links",
+      "example": "link \"usb\" id=\"q0eysk1s87ex\"",
+      "help": "How the host reaches the device: USB by device id, a serial path, CAN by device id, or simulated.",
+      "name": "link",
+      "open": false,
+      "parent": "device",
+      "props": [
+        {
+          "count": 1,
+          "help": "Device id: finds the USB device, names a CAN device, and is checked at bring-up (baked into the image)",
+          "many": false,
+          "name": "id",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "help": "Any serial path (USB or UART), e.g. /dev/serial/by-id/...; `id=` then checks the device",
+          "many": false,
+          "name": "path",
+          "repeat": "single",
+          "required": false,
+          "type": "path"
+        },
+        {
+          "count": 1,
+          "help": "CAN interface on the host (`can0`); required with `link \"can\"`",
+          "many": false,
+          "name": "interface",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "enum": [
+            "chip"
+          ],
+          "help": "\"chip\": `id=` is `<prefix>-xxxx`, xxxx the board's Katapult CAN UUID digits, so identical boards share one image",
+          "many": false,
+          "name": "id-suffix",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "help": "The id before a rename: a device found under it is reported as running old firmware (needs `id=`)",
+          "many": false,
+          "name": "previous-id",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "help": "CAN bit rate of the device's link (a firmware build option)",
+          "many": false,
+          "name": "bitrate",
+          "repeat": "single",
+          "required": false,
+          "type": "u32",
+          "unit": "bit/s"
+        },
+        {
+          "count": 1,
+          "help": "UART link only: the serial rate, 57600..12000000, default 250000 (a firmware build option)",
+          "many": false,
+          "name": "baud",
+          "repeat": "single",
+          "required": false,
+          "type": "u32",
+          "unit": "baud"
+        },
+        {
+          "count": 1,
+          "help": "Refused: CAN node ids are assigned by discovery; name the device by `id=`",
+          "many": false,
+          "name": "node-id",
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": false,
+          "help": "A simulated device (reports `id=` or the device name)",
+          "many": false,
+          "name": "sim",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The board's jumper name (`X-DIAG`)",
+          "many": false,
+          "name": "jumper",
+          "repeat": "single",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "enum": [
+            "on",
+            "off"
+          ],
+          "help": "on: fitted, off: not fitted (or write `fitted=` instead)",
+          "many": false,
+          "name": "state",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#devices-and-links",
+      "example": "jumper \"X-DIAG\" off",
+      "help": "The state of one of the board's jumpers: `on` (fitted) or `off`. A DIAG jumper on a sensorless-homing path must be stated `on`.",
+      "name": "jumper",
+      "open": false,
+      "parent": "device",
+      "props": [
+        {
+          "count": 1,
+          "help": "The same as the state argument: #true is on, #false off (not both)",
+          "many": false,
+          "name": "fitted",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The board's CAN link to bridge (\"can\")",
+          "many": false,
+          "name": "link",
+          "repeat": "single",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#devices-and-links",
+      "example": "bridge \"can\" interface=\"can0\"",
+      "help": "The image forwards a board CAN link to the host as a gs_usb interface on this device's USB. At most one; STM32H723 and STM32H750 only.",
+      "name": "bridge",
+      "open": false,
+      "parent": "device",
+      "props": [
+        {
+          "count": 1,
+          "help": "The host's name of the bridged bus (1 to 15 characters, no `/`, `:` or space); CAN devices whose link names it go through it",
+          "many": false,
+          "name": "interface",
+          "repeat": "single",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "help": "Refused: the OS sets the bridge's bit rate",
+          "many": false,
+          "name": "bitrate",
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Bootloader kind (\"katapult\", \"sd-card\"), or \"none\" (then no offset)",
+          "many": false,
+          "name": "kind",
+          "repeat": "single",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#devices-and-links",
+      "example": "bootloader \"katapult\" offset=0x2000",
+      "help": "Overrides the board file's bootloader: the image is built for it.",
+      "name": "bootloader",
+      "open": false,
+      "parent": "device",
+      "props": [
+        {
+          "count": 1,
+          "help": "Flash offset of the image after the bootloader, e.g. 0x2000; required unless \"none\"",
+          "many": false,
+          "name": "offset",
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#device-ids-previous-id-and-the-firmware-node",
+      "example": "firmware {\n    step-output \"burst\"\n    hardware-pwm #true\n}",
+      "help": "Image properties nothing else in the config says, for `cargo fw`; each optional, once. The host ignores it at run time.",
+      "name": "firmware",
+      "open": false,
+      "parent": "device",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "The independent watchdog (on in every image by default)",
+          "many": false,
+          "name": "watchdog",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "help": "Motion tick code in RAM (default: the board file's, then on for STM32G0, off for H7)",
+          "many": false,
+          "name": "tick-in-ram",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "default": "burst",
+          "enum": [
+            "burst",
+            "precise-interrupt",
+            "precise-dma",
+            "precise-ring"
+          ],
+          "help": "How steps are put out; the precise outputs are chip-specific (precise-interrupt: STM32G0; precise-ring: G0 and H7; precise-dma: H7)",
+          "many": false,
+          "name": "step-output",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "help": "Status LED pin (default: the board's `led`; or to free SWD)",
+          "many": false,
+          "name": "status-pin",
+          "repeat": "single",
+          "required": false,
+          "type": "pin"
+        },
+        {
+          "count": 1,
+          "help": "Header pins as host toggle pins 0, 1, ... (`\"IO.1\" \"EXP1.3\"`)",
+          "many": true,
+          "name": "spare-pins",
+          "repeat": "single",
+          "required": false,
+          "type": "pin"
+        },
+        {
+          "count": 1,
+          "help": "Board motors kept inert besides those no stepper uses (always inert)",
+          "many": true,
+          "name": "unused-motors",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "default": true,
+          "help": "Hardware PWM where a pwm-output names a timer channel; #false: all software",
+          "many": false,
+          "name": "hardware-pwm",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "help": "defmt logging over RTT (default: off with 128 KiB or less of flash after the bootloader, on above)",
+          "many": false,
+          "name": "log",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "help": "Board mode only (an error in a printer config, whose `driver` lines say it): socket modules, `\"M1=tmc2209\" \"M5=tmc2209@1\"`",
+          "many": true,
+          "name": "socket-modules",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "help": "Board mode only (a printer config's groups are its kinematics roles): groups of a precise-ring image, `\"M3+M4+M5\"`",
+          "many": true,
+          "name": "motor-groups",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "help": "State from boot of the comm pin of a socket with no module, `\"<socket>=<state>\"`: pull-up (default), pull-down, float, untouched, low, high",
+          "many": true,
+          "name": "comm-pin-idle",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "cartesian",
+            "corexy",
+            "test-warp",
+            "test-varying-x"
+          ],
+          "help": "\"cartesian\" (roles x, y, z) or \"corexy\" (a, b, z); the test- kinds exist only in test builds",
+          "many": false,
+          "name": "kind",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        }
+      ],
+      "children": [
+        "x",
+        "y",
+        "z",
+        "a",
+        "b",
+        "e"
+      ],
+      "doc": "config.md#kinematics-and-steppers",
+      "example": "kinematics \"cartesian\" {\n    max-velocity 300\n    max-accel 3000\n    x \"stepper-x\"\n    y \"stepper-y\"\n    z \"stepper-z\"\n    e \"extruder\"\n}",
+      "help": "The machine's kinematics, its toolhead limits, and which steppers drive each role. Required.",
+      "name": "kinematics",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "Toolhead velocity limit",
+          "many": false,
+          "name": "max-velocity",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "help": "Toolhead acceleration limit",
+          "many": false,
+          "name": "max-accel",
+          "range": [
+            0.0,
+            10000000.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm/s^2"
+        },
+        {
+          "count": 1,
+          "default": 5.0,
+          "help": "Speed of a 90° corner at max-accel; 0 stops at corners",
+          "many": false,
+          "name": "square-corner-velocity",
+          "range": [
+            0.0,
+            1000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The stepper names (several run in parallel)",
+          "kind": "stepper",
+          "many": true,
+          "name": "stepper",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#kinematics-and-steppers",
+      "example": "x \"stepper-x\"",
+      "help": "Cartesian role X: the steppers moving X. Two or more form a motor group.",
+      "name": "x",
+      "open": false,
+      "parent": "kinematics",
+      "props": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "#false: several steppers run as independent motors, not a motor group (not on a role of one)",
+          "many": false,
+          "name": "group",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The stepper names (several run in parallel)",
+          "kind": "stepper",
+          "many": true,
+          "name": "stepper",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#kinematics-and-steppers",
+      "example": "y \"stepper-y\"",
+      "help": "Cartesian role Y: the steppers moving Y. Two or more form a motor group.",
+      "name": "y",
+      "open": false,
+      "parent": "kinematics",
+      "props": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "#false: several steppers run as independent motors, not a motor group (not on a role of one)",
+          "many": false,
+          "name": "group",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The stepper names (several run in parallel, `z \"z-left\" \"z-right\"`)",
+          "kind": "stepper",
+          "many": true,
+          "name": "stepper",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#kinematics-and-steppers",
+      "example": "z \"stepper-z\"",
+      "help": "Role Z (cartesian and CoreXY): the steppers moving Z. Two or more form a motor group.",
+      "name": "z",
+      "open": false,
+      "parent": "kinematics",
+      "props": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "#false: several steppers run as independent motors, not a motor group (not on a role of one)",
+          "many": false,
+          "name": "group",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The stepper names (several run in parallel)",
+          "kind": "stepper",
+          "many": true,
+          "name": "stepper",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#kinematics-and-steppers",
+      "example": "a \"belt-a\"",
+      "help": "CoreXY role A (a = x + y, mm of belt): the steppers of belt A.",
+      "name": "a",
+      "open": false,
+      "parent": "kinematics",
+      "props": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "#false: several steppers run as independent motors, not a motor group (not on a role of one)",
+          "many": false,
+          "name": "group",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The stepper names (several run in parallel)",
+          "kind": "stepper",
+          "many": true,
+          "name": "stepper",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#kinematics-and-steppers",
+      "example": "b \"belt-b\"",
+      "help": "CoreXY role B (b = x - y, mm of belt): the steppers of belt B.",
+      "name": "b",
+      "open": false,
+      "parent": "kinematics",
+      "props": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "#false: several steppers run as independent motors, not a motor group (not on a role of one)",
+          "many": false,
+          "name": "group",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The extruder stepper names (two in parallel share one stream)",
+          "kind": "stepper",
+          "many": true,
+          "name": "stepper",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#kinematics-and-steppers",
+      "example": "e \"extruder\"",
+      "help": "The extruder role (optional): its stepper; the `extruder` node holds its limits.",
+      "name": "e",
+      "open": false,
+      "parent": "kinematics",
+      "props": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "#false: several steppers run as independent motors (a dual-motor extruder with different gearing)",
+          "many": false,
+          "name": "group",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Name the kinematics roles refer to (axes take the letters: `stepper-x`)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [
+        "driver"
+      ],
+      "doc": "config.md#kinematics-and-steppers",
+      "example": "stepper \"stepper-x\" motor=\"main:X\" {\n    rotation-distance 40\n    microsteps 16\n    run-current 0.58\n}",
+      "help": "One motor: the board stepper socket it is on, its travel per rotation and its driver settings.",
+      "name": "stepper",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The board motor port, `<device>:<motor>` (`main:X`)",
+          "kind": "stepper",
+          "many": false,
+          "name": "motor",
+          "repeat": "single",
+          "required": true,
+          "type": "socket"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "Travel per motor rotation (40 for a GT2 belt on a 20-tooth pulley)",
+          "many": false,
+          "name": "rotation-distance",
+          "range": [
+            0.001,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 200,
+          "help": "Full steps per motor rotation (200 for a 1.8° motor)",
+          "many": false,
+          "name": "full-steps-per-rotation",
+          "range": [
+            1.0,
+            100000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 16,
+          "help": "Microsteps per full step: a power of 2 up to 256",
+          "many": false,
+          "name": "microsteps",
+          "range": [
+            1.0,
+            256.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": false,
+          "help": "Reverse the motor's direction (host side)",
+          "many": false,
+          "name": "invert-direction",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "help": "RMS current while moving; required on a TMC with a register interface; at most max-current and the chip's full scale",
+          "many": false,
+          "name": "run-current",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "A"
+        },
+        {
+          "count": 1,
+          "default": 0.5,
+          "help": "Hold current as a fraction of run-current",
+          "many": false,
+          "name": "hold-fraction",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "The motor's rating: run-current must not exceed it",
+          "many": false,
+          "name": "max-current",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "A"
+        },
+        {
+          "count": 1,
+          "default": "stealthchop",
+          "enum": [
+            "stealthchop",
+            "spreadcycle"
+          ],
+          "help": "TMC chopper mode",
+          "many": false,
+          "name": "driver-mode",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "default": true,
+          "help": "TMC microstep interpolation",
+          "many": false,
+          "name": "interpolate",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "help": "Limit of the motor's own travel (a CoreXY belt moves up to √2 x the toolhead)",
+          "many": false,
+          "name": "max-accel",
+          "range": [
+            0.0,
+            10000000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s^2"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "tmc2209",
+            "tmc5160",
+            "plain"
+          ],
+          "help": "The module kind; left out only in `driver bus=\"<spi-bus>\"` for a soldered TMC5160",
+          "many": false,
+          "name": "kind",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#kinematics-and-steppers",
+      "example": "driver \"tmc2209\" sense-ohm=0.11",
+      "help": "The driver module plugged into a board socket (`tmc2209`, `tmc5160`, `plain`), or `driver bus=` for a soldered TMC5160's SPI bus.",
+      "name": "driver",
+      "open": false,
+      "parent": "stepper",
+      "props": [
+        {
+          "count": 1,
+          "help": "The module's sense resistor; required for tmc2209 and tmc5160",
+          "many": false,
+          "name": "sense-ohm",
+          "range": [
+            0.01,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "ohm"
+        },
+        {
+          "count": 1,
+          "default": 0,
+          "help": "TMC2209 UART address (its MS1/MS2 pins; 0 with the socket's MS jumpers open)",
+          "many": false,
+          "name": "address",
+          "range": [
+            0.0,
+            3.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "help": "The declared spi-bus of a TMC5160 (module or soldered)",
+          "kind": "spi-bus",
+          "many": false,
+          "name": "bus",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [
+        "retraction"
+      ],
+      "doc": "config.md#extruder",
+      "example": "extruder {\n    max-velocity 50\n    max-accel 5000\n    pressure-advance 0.04\n    nozzle-diameter 0.4\n}",
+      "help": "The extruder's limits, filament, pressure advance and firmware retraction; its stepper is role `e` in kinematics. Optional.",
+      "name": "extruder",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 50.0,
+          "help": "Filament speed limit in moves with X/Y/Z",
+          "many": false,
+          "name": "max-velocity",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": 5000.0,
+          "help": "Filament acceleration limit in moves with X/Y/Z",
+          "many": false,
+          "name": "max-accel",
+          "range": [
+            0.0,
+            10000000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s^2"
+        },
+        {
+          "count": 1,
+          "help": "Limit of retract, unretract and priming moves (default max-velocity)",
+          "many": false,
+          "name": "max-extrude-only-velocity",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "help": "Acceleration of extrude-only moves (default max-accel)",
+          "many": false,
+          "name": "max-extrude-only-accel",
+          "range": [
+            0.0,
+            10000000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s^2"
+        },
+        {
+          "count": 1,
+          "default": 1.0,
+          "help": "Filament speed step allowed at a junction",
+          "many": false,
+          "name": "instantaneous-velocity",
+          "range": [
+            0.0,
+            1000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "mm of filament ahead per mm/s of filament speed; 0: off",
+          "many": false,
+          "name": "pressure-advance",
+          "range": [
+            0.0,
+            2.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "default": 0.04,
+          "help": "Averaging window of pressure advance",
+          "many": false,
+          "name": "pressure-advance-smooth-time",
+          "range": [
+            0.005,
+            0.2
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "default": 1.75,
+          "help": "Filament diameter",
+          "many": false,
+          "name": "filament-diameter",
+          "range": [
+            0.01,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0.4,
+          "help": "Nozzle diameter",
+          "many": false,
+          "name": "nozzle-diameter",
+          "range": [
+            0.01,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "A move extruding more per mm of path is refused (default 4 x nozzle-diameter^2)",
+          "many": false,
+          "name": "max-extrude-cross-section",
+          "range": [
+            0.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm^2"
+        },
+        {
+          "count": 1,
+          "default": false,
+          "help": "Bypass the cold-extrusion guard (filament unloaded only)",
+          "many": false,
+          "name": "allow-cold-extrusion",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "help": "The heater melting its filament (default: the one named `hotend`)",
+          "kind": "heater",
+          "many": false,
+          "name": "heater",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        },
+        {
+          "count": 1,
+          "help": "E moves are refused below this (default: the heater's min-extrude-temp, else 170)",
+          "many": false,
+          "name": "min-extrude-temp",
+          "range": [
+            0.0,
+            500.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#firmware-retraction",
+      "example": "retraction {\n    length 0.8\n    speed 35\n}",
+      "help": "Firmware retraction: how G10 retracts and G11 unretracts. Without it G10/G11 stop the job.",
+      "name": "retraction",
+      "open": false,
+      "parent": "extruder",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "Filament retracted, above 0",
+          "many": false,
+          "name": "length",
+          "range": [
+            0.0,
+            50.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Retraction speed, above 0, at most max-extrude-only-velocity",
+          "many": false,
+          "name": "speed",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "help": "Unretraction speed (default: speed), at most max-extrude-only-velocity",
+          "many": false,
+          "name": "unretract-speed",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "Filament pushed on top of length at unretraction",
+          "many": false,
+          "name": "unretract-extra-length",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "Z lift after retracting (0: no hop); needs Z homed",
+          "many": false,
+          "name": "z-hop",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "x",
+            "y",
+            "z"
+          ],
+          "help": "The axis: x, y or z",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        }
+      ],
+      "children": [
+        "endstop",
+        "homing",
+        "probe-offset",
+        "input-shaper"
+      ],
+      "doc": "config.md#axes-endstops-and-homing",
+      "example": "axis \"x\" {\n    position-min 0\n    position-max 220\n    endstop \"main:X-STOP\" trigger=\"low\" pull=\"up\"\n    homing {\n        direction \"min\"\n        speed 50\n    }\n}",
+      "help": "One toolhead axis (x, y or z): its limits, endstop and homing.",
+      "name": "axis",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "Lower soft limit",
+          "many": false,
+          "name": "position-min",
+          "range": [
+            -100000.0,
+            100000.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Upper soft limit",
+          "many": false,
+          "name": "position-max",
+          "range": [
+            -100000.0,
+            100000.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Per-axis velocity limit (default: the kinematics')",
+          "many": false,
+          "name": "max-velocity",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "help": "Per-axis acceleration limit (default: the kinematics')",
+          "many": false,
+          "name": "max-accel",
+          "range": [
+            0.0,
+            10000000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s^2"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Switch form: the input, `<device>:<input or header pin>` (`main:X-STOP`, `tool:Probe.1`, `main:@PC14`)",
+          "many": false,
+          "name": "input",
+          "repeat": "single",
+          "required": false,
+          "type": "pin"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#axes-endstops-and-homing",
+      "example": "endstop \"main:X-STOP\" trigger=\"low\" pull=\"up\"",
+      "help": "What the axis homes against: a switch input (`\"main:X-STOP\" trigger=`), a stepper's StallGuard (`stall= threshold=`) or, on Z, an eddy probe (`eddy-probe=`). One per axis.",
+      "name": "endstop",
+      "open": false,
+      "parent": "axis",
+      "props": [
+        {
+          "count": 1,
+          "enum": [
+            "low",
+            "high"
+          ],
+          "help": "Switch form, required: the level when triggered",
+          "many": false,
+          "name": "trigger",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "enum": [
+            "up",
+            "down",
+            "none"
+          ],
+          "help": "Switch form: overrides the board's MCU pull for the pin",
+          "many": false,
+          "name": "pull",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "Switch form: how long the input must read triggered",
+          "many": false,
+          "name": "min-duration-us",
+          "range": [
+            0.0,
+            100000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "µs"
+        },
+        {
+          "count": 1,
+          "help": "Sensorless form: the stepper whose TMC2209 DIAG output stops the axis",
+          "kind": "stepper",
+          "many": false,
+          "name": "stall",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        },
+        {
+          "count": 1,
+          "help": "Sensorless form, required: SGTHRS (higher = more sensitive), tuned with STALLGUARD_TUNE",
+          "many": false,
+          "name": "threshold",
+          "range": [
+            1.0,
+            255.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "help": "Sensorless form: run current of the axis motors while homing (tune threshold at it)",
+          "many": false,
+          "name": "current",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "A"
+        },
+        {
+          "count": 1,
+          "help": "Probe form, Z only: home against this eddy probe",
+          "kind": "eddy-probe",
+          "many": false,
+          "name": "eddy-probe",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#axes-endstops-and-homing",
+      "example": "homing {\n    direction \"min\"\n    speed 50\n    second-speed 10\n    retract 5\n}",
+      "help": "How the axis homes: which end its endstop is at and the approach speeds. Needs an endstop.",
+      "name": "homing",
+      "open": false,
+      "parent": "axis",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "enum": [
+            "min",
+            "max"
+          ],
+          "help": "Which end the endstop is at",
+          "many": false,
+          "name": "direction",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "help": "Axis position at the endstop (default: that end)",
+          "many": false,
+          "name": "position",
+          "range": [
+            -100000.0,
+            100000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "First approach speed",
+          "many": false,
+          "name": "speed",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "help": "Slow second approach (default speed / 5)",
+          "many": false,
+          "name": "second-speed",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": true,
+          "help": "#false: single approach, the fast trigger is the reference",
+          "many": false,
+          "name": "second-approach",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "default": 5.0,
+          "help": "Back-off after a trigger (back-offs are 2 x this)",
+          "many": false,
+          "name": "retract",
+          "range": [
+            0.0,
+            1000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Homing acceleration (default: the axis limit)",
+          "many": false,
+          "name": "accel",
+          "range": [
+            0.0,
+            10000000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s^2"
+        },
+        {
+          "count": 2,
+          "help": "Z only: the X Y position to home Z at (needs X/Y homed)",
+          "many": false,
+          "name": "xy-position",
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#axes-endstops-and-homing",
+      "example": "probe-offset x=-38 y=-8",
+      "help": "Z only: the switch probe's X/Y position minus the nozzle's, for probing at a point.",
+      "name": "probe-offset",
+      "open": false,
+      "parent": "axis",
+      "props": [
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "Probe X minus nozzle X",
+          "many": false,
+          "name": "x",
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "Probe Y minus nozzle Y",
+          "many": false,
+          "name": "y",
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "zv",
+            "mzv",
+            "zvd"
+          ],
+          "help": "Shaper type",
+          "many": false,
+          "name": "type",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#input-shaping",
+      "example": "input-shaper \"mzv\" frequency=40",
+      "help": "Input shaping on the X or Y toolhead axis, cancelling one resonance (on CoreXY both belts get both shapers).",
+      "name": "input-shaper",
+      "open": false,
+      "parent": "axis",
+      "props": [
+        {
+          "count": 1,
+          "help": "The resonance to cancel (ringing tower or accelerometer)",
+          "many": false,
+          "name": "frequency",
+          "range": [
+            5.0,
+            500.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "Hz"
+        },
+        {
+          "count": 1,
+          "default": 0.1,
+          "help": "Damping ratio of that resonance",
+          "many": false,
+          "name": "damping",
+          "range": [
+            0.0,
+            0.5
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Its name (`bed`, `hotend` and `chamber` also set the kind; M104/M109 address `hotend`)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [
+        "sensor-type",
+        "control",
+        "runaway"
+      ],
+      "doc": "config.md#heaters-and-fans",
+      "example": "heater \"hotend\" output=\"main:HE0\" sensor=\"main:TH0\" {\n    kind \"hotend\"\n    sensor-type \"epcos-b57560g104f\"\n    max-temp 285\n    max-target 270\n    min-extrude-temp 170\n    control \"bang-bang\" { hysteresis 2; }\n}",
+      "help": "A heater: a board heater output with its thermistor, the limits the device enforces and how the host controls it.",
+      "name": "heater",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The board `heater` it switches, `<device>:<heater>`",
+          "kind": "heater",
+          "many": false,
+          "name": "output",
+          "repeat": "single",
+          "required": true,
+          "type": "socket"
+        },
+        {
+          "count": 1,
+          "help": "The board `thermistor` on the same device, `<device>:<thermistor>`",
+          "kind": "thermistor",
+          "many": false,
+          "name": "sensor",
+          "repeat": "single",
+          "required": true,
+          "type": "socket"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "enum": [
+            "bed",
+            "hotend",
+            "chamber",
+            "other"
+          ],
+          "help": "What it heats: `hotend` takes the hotend's safety defaults, the others the bed's. Default from the name, else `other`",
+          "many": false,
+          "name": "kind",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "default": 0,
+          "help": "Colder reads as an open sensor",
+          "many": false,
+          "name": "min-temp",
+          "range": [
+            -100.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "Hard limit: the device shuts the heater down at it. At least 10 °C above `min-temp`",
+          "many": false,
+          "name": "max-temp",
+          "range": [
+            30.0,
+            500.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "Highest target the host accepts, strictly below `max-temp` (5 to 10 °C below it)",
+          "many": false,
+          "name": "max-target",
+          "range": [
+            0.0,
+            500.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "default": 1.0,
+          "help": "Duty cap, above 0 up to 1 (0 is refused: remove the node instead)",
+          "many": false,
+          "name": "max-power",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "default": 100,
+          "help": "Time-proportioning period (an SSR on mains: 1000)",
+          "many": false,
+          "name": "pwm-period-ms",
+          "range": [
+            10.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "ms"
+        },
+        {
+          "count": 1,
+          "help": "Cold-extrusion minimum of an extruder using this heater (the extruder's own wins)",
+          "many": false,
+          "name": "min-extrude-temp",
+          "range": [
+            0.0,
+            500.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "epcos-b57560g104f",
+            "semitec-104nt-4-r025h42g",
+            "semitec-104nt-4-r025h43g",
+            "ntc-100k-3950",
+            "pt1000",
+            "beta",
+            "steinhart-hart",
+            "points"
+          ],
+          "help": "A built-in curve, or `beta` (r25=, beta=), `steinhart-hart` (a=, b=, c=), `points` (three `point` children)",
+          "many": false,
+          "name": "type",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        }
+      ],
+      "children": [],
+      "doc": "thermal.md#sensor-models",
+      "example": "sensor-type \"epcos-b57560g104f\"",
+      "help": "The thermistor's curve: a built-in part, or \"beta\", \"steinhart-hart\" or \"points\" with your own numbers.",
+      "name": "sensor-type",
+      "open": false,
+      "parent": "heater",
+      "props": [
+        {
+          "count": 1,
+          "help": "`beta` only: resistance at 25 °C, above 0",
+          "many": false,
+          "name": "r25",
+          "range": [
+            0.0,
+            null
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "ohm"
+        },
+        {
+          "count": 1,
+          "help": "`beta` only: the beta coefficient, above 0",
+          "many": false,
+          "name": "beta",
+          "range": [
+            0.0,
+            null
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "K"
+        },
+        {
+          "count": 1,
+          "help": "`steinhart-hart` only: coefficient a, above 0",
+          "many": false,
+          "name": "a",
+          "range": [
+            0.0,
+            null
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "`steinhart-hart` only: coefficient b, above 0",
+          "many": false,
+          "name": "b",
+          "range": [
+            0.0,
+            null
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "`steinhart-hart` only: coefficient c (a negative c turns over and is refused where it does)",
+          "many": false,
+          "name": "c",
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        }
+      ],
+      "repeat": "single",
+      "required": true,
+      "values": [
+        {
+          "count": 2,
+          "help": "`points` only, exactly three: temperature (°C) and resistance (Ω), spread over the range you use",
+          "many": false,
+          "name": "point",
+          "repeat": "list",
+          "required": false,
+          "type": "f64"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "bang-bang",
+            "model"
+          ],
+          "help": "`bang-bang`: full power below target - hysteresis, off above target + hysteresis; `model`: model-based control from `calibrate <heater> <°C>`",
+          "many": false,
+          "name": "kind",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        }
+      ],
+      "children": [],
+      "doc": "thermal.md#controllers",
+      "example": "control \"bang-bang\" { hysteresis 2; }",
+      "help": "How the host drives the heater: \"bang-bang\" (the default) or \"model\" with the calibration's result.",
+      "name": "control",
+      "open": false,
+      "parent": "heater",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 2.0,
+          "help": "`bang-bang`: the band around the target",
+          "many": false,
+          "name": "hysteresis",
+          "range": [
+            0.1,
+            20.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "`bang-bang`: predictive switch-off. Default 5 s for a hotend, 0 for the other kinds",
+          "many": false,
+          "name": "lead",
+          "range": [
+            0.0,
+            120.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "help": "`model`, required: the rise above ambient at full power (from calibration)",
+          "many": false,
+          "name": "gain",
+          "range": [
+            1.0,
+            5000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "`model`, required: the heater's time constant (from calibration)",
+          "many": false,
+          "name": "time-constant",
+          "range": [
+            1.0,
+            100000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "help": "`model`, required: the sensor's lag (from calibration)",
+          "many": false,
+          "name": "dead-time",
+          "range": [
+            0.0,
+            600.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "`model`: extra heat loss with `fan` at full speed, as a fraction of the still-air loss",
+          "many": false,
+          "name": "fan-loss",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "`model`: the fan whose speed the model compensates (it must exist)",
+          "kind": "fan",
+          "many": false,
+          "name": "fan",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        },
+        {
+          "count": 1,
+          "help": "`model`: closed-loop response time. Default max(time-constant / 20, 3 x dead-time)",
+          "many": false,
+          "name": "response",
+          "range": [
+            1.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "default": 22.0,
+          "help": "`model`: the ambient temperature the model assumes",
+          "many": false,
+          "name": "ambient",
+          "range": [
+            -20.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#heaters-and-fans",
+      "example": "runaway { heating-window 60; heating-rise 1; }",
+      "help": "Runaway rule settings, all optional; defaults are the hotend's for kind `hotend`, the bed's for every other kind. A value outside its range is refused.",
+      "name": "runaway",
+      "open": false,
+      "parent": "heater",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "Host \"not heating\" rule: the window the rise must happen in. Default 20 (bed 60)",
+          "many": false,
+          "name": "heating-window",
+          "range": [
+            12.5,
+            600.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "help": "The rise \"not heating\" needs per window. Default 2",
+          "many": false,
+          "name": "heating-rise",
+          "range": [
+            0.5,
+            50.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "How far below a reached target \"temperature lost\" starts counting. Default 15 (bed 10)",
+          "many": false,
+          "name": "hold-band",
+          "range": [
+            2.0,
+            30.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "How long below the band before \"temperature lost\" fires. Default 30 (bed 60)",
+          "many": false,
+          "name": "hold-time",
+          "range": [
+            5.0,
+            600.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "help": "The rise with the heater off that the \"stuck on\" rules fault on. Default 10",
+          "many": false,
+          "name": "stuck-rise",
+          "range": [
+            10.0,
+            50.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "Time after switching off before the \"stuck on\" rules run, also their rate window. Default 20 (bed 60)",
+          "many": false,
+          "name": "stuck-grace",
+          "range": [
+            10.0,
+            300.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "help": "The hottest the surroundings make the heater while off; at most max-temp - stuck-rise. Default 75",
+          "many": false,
+          "name": "passive-ceiling",
+          "range": [
+            60.0,
+            500.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "The device's own runaway window. Default 30 (bed 90)",
+          "many": false,
+          "name": "device-window",
+          "range": [
+            12.5,
+            120.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "help": "The rise the device's runaway rule needs per window. Default 2",
+          "many": false,
+          "name": "device-rise",
+          "range": [
+            0.5,
+            12.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "The largest change between two 250 ms reports before it is a sensor fault. Default 20",
+          "many": false,
+          "name": "jump",
+          "range": [
+            5.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "How long a bit-identical reading with the heater on is a frozen ADC; cannot be off. Default 60",
+          "many": false,
+          "name": "stuck-time",
+          "range": [
+            10.0,
+            600.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Its name",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [
+        "sensor-type"
+      ],
+      "doc": "thermal.md#temperature-sensors-without-a-heater-temperature-sensor",
+      "example": "temperature-sensor \"chamber\" sensor=\"main:THB\" {\n    sensor-type \"ntc-100k-3950\"\n}",
+      "help": "A board thermistor without a heater (a chamber, a coil, a drive bay): read and shown, and usable by a `cool` fan.",
+      "name": "temperature-sensor",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The board `thermistor`, `<device>:<thermistor>`",
+          "kind": "thermistor",
+          "many": false,
+          "name": "sensor",
+          "repeat": "single",
+          "required": true,
+          "type": "socket"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": -20,
+          "help": "Lowest plausible reading (outside: a warning, never a fault)",
+          "many": false,
+          "name": "min-temp",
+          "range": [
+            -100.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "default": 150,
+          "help": "Highest plausible reading, at least 10 °C above `min-temp` (outside: a warning, never a fault)",
+          "many": false,
+          "name": "max-temp",
+          "range": [
+            30.0,
+            500.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "epcos-b57560g104f",
+            "semitec-104nt-4-r025h42g",
+            "semitec-104nt-4-r025h43g",
+            "ntc-100k-3950",
+            "pt1000",
+            "beta",
+            "steinhart-hart",
+            "points"
+          ],
+          "help": "A built-in curve, or `beta` (r25=, beta=), `steinhart-hart` (a=, b=, c=), `points` (three `point` children)",
+          "many": false,
+          "name": "type",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        }
+      ],
+      "children": [],
+      "doc": "thermal.md#sensor-models",
+      "example": "sensor-type \"ntc-100k-3950\"",
+      "help": "The thermistor's curve: a built-in part, or \"beta\", \"steinhart-hart\" or \"points\" with your own numbers.",
+      "name": "sensor-type",
+      "open": false,
+      "parent": "temperature-sensor",
+      "props": [
+        {
+          "count": 1,
+          "help": "`beta` only: resistance at 25 °C, above 0",
+          "many": false,
+          "name": "r25",
+          "range": [
+            0.0,
+            null
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "ohm"
+        },
+        {
+          "count": 1,
+          "help": "`beta` only: the beta coefficient, above 0",
+          "many": false,
+          "name": "beta",
+          "range": [
+            0.0,
+            null
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "K"
+        },
+        {
+          "count": 1,
+          "help": "`steinhart-hart` only: coefficient a, above 0",
+          "many": false,
+          "name": "a",
+          "range": [
+            0.0,
+            null
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "`steinhart-hart` only: coefficient b, above 0",
+          "many": false,
+          "name": "b",
+          "range": [
+            0.0,
+            null
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "`steinhart-hart` only: coefficient c (a negative c turns over and is refused where it does)",
+          "many": false,
+          "name": "c",
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        }
+      ],
+      "repeat": "single",
+      "required": true,
+      "values": [
+        {
+          "count": 2,
+          "help": "`points` only, exactly three: temperature (°C) and resistance (Ω), spread over the range you use",
+          "many": false,
+          "name": "point",
+          "repeat": "list",
+          "required": false,
+          "type": "f64"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Its name (`part` is the part-cooling fan M106 drives)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [
+        "with-motors",
+        "cool"
+      ],
+      "doc": "config.md#heaters-and-fans",
+      "example": "fan \"part\" output=\"main:FAN0\"",
+      "help": "A fan on a board PWM output: manual (M106), or bound by one of `heater`, `with-motors` or `cool`.",
+      "name": "fan",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The board `pwm-output`, `<device>:<output>` (index 0 to 3)",
+          "kind": "pwm-output",
+          "many": false,
+          "name": "output",
+          "repeat": "single",
+          "required": true,
+          "type": "socket"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 1.0,
+          "help": "Hard duty limit on every path, above 0 up to 1; every duty is a fraction of it",
+          "many": false,
+          "name": "max-power",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "Heater-linked: held at `on-duty` while this heater is at or above `on-above` (needs `on-above`)",
+          "kind": "heater",
+          "many": false,
+          "name": "heater",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        },
+        {
+          "count": 1,
+          "help": "Heater-linked: the heater temperature from which the fan runs (goes with `heater`)",
+          "many": false,
+          "name": "on-above",
+          "range": [
+            0.0,
+            500.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "default": 1.0,
+          "help": "Heater-linked: the duty held, above 0 up to 1 (goes with `heater`)",
+          "many": false,
+          "name": "on-duty",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "thermal.md#fans-that-follow-the-motors-with-motors",
+      "example": "with-motors { steppers \"x\" \"y\"; off-delay 30; }",
+      "help": "Motor-linked: the fan runs while any of the steppers is enabled and for `off-delay` after. Not settable by M106.",
+      "name": "with-motors",
+      "open": false,
+      "parent": "fan",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "The steppers it watches (default every stepper)",
+          "kind": "stepper",
+          "many": true,
+          "name": "steppers",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        },
+        {
+          "count": 1,
+          "default": 1.0,
+          "help": "Duty while a stepper is enabled",
+          "many": false,
+          "name": "duty",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "Duty otherwise",
+          "many": false,
+          "name": "idle-duty",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "default": 30,
+          "help": "How long it keeps `duty` after the last stepper is disabled",
+          "many": false,
+          "name": "off-delay",
+          "range": [
+            0.0,
+            3600.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The `temperature-sensor` (or heater) to keep cool",
+          "kind": "temperature-sensor",
+          "many": false,
+          "name": "sensor",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "thermal.md#fans-that-keep-a-sensor-cool-cool",
+      "example": "cool \"chamber\" { target 45; }",
+      "help": "Temperature-controlled: the fan keeps a sensor at or below `target`, rising from `min-duty` at `min-temp` to `max-duty` at `target`. Not settable by M106.",
+      "name": "cool",
+      "open": false,
+      "parent": "fan",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "The temperature to keep at or below: the fan runs at `max-duty` from there up",
+          "many": false,
+          "name": "target",
+          "range": [
+            -50.0,
+            300.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "help": "Off below it, `min-duty` from it; below `target`. Default target - 10",
+          "many": false,
+          "name": "min-temp",
+          "range": [
+            -50.0,
+            300.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "default": 0.2,
+          "help": "Duty at `min-temp`, at most `max-duty`",
+          "many": false,
+          "name": "min-duty",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "default": 1.0,
+          "help": "Duty at `target` and above, above 0",
+          "many": false,
+          "name": "max-duty",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "default": 2.0,
+          "help": "Stops below `min-temp` - hysteresis",
+          "many": false,
+          "name": "hysteresis",
+          "range": [
+            0.1,
+            50.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        },
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "Time at full duty when it starts",
+          "many": false,
+          "name": "kick",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "s"
+        },
+        {
+          "count": 1,
+          "default": 1.0,
+          "help": "Duty without a reading",
+          "many": false,
+          "name": "fault-duty",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "Optional, above `target`: a machine fault after 1 s at or above it",
+          "many": false,
+          "name": "max-temp",
+          "range": [
+            -50.0,
+            300.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "C"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Its name (SET_LED LED=<name>)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [],
+      "doc": "thermal.md#leds-on-pwm-outputs-led",
+      "example": "led \"case\" output=\"main:FAN2\" { default 0.5; }",
+      "help": "A single-colour LED (strip) on its own board PWM output, set with SET_LED. The board's status `led`s cannot be used.",
+      "name": "led",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The board `pwm-output`, `<device>:<output>` (index 0 to 3)",
+          "kind": "pwm-output",
+          "many": false,
+          "name": "output",
+          "repeat": "single",
+          "required": true,
+          "type": "socket"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 0.0,
+          "help": "Brightness set when the host connects",
+          "many": false,
+          "name": "default",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "default": 1.0,
+          "help": "Duty at brightness 1, above 0 up to 1",
+          "many": false,
+          "name": "max-power",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Its name (SET_LED LED=<name>)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [],
+      "doc": "thermal.md#addressable-leds-neopixel",
+      "example": "neopixel \"strip\" output=\"main:Neopixel1\" {\n    count 30\n}",
+      "help": "An addressable LED chain (WS2812B / SK6812) on a board `neopixel` pin with a timer, set with SET_LED.",
+      "name": "neopixel",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The board `neopixel`, `<device>:<neopixel>`; one chain per pin",
+          "kind": "neopixel",
+          "many": false,
+          "name": "output",
+          "repeat": "single",
+          "required": true,
+          "type": "socket"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "LEDs in the chain; the device's frame buffer must hold count x 3 (or 4) bytes",
+          "many": false,
+          "name": "count",
+          "range": [
+            1.0,
+            1024.0
+          ],
+          "repeat": "single",
+          "required": true,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": "GRB",
+          "enum": [
+            "GRB",
+            "RGB",
+            "GRBW",
+            "RGBW"
+          ],
+          "help": "The order the LEDs take their colour bytes; a W order has a white channel",
+          "many": false,
+          "name": "color-order",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "default": 1.0,
+          "help": "Every channel is scaled by it, above 0 up to 1",
+          "many": false,
+          "name": "max-brightness",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 4,
+          "help": "Colour at connect: red green blue [white], each 0..1 (white needs a W order). Default off",
+          "many": false,
+          "name": "default",
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Name an eddy-probe's `bus=` refers to",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#i2c-buses",
+      "example": "i2c-bus \"probe\" from=\"main:I2C1-BUS\" {\n    speed-khz 400\n    internal-pull-ups #false\n}",
+      "help": "An I2C bus the device's firmware opens (an eddy probe's): two pins, or a board bus by `from=`. One per device.",
+      "name": "i2c-bus",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "A board `i2c-bus` as `<device>:<bus>`: its wiring; not with `scl=`/`sda=`",
+          "kind": "i2c-bus",
+          "many": false,
+          "name": "from",
+          "repeat": "single",
+          "required": false,
+          "type": "socket"
+        },
+        {
+          "count": 1,
+          "help": "SCL pin as `<device>:<pin>`; with `sda=`, instead of `from=`",
+          "kind": "pin",
+          "many": false,
+          "name": "scl",
+          "repeat": "single",
+          "required": false,
+          "type": "socket"
+        },
+        {
+          "count": 1,
+          "help": "SDA pin as `<device>:<pin>`; with `scl=`, instead of `from=`",
+          "kind": "pin",
+          "many": false,
+          "name": "sda",
+          "repeat": "single",
+          "required": false,
+          "type": "socket"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 400,
+          "enum": [
+            "100",
+            "400"
+          ],
+          "help": "Bus clock: 100 or 400 kHz, set by the device at run time. On a board bus it replaces the board file's",
+          "many": false,
+          "name": "speed-khz",
+          "repeat": "single",
+          "required": false,
+          "type": "u32",
+          "unit": "kHz"
+        },
+        {
+          "count": 1,
+          "default": false,
+          "help": "The MCU's internal pull-ups on SCL and SDA. On a board bus it replaces the board file's",
+          "many": false,
+          "name": "internal-pull-ups",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Name a driver's or accelerometer's `bus=` refers to",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#spi-buses",
+      "example": "spi-bus \"drivers\" from=\"main:SPI1-BUS\"",
+      "help": "An SPI bus the device's firmware opens, for TMC5160 drivers or an accelerometer: a board bus by `from=`, or the driver bus's three pins bit-banged. One per device; no children.",
+      "name": "spi-bus",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "A board `spi-bus` as `<device>:<bus>`: its wiring; not with the pins",
+          "kind": "spi-bus",
+          "many": false,
+          "name": "from",
+          "repeat": "single",
+          "required": false,
+          "type": "socket"
+        },
+        {
+          "count": 1,
+          "help": "SCK pin as `<device>:<pin>` (bit-banged; only the board driver bus's wires)",
+          "kind": "pin",
+          "many": false,
+          "name": "sck",
+          "repeat": "single",
+          "required": false,
+          "type": "socket"
+        },
+        {
+          "count": 1,
+          "help": "MISO pin as `<device>:<pin>` (bit-banged)",
+          "kind": "pin",
+          "many": false,
+          "name": "miso",
+          "repeat": "single",
+          "required": false,
+          "type": "socket"
+        },
+        {
+          "count": 1,
+          "help": "MOSI pin as `<device>:<pin>` (bit-banged)",
+          "kind": "pin",
+          "many": false,
+          "name": "mosi",
+          "repeat": "single",
+          "required": false,
+          "type": "socket"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Name the Z axis's `endstop eddy-probe=` refers to",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [
+        "chip",
+        "reference-clock",
+        "offset",
+        "calibrate",
+        "calibration"
+      ],
+      "doc": "config.md#eddy-current-probe",
+      "example": "eddy-probe \"probe\" bus=\"probe\" {\n    chip \"ldc1612\" address=0x2a channel=0\n    reference-clock \"external\" hz=12_000_000\n    fin-divider 2\n    fref-divider 1\n    drive-current 15\n    sample-rate 250\n    settle-us 1000\n    deglitch \"10mhz\"\n    trigger-samples 1\n    offset x=-40 y=-10\n    home-trigger-height 2\n    safe-start-offset 1\n    home-max-approach 50\n    calibration-xy 117.5 117.5\n    far-flags \"amplitude-high\"\n}",
+      "help": "The LDC1612 eddy-current Z probe: chip, coil settings, homing and calibration settings. At most one; Z uses it by `endstop eddy-probe=`.",
+      "name": "eddy-probe",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The printer `i2c-bus` the chip is on (always needed; for `from=`, the bus declared on the board probe's bus)",
+          "kind": "i2c-bus",
+          "many": false,
+          "name": "bus",
+          "repeat": "single",
+          "required": false,
+          "type": "ref"
+        },
+        {
+          "count": 1,
+          "help": "A probe the board declares, as `<device>:<probe>`: its children are taken, each one written here replaces the board's",
+          "kind": "eddy-probe",
+          "many": false,
+          "name": "from",
+          "repeat": "single",
+          "required": false,
+          "type": "socket"
+        },
+        {
+          "count": 1,
+          "help": "Refused: the bus moved to an `i2c-bus` node named by `bus=`",
+          "many": false,
+          "name": "sensor",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "help": "Refused: the pins moved to an `i2c-bus` node named by `bus=`",
+          "many": false,
+          "name": "scl",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "count": 1,
+          "help": "Refused: the pins moved to an `i2c-bus` node named by `bus=`",
+          "many": false,
+          "name": "sda",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 2,
+          "help": "FIN divider: f_IN = coil frequency / FIN, below f_REF / 4",
+          "many": false,
+          "name": "fin-divider",
+          "range": [
+            1.0,
+            15.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 1,
+          "help": "FREF divider: f_REF = clock / FREF, at most 35 MHz",
+          "many": false,
+          "name": "fref-divider",
+          "range": [
+            1.0,
+            1023.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 15,
+          "help": "Sensor drive current (IDRIVE code)",
+          "many": false,
+          "name": "drive-current",
+          "range": [
+            0.0,
+            31.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 250,
+          "help": "Conversions per second",
+          "many": false,
+          "name": "sample-rate",
+          "range": [
+            10.0,
+            2000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "1/s"
+        },
+        {
+          "count": 1,
+          "default": 1000,
+          "help": "Sensor settle time",
+          "many": false,
+          "name": "settle-us",
+          "range": [
+            1.0,
+            100000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "us"
+        },
+        {
+          "count": 1,
+          "default": "10mhz",
+          "enum": [
+            "1mhz",
+            "3.3mhz",
+            "10mhz",
+            "33mhz"
+          ],
+          "help": "The chip's input deglitch filter",
+          "many": false,
+          "name": "deglitch",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "default": 1,
+          "help": "Consecutive samples past the threshold that trigger homing",
+          "many": false,
+          "name": "trigger-samples",
+          "range": [
+            1.0,
+            16.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 2,
+          "help": "Height at which the device trigger stops Z homing",
+          "many": false,
+          "name": "home-trigger-height",
+          "range": [
+            1.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 1,
+          "help": "Homing lifts first when the coil reads below trigger height + this",
+          "many": false,
+          "name": "safe-start-offset",
+          "range": [
+            0.1,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Optional tighter bound on the homing approach with Z unhomed; above home-trigger-height",
+          "many": false,
+          "name": "home-max-approach",
+          "range": [
+            1.0,
+            1000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 2,
+          "help": "COIL X Y of the calibration (default: the Z homing xy-position)",
+          "many": false,
+          "name": "calibration-xy",
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": "amplitude-high",
+          "enum": [
+            "amplitude-high"
+          ],
+          "help": "Chip error flags read as \"far\" instead of fatal; only amplitude-high may be named",
+          "many": true,
+          "name": "far-flags",
+          "repeat": "single",
+          "required": false,
+          "type": "enum"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "ldc1612"
+          ],
+          "help": "The chip: only \"ldc1612\"",
+          "many": false,
+          "name": "kind",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#eddy-current-probe",
+      "example": "chip \"ldc1612\" address=0x2a channel=0",
+      "help": "The sensor chip and where it answers. Required unless the probe comes from the board (`from=`).",
+      "name": "chip",
+      "open": false,
+      "parent": "eddy-probe",
+      "props": [
+        {
+          "count": 1,
+          "default": 42,
+          "help": "I2C address: 0x2a (ADDR low) or 0x2b (ADDR high)",
+          "many": false,
+          "name": "address",
+          "range": [
+            42.0,
+            43.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 0,
+          "help": "The chip's sensor channel: 0 or 1",
+          "many": false,
+          "name": "channel",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "enum": [
+            "external",
+            "internal"
+          ],
+          "help": "\"external\" (needs `hz=`) or \"internal\" (43.4 MHz nominal)",
+          "many": false,
+          "name": "source",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        }
+      ],
+      "children": [],
+      "doc": "eddy-probe.md#reference-clock-and-dividers",
+      "example": "reference-clock \"external\" hz=12_000_000",
+      "help": "The chip's reference clock. Required (a board probe may give it).",
+      "name": "reference-clock",
+      "open": false,
+      "parent": "eddy-probe",
+      "props": [
+        {
+          "count": 1,
+          "help": "Clock frequency: required with \"external\" (2..40 MHz)",
+          "many": false,
+          "name": "hz",
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "Hz"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#eddy-current-probe",
+      "example": "offset x=-40 y=-10",
+      "help": "Coil position minus nozzle position.",
+      "name": "offset",
+      "open": false,
+      "parent": "eddy-probe",
+      "props": [
+        {
+          "count": 1,
+          "default": 0,
+          "help": "Coil X minus nozzle X",
+          "many": false,
+          "name": "x",
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0,
+          "help": "Coil Y minus nozzle Y",
+          "many": false,
+          "name": "y",
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        }
+      ],
+      "repeat": "single",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "eddy-probe.md#calibration",
+      "example": "calibrate {\n    height 5\n    step 0.1\n    settle-ms 50\n    dwell-ms 100\n    speed 2\n}",
+      "help": "How the calibration run (`ks eddy start`) samples: from `height` down to 0 in `step`s.",
+      "name": "calibrate",
+      "open": false,
+      "parent": "eddy-probe",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 5,
+          "help": "Top of the calibrated range",
+          "many": false,
+          "name": "height",
+          "range": [
+            2.5,
+            20.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0.1,
+          "help": "Height step between samples",
+          "many": false,
+          "name": "step",
+          "range": [
+            0.01,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 50,
+          "help": "Wait at each height before reading",
+          "many": false,
+          "name": "settle-ms",
+          "range": [
+            0.0,
+            5000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "ms"
+        },
+        {
+          "count": 1,
+          "default": 100,
+          "help": "Length of the averaged reading at each height",
+          "many": false,
+          "name": "dwell-ms",
+          "range": [
+            20.0,
+            5000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "ms"
+        },
+        {
+          "count": 1,
+          "default": 2,
+          "help": "Z speed between heights",
+          "many": false,
+          "name": "speed",
+          "range": [
+            0.1,
+            5.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#calibration",
+      "example": "calibration {\n    settings \"ldc1612 address=0x2a channel=0 clock=external hz=12000000 fin-divider=2 fref-divider=1 drive-current=15 rcount=3000\"\n    frequency-range 3004980.1 3062101.7\n    height-range 0.0 5.0\n    coefficients 2.5 2.5 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0\n    rms 0.0009\n    max-residual 0.0025\n    point 0.0 3062101.7\n    point 5.0 3004980.1\n}",
+      "help": "The saved calibration map: written by the calibration run into the saved data (`<stem>.saved-data.kdl`), never by hand.",
+      "name": "calibration",
+      "open": false,
+      "parent": "eddy-probe",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "Every chip setting the map was measured with; a map whose settings differ is not used",
+          "many": false,
+          "name": "settings",
+          "repeat": "single",
+          "required": true,
+          "type": "string"
+        },
+        {
+          "count": 2,
+          "help": "Lowest and highest calibrated frequency (two numbers)",
+          "many": true,
+          "name": "frequency-range",
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "Hz"
+        },
+        {
+          "count": 2,
+          "help": "Lowest and highest calibrated height (two numbers)",
+          "many": true,
+          "name": "height-range",
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Chebyshev coefficients of the fit, degree 9 (ten numbers)",
+          "many": true,
+          "name": "coefficients",
+          "repeat": "single",
+          "required": true,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "RMS of the fit residuals (one number)",
+          "many": true,
+          "name": "rms",
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Largest fit residual (one number)",
+          "many": true,
+          "name": "max-residual",
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 2,
+          "help": "One calibration point: height in mm, frequency in Hz",
+          "many": true,
+          "name": "point",
+          "repeat": "list",
+          "required": false,
+          "type": "f64"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#probing",
+      "example": "probing {\n    speed 50\n    scan-height 2.5\n    samples 2\n    sample-tolerance 0.01\n    guard-height 1\n}",
+      "help": "How the bed is measured at a point, for Z tilt, the bed mesh and probe-at. Set `lift` for a switch probe or `scan-height` for an eddy probe, not both.",
+      "name": "probing",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 100,
+          "help": "X/Y travel speed between points (not 0)",
+          "many": false,
+          "name": "speed",
+          "range": [
+            0.0,
+            10000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": 5,
+          "help": "Switch probe: Z of travel; each descent starts here (not 0)",
+          "many": false,
+          "name": "lift",
+          "range": [
+            0.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 3,
+          "help": "Eddy probe: the coil's Z for travel and readings (not 0)",
+          "many": false,
+          "name": "scan-height",
+          "range": [
+            0.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 5,
+          "help": "Switch probe: descent speed; at most the Z homing speed and Z max-velocity (not 0)",
+          "many": false,
+          "name": "probe-speed",
+          "range": [
+            0.0,
+            50.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s"
+        },
+        {
+          "count": 1,
+          "default": 1,
+          "help": "Descents or readings per point",
+          "many": false,
+          "name": "samples",
+          "range": [
+            1.0,
+            20.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 2,
+          "help": "Switch probe: lift between samples (not 0)",
+          "many": false,
+          "name": "sample-retract",
+          "range": [
+            0.0,
+            20.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0.01,
+          "help": "Largest spread of one point's samples (not 0)",
+          "many": false,
+          "name": "sample-tolerance",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 50,
+          "help": "Eddy probe: wait after arriving at a point before reading (not 0)",
+          "many": false,
+          "name": "settle-ms",
+          "range": [
+            0.0,
+            5000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "ms"
+        },
+        {
+          "count": 1,
+          "default": 100,
+          "help": "Eddy probe: length of one averaged reading (not 0)",
+          "many": false,
+          "name": "dwell-ms",
+          "range": [
+            0.0,
+            5000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "ms"
+        },
+        {
+          "count": 1,
+          "enum": [
+            "off"
+          ],
+          "help": "Eddy travel guard distance (default per procedure, at most 1), or \"off\": nothing then protects the nozzle",
+          "many": false,
+          "name": "guard-height",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64|enum",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 2.5,
+          "help": "Eddy probe: bed slope the travel guard covers (not 0)",
+          "many": false,
+          "name": "guard-slope",
+          "range": [
+            0.0,
+            20.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "%"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [
+        "pivot"
+      ],
+      "doc": "config.md#z-tilt",
+      "example": "z-tilt {\n    point 30 5\n    point 150 200\n    point 270 5\n    tolerance 0.01\n    max-iterations 5\n    max-correction 1\n    max-total-correction 2\n    max-skew 2\n    coarse #true\n}",
+      "help": "Levels a bed or gantry carried by two or more Z lead screws, each on its own stepper, by probing points and moving the Z motors apart.",
+      "name": "z-tilt",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 2,
+          "help": "NOZZLE X Y of one probe point; none twice, inside the X/Y limits",
+          "many": false,
+          "name": "point",
+          "repeat": "list",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0.01,
+          "help": "Done when the point heights agree within this (not 0; at least sample-tolerance)",
+          "many": false,
+          "name": "tolerance",
+          "range": [
+            0.0,
+            1.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 5,
+          "help": "Most correction rounds",
+          "many": false,
+          "name": "max-iterations",
+          "range": [
+            1.0,
+            20.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 1,
+          "help": "Largest correction per motor per round (not 0)",
+          "many": false,
+          "name": "max-correction",
+          "range": [
+            0.0,
+            20.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 2,
+          "help": "Largest correction per motor over one run (not 0)",
+          "many": false,
+          "name": "max-total-correction",
+          "range": [
+            0.0,
+            50.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "How far apart all runs together may drive the Z motors (default max-total-correction; not 0)",
+          "many": false,
+          "name": "max-skew",
+          "range": [
+            0.0,
+            50.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": true,
+          "help": "Coarse steps for a need over max-correction",
+          "many": false,
+          "name": "coarse",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The Z stepper's name",
+          "kind": "stepper",
+          "many": false,
+          "name": "stepper",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        },
+        {
+          "count": 1,
+          "help": "Screw X in the toolhead frame (may be outside the limits)",
+          "many": false,
+          "name": "x",
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "Screw Y in the toolhead frame (may be outside the limits)",
+          "many": false,
+          "name": "y",
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#z-tilt",
+      "example": "pivot \"z\" -5 25",
+      "help": "Where one Z stepper's screw is: exactly one per Z stepper.",
+      "name": "pivot",
+      "open": false,
+      "parent": "z-tilt",
+      "props": [],
+      "repeat": "keyed",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#bed-mesh",
+      "example": "bed-mesh {\n    min 30 30\n    max 200 200\n    count 5 5\n    max-range 1\n    fade-start 1\n    fade-end 10\n    tolerance 0.005\n    below-min 1\n}",
+      "help": "A grid of bed heights measured with the Z probe and applied as Z compensation.",
+      "name": "bed-mesh",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 2,
+          "help": "BED X Y of the first corner, where the probe measures",
+          "many": false,
+          "name": "min",
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 2,
+          "help": "BED X Y of the opposite corner",
+          "many": false,
+          "name": "max",
+          "repeat": "single",
+          "required": true,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 2,
+          "default": 5,
+          "help": "Points along X and Y",
+          "many": false,
+          "name": "count",
+          "range": [
+            2.0,
+            20.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "u32"
+        },
+        {
+          "count": 1,
+          "default": 1,
+          "help": "Refuse a mesh with more than this between its high and low points; also the probing depth (not 0)",
+          "many": false,
+          "name": "max-range",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 1,
+          "help": "Full compensation at and below this logical Z",
+          "many": false,
+          "name": "fade-start",
+          "range": [
+            0.0,
+            100.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 10,
+          "help": "No compensation at and above this logical Z (not 0)",
+          "many": false,
+          "name": "fade-end",
+          "range": [
+            0.0,
+            200.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "default": 0.005,
+          "help": "Long moves follow the mesh within this (not 0)",
+          "many": false,
+          "name": "tolerance",
+          "range": [
+            0.0,
+            0.1
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        },
+        {
+          "count": 1,
+          "help": "How far the Z motors may go below Z position-min over a low spot (default max-range)",
+          "many": false,
+          "name": "below-min",
+          "range": [
+            0.0,
+            10.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Name the resonance test's `accel` refers to",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#accelerometer-and-resonance-test",
+      "example": "accelerometer \"toolhead\" from=\"main:ADXL345\" bus=\"accel\"",
+      "help": "A board's accelerometer (ADXL345 or LIS2DW12, on SPI) for the resonance test. At most one per device.",
+      "name": "accelerometer",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The board's accelerometer resource, `<device>:<resource>`",
+          "kind": "accelerometer",
+          "many": false,
+          "name": "from",
+          "repeat": "single",
+          "required": true,
+          "type": "socket"
+        },
+        {
+          "count": 1,
+          "help": "The declared spi-bus of the board bus the sensor is on (not the bus of the board's SPI drivers)",
+          "kind": "spi-bus",
+          "many": false,
+          "name": "bus",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [
+        "accel"
+      ],
+      "doc": "config.md#accelerometer-and-resonance-test",
+      "example": "resonance-test {\n    accel \"toolhead\" axes=\"x y\"\n    max-accel 6000\n    frequency-range 5 130\n    sample-rate 1600\n}",
+      "help": "Settings of the resonance measurement: which accelerometer measures which axis, the sweep's limits and the sample rate.",
+      "name": "resonance-test",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "The sweep's acceleration cap, above 0 (default: the kinematics max-accel)",
+          "many": false,
+          "name": "max-accel",
+          "range": [
+            0.0,
+            50000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm/s^2"
+        },
+        {
+          "count": 2,
+          "help": "Sweep band, min max: 5 <= min < max <= min(150, sample-rate / 4) (default 5 130)",
+          "many": false,
+          "name": "frequency-range",
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "Hz"
+        },
+        {
+          "count": 1,
+          "default": 1600,
+          "enum": [
+            "800",
+            "1600",
+            "3200"
+          ],
+          "help": "Accelerometer sample rate: 800, 1600 or 3200 (a LIS2DW12: 800 or 1600)",
+          "many": false,
+          "name": "sample-rate",
+          "repeat": "single",
+          "required": false,
+          "type": "u32",
+          "unit": "Hz"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The accelerometer's name",
+          "kind": "accelerometer",
+          "many": false,
+          "name": "accelerometer",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#accelerometer-and-resonance-test",
+      "example": "accel \"toolhead\" axes=\"x y\"",
+      "help": "Which accelerometer measures which axis. Repeatable, one sensor per axis.",
+      "name": "accel",
+      "open": false,
+      "parent": "resonance-test",
+      "props": [
+        {
+          "count": 1,
+          "help": "The axes it measures: \"x\", \"y\" or \"x y\"",
+          "many": false,
+          "name": "axes",
+          "repeat": "single",
+          "required": true,
+          "type": "string"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [
+        "stepper"
+      ],
+      "doc": "config.md#analyser-mirror-pins-stepper-mirror",
+      "example": "stepper-mirror {\n    motion-tick \"main:EXP1.3\"\n    stepper \"x\" step=\"main:EXP1.4\" dir=\"main:EXP1.5\"\n}",
+      "help": "Free pins that copy steppers' STEP and DIR lines, and a marker toggling at each motion tick, for a logic analyser. STM32 only.",
+      "name": "stepper-mirror",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "Pin toggled at each motion tick, `<device>:<pin>` (optional)",
+          "many": false,
+          "name": "motion-tick",
+          "repeat": "single",
+          "required": false,
+          "type": "pin"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The stepper whose lines are copied (in board mode, a board motor)",
+          "kind": "stepper",
+          "many": false,
+          "name": "stepper",
+          "repeat": "single",
+          "required": true,
+          "type": "ref"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#analyser-mirror-pins-stepper-mirror",
+      "example": "stepper \"x\" step=\"main:EXP1.4\" dir=\"main:EXP1.5\"",
+      "help": "One stepper's mirror pins: STEP, DIR or both, on the port of the pin they copy and on the steppers' device.",
+      "name": "stepper",
+      "open": false,
+      "parent": "stepper-mirror",
+      "props": [
+        {
+          "count": 1,
+          "help": "Pin copying STEP, `<device>:<pin>` (a header signal pin or an MCU pin)",
+          "many": false,
+          "name": "step",
+          "repeat": "single",
+          "required": false,
+          "type": "pin"
+        },
+        {
+          "count": 1,
+          "help": "Pin copying DIR, `<device>:<pin>`",
+          "many": false,
+          "name": "dir",
+          "repeat": "single",
+          "required": false,
+          "type": "pin"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#live-g-code-offset",
+      "example": "gcode-offset {\n    max-change 0.5\n}",
+      "help": "Limits of SET_GCODE_OFFSET and the gcode_offset API. No bound on the total offset.",
+      "name": "gcode-offset",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": 0.5,
+          "help": "Largest change one command may make to one axis, above 0, at most 1000",
+          "many": false,
+          "name": "max-change",
+          "range": [
+            0.0,
+            1000.0
+          ],
+          "repeat": "single",
+          "required": false,
+          "type": "f64",
+          "unit": "mm"
+        }
+      ]
+    },
+    {
+      "args": [],
+      "children": [],
+      "doc": "config.md#exclude-object",
+      "example": "exclude-object {\n    retraction-correction #true\n}",
+      "help": "How a print rejoins after a skipped (excluded) object.",
+      "name": "exclude-object",
+      "open": false,
+      "parent": "",
+      "props": [],
+      "repeat": "single",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "Replay the change in the file's retraction depth as one E-only move at the rejoin",
+          "many": false,
+          "name": "retraction-correction",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Upper case (letters, digits, `_`), not a G/M/T number, a built-in command or a control word",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [
+        "param",
+        "gcode"
+      ],
+      "doc": "config.md#macros",
+      "example": "gcode-macro \"PURGE_LINE\" group=\"print\" {\n    description \"Draw a purge line at the front left\"\n    param \"LENGTH\" type=\"number\" default=80 min=10 max=200 description=\"Line length, mm\"\n    gcode \"\"\"\n        G90\n        G1 X5 Y5 Z0.3 F6000\n        G1 X{5 + LENGTH} E{LENGTH * 0.05} F1200\n        \"\"\"\n}",
+      "help": "A G-code macro: a named command whose body is extended G-code, compiled against the whole config at load.",
+      "name": "gcode-macro",
+      "open": false,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "default": true,
+          "help": "Restore G90/G91 and M82/M83 when the body ends; #false keeps the modes it sets",
+          "many": false,
+          "name": "restore-modes",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "default": true,
+          "help": "Hint for front ends: list the macro (no effect on calling)",
+          "many": false,
+          "name": "visible",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "help": "Hint for front ends: a non-empty group name (no effect on calling)",
+          "many": false,
+          "name": "group",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": [
+        {
+          "count": 1,
+          "help": "One line saying what the macro does",
+          "many": false,
+          "name": "description",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "Upper case: letters, digits and `_`",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#macros",
+      "example": "param \"LENGTH\" type=\"number\" default=80 min=10 max=200 description=\"Line length, mm\"",
+      "help": "A parameter of the macro, given in a call as `NAME=value`. Without a default it is required.",
+      "name": "param",
+      "open": false,
+      "parent": "gcode-macro",
+      "props": [
+        {
+          "count": 1,
+          "enum": [
+            "number",
+            "bool",
+            "string"
+          ],
+          "help": "The parameter's type",
+          "many": false,
+          "name": "type",
+          "repeat": "single",
+          "required": true,
+          "type": "enum"
+        },
+        {
+          "count": 1,
+          "help": "A value of the type, or a `\"{expr}\"` (a template for a string parameter)",
+          "many": false,
+          "name": "default",
+          "repeat": "single",
+          "required": false,
+          "type": "f64|bool|string"
+        },
+        {
+          "count": 1,
+          "help": "Lowest value (number parameters)",
+          "many": false,
+          "name": "min",
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "Highest value (number parameters)",
+          "many": false,
+          "name": "max",
+          "repeat": "single",
+          "required": false,
+          "type": "f64"
+        },
+        {
+          "count": 1,
+          "help": "#true states it is required (not with a default); #false needs a default",
+          "many": false,
+          "name": "required",
+          "repeat": "single",
+          "required": false,
+          "type": "bool"
+        },
+        {
+          "count": 1,
+          "help": "Hint for front ends",
+          "many": false,
+          "name": "description",
+          "repeat": "single",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The body's extended G-code (not with `file=`)",
+          "many": false,
+          "name": "body",
+          "repeat": "single",
+          "required": false,
+          "type": "gcode"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#macros",
+      "example": "gcode \"\"\"\n    G28\n    \"\"\"",
+      "help": "The macro's body: a (multi-line, raw) string, common indentation removed, or `file=`. Exactly once.",
+      "name": "gcode",
+      "open": false,
+      "parent": "gcode-macro",
+      "props": [
+        {
+          "count": 1,
+          "help": "A file holding the body, relative to this config file (not with a body string)",
+          "many": false,
+          "name": "file",
+          "repeat": "single",
+          "required": false,
+          "type": "path"
+        }
+      ],
+      "repeat": "single",
+      "required": true,
+      "values": []
+    },
+    {
+      "args": [
+        {
+          "count": 1,
+          "help": "The manifest's `plugin` name (lower-case letters, digits, `_`)",
+          "many": false,
+          "name": "name",
+          "repeat": "single",
+          "required": true,
+          "type": "name"
+        }
+      ],
+      "children": [],
+      "doc": "config.md#plugins",
+      "example": "plugin \"example\" path=\"plugin-example\" {\n    sweeps-to-keep 3\n}",
+      "help": "A plugin, read from the manifest `plugin.kdl` in its directory. Its children set the options the manifest declares (`<option> <value>`).",
+      "name": "plugin",
+      "open": true,
+      "parent": "",
+      "props": [
+        {
+          "count": 1,
+          "help": "The plugin's directory: relative to this file, `~/` for the home directory, or absolute",
+          "many": false,
+          "name": "path",
+          "repeat": "single",
+          "required": true,
+          "type": "path"
+        }
+      ],
+      "repeat": "keyed",
+      "required": false,
+      "values": []
+    }
+  ],
+  "version": "1"
+}

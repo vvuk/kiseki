@@ -3,3 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 /// <reference types="vite/client" />
+
+declare module 'virtual:setup-mock-files' {
+  /** Every `.kdl` file under the repository's `configs/`, by its path there. */
+  const files: Record<string, string>;
+  export default files;
+}

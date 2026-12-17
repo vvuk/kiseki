@@ -124,6 +124,8 @@
       The config does not load ({config.file}):
       <ul>{#each config.errors as e, i (i)}<li>{e}</li>{/each}</ul>
     </span>
+    <!-- Setup is the page that writes the config (its own entry). -->
+    <a class="act setup-link" href="setup/#/file/printer" data-testid="banner-setup">Fix in Setup</a>
   </div>
 {/if}
 {#if lastError}
@@ -245,6 +247,11 @@
     color: var(--danger-text);
     font: 600 13px var(--font);
     cursor: pointer;
+  }
+  .setup-link {
+    display: inline-flex;
+    align-items: center;
+    text-decoration: none;
   }
   .act:hover:not(:disabled) {
     background: var(--danger-bg-hover);

@@ -1,0 +1,477 @@
+{
+  "accelerometers": [],
+  "buses": [
+    {
+      "kind": "uart-bus",
+      "name": "TMC-UART-BUS"
+    },
+    {
+      "kind": "spi-bus",
+      "name": "SPI1-BUS"
+    },
+    {
+      "kind": "i2c-bus",
+      "name": "I2C1-BUS"
+    }
+  ],
+  "eddy_probes": [],
+  "headers": [
+    {
+      "label": null,
+      "name": "EXP1",
+      "pins": [
+        {
+          "kind": "power",
+          "label": "5V",
+          "number": 1,
+          "pin": null
+        },
+        {
+          "kind": "gnd",
+          "label": null,
+          "number": 2,
+          "pin": null
+        },
+        {
+          "kind": "signal",
+          "label": "LCD-EN",
+          "number": 3,
+          "pin": "PD6"
+        },
+        {
+          "kind": "signal",
+          "label": "A3",
+          "number": 4,
+          "pin": "PB8"
+        },
+        {
+          "kind": "signal",
+          "label": "A1",
+          "number": 5,
+          "pin": "PB9"
+        },
+        {
+          "kind": "signal",
+          "label": "RX1",
+          "number": 6,
+          "pin": "PA10"
+        },
+        {
+          "kind": "reset",
+          "label": null,
+          "number": 7,
+          "pin": null
+        },
+        {
+          "kind": "signal",
+          "label": "TX1",
+          "number": 8,
+          "pin": "PA9"
+        },
+        {
+          "kind": "signal",
+          "label": "BTN-ENC",
+          "number": 9,
+          "pin": "PA15"
+        },
+        {
+          "kind": "signal",
+          "label": "BEEPER",
+          "number": 10,
+          "pin": "PB5"
+        }
+      ]
+    },
+    {
+      "label": null,
+      "name": "TFT",
+      "pins": [
+        {
+          "kind": "reset",
+          "label": null,
+          "number": 1,
+          "pin": null
+        },
+        {
+          "kind": "signal",
+          "label": "RX2",
+          "number": 2,
+          "pin": "PA3"
+        },
+        {
+          "kind": "signal",
+          "label": "TX2",
+          "number": 3,
+          "pin": "PA2"
+        },
+        {
+          "kind": "gnd",
+          "label": null,
+          "number": 4,
+          "pin": null
+        },
+        {
+          "kind": "power",
+          "label": "5V",
+          "number": 5,
+          "pin": null
+        }
+      ]
+    },
+    {
+      "label": null,
+      "name": "Z-PROBE",
+      "pins": [
+        {
+          "kind": "gnd",
+          "label": null,
+          "number": 1,
+          "pin": null
+        },
+        {
+          "kind": "signal",
+          "label": "PROBE",
+          "number": 2,
+          "pin": "PC14"
+        },
+        {
+          "kind": "signal",
+          "label": "SERVOS",
+          "number": 3,
+          "pin": "PA1"
+        },
+        {
+          "kind": "power",
+          "label": "5V",
+          "number": 4,
+          "pin": null
+        },
+        {
+          "kind": "gnd",
+          "label": null,
+          "number": 5,
+          "pin": null
+        }
+      ]
+    },
+    {
+      "label": null,
+      "name": "SPI1",
+      "pins": [
+        {
+          "kind": "power",
+          "label": "5V",
+          "number": 1,
+          "pin": null
+        },
+        {
+          "kind": "gnd",
+          "label": null,
+          "number": 2,
+          "pin": null
+        },
+        {
+          "kind": "signal",
+          "label": "NSS",
+          "number": 3,
+          "pin": "PD9"
+        },
+        {
+          "kind": "signal",
+          "label": "CLK",
+          "number": 4,
+          "pin": "PA5"
+        },
+        {
+          "kind": "signal",
+          "label": "MOSI",
+          "number": 5,
+          "pin": "PA7"
+        },
+        {
+          "kind": "signal",
+          "label": "MISO",
+          "number": 6,
+          "pin": "PA6"
+        },
+        {
+          "kind": "power",
+          "label": "3V3",
+          "number": 7,
+          "pin": null
+        },
+        {
+          "kind": "gnd",
+          "label": null,
+          "number": 8,
+          "pin": null
+        }
+      ]
+    },
+    {
+      "label": "I/O",
+      "name": "IO",
+      "pins": [
+        {
+          "kind": "signal",
+          "label": null,
+          "number": 1,
+          "pin": "PD5"
+        },
+        {
+          "kind": "signal",
+          "label": null,
+          "number": 2,
+          "pin": "PD4"
+        },
+        {
+          "kind": "signal",
+          "label": null,
+          "number": 3,
+          "pin": "PD3"
+        },
+        {
+          "kind": "signal",
+          "label": null,
+          "number": 4,
+          "pin": "PD2"
+        },
+        {
+          "kind": "signal",
+          "label": null,
+          "number": 5,
+          "pin": "PD0"
+        }
+      ]
+    }
+  ],
+  "heaters": [
+    {
+      "connector": "HB",
+      "kind": "heater",
+      "name": "HB",
+      "pin": "PC9"
+    },
+    {
+      "connector": "E0",
+      "kind": "heater",
+      "name": "HE0",
+      "pin": "PC8"
+    }
+  ],
+  "id": "btt-skr-mini-e3-v3.0",
+  "inputs": [
+    {
+      "connector": null,
+      "external_pull": "up",
+      "name": "X-STOP",
+      "pin": "PC0",
+      "pull": "none"
+    },
+    {
+      "connector": null,
+      "external_pull": "up",
+      "name": "Y-STOP",
+      "pin": "PC1",
+      "pull": "none"
+    },
+    {
+      "connector": null,
+      "external_pull": "up",
+      "name": "Z-STOP",
+      "pin": "PC2",
+      "pull": "none"
+    },
+    {
+      "connector": null,
+      "external_pull": "up",
+      "name": "E0-STOP",
+      "pin": "PC15",
+      "pull": "none"
+    },
+    {
+      "connector": null,
+      "external_pull": "none",
+      "name": "PWR-DET",
+      "pin": "PC12",
+      "pull": "up"
+    },
+    {
+      "connector": null,
+      "external_pull": "up",
+      "name": "SD-DET",
+      "pin": "PC3",
+      "pull": "none"
+    }
+  ],
+  "jumpers": [
+    {
+      "connects": "X.diag",
+      "name": "X-DIAG",
+      "to": "X-STOP"
+    },
+    {
+      "connects": "Y.diag",
+      "name": "Y-DIAG",
+      "to": "Y-STOP"
+    },
+    {
+      "connects": "Z.diag",
+      "name": "Z-DIAG",
+      "to": "Z-STOP"
+    },
+    {
+      "connects": "E.diag",
+      "name": "E0-DIAG",
+      "to": "E0-STOP"
+    }
+  ],
+  "leds": [
+    {
+      "connector": null,
+      "kind": "led",
+      "name": "STATUS",
+      "pin": "PD8"
+    }
+  ],
+  "links": [
+    {
+      "connector": null,
+      "kind": "usb",
+      "name": "usb"
+    },
+    {
+      "connector": "TFT",
+      "kind": "uart",
+      "name": "tft-uart"
+    }
+  ],
+  "mcu": {
+    "bootloader": "katapult",
+    "bootloader_offset": 8192,
+    "chip": "STM32G0B1RE",
+    "family": "g0",
+    "flash_kib": 512,
+    "target": "thumbv6m-none-eabi"
+  },
+  "name": "BigTreeTech SKR Mini E3 V3.0",
+  "neopixels": [
+    {
+      "connector": null,
+      "kind": "neopixel",
+      "name": "Neopixel1",
+      "pin": "PA8"
+    }
+  ],
+  "outputs": [
+    {
+      "connector": null,
+      "kind": "output",
+      "name": "PS-ON",
+      "pin": "PC13"
+    }
+  ],
+  "path": "/usr/share/kiseki/configs/boards/btt-skr-mini-e3-v3.0.board.kdl",
+  "pwm_outputs": [
+    {
+      "connector": null,
+      "kind": "pwm-output",
+      "name": "FAN0",
+      "pin": "PC6"
+    },
+    {
+      "connector": null,
+      "kind": "pwm-output",
+      "name": "FAN1",
+      "pin": "PC7"
+    },
+    {
+      "connector": null,
+      "kind": "pwm-output",
+      "name": "FAN2",
+      "pin": "PB15"
+    }
+  ],
+  "revision": "3.0",
+  "rtds": [],
+  "simulated": false,
+  "steppers": [
+    {
+      "address": 0,
+      "also_connectors": [],
+      "connector": "XM",
+      "diag": "PC0",
+      "diag_jumper": "X-DIAG",
+      "driver": "tmc2209",
+      "name": "X",
+      "sense_ohm": 0.11,
+      "spi_bus": null,
+      "uart_bus": "TMC-UART-BUS"
+    },
+    {
+      "address": 2,
+      "also_connectors": [],
+      "connector": "YM",
+      "diag": "PC1",
+      "diag_jumper": "Y-DIAG",
+      "driver": "tmc2209",
+      "name": "Y",
+      "sense_ohm": 0.11,
+      "spi_bus": null,
+      "uart_bus": "TMC-UART-BUS"
+    },
+    {
+      "address": 1,
+      "also_connectors": [
+        "ZBM"
+      ],
+      "connector": "ZAM",
+      "diag": "PC2",
+      "diag_jumper": "Z-DIAG",
+      "driver": "tmc2209",
+      "name": "Z",
+      "sense_ohm": 0.11,
+      "spi_bus": null,
+      "uart_bus": "TMC-UART-BUS"
+    },
+    {
+      "address": 3,
+      "also_connectors": [],
+      "connector": "EM",
+      "diag": "PC15",
+      "diag_jumper": "E0-DIAG",
+      "driver": "tmc2209",
+      "name": "E",
+      "sense_ohm": 0.11,
+      "spi_bus": null,
+      "uart_bus": "TMC-UART-BUS"
+    }
+  ],
+  "storage": [
+    {
+      "connector": null,
+      "kind": "eeprom",
+      "name": "EEPROM",
+      "pin": null
+    },
+    {
+      "connector": null,
+      "kind": "sd-card",
+      "name": "SD",
+      "pin": null
+    }
+  ],
+  "thermistors": [
+    {
+      "name": "TH0",
+      "pin": "PA0",
+      "pullup_ohm": 4700
+    },
+    {
+      "name": "THB",
+      "pin": "PC4",
+      "pullup_ohm": 4700
+    }
+  ],
+  "vendor": "BigTreeTech"
+}
