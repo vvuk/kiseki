@@ -46,6 +46,7 @@ pub mod oneshot;
 pub mod replay;
 pub mod server;
 pub mod setup;
+pub mod setup_firmware;
 pub mod setup_schema;
 
 pub use crate::convert::SimDiag;
@@ -131,6 +132,24 @@ pub fn real_source(opts: kiseki_machine::OpenOptions) -> LinkSource {
     })
 }
 
+/// `--sim-firmware-mismatch` names that are not devices of `cfg`, as the
+/// refusal to give (`None`: every name is a device).
+pub fn unknown_sim_devices(cfg: &kiseki_config::PrinterConfig, names: &[String]) -> Option<String> {
+    let unknown: Vec<&str> = names
+        .iter()
+        .filter(|n| !cfg.devices.iter().any(|d| &d.name == *n))
+        .map(String::as_str)
+        .collect();
+    (!unknown.is_empty()).then(|| {
+        let devices: Vec<&str> = cfg.devices.iter().map(|d| d.name.as_str()).collect();
+        format!(
+            "--sim-firmware-mismatch {}: not a device of the config (its devices: {})",
+            unknown.join(", "),
+            devices.join(", ")
+        )
+    })
+}
+
 /// The simulated printer of a [`sim_source`], while its session is up
 /// (tests inject faults through it).
 pub type SimSlot = Arc<Mutex<Option<SimPrinter>>>;
@@ -139,10 +158,39 @@ pub type SimSlot = Arc<Mutex<Option<SimPrinter>>>;
 /// (`opts.clock` is the clock the daemon is spawned on) and stops it when
 /// the session closes.
 pub fn sim_source(opts: SimOptions) -> (LinkSource, SimSlot) {
+    sim_source_with(opts, Vec::new())
+}
+
+/// [`sim_source`] whose devices named in `firmware_mismatch` report
+/// another build hash than the config implies (`--sim-firmware-mismatch`:
+/// a simulated board that runs firmware not built for the config, so the
+/// bring-up refuses it as it would a real one). The names are looked up in
+/// the config of each bring-up; a name that is not one of its devices
+/// fails that bring-up ([`unknown_sim_devices`]).
+pub fn sim_source_with(opts: SimOptions, firmware_mismatch: Vec<String>) -> (LinkSource, SimSlot) {
     let slot = SimSlot::default();
     let s = slot.clone();
     let source: LinkSource = Box::new(move |cfg, _| {
-        let (sim, links) = SimPrinter::spawn(cfg, &opts)?;
+        if let Some(e) = unknown_sim_devices(cfg, &firmware_mismatch) {
+            return Err(e);
+        }
+        let o: SimOptions;
+        let opts = if firmware_mismatch.is_empty() {
+            &opts
+        } else {
+            o = SimOptions {
+                board_hash: (0..cfg.devices.len())
+                    .map(|i| {
+                        firmware_mismatch.contains(&cfg.devices[i].name).then(|| {
+                            crate::setup_firmware::other_build_hash(cfg.expected_build(i).hash)
+                        })
+                    })
+                    .collect(),
+                ..opts.clone()
+            };
+            &o
+        };
+        let (sim, links) = SimPrinter::spawn(cfg, opts)?;
         let notes = sim.notes().to_vec();
         if let Ok(mut g) = s.lock() {
             *g = Some(sim);

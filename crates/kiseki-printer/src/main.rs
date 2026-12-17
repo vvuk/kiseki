@@ -233,6 +233,10 @@ struct Opts {
     sim_start: Option<[f64; 3]>,
     sim_bed_tilt: Option<[f64; 3]>,
     sim_bed_surface: Option<[f64; 3]>,
+    /// `--sim-firmware-mismatch` devices.
+    sim_firmware_mismatch: Vec<String>,
+    /// `--fw-tool` (daemon only).
+    fw_tool: Option<PathBuf>,
     unknown: Option<kiseki_gcode::UnknownPolicy>,
     stop_at_corners: bool,
     merge_tolerance: Option<f64>,
@@ -432,6 +436,8 @@ impl Opts {
             sim_start: None,
             sim_bed_tilt: None,
             sim_bed_surface: None,
+            sim_firmware_mismatch: Vec::new(),
+            fw_tool: None,
             unknown: None,
             stop_at_corners: false,
             merge_tolerance: None,
@@ -456,6 +462,7 @@ impl Opts {
         self.sim_start = s.sim_start;
         self.sim_bed_tilt = s.sim_bed_tilt;
         self.sim_bed_surface = s.sim_bed_surface;
+        self.sim_firmware_mismatch = s.sim_firmware_mismatch;
         self.unknown = m.unknown;
         self.stop_at_corners = m.stop_at_corners;
         self.merge_tolerance = m.merge_tolerance;
@@ -595,6 +602,7 @@ fn daemon(config: PathBuf, d: cli::ServeArgs) -> Result<Opts, String> {
     o.require_token = a.require_token;
     o.disable_token = a.disable_token;
     o.static_dir = a.static_dir;
+    o.fw_tool = a.fw_tool;
     o.data = a.data;
     o.no_telemetry = a.no_telemetry;
     o.history_mb = a.history_mb;
@@ -763,6 +771,21 @@ fn run(o: Opts) -> Result<i32, String> {
     // `config.reload` and SIGHUP.
     // The daemon's loader is the setup side's (`setup.*`, the config's
     // kind and structured diagnostics); a one-shot loads directly.
+    // The `ks-fw` the daemon runs: `--fw-tool`, else the release
+    // package's own.
+    let fw_tool: Option<(PathBuf, &'static str)> = match &o.fw_tool {
+        Some(p) => {
+            if !p.is_file() {
+                return Err(format!("--fw-tool {}: not a file", p.display()));
+            }
+            Some((
+                std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()),
+                "option",
+            ))
+        }
+        None => kiseki_printer::firmware::locate_tool(std::env::current_exe().ok().as_deref())
+            .map(|p| (p, "package")),
+    };
     let setup = (!oneshot).then(|| {
         let sim = o.sim;
         Arc::new(kiseki_printer::setup::Setup::new(
@@ -772,10 +795,7 @@ fn run(o: Opts) -> Result<i32, String> {
                 include_dirs: includes.clone(),
                 package: kiseki_config::search::release_package(),
                 data: PathBuf::new(),
-                fw_tool: kiseki_printer::firmware::locate_tool(
-                    std::env::current_exe().ok().as_deref(),
-                )
-                .is_some(),
+                fw_tool: fw_tool.is_some(),
                 named: o.config_named,
             },
             Box::new(move |c| if sim { sim_config(c) } else { c }),
@@ -801,6 +821,14 @@ fn run(o: Opts) -> Result<i32, String> {
             }
         }
         Ok(c) => show_diagnostics(&c.warnings, kiseki_term::Level::Warning),
+    }
+    // A `--sim-firmware-mismatch` name that is no device of the config is
+    // refused here, before the daemon starts (a config that does not load
+    // yet is checked at each bring-up).
+    if let Ok(c) = &config
+        && let Some(e) = kiseki_printer::unknown_sim_devices(c, &o.sim_firmware_mismatch)
+    {
+        return Err(e);
     }
     if let Cmd::Run(f) = &o.cmd
         && !f.is_file()
@@ -947,7 +975,7 @@ fn run(o: Opts) -> Result<i32, String> {
     mopts.queue.stop_at_corners = o.stop_at_corners;
     mopts.queue.merge_tolerance = o.merge_tolerance;
     let source = if o.sim {
-        kiseki_printer::sim_source(so).0
+        kiseki_printer::sim_source_with(so, o.sim_firmware_mismatch.clone()).0
     } else {
         // Against devices: the link threads ask for
         // real-time priority unless the config or `--no-rt` says not to.
@@ -1255,46 +1283,53 @@ fn run(o: Opts) -> Result<i32, String> {
         }
         return Ok(oneshot::exit_code_after_shutdown(code, &sigs));
     }
-    // The firmware paths: the release package's own ks-fw, run as a child
-    //; none in a checkout.
-    let firmware =
-        match kiseki_printer::firmware::locate_tool(std::env::current_exe().ok().as_deref()) {
-            None => None,
-            Some(tool) => {
-                let mut fo = kiseki_printer::firmware::FirmwareOptions::new(
-                    tool,
-                    std::fs::canonicalize(&o.config).unwrap_or_else(|_| o.config.clone()),
-                    data.clone(),
-                );
-                fo.kiseki_data = Some(root.clone());
-                fo.board_dirs = o.board_dirs.clone();
-                fo.include_dirs = o.include_dirs.clone();
-                match kiseki_printer::firmware::Firmware::new(fo) {
-                    Ok((fw, left)) => {
-                        if left > 0 {
-                            daemon.handle().note(
-                                kiseki_api::Level::Info,
-                                format!(
-                                    "firmware: removed {left} staged file(s) left by an earlier run"
-                                ),
-                            );
-                        }
-                        Some(std::sync::Arc::new(fw))
-                    }
-                    Err(e) => {
-                        let staging = data.join(kiseki_printer::firmware::STAGING_DIR);
+    // The firmware paths: the release package's own ks-fw or `--fw-tool`,
+    // run as a child; none in a checkout without `--fw-tool`.
+    if let Some(s) = &setup {
+        s.set_fw_host(kiseki_printer::setup_firmware::FwHost {
+            tool: fw_tool.as_ref().map(|(p, _)| p.clone()),
+            tool_from: fw_tool.as_ref().map(|(_, f)| *f),
+            data: Some(root.clone()),
+            sim: o.sim,
+        });
+    }
+    let firmware = match fw_tool.map(|(p, _)| p) {
+        None => None,
+        Some(tool) => {
+            let mut fo = kiseki_printer::firmware::FirmwareOptions::new(
+                tool,
+                std::fs::canonicalize(&o.config).unwrap_or_else(|_| o.config.clone()),
+                data.clone(),
+            );
+            fo.kiseki_data = Some(root.clone());
+            fo.board_dirs = o.board_dirs.clone();
+            fo.include_dirs = o.include_dirs.clone();
+            match kiseki_printer::firmware::Firmware::new(fo) {
+                Ok((fw, left)) => {
+                    if left > 0 {
                         daemon.handle().note(
-                            kiseki_api::Level::Error,
+                            kiseki_api::Level::Info,
                             format!(
-                                "firmware: {}: {e}; the firmware paths are off",
-                                staging.display()
+                                "firmware: removed {left} staged file(s) left by an earlier run"
                             ),
                         );
-                        None
                     }
+                    Some(std::sync::Arc::new(fw))
+                }
+                Err(e) => {
+                    let staging = data.join(kiseki_printer::firmware::STAGING_DIR);
+                    daemon.handle().note(
+                        kiseki_api::Level::Error,
+                        format!(
+                            "firmware: {}: {e}; the firmware paths are off",
+                            staging.display()
+                        ),
+                    );
+                    None
                 }
             }
-        };
+        }
+    };
     let srv = server::start(
         &daemon.handle(),
         ServerOptions {

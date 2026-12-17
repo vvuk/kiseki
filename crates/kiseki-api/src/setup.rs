@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 pub const MAX_FILE: usize = 512 * 1024;
 
 /// The `setup.*` method names, in the hello after [`crate::METHODS`].
-pub const METHODS: [&str; 11] = [
+pub const METHODS: [&str; 12] = [
     "setup.state",
     "setup.files",
     "setup.read",
@@ -36,6 +36,7 @@ pub const METHODS: [&str; 11] = [
     "setup.edit",
     "setup.schema",
     "setup.board_resources",
+    "setup.firmware.status",
 ];
 
 /// One `setup.*` request.
@@ -71,6 +72,10 @@ pub enum SetupCall {
     /// what a printer config can name on a board. `not-found` for an
     /// unknown board, `refused` for one whose file does not load.
     BoardResources(crate::setup_schema::BoardResourcesParams),
+    /// `setup.firmware.status` ->
+    /// [`crate::setup_firmware::FirmwareStatus`]: per device of the config
+    /// on disk, the firmware it needs and what it runs.
+    FirmwareStatus,
 }
 
 impl SetupCall {
@@ -88,13 +93,16 @@ impl SetupCall {
             Self::Edit(_) => "setup.edit",
             Self::Schema(_) => "setup.schema",
             Self::BoardResources(_) => "setup.board_resources",
+            Self::FirmwareStatus => "setup.firmware.status",
         }
     }
 
     /// The parameters as JSON.
     pub fn params(&self) -> Value {
         let v = match self {
-            Self::State | Self::Files => Ok(Value::Object(serde_json::Map::new())),
+            Self::State | Self::Files | Self::FirmwareStatus => {
+                Ok(Value::Object(serde_json::Map::new()))
+            }
             Self::Read(p) => serde_json::to_value(p),
             Self::Validate(p) => serde_json::to_value(p),
             Self::Write(p) => serde_json::to_value(p),
@@ -127,6 +135,7 @@ impl SetupCall {
             "setup.edit" => p(method, params).map(Self::Edit),
             "setup.schema" => p(method, params).map(Self::Schema),
             "setup.board_resources" => p(method, params).map(Self::BoardResources),
+            "setup.firmware.status" => Ok(Self::FirmwareStatus),
             _ => return None,
         };
         Some(c)

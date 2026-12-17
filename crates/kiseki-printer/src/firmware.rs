@@ -642,9 +642,12 @@ pub fn parse_import(stdout: &str) -> (Vec<String>, Vec<FirmwareRefused>) {
     (stored, refused)
 }
 
-/// The last non-empty line of `text`.
+/// The last non-empty line of `text` that is not the `Failed.` line
+/// `ks-fw` ends a failure with: the reason.
 fn last_line(text: &str) -> Option<&str> {
-    text.lines().map(str::trim).rfind(|l| !l.is_empty())
+    text.lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty() && *l != "Failed.")
 }
 
 /// Remove every file in the staging directory `dir` (an upload or request
@@ -859,6 +862,16 @@ mod tests {
             fw.upload_deadline(Framing::Chunked)
         );
         let _ = std::fs::remove_dir_all(fw.staging().parent().unwrap());
+    }
+
+    #[test]
+    fn the_reason_is_the_line_before_failed() {
+        assert_eq!(
+            last_line("x.zip is a build request: build it\n\nFailed.\n"),
+            Some("x.zip is a build request: build it")
+        );
+        assert_eq!(last_line("a\nb\n"), Some("b"));
+        assert_eq!(last_line("\nFailed.\n"), None);
     }
 
     #[test]

@@ -223,6 +223,15 @@ pub struct SimArgs {
     /// The simulated bed's shape: bowl, twist and bumps, mm.
     #[arg(long = "sim-bed-surface", value_name = "BOWL,TWIST,BUMPS", value_parser = triple, requires = "sim")]
     pub sim_bed_surface: Option<[f64; 3]>,
+    /// The simulated device DEVICE (a config device name) runs firmware not
+    /// built for the config: it reports another build hash, and the
+    /// bring-up refuses it as it would a real board (repeatable).
+    #[arg(
+        long = "sim-firmware-mismatch",
+        value_name = "DEVICE",
+        requires = "sim"
+    )]
+    pub sim_firmware_mismatch: Vec<String>,
 }
 
 /// The machine's options.
@@ -313,6 +322,11 @@ pub struct DaemonApi {
     /// The web app's files (default: the built web app, if found).
     #[arg(long = "static", value_name = "DIR")]
     pub static_dir: Option<PathBuf>,
+    /// The `ks-fw` the daemon runs for the firmware build request and the
+    /// images upload (default: the one beside ks-printer in a release
+    /// package; a checkout has none: give target/debug/ks-fw here).
+    #[arg(long = "fw-tool", value_name = "PATH", help_heading = "Firmware")]
+    pub fw_tool: Option<PathBuf>,
     /// The data directory: print files in DIR/files/ (shared by every
     /// printer), the job journal, the latch and the tokens in DIR/state/<printer>/
     /// (default $KISEKI_DATA, else $XDG_DATA_HOME/kiseki, else

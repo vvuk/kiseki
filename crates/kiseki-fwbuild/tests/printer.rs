@@ -1589,3 +1589,78 @@ fn an_f103_usb_device_is_planned_and_a_bridge_beside_it_refused() {
     .unwrap_err();
     assert!(e.contains("512-byte packet SRAM"), "{e}");
 }
+
+/// The flash method the daemon's Setup page names for a device
+/// (`kiseki_printer::setup_firmware::methods`, written again there since
+/// the daemon does not link the flasher) is `ks-fw`'s own choice
+/// (`kiseki_flash::choose_method`): for every shipped board in board mode,
+/// and for every device of the shipped printer configs.
+#[test]
+fn the_daemons_flash_method_is_ks_fws_choice() {
+    use kiseki_flash::{LinkClass as FlashLink, Method};
+    use kiseki_printer::setup_firmware;
+    let ks_fw = |p: &Plan| -> Option<String> {
+        let t = kiseki_fwbuild::flash::target(p);
+        match kiseki_flash::choose_method(&t, None) {
+            Ok((Method::Katapult, _)) => Some(
+                match t.link {
+                    FlashLink::Can => "katapult-can",
+                    _ => "katapult-usb",
+                }
+                .into(),
+            ),
+            Ok((m, _)) => Some(m.name().into()),
+            Err(_) => None,
+        }
+    };
+    let auto = |v: &[kiseki_api::setup_firmware::FlashMethod]| -> Option<String> {
+        v.iter().find(|m| m.auto).map(|m| m.id.clone())
+    };
+    let mut checked = 0;
+    // Every shipped board, in board mode.
+    for e in std::fs::read_dir(repo().join("configs/boards")).unwrap() {
+        let name = e.unwrap().file_name().to_string_lossy().into_owned();
+        let Some(id) = name.strip_suffix(".board.kdl") else {
+            continue;
+        };
+        let Ok(p) = plan_of(&format!("{id} --board")) else {
+            continue; // no firmware crate for its chip
+        };
+        let f = &p.flash;
+        let link = match f.link_kind {
+            "can" => kiseki_config::LinkClass::Can,
+            "uart" => kiseki_config::LinkClass::Uart,
+            _ => kiseki_config::LinkClass::Usb,
+        };
+        let (m, _) = setup_firmware::methods(&f.bootloader, link, &f.chip, f.rp2040, false);
+        assert_eq!(auto(&m), ks_fw(&p), "board {id}");
+        checked += 1;
+    }
+    // Every device of the shipped printer configs.
+    for dir in ["configs/printers", "configs/machines"] {
+        for e in std::fs::read_dir(repo().join(dir)).unwrap() {
+            let path = e.unwrap().path();
+            let n = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !n.ends_with(".kdl") || n.ends_with(".board.kdl") {
+                continue;
+            }
+            let opts = kiseki_config::LoadOptions {
+                board_dirs: vec![repo().join("configs/boards")],
+                include_dirs: vec![repo().join("configs")],
+                ..Default::default()
+            };
+            let Ok(cfg) = kiseki_config::PrinterConfig::load(&path, &opts) else {
+                continue;
+            };
+            let devices = setup_firmware::devices(&cfg, &Default::default(), None);
+            for d in devices.iter().filter(|d| !d.simulated) {
+                let Ok(p) = plan_of(&format!("{} --device {}", path.display(), d.name)) else {
+                    continue;
+                };
+                assert_eq!(auto(&d.methods), ks_fw(&p), "{n} device {}", d.name);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 20, "only {checked} boards and devices compared");
+}

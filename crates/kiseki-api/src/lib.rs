@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 
 pub mod objects;
 pub mod setup;
+pub mod setup_firmware;
 pub mod setup_schema;
 pub mod text;
 

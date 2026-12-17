@@ -527,6 +527,11 @@ struct Live {
     latch_file_error: Option<String>,
     /// The session's simulator figures ([`Links::sim`]).
     sim: Option<SimDiagFn>,
+    /// The last bring-up was refused for an image not built for the config
+    /// (`setup.firmware.status`); cleared by the next bring-up unless it
+    /// is refused for the same reason (a retry that does not reach the
+    /// device clears it too).
+    fw_mismatch: Option<crate::setup_firmware::Mismatch>,
 }
 
 /// The last look at the machine.
@@ -1019,6 +1024,34 @@ impl Shared {
     /// the session and the job as they are, the machine state as last
     /// seen. For refusals and their messages only: nothing that decides
     /// whether the machine is halted reads it.
+    /// What `setup.firmware.status` reports of the devices: the build
+    /// hashes of the running session (from the last published look), or
+    /// the device a refused bring-up named.
+    fn fw_observed(&self) -> crate::setup_firmware::Observed {
+        let (machine, mismatch) = {
+            let l = lock(&self.live);
+            (
+                l.machine
+                    .clone()
+                    .filter(|_| matches!(l.session, Session::Up)),
+                l.fw_mismatch.clone(),
+            )
+        };
+        let devices = match &machine {
+            Some(m) => lock(&self.published)
+                .snap
+                .as_ref()
+                .map(|s| crate::setup_firmware::seen_devices(&s.status, m.config()))
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        crate::setup_firmware::Observed {
+            session: machine.is_some(),
+            devices,
+            mismatch,
+        }
+    }
+
     fn quick_summary(&self) -> Summary {
         let state = lock(&self.published)
             .snap
@@ -1565,6 +1598,7 @@ impl Daemon {
                     .as_ref()
                     .map(|r| format!("{r} (latched before the daemon restarted)")),
                 sim: None,
+                fw_mismatch: None,
                 latch_file_error: restored
                     .as_ref()
                     .filter(|r| r.starts_with(LATCH_UNREADABLE))
@@ -2645,7 +2679,11 @@ fn files_loop(s: &Arc<Shared>) {
             }
             Call::Setup(sc) => match &s.setup {
                 Some(setup) => {
-                    let r = setup.handle(&sc, s.quick_summary(), &JobGate(s));
+                    let r = if sc == kiseki_api::setup::SetupCall::FirmwareStatus {
+                        to_value(&crate::setup_firmware::status(setup, &s.fw_observed()))
+                    } else {
+                        setup.handle(&sc, s.quick_summary(), &JobGate(s))
+                    };
                     if r.is_ok()
                         && let kiseki_api::setup::SetupCall::Write(p) = &sc
                     {
@@ -4688,14 +4726,21 @@ impl CommandThread {
         let Some(cfg) = self.cfg.clone() else { return };
         let s = self.s.clone();
         if !retry {
-            lock(&s.live).session = Session::Connecting;
+            let mut l = lock(&s.live);
+            l.session = Session::Connecting;
+            l.fw_mismatch = None;
+            drop(l);
             s.kick();
             s.test_point("bring-up");
         }
-        let fail = |e: String| {
+        // `mismatch`: the device a refusal for an image not built for the
+        // config named; any other failure clears the last one, so the
+        // record is always what the last bring-up saw.
+        let fail = |e: String, mismatch: Option<crate::setup_firmware::Mismatch>| {
             let same = {
                 let mut l = lock(&s.live);
                 l.session = Session::None;
+                l.fw_mismatch = mismatch;
                 l.last_error.replace(e.clone()).as_deref() == Some(e.as_str())
             };
             if !(retry && same) {
@@ -4708,7 +4753,7 @@ impl CommandThread {
         };
         let links = match (self.source)(&cfg, &progress) {
             Ok(l) => l,
-            Err(e) => return fail(e),
+            Err(e) => return fail(e, None),
         };
         self.on_close = links.on_close;
         let sim = links.sim;
@@ -4747,7 +4792,22 @@ impl CommandThread {
                 if let Some(f) = self.on_close.take() {
                     f();
                 }
-                return fail(e.to_string());
+                let mismatch = match &e {
+                    MachineError::BoardMismatch {
+                        device,
+                        expected,
+                        got,
+                        why,
+                        ..
+                    } => Some(crate::setup_firmware::Mismatch {
+                        device: device.clone(),
+                        expected: *expected,
+                        got: *got,
+                        why: why.clone(),
+                    }),
+                    _ => None,
+                };
+                return fail(e.to_string(), mismatch);
             }
         };
         for f in m.cleared_faults() {
@@ -4796,6 +4856,7 @@ impl CommandThread {
             l.sim = sim;
             l.session = Session::Up;
             l.last_error = None;
+            l.fw_mismatch = None;
             l.latched.then(|| {
                 l.latch_reason
                     .clone()

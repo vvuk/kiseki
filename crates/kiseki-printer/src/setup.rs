@@ -145,6 +145,8 @@ pub struct Setup {
     writing: Mutex<()>,
     /// Run while a write is between its gate's open and close (tests).
     write_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// The host's firmware tools (`setup.firmware.status`).
+    fw_host: std::sync::OnceLock<crate::setup_firmware::FwHost>,
 }
 
 impl std::fmt::Debug for Setup {
@@ -229,6 +231,7 @@ impl Setup {
             loaded: Mutex::new(Vec::new()),
             default_password: Mutex::new(None),
             write_hook: Mutex::new(None),
+            fw_host: std::sync::OnceLock::new(),
         }
     }
 
@@ -243,6 +246,22 @@ impl Setup {
     #[doc(hidden)]
     pub fn set_write_hook(&self, f: Arc<dyn Fn() + Send + Sync>) {
         *lock(&self.write_hook) = Some(f);
+    }
+
+    /// What `setup.firmware.status` reports of the host's firmware tools
+    /// (set once; later calls are ignored).
+    pub fn set_fw_host(&self, h: crate::setup_firmware::FwHost) {
+        let _ = self.fw_host.set(h);
+    }
+
+    /// [`Setup::set_fw_host`]'s value.
+    pub fn fw_host(&self) -> Option<&crate::setup_firmware::FwHost> {
+        self.fw_host.get()
+    }
+
+    /// The options it was made with.
+    pub fn setup_options(&self) -> &SetupOptions {
+        &self.o
     }
 
     /// The printer's data directory, when it is known only after the
@@ -320,7 +339,7 @@ impl Setup {
     }
 
     /// One load with `overrides`, and the status it gives.
-    fn load_with(
+    pub(crate) fn load_with(
         &self,
         overrides: &kiseki_kdl::Overrides,
     ) -> (Result<PrinterConfig, kiseki_config::Error>, Status) {
@@ -1199,6 +1218,12 @@ impl Setup {
                 &self.board_dirs(),
                 &p.board,
             )?),
+            // The daemon answers it with what it saw of the devices
+            // (`core`); alone, nothing was seen.
+            SetupCall::FirmwareStatus => to_value(&crate::setup_firmware::status(
+                self,
+                &crate::setup_firmware::Observed::default(),
+            )),
         }
     }
 }

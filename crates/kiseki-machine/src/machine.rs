@@ -583,6 +583,10 @@ pub struct DeviceStatus {
     /// bring-up compares it with nothing (user decision 2026-12-15; the
     /// daemon has no image to compare with).
     pub image_id: kiseki_proto::ImageId,
+    /// The build hash the device reported at bring-up (board, link and
+    /// firmware options of its image): equal to the config's unless the
+    /// machine was started with `allow_firmware_mismatch`.
+    pub build_hash: u64,
     /// Link counters of the host side (the relay hub): messages written
     /// to the link (client and priority), bytes of the client messages
     /// (datagram bytes before link framing), datagrams and bytes read.
@@ -2170,6 +2174,7 @@ impl Machine {
                         .client
                         .identity()
                         .map_or(kiseki_proto::ImageId::NONE, |id| id.image_id),
+                    build_hash: d.info.board_hash,
                     link: g.hub.link_stats(i).unwrap_or_default(),
                 })
                 .collect(),
