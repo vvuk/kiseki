@@ -652,6 +652,16 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   Built (K-864).
 - Web front end: Svelte 5, TypeScript and Vite in one project (user,
   2026-11-28).
+- Touchscreen front end `ks-gui`
+  (`docs/proposals/gui-proposal.md`): built on Slint under GPL-3.0. Its
+  source stays MPL-2.0 and its binary is GPL-3.0; no other crate may
+  depend on Slint or on `kiseki-gui`. Its emergency stop takes two
+  taps, one to arm and one to confirm, and stays armed for 3 s. Numbers are the only typing in
+  its first version. Its settings are a `gui.kdl` file. It ships in
+  the same release package as the other binaries, with the GPL-3.0
+  text. A
+  microcontroller display is left out of the design for now (user,
+  2026-12-17).
 
 ## Extensions and plugins
 

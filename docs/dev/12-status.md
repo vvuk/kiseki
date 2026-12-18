@@ -212,6 +212,7 @@ Image sizes and their budgets are in "Size" in
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
 | an RP2040 main board (BTT SKR Pico V1.0; the `burst` step output with the motion tick on core 1 is built): a PIO step output (designed, being built: one state machine per motor fed run words) | `docs/proposals/rp2040-motion-proposal.md`, `docs/proposals/rp2040-pio-step-redesign.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
+| `ks-gui`, a touchscreen front end on the Linux framebuffer, built on Slint | `docs/proposals/gui-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 
 ## Known problems
