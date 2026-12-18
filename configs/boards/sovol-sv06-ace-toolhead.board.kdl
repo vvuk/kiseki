@@ -98,16 +98,16 @@ stepper "E" connector="extruder motor" {
 heater "HE" pin="PB14" active-low=#false
 
 // Three fan connectors, each "PWM, tach, 24V, GND" [LABEL]: FAN1 PWM PA6, tach PA1; FAN2 PWM
-// PA7, tach PA2; FAN3 PWM PB0, tach PB3. High = on [STOCK, not inverted, for FAN2 and FAN3;
-// FAN1 taken as the same], software PWM. [STOCK] runs the part fan on PB0 (FAN3) and the
-// hotend fan on PA7 (FAN2) and leaves FAN1 unused; its firmware drives PA6 low at boot, and
-// the owner's Katapult drives PB0 and PA7 low. Which physical fan is on which connector is not
-// known. Every output here is held low from boot whether a config uses it or not, so FAN1 is
-// declared to keep PA6 at that level. UNVERIFIED: FAN1's polarity, what an undriven pin does.
-// The tachometers are not modelled (no board-file node for one): PA1, PA2, PB3 by the labels.
-// [STOCK] names PA3 for the part fan's tachometer, which no label shows: UNVERIFIED which is
-// right. All on the LQFP48 ([DS] Table 5: PA1 pin 11, PA2 12, PA3 13, PA6 16 on p. 29; PB3
-// 39, JTDO, on p. 32; the image releases JTAG, so PB3 is a GPIO).
+// PA7, tach PA2; FAN3 PWM PB0, tach PA3 (owner, 2026-12-17, and [STOCK]). High = on [STOCK,
+// not inverted, for FAN2 and FAN3; FAN1 taken as the same], software PWM. [STOCK] runs the
+// part fan on PB0 (FAN3) and the hotend fan on PA7 (FAN2) and leaves FAN1 unused; its firmware
+// drives PA6 low at boot, and the owner's Katapult drives PB0 and PA7 low. Which physical fan
+// is on which connector is not known. Every output here is held low from boot whether a config
+// uses it or not, so FAN1 is declared to keep PA6 at that level. UNVERIFIED: FAN1's polarity,
+// what an undriven pin does.
+// The tachometers are not modelled (no board-file node for one): PA1, PA2, PA3, none used by
+// anything else here. All on the LQFP48 ([DS] Table 5: PA1 pin 11, PA2 12, PA3 13, PA6 16,
+// p. 29).
 pwm-output "FAN1" pin="PA6" active-low=#false connector="FAN1"
 pwm-output "FAN2" pin="PA7" active-low=#false connector="FAN2"
 pwm-output "FAN3" pin="PB0" active-low=#false connector="FAN3"

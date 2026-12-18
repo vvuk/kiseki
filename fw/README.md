@@ -3451,7 +3451,7 @@ cargo fw build --board sovol-sv06-ace-toolhead
   build is not verified on hardware. Katapult drives PB0 and PA7 (the
   FAN3 and FAN2 outputs) low at start.
 * **Fans.** Three fan connectors, FAN1 (PA6), FAN2 (PA7), FAN3 (PB0),
-  each with a tachometer pin (PA1, PA2, PB3; not read: no board-file node
+  each with a tachometer pin (PA1, PA2, PA3; not read: no board-file node
   for one). All three are held low from boot whether the printer config
   uses them or not; the stock setup uses FAN3 for the part fan and FAN2
   for the hotend fan, and its firmware drives the unused FAN1 low at
