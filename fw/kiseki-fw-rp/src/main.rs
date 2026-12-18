@@ -59,6 +59,8 @@ mod neopixel;
 #[path = "../../kiseki-fw-stm32/src/outbox.rs"]
 mod outbox;
 mod panic;
+#[cfg(step_precise_pio)]
+mod pio_step;
 #[cfg(power)]
 mod power;
 mod ramimage;
@@ -187,6 +189,10 @@ async fn main(_spawner: Spawner) {
     {
         board::motor_pins!(p);
         stepper::init();
+        // precise-pio (bench images): STEP and DIR move to PIO0 at their
+        // levels; the first motion tick starts the state machines.
+        #[cfg(step_precise_pio)]
+        pio_step::init(p.PIO0);
     }
     // The heater and fan gates and their PWM slices, and the input pins,
     // the same way: the fans' slices start at compare 0 before their pins
@@ -326,7 +332,13 @@ async fn main(_spawner: Spawner) {
         board::WATCHDOG
     );
 
-    #[cfg(motors)]
+    #[cfg(step_precise_pio)]
+    info!(
+        "motors {=[?]}: precise-pio output (bench slice: PIO0 state machine per motor, run words), at most {} steps per tick",
+        board::MOTOR_NAMES,
+        board::MAX_STEPS_PER_TICK,
+    );
+    #[cfg(all(motors, not(step_precise_pio)))]
     info!(
         "motors {=[?]}: burst output, at most {} steps per tick, STEP high/low and DIR setup {} wait iterations ({} ns at least), driver bus {}",
         board::MOTOR_NAMES,

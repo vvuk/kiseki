@@ -45,6 +45,20 @@ expect_out 'neopixel "board"' \
     cargo fw plan --config configs/sim/cartesian-skr-pico.kdl --device main
 expect_refusal 'built for the STM32 only' \
     cargo fw plan --board btt-skr-pico-v1.0 --config-node 'firmware { step-output "precise-ring"; }'
+# The PIO step output's bench slice (RP2040 only): its bench image from
+# the test config and from the board (the form the bench uses for other
+# limits); refused for any other image, and on an STM32.
+expect_out 'step-output "precise-pio"' \
+    cargo fw plan --test-config fw/test-configs/skr-pico-precise-pio-bench.kdl
+bfw --board btt-skr-pico-v1.0 --set motors-only=1 --features bench-stream \
+    --set steps-per-tick-limit=8 --config-node 'firmware { step-output "precise-pio"; }'
+expect_refusal 'is not built yet for a printer' \
+    cargo fw plan --board btt-skr-pico-v1.0 --config-node 'firmware { step-output "precise-pio"; }'
+expect_refusal 'is not built yet for a printer' \
+    cargo fw plan --board btt-skr-pico-v1.0 --set motors-only=1 \
+    --config-node 'firmware { step-output "precise-pio"; }'
+expect_refusal 'built for the RP2040 only' \
+    cargo fw plan --board btt-skr-mini-e3-v3.0 --config-node 'firmware { step-output "precise-pio"; }'
 bfw --board sovol-zero-main
 bfw --board sovol-zero-toolhead
 # The STM32F4 family (chip/f4.rs): the Octopus V1.1 F4 variants on USB, the

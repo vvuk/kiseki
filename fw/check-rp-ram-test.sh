@@ -27,7 +27,9 @@
 # two pushes on two paths of one function, a push of a register range,
 # a frame larger than the pad, SP written in ways it cannot follow or
 # can (back to the frame pointer), recursion, `core1_startup` or the
-# DefaultHandler symbol missing, and the stack static without its pad.
+# DefaultHandler symbol missing, and the stack static without its pad;
+# and the precise-pio step output, clean, reaching a 64-bit division, a
+# 64-bit multiply, a panic and an unwrap failure.
 # Run by scripts/check-fw.sh with its fixed steps.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -262,6 +264,19 @@ f_deep_panic() {
 }
 dis_st_panic() { printf ' 200236a4:      \tbne\t0x20023b00 <core::panicking::panic_fmt>\n' | FUNCS=f_deep_panic c1; }
 dis_no_startup() { good_dis | sed 's/spawn_core1::core1_startup/spawn_core1::other/'; }
+# The precise-pio step output's entry point, calling FN (a 64-bit helper
+# or a panic entry), or nothing: walked from its own entry.
+f_step() {
+    printf '20023d00 <<kiseki_fw_rp::pio_step::Steps>::push>:\n'
+    if [ -n "${STEP_CALL:-}" ]; then
+        printf ' 20023d00:      \tbl\t0x20023e00 <%s>\n' "$STEP_CALL"
+    else
+        printf ' 20023d00:      \tbl\t0x20023e00 <kiseki_fw_rp::pio_step::other>\n'
+    fi
+    printf ' 20023d04:      \tbx\tlr\n'
+    printf '20023e00 <%s>:\n 20023e00:      \tbx\tlr\n' "${STEP_CALL:-kiseki_fw_rp::pio_step::other}"
+}
+dis_step() { good_dis; f_step; }
 # The symbol table with sizes (`llvm-nm -S`): core 1's stack static.
 good_nm_sized() {
     cat <<'EOF'
@@ -400,6 +415,11 @@ dis_wait_midcall() { dis_wait; printf ' 20023900:      \tbl\t0x20023708 <kiseki_
 case_ 'a clean image' 0 'branches and'
 case_ 'core 1 clean' 0 'core 1: 3 functions reachable'
 case_ 'core 1 stack clean' 0 'core 1 stack: bound 124 of 8192 bytes'
+C_DIS=dis_step case_ 'step output clean' 0 'step output: 2 functions reachable'
+STEP_CALL=__aeabi_uldivmod C_DIS=dis_step case_ 'step output reaching a 64-bit division' 1 'reaches __aeabi_uldivmod'
+STEP_CALL=__aeabi_lmul C_DIS=dis_step case_ 'step output reaching a 64-bit multiply' 1 'reaches __aeabi_lmul'
+STEP_CALL=core::panicking::panic_bounds_check C_DIS=dis_step case_ 'step output reaching a panic' 1 'reaches core::panicking::panic_bounds_check'
+STEP_CALL=core::option::unwrap_failed C_DIS=dis_step case_ 'step output reaching an unwrap failure' 1 'reaches core::option::unwrap_failed'
 C_DIS=dis_c1_cpsid case_ 'core 1 masks interrupts' 1 'cpsid at 0x200236a4 in kiseki_fw_rp::core1::core1_main'
 C_DIS=dis_c1_lock case_ 'core 1 takes spinlock 31' 1 'spinlock 31 address'
 C_DIS=dis_c1_cs case_ 'core 1 calls the critical-section acquire' 1 'reaches _critical_section_1_0_acquire'

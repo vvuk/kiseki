@@ -38,6 +38,8 @@ embassy-futures = "0.1.2"
 static_cell = "2.1.1"
 portable-atomic = { version = "1.15.0", features = ["critical-section"] }
 kiseki-fw-core = { path = "../../crates/kiseki-fw-core", features = ["uart-bus"] }
+# The evaluator type of fw-core's timed step hand-over (precise-pio).
+kiseki-motion-eval = { path = "../../crates/kiseki-motion-eval" }
 kiseki-proto = { path = "../../crates/kiseki-proto", default-features = false, features = ["defmt"] }
 kiseki-link = { path = "../../crates/kiseki-link", default-features = false, features = ["defmt"] }
 # `pinned-core`: the motion state is pinned to core 1, which runs the

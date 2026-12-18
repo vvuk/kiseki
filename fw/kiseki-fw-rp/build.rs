@@ -43,6 +43,10 @@ const BOOT2_BYTES: u32 = 256;
 /// (user decision 2026-12-01; the Eddy USB has 2 MiB of flash).
 const SIZE_BUDGET: u32 = 512 * 1024;
 
+/// The refusal of `step-output "precise-pio"` outside a bench image (the
+/// same words as `kiseki-fwbuild`'s plan).
+const PRECISE_PIO_NOT_BUILT: &str = "step-output \"precise-pio\" is not built yet for a printer: only its bench measurement exists (a `bench-stream` image, `--features bench-stream --set motors-only=1`); stops, faults and the cost model come with its next slice (docs/proposals/rp2040-pio-step-redesign.md)";
+
 fn fail(msg: impl AsRef<str>) -> ! {
     let msg = msg.as_ref();
     // A file diagnostic (`<file>[:l:c]: error: ...`) says "error" itself.
@@ -250,13 +254,46 @@ fn main() {
             ));
         }
     }
-    // Step output: burst only (`cargo fw` and the config refuse the
-    // others for an RP2040 already; checked again so an options file
-    // written by hand cannot claim one).
-    if let Some(v) = opt(OptionKey::StepOutput).filter(|v| v.trim() != "burst") {
-        fail(format!(
-            "step-output \"{v}\": the RP2040 image has the burst step output only"
-        ));
+    // Step output: burst, or precise-pio in a bench image (`cargo fw`
+    // and the config refuse the others for an RP2040 already; checked
+    // again so an options file written by hand cannot claim one).
+    println!("cargo::rustc-check-cfg=cfg(step_precise_pio)");
+    let precise_pio = match opt(OptionKey::StepOutput).map(|v| v.trim().to_string()) {
+        None => false,
+        Some(v) if v == "burst" => false,
+        Some(v) if v == "precise-pio" => true,
+        Some(v) => fail(format!(
+            "step-output \"{v}\": the RP2040 image has the burst step output (and precise-pio in a bench image) only"
+        )),
+    };
+    if precise_pio {
+        // Its first slice only: stops, faults and the cost model are not
+        // built yet, so nothing but the bench image may have it
+        // (docs/proposals/rp2040-pio-step-redesign.md, section 9).
+        if !bench_stream {
+            fail(PRECISE_PIO_NOT_BUILT);
+        }
+        if opt(OptionKey::StepMirror).is_some() {
+            fail(
+                "step-output \"precise-pio\" with `step-mirror`: the PIO output's mirrors are not built yet",
+            );
+        }
+        for (r, m) in board.steppers() {
+            if m.step.active_low {
+                fail(format!(
+                    "step-output \"precise-pio\": board {} has an active-low STEP pin (stepper `{}`), which the PIO program does not drive",
+                    board.id, r.name
+                ));
+            }
+        }
+        if board.steppers().count() > kiseki_fw_support::pio_run::MAX_MOTORS {
+            fail(format!(
+                "step-output \"precise-pio\": board {} has more than {} steppers (one PIO0 state machine each)",
+                board.id,
+                kiseki_fw_support::pio_run::MAX_MOTORS
+            ));
+        }
+        println!("cargo::rustc-cfg=step_precise_pio");
     }
     // No SPI bus on the RP2040 image (no SPI driver, no accelerometer
     // driver: resonance measurement slice 7, only if decided): an image
@@ -680,8 +717,15 @@ fn motor_tables(
     // Step limit (docs/proposals/rp2040-motion-proposal.md 4.4): the
     // RP2040 cost model's value for the driven motors (fitted on the SKR
     // Pico, hardware test 431 part B).
+    let precise_pio = opts
+        .get(OptionKey::StepOutput)
+        .is_some_and(|v| v.trim() == "precise-pio");
     let max_steps = if driven == 0 {
         0
+    } else if precise_pio {
+        // precise-pio (bench slice): no per-step work in the tick, so the
+        // cap; its cost model comes with the next slice.
+        kiseki_fw_support::step::MAX_STEPS_PER_TICK
     } else {
         let m = kiseki_fw_support::step::rp2040_max_steps_per_tick(driven);
         if m == 0 {
@@ -698,7 +742,11 @@ fn motor_tables(
     let (max_steps, why) = match opts.get(OptionKey::StepsPerTickLimit) {
         None => (
             max_steps,
-            format!("RP2040_BURST_COST for {driven} driven motors"),
+            if precise_pio {
+                "precise-pio bench slice: the cap, step::MAX_STEPS_PER_TICK".to_string()
+            } else {
+                format!("RP2040_BURST_COST for {driven} driven motors")
+            },
         ),
         Some(v) => {
             if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {

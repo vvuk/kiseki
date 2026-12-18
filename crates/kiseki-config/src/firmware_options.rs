@@ -343,15 +343,27 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
                 at(&s.origin)
             ));
         }
-        if let Some(s) = fw.step_output.as_ref().filter(|s| s.value != "burst") {
+        if let Some(s) = fw
+            .step_output
+            .as_ref()
+            .filter(|s| s.value != "burst" && s.value != "precise-pio")
+        {
             return Err(format!(
                 "device `{}`: `step-output \"{}\"` ({}) is built for the STM32 only; an RP2040 image \
-                 has `step-output \"burst\"`",
+                 has `step-output \"burst\"` or `\"precise-pio\"`",
                 d.name,
                 s.value,
                 at(&s.origin)
             ));
         }
+    } else if let Some(s) = fw.step_output.as_ref().filter(|s| s.value == "precise-pio") {
+        return Err(format!(
+            "device `{}`: `step-output \"precise-pio\"` ({}) is built for the RP2040 only (board {}); \
+             leave it out",
+            d.name,
+            at(&s.origin),
+            d.board.id
+        ));
     }
     if let Some(s) = &fw.tick_in_ram {
         set_fw(

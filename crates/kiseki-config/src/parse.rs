@@ -935,7 +935,13 @@ fn firmware(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<FirmwareConfig> {
             "step-output" => one_of(
                 ctx,
                 c,
-                &["burst", "precise-interrupt", "precise-dma", "precise-ring"],
+                &[
+                    "burst",
+                    "precise-interrupt",
+                    "precise-dma",
+                    "precise-ring",
+                    "precise-pio",
+                ],
             )
             .map(|s| f.step_output = Some(s)),
             "hardware-pwm" => {

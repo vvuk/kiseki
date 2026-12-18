@@ -317,6 +317,15 @@
     step-mirror "GPIO29,GPIO0/GPIO1"
     motors-only "1"
 
+[skr-pico-precise-pio-bench] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040,bench-stream hash=0x01001440310f0cef
+    board "btt-skr-pico-v1.0"
+    link "usb"
+    step-output "precise-pio"
+    neopixel "off"
+    log "on"
+    steps-per-tick-limit "25"
+    motors-only "1"
+
 [skr-pico-software-pwm] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x0100144043345431
     board "btt-skr-pico-v1.0"
     link "usb"

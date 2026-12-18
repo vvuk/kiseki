@@ -122,6 +122,35 @@ heater "hotend" { remove min-extrude-temp; }
     assert_eq!(get(&derived(&p), OptionKey::Neopixel), Some("off"));
 }
 
+/// `step-output "precise-pio"`: taken on an RP2040 (it enters the build
+/// hash as any option), refused on an STM32.
+#[test]
+fn precise_pio_rp2040_only() {
+    let p = pico(
+        "precise-pio",
+        r#"device "main" { firmware { step-output "precise-pio"; } }"#,
+    );
+    assert_eq!(
+        get(&derived(&p), OptionKey::StepOutput),
+        Some("precise-pio")
+    );
+    let burst = pico("burst-default", "");
+    let hash = |p: &Path| {
+        PrinterConfig::load(p, &opts())
+            .unwrap()
+            .expected_build(0)
+            .hash
+    };
+    assert_ne!(hash(&p), hash(&burst));
+    // On an STM32 board: refused, naming the chip.
+    let stm = write(
+        "precise-pio-stm32",
+        "format-version 1\ninclude \"ender3-skr-mini-eddy.kdl\"\ndevice \"main\" { firmware { step-output \"precise-pio\"; } }\n",
+    );
+    let e = refused(&stm);
+    assert!(e.contains("is built for the RP2040 only"), "{e}");
+}
+
 /// The options an RP2040 image cannot have: refused with the reason.
 #[test]
 fn rp2040_options_refused() {
@@ -142,7 +171,7 @@ fn rp2040_options_refused() {
         (
             "precise-ring",
             "step-output \"precise-ring\"",
-            "is built for the STM32 only; an RP2040 image has `step-output \"burst\"`",
+            "is built for the STM32 only; an RP2040 image has `step-output \"burst\"` or `\"precise-pio\"`",
         ),
         (
             "precise-interrupt",

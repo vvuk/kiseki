@@ -249,6 +249,16 @@ trap 'rm -f "$dis"' EXIT
 # CORE1_PAD + CORE1_STACK, plus up to 32 bytes for the cell's flag), which
 # holds CORE1_STACK and CORE1_PAD to core1.rs's numbers.
 #
+# 3. The precise-pio step output (`kiseki_fw_rp::pio_step::Steps`'s
+# entry points, in the images that have it): walked from them as in 1,
+# no function reached is a 64-bit division or multiply helper
+# (`__aeabi_uldivmod`, `__aeabi_ldivmod`, `__aeabi_lmul`: hundreds of
+# cycles a call on the Cortex-M0+, per sample on the tick's hot path) or
+# a panic entry (`core::panicking::*`, the `unwrap`/`expect` and slice
+# index failures, `core::cell::panic_*`, `rust_begin_unwind`: device code
+# has no panic on any input). Not checked for the rest of core 1:
+# fw-core's own code still reaches some (an issue in the tracker).
+#
 # An image without core 1's entry fails.
 CORE1_STACK=8192
 CORE1_PAD=1024
@@ -268,7 +278,9 @@ ssyms=$("$NM" -S -C "$ELF") || fail "$NM -S $ELF failed"
     -v forbid='_critical_section_1_0_acquire|_defmt_acquire' \
     -v stops='core::panicking::panic_fmt|__rustc::rust_begin_unwind|rust_begin_unwind' \
     -v allowed="$CORE1_INDIRECT" -v stack_bytes="$CORE1_STACK" -v pad="$CORE1_PAD" \
-    -v limit="$CORE1_LIMIT" -v stack_sym='kiseki_fw_rp::core1::STACK' '
+    -v limit="$CORE1_LIMIT" -v stack_sym='kiseki_fw_rp::core1::STACK' \
+    -v step_roots='<kiseki_fw_rp::pio_step::Steps>::push|<kiseki_fw_rp::pio_step::Steps>::begin|<kiseki_fw_rp::pio_step::Steps>::end|<kiseki_fw_rp::pio_step::Steps>::halt' \
+    -v step_forbid='__aeabi_uldivmod|__aeabi_ldivmod|__aeabi_lmul' '
     function hex(s,   i, v) { v = 0; s = tolower(s); sub(/^0x/, "", s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
     function num(s) { sub(/^#/, "", s); return (s ~ /^0x/) ? hex(s) : s + 0 }
     # Each message once (the walk repeats until it settles).
@@ -472,6 +484,21 @@ ssyms=$("$NM" -S -C "$ELF") || fail "$NM -S $ELF failed"
         }
         if (bad) exit 1
         printf "check-rp-ram: core 1: %d functions reachable from SysTick and core 1'\''s entry, none masks interrupts, takes spinlock 31, logs or transfers control indirectly\n", nreach
+        # 3. The step output: no 64-bit helper, no panic.
+        ns = split(step_roots, sr, "|"); present = ""
+        for (i = 1; i <= ns; i++) if (sr[i] in start) present = present (present == "" ? "" : "|") sr[i]
+        n = split(step_forbid, sf, "|"); for (i = 1; i <= n; i++) stepbad[sf[i]] = 1
+        if (present != "") {
+            walk(present, 1)
+            nstep = 0
+            for (f in rfn) {
+                nstep++
+                if ((f in stepbad) || f ~ /^(core::panicking::|core::option::(unwrap|expect)_failed|core::result::unwrap_failed|core::slice::index::|core::cell::panic_|core::panic::|__rustc::rust_begin_unwind$|rust_begin_unwind$)/)
+                    err("the step output (" present ") reaches " f)
+            }
+            if (bad) exit 1
+            printf "check-rp-ram: step output: %d functions reachable from its entry points, no 64-bit division or multiply helper, no panic entry\n", nstep
+        }
         # 2. The stack.
         walk(thread_root "|" handler_roots "|" fault_root, 0)
         for (a in reached) if (a in ind) err("indirect transfer at " at(a) ": " txt[a] " (the stack cannot be bounded; CORE1_INDIRECT)")
@@ -519,7 +546,7 @@ ssyms=$("$NM" -S -C "$ELF") || fail "$NM -S $ELF failed"
 STEP_WAIT_MIN=11
 wait_sym=$(printf '%s\n' "$syms" | awk '$3 == "kiseki_fw_rp::stepper::step_wait" { print $1 }')
 if [ -z "$wait_sym" ]; then
-    echo "check-rp-ram: no step_wait (an image without motors): pulse wait not checked"
+    echo "check-rp-ram: no step_wait (no burst output: no motors, or precise-pio): pulse wait not checked"
     exit 0
 fi
 mangled=$("$NM" "$ELF" | awk -v a="$wait_sym" '$1 == a && $3 ~ /step_wait/ { print $3; exit }')

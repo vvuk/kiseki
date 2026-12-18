@@ -302,7 +302,22 @@ impl MotionSide {
     /// One tick's body: fw-core's tick (fast path, one chore), the wake
     /// of L, the supervisor's beat, then the overrun guard.
     fn run(&mut self, start: u32) {
+        // precise-pio: arm, or the FIFOs' flags and levels (`pio_step.rs`).
+        #[cfg(step_precise_pio)]
+        self.hal.steps.begin(start);
         let done = self.ctx.tick(&mut self.hal);
+        // precise-pio: every state machine filled up to its horizon, which
+        // depends on whether its motor has a stream running or queued.
+        #[cfg(step_precise_pio)]
+        {
+            let mut busy = 0u8;
+            for i in 0..crate::board::MOTOR_COUNT {
+                if self.ctx.motor_busy(i as u8) {
+                    busy |= 1 << i;
+                }
+            }
+            self.hal.steps.end(busy);
+        }
         if done.link || done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
             crate::core1::ring(&mut self.bell);
         }
@@ -339,12 +354,20 @@ impl MotionSide {
         let overruns = self.hal.steps.overrun_mon.singles;
         #[cfg(not(motors))]
         let overruns = 0;
+        // precise-pio: the output's own work this tick (begin, every
+        // sample's encode and FIFO writes, the end's fill) and counters.
+        #[cfg(step_precise_pio)]
+        if let Some(c) = self.hal.steps.work() {
+            self.stats.note_step(c);
+        }
         self.stats.tick(
             chore,
             self.ctx.segment_starts(),
             self.ctx.motion_hint(),
             overruns,
             self.ctx.catch_up_capped(),
+            #[cfg(step_precise_pio)]
+            || Some(self.hal.steps.counters()),
         );
     }
 }

@@ -33,7 +33,11 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use kiseki_fw_support::mailbox::Mailbox;
+#[cfg(step_precise_pio)]
+use kiseki_fw_support::tick_guard::CostStats;
 use kiseki_fw_support::tick_stats::{Cycles, HostWindow, Mark, TickMarks, TickStats, word};
+#[cfg(step_precise_pio)]
+use kiseki_fw_support::tick_stats::{StepCounters, put_step};
 
 /// The clocks: SysTick's period in core cycles, core cycles per device
 /// tick.
@@ -117,6 +121,9 @@ static STATS: Mailbox<{ word::WORDS }> = Mailbox::new();
 /// Core 1's statistics (in the motion state).
 pub struct Core1 {
     stats: TickStats,
+    /// A timed step output's own work per tick ([`Core1::note_step`]).
+    #[cfg(step_precise_pio)]
+    step: CostStats,
     /// The last request served (`Mailbox::serve`).
     seen: u32,
 }
@@ -126,6 +133,8 @@ impl Core1 {
     pub const fn new() -> Self {
         Self {
             stats: TickStats::new(),
+            #[cfg(step_precise_pio)]
+            step: CostStats::new(),
             seen: 0,
         }
     }
@@ -133,7 +142,8 @@ impl Core1 {
     /// Core 1, in the tick body after fw-core's tick: note this tick
     /// (`chore`, fw-core's segment start count, a motor moving) and the
     /// previous tick's whole body, then serve a snapshot if core 0 asked
-    /// (`overruns`, `catch_up`: the counts since boot it carries).
+    /// (`overruns`, `catch_up`: the counts since boot it carries;
+    /// `step`: a timed step output's counters, called only when serving).
     #[inline(always)]
     pub fn tick(
         &mut self,
@@ -142,6 +152,7 @@ impl Core1 {
         moving: bool,
         overruns: u32,
         catch_up: u32,
+        #[cfg(step_precise_pio)] step: impl FnOnce() -> Option<StepCounters>,
     ) {
         let m = TickMarks {
             seq: MOTION_TICKS.load(Ordering::Relaxed),
@@ -151,10 +162,27 @@ impl Core1 {
             prev_end: END.load(),
         };
         let s = &mut self.stats;
+        #[cfg(step_precise_pio)]
+        let fill = &mut self.step;
         s.note(CYCLES, &m, chore.index(), segment_starts, moving);
-        if STATS.serve(&mut self.seen, |w| s.fill(w, overruns, catch_up)) {
+        if STATS.serve(&mut self.seen, |w| {
+            s.fill(w, overruns, catch_up);
+            #[cfg(step_precise_pio)]
+            if let Some(c) = step() {
+                put_step(w, &c, fill);
+            }
+        }) {
             s.served();
         }
+    }
+
+    /// Core 1: a step output's own work this tick in core cycles
+    /// (precise-pio: its begin, every sample's encode and FIFO writes and
+    /// the end's fill), reported as the `StepDma` page's fill cost.
+    #[cfg(step_precise_pio)]
+    #[inline(always)]
+    pub fn note_step(&mut self, cycles: u32) {
+        self.step.note(cycles);
     }
 }
 

@@ -1728,6 +1728,33 @@ fn precise_ring_is_a_g0_and_h7_option() {
     );
 }
 
+/// `step-output "precise-pio"` exists only as its bench slice: an image
+/// with it is refused (it is not built for a printer yet) unless it is the
+/// bench image (`bench-stream`, `motors-only`).
+#[test]
+fn precise_pio_only_in_a_bench_image() {
+    let run = |extra: &[&str]| {
+        let mut v: Vec<String> = [
+            "plan",
+            "--board",
+            "btt-skr-pico-v1.0",
+            "--config-node",
+            "firmware { step-output \"precise-pio\"; }",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        v.extend(extra.iter().map(|s| s.to_string()));
+        plan::plan(&parse(&v)?, &at())
+    };
+    let e = run(&[]).unwrap_err();
+    assert!(e.contains("is not built yet for a printer"), "{e}");
+    let e = run(&["--set", "motors-only=1"]).unwrap_err();
+    assert!(e.contains("is not built yet for a printer"), "{e}");
+    let p = run(&["--set", "motors-only=1", "--features", "bench-stream"]).unwrap();
+    assert_eq!(opt(&p, OptionKey::StepOutput), Some("precise-pio"));
+}
+
 /// ksk-pirk: an STM32F103 USB image (the build-check fixture board, no
 /// real board): planned as a USB link flashed by Katapult over USB from
 /// 0x0800_2000; a CAN bridge beside it is refused for the shared packet

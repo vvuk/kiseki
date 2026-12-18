@@ -1,0 +1,20 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Pico bench image of the run-word PIO step output, its first slice
+// (docs/proposals/rp2040-pio-step-redesign.md, D1): `bench-stream` on the
+// `motors-only` image with `step-output "precise-pio"` (driver enables
+// held inactive, no driver register traffic; each motor's STEP and DIR
+// played by its own PIO0 state machine from run words; the motion tick's
+// statistics on `kiseki/system/timing`, the output's counters and its own
+// work per tick on the `StepDma` page) with `steps-per-tick-limit` 25, so
+// `ks-device tick-bench --profile s` sweeps to the cap. The only image
+// that may have the option so far. Runs on the bare board over USB.
+test-build board="btt-skr-pico-v1.0" {
+    clippy
+    features "bench-stream"
+    set "motors-only" 1
+    set "steps-per-tick-limit" 25
+}
+firmware { step-output "precise-pio"; }

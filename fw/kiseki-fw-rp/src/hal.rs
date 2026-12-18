@@ -105,6 +105,20 @@ impl<const LINK: bool> Clock for Hal<LINK> {
         TickTimer::now_raw()
     }
 
+    /// precise-pio: the motion tick's place on the SysTick grid
+    /// (`pio_step::Steps::begin`), so that entry jitter and the intake's
+    /// time never make one tick evaluate no sample and the next two (as
+    /// the STM32 images). Every other image keeps the default (`now`).
+    #[cfg(all(motors, step_precise_pio))]
+    #[inline(always)]
+    fn tick_time(&self) -> Tick {
+        if LINK {
+            TickTimer::now_raw()
+        } else {
+            self.steps.tick_at()
+        }
+    }
+
     /// `bench-stream`: the fast path's and the chore's ends for the tick
     /// statistics (the motion half only: fw-core marks only on core 1).
     #[cfg(feature = "bench-stream")]
@@ -162,12 +176,50 @@ impl<const LINK: bool> StepOutput for Hal<LINK> {
 /// steps and enables.
 #[cfg(motors)]
 impl<const LINK: bool> StepOutput for Hal<LINK> {
+    #[cfg(not(step_precise_pio))]
     fn step(&mut self, motor: u8, steps: i32) {
         self.steps.step(motor, steps);
     }
 
+    #[cfg(not(step_precise_pio))]
     fn flush_steps(&mut self) {
         self.steps.flush();
+    }
+
+    /// precise-pio: never called (a timed back end gets `step_timed`).
+    #[cfg(step_precise_pio)]
+    fn step(&mut self, _motor: u8, _steps: i32) {}
+
+    /// precise-pio: samples are evaluated `LEAD_TICKS` motion ticks
+    /// ahead, as on the STM32 precise outputs (`pio_step.rs`).
+    #[cfg(step_precise_pio)]
+    #[inline(always)]
+    fn step_lead(&self) -> u32 {
+        kiseki_fw_support::step_interval::LEAD_TICKS * crate::motion::MOTION_TICK_TICKS
+    }
+
+    /// precise-pio: the sample encoded into its machine's FIFO at once
+    /// (the motion half only; the link half never steps).
+    #[cfg(step_precise_pio)]
+    fn step_timed(
+        &mut self,
+        motor: u8,
+        steps: i32,
+        at: Tick,
+        eval: &kiseki_motion_eval::Evaluator,
+    ) {
+        if !LINK {
+            self.steps.push(motor, steps, at, eval);
+        }
+    }
+
+    /// precise-pio: a lock-out or `Shutdown`: the machines halted, what
+    /// they held dropped (not counted exactly in this bench slice).
+    #[cfg(step_precise_pio)]
+    fn discard_steps(&mut self) {
+        if !LINK {
+            self.steps.halt();
+        }
     }
 
     fn set_enabled(&mut self, motor: u8, on: bool) {
