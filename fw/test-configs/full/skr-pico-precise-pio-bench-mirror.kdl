@@ -1,0 +1,21 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Pico bench image of the run-word PIO step output with the analyser
+// mirrors on the header pins of the burst mirror image (user decision 5:
+// GPIO0, GPIO1, GPIO29 only; nothing but the analyser on P5 and P11 while
+// it runs): the motion tick marker on GPIO29 (servo header, SIO, toggled
+// at each tick's entry), X STEP on GPIO0 and X DIR on GPIO1 (Pi header
+// P5), each copied from its pad by a PIO1 state machine (SM1, SM2) running
+// `mov pins, pins`. Otherwise the bench image of
+// `skr-pico-precise-pio-bench.kdl`: four motors, driver enables held
+// inactive, limit 25, the halt's self-test at boot (its pulse counter on
+// PIO1 SM3).
+test-build board="btt-skr-pico-v1.0" {
+    features "bench-stream"
+    set "motors-only" 1
+    set "steps-per-tick-limit" 25
+    set "step-mirror" "GPIO29,GPIO0/GPIO1"
+}
+firmware { step-output "precise-pio"; }

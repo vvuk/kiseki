@@ -54,6 +54,16 @@ bfw --board btt-skr-pico-v1.0 --set motors-only=1 --features bench-stream \
     --set steps-per-tick-limit=8 --config-node 'firmware { step-output "precise-pio"; }'
 expect_refusal 'is not built yet for a printer' \
     cargo fw plan --board btt-skr-pico-v1.0 --config-node 'firmware { step-output "precise-pio"; }'
+# Its printer image, built for the checks only: from its test config's
+# switch, never from `--features`; and its bench image with the PIO1
+# analyser mirrors.
+expect_out 'step-output "precise-pio"' \
+    cargo fw plan --test-config fw/test-configs/skr-pico-precise-pio.kdl
+expect_refusal "a test config's switch" \
+    cargo fw plan --board btt-skr-pico-v1.0 --features precise-pio-preview \
+    --config-node 'firmware { step-output "precise-pio"; }'
+expect_out 'step-mirror "GPIO29,GPIO0/GPIO1"' \
+    cargo fw plan --test-config fw/test-configs/full/skr-pico-precise-pio-bench-mirror.kdl
 expect_refusal 'is not built yet for a printer' \
     cargo fw plan --board btt-skr-pico-v1.0 --set motors-only=1 \
     --config-node 'firmware { step-output "precise-pio"; }'

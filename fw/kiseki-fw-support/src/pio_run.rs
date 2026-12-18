@@ -349,6 +349,22 @@ pub const EXEC_PUSH: u16 = 0x8000;
 /// changing `FJOIN_TX` did (the arm does not rely on that flush).
 pub const EXEC_PULL_NOBLOCK: u16 = 0x8080;
 
+/// The analyser mirror's whole program (`kiseki-fw-rp`'s `pio_step`, a
+/// mirror image): `mov pins, pins` (3.4.8, Table 373: MOV `101`, no delay
+/// or side-set, destination PINS `000`, operation none `00`, source PINS
+/// `000`), alone between `wrap_bottom` and `wrap_top`. With `IN_BASE` the
+/// mirrored STEP or DIR pin and `OUT_BASE` the mirror pin (`OUT_COUNT` 1),
+/// a PIO1 state machine copies the pad to the mirror pin once per cycle,
+/// whatever function drives the pad (the input is always connected:
+/// 2.19.2, Table 281, printed p. 232), through the input synchroniser's 2
+/// cycles (3.5.6.3, printed p. 330) and the output's register stage: the
+/// mirror follows about 3 to 4 cycles (24 to 32 ns) late.
+pub const MIRROR: u16 = 0xA000;
+
+/// Where [`MIRROR`] sits in PIO1's instruction memory: the LED chain's
+/// program is at 0 to 3, the bench images' pulse counter at 28 to 30.
+pub const MIRROR_AT: u8 = 27;
+
 /// `instr` with its side-set bit (STEP) set to `high`: the halt executes
 /// its reads with STEP at the level the machine left, so that a forced
 /// instruction never makes an edge (every instruction carries a side-set

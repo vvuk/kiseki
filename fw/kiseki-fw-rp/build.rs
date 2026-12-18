@@ -45,7 +45,7 @@ const SIZE_BUDGET: u32 = 512 * 1024;
 
 /// The refusal of `step-output "precise-pio"` outside a bench image (the
 /// same words as `kiseki-fwbuild`'s plan).
-const PRECISE_PIO_NOT_BUILT: &str = "step-output \"precise-pio\" is not built yet for a printer: only its bench measurement exists (a `bench-stream` image, `--features bench-stream --set motors-only=1`); stops, faults and the cost model come with its next slice (docs/proposals/rp2040-pio-step-redesign.md)";
+const PRECISE_PIO_NOT_BUILT: &str = "step-output \"precise-pio\" is not built yet for a printer: only its bench measurement exists (a `bench-stream` image, `--features bench-stream --set motors-only=1`); it is not offered to printers until its hardware tests have run (docs/proposals/rp2040-pio-step-redesign.md)";
 
 fn fail(msg: impl AsRef<str>) -> ! {
     let msg = msg.as_ref();
@@ -267,16 +267,13 @@ fn main() {
         )),
     };
     if precise_pio {
-        // Its first slice only: stops, faults and the cost model are not
-        // built yet, so nothing but the bench image may have it
-        // (docs/proposals/rp2040-pio-step-redesign.md, section 9).
-        if !bench_stream {
+        // Not offered to printers until its hardware tests have run, so
+        // nothing but the bench image may have it
+        // (docs/proposals/rp2040-pio-step-redesign.md, section 15).
+        // A printer's image only from a test config's switch, so the
+        // checks run on it before the option is offered.
+        if !bench_stream && std::env::var_os("CARGO_FEATURE_PRECISE_PIO_PREVIEW").is_none() {
             fail(PRECISE_PIO_NOT_BUILT);
-        }
-        if opt(OptionKey::StepMirror).is_some() {
-            fail(
-                "step-output \"precise-pio\" with `step-mirror`: the PIO output's mirrors are not built yet",
-            );
         }
         for (r, m) in board.steppers() {
             if m.step.active_low {
@@ -855,6 +852,23 @@ fn motor_tables(
     let (marker, pairs, dir_mirror, mirror_pins) = match &mirror {
         Some(x) => {
             println!("cargo::rustc-cfg=step_mirror");
+            // precise-pio: each STEP or DIR mirror is a PIO1 state machine
+            // (`pio_step::mirrors`): SM1 and SM2, and SM3 unless a bench
+            // image's pulse counter has it (SM0 is the LED chain's).
+            let precise_pio = opts
+                .get(OptionKey::StepOutput)
+                .is_some_and(|v| v.trim() == "precise-pio");
+            let copies = x.step_pairs.len() + x.dir.iter().flatten().count();
+            let free = if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_some() {
+                2
+            } else {
+                3
+            };
+            if precise_pio && copies > free {
+                fail(format!(
+                    "step-mirror: {copies} STEP and DIR mirrors with step-output \"precise-pio\": one PIO1 state machine each, {free} free in this image"
+                ));
+            }
             for b in 0..30u8 {
                 if x.pins() & 1 << b != 0 {
                     taken.push(b);

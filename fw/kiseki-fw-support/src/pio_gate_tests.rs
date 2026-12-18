@@ -407,6 +407,17 @@ fn knock_only_on_the_pair() {
     assert!(!k.request(last, true, last));
     assert!(!k.request(last, false, last));
     assert!(k.request(last, true, last));
+    // A retried reset request of the last page does not knock again (the
+    // pair primes only on the request without the reset).
+    assert!(!k.request(last, true, last));
+    assert!(!k.request(last, true, last));
+    // A retried member of the pair: the request without the reset twice,
+    // then with it: the pair (the last two).
+    let mut k = Knock::new();
+    assert!(!k.request(last, false, last));
+    assert!(!k.request(last, false, last));
+    assert!(k.request(last, true, last));
+    assert!(!k.request(last, true, last));
     // Something in between breaks the pair.
     assert!(!k.request(last, false, last));
     assert!(!k.request(0, false, last));
@@ -414,25 +425,156 @@ fn knock_only_on_the_pair() {
 }
 
 /// The provocation fires once, at the `TICKS`-th moving tick after the
-/// request, never without it, never again.
+/// first tick with steps written since the request, never without it,
+/// never again.
 #[test]
 fn provoke_fires_once_after_the_moving_ticks() {
     let mut p = Provoke::new();
-    for _ in 0..10_000 {
-        assert!(!p.tick(false, true));
+    for w in 0..10_000 {
+        assert!(!p.tick(false, w, true));
     }
-    assert!(!p.tick(true, false));
+    assert!(!p.tick(true, 50, false));
     let mut fired_at = None;
     for i in 1..=3 * Provoke::TICKS {
-        // Idle every third tick: only moving ticks count.
+        // Steps written from the first tick on; idle every third tick:
+        // only moving ticks count.
         let moving = i % 3 != 0;
-        if p.tick(true, moving) {
+        if p.tick(true, 50 + i, moving) {
             assert!(fired_at.is_none());
             fired_at = Some(i);
         }
     }
-    let at = fired_at.unwrap();
-    assert_eq!(at - at / 3, Provoke::TICKS);
+    let at = fired_at.unwrap() - 1;
+    assert_eq!(at - (at + 1) / 3, Provoke::TICKS);
     assert!(p.fired());
-    assert!(!p.tick(true, true));
+    assert!(!p.tick(true, 0, true));
+}
+
+/// K-1132: a stream queued ahead (`ks-device` starts its streams 300 ms
+/// after sending them; fw-core's `next_sample` is `Some` from the moment
+/// the stream is taken in) does not start the countdown: only the first
+/// written steps do, so the lock-out lands 2 000 moving ticks into the
+/// move, with steps in flight. Written steps that wrap count too.
+#[test]
+fn provoke_counts_from_the_first_written_step_not_a_queued_stream() {
+    for base in [0u32, 1_234, u32::MAX] {
+        let mut p = Provoke::new();
+        assert!(!p.tick(true, base, false));
+        // 300 ms with the stream queued: "moving", nothing written.
+        for _ in 0..3_000 {
+            assert!(!p.tick(true, base, true));
+        }
+        // The first steps written, then the move.
+        let mut w = base;
+        let mut ticks = 0;
+        loop {
+            w = w.wrapping_add(7);
+            ticks += 1;
+            if p.tick(true, w, true) {
+                break;
+            }
+            assert!(ticks <= Provoke::TICKS + 1);
+        }
+        assert_eq!(ticks, Provoke::TICKS + 1);
+    }
+}
+
+/// Item 2 of the fix round: each boot check's cause, and the gate it
+/// leaves: refused, the output never arms (no drain, no enable) and no
+/// discard halts machines whose set-up may not have run.
+#[test]
+fn every_boot_check_failure_keeps_the_output_off() {
+    let step_dir = 1 << 11 | 1 << 10 | 1 << 6 | 1 << 5;
+    let ok_after = BootAfter {
+        pio0: step_dir,
+        ..BootAfter::default()
+    };
+    assert_eq!(check_before(&BootBefore::default()), Ok(()));
+    assert_eq!(check_after(&ok_after, step_dir), Ok(()));
+    let cases: [(Result<(), u32>, u32); 7] = [
+        (
+            check_before(&BootBefore {
+                force_noted: true,
+                step_high: 0,
+            }),
+            boot::FORCE,
+        ),
+        (
+            check_before(&BootBefore {
+                force_noted: false,
+                step_high: 1 << 11,
+            }),
+            boot::STEP_HIGH_BEFORE | 11 << 8,
+        ),
+        (
+            check_after(
+                &BootAfter {
+                    step_high: 1 << 6,
+                    ..ok_after
+                },
+                step_dir,
+            ),
+            boot::STEP_HIGH_AFTER | 6 << 8,
+        ),
+        // A DIR pin left on SIO.
+        (
+            check_after(
+                &BootAfter {
+                    pio0: step_dir & !(1 << 5),
+                    ..ok_after
+                },
+                step_dir,
+            ),
+            boot::PIO0_PINS | 5 << 8,
+        ),
+        // Another pin on PIO0.
+        (
+            check_after(
+                &BootAfter {
+                    pio0: step_dir | 1 << 24,
+                    ..ok_after
+                },
+                step_dir,
+            ),
+            boot::PIO0_PINS | 24 << 8,
+        ),
+        (
+            check_after(
+                &BootAfter {
+                    enable_not_sio: 1 << 12,
+                    ..ok_after
+                },
+                step_dir,
+            ),
+            boot::ENABLE | 12 << 8,
+        ),
+        (
+            check_after(
+                &BootAfter {
+                    enable_changed: 1 << 7,
+                    ..ok_after
+                },
+                step_dir,
+            ),
+            boot::ENABLE | 7 << 8,
+        ),
+    ];
+    for (got, want) in cases {
+        assert_eq!(got, Err(want));
+        // `pio_step::init`'s `Err`: the gate refused before core 1 starts.
+        let note = ForceNote::new();
+        let mut g = Gate::new();
+        g.refuse();
+        let mut m = Model::new(&note);
+        for k in 0..6 {
+            if k % 2 == 0 {
+                g.begin(&note, &mut m);
+            } else {
+                g.discard(&note, &mut m);
+            }
+            assert_eq!(g.phase(), Phase::Off);
+            assert!(!g.writable() && !m.enabled);
+        }
+        assert_eq!((m.drains, m.enables, m.halts), (0, 0, 0), "cause {want:#x}");
+    }
 }

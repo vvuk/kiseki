@@ -16,13 +16,19 @@ pub const MAGIC: u32 = 0x4854_0003;
 /// Halts the sweep makes (`pio_run::sweep`: 22 731); fewer means a
 /// combination's samples were refused.
 pub const MIN_HALTS: u32 = 20_000;
-/// Longest halt allowed, `CTRL` store to return, in device ticks: the
-/// longest path through `Steps::halt` counted from the disassembly (every
-/// branch taken where longer, 4 machines, 8 FIFO words each, loads and
-/// stores 2 cycles, taken branches 3) is 2 765 cycles to the last falling
-/// edge (22.1 us), the device tick's resolution 1 us more. Without bus
-/// contention: USB and DMA traffic can add a few us, but none runs during
-/// the boot self-test.
+/// Longest halt the self-test allows, `CTRL` store to return, in device
+/// ticks. Its halts have no sample waiting for FIFO room (the encoder is
+/// freshly armed with two samples, motor 0 alone): the longest such path
+/// through `Steps::halt` counted from the disassembly (every branch taken
+/// where longer, 4 machines, 8 FIFO words each, loads and stores 2
+/// cycles, taken branches 3, the settles and the hold included) is about
+/// 2 900 cycles (23 us), the device tick's resolution 1 us more; measured
+/// 12 us. A halt during motion can take longer: with 4 samples waiting on
+/// every motor the same count gives at most 3 888 cycles (31.1 us) in the
+/// printer image and 4 164 (33.3 us) in the bench image (it adds the level
+/// check), a bound with every loop head allowed four passes; this line is
+/// not for those. Without bus contention: USB and DMA traffic can add a
+/// few us, but none runs during the boot self-test.
 pub const MAX_HALT_US: u32 = 24;
 /// Every program address (0 to 16).
 const ALL_ADDR: u32 = 0x1_FFFF;
@@ -791,6 +797,29 @@ mod tests {
             whole_steps(4_507_466_428_783_826_125_193_216).0,
             125_107_325
         );
+    }
+
+    /// K-1132's bench record: the lock-out fired before the move's first
+    /// step (0 handed over, 0 pulses, 0 dropped, one halt). 0 = 0 + 0, yet
+    /// nothing was measured: the run fails, on the count and on the cut.
+    #[test]
+    fn a_lock_out_before_the_first_step_fails() {
+        let g = good_run();
+        let vacuous = MotionRun {
+            pos_after: g.pos_before,
+            after: DuringMotion {
+                pulses: 0,
+                dropped0: g.before.dropped0,
+                ..g.after
+            },
+            ..g
+        };
+        let (lines, ok) = vacuous.judge();
+        assert!(!ok, "{lines:?}");
+        let fails: Vec<&String> = lines.iter().filter(|l| l.starts_with("FAIL")).collect();
+        assert_eq!(fails.len(), 2, "{lines:?}");
+        assert!(fails[0].contains("0 steps handed over"), "{}", fails[0]);
+        assert!(fails[1].contains("0 steps dropped"), "{}", fails[1]);
     }
 
     #[test]

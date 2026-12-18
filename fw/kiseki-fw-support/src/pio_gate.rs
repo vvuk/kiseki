@@ -200,6 +200,14 @@ impl Gate {
         self.phase = Phase::Armed;
     }
 
+    /// The boot check failed ([`check_before`], [`check_after`]; core 0,
+    /// before core 1 starts): `Off` from boot, so no tick arms the
+    /// machines, whose set-up may not have completed, and no discard halts
+    /// them.
+    pub fn refuse(&mut self) {
+        self.phase = Phase::Off;
+    }
+
     /// fw-core's discard (a lock-out or a `Shutdown` fault; core 1): the
     /// exact halt if the machines run, then `Idle`, or `Off` once a force
     /// is noted.
@@ -214,6 +222,78 @@ impl Gate {
             };
         }
     }
+}
+
+/// The boot check of the output's set-up (`kiseki-fw-rp`'s
+/// `pio_step::init`, core 0, before core 1 starts), as
+/// `kiseki_proto::boot_check::STEP_OUTPUT`'s value: the cause in the low
+/// byte, the GPIO in the next. Any failure locks the device out (its link
+/// up) and keeps the output `Off` ([`Gate::refuse`]): it never arms.
+pub mod boot {
+    /// A fault force noted before the set-up.
+    pub const FORCE: u32 = 1;
+    /// A driven STEP pin high on its pad before the hand-over (the set-up
+    /// does not run).
+    pub const STEP_HIGH_BEFORE: u32 = 2;
+    /// A driven STEP pin high on its pad or in PIO0's latch after it.
+    pub const STEP_HIGH_AFTER: u32 = 3;
+    /// A driver ENABLE pin not on SIO after the set-up, or its SIO output
+    /// or output enable changed by it.
+    pub const ENABLE: u32 = 4;
+    /// A driven STEP or DIR pin not on PIO0 after the set-up, or another
+    /// pin on PIO0.
+    pub const PIO0_PINS: u32 = 5;
+}
+
+/// What the boot check reads before the set-up (bit per GPIO).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BootBefore {
+    /// A fault force was noted.
+    pub force_noted: bool,
+    /// Driven STEP pins high on their pads (SIO `GPIO_IN`).
+    pub step_high: u32,
+}
+
+/// What the boot check reads after the set-up and a settle (bit per GPIO).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BootAfter {
+    /// Driven STEP pins high on their pads or in PIO0's latch
+    /// (`DBG_PADOUT`).
+    pub step_high: u32,
+    /// Pins whose `FUNCSEL` is PIO0.
+    pub pio0: u32,
+    /// Driver ENABLE pins whose `FUNCSEL` is not SIO.
+    pub enable_not_sio: u32,
+    /// Driver ENABLE pins whose SIO output or output enable differs from
+    /// before the set-up.
+    pub enable_changed: u32,
+}
+
+/// `Err((cause, gpio))` for the first failed check: the lowest pin of
+/// the offending set.
+fn fail(cause: u32, pins: u32) -> Result<(), u32> {
+    if pins == 0 {
+        Ok(())
+    } else {
+        Err(cause | (pins.trailing_zeros() & 0xFF) << 8)
+    }
+}
+
+/// The checks before the set-up (module [`boot`]): `Err` with the value,
+/// and the set-up must not run.
+pub fn check_before(b: &BootBefore) -> Result<(), u32> {
+    if b.force_noted {
+        return Err(boot::FORCE);
+    }
+    fail(boot::STEP_HIGH_BEFORE, b.step_high)
+}
+
+/// The checks after the set-up (module [`boot`]); `step_dir` the driven
+/// motors' STEP and DIR pins, which must be PIO0's and the only ones.
+pub fn check_after(a: &BootAfter, step_dir: u32) -> Result<(), u32> {
+    fail(boot::STEP_HIGH_AFTER, a.step_high)?;
+    fail(boot::PIO0_PINS, a.pio0 ^ step_dir)?;
+    fail(boot::ENABLE, a.enable_not_sio | a.enable_changed)
 }
 
 /// The step output's losses turned into the value that latches
@@ -283,52 +363,57 @@ impl Knock {
 }
 
 /// Bench images, core 1: the lock-out the host asked for ([`Knock`]),
-/// raised once, during motion: at the [`Provoke::TICKS`]-th tick in which
-/// motor 0 has a stream after the request was seen. Where in the move it
-/// lands is the move's business (the host starts a steady move after the
-/// request).
+/// raised once, during motion: at the [`Provoke::TICKS`]-th tick with
+/// motor 0 moving after the first tick in which the output wrote steps
+/// since the request was seen. A stream queued ahead does not count until
+/// its first steps are written (`ks-device`'s streams start 300 ms after
+/// they are sent, longer than the countdown), so the halt lands in the
+/// move, with steps in flight. `halt-test --during-motion` moves motor 0
+/// alone, so the output's written steps are motor 0's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Provoke {
-    /// Moving ticks left; `None`: not requested.
+    /// Requested: `Some(base)`, the written steps at the request, until
+    /// steps are written.
+    asked: Option<u32>,
+    /// Moving ticks left once steps were written; `None`: not counting.
     left: Option<u32>,
     /// Raised already (once per boot: the lock-out holds until reset).
     fired: bool,
 }
 
 impl Provoke {
-    /// Ticks with motor 0 moving before the lock-out: 0.2 s at 10 kHz.
+    /// Ticks with motor 0 moving before the lock-out, after its first
+    /// written steps: 0.2 s at 10 kHz.
     pub const TICKS: u32 = 2_000;
 
     /// Not requested.
     pub const fn new() -> Self {
         Self {
+            asked: None,
             left: None,
             fired: false,
         }
     }
 
     /// The tick's check: `requested` the host's request (core 0's flag),
+    /// `written` the output's steps written since boot (wrapping),
     /// `moving` motor 0 has a stream this tick. `true` once: raise the
     /// lock-out now.
-    pub fn tick(&mut self, requested: bool, moving: bool) -> bool {
+    pub fn tick(&mut self, requested: bool, written: u32, moving: bool) -> bool {
         if self.fired {
             return false;
         }
-        match self.left {
-            None if requested => {
-                self.left = Some(Self::TICKS);
-                false
-            }
-            Some(n) if moving => {
+        match (self.asked, self.left) {
+            (None, _) if requested => self.asked = Some(written),
+            (Some(base), None) if written != base => self.left = Some(Self::TICKS),
+            (_, Some(n)) if moving => {
                 let n = n.saturating_sub(1);
                 self.left = Some(n);
-                if n == 0 {
-                    self.fired = true;
-                }
-                self.fired
+                self.fired = n == 0;
             }
-            _ => false,
+            _ => {}
         }
+        self.fired
     }
 
     /// The lock-out was raised.

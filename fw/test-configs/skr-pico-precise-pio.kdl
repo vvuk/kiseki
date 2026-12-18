@@ -1,0 +1,17 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Pico printer image (not a bench image: driver ENABLE pins real, the
+// TMC2209s set up over their UART, heaters, fans and the LED chain driven)
+// with the run-word PIO step output, `skr-pico.kdl` otherwise. The option
+// is still refused for printers: `precise-pio-preview` (a test config's
+// switch only) builds it so that the image checks (`fw/check-rp-ram.sh`,
+// the size budget) run on it before it is offered
+// (docs/proposals/rp2040-pio-step-redesign.md, section 15).
+test-build board="btt-skr-pico-v1.0" {
+    clippy
+    features "precise-pio-preview"
+}
+neopixel "led" output="main:RGB" { count 1; }
+firmware { step-output "precise-pio"; }

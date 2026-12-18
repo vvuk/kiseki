@@ -327,7 +327,7 @@ impl MotionSide {
                     busy |= 1 << i;
                 }
             }
-            self.hal.steps.end(busy, next);
+            self.hal.steps.end(busy, &next);
         }
         if done.link || done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
             crate::core1::ring(&mut self.bell);
@@ -403,13 +403,28 @@ impl MotionSide {
             steps_lost(m, hal, lost);
             crate::core1::ring(&mut self.bell);
         }
+        // precise-pio: a run written overdue (the stream's delay carried
+        // past `pio_run::LATE_STOP_US`, from repeated slips or a late
+        // start): `Late`, an ordinary stop, so every step handed over
+        // still plays and the position stays exact; the late limit (the
+        // dead-man's bound) is counted from the newest window, not this
+        // run's own.
+        #[cfg(step_precise_pio)]
+        if let Some((motor, us)) = hal.steps.take_overdue() {
+            overdue_late(m, hal, motor, us);
+            crate::core1::ring(&mut self.bell);
+        }
         // Bench precise-pio: the lock-out the host asked for, during
         // motor 0's move (the exact halt by a fault on real motion).
         #[cfg(all(feature = "bench-stream", step_precise_pio))]
         {
             use crate::pio_step::bench;
             let asked = bench::get(&bench::REQUESTED) != 0;
-            if self.provoke.tick(asked, m.next_sample(0).is_some()) {
+            let written = hal.steps.written();
+            if self
+                .provoke
+                .tick(asked, written, m.next_sample(0).is_some())
+            {
                 bench_lock_out(m, hal);
                 bench::set(&bench::FIRED, 1);
                 crate::core1::ring(&mut self.bell);
@@ -464,6 +479,27 @@ fn steps_lost(m: &mut Motion, hal: &mut crate::hal::MotionHal, lost: u32) {
             severity: kiseki_proto::Severity::Shutdown,
             tick,
             detail: kiseki_proto::INTERNAL_STEPS_LOST | lost.min(0xFFFF),
+        },
+    );
+}
+
+/// precise-pio: a run written overdue (`MotionSide::step_faults`): `Late`
+/// (`StopMotion`) from the motor, `detail` = `pio_run::LATE_DETAIL_OVERDUE`
+/// with the microseconds its last step came after its window's end (low 16
+/// bits, saturated).
+#[cfg(step_precise_pio)]
+#[cold]
+#[inline(never)]
+fn overdue_late(m: &mut Motion, hal: &mut crate::hal::MotionHal, motor: u8, us: u32) {
+    let tick = kiseki_fw_core::Clock::now(hal);
+    m.raise_fault(
+        hal,
+        Fault {
+            source: kiseki_proto::FaultSource::Motor(motor),
+            code: kiseki_proto::FaultCode::Late,
+            severity: kiseki_proto::Severity::StopMotion,
+            tick,
+            detail: kiseki_fw_support::pio_run::LATE_DETAIL_OVERDUE | us.min(0xFFFF),
         },
     );
 }

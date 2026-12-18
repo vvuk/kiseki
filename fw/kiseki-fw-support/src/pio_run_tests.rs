@@ -29,6 +29,8 @@ use std::vec::Vec;
 /// One state machine's configuration (the registers that matter here).
 #[derive(Clone, Copy, Debug)]
 struct Cfg {
+    /// `IN_BASE` (only `mov` from PINS reads it here).
+    in_base: u8,
     sideset_base: u8,
     sideset_count: u8,
     out_base: u8,
@@ -255,6 +257,9 @@ impl Pio {
                 assert_eq!(arg >> 3 & 3, 0, "mov operation not modelled");
                 let s = &mut self.sm[k];
                 let v = match arg & 7 {
+                    // PINS: the levels from `IN_BASE` up (the input
+                    // synchroniser's delay not modelled).
+                    0 => self.pins.rotate_right(u32::from(c.in_base)),
                     1 => s.x,
                     2 => s.y,
                     3 => 0,
@@ -481,6 +486,7 @@ const fn dir_pin(m: usize) -> u8 {
 
 fn cfg(m: usize) -> Cfg {
     Cfg {
+        in_base: 0,
         sideset_base: step_pin(m),
         sideset_count: SIDESET_COUNT,
         out_base: dir_pin(m),
@@ -493,6 +499,53 @@ fn cfg(m: usize) -> Cfg {
 }
 
 // ------------------------------------------------------------ encodings
+
+/// The mirror's word by its fields, and on the interpreter: a second
+/// machine running it with `IN_BASE` = motor 0's STEP copies every edge of
+/// the run-word program's STEP to the mirror pin, one cycle late here (the
+/// part adds the input synchroniser's 2 cycles and an output stage),
+/// none lost or added.
+#[test]
+fn mirror_word_and_its_copy() {
+    // MOV 101, delay/side-set 0, destination PINS 000, op 00, source PINS 000.
+    assert_eq!(MIRROR, 0b101 << 13);
+    assert_eq!(MIRROR >> 13, 0b101);
+    assert_eq!(MIRROR >> 5 & 7, 0);
+    assert_eq!(MIRROR >> 3 & 3, 0);
+    assert_eq!(MIRROR & 7, 0);
+    // PIO1's memory: the LED chain's program at 0 to 3, the bench images'
+    // pulse counter at 28 to 30.
+    assert!(MIRROR_AT >= 4 && MIRROR_AT < 28);
+    let mirror_pin = 29;
+    let m = Cfg {
+        in_base: step_pin(0),
+        // No side-set: the mirror's machine drives its mirror pin only.
+        sideset_count: 0,
+        out_base: mirror_pin,
+        out_count: 1,
+        wrap_bottom: MIRROR_AT,
+        wrap_top: MIRROR_AT,
+        ..cfg(0)
+    };
+    let mut r: Rig<1> = Rig::new(6_000, 6_100, [vec![seg(9.3, 0.0, 30)]]);
+    r.pio.sm.push(Sm {
+        cfg: m,
+        pc: MIRROR_AT,
+        enabled: true,
+        ..r.pio.sm[0].clone()
+    });
+    r.pio.mem[usize::from(MIRROR_AT)] = MIRROR;
+    r.run(6_000, 40);
+    r.pio.run_to(r.pio.cycle + 50_000);
+    let step: Vec<_> = r.pio.edges.iter().filter(|e| e.1 == step_pin(0)).collect();
+    let copy: Vec<_> = r.pio.edges.iter().filter(|e| e.1 == mirror_pin).collect();
+    assert!(step.len() > 400, "{}", step.len());
+    assert_eq!(step.len(), copy.len());
+    for (a, b) in step.iter().zip(&copy) {
+        assert_eq!(a.2, b.2);
+        assert!(b.0 >= a.0 && b.0 - a.0 <= 1, "{a:?} {b:?}");
+    }
+}
 
 /// Each program word from its fields (Table 373 and 3.4.2 to 3.4.8),
 /// independently of the hex in [`PROGRAM`].

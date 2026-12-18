@@ -185,6 +185,9 @@ async fn main(_spawner: Spawner) {
     // The motor pins: taken from the peripherals for good (nothing else
     // can claim them), driven through SIO only; DIR and the mirror pins
     // become outputs here, before the motion interrupt starts.
+    // precise-pio: its set-up's boot check (`pio_step::init`).
+    #[cfg(step_precise_pio)]
+    let pio_check;
     #[cfg(motors)]
     {
         board::motor_pins!(p);
@@ -192,12 +195,17 @@ async fn main(_spawner: Spawner) {
         // precise-pio (bench images): STEP and DIR move to PIO0 at their
         // levels; the first motion tick starts the state machines.
         #[cfg(step_precise_pio)]
-        pio_step::init(p.PIO0);
+        {
+            pio_check = pio_step::init(p.PIO0);
+        }
         // Bench images: the exact halt's self-test on the part, before
         // core 1 starts (`pio_halt_test.rs`; read by `ks-device
         // halt-test`).
+        // Not when the set-up's check failed: the machines then never run.
         #[cfg(all(step_precise_pio, feature = "bench-stream"))]
-        pio_step::halt_test::run();
+        if pio_check.is_ok() {
+            pio_step::halt_test::run();
+        }
     }
     // The heater and fan gates and their PWM slices, and the input pins,
     // the same way: the fans' slices start at compare 0 before their pins
@@ -265,7 +273,14 @@ async fn main(_spawner: Spawner) {
             defmt::warn!("flash unique id not readable: device id from zeros");
         }
     }
-    let hal = hal::MotionHal::new(uid);
+    #[cfg_attr(not(step_precise_pio), allow(unused_mut))]
+    let mut hal = hal::MotionHal::new(uid);
+    // precise-pio: a failed set-up check keeps the output off for good
+    // (the gate `Off` before core 1 starts: it never arms).
+    #[cfg(step_precise_pio)]
+    if pio_check.is_err() {
+        hal.steps.refuse();
+    }
     #[cfg_attr(not(neopixel), allow(unused_mut))]
     let mut link_hal = hal::LinkHal::new(uid);
     // The LED chain: PIO1 state machine 0 and DMA channel 0, the data pin
@@ -339,7 +354,7 @@ async fn main(_spawner: Spawner) {
 
     #[cfg(step_precise_pio)]
     info!(
-        "motors {=[?]}: precise-pio output (bench slice: PIO0 state machine per motor, run words), at most {} steps per tick",
+        "motors {=[?]}: precise-pio output (PIO0 state machine per motor, run words), at most {} steps per tick",
         board::MOTOR_NAMES,
         board::MAX_STEPS_PER_TICK,
     );
@@ -390,6 +405,9 @@ async fn main(_spawner: Spawner) {
         watchdog: board::WATCHDOG,
         bench: cfg!(feature = "bench-stream"),
     };
+    #[cfg(step_precise_pio)]
+    let boot = kiseki_fw_support::boot_check::decide(&[clock_check, pio_check]);
+    #[cfg(not(step_precise_pio))]
     let boot = kiseki_fw_support::boot_check::decide(&[clock_check]);
     if let Some(f) = boot.lock_out {
         defmt::error!("boot check failed: {=str}; locked out", f.why);

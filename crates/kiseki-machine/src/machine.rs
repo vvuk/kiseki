@@ -7612,6 +7612,16 @@ pub fn lock_out_cause(f: &kiseki_proto::Fault) -> Option<String> {
     match f.code {
         FaultCode::TickOverrun => s("the motion interrupt overran its budget"),
         FaultCode::InterruptPriority => s("interrupt priorities differ from the firmware's scheme"),
+        FaultCode::BootCheck
+            if f.detail >> 24 == u32::from(kiseki_proto::boot_check::STEP_OUTPUT) =>
+        {
+            Some(format!(
+                "{}: check {}, GPIO {}",
+                kiseki_proto::boot_check::describe(f.detail),
+                f.detail & 0xFF,
+                f.detail >> 8 & 0xFF
+            ))
+        }
         FaultCode::BootCheck => s(kiseki_proto::boot_check::describe(f.detail)),
         FaultCode::InternalError if f.detail >> 16 == kiseki_proto::INTERNAL_TICK_REFUSED >> 16 => {
             s("a firmware internal error: a motion tick was refused its state (steps may be lost)")
@@ -7677,6 +7687,14 @@ mod lock_out_cause_tests {
         let o = lock_out_cause(&f(FaultCode::StepRingOverflow, 5)).unwrap();
         assert!(o.contains("could not place 5 steps"), "{o}");
         assert_eq!(lock_out_cause(&f(FaultCode::Late, 0)), None);
+        // The PIO step output's boot check names its check and GPIO.
+        let d =
+            kiseki_proto::boot_check::detail(kiseki_proto::boot_check::STEP_OUTPUT, 5 | 11 << 8);
+        let b = lock_out_cause(&f(FaultCode::BootCheck, d)).unwrap();
+        assert!(
+            b.contains("never arms") && b.ends_with("check 5, GPIO 11"),
+            "{b}"
+        );
     }
 
     /// Each `InternalError` cause in words; an unknown one stays generic.

@@ -36,6 +36,15 @@ pub const USB_SUPPLY: u8 = 8;
 /// read back as its flash image (value = index of the first differing
 /// word). The motion tick is not started.
 pub const RAM_CODE: u8 = 9;
+/// The RP2040's PIO step output (`step-output "precise-pio"`) found its
+/// pins or its force note wrong at boot, so it never arms (value: 1 a
+/// fault force noted before the output was set up; 2 + (GPIO << 8) a
+/// STEP pin not low before its hand-over to PIO0, the set-up then not
+/// run; 3 + (GPIO << 8) a STEP pin not low after it; 4 + (GPIO << 8) a
+/// driver ENABLE pin not on SIO after the set-up, or its output or output
+/// enable changed by it; 5 + (GPIO << 8) a STEP or DIR pin not on PIO0
+/// after the set-up, or another pin on PIO0).
+pub const STEP_OUTPUT: u8 = 10;
 
 /// `detail` for `cause` and `value`.
 pub const fn detail(cause: u8, value: u32) -> u32 {
@@ -61,6 +70,7 @@ pub const fn describe(detail: u32) -> &'static str {
         CRYSTAL_AFTER => "crystal re-check after init failed",
         USB_SUPPLY => "USB transceiver supply absent",
         RAM_CODE => "motion tick code copied to SRAM did not verify (no motion tick)",
+        STEP_OUTPUT => "PIO step output pins or force note wrong at boot (the output never arms)",
         _ => "unknown boot check",
     }
 }

@@ -22,6 +22,11 @@ rp2040 = ["dep:embassy-rp", "embassy-rp/rp2040", "embassy-rp/boot2-generic-03h"]
 # statistics (`kiseki/system/timing`, `ks-device tick-bench`). Reported
 # in identify (firmware version `-bench`) and system info.
 bench-stream = ["kiseki-fw-core/bench"]
+# A printer's image with `step-output "precise-pio"`, built only from a
+# test config (`cargo fw` refuses it as `--features`) while the option is
+# still refused for printers: the checks run on it before it is offered
+# (docs/proposals/rp2040-pio-step-redesign.md, section 15).
+precise-pio-preview = []
 
 [dependencies]
 # Optional, switched on by the chip feature: without it the HAL is not
