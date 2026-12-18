@@ -1,0 +1,43 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The colour tokens, named as in web/src/styles/theme.css. The defaults
+// are Graphite; src/palette.rs sets the chosen theme at start-up, and a
+// test keeps both in step with the CSS.
+export global Palette {
+    in-out property <color> bg: #0d1014;
+    in-out property <color> surface: #151a21;
+    in-out property <color> surface-2: #1d232d;
+    in-out property <color> border: #2a313c;
+    in-out property <color> text: #e6e9ef;
+    in-out property <color> text-2: #a7afbd;
+    in-out property <color> text-3: #8690a0;
+    in-out property <color> grid: #222832;
+    in-out property <color> accent: #6aa5ff;
+    in-out property <color> accent-fg: #0b1420;
+    in-out property <color> accent-soft: #1b2a44;
+    in-out property <color> accent-text: #9cc3ff;
+    in-out property <color> busy: #6aa5ff;
+    in-out property <color> ok: #4cc38a;
+    in-out property <color> warn: #f0a73a;
+    in-out property <color> fault: #f46b6b;
+    in-out property <color> hot: #ff9a4d;
+    in-out property <color> cool: #6aa5ff;
+    in-out property <color> chamber: #7bd88f;
+    in-out property <color> estop: #d13438;
+    in-out property <color> estop-hover: #e04549;
+    in-out property <color> danger-text: #f46b6b;
+    // Mixed from fault and surface (theme.css: 14 % for the fill; the
+    // mock-ups' outline: 30 %).
+    in-out property <color> danger-bg: #34252b;
+    in-out property <color> danger-border: #583237;
+    in-out property <color> ser-0: #6aa5ff;
+    in-out property <color> ser-1: #f17fb2;
+    in-out property <color> ser-2: #34c6b4;
+    in-out property <color> ser-3: #b293f7;
+    in-out property <color> ser-4: #9fcc58;
+    in-out property <color> ser-5: #57b8e8;
+    in-out property <color> ser-6: #d39bff;
+    in-out property <color> ser-7: #a4acba;
+}

@@ -1,0 +1,474 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The base components, drawn after the mock-ups: flat fills, one-pixel
+// borders, rounded corners; no gradients, shadows or translucency. None
+// of Slint's stock widgets is used.
+
+import { Palette } from "palette.slint";
+
+// What a heater is, by its name (src/model.rs `heater_role`): the colour
+// is the web's per-heater colour.
+export enum HeaterRole { hotend, bed, chamber, other }
+
+export global Look {
+    // The colour of a heater or sensor: its role's, else a series colour.
+    public pure function heater-color(role: HeaterRole, index: int) -> color {
+        if role == HeaterRole.hotend { return Palette.hot; }
+        if role == HeaterRole.bed { return Palette.cool; }
+        if role == HeaterRole.chamber { return Palette.chamber; }
+        let i = Math.mod(index + 2, 8);
+        if i == 0 { return Palette.ser-0; }
+        if i == 1 { return Palette.ser-1; }
+        if i == 2 { return Palette.ser-2; }
+        if i == 3 { return Palette.ser-3; }
+        if i == 4 { return Palette.ser-4; }
+        if i == 5 { return Palette.ser-5; }
+        if i == 6 { return Palette.ser-6; }
+        return Palette.ser-7;
+    }
+}
+
+// Line icons on a 24-unit grid, as in the mock-ups.
+export enum IconKind { home, files, move, heat, calibrate, more, pause, play, stop }
+
+export component Icon inherits Path {
+    in property <IconKind> kind;
+    in property <color> color: Palette.text;
+    in property <length> size: 24px;
+    width: self.size;
+    height: self.size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: kind == IconKind.more || kind == IconKind.pause || kind == IconKind.play ? color : transparent;
+    stroke: kind == IconKind.more || kind == IconKind.pause || kind == IconKind.play ? transparent : color;
+    stroke-width: kind == IconKind.stop ? 2.4px : 2px;
+    stroke-line-cap: round;
+    // The stop is an octagon with corners; the other icons are round.
+    stroke-line-join: kind == IconKind.stop ? LineJoin.miter : LineJoin.round;
+    commands: kind == IconKind.home ? "M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"
+        : kind == IconKind.files ? "M6 2h8l5 5v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z M14 2v5h5"
+        : kind == IconKind.move ? "M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3"
+        : kind == IconKind.heat ? "M10 14V5a2 2 0 0 1 4 0v9a4.5 4.5 0 1 1-4 0z"
+        : kind == IconKind.calibrate ? "M20 12a8 8 0 1 1-16 0a8 8 0 1 1 16 0z M14.5 12a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0z M12 1v4M12 19v4M1 12h4M19 12h4"
+        : kind == IconKind.more ? "M7 12a2 2 0 1 1-4 0a2 2 0 1 1 4 0z M14 12a2 2 0 1 1-4 0a2 2 0 1 1 4 0z M21 12a2 2 0 1 1-4 0a2 2 0 1 1 4 0z"
+        : kind == IconKind.pause ? "M6 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M15 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"
+        : kind == IconKind.play ? "M7 4l13 8l-13 8z"
+        : "M8 2h8l6 6v8l-6 6H8l-6-6V8z";
+}
+
+export enum ButtonKind { primary, secondary, danger, ghost }
+
+// A button: a press shows at once; `clicked` fires when the finger lifts
+// inside it. It never repeats while held.
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <ButtonKind> kind: ButtonKind.secondary;
+    in property <length> font-size: 17px;
+    in property <int> font-weight: kind == ButtonKind.primary ? 600 : 400;
+    in property <bool> enabled: true;
+    in property <bool> has-icon: false;
+    in property <IconKind> icon;
+    in property <length> icon-size: 20px;
+    callback clicked();
+    out property <bool> pressed: touch.pressed && self.enabled;
+
+    property <color> fill: kind == ButtonKind.primary ? Palette.accent
+        : kind == ButtonKind.danger ? Palette.danger-bg
+        : kind == ButtonKind.ghost ? transparent : Palette.surface-2;
+    property <color> ink: !enabled ? Palette.text-3
+        : kind == ButtonKind.primary ? Palette.accent-fg
+        : kind == ButtonKind.danger ? Palette.danger-text : Palette.text;
+
+    border-radius: 8px;
+    background: pressed ? (kind == ButtonKind.primary ? Palette.accent-text : Palette.border) : fill;
+    border-width: kind == ButtonKind.secondary || kind == ButtonKind.danger ? 1px : 0px;
+    border-color: kind == ButtonKind.danger ? Palette.danger-border : Palette.border;
+    min-height: 40px;
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding-left: 8px;
+        padding-right: 8px;
+        if has-icon: VerticalLayout {
+            alignment: center;
+            Icon {
+                kind: root.icon;
+                color: root.ink;
+                size: root.icon-size;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A panel: the surface with its border, holding one group of controls.
+export component Panel inherits Rectangle {
+    in property <length> radius: 10px;
+    background: Palette.surface;
+    border-width: 1px;
+    border-color: Palette.border;
+    border-radius: self.radius;
+}
+
+// A small upper-case title of a panel.
+export component Caption inherits Text {
+    color: Palette.text-3;
+    font-size: 13px;
+    letter-spacing: 1px;
+}
+
+// A text that changes while it is shown (a temperature, a time). It is
+// drawn outside any layout, in a box the layout sizes without looking at
+// the text: a new value then redraws only this box. A text inside a
+// layout makes the whole layout, and so most of the screen, redraw.
+export component Value inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: Palette.text;
+    in property <length> font-size: 17px;
+    in property <int> font-weight: 400;
+    in property <TextHorizontalAlignment> align: TextHorizontalAlignment.left;
+    in property <TextVerticalAlignment> valign: TextVerticalAlignment.center;
+    in property <length> letter-spacing: 0px;
+    height: self.font-size * 1.25;
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.ink;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
+        horizontal-alignment: root.align;
+        vertical-alignment: root.valign;
+        overflow: elide;
+    }
+}
+
+// A coloured dot (a heater's colour).
+export component Dot inherits Rectangle {
+    in property <color> tint;
+    in property <length> size: 10px;
+    width: self.size;
+    height: self.size;
+    border-radius: self.size / 2;
+    background: self.tint;
+}
+
+// One heater or sensor: dot, name, temperature, target. Pressing it is
+// the way to its target (a later slice); here it only shows the press.
+export component HeaterRow inherits Rectangle {
+    in property <string> name;
+    in property <string> temp;
+    in property <string> target;
+    in property <color> tint;
+    in property <bool> pressable: true;
+    in property <length> value-size: 28px;
+    height: 54px;
+    border-radius: 8px;
+    background: touch.pressed && pressable ? Palette.surface-2 : transparent;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Dot { tint: root.tint; }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.name;
+            color: Palette.text-2;
+            font-size: 17px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Value {
+            y: (parent.height - self.height) / 2;
+            width: root.value-size * 4;
+            text: root.temp;
+            font-size: root.value-size;
+            font-weight: 500;
+            align: right;
+        }
+        Value {
+            y: (parent.height - self.height) / 2;
+            width: 52px;
+            text: root.target;
+            ink: Palette.text-3;
+            font-size: 15px;
+            align: right;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.pressable;
+    }
+}
+
+// A divider line between rows.
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Palette.grid;
+}
+
+// A value with minus and plus buttons: no slider, nothing moves under a
+// stray touch.
+export component Stepper inherits VerticalLayout {
+    in property <string> title;
+    in property <string> note;
+    in property <string> value;
+    in property <string> unit;
+    in property <length> button-width: 64px;
+    in property <length> button-height: 60px;
+    callback down();
+    callback up();
+    spacing: 8px;
+    HorizontalLayout {
+        Caption {
+            text: root.title;
+            horizontal-stretch: 1;
+        }
+        Caption {
+            text: root.note;
+            letter-spacing: 0px;
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button {
+            width: root.button-width;
+            height: root.button-height;
+            text: "−";
+            font-size: 30px;
+            clicked => {
+                root.down();
+            }
+        }
+        // Not a layout: the value's width never reaches the layout, so a
+        // new value redraws only itself.
+        Rectangle {
+            horizontal-stretch: 1;
+            value := Text {
+                x: (parent.width - self.width - 4px - unit.width) / 2;
+                y: (parent.height - self.height) / 2;
+                text: root.value;
+                color: Palette.text;
+                font-size: 27px;
+                font-weight: 500;
+            }
+            unit := Text {
+                x: value.x + value.width + 4px;
+                y: value.y + value.height - self.height - 4px;
+                text: root.unit;
+                color: Palette.text-3;
+                font-size: 15px;
+            }
+        }
+        Button {
+            width: root.button-width;
+            height: root.button-height;
+            text: "+";
+            font-size: 30px;
+            clicked => {
+                root.up();
+            }
+        }
+    }
+}
+
+// A tile with a small label over a value (speed, flow, fan).
+export component ValueTile inherits Button {
+    in property <string> label;
+    in property <string> value;
+    height: 58px;
+    text: "";
+    VerticalLayout {
+        alignment: center;
+        Text {
+            text: root.label;
+            color: Palette.text-3;
+            font-size: 12px;
+            horizontal-alignment: center;
+        }
+        Value {
+            preferred-width: 0px;
+            text: root.value;
+            font-size: 19px;
+            font-weight: 600;
+            align: center;
+        }
+    }
+}
+
+// The job's progress, 0 to 1.
+export component ProgressBar inherits Rectangle {
+    in property <float> progress;
+    height: 12px;
+    border-radius: self.height / 2;
+    background: Palette.surface-2;
+    clip: true;
+    Rectangle {
+        x: 0;
+        width: parent.width * clamp(root.progress, 0, 1);
+        background: Palette.accent;
+    }
+}
+
+// The state in a pill: its colour from what the machine is doing.
+export enum Tone { busy, ok, warn, fault, off }
+
+export component StatePill inherits Rectangle {
+    in property <string> text;
+    in property <Tone> tone: Tone.busy;
+    in property <length> font-size: 16px;
+    property <color> ink: tone == Tone.busy ? Palette.accent-text
+        : tone == Tone.ok ? Palette.ok
+        : tone == Tone.warn ? Palette.warn
+        : tone == Tone.fault ? Palette.fault : Palette.text-3;
+    // The pill is as wide as its text, within the room it is given; it
+    // sits at the left of that room, outside the layout.
+    height: 36px;
+    pill := Rectangle {
+        x: 0;
+        width: min(parent.width, label.preferred-width + 28px);
+        height: parent.height;
+        border-radius: self.height / 2;
+        background: root.tone == Tone.busy ? Palette.accent-soft : Palette.surface-2;
+        label := Text {
+            x: 14px;
+            width: parent.width - 28px;
+            height: parent.height;
+            text: root.text;
+            color: root.ink;
+            font-size: root.font-size;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// A heater in the top bar: dot, temperature, target.
+export component HeaterChip inherits Rectangle {
+    in property <string> temp;
+    in property <string> target;
+    in property <color> tint;
+    in property <length> font-size: 17px;
+    in property <length> dot-size: 10px;
+    in property <length> gap: 8px;
+    in property <length> radius: 8px;
+    border-radius: self.radius;
+    background: touch.pressed ? Palette.border : Palette.surface-2;
+    // Centred by hand, outside a layout: a new temperature redraws the
+    // chip only.
+    property <length> content: root.dot-size + root.gap + t.preferred-width + root.gap + g.preferred-width;
+    Dot {
+        x: (parent.width - root.content) / 2;
+        y: (parent.height - self.height) / 2;
+        tint: root.tint;
+        size: root.dot-size;
+    }
+    t := Text {
+        x: (parent.width - root.content) / 2 + root.dot-size + root.gap;
+        height: parent.height;
+        text: root.temp;
+        color: Palette.text;
+        font-size: root.font-size;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    g := Text {
+        x: t.x + t.preferred-width + root.gap;
+        height: parent.height;
+        text: "/ " + root.target;
+        color: Palette.text-2;
+        font-size: root.font-size;
+        vertical-alignment: center;
+    }
+    touch := TouchArea { }
+}
+
+// The emergency stop, drawn only: the two taps and the stop's own
+// connection come in a later slice. Nothing is ever drawn over it.
+export component StopButton inherits Rectangle {
+    in property <length> font-size: 19px;
+    in property <length> icon-size: 22px;
+    in property <bool> armed: false;
+    border-radius: 8px;
+    background: armed ? #ffffff : Palette.estop;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                kind: IconKind.stop;
+                color: root.armed ? Palette.estop : #ffffff;
+                size: root.icon-size;
+            }
+        }
+        Text {
+            text: root.armed ? "TAP AGAIN" : "STOP";
+            color: root.armed ? Palette.estop : #ffffff;
+            font-size: root.font-size;
+            font-weight: 600;
+            letter-spacing: root.font-size * 0.04;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// One entry of the rail: icon, with its label on the larger layouts.
+export component RailItem inherits Rectangle {
+    in property <IconKind> icon;
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> show-label: true;
+    in property <length> radius: 8px;
+    callback clicked();
+    property <color> ink: active ? Palette.accent-text : Palette.text-2;
+    border-radius: self.radius;
+    background: active ? Palette.accent-soft : touch.pressed ? Palette.surface-2 : transparent;
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        HorizontalLayout {
+            alignment: center;
+            Icon {
+                kind: root.icon;
+                color: root.ink;
+                size: root.show-label ? 24px : 22px;
+            }
+        }
+        if root.show-label: Text {
+            text: root.label;
+            color: root.ink;
+            font-size: 13px;
+            font-weight: 500;
+            horizontal-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}

@@ -1,0 +1,54 @@
+[package]
+name = "kiseki-gui"
+description = "ks-gui: the touchscreen front end of a running kiseki-printer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+# The files of this crate are MPL-2.0. The ks-gui binary links Slint,
+# used under GPL-3.0, so the binary is distributed under GPL-3.0 (README).
+# No other crate may depend on this one or on Slint.
+license.workspace = true
+
+[dependencies]
+kiseki-api.workspace = true
+kiseki-time.workspace = true
+kiseki-httpd.workspace = true
+kiseki-term.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+# GPL-3.0 (one of Slint's licences; the one ks-gui uses). The software
+# renderer only: no winit, Qt, linuxkms, OpenGL or accessibility.
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-software"] }
+# Slint's own crate, named only to turn on one of its features: the
+# system font lookup (fontique) opens libfontconfig at run time when it
+# is there, instead of linking it, so building needs no fontconfig
+# headers and the display needs no fontconfig. Same version as slint.
+i-slint-common = { version = "=1.19.1", features = ["fontconfig-dlopen"] }
+# MIT or Apache-2.0, already used in the workspace: zlib for PNG frames
+# (the preview and the golden images).
+flate2 = { version = "1.0.30", default-features = false, features = ["rust_backend"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[[bin]]
+name = "ks-gui"
+path = "src/main.rs"
+
+# The workspace's lints, but `unsafe_code` is `deny` instead of `forbid`:
+# the Rust that slint-build generates from ui/*.slint expands Slint's
+# `vtable` macros (ItemTreeVTable_static!), whose items allow unsafe
+# code, which `forbid` refuses. Every hand-written module of src/ forbids
+# it again (src/lib.rs).
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"
+needless_range_loop = "allow"

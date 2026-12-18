@@ -1,0 +1,65 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// What the screens show, as text ready to draw. src/model.rs fills it
+// from a state document; the screens only lay it out.
+
+import { HeaterRole, Tone } from "components.slint";
+
+export struct HeaterView {
+    name: string,
+    // The temperature with its degree sign ("245.1°"), or "–".
+    temp: string,
+    // The temperature rounded for a chip ("245").
+    temp-short: string,
+    // The target ("245", "off"), or "sensor" for a sensor.
+    target: string,
+    // The target for a chip ("245°").
+    target-short: string,
+    role: HeaterRole,
+    index: int,
+}
+
+// A line of the job panel: a lead-in, a value drawn bold, a tail
+// ("Layer", "84", "of 200").
+export struct Fact {
+    lead: string,
+    value: string,
+    tail: string,
+}
+
+export global Printer {
+    in property <string> name;
+    // The state pill's text ("Printing · 42% · 1:12 left") and the short
+    // form of the small layout ("Printing").
+    in property <string> state-text;
+    in property <string> state-short;
+    in property <Tone> tone;
+    // A job is running or paused.
+    in property <bool> has-job;
+    in property <bool> paused;
+    in property <string> job-name;
+    // 0 to 1, and as a whole percent without the sign.
+    in property <float> progress;
+    in property <string> percent;
+    in property <Fact> fact-1;
+    in property <Fact> fact-2;
+    // The progress line of the small layout ("layer 84 / 200").
+    in property <string> fact-small;
+    in property <string> elapsed;
+    in property <string> remaining;
+    in property <string> ends-at;
+    // Without a job: what the panel says ("Ready") and the line under it.
+    in property <string> idle-title;
+    in property <string> idle-note;
+    in property <[HeaterView]> heaters;
+    // The first two heaters, for the top bar.
+    in property <[HeaterView]> chips;
+    in property <string> z-offset;
+    in property <string> speed;
+    in property <string> flow;
+    in property <string> fan;
+    // X, Y and Z with their homed marks, when idle.
+    in property <string> position;
+}

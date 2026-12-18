@@ -656,7 +656,9 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   (`docs/proposals/gui-proposal.md`): built on Slint under GPL-3.0. Its
   source stays MPL-2.0 and its binary is GPL-3.0; no other crate may
   depend on Slint or on `kiseki-gui`. Its emergency stop takes two
-  taps, one to arm and one to confirm, and stays armed for 3 s. Numbers are the only typing in
+  taps, one to arm and one to confirm, and stays armed for 3 s. The font
+  is compiled into the binary and rasterised at run time (U12), so the scale
+  setting can pick any size. Numbers are the only typing in
   its first version. Its settings are a `gui.kdl` file. It ships in
   the same release package as the other binaries, with the GPL-3.0
   text. A
@@ -718,6 +720,7 @@ comment.
 | `fw/kiseki-fw-support/src/spsc.rs` | SPSC slot write and read, `Sync` (Miri-tested) | shared ring storage needs interior mutability |
 | `fw/kiseki-fw-support/src/irq_cell.rs` | `IrqCell` write, `&mut` in `with`, `Sync` with `single-core`, or with `pinned-core` for a cell pinned to cores (the `unsafe trait Core`: its id must be the calling core's) (Miri-tested, two threads as two cores) | the motion interrupt owns `MotionCtx` without a lock, on one core or pinned to core 1 of the RP2040 |
 | `fw/step-time-bench` | `no_mangle` / `link_section` items | QEMU bench, not shipped |
+| `crates/kiseki-gui` (module `ui`) | the Rust that slint-build generates from `ui/*.slint` expands Slint's `vtable` macros (`ItemTreeVTable_static!`), whose items allow and use unsafe code; none is written by hand. `forbid` on the crate fails to build (E0453, at those macros), so the crate is `deny(unsafe_code)`; every hand-written module of `src/` forbids it again, and the crate root, `build.rs`, the tests and the example are `deny` (none has any) | Slint's macros expand it; the toolkit is the user's choice |
 
 ## Open
 

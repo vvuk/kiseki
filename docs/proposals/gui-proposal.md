@@ -1,9 +1,9 @@
 # Touchscreen front end: `ks-gui`
 
-Status: **design; direction accepted by the user (2026-12-17); nothing
-built.** Section 2 lists what the user decided. Everything else is this
-document's choice (PROPOSED) or unsettled (OPEN). No decision is
-waiting for the user (section 14).
+Status: **design; direction accepted by the user (2026-12-17); slice 0
+built (section 15).** Section 2 lists what the user decided. Everything
+else is this document's choice (PROPOSED) or unsettled (OPEN). No
+decision is waiting for the user (section 14).
 
 Mock-ups (outside the repo, reference for layout and content, not code):
 `~/proj/kiseki-docs/gui-mockups/` holds seventeen screens as `.dc.html`
@@ -49,6 +49,8 @@ this design (section 10).
 | U9 | Our own visual components in Slint, in the style of the mock-ups, in place of Slint's stock widget styles. |
 | U10 | The stop stays armed for 3 s. |
 | U11 | `ks-gui` ships in the same release package as the other binaries, with the GPL-3.0 text beside the MPL-2.0 one. |
+| U12 | The font is compiled into the binary. |
+| U13 | The golden images need not be identical on every machine: they are compared with a small tolerance. |
 
 ## 3. Structure
 
@@ -131,8 +133,8 @@ copies that region to the display.
 
 | back end | how | notes |
 |---|---|---|
-| `fbdev` | Reads the size, depth and stride from `/sys/class/graphics/fb0/`, and writes the changed rows to `/dev/fb0` with positioned writes. | No `ioctl` and no memory map, so no `unsafe`. The kernel's framebuffer emulation covers HDMI, DSI and the small SPI panels. OPEN: taking the text console off the display through sysfs; to be confirmed on a Raspberry Pi in slice 0. |
-| `preview` | Serves the current frame over HTTP with `kiseki-httpd`, and takes mouse clicks as touches. | For development on a machine with no framebuffer, and for the user guide's screenshots. Bound to loopback only. |
+| `fbdev` | Reads the size, depth and stride from `/sys/class/graphics/fb0/`, and writes the changed rows to `/dev/fb0` with positioned writes. | No `ioctl` and no memory map, so no `unsafe`. The kernel's framebuffer emulation covers HDMI, DSI and the small SPI panels. PROPOSED, not tried: the service unit takes the text console off the display through sysfs (section 15); hwtest 460 will say whether that is enough. The visible size is the current mode's and a panned display (`pan` other than `0,0`) is refused, because a write at the first line would not show; a device whose visible size sysfs does not name is drawn at its virtual size, with a warning (the size and the pan come from sysfs only, never from an `ioctl`). |
+| `preview` | Serves the current frame over HTTP with `kiseki-httpd`, and takes mouse clicks as touches. | For development on a machine with no framebuffer, and for the user guide's screenshots. Bound to loopback only. Touches arrive only as `POST /touch` with the header `X-Ks-Touch: 1`, and every request must carry the bound address (or `localhost` and its port) as `Host` and no other `Origin`: a web page open in the browser can neither press nor read the screen, by cross-site request or by DNS rebinding. |
 | `memory` | Keeps the frame. | The tests' back end. |
 
 A DRM/KMS back end is not planned. It would be added only for a display
@@ -153,10 +155,10 @@ second.
 ### 4.3 Fonts
 
 The font is Inter, the web interface's font, with tabular digits. It is
-built into the binary, so the display needs no fonts installed. OPEN:
-whether the glyphs are rasterised at run time or embedded at build time
-for the software renderer. The second fixes the sizes, which the scale
-setting (section 5) must then choose among. Slice 0 settles it.
+built into the binary (U12), so the display needs no fonts installed.
+The font files are embedded as they are and their glyphs are
+rasterised at run time, so the scale setting (section 5) can choose any
+size (section 15).
 
 ### 4.4 What Slint gives and what we write
 
@@ -228,15 +230,16 @@ while a job prints unless the settings say so.
 
 ### 6.3 Cost
 
-Unmeasured. The figures that matter are the time to redraw a full
-800 x 480 frame and the idle CPU share on the slowest computer we care
-about, a Raspberry Pi Zero class board. Slice 0 measures both. A small
+The figures that matter are the time to redraw a full 800 x 480 frame
+and the idle CPU share on the slowest computer we care about, a
+Raspberry Pi Zero class board. Section 15 gives the development
+computer's; the Pi's are a hardware test. A small
 SPI panel is limited by its bus to a few full frames a second, so
 partial redraw matters most there.
 
 Memory is one frame (768 KiB at 800 x 480 in RGB565, 1.5 MiB in
 XRGB8888), Slint's own state, and the object mirror of the subscribed
-fields. The binary's size and the build time Slint adds are unmeasured.
+fields. Section 15 gives the binary's size and the build time.
 
 ### 6.4 Performance levels
 
@@ -438,9 +441,8 @@ without clap and ratatui (U6). Nothing here is built for it in advance.
 * **Golden images.** Each screen is drawn from the fixture state
   documents `ks-tui` already uses, at the five sizes of section 6.1, to
   the memory back end, and compared with a stored PNG.
-  `KISEKI_UPDATE_SNAPSHOTS=1` rewrites them. OPEN: whether Slint's
-  software renderer gives the same pixels on every machine. If it does
-  not, the comparison allows a small difference. Slice 0 finds out.
+  `KISEKI_UPDATE_SNAPSHOTS=1` rewrites them. The comparison allows a
+  small difference (U13, section 15).
 * **The stop.** The test of section 8, the two-tap cases (one tap
   never sends, a touch elsewhere disarms, the window passing disarms),
   and the `ks-tui` stop tests'
@@ -469,7 +471,103 @@ slice 0 also measures what Slint adds to a gate run.
 
 ## 14. Decisions needed from the user
 
-None. The points marked OPEN are questions for slice 0 to answer by
-measurement: the text console on the framebuffer, how the fonts are
-built in, whether the renderer's pixels are the same on every machine,
-and what Slint costs in frame time, binary size and build time.
+None.
+
+## 15. As built: slice 0
+
+The crate `kiseki-gui` with the binary `ks-gui`: Slint 1.19.1 with the
+software renderer only, our platform and the three back ends, the base
+components, and Home drawn from a state document at 800 x 480 (the
+medium shell) and 320 x 240 (the small shell). There is no session, no
+stop logic and no touch device yet. `ks-gui --fixture FILE` draws on
+`/dev/fb0` (`--fb` names another), and `--preview ADDR [--size WxH]
+[--format rgb565|xrgb8888]` serves the screen on loopback instead.
+`--theme graphite|paper` picks the palette until the settings file
+exists.
+
+**Slint without native libraries.** The features are `std`,
+`compat-1-2` and `renderer-software`: no winit, Qt, linuxkms, OpenGL or
+accessibility. With `std`, Slint's font lookup (fontique) wants
+fontconfig. `kiseki-gui` names Slint's own crate `i-slint-common` to turn
+on its `fontconfig-dlopen` feature: libfontconfig is opened at run time
+when it is there and ignored when it is not, so the build needs no
+fontconfig headers and the binary links only libc, libm and libgcc_s.
+
+**The platform.** `Platform` over one `MinimalSoftwareWindow` with a
+reused buffer, so Slint draws only the changed region. Slint's time is
+`duration_since_start` from a `kiseki-time` clock, so the tests run in
+virtual time. `Gui::run` takes the touches and tasks other threads hand
+to its inbox, draws if Slint says the window changed, and then waits on
+the inbox until the next touch, task or Slint timer, or 16 ms while an
+animation runs. With nothing changing it never wakes. Slint keeps one
+platform per process, so one process drives one display.
+
+**Back ends.** `fbdev` reads `virtual_size`, `bits_per_pixel`, `stride`,
+the current `mode` (or `modes` when it has one line) and `pan` from
+`/sys/class/graphics/fbN/` and writes the changed rows with `pwrite`;
+whole rows that lie back to back go in one write. A double-buffered
+device (virtual size taller than the visible size) is drawn at the
+visible size from its first line, which is why a `pan` other than
+`0,0` is refused. When sysfs names no visible size the virtual size is
+drawn and `ks-gui` warns. Sizes are bounded (16 to 4096 a side, a line
+of at most 32 KiB) and the arithmetic is checked, so no sysfs value
+can overflow or ask for a huge frame. `--fb` may be a symlink. sysfs does not give the channel order, so 16 bits is taken as
+RGB565 and 32 as XRGB8888, and other depths are refused. `preview`
+serves `/` (a page), `/frame.png` (encoded once per frame), `/seq`
+and `POST /touch` (header `X-Ks-Touch: 1`) with `kiseki-httpd`, refuses
+a non-loopback address, and refuses a request whose `Host` or `Origin`
+is not its own. `memory` records
+what was presented.
+
+**A value that changes is drawn outside a layout.** A `Text` inside a
+Slint layout makes the layout compute again when its text changes, and
+the renderer then redraws every item the layout places: one changed
+digit redrew 73 % of the screen. The base components therefore put
+every changing value (temperatures, times, the state pill, the
+percentage, the Z offset, the tiles) in a box the layout sizes without
+looking at the text (`Value`, and hand-placed text in `StatePill`,
+`HeaterChip`, `Percent`, `FactText`, `Stepper`). The model updates the
+heater rows in place, so a new temperature does not rebuild the rows.
+Every later screen must keep this rule.
+
+**The font (U12).** Inter 4.1, Regular, Medium and SemiBold, made by
+`fonts/prepare-fonts.py`: the tabular figures made the default digits
+(Slint sets no OpenType features), and only Latin-1, general
+punctuation, arrows and the minus sign kept. The three files are 120 KiB
+in the binary. They are embedded as files (`EmbedFiles`) and rasterised
+at run time, which lets the scale setting pick any size. The other way,
+`EmbedForSoftwareRenderer`, stores pre-drawn glyphs for the sizes the
+screens use at one scale chosen at build time; a scale setting would
+then need a build per scale. The run-time cost is small: the first frame
+at 800 x 480, which rasterises every glyph on it, takes about 2 ms on
+the development computer.
+
+**Pixels (U13).** On one computer the same build draws the same pixels
+every run. Between computers the glyph and edge anti-aliasing can move
+by a level, because the rasteriser uses floating point and the system's
+libm. The golden images allow a channel difference of 8 and at most
+0.01 % of the pixels beyond it.
+
+**The text console (not tried).** Everything here is untried: there is
+no display on the development computer and no service unit yet. sysfs
+offers what is needed without an `ioctl`: writing `0` to
+`/sys/class/vtconsole/vtconN/bind` for the console whose `name` reads
+`frame buffer device` detaches the console from every framebuffer, and
+`/sys/class/graphics/fbcon/cursor_blink` stops the cursor. Both need
+root, so they belong in the service unit (as `ExecStartPre`), not in
+`ks-gui`, which needs only write access to `/dev/fbN`. The kernel
+command line (`fbcon=map:`, `vt.global_cursor_default=0`) is the other
+way. Whether this is enough on a Raspberry Pi is the hardware test's
+question. Until the console is off, fbcon draws into the same memory,
+and because `ks-gui` writes only what changed, console text or the
+cursor stays on the screen until that region changes.
+
+**Cost.** On the development computer (x86-64, release build): a full
+redraw at 800 x 480 takes 0.4 to 0.6 ms, the Z offset changed 0.05 ms
+(3,300 pixels), a heater's temperature 0.2 ms (41,000 pixels: its row
+and its top-bar chip, merged into one region); at 320 x 240 a full
+redraw takes 0.15 ms. Start-up to the first frame is about 6 ms. The
+release binary is 8.1 MiB (7.1 MiB stripped). A clean release build of
+`ks-gui` compiles 255 crates in 52 s, of which the final link with LTO
+is 20 s; Slint adds 348 packages to `Cargo.lock`. A Raspberry Pi's
+frame times and idle CPU are the hardware test's.

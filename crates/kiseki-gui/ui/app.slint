@@ -1,0 +1,228 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The window: the shell of the display's size class around the screens.
+// The stop is in the top bar of every shell and nothing is drawn over it.
+
+import "../fonts/Inter-Regular.ttf";
+import "../fonts/Inter-Medium.ttf";
+import "../fonts/Inter-SemiBold.ttf";
+
+import { Palette } from "palette.slint";
+import { HeaterChip, IconKind, Look, RailItem, StatePill, StopButton, Tone, HeaterRole } from "components.slint";
+import { Printer, HeaterView, Fact } from "model.slint";
+import { HomeMedium, HomeSmall } from "home.slint";
+
+export { Palette, Printer, HeaterView, Fact, Tone, HeaterRole }
+
+// The medium shell: a top bar with the name, state, heater chips and the
+// stop; six screens on a left rail; the screen in two columns.
+component MediumShell inherits VerticalLayout {
+    in-out property <int> screen;
+    spacing: 0px;
+    Rectangle {
+        height: 64px;
+        background: Palette.surface;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 8px;
+            spacing: 10px;
+            Text {
+                text: Printer.name;
+                color: Palette.text;
+                font-size: 19px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 0;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                StatePill {
+                    text: Printer.state-text;
+                    tone: Printer.tone;
+                }
+            }
+            for c in Printer.chips: VerticalLayout {
+                alignment: center;
+                HeaterChip {
+                    width: 132px;
+                    height: 48px;
+                    temp: c.temp-short;
+                    target: c.target-short;
+                    tint: Look.heater-color(c.role, c.index);
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                StopButton {
+                    width: 132px;
+                    height: 52px;
+                }
+            }
+        }
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Palette.border;
+        }
+    }
+    HorizontalLayout {
+        spacing: 0px;
+        Rectangle {
+            width: 76px;
+            background: Palette.surface;
+            VerticalLayout {
+                padding: 4px;
+                padding-right: 5px;
+                spacing: 2px;
+                RailItem {
+                    icon: IconKind.home;
+                    label: "Home";
+                    active: root.screen == 0;
+                }
+                RailItem {
+                    icon: IconKind.files;
+                    label: "Files";
+                    active: root.screen == 1;
+                }
+                RailItem {
+                    icon: IconKind.move;
+                    label: "Move";
+                    active: root.screen == 2;
+                }
+                RailItem {
+                    icon: IconKind.heat;
+                    label: "Heat";
+                    active: root.screen == 3;
+                }
+                RailItem {
+                    icon: IconKind.calibrate;
+                    label: "Calibrate";
+                    active: root.screen == 4;
+                }
+                RailItem {
+                    icon: IconKind.more;
+                    label: "More";
+                    active: root.screen == 5;
+                }
+            }
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Palette.border;
+            }
+        }
+        HomeMedium {
+            horizontal-stretch: 1;
+            room: root.width - 76px;
+        }
+    }
+}
+
+// The small shell in landscape: a top bar with the state and the stop;
+// four screens on a side rail of icons; one panel.
+component SmallShell inherits VerticalLayout {
+    in-out property <int> screen;
+    spacing: 0px;
+    Rectangle {
+        height: 46px;
+        background: Palette.surface;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 3px;
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: Printer.state-short;
+                color: Printer.tone == Tone.busy ? Palette.accent-text
+                    : Printer.tone == Tone.ok ? Palette.ok
+                    : Printer.tone == Tone.warn ? Palette.warn
+                    : Printer.tone == Tone.fault ? Palette.fault : Palette.text-3;
+                font-size: 14px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                StopButton {
+                    width: 88px;
+                    height: 40px;
+                    font-size: 15px;
+                    icon-size: 17px;
+                }
+            }
+        }
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Palette.border;
+        }
+    }
+    HorizontalLayout {
+        spacing: 0px;
+        Rectangle {
+            width: 48px;
+            background: Palette.surface;
+            VerticalLayout {
+                padding: 3px;
+                padding-right: 4px;
+                spacing: 2px;
+                RailItem {
+                    icon: IconKind.home;
+                    show-label: false;
+                    radius: 6px;
+                    active: root.screen == 0;
+                }
+                RailItem {
+                    icon: IconKind.move;
+                    show-label: false;
+                    radius: 6px;
+                    active: root.screen == 2;
+                }
+                RailItem {
+                    icon: IconKind.heat;
+                    show-label: false;
+                    radius: 6px;
+                    active: root.screen == 3;
+                }
+                RailItem {
+                    icon: IconKind.more;
+                    show-label: false;
+                    radius: 6px;
+                    active: root.screen == 5;
+                }
+            }
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Palette.border;
+            }
+        }
+        HomeSmall {
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+export component App inherits Window {
+    in-out property <int> screen: 0;
+    // The size class (proposal section 6.1): medium from 640 x 400.
+    out property <bool> medium: self.width >= 640px && self.height >= 400px;
+    default-font-family: "Inter";
+    background: Palette.bg;
+    if root.medium: MediumShell {
+        width: root.width;
+        height: root.height;
+        screen <=> root.screen;
+    }
+    if !root.medium: SmallShell {
+        width: root.width;
+        height: root.height;
+        screen <=> root.screen;
+    }
+}

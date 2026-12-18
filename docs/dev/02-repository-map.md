@@ -142,6 +142,7 @@ flowchart BT
     daemon["kiseki-printer<br/>ks-printer"]:::host
     cli["kiseki-cli<br/>ks"]:::host
     tui["kiseki-tui<br/>ks-tui"]:::host
+    gui["kiseki-gui<br/>ks-gui"]:::host
     moon["kiseki-moonraker<br/>ks-moonraker"]:::host
     dev["kiseki-device<br/>ks-device"]:::host
     fwb["kiseki-fwbuild<br/>ks-fw"]:::host
@@ -153,6 +154,8 @@ flowchart BT
     cli --> api
     cli --> mon
     tui --> cli
+    gui --> api
+    gui --> httpd
     moon --> api
     moon --> httpd
     dev --> gcode
@@ -164,9 +167,9 @@ flowchart BT
     fwb --> httpd
 ```
 
-The clients `ks`, `ks-tui` and `ks-moonraker` share no code with the
-machine layer: they reach the daemon only through the API types of
-`kiseki-api`. `ks-tui` uses the client, console runner and line editor
+The clients `ks`, `ks-tui`, `ks-gui` and `ks-moonraker` share no code
+with the machine layer: they reach the daemon only through the API types
+of `kiseki-api`. `ks-tui` uses the client, console runner and line editor
 of `kiseki-cli`'s library. `ks-device` and `ks-fw` work without a
 daemon, so they link the layers they need directly.
 
@@ -184,6 +187,7 @@ out: the daemon uses `kiseki-api`,
 | `ks-printer` | `kiseki-printer` | the daemon (`serve`) and its one-shot modes (`check`, `run`, `exec`, `token`, `replay`) |
 | `ks` | `kiseki-cli` | the client of a running daemon |
 | `ks-tui` | `kiseki-tui` | the full-screen terminal interface; `ks tui` starts it |
+| `ks-gui` | `kiseki-gui` | the touchscreen interface on a Linux framebuffer (GPL-3.0 binary: it links Slint) |
 | `ks-moonraker` | `kiseki-moonraker` | a Moonraker-compatible API in front of the daemon |
 | `ks-device` | `kiseki-device` | the device-level debug and bench tool |
 | `ks-fw` | `kiseki-fwbuild` | the firmware build and flash tool, run as `cargo fw` |
@@ -238,6 +242,7 @@ files.
 | [`kiseki-printer`](../../crates/kiseki-printer/src/lib.rs) | The daemon and its one-shot modes: the command queue, the Unix socket and WebSocket server, API tokens and password, uploads, the job journal, the monitor feed, eddy calibration sessions, firmware requests. | `core.rs`, `oneshot.rs`, `server.rs` |
 | [`kiseki-cli`](../../crates/kiseki-cli/src/main.rs) | The `ks` client. Nearly all of it is the library `kiseki_cli`: the command line (`cli.rs`), the connection and command words (`client.rs`), the console runner (`console.rs`), the line editor (`editor.rs`), `ks monitor`'s reader and recorder (`monitor_cmd.rs`), and `ks tui`, which starts `ks-tui` (`tui.rs`; `ks monitor` on a terminal starts it too). | `cli.rs`, then `client.rs` |
 | [`kiseki-tui`](../../crates/kiseki-tui/src/lib.rs) | `ks-tui`: the shell with its tabs, the dashboard, the console tab, the Monitor tab with its own feed connection (`feed.rs`, `monitor.rs`), and the emergency stop on its own thread and connection. | the module documentation in `lib.rs` |
+| [`kiseki-gui`](../../crates/kiseki-gui/src/lib.rs) | `ks-gui`: the screens in Slint's language (`ui/`), our Slint platform over the software renderer (`platform.rs`), the frame and its back ends (framebuffer, preview, memory), the model from a state document, the web's palettes. Its binary links Slint under GPL-3.0; no other crate may depend on it. | `README.md`, then `platform.rs` |
 | [`kiseki-moonraker`](../../crates/kiseki-moonraker/src/lib.rs) | `ks-moonraker`: a client of the daemon that serves Moonraker's HTTP routes and JSON-RPC WebSocket, built from the daemon's object model. | the module documentation in `lib.rs` |
 | [`kiseki-device`](../../crates/kiseki-device/src/main.rs) | `ks-device`: talks to one device without a daemon, for debugging and bench work. | the command line in `cli.rs` |
 | [`kiseki-httpd`](../../crates/kiseki-httpd/src/lib.rs) | A small synchronous HTTP and WebSocket server, used by the daemon, `ks-printer replay`, `ks-moonraker` and `ks-fw`. | `lib.rs` |
