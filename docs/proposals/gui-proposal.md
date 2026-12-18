@@ -6,11 +6,11 @@ document's choice (PROPOSED) or unsettled (OPEN). No decision is
 waiting for the user (section 14).
 
 Mock-ups (outside the repo, reference for layout and content, not code):
-`~/proj/kiseki-docs/gui-mockups/` holds fourteen screens as `.dc.html`
-files with `gen.py`, which writes them, and a PNG of each in `shots/`.
-They are drawn at the real pixel size of each display: seven at
-800 x 480, one at 1024 x 600, one at 1920 x 360, three at 240 x 320 and
-two at 160 x 160. The user accepted them as the layout and look.
+`~/proj/kiseki-docs/gui-mockups/` holds seventeen screens as `.dc.html`
+files with `gen.py` and `gen3.py`, which write them, and a PNG of each
+in `shots/`. They are drawn at the real pixel size of each display:
+seven at 800 x 480, one at 1024 x 600, one at 1920 x 360, one at
+480 x 272, two at 320 x 240, three at 240 x 320 and two at 160 x 160. The user accepted them as the layout and look.
 
 Clean-room: designed from this repo's code and docs, the web and
 terminal front ends, and Slint's published documentation and licence.
@@ -25,8 +25,8 @@ is a client of one running `ks-printer`, with the same shell as the web
 and terminal front ends: the state, the heaters and the emergency stop
 on every screen, a red banner while halted, and a small set of screens
 of panels. It lays itself out for displays from 160 x 160 to 1920 x 360,
-with 240 x 320, 800 x 480 and 1024 x 600 as the three it is designed
-around.
+with 320 x 240, 480 x 272, 800 x 480 and 1024 x 600 as the four it is
+designed around. 480 x 272 is the Sovol SV06 ACE's own screen.
 
 **Is not:** a replacement for the web interface. It has no Setup, no
 layout editor, no Monitor charts and no text entry (section 7). It adds
@@ -210,7 +210,7 @@ The layout is chosen from the display's size in units, after rotation.
 | class | size in units | examples | shell |
 |---|---|---|---|
 | glance | under 220 on both sides | 160 x 160 | State, progress, temperatures, two buttons. The stop is the whole bottom edge. No navigation. |
-| small | short side 220 to 399 | 240 x 320, 320 x 240, 480 x 320 | Top bar with the state and the stop. Four screens on a bottom bar (a side rail in landscape). One panel at a time. |
+| small | short side 220 to 399 | 320 x 240, 480 x 272, 240 x 320, 480 x 320 | Top bar with the state and the stop. Four screens on a side rail in landscape, the usual way round, and on a bottom bar in portrait. One panel at a time, or two side by side from 480 units wide. |
 | medium | at least 640 x 400 | 800 x 480 | Top bar with the name, state, heater chips and the stop. Six screens on a left rail. Two columns. |
 | large | at least 960 x 540 | 1024 x 600, 1280 x 800 | The medium shell with three columns. |
 | strip | at least three times as wide as high | 1920 x 360, 1280 x 400 | Left rail, one row of panels, and the stop over the full height at the right. |
@@ -384,8 +384,38 @@ confirm cancel=#true delete=#true all-off=#false
 What it can change: the display and touch devices, the scale, the
 theme, the screens on the rail and their order, the panels and macro
 buttons on Home, the presets and steps, which actions ask, and the
-performance level. A `layout "strip" { … }` block can give a different
-`home` for one size class. It cannot define new panels or new screens.
+performance level. It cannot define new panels or new screens.
+
+### 9.1 A layout for one display (PROPOSED)
+
+A `layout` block arranges the built-in panels for one display. Its
+name is a size class (`"small"`, `"strip"`) or an exact size in pixels
+(`"480x272"`), and the exact size wins.
+
+```kdl
+layout "480x272" {
+    rail "left"                // or "bottom", "none"
+    home columns=2 {
+        panel "job"
+        panel "heaters" tall=#false
+        panel "live-tune"
+    }
+    heat columns=1 {
+        panel "heaters"
+    }
+}
+```
+
+Each screen named in the block is a grid of the given number of
+columns, filled with its panels in order. A panel that does not fit at
+its smallest size is left out and reported on the More screen. Screens
+the block does not name keep their built-in arrangement. The top bar
+and the stop are outside every block.
+
+The screens themselves are compiled Slint files, so the block cannot
+hold markup. Slint's run-time interpreter could load screen files
+written by the user. That is left out: it gives up the build-time
+checks, and the grid of panels covers a display of an unusual size.
 
 ## 10. A microcontroller display
 
@@ -427,12 +457,12 @@ without clap and ratatui (U6). Nothing here is built for it in advance.
 
 | slice | contents | rough size |
 |---|---|---|
-| 0 | Slint in the workspace with the software renderer only. The platform and the `memory`, `preview` and `fbdev` back ends. Our base components. Home drawn from a fixture at 800 x 480 and 240 x 320, with golden images. Frame time, idle CPU, binary size and build time measured, the first two on a Raspberry Pi. The font question of section 4.3. | 2,000 lines |
+| 0 | Slint in the workspace with the software renderer only. The platform and the `memory`, `preview` and `fbdev` back ends. Our base components. Home drawn from a fixture at 800 x 480 and 320 x 240, with golden images. Frame time, idle CPU, binary size and build time measured, the first two on a Raspberry Pi. The font question of section 4.3. | 2,000 lines |
 | 1 | The session, the shell and the stop with its two taps. Home with the job and heaters. Lost connection, fault banner, dimming. The medium and small layouts. Touch input. | 2,500 |
 | 2 | Heat with the number pad and presets. Move. Live tune. Questions. | 2,000 |
 | 3 | Files, macros, More. The settings file. | 2,000 |
 | 4 | Calibrate: mesh, Z levelling, shaper, heater model, the eddy session. | 2,000 |
-| 5 | The glance, large and strip layouts. Rotation. Performance levels. The release package with the GPL-3.0 notice. The user guide chapter and its screenshots. | 1,500 |
+| 5 | The glance, large and strip layouts. The `layout` block. Rotation. Performance levels. The release package with the GPL-3.0 notice. The user guide chapter and its screenshots. | 1,500 |
 
 All of it is in `kiseki-gui`. The gate's `host` part builds it, so
 slice 0 also measures what Slint adds to a gate run.
