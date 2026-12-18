@@ -7,7 +7,11 @@
 //! message ([`crate::view`]).
 #![forbid(unsafe_code)]
 
-use kiseki_api::{EstopResult, Event, FileInfo, MacroInfo, StateDoc};
+use kiseki_api::objects::ShaperObj;
+use kiseki_api::{
+    EstopResult, Event, FileInfo, HeaterCalibrateResult, MacroInfo, MeshState, ResonanceLastResult,
+    StateDoc,
+};
 
 /// A message for the screens.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +123,34 @@ pub enum SessionUi {
         /// More kept events follow the last one.
         more: bool,
     },
+    /// A progress event of a long operation (any client's): its name
+    /// (`bed-mesh`, `z-tilt`, `heater-calibrate`, `resonance`) and line.
+    Progress {
+        /// The operation.
+        op: String,
+        /// The event's text.
+        line: String,
+    },
+    /// The last resonance measurement of each axis (`resonance.last`).
+    Resonance(Box<ResonanceLastResult>),
+    /// A heater model fit's result (`heater.calibrate`).
+    HeaterFit(Box<HeaterCalibrateResult>),
+    /// A line for the notice that is no refusal (an apply that set
+    /// another shaper than the one shown).
+    Said {
+        /// The line.
+        text: String,
+        /// Its detail.
+        detail: String,
+    },
+    /// What a calibration that ran from this display printed at its end
+    /// (`gcode.run` of the mesh or Z levelling): its label and lines.
+    Output {
+        /// What ran.
+        what: String,
+        /// Its lines.
+        lines: Vec<String>,
+    },
 }
 
 /// What the screens read from the objects beyond the state document.
@@ -142,6 +174,10 @@ pub struct Extra {
     pub config: Option<(String, bool)>,
     /// The devices: name, board, why its link failed (`None`: up).
     pub devices: Vec<(String, String, Option<String>)>,
+    /// The bed mesh held (`mesh` object).
+    pub mesh: Option<MeshState>,
+    /// The input shaper in force (`shaper` object).
+    pub shaper: Option<ShaperObj>,
 }
 
 impl Extra {
@@ -177,7 +213,8 @@ pub enum Axis {
 }
 
 impl Axis {
-    fn name(self) -> &'static str {
+    /// Its letter.
+    pub fn name(self) -> &'static str {
         match self {
             Axis::X => "X",
             Axis::Y => "Y",
@@ -230,6 +267,13 @@ pub enum Slot {
     ReadMacros,
     /// The events read.
     ReadEvents,
+    /// A calibration started from this display (mesh, Z levelling,
+    /// resonance, heater model, the eddy session's steps): one at a time.
+    Calib,
+    /// `machine.abort`, `eddy.abort`: never waits behind a calibration.
+    Abort,
+    /// The last resonance results read.
+    ReadResonance,
 }
 
 /// What the screens ask the session to send.
@@ -296,6 +340,47 @@ pub enum Request {
     /// `log.get` from the oldest kept event, or after `seq` (answered
     /// with [`SessionUi::Events`]).
     Events(Option<u64>),
+    /// `gcode.run` of a calibration command (`BED_MESH_CALIBRATE`,
+    /// `BED_MESH_CLEAR`, `Z_TILT_ADJUST`); `label` names it.
+    Calibrate {
+        /// The line.
+        line: String,
+        /// What it is, for people.
+        label: String,
+    },
+    /// `resonance.measure` of one axis.
+    Resonance(Axis),
+    /// `resonance.apply` of one axis's shaper, exactly the one shown:
+    /// the session reads `resonance.last` first and sends the apply only
+    /// when the axis's suggestion there is still this kind at this
+    /// frequency (refused otherwise: the measurement changed).
+    ApplyShaper {
+        /// The axis.
+        axis: Axis,
+        /// `zv`, `mzv`, `zvd`: sent as the shaper to apply.
+        shaper: String,
+        /// Hz, as shown.
+        frequency: f64,
+    },
+    /// `resonance.last`.
+    ResonanceLast,
+    /// `heater.calibrate`.
+    HeaterFit {
+        /// The heater's config name.
+        heater: String,
+        /// °C.
+        target: f64,
+    },
+    /// `eddy.start`.
+    EddyStart,
+    /// `eddy.accept` of a session.
+    EddyAccept(u64),
+    /// `eddy.abort`: ends the open session.
+    EddyEnd,
+    /// `machine.force_move` of Z, mm (the eddy session's lowering).
+    ForceZ(f64),
+    /// `machine.abort`.
+    Abort,
 }
 
 impl Request {
@@ -325,6 +410,16 @@ impl Request {
             Request::ListFiles => "The file list".into(),
             Request::ListMacros => "The macro list".into(),
             Request::Events(_) => "The events".into(),
+            Request::Calibrate { label, .. } => label.clone(),
+            Request::Resonance(a) => format!("Measure {}", a.name()),
+            Request::ApplyShaper { axis, .. } => format!("Apply {}", axis.name()),
+            Request::ResonanceLast => "The resonance results".into(),
+            Request::HeaterFit { heater, target } => format!("Fit {heater} at {target:.0}°"),
+            Request::EddyStart => "Start the eddy session".into(),
+            Request::EddyAccept(_) => "Accept the height".into(),
+            Request::EddyEnd => "End the eddy session".into(),
+            Request::ForceZ(d) => format!("Move Z {d:+}"),
+            Request::Abort => "Abort".into(),
         }
     }
 
@@ -345,6 +440,15 @@ impl Request {
             Request::ListFiles => Slot::ReadFiles,
             Request::ListMacros => Slot::ReadMacros,
             Request::Events(_) => Slot::ReadEvents,
+            Request::Calibrate { .. }
+            | Request::Resonance(_)
+            | Request::ApplyShaper { .. }
+            | Request::HeaterFit { .. }
+            | Request::EddyStart
+            | Request::EddyAccept(_) => Slot::Calib,
+            Request::ForceZ(_) => Slot::Motion,
+            Request::EddyEnd | Request::Abort => Slot::Abort,
+            Request::ResonanceLast => Slot::ReadResonance,
         }
     }
 
@@ -416,6 +520,60 @@ impl Request {
                 after: *after,
                 limit: Some(kiseki_api::LOG_PAGE_MAX),
             }),
+            Request::Calibrate { line, .. } => {
+                Call::GcodeRun(kiseki_api::GcodeRunParams { line: line.clone() })
+            }
+            Request::Resonance(a) => Call::ResonanceMeasure(kiseki_api::ResonanceParams {
+                axis: a.name().to_lowercase(),
+                ..Default::default()
+            }),
+            Request::ApplyShaper { axis, shaper, .. } => {
+                Call::ResonanceApply(kiseki_api::ResonanceApplyParams {
+                    axis: axis.name().to_lowercase(),
+                    shaper: Some(shaper.clone()),
+                })
+            }
+            Request::ResonanceLast => Call::ResonanceLast,
+            Request::HeaterFit { heater, target } => {
+                Call::HeaterCalibrate(kiseki_api::HeaterCalibrateParams {
+                    heater: heater.clone(),
+                    target: *target,
+                    fan: None,
+                })
+            }
+            Request::EddyStart => Call::EddyStart,
+            Request::EddyAccept(s) => {
+                Call::EddyAccept(kiseki_api::EddyAcceptParams { session: *s })
+            }
+            Request::EddyEnd => Call::EddyAbort,
+            Request::ForceZ(d) => Call::MachineForceMove(kiseki_api::ForceMoveParams {
+                z: Some(*d),
+                ..Default::default()
+            }),
+            Request::Abort => Call::MachineAbort,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Apply names the shaper shown (the daemon's call takes no
+    /// frequency: the session checks that beforehand).
+    #[test]
+    fn apply_sends_the_shaper_shown() {
+        let r = Request::ApplyShaper {
+            axis: Axis::Y,
+            shaper: "zv".into(),
+            frequency: 41.0,
+        };
+        assert_eq!(
+            r.call(),
+            kiseki_api::Call::ResonanceApply(kiseki_api::ResonanceApplyParams {
+                axis: "y".into(),
+                shaper: Some("zv".into()),
+            })
+        );
     }
 }

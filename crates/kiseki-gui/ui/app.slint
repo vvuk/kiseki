@@ -14,15 +14,16 @@ import "../fonts/Inter-SemiBold.ttf";
 
 import { Ink, Palette } from "palette.slint";
 import { Button, ButtonKind, Caption, Fit, HeaterChip, Said, IconKind, Look, Panel, RailItem, StatePill, StopButton, Tone, HeaterRole } from "components.slint";
-import { Actions, Ask, Busy, Chosen, Fact, Halt, HeaterView, Leave, LinkState, Lists, MacroButton, More, Notice, NoticeKind, Pad, PresetView, Printer, RowView, Session, Sheet, Stop, Why } from "model.slint";
+import { Actions, Ask, Busy, Calib, Chosen, Fact, Halt, HeaterView, Leave, LinkState, Lists, MacroButton, MeshCell, More, Notice, NoticeKind, Pad, PresetView, Printer, RowView, Session, Sheet, Stop, Why } from "model.slint";
 import { FilesMedium, FilesSmall } from "files.slint";
 import { MoreMedium, MoreSmall } from "more.slint";
 import { HomeMedium, HomeSmall } from "home.slint";
 import { HeatMedium, HeatSmall } from "heat.slint";
 import { MoveMedium, MoveSmall } from "move.slint";
+import { CalibrateMedium, CalibrateSmall } from "calibrate.slint";
 import { PadSheet } from "pad.slint";
 
-export { Palette, Ink, Printer, HeaterView, Fact, Tone, HeaterRole, Session, LinkState, Actions, Halt, Notice, NoticeKind, Stop, Why, Busy, Pad, PresetView, Ask, Sheet, Lists, RowView, Chosen, More, MacroButton, Fit }
+export { Palette, Ink, Printer, HeaterView, Fact, Tone, HeaterRole, Session, LinkState, Actions, Halt, Notice, NoticeKind, Stop, Why, Busy, Pad, PresetView, Ask, Sheet, Lists, RowView, Chosen, More, MacroButton, Fit, Calib, MeshCell }
 
 // A screen's rail entry: its icon and label.
 global Rail {
@@ -213,30 +214,6 @@ component HaltQuestion inherits Rectangle {
     }
 }
 
-// A screen this display does not have yet.
-component Placeholder inherits Rectangle {
-    in property <string> title;
-    in property <bool> small;
-    Panel {
-        x: root.small ? 6px : 8px;
-        y: root.small ? 6px : 8px;
-        width: parent.width - 2 * self.x;
-        height: parent.height - 2 * self.y;
-        VerticalLayout {
-            padding: root.small ? 10px : 16px;
-            spacing: 6px;
-            alignment: start;
-            Caption { text: root.title; }
-            Text {
-                text: "Not on this display yet: the web interface has it.";
-                color: Palette.text-2;
-                font-size: root.small ? 13px : 15px;
-                wrap: word-wrap;
-            }
-        }
-    }
-}
-
 // The screen chosen on the rail.
 component Screens inherits Rectangle {
     in-out property <int> screen;
@@ -290,9 +267,13 @@ component Screens inherits Rectangle {
         width: root.width;
         height: root.height;
     }
-    if root.screen == 4: Placeholder {
-        title: "CALIBRATE";
-        small: root.small;
+    if root.screen == 4 && !root.small: CalibrateMedium {
+        width: root.width;
+        height: root.height;
+    }
+    if root.screen == 4 && root.small: CalibrateSmall {
+        width: root.width;
+        height: root.height;
     }
     if root.screen == 5 && !root.small: MoreMedium {
         width: root.width;

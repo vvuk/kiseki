@@ -11,6 +11,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use std::cell::RefCell;
+#[path = "common/cal.rs"]
+mod cal;
+
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
@@ -142,7 +145,24 @@ impl Rig {
             "reconnect-halted" => self.show(fixture("halted"), 5, 2),
             "macro" => self.show(fixture("idle"), 5, 1),
             "home-macro" => self.show(fixture("idle"), 0, 0),
-            _ => self.show(fixture("halted"), 0, 0),
+            "recover" => self.show(fixture("halted"), 0, 0),
+            k => {
+                let e = kiseki_gui::msg::Extra {
+                    hotend: Some("hotend".into()),
+                    mesh: Some(cal::mesh()),
+                    shaper: Some(cal::shaper()),
+                    ..Default::default()
+                };
+                self.g
+                    .message(UiMsg::Session(SessionUi::Extra(Box::new(e))));
+                self.g.message(UiMsg::Session(SessionUi::Resonance(Box::new(
+                    cal::resonance_both(100.0),
+                ))));
+                self.show(cal::doc_for(k, fixture("idle")), 4, 0);
+                self.g.app().global::<ui::Calib>().set_page(cal::page_of(k));
+                self.g.render().unwrap();
+                self.wait(600);
+            }
         }
         self.g.render().unwrap();
         self.seen.borrow_mut().clear();
@@ -211,7 +231,10 @@ fn every_question_fits(w: u32, h: u32, never: &[&str]) {
         "reload",
         "macro",
         "home-macro",
-    ] {
+    ]
+    .into_iter()
+    .chain(cal::KEYS)
+    {
         if never.contains(&key) || (key == "home-macro" && !medium) {
             continue;
         }
@@ -224,26 +247,134 @@ fn every_question_fits(w: u32, h: u32, never: &[&str]) {
     assert!(bad.is_empty(), "{w}x{h}: {bad:#?}");
 }
 
+/// Calibrate's lines that must show whole at `w` x `h`: Abort's label
+/// for each run it is offered for, on each page (its safety word,
+/// `(halts)`, is never cut), and the input shaper's result lines (not at
+/// 160 x 160, where the page has room for its buttons only).
+fn calibrate_lines_fit(w: u32, h: u32) {
+    let mut r = rig(w, h);
+    let mut bad = Vec::new();
+    let runs: [(&str, Option<&str>, &str); 5] = [
+        ("gcode.run", Some("bed-mesh"), "Abort (halts)"),
+        ("gcode.run", Some("z-tilt"), "Abort (halts)"),
+        ("machine.home", None, "Abort (halts)"),
+        ("resonance.measure", Some("resonance"), "Abort"),
+        ("heater.calibrate", Some("heater-fit"), "Abort"),
+    ];
+    for page in 0..5 {
+        for (method, op, label) in runs {
+            // Idle between runs: Abort goes, and tells again as it comes.
+            r.show(fixture("idle"), 4, 0);
+            r.seen.borrow_mut().clear();
+            let mut d = cal::with(fixture("idle"), [true; 3], Some(cal::eddy(None, None)));
+            d.queue.running = Some(method.into());
+            r.show(d, 4, 0);
+            if let Some(op) = op {
+                r.g.message(UiMsg::Session(SessionUi::Progress {
+                    op: op.into(),
+                    line: format!("{op}: a step"),
+                }));
+            }
+            let c = r.g.app().global::<ui::Calib>();
+            c.set_page(page);
+            c.invoke_opened();
+            r.g.render().unwrap();
+            r.wait(600);
+            r.g.render().unwrap();
+            let c = r.g.app().global::<ui::Calib>();
+            assert_eq!(c.get_abort_text().as_str(), label, "{method} {op:?}");
+            let seen = r.seen.borrow();
+            match seen.iter().rev().find(|(t, _)| t == label) {
+                None => bad.push(format!("page {page}, {method} {op:?}: {label:?} not shown")),
+                Some((_, false)) => {
+                    bad.push(format!("page {page}, {method} {op:?}: {label:?} cut"));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    // The eddy probe session's End session.
+    r.show(fixture("idle"), 4, 0);
+    let d = cal::with(
+        fixture("idle"),
+        [true, true, false],
+        Some(cal::eddy(Some("open"), None)),
+    );
+    r.seen.borrow_mut().clear();
+    r.show(d, 4, 0);
+    let c = r.g.app().global::<ui::Calib>();
+    c.set_page(2);
+    c.invoke_opened();
+    r.g.render().unwrap();
+    r.wait(600);
+    r.g.render().unwrap();
+    if !r
+        .seen
+        .borrow()
+        .iter()
+        .any(|(t, whole)| t == "End session" && *whole)
+    {
+        bad.push(format!("End session: {:?}", r.seen.borrow()));
+    }
+    // The input shaper's results.
+    if w > 160 {
+        r.g.message(UiMsg::Session(SessionUi::Extra(Box::new(
+            kiseki_gui::msg::Extra {
+                hotend: Some("hotend".into()),
+                shaper: Some(cal::shaper()),
+                ..Default::default()
+            },
+        ))));
+        r.g.message(UiMsg::Session(SessionUi::Resonance(Box::new(
+            cal::resonance_both(100.0),
+        ))));
+        r.seen.borrow_mut().clear();
+        r.show(cal::with(fixture("idle"), [true; 3], None), 4, 0);
+        let c = r.g.app().global::<ui::Calib>();
+        c.set_page(3);
+        c.invoke_opened();
+        r.g.render().unwrap();
+        r.wait(600);
+        r.g.render().unwrap();
+        let results =
+            r.g.app()
+                .global::<ui::Calib>()
+                .get_shaper_results()
+                .to_string();
+        assert!(results.starts_with("X: MZV 52.4 Hz"), "{results:?}");
+        match r.seen.borrow().iter().rev().find(|(t, _)| *t == results) {
+            Some((_, true)) => {}
+            x => bad.push(format!("the shaper's results {results:?}: {x:?}")),
+        }
+    }
+    assert!(bad.is_empty(), "{w}x{h}: {bad:#?}");
+}
+
 macro_rules! sizes {
-    ($($name:ident: $w:literal x $h:literal, [$($never:literal),*];)*) => {
+    ($($name:ident, $cal:ident: $w:literal x $h:literal, [$($never:literal),*];)*) => {
         $(
             #[test]
             fn $name() {
                 every_question_fits($w, $h, &[$($never),*]);
+            }
+
+            #[test]
+            fn $cal() {
+                calibrate_lines_fit($w, $h);
             }
         )*
     };
 }
 
 sizes! {
-    fits_800x480: 800 x 480, [];
-    fits_1024x600: 1024 x 600, [];
-    fits_640x400: 640 x 400, [];
-    fits_480x272: 480 x 272, [];
-    fits_320x240: 320 x 240, [];
-    fits_480x320: 480 x 320, [];
-    fits_240x320: 240 x 320, [];
-    fits_320x480: 320 x 480, [];
-    fits_1920x360: 1920 x 360, [];
-    fits_160x160: 160 x 160, ["cancel", "all-off"];
+    fits_800x480, calibrate_fits_800x480: 800 x 480, [];
+    fits_1024x600, calibrate_fits_1024x600: 1024 x 600, [];
+    fits_640x400, calibrate_fits_640x400: 640 x 400, [];
+    fits_480x272, calibrate_fits_480x272: 480 x 272, [];
+    fits_320x240, calibrate_fits_320x240: 320 x 240, [];
+    fits_480x320, calibrate_fits_480x320: 480 x 320, [];
+    fits_240x320, calibrate_fits_240x320: 240 x 320, [];
+    fits_320x480, calibrate_fits_320x480: 320 x 480, [];
+    fits_1920x360, calibrate_fits_1920x360: 1920 x 360, [];
+    fits_160x160, calibrate_fits_160x160: 160 x 160, ["cancel", "all-off"];
 }

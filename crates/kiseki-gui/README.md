@@ -93,6 +93,14 @@ parameter is run from the web interface or the console; none during a
 job), the machine (versions, the config file, the devices, Reconnect and
 Reload config, both asking; Reconnect always while halted),
 the last events and this display's version and settings problems.
+Calibrate (on More's menu on the small layouts) measures and shows the bed mesh (a grid of heights
+seen from above), levels Z, measures resonances and applies a shaper
+until a restart, fits a heater model, and guides the eddy probe's
+session step by step, each step the daemon's state. Every start asks
+first, saying what moves or heats; Abort is one tap and never asks, at
+a place of its own that is empty while nothing runs. A calibration
+started elsewhere is shown with its Abort; another client's ordinary
+command is shown without one. Apply sets exactly the result shown.
 
 The settings file `$XDG_CONFIG_HOME/kiseki/gui.kdl` (or `--settings
 FILE`) sets the display and touch devices and axes, the backlight's
@@ -115,7 +123,7 @@ answered; with it off the first touch only wakes it (proposal sections
 
 | path | contents |
 |---|---|
-| `ui/` | the screens in Slint's language: `palette.slint` (colours), `components.slint` (our own components), `model.slint` (what the screens show), `home.slint`, `heat.slint`, `move.slint`, `pad.slint` (the number pad), `lists.slint` (a scrolled list), `files.slint`, `more.slint`, `app.slint` (the window and its shells) |
+| `ui/` | the screens in Slint's language: `palette.slint` (colours), `components.slint` (our own components), `model.slint` (what the screens show), `home.slint`, `heat.slint`, `move.slint`, `pad.slint` (the number pad), `lists.slint` (a scrolled list), `files.slint`, `more.slint`, `calibrate.slint`, `app.slint` (the window and its shells) |
 | `src/platform.rs` | the Slint platform: one software-rendered window, time from `kiseki-time`, the loop |
 | `src/frame.rs` | the frame in RGB565 or XRGB8888 |
 | `src/backend.rs`, `src/fbdev.rs`, `src/preview.rs` | the back ends: memory (tests), framebuffer, preview |
@@ -131,13 +139,16 @@ answered; with it off the first touch only wakes it (proposal sections
 | `src/start.rs` | starting from the settings: the devices (the file's falling back to the defaults), the screens, the touch thread and reader |
 | `src/pad.rs`, `src/ask.rs` | the number pad's entry and limits, the questions' timing, pure |
 | `src/controls.rs` | why each control is disabled, from the state |
+| `src/calib.rs` | Calibrate from the state, pure: what runs and how it aborts, the eddy step, why each start is disabled, the mesh's cells |
+| `src/view_cal.rs` | Calibrate on the loop's thread (a part of `view.rs`): its questions, requests and pages |
 | `src/defaults.rs` | the settings' choices and their defaults |
 | `tests/home.rs`, `tests/screens.rs` | golden images (`KISEKI_UPDATE_SNAPSHOTS=1` rewrites them), redraw sizes |
 | `tests/stop.rs` | the stop never covered, at every size, screen, sheet and question; the touch thread's rectangle against the red drawn; the guard over the near-miss zone |
 | `tests/lists.rs` | Files and the macros through scripted touches: taps, drags and sideways swipes, a lift outside, a list changed under a finger, the questions' subjects and withdrawals, the lists' slots, Home's macro buttons, a long list's cost |
-| `tests/questions.rs` | every question's geometry at every size: a double tap lands on Keep, the answer where no control was |
-| `tests/fit.rs` | every question, its answer and Keep shown whole at every size |
+| `tests/questions.rs` | every question's geometry at every size: a double tap lands on Keep, the answer where no control was; Calibrate's Abort where no control was |
+| `tests/fit.rs` | every question, its answer and Keep shown whole at every size; Calibrate's Abort labels and the input shaper's results |
 | `tests/startup.rs` | every settings key with a bad value: `ks-gui` starts, says so, and its stop works |
 | `tests/settings.rs` | the settings file: every key, bad values, the stop refused, the bounded read, fuzzing |
-| `tests/e2e.rs` | end to end against a simulated daemon, in virtual time |
+| `tests/calibrate.rs`, `tests/common/cal.rs` | Calibrate against fixtures: golden images, every start asked, the 500 ms after a page or step, the eddy steps, a calibration from elsewhere, the reasons, withdrawals, redraw sizes |
+| `tests/e2e.rs` | end to end against a simulated daemon (the Ender 3; the Trident for Level Z, a CoreXY with an accelerometer for the input shaper), in virtual time |
 | `examples/measure.rs` | frame times |

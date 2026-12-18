@@ -2,8 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! `ks-gui` end to end against an in-process `ks-printer` on the
-//! simulated Ender 3, in virtual time: the screens' loop on the test's
+//! `ks-gui` end to end against an in-process `ks-printer` on a simulated
+//! printer (the Ender 3; the Trident and a CoreXY with an accelerometer
+//! for Calibrate), in virtual time: the screens' loop on the test's
 //! thread (memory back end), the session thread, the touch thread with
 //! the stop's own connection, both over in-process connections; a
 //! scripted driver thread touches the screen and reads the screens'
@@ -50,10 +51,21 @@ struct Cuttable {
     t: Local,
     cut: Arc<AtomicBool>,
     send_cut: Arc<AtomicBool>,
+    on_read: OnRead,
 }
+
+/// Run once before the next `resonance.last` is sent (on the session's
+/// connection: the read before an apply), in the session's thread.
+type OnRead = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 impl Transport for Cuttable {
     fn send(&mut self, call: &Call) -> Res<u64> {
+        if matches!(call, Call::ResonanceLast) {
+            let f = self.on_read.lock().unwrap().take();
+            if let Some(f) = f {
+                f();
+            }
+        }
         if self.send_cut.swap(false, Ordering::SeqCst) {
             return Err(Fail::no_daemon(
                 "the daemon is not reading its connection (no room to write)",
@@ -93,16 +105,21 @@ struct Wires {
     /// The touch thread's flag that the backlight is dimmed (the
     /// session follows the objects more slowly while it is set).
     dimmed: Arc<AtomicBool>,
+    /// Run before the session's next `resonance.last`.
+    on_read: OnRead,
 }
 
 struct Rig {
+    /// The simulated printer (the nozzle's true height).
+    sim: kiseki_printer::SimSlot,
     clock: Clock,
     daemon: Option<Daemon>,
-    dir: PathBuf,
     gui: Gui,
     inbox: Arc<Inbox>,
     touches: Arc<Touches>,
     wires: Wires,
+    /// Last: removed after the daemon has stopped.
+    scratch: Scratch,
 }
 
 impl Drop for Rig {
@@ -110,13 +127,100 @@ impl Drop for Rig {
         if let Some(d) = self.daemon.take() {
             d.shutdown();
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
+
+/// A run's files outside the repository: the G-code directory, the
+/// config beside it, and the saved-data file the daemon writes beside
+/// the config (an eddy calibration). Made first, so it is removed
+/// however the rig's making ends (a config that fails to load panics
+/// before the rig exists).
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        let dir = std::env::temp_dir().join(format!(
+            "kiseki-gui-e2e-{}-{}",
+            std::process::id(),
+            DIRS.fetch_add(1, Ordering::SeqCst)
+        ));
+        let s = Scratch(dir);
+        s.clean();
+        std::fs::create_dir_all(&s.0).unwrap();
+        s
+    }
+
+    fn clean(&self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_file(self.config());
+        let _ = std::fs::remove_file(self.0.with_extension("saved-data.kdl"));
+    }
+
+    /// The config's file: beside the directory (in it, it would be
+    /// listed as a print file).
+    fn config(&self) -> PathBuf {
+        self.0.with_extension("kdl")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        self.clean();
+    }
+}
+
+/// The simulated printer a rig runs.
+#[derive(Clone, Copy)]
+struct Printer {
+    /// The config included (from `configs/printers` or `configs/sim`).
+    config: &'static str,
+    /// Where its simulator-only boards are, besides `configs/boards`.
+    boards: &'static str,
+    /// Where the toolhead starts, mm.
+    start: [f64; 3],
+    /// The simulated bed's tilt (`SimOptions::bed_tilt`).
+    bed_tilt: [f64; 3],
+}
+
+/// The Ender 3 (SKR Mini E3) test fixture.
+const ENDER: Printer = Printer {
+    config: "ender3-skr-mini-test-fixture.kdl",
+    boards: "configs/boards",
+    start: [100.0, 100.0, 10.0],
+    bed_tilt: [0.0; 3],
+};
+
+/// The Trident with its simulator extras (Z tilt, a switch probe), on a
+/// tilted bed.
+const TRIDENT: Printer = Printer {
+    config: "trident-manta-extras.kdl",
+    boards: "configs/boards",
+    start: [150.0, 150.0, 20.0],
+    bed_tilt: [0.0, 0.002, -0.001],
+};
+
+/// A CoreXY with an accelerometer on its EBB36 toolhead.
+const COREXY_ACCEL: Printer = Printer {
+    config: "corexy-accel-ebb36.kdl",
+    boards: "configs/sim",
+    start: [150.0, 150.0, 20.0],
+    bed_tilt: [0.0; 3],
+};
 
 impl Rig {
     fn up(seed: u64) -> Rig {
         Rig::with(seed, "", &[], kiseki_gui::defaults::Choices::default())
+    }
+
+    /// The simulated `printer`.
+    fn on(seed: u64, printer: Printer) -> Rig {
+        Rig::make(
+            seed,
+            printer,
+            "",
+            &[],
+            kiseki_gui::defaults::Choices::default(),
+        )
     }
 
     /// The simulated Ender 3 with `more` added to its config (macros),
@@ -128,47 +232,51 @@ impl Rig {
         files: &[(&str, &str)],
         choices: kiseki_gui::defaults::Choices,
     ) -> Rig {
-        let dir = std::env::temp_dir().join(format!(
-            "kiseki-gui-e2e-{}-{}",
-            std::process::id(),
-            DIRS.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut path = root().join("configs/printers/ender3-skr-mini-test-fixture.kdl");
+        Rig::make(seed, ENDER, more, files, choices)
+    }
+
+    fn make(
+        seed: u64,
+        printer: Printer,
+        more: &str,
+        files: &[(&str, &str)],
+        choices: kiseki_gui::defaults::Choices,
+    ) -> Rig {
+        let scratch = Scratch::new();
+        let dir = scratch.0.clone();
         for (name, text) in files {
             std::fs::write(dir.join(name), text).unwrap();
         }
-        if !more.is_empty() {
-            // The fixture with the macros added, beside the G-code
-            // directory (not in it: it would be listed).
-            let p = dir.with_extension("kdl");
-            std::fs::write(
-                &p,
-                format!("format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\n{more}"),
-            )
-            .unwrap();
-            path = p;
-        }
+        // The config always in the temporary directory (with `more`
+        // added): whatever the daemon saves beside it stays out of the
+        // repository.
+        let path = scratch.config();
+        std::fs::write(
+            &path,
+            format!("format-version 1\ninclude \"{}\"\n{more}", printer.config),
+        )
+        .unwrap();
         let cfg = kiseki_machine::sim::with_model_calibration(
             PrinterConfig::load(
                 &path,
                 &LoadOptions {
-                    board_dirs: vec![root().join("configs/boards")],
-                    include_dirs: vec![root().join("configs/printers")],
+                    board_dirs: vec![root().join(printer.boards), root().join("configs/boards")],
+                    include_dirs: vec![root().join("configs/printers"), root().join("configs/sim")],
                     ..LoadOptions::default()
                 },
             )
             .unwrap(),
         );
         let clock = kiseki_time::World::new(seed);
-        let (source, _sim) = kiseki_printer::sim_source(SimOptions {
+        let (source, sim) = kiseki_printer::sim_source(SimOptions {
             clock: Some(clock.clone()),
             seed,
-            start: Some([100.0, 100.0, 10.0]),
+            start: Some(printer.start),
+            bed_tilt: printer.bed_tilt,
             ..SimOptions::default()
         });
-        let opts = DaemonOptions::new("ender3-skr-mini-test-fixture", Ok(cfg), source, &dir);
+        let name = printer.config.trim_end_matches(".kdl");
+        let opts = DaemonOptions::new(name, Ok(cfg), source, &dir);
         let daemon = Daemon::spawn(&clock, opts).unwrap();
         let local = daemon.handle().client();
         let d = local
@@ -201,6 +309,7 @@ impl Rig {
                     t: Local::with_hello(h.client()),
                     cut: cut.clone(),
                     send_cut: Arc::default(),
+                    on_read: Arc::default(),
                 }) as Box<dyn Transport + Send>))
             }),
             clock.now(),
@@ -216,11 +325,12 @@ impl Rig {
 
         // The session.
         let h = daemon.handle().clone();
-        let (cut, attempts, c2, send_cut) = (
+        let (cut, attempts, c2, send_cut, on_read) = (
             wires.session_cut.clone(),
             wires.attempts.clone(),
             clock.clone(),
             wires.send_cut.clone(),
+            wires.on_read.clone(),
         );
         let connect: session::Connect = Box::new(move || {
             attempts.lock().unwrap().push(c2.now());
@@ -231,6 +341,7 @@ impl Rig {
                 t: Local::with_hello(h.client()),
                 cut: cut.clone(),
                 send_cut: send_cut.clone(),
+                on_read: on_read.clone(),
             }) as Box<dyn Transport>))
         });
         let s = Session::new(
@@ -251,13 +362,14 @@ impl Rig {
             Vec::new(),
         )));
         Rig {
+            sim,
             clock,
             daemon: Some(daemon),
-            dir,
             gui,
             inbox,
             touches,
             wires,
+            scratch,
         }
     }
 
@@ -269,6 +381,7 @@ impl Rig {
     /// driver thread; the loop ends when the script does.
     fn run(&mut self, script: impl FnOnce(Driver) + Send + 'static) {
         let d = Driver {
+            sim: self.sim.clone(),
             clock: self.clock.clone(),
             inbox: self.inbox.clone(),
             touches: self.touches.clone(),
@@ -328,6 +441,7 @@ struct Seen {
 const RECOVER_YES: (f32, f32) = (80.0, 100.0);
 
 struct Driver {
+    sim: kiseki_printer::SimSlot,
     clock: Clock,
     inbox: Arc<Inbox>,
     touches: Arc<Touches>,
@@ -449,6 +563,26 @@ impl Driver {
             d.then_some(())
         })
         .expect("the screens' loop ran it");
+    }
+
+    /// Read `f` of the screens, on the loop's thread.
+    fn get<T: Send + 'static>(&self, f: impl FnOnce(&ui::App) -> T + Send + 'static) -> T {
+        let slot: Arc<Monitor<Option<T>>> = Arc::new(Monitor::new(&self.clock, None));
+        let s2 = slot.clone();
+        self.ui(move |app| {
+            *s2.lock() = Some(f(app));
+            s2.notify_all();
+        });
+        slot.wait_until(Some(self.clock.now() + Duration::from_secs(30)), |s| {
+            s.take()
+        })
+        .expect("the screens' loop answered")
+    }
+
+    /// The nozzle's height over the simulated bed, mm.
+    fn height(&self) -> f64 {
+        let z = self.sim.lock().unwrap().as_ref().unwrap().toolhead()[2];
+        z - SimOptions::default().bed_z
     }
 
     /// The daemon's state document now.
@@ -739,6 +873,7 @@ fn a_lost_session_is_taken_as_busy() {
                 t: Local::with_hello(h.client()),
                 cut: c2.clone(),
                 send_cut: Arc::default(),
+                on_read: Arc::default(),
             }) as Box<dyn Transport>))
         });
         let s = Session::new(
@@ -989,7 +1124,7 @@ fn long_job(d: &Driver, dir: &Path) {
 #[test]
 fn live_tune_and_cancel_with_a_question_while_printing() {
     let mut rig = Rig::up(23);
-    let dir = rig.dir.clone();
+    let dir = rig.scratch.0.clone();
     rig.run(move |d| {
         d.connected();
         long_job(&d, &dir);
@@ -1424,7 +1559,7 @@ fn files_print_and_delete() {
         &[("a.gcode", "G4 P1000\n"), ("b.gcode", "G4 P4000\n")],
         kiseki_gui::defaults::Choices::default(),
     );
-    let dir = rig.dir.clone();
+    let dir = rig.scratch.0.clone();
     rig.run(move |d| {
         d.connected();
         d.touch(214.0, 426.0);
@@ -1648,6 +1783,544 @@ fn reconnect_while_halted_asks_and_a_stop_stays_halted() {
             d.summary(),
             Summary::Faulted,
             "a STOP's halt stays after a reconnect"
+        );
+    });
+}
+
+/// Calibrate's eddy step, running line and why the probing starts are
+/// disabled, as the screens show them.
+fn cal(d: &Driver) -> (i32, String, String) {
+    d.get(|app| {
+        let c = app.global::<ui::Calib>();
+        (
+            c.get_step(),
+            c.get_running().to_string(),
+            c.get_why_probe().to_string(),
+        )
+    })
+}
+
+/// Ask `key` from its button and answer it 0.6 s later, as two taps do.
+fn ask_and_answer(d: &Driver, key: &'static str) {
+    d.clock.sleep(ms(600));
+    d.ui(move |app| app.global::<ui::Ask>().invoke_arm(key.into()));
+    assert_eq!(d.get(|a| a.global::<ui::Ask>().get_key().to_string()), key);
+    d.clock.sleep(ms(600));
+    d.ui(move |app| app.global::<ui::Ask>().invoke_yes(key.into()));
+}
+
+/// The eddy probe's guided session from the panel on the simulated
+/// Ender 3, each step as the daemon's state says it, then a bed mesh
+/// measured and shown, then a heater fit started and aborted (the
+/// heater off, the machine not halted).
+#[test]
+fn calibrate_the_eddy_probe_measure_a_mesh_and_abort_a_fit() {
+    // The config in the temporary directory, so the calibration is
+    // saved beside it, not beside the fixture in the repository.
+    let mut rig = Rig::with(
+        31,
+        "// the eddy calibration is saved beside this file\n",
+        &[],
+        kiseki_gui::defaults::Choices::default(),
+    );
+    rig.run(|d| {
+        d.connected();
+        d.ui(|app| app.set_screen(4));
+        d.clock.sleep(ms(700));
+        d.ui(|app| {
+            let c = app.global::<ui::Calib>();
+            c.set_page(2);
+            c.invoke_opened();
+        });
+        let step = |d: &Driver, n: i32| {
+            let end = d.clock.now() + Duration::from_secs(300);
+            while cal(d).0 != n {
+                assert!(d.clock.now() < end, "step {n}: {:?}", cal(d));
+                d.clock.sleep(ms(100));
+            }
+        };
+        step(&d, 1);
+        ask_and_answer(&d, "eddy-home");
+        step(&d, 2);
+        let doc = d.doc();
+        assert!(doc.machine.as_ref().unwrap().homed[0..2] == [true, true]);
+        ask_and_answer(&d, "eddy-start");
+        step(&d, 3);
+        assert!(d.doc().eddy.unwrap().session.is_some());
+        // Lower the nozzle with the Z keys until the paper drags.
+        d.clock.sleep(ms(600));
+        for (key, mm) in [(0, 1.0), (1, 0.1), (2, 0.01)] {
+            while d.height() > mm * 1.2 {
+                let h = d.height();
+                d.ui(move |app| app.global::<ui::Calib>().invoke_z(key));
+                let end = d.clock.now() + Duration::from_secs(30);
+                while d.height() > h - mm * 0.5 || d.get(|a| a.global::<ui::Calib>().get_moving()) {
+                    assert!(
+                        d.clock.now() < end,
+                        "a Z key did not move: {} {:?} {:?} {:?}",
+                        d.height(),
+                        cal(&d),
+                        d.seen().notice_detail,
+                        d.get(|a| {
+                            let c = a.global::<ui::Calib>();
+                            (c.get_why_eddy().to_string(), c.get_ready(), c.get_moving())
+                        })
+                    );
+                    d.clock.sleep(ms(50));
+                }
+            }
+        }
+        assert!(d.height() < 0.03, "{}", d.height());
+        ask_and_answer(&d, "eddy-accept");
+        step(&d, 5);
+        let e = d.doc().eddy.unwrap();
+        assert!(e.last_result.as_ref().unwrap().ok, "{e:?}");
+        let fixture = root().join("configs/printers/ender3-skr-mini-test-fixture.saved-data.kdl");
+        assert!(!fixture.exists(), "saved beside the repository's fixture");
+        ask_and_answer(&d, "eddy-home-z");
+        step(&d, 6);
+        assert!(d.doc().machine.unwrap().homed[2]);
+
+        // The mesh.
+        d.ui(|app| {
+            let c = app.global::<ui::Calib>();
+            c.set_page(0);
+            c.invoke_opened();
+        });
+        ask_and_answer(&d, "mesh");
+        d.until_doc("measuring", Duration::from_secs(30), |doc| {
+            doc.queue.running.is_some()
+        });
+        let end = d.clock.now() + Duration::from_secs(30);
+        while cal(&d).1 != "Measuring the bed mesh" {
+            assert!(d.clock.now() < end, "{:?}", cal(&d));
+            d.clock.sleep(ms(100));
+        }
+        assert!(cal(&d).2.contains("one at a time"));
+        // Each point's line names the mesh once, after the label.
+        let mut points = Vec::new();
+        while d.doc().queue.running.is_some() {
+            let (_, p, _, _) = cal_line(&d);
+            if !p.is_empty() && points.last() != Some(&p) {
+                points.push(p);
+            }
+            assert!(d.clock.now() < end + Duration::from_secs(600), "{points:?}");
+            d.clock.sleep(ms(200));
+        }
+        assert!(
+            points
+                .iter()
+                .any(|p| p.starts_with("point ") && p.contains('/')),
+            "{points:?}"
+        );
+        assert!(
+            points.iter().all(|p| !p.contains("bed-mesh")),
+            "the operation's name again: {points:?}"
+        );
+        d.until_doc("measured", Duration::from_secs(600), |doc| {
+            doc.queue.running.is_none()
+        });
+        // The page's line: the mesh's range (not a part of the report).
+        let end = d.clock.now() + Duration::from_secs(5);
+        while !cal_line(&d).3.starts_with("Range ") {
+            assert!(d.clock.now() < end, "{:?}", cal_line(&d));
+            d.clock.sleep(ms(100));
+        }
+        let end = d.clock.now() + Duration::from_secs(10);
+        while d.get(|a| a.global::<ui::Calib>().get_cols()) == 0 {
+            assert!(d.clock.now() < end, "no grid");
+            d.clock.sleep(ms(100));
+        }
+        let (cols, rows, n) = d.get(|a| {
+            let c = a.global::<ui::Calib>();
+            (
+                c.get_cols(),
+                c.get_rows(),
+                slint::Model::row_count(&c.get_cells()),
+            )
+        });
+        assert_eq!((cols * rows) as usize, n);
+        let end = d.clock.now() + Duration::from_secs(5);
+        while !cal(&d).1.is_empty() {
+            assert!(d.clock.now() < end, "still shown running: {:?}", cal(&d));
+            d.clock.sleep(ms(100));
+        }
+
+        // A heater fit, aborted: the heater off, no halt.
+        d.ui(|app| {
+            let c = app.global::<ui::Calib>();
+            c.set_page(4);
+            c.invoke_opened();
+        });
+        ask_and_answer(&d, "fit-hotend");
+        let end = d.clock.now() + Duration::from_secs(30);
+        while cal(&d).1 != "Fitting a heater model" {
+            assert!(d.clock.now() < end, "{:?}", cal(&d));
+            d.clock.sleep(ms(100));
+        }
+        assert_eq!(
+            d.get(|a| a.global::<ui::Calib>().get_abort_text().to_string()),
+            "Abort"
+        );
+        d.ui(|app| app.global::<ui::Calib>().invoke_abort());
+        d.until_doc("aborted", Duration::from_secs(30), |doc| {
+            doc.queue.running.is_none()
+        });
+        let doc = d.doc();
+        assert_eq!(doc.summary, Summary::Idle, "an aborted fit does not halt");
+        assert_eq!(d.target("hotend"), 0.0);
+        let s = d.until("said", Duration::from_secs(5), |s| !s.notice.is_empty());
+        assert!(s.notice.starts_with("Fit hotend at 215°"), "{s:#?}");
+        let end = d.clock.now() + Duration::from_secs(5);
+        while !cal(&d).1.is_empty() {
+            assert!(d.clock.now() < end, "still shown running: {:?}", cal(&d));
+            d.clock.sleep(ms(100));
+        }
+    });
+}
+
+/// A heater fit started elsewhere (another client) is shown with its
+/// Abort; it stays shown across a lost and re-made session, and Abort
+/// on the panel ends it without a halt.
+#[test]
+fn a_fit_started_elsewhere_is_shown_across_a_reconnect_and_aborted() {
+    let mut rig = Rig::up(32);
+    let other = rig.local();
+    rig.run(move |d| {
+        d.connected();
+        d.ui(|app| app.set_screen(4));
+        let clock = d.clock.clone();
+        let fit = clock
+            .spawn("other client", move || {
+                other.call_within(
+                    Call::HeaterCalibrate(kiseki_api::HeaterCalibrateParams {
+                        heater: "hotend".into(),
+                        target: 200.0,
+                        fan: None,
+                    }),
+                    Duration::from_secs(3600),
+                )
+            })
+            .unwrap();
+        let shown = |d: &Driver| {
+            let end = d.clock.now() + Duration::from_secs(30);
+            loop {
+                let (_, running, why) = cal(d);
+                if running == "Fitting a heater model" {
+                    assert_eq!(why, "Fitting a heater model: one at a time.");
+                    return;
+                }
+                assert!(d.clock.now() < end, "not shown: {:?}", cal(d));
+                d.clock.sleep(ms(100));
+            }
+        };
+        shown(&d);
+        // The session lost and re-made: shown again from the new state.
+        d.wires.session_cut.store(true, Ordering::SeqCst);
+        d.until("lost", Duration::from_secs(1), |s| s.link == "Lost");
+        d.wires.session_cut.store(false, Ordering::SeqCst);
+        d.until("back", Duration::from_secs(10), |s| s.link == "Up");
+        shown(&d);
+        assert!(d.doc().queue.running.is_some(), "still fitting");
+        d.ui(|app| app.global::<ui::Calib>().invoke_abort());
+        let r = fit.join().unwrap();
+        assert!(r.is_err(), "the fit ended by the abort: {r:?}");
+        d.until_doc("ended", Duration::from_secs(30), |doc| {
+            doc.queue.running.is_none()
+        });
+        assert_eq!(d.summary(), Summary::Idle, "an aborted fit does not halt");
+        assert_eq!(d.target("hotend"), 0.0);
+        let end = d.clock.now() + Duration::from_secs(5);
+        while !cal(&d).1.is_empty() {
+            assert!(d.clock.now() < end, "still shown running: {:?}", cal(&d));
+            d.clock.sleep(ms(100));
+        }
+    });
+}
+
+/// Level Z on a printer without Z levelling: the daemon refuses, and the
+/// panel says so with the daemon's reason.
+#[test]
+fn level_z_without_z_levelling_shows_the_daemons_refusal() {
+    let mut rig = Rig::up(33);
+    rig.run(|d| {
+        d.connected();
+        d.ui(|app| app.global::<ui::Actions>().invoke_home(0));
+        d.until_doc("homed", Duration::from_secs(60), |doc| {
+            doc.machine.as_ref().is_some_and(|m| m.homed == [true; 3])
+        });
+        d.ui(|app| {
+            app.set_screen(4);
+            let c = app.global::<ui::Calib>();
+            c.set_page(1);
+            c.invoke_opened();
+        });
+        ask_and_answer(&d, "level");
+        let s = d.until("refused", Duration::from_secs(10), |s| !s.notice.is_empty());
+        assert!(s.notice.starts_with("Level Z"), "{s:#?}");
+        assert!(!s.notice_detail.is_empty(), "{s:#?}");
+        assert_eq!(d.summary(), Summary::Idle);
+    });
+}
+
+/// What the Calibrate screen shows: what runs, its progress line, Abort's
+/// label, the page's outcome line.
+fn cal_line(d: &Driver) -> (String, String, String, String) {
+    d.get(|app| {
+        let c = app.global::<ui::Calib>();
+        (
+            c.get_running().to_string(),
+            c.get_progress().to_string(),
+            if c.get_abortable() {
+                c.get_abort_text().to_string()
+            } else {
+                String::new()
+            },
+            c.get_outcome().to_string(),
+        )
+    })
+}
+
+/// Every axis homed from Move's Home all.
+fn home_all(d: &Driver) {
+    d.ui(|app| app.global::<ui::Actions>().invoke_home(0));
+    d.until_doc("homed", Duration::from_secs(120), |doc| {
+        doc.machine.as_ref().is_some_and(|m| m.homed == [true; 3])
+    });
+}
+
+/// Calibrate's page `p`, entered and opened.
+fn cal_page(d: &Driver, p: i32) {
+    d.ui(|app| app.set_screen(4));
+    d.clock.sleep(ms(700));
+    d.ui(move |app| {
+        let c = app.global::<ui::Calib>();
+        c.set_page(p);
+        c.invoke_opened();
+    });
+}
+
+/// Wait while the daemon runs a command (at most `max`), gathering what
+/// the screen showed, each change once.
+fn watch_run(d: &Driver, max: Duration) -> Vec<(String, String, String, String)> {
+    d.until_doc("started", Duration::from_secs(30), |doc| {
+        doc.queue.running.is_some()
+    });
+    let end = d.clock.now() + max;
+    let mut seen: Vec<(String, String, String, String)> = Vec::new();
+    while d.doc().queue.running.is_some() {
+        let c = cal_line(d);
+        if seen.last() != Some(&c) {
+            seen.push(c);
+        }
+        assert!(d.clock.now() < end, "still running: {seen:#?}");
+        d.clock.sleep(ms(200));
+    }
+    d.clock.sleep(ms(1000));
+    seen
+}
+
+/// Level Z from the panel on the simulated Trident (a tilted bed): asked,
+/// shown with its progress (each line naming Z levelling once) and
+/// `Abort (halts)`; it ends levelled and Z homed, and the page's line is
+/// the run's result line (`z-tilt: done after ...`), not a part of the
+/// whole report.
+#[test]
+fn level_z_to_completion_on_the_trident() {
+    let mut rig = Rig::on(41, TRIDENT);
+    rig.run(|d| {
+        d.connected();
+        home_all(&d);
+        cal_page(&d, 1);
+        ask_and_answer(&d, "level");
+        let seen = watch_run(&d, Duration::from_secs(600));
+        eprintln!("{seen:#?}");
+        assert!(
+            seen.iter()
+                .any(|(r, _, a, _)| r == "Levelling Z" && a == "Abort (halts)"),
+            "{seen:#?}"
+        );
+        let lines: Vec<&String> = seen
+            .iter()
+            .map(|(_, p, _, _)| p)
+            .filter(|p| !p.is_empty())
+            .collect();
+        assert!(!lines.is_empty(), "no progress shown: {seen:#?}");
+        for l in &lines {
+            assert!(
+                !l.starts_with("z-tilt"),
+                "the operation's name again: {l:?}"
+            );
+        }
+        let (running, _, _, outcome) = cal_line(&d);
+        assert_eq!(running, "");
+        assert!(
+            outcome.starts_with("z-tilt: done after "),
+            "the result line: {outcome:?}"
+        );
+        assert!(!outcome.contains('\n'), "{outcome:?}");
+        let doc = d.doc();
+        assert_eq!(doc.summary, Summary::Idle);
+        assert!(doc.machine.unwrap().homed[2], "Z homed again");
+    });
+}
+
+/// The daemon's input shaper on axis X now: (type, frequency).
+fn shaper_x(d: &Driver) -> (Option<String>, Option<f64>) {
+    let v = d
+        .local
+        .call(Call::ObjectsGet(kiseki_api::objects::ObjectsGetParams {
+            select: [("shaper".to_string(), None)].into(),
+        }))
+        .unwrap();
+    let r: kiseki_api::objects::ObjectsGetResult = serde_json::from_value(v).unwrap();
+    let s: kiseki_api::objects::ShaperObj =
+        serde_json::from_value(r.objects["shaper"].clone()).unwrap();
+    (s.x.kind, s.x.frequency)
+}
+
+/// The suggestion of the daemon's last X result: (type, frequency).
+fn last_x(d: &Driver) -> (String, f64) {
+    let last: kiseki_api::ResonanceLastResult =
+        serde_json::from_value(d.local.call(Call::ResonanceLast).unwrap()).unwrap();
+    let r = last.x.result.unwrap();
+    let c = &r.candidates[r.suggested];
+    (c.shaper.clone(), c.frequency)
+}
+
+/// Measure X from the panel on the simulated CoreXY with its
+/// accelerometer: asked, shown with its progress and `Abort` (it does not
+/// halt); the result is read again when the run ends and shown; Apply X
+/// asks with exactly that shaper and frequency, and the daemon then has
+/// exactly that in force.
+#[test]
+fn measure_and_apply_a_shaper_on_the_corexy() {
+    let mut rig = Rig::on(44, COREXY_ACCEL);
+    rig.run(|d| {
+        d.connected();
+        let _ = d.local.call(Call::MachineEnable);
+        home_all(&d);
+        cal_page(&d, 3);
+        ask_and_answer(&d, "shaper-x");
+        let seen = watch_run(&d, Duration::from_secs(900));
+        assert!(
+            seen.iter().any(|(r, p, a, _)| r == "Measuring resonances"
+                && p.starts_with("X: ")
+                && a == "Abort"),
+            "{seen:#?}"
+        );
+        let (s, f) = last_x(&d);
+        let shown = d.get(|a| a.global::<ui::Calib>().get_shaper_results().to_string());
+        let want = format!("X: {} {f:.1} Hz", s.to_uppercase());
+        assert!(shown.starts_with(&want), "{shown:?} / {want:?}");
+        ask_and_answer(&d, "apply-x");
+        d.clock.sleep(ms(1500));
+        assert_eq!(
+            shaper_x(&d),
+            (Some(s), Some(f)),
+            "what was shown is in force"
+        );
+    });
+}
+
+/// Apply is about the result shown, and sends exactly it. The panel
+/// measures X; its session is cut; another client measures X again (a
+/// narrower band, another result); the session comes back: the panel
+/// reads the results again and shows the new one, and Apply sets that.
+/// Then, with Apply X asked and answered, another client's measurement
+/// ends between the answer and the apply (in the session's read before
+/// the apply): nothing is applied, and the refusal says the result
+/// changed.
+#[test]
+fn apply_sets_only_the_result_shown_across_another_clients_runs() {
+    let mut rig = Rig::on(45, COREXY_ACCEL);
+    let other = rig.local();
+    let other2 = rig.local();
+    rig.run(move |d| {
+        d.connected();
+        let _ = d.local.call(Call::MachineEnable);
+        home_all(&d);
+        cal_page(&d, 3);
+        ask_and_answer(&d, "shaper-x");
+        watch_run(&d, Duration::from_secs(900));
+        let first = last_x(&d);
+        // The session lost; another client measures X meanwhile.
+        d.wires.session_cut.store(true, Ordering::SeqCst);
+        d.until("lost", Duration::from_secs(2), |s| s.link == "Lost");
+        let band = |lo: f64, hi: f64| {
+            Call::ResonanceMeasure(kiseki_api::ResonanceParams {
+                axis: "x".into(),
+                f_min: Some(lo),
+                f_max: Some(hi),
+                max_accel: Some(3000.0),
+                ..Default::default()
+            })
+        };
+        other
+            .call_within(band(20.0, 80.0), Duration::from_secs(900))
+            .unwrap();
+        let second = last_x(&d);
+        assert_ne!(first, second, "the other run gives another result");
+        d.wires.session_cut.store(false, Ordering::SeqCst);
+        d.until("back", Duration::from_secs(20), |s| s.link == "Up");
+        d.clock.sleep(ms(1500));
+        let shown = d.get(|a| a.global::<ui::Calib>().get_shaper_results().to_string());
+        assert!(
+            shown.starts_with(&format!(
+                "X: {} {:.1} Hz",
+                second.0.to_uppercase(),
+                second.1
+            )),
+            "read again on reconnect: {shown:?}"
+        );
+        ask_and_answer(&d, "apply-x");
+        d.clock.sleep(ms(1500));
+        assert_eq!(
+            shaper_x(&d),
+            (Some(second.0.clone()), Some(second.1)),
+            "the result shown is the one applied: {:#?}",
+            d.seen()
+        );
+        // A run of another client ends between the answer and the apply
+        // (in the session's read before the apply): nothing is applied,
+        // and the refusal says why.
+        d.clock.sleep(ms(600));
+        d.ui(|app| app.global::<ui::Ask>().invoke_arm("apply-x".into()));
+        assert_eq!(d.seen().ask, "apply-x");
+        d.clock.sleep(ms(600));
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran2 = ran.clone();
+        let hook: Box<dyn FnOnce() + Send> = Box::new(move || {
+            other2
+                .call_within(band(30.0, 90.0), Duration::from_secs(900))
+                .unwrap();
+            ran2.store(true, Ordering::SeqCst);
+        });
+        *d.wires.on_read.lock().unwrap() = Some(hook);
+        d.ui(|app| app.global::<ui::Ask>().invoke_yes("apply-x".into()));
+        d.until_doc("the other run", Duration::from_secs(900), |_| {
+            ran.load(Ordering::SeqCst)
+        });
+        let seen = d.until("refused", Duration::from_secs(5), |s| {
+            s.notice == "Apply X: not done."
+        });
+        assert!(
+            seen.notice_detail.contains("changed since it was shown"),
+            "{seen:#?}"
+        );
+        let third = last_x(&d);
+        assert_ne!(third, second);
+        assert_eq!(
+            shaper_x(&d),
+            (Some(second.0.clone()), Some(second.1)),
+            "nothing applied"
+        );
+        // The panel shows the daemon's result now.
+        d.clock.sleep(ms(1000));
+        let shown = d.get(|a| a.global::<ui::Calib>().get_shaper_results().to_string());
+        assert!(
+            shown.starts_with(&format!("X: {} {:.1} Hz", third.0.to_uppercase(), third.1)),
+            "{shown:?}"
         );
     });
 }

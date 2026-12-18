@@ -136,6 +136,17 @@ pub struct Session {
     busy: Option<bool>,
 }
 
+/// A request sent and not answered yet.
+struct Pending {
+    /// Its token.
+    token: u64,
+    /// The request.
+    req: Request,
+    /// What was sent is the read before an apply ([`Session::apply_check`]),
+    /// not the request's own call.
+    check: bool,
+}
+
 /// How a session ended.
 enum End {
     /// [`Requests::quit`].
@@ -198,10 +209,29 @@ impl Session {
     /// The answer `v` to `req`: what it carries for the screens (the
     /// macros, the events), then its outcome.
     fn post_result(&self, req: &Request, v: serde_json::Value, token: u64) {
+        let odd = |e: serde_json::Error| format!("an answer not understood: {e}");
         let parsed = match req {
             Request::ListMacros => serde_json::from_value::<kiseki_api::MacrosResult>(v)
                 .map(|m| self.post(SessionUi::Macros(m.macros)))
-                .map_err(|e| e.to_string()),
+                .map_err(odd),
+            Request::ResonanceLast => serde_json::from_value::<kiseki_api::ResonanceLastResult>(v)
+                .map(|r| self.post(SessionUi::Resonance(Box::new(r))))
+                .map_err(odd),
+            Request::HeaterFit { .. } => {
+                serde_json::from_value::<kiseki_api::HeaterCalibrateResult>(v)
+                    .map(|r| self.post(SessionUi::HeaterFit(Box::new(r))))
+                    .map_err(odd)
+            }
+            Request::Calibrate { label, .. } => {
+                serde_json::from_value::<kiseki_api::OutputResult>(v)
+                    .map(|r| {
+                        self.post(SessionUi::Output {
+                            what: label.clone(),
+                            lines: r.output,
+                        })
+                    })
+                    .map_err(odd)
+            }
             Request::Events(_) => serde_json::from_value::<kiseki_api::LogResult>(v)
                 .map(|l| {
                     self.post(SessionUi::Events {
@@ -209,7 +239,42 @@ impl Session {
                         more: l.more,
                     })
                 })
-                .map_err(|e| e.to_string()),
+                .map_err(odd),
+            // What the abort did: nothing, or nothing it could, is said.
+            Request::Abort => serde_json::from_value::<kiseki_api::AbortResult>(v)
+                .map_err(odd)
+                .and_then(|a| crate::calib::abort_outcome(&a)),
+            Request::EddyEnd => serde_json::from_value::<kiseki_api::EddyAbortResult>(v)
+                .map_err(odd)
+                .and_then(|a| {
+                    if a.was_open {
+                        Ok(())
+                    } else {
+                        Err("no eddy probe session was open: nothing was done".into())
+                    }
+                }),
+            // The daemon says what it set: said when it is not what was
+            // shown (another run ended between the check and the apply).
+            Request::ApplyShaper {
+                axis,
+                shaper,
+                frequency,
+            } => serde_json::from_value::<kiseki_api::ResonanceApplyResult>(v)
+                .map(|a| {
+                    if a.shaper.shaper != *shaper || a.shaper.frequency != *frequency {
+                        self.post(SessionUi::Said {
+                            text: format!(
+                                "Apply {}: ks-printer set {} {:.1} Hz, not the {} {frequency:.1} Hz shown.",
+                                axis.name(),
+                                a.shaper.shaper.to_uppercase(),
+                                a.shaper.frequency,
+                                shaper.to_uppercase()
+                            ),
+                            detail: "The measurement changed meanwhile: look at it again.".into(),
+                        });
+                    }
+                })
+                .map_err(odd),
             _ => Ok(()),
         };
         match parsed {
@@ -218,11 +283,27 @@ impl Session {
                 token,
                 ok: true,
             }),
-            Err(e) => self.refuse(
-                &[(token, req.clone())],
-                &format!("an answer not understood: {e}"),
-            ),
+            Err(e) => self.refuse(&[(token, req.clone())], &e),
         }
+    }
+
+    /// The check before an apply: the daemon's last result of the axis,
+    /// read just now (`v`), must still suggest exactly the shaper shown.
+    /// The panel is told the result read either way.
+    fn apply_check(&self, req: &Request, v: serde_json::Value) -> Result<(), String> {
+        let Request::ApplyShaper {
+            axis,
+            shaper,
+            frequency,
+        } = req
+        else {
+            return Ok(());
+        };
+        let last = serde_json::from_value::<kiseki_api::ResonanceLastResult>(v)
+            .map_err(|e| format!("the measurement could not be read again: {e}"))?;
+        let now = crate::calib::suggestion(&last, usize::from(*axis == crate::msg::Axis::Y));
+        self.post(SessionUi::Resonance(Box::new(last)));
+        crate::calib::still_shown(now, shaper, *frequency, axis.name())
     }
 
     fn busy(&mut self, b: bool) {
@@ -346,6 +427,17 @@ impl Session {
         let mut m = Mirror::new(&list);
         let mut interval = self.interval();
         self.subscribe(c, &mut m, interval)?;
+        // The events: a long operation's progress (any client's).
+        c.call::<serde_json::Value>(
+            &Call::Subscribe(kiseki_api::TopicsParams {
+                topics: vec![kiseki_api::Topic::Event],
+            }),
+            |n| {
+                if let Notification::Objects(d) = n {
+                    m.apply(&d);
+                }
+            },
+        )?;
         self.ever = true;
         self.post(SessionUi::Link(Link::Up {
             printer: c.hello.printer.clone(),
@@ -377,12 +469,13 @@ impl Session {
             }
         };
         show(self, &m);
-        let mut pending: HashMap<u64, (u64, Request)> = HashMap::new();
+        let mut pending: HashMap<u64, Pending> = HashMap::new();
         let r = self.serve(c, &mut m, &mut interval, &mut pending, &mut show);
         // Asked and not answered when the connection went: the daemon
         // may or may not have done it; the slot is free again.
         if let Err(e) = &r {
-            let mut lost: Vec<(u64, Request)> = pending.drain().map(|(_, x)| x).collect();
+            let mut lost: Vec<(u64, Request)> =
+                pending.drain().map(|(_, x)| (x.token, x.req)).collect();
             lost.sort_by_key(|(t, _)| *t);
             self.refuse(
                 &lost,
@@ -408,7 +501,7 @@ impl Session {
         c: &mut Conn,
         m: &mut Mirror,
         interval: &mut f64,
-        pending: &mut HashMap<u64, (u64, Request)>,
+        pending: &mut HashMap<u64, Pending>,
         show: &mut impl FnMut(&mut Session, &Mirror),
     ) -> Res {
         // The subscriptions sent and not answered yet.
@@ -420,9 +513,19 @@ impl Session {
             }
             let mut asked = asked.into_iter();
             while let Some((token, r)) = asked.next() {
-                match c.send(&r.call()) {
+                // An apply first reads the result again (`Pending::check`).
+                let check = matches!(r, Request::ApplyShaper { .. });
+                let call = if check { Call::ResonanceLast } else { r.call() };
+                match c.send(&call) {
                     Ok(id) => {
-                        pending.insert(id, (token, r));
+                        pending.insert(
+                            id,
+                            Pending {
+                                token,
+                                req: r,
+                                check,
+                            },
+                        );
                     }
                     Err(e) => {
                         // This one and the rest of the batch: not sent.
@@ -443,8 +546,28 @@ impl Session {
             if let Some(r) = c.pump(&mut |n| notes.push(n))?
                 && let Some(id) = r.id
             {
-                if let Some((token, req)) = pending.remove(&id) {
+                if let Some(Pending { token, req, check }) = pending.remove(&id) {
                     match r.into_result() {
+                        Ok(v) if check => match self.apply_check(&req, v) {
+                            // Still what was shown: the apply itself.
+                            Ok(()) => match c.send(&req.call()) {
+                                Ok(id) => {
+                                    pending.insert(
+                                        id,
+                                        Pending {
+                                            token,
+                                            req,
+                                            check: false,
+                                        },
+                                    );
+                                }
+                                Err(e) => {
+                                    self.refuse(&[(token, req)], &format!("not sent ({})", e.msg));
+                                    return Err(e);
+                                }
+                            },
+                            Err(why) => self.refuse(&[(token, req)], &why),
+                        },
                         Ok(v) => self.post_result(&req, v, token),
                         Err(e) => self.refuse(&[(token, req)], &e.to_string()),
                     }
@@ -458,8 +581,17 @@ impl Session {
                 }
             }
             for n in notes {
-                if let Notification::Objects(d) = n {
-                    changed |= m.apply(&d);
+                match n {
+                    Notification::Objects(d) => changed |= m.apply(&d),
+                    Notification::Event(e) => {
+                        if let Some(op) = e.progress {
+                            self.post(SessionUi::Progress {
+                                op,
+                                line: e.message,
+                            });
+                        }
+                    }
+                    _ => {}
                 }
             }
             if changed {
@@ -499,6 +631,7 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
         });
     let mut devices = Vec::new();
     let (mut files, mut daemon, mut config) = (None, None, None);
+    let (mut mesh, mut shaper) = (None, None);
     for (id, o) in &model.objects {
         match o {
             Object::Device(d) => {
@@ -509,10 +642,14 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
             Object::Files(f) => files = f.files.clone(),
             Object::Daemon(d) => daemon = Some(d.version.clone()),
             Object::Config(c) => config = Some((c.file.clone(), c.ok)),
+            Object::Mesh(x) => mesh = x.mesh.clone(),
+            Object::Shaper(x) => shaper = Some(x.clone()),
             _ => {}
         }
     }
     Extra {
+        mesh,
+        shaper,
         files,
         daemon,
         config,

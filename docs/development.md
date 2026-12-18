@@ -314,6 +314,7 @@ bound and has a recorded failure under parallel load.
 | `kiseki-machine` `ztilt`: `noise_near_the_tolerance_never_reads_as_divergence` | Z tilt, probing at a point |
 | `kiseki-machine` `probe`: `switch_probe_at_a_nonzero_homing_position` | probing at a point, Z tilt, bed mesh (the switch probe's reference) |
 | `kiseki-gui` `questions`: `all_off_1024x600`, `all_off_1920x360` (every 2 px of the edges of a full-width button tapped twice) | ks-gui's questions, Heat's All heaters off, the layout of the large shell |
+| `kiseki-gui` `e2e`: `apply_sets_only_the_result_shown_across_another_clients_runs` (three resonance measurements on the simulated CoreXY) | ks-gui's Calibrate input shaper page, Apply, the session's read before an apply |
 | **serial step:** `kiseki-machine` `realtime` (both tests; real time over ptys) | the serial link, clock sync, the relay hub and its threads, anything real-time in `kiseki-host` or `kiseki-link`, the machine's real-time threads |
 | **serial step:** `kiseki-host` `triggered_links`: `pty_to_pty_clean_trigger`, `pty_stalled_motor_link_does_not_delay_the_healthy_one` (relay latency bounds over ptys) | the same |
 | **serial step:** `kiseki-host` unit test `relay::tests::a_blocked_link_does_not_delay_the_stop_to_another` (a few ms latency bound) | the same |

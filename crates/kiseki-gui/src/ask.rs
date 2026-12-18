@@ -37,9 +37,55 @@ pub enum Topic {
     Reload,
     /// Run a macro (only when the settings ask for it).
     Macro,
+    /// Measure the bed mesh.
+    Mesh,
+    /// Clear the bed mesh.
+    ClearMesh,
+    /// Level Z.
+    Level,
+    /// Measure the resonances along X.
+    ShaperX,
+    /// Measure the resonances along Y.
+    ShaperY,
+    /// Apply the X shaper found.
+    ApplyX,
+    /// Apply the Y shaper found.
+    ApplyY,
+    /// Fit the hotend's model.
+    FitHotend,
+    /// Fit the bed's model.
+    FitBed,
+    /// The eddy session: home X and Y.
+    EddyHome,
+    /// The eddy session: start it.
+    EddyStart,
+    /// The eddy session: accept the height, sweep and save.
+    EddyAccept,
+    /// The eddy session: home Z with the new calibration.
+    EddyHomeZ,
 }
 
 impl Topic {
+    /// A start or step of the Calibrate screen: it always asks.
+    pub fn calibrates(self) -> bool {
+        matches!(
+            self,
+            Topic::Mesh
+                | Topic::ClearMesh
+                | Topic::Level
+                | Topic::ShaperX
+                | Topic::ShaperY
+                | Topic::ApplyX
+                | Topic::ApplyY
+                | Topic::FitHotend
+                | Topic::FitBed
+                | Topic::EddyHome
+                | Topic::EddyStart
+                | Topic::EddyAccept
+                | Topic::EddyHomeZ
+        )
+    }
+
     /// Its key in the screens (`Ask.key`).
     pub fn key(self) -> &'static str {
         match self {
@@ -51,6 +97,19 @@ impl Topic {
             Topic::Reconnect => "reconnect",
             Topic::Reload => "reload",
             Topic::Macro => "macro",
+            Topic::Mesh => "mesh",
+            Topic::ClearMesh => "clear-mesh",
+            Topic::Level => "level",
+            Topic::ShaperX => "shaper-x",
+            Topic::ShaperY => "shaper-y",
+            Topic::ApplyX => "apply-x",
+            Topic::ApplyY => "apply-y",
+            Topic::FitHotend => "fit-hotend",
+            Topic::FitBed => "fit-bed",
+            Topic::EddyHome => "eddy-home",
+            Topic::EddyStart => "eddy-start",
+            Topic::EddyAccept => "eddy-accept",
+            Topic::EddyHomeZ => "eddy-home-z",
         }
     }
 
@@ -65,6 +124,19 @@ impl Topic {
             Topic::Reconnect,
             Topic::Reload,
             Topic::Macro,
+            Topic::Mesh,
+            Topic::ClearMesh,
+            Topic::Level,
+            Topic::ShaperX,
+            Topic::ShaperY,
+            Topic::ApplyX,
+            Topic::ApplyY,
+            Topic::FitHotend,
+            Topic::FitBed,
+            Topic::EddyHome,
+            Topic::EddyStart,
+            Topic::EddyAccept,
+            Topic::EddyHomeZ,
         ]
         .into_iter()
         .find(|t| t.key() == key)

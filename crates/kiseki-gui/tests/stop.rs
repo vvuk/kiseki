@@ -108,8 +108,10 @@ fn overlays(g: &Gui, n: usize) {
 /// The sheets and questions: 0 none, then one each: the pads, the
 /// tune, the presets, the three questions of slice 2, the filament page;
 /// a file chosen with More's machine page, the file and machine
-/// questions with More's other pages, and More's menu.
-const SHEETS: usize = 15;
+/// questions with More's other pages, and More's menu; then Calibrate's
+/// pages, each with its question, an operation running with Abort, the
+/// eddy session's lowering step, and the small layout's menu.
+const SHEETS: usize = 22;
 
 /// What the lists show (the file list and its choice are the view's).
 fn lists(g: &mut Gui) {
@@ -171,6 +173,14 @@ fn sheet(g: &Gui, k: usize) {
     sh.set_filament(false);
     let more = app.global::<ui::More>();
     more.set_page(0);
+    let cal = app.global::<ui::Calib>();
+    cal.set_page(0);
+    cal.set_running("".into());
+    cal.set_step(0);
+    if (15..SHEETS).contains(&k) {
+        calibrate(g, k);
+        return;
+    }
     if k >= 9 && k != 14 {
         choose(g);
     }
@@ -217,6 +227,68 @@ fn sheet(g: &Gui, k: usize) {
         };
         ask.set_key(key.into());
         ask.set_text(text.into());
+        ask.set_ready(true);
+    }
+}
+
+/// Calibrate's sheets (15 to 21): each page with a question drawn over
+/// it, an operation running (Abort in the row), the eddy session's step
+/// 3 with its Z keys, the small layout's menu; a mesh in the grid.
+fn calibrate(g: &Gui, k: usize) {
+    let app = g.app();
+    let (cal, ask) = (app.global::<ui::Calib>(), app.global::<ui::Ask>());
+    let cells: Vec<ui::MeshCell> = (0..25)
+        .map(|i| ui::MeshCell {
+            text: format!("+0.{i:02}").into(),
+            color: slint::Color::from_rgb_u8(0xa3, 0xcf, 0x4f),
+        })
+        .collect();
+    cal.set_cols(5);
+    cal.set_rows(5);
+    cal.set_cells(slint::ModelRc::new(slint::VecModel::from(cells)));
+    let (page, key, text) = match k {
+        15 => (
+            0,
+            "mesh",
+            "Measure the mesh? The probe moves over the whole bed.",
+        ),
+        16 => (
+            1,
+            "level",
+            "Level Z? The Z motors move apart, then Z homes.",
+        ),
+        17 => (
+            2,
+            "eddy-accept",
+            "Accept? Z sweeps, then the calibration is written.",
+        ),
+        18 => (
+            3,
+            "apply-x",
+            "Use MZV 52.4 Hz on X until a restart? Not saved.",
+        ),
+        19 => (
+            4,
+            "fit-bed",
+            "Heat bed to 60° and hold it there? It ends off.",
+        ),
+        20 => (0, "", ""),
+        _ => (if app.get_medium() { 0 } else { -1 }, "", ""),
+    };
+    cal.set_page(page);
+    if k == 17 {
+        cal.set_step(3);
+        cal.set_step_key("eddy-accept".into());
+        cal.set_step_button("Accept this height".into());
+    }
+    if k == 17 || k == 20 {
+        cal.set_running("Measuring the bed mesh".into());
+        cal.set_progress("point 7 of 25".into());
+    }
+    if !key.is_empty() {
+        ask.set_key(key.into());
+        ask.set_text(text.into());
+        ask.set_short("Go?".into());
         ask.set_ready(true);
     }
 }
@@ -566,7 +638,7 @@ fn near_misses(w: u32, h: u32) {
         g.message(UiMsg::Session(SessionUi::State(Box::new(d))));
         for guard in [true, false] {
             g.message(UiMsg::Stop(StopUi::Guard(guard)));
-            // Files, Calibrate and More have no control yet; each screen
+            // Each screen
             // with the sheets and questions it can show (the halt
             // banner's question on all). Without the guard only the
             // halted banner's Recover question, to show the zone holds a
@@ -578,6 +650,7 @@ fn near_misses(w: u32, h: u32) {
                     (2, &[0, 7, 8]),
                     (3, &[0, 1, 6, 7]),
                     (5, &[0, 9, 10, 12, 13, 14]),
+                    (4, &[0, 15, 16, 17, 18, 19, 20, 21]),
                 ]
             } else if doc == "halted" {
                 &[(0, &[7])]
@@ -659,6 +732,7 @@ fn reads(g: &mut Gui, requests: &kiseki_gui::session::Requests) {
                 kiseki_gui::msg::Request::ListFiles
                     | kiseki_gui::msg::Request::ListMacros
                     | kiseki_gui::msg::Request::Events(_)
+                    | kiseki_gui::msg::Request::ResonanceLast
             ),
             "{r:?} asked by no tap"
         );
@@ -671,7 +745,7 @@ fn reads(g: &mut Gui, requests: &kiseki_gui::session::Requests) {
 }
 
 /// What a tap can change of the screens' state.
-fn now(g: &Gui) -> (i32, String, bool, i32, bool, String, i32) {
+fn now(g: &Gui) -> (i32, String, bool, i32, bool, String, (i32, i32)) {
     let app = g.app();
     (
         app.get_screen(),
@@ -680,7 +754,10 @@ fn now(g: &Gui) -> (i32, String, bool, i32, bool, String, i32) {
         app.global::<ui::Sheet>().get_home(),
         app.global::<ui::Sheet>().get_filament(),
         app.global::<ui::Chosen>().get_name().to_string(),
-        app.global::<ui::More>().get_page(),
+        (
+            app.global::<ui::More>().get_page(),
+            app.global::<ui::Calib>().get_page(),
+        ),
     )
 }
 

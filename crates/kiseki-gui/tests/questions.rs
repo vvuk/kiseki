@@ -19,6 +19,9 @@
 //! (one Slint platform per process).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
+#[path = "common/cal.rs"]
+mod cal;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,6 +60,8 @@ struct Rig {
     /// The question under test: what `reset` puts back (the file
     /// chosen, More's machine page).
     key: String,
+    /// Calibrate was entered last (`None`: not drawn yet).
+    seen_calib: Option<bool>,
 }
 
 /// The files served: the questions are about the first.
@@ -77,6 +82,20 @@ fn choose_first(g: &Gui) {
     l.invoke_pointer(0, 2, 20.0, 5.0, 200.0, 40.0, false);
 }
 
+fn rig_extra() -> Box<Extra> {
+    Box::new(Extra {
+        limits: vec![("hotend".into(), Some(260.0)), ("bed".into(), Some(110.0))],
+        factors: Some((100.0, 100.0)),
+        part_fan: Some(PartFan {
+            name: "part".into(),
+            rule: None,
+        }),
+        hotend: Some("hotend".into()),
+        files: Some(files()),
+        ..Default::default()
+    })
+}
+
 fn rig(w: u32, h: u32) -> Rig {
     let clock = kiseki_time::World::new(1);
     let mut g = Gui::new(
@@ -95,23 +114,14 @@ fn rig(w: u32, h: u32) -> Rig {
     g.message(UiMsg::Session(SessionUi::Link(Link::Up {
         printer: "p".into(),
     })));
-    g.message(UiMsg::Session(SessionUi::Extra(Box::new(Extra {
-        limits: vec![("hotend".into(), Some(260.0)), ("bed".into(), Some(110.0))],
-        factors: Some((100.0, 100.0)),
-        part_fan: Some(PartFan {
-            name: "part".into(),
-            rule: None,
-        }),
-        hotend: Some("hotend".into()),
-        files: Some(files()),
-        ..Default::default()
-    }))));
+    g.message(UiMsg::Session(SessionUi::Extra(rig_extra())));
     g.render().unwrap();
     Rig {
         g,
         clock,
         requests,
         key: String::new(),
+        seen_calib: None,
     }
 }
 
@@ -138,7 +148,9 @@ impl Rig {
     }
 
     /// What was asked of the session since the last look; each answered
-    /// (refused), so its slot is free for the next tap.
+    /// (refused), so its slot is free for the next tap. A read of the
+    /// resonance results (asked with an Apply question) does nothing: it
+    /// is not said.
     fn sent(&mut self) -> Vec<Request> {
         let v = self.requests.drain();
         for (token, r) in &v {
@@ -148,7 +160,10 @@ impl Rig {
                 ok: false,
             }));
         }
-        v.into_iter().map(|(_, r)| r).collect()
+        v.into_iter()
+            .map(|(_, r)| r)
+            .filter(|r| *r != Request::ResonanceLast)
+            .collect()
     }
 
     /// Back to `screen` with no question, pad or sheet (only when a tap
@@ -160,7 +175,9 @@ impl Rig {
         let machine = matches!(self.key.as_str(), "reconnect" | "reload");
         let chosen = app.global::<ui::Chosen>().get_name().to_string();
         let page = app.global::<ui::More>().get_page();
+        let cal_page = cal::page_of(&self.key);
         let changed = sent
+            || app.global::<ui::Calib>().get_page() != cal_page
             || app.get_screen() != screen
             || !self.ask().is_empty()
             || app.global::<ui::Pad>().get_open()
@@ -180,6 +197,18 @@ impl Rig {
         app.global::<ui::More>()
             .set_page(if machine { 2 } else { 0 });
         app.set_screen(screen);
+        // Calibrate's page (set after the screen has been entered, which
+        // picks the first page and makes it wait 500 ms: waited here).
+        if screen == 4 && self.seen_calib != Some(true) {
+            self.g.render().unwrap();
+            self.wait(600);
+        }
+        self.seen_calib = Some(screen == 4);
+        self.g.app().global::<ui::Calib>().set_page(cal_page);
+        // A tap on `‹` or an entry opened a page: it waits 500 ms.
+        if !self.g.app().global::<ui::Calib>().get_ready() {
+            self.wait(600);
+        }
         if file {
             choose_first(&self.g);
         }
@@ -197,6 +226,18 @@ fn rect_of(
     what: &str,
     hits: &mut dyn FnMut(&mut Rig, f32, f32) -> bool,
 ) -> (f32, f32, f32, f32) {
+    rect_by(r, w, bottom, what, 20.0, hits)
+}
+
+/// [`rect_of`] on a grid of `step` px (smaller than the control).
+fn rect_by(
+    r: &mut Rig,
+    w: u32,
+    bottom: f32,
+    what: &str,
+    step: f32,
+    hits: &mut dyn FnMut(&mut Rig, f32, f32) -> bool,
+) -> (f32, f32, f32, f32) {
     let mut found = None;
     let mut y = 5.0;
     'scan: while y < bottom {
@@ -206,9 +247,9 @@ fn rect_of(
                 found = Some((x, y));
                 break 'scan;
             }
-            x += 20.0;
+            x += step;
         }
-        y += 20.0;
+        y += step;
     }
     let (px, py) = found.unwrap_or_else(|| panic!("{w}: {what} not found"));
     let mut edge =
@@ -332,7 +373,39 @@ fn effect(r: &mut Rig, screen: i32, x: f32, y: f32) -> String {
 
 /// The request the answer of `key` sends.
 fn answer_of(key: &str) -> Request {
+    use kiseki_gui::msg::Homing;
+    let gcode = |line: &str, label: &str| Request::Calibrate {
+        line: line.into(),
+        label: label.into(),
+    };
     match key {
+        "mesh" => gcode("BED_MESH_CALIBRATE", "Measure mesh"),
+        "clear-mesh" => gcode("BED_MESH_CLEAR", "Clear the mesh"),
+        "level" => gcode("Z_TILT_ADJUST", "Level Z"),
+        "shaper-x" => Request::Resonance(Axis::X),
+        "shaper-y" => Request::Resonance(Axis::Y),
+        "apply-x" => Request::ApplyShaper {
+            axis: Axis::X,
+            shaper: "mzv".into(),
+            frequency: 52.4,
+        },
+        "apply-y" => Request::ApplyShaper {
+            axis: Axis::Y,
+            shaper: "mzv".into(),
+            frequency: 41.0,
+        },
+        "fit-hotend" => Request::HeaterFit {
+            heater: "hotend".into(),
+            target: 215.0,
+        },
+        "fit-bed" => Request::HeaterFit {
+            heater: "bed".into(),
+            target: 60.0,
+        },
+        "eddy-home" => Request::Home(Homing::Xy),
+        "eddy-start" => Request::EddyStart,
+        "eddy-accept" => Request::EddyAccept(4242),
+        "eddy-home-z" => Request::Home(Homing::Z),
         "cancel" => Request::Cancel,
         "all-off" => Request::AllOff,
         "print" => Request::Print("a.gcode".into()),
@@ -351,11 +424,22 @@ fn setup(w: u32, h: u32, key: &str) -> (Rig, i32) {
         "all-off" => (idle_hot(), 3),
         "print" | "delete" => (fixture("idle"), 1),
         "reconnect" | "reload" => (fixture("idle"), 5),
-        _ => (fixture("halted"), 0),
+        "recover" => (fixture("halted"), 0),
+        k => {
+            let mut e = (*rig_extra()).clone();
+            e.mesh = Some(cal::mesh());
+            r.g.message(UiMsg::Session(SessionUi::Extra(Box::new(e))));
+            r.g.message(UiMsg::Session(SessionUi::Resonance(Box::new(
+                cal::resonance_both(100.0),
+            ))));
+            (cal::doc_for(k, fixture("idle")), 4)
+        }
     };
     r.key = key.into();
     r.state(doc);
     r.reset(screen);
+    // A new eddy step or page waits 500 ms.
+    r.wait(600);
     (r, screen)
 }
 
@@ -560,6 +644,40 @@ sizes! {
     reload_240x320: 240 x 320, "reload";
     reload_320x480: 320 x 480, "reload";
     reload_160x160: 160 x 160, "reload";
+    mesh_800x480: 800 x 480, "mesh";
+    mesh_480x272: 480 x 272, "mesh";
+    mesh_320x240: 320 x 240, "mesh";
+    mesh_240x320: 240 x 320, "mesh";
+    mesh_160x160: 160 x 160, "mesh";
+    mesh_1920x360: 1920 x 360, "mesh";
+    clear_mesh_800x480: 800 x 480, "clear-mesh";
+    clear_mesh_320x240: 320 x 240, "clear-mesh";
+    level_800x480: 800 x 480, "level";
+    level_320x240: 320 x 240, "level";
+    shaper_x_800x480: 800 x 480, "shaper-x";
+    shaper_x_320x240: 320 x 240, "shaper-x";
+    shaper_y_800x480: 800 x 480, "shaper-y";
+    shaper_y_240x320: 240 x 320, "shaper-y";
+    apply_x_800x480: 800 x 480, "apply-x";
+    apply_x_480x272: 480 x 272, "apply-x";
+    apply_x_240x320: 240 x 320, "apply-x";
+    apply_y_320x240: 320 x 240, "apply-y";
+    fit_hotend_800x480: 800 x 480, "fit-hotend";
+    fit_hotend_320x240: 320 x 240, "fit-hotend";
+    fit_bed_480x272: 480 x 272, "fit-bed";
+    fit_bed_240x320: 240 x 320, "fit-bed";
+    eddy_home_800x480: 800 x 480, "eddy-home";
+    eddy_home_320x240: 320 x 240, "eddy-home";
+    eddy_start_800x480: 800 x 480, "eddy-start";
+    eddy_start_240x320: 240 x 320, "eddy-start";
+    eddy_accept_800x480: 800 x 480, "eddy-accept";
+    eddy_accept_480x272: 480 x 272, "eddy-accept";
+    eddy_accept_320x240: 320 x 240, "eddy-accept";
+    eddy_accept_240x320: 240 x 320, "eddy-accept";
+    eddy_accept_160x160: 160 x 160, "eddy-accept";
+    eddy_accept_1920x360: 1920 x 360, "eddy-accept";
+    eddy_home_z_800x480: 800 x 480, "eddy-home-z";
+    eddy_home_z_480x272: 480 x 272, "eddy-home-z";
 }
 
 /// 160 x 160 has no room for the job row or All heaters off (its own
@@ -1067,6 +1185,7 @@ fn macro_rig(w: u32, h: u32) -> Rig {
         clock,
         requests,
         key: "macro".into(),
+        seen_calib: None,
     }
 }
 
@@ -1164,4 +1283,111 @@ macro_sizes! {
     home_macro_800x480: 800 x 480, true;
     home_macro_1024x600: 1024 x 600, true;
     home_macro_640x400: 640 x 400, true;
+}
+
+/// Calibrate with `doc` on `page` (no question), drawn and waited past
+/// the page's 500 ms.
+fn calib_at(r: &mut Rig, doc: StateDoc, page: i32) {
+    let app = r.g.app();
+    app.global::<ui::Ask>().invoke_no();
+    app.global::<ui::Pad>().invoke_close();
+    app.global::<ui::Sheet>().set_home(0);
+    app.global::<ui::Sheet>().set_filament(false);
+    if app.get_screen() != 4 {
+        app.set_screen(4);
+        r.g.render().unwrap();
+        r.wait(600);
+    }
+    r.state(doc);
+    let c = r.g.app().global::<ui::Calib>();
+    if c.get_page() != page {
+        c.set_page(page);
+        c.invoke_opened();
+    }
+    // Not drawn: Slint lays out what a touch needs itself.
+    r.wait(600);
+}
+
+/// Abort's place: on each of Calibrate's pages, Abort (for a mesh run;
+/// End session for the eddy probe's open session) is found where a tap
+/// sends it; then, with nothing running, a tap on any point of that
+/// place does nothing at all. A tap aimed at a start before Abort
+/// appeared cannot land on Abort.
+fn abort_place(w: u32, h: u32) {
+    let mut r = rig(w, h);
+    r.key = "abort".into();
+    let eddy = |s: Option<&str>, homed: [bool; 3]| {
+        cal::with(fixture("idle"), homed, Some(cal::eddy(s, None)))
+    };
+    let mut cases: Vec<(i32, StateDoc, StateDoc, Request)> = (0..5)
+        .map(|p| {
+            let idle = eddy(None, [true; 3]);
+            let mut running = idle.clone();
+            running.queue.running = Some("gcode.run".into());
+            (p, running, idle, Request::Abort)
+        })
+        .collect();
+    cases.push((
+        2,
+        eddy(Some("open"), [true, true, false]),
+        eddy(None, [true, true, false]),
+        Request::EddyEnd,
+    ));
+    for (page, running, idle, req) in cases {
+        let what = format!("{w}x{h} page {page} {req:?}");
+        calib_at(&mut r, running.clone(), page);
+        r.g.message(UiMsg::Session(SessionUi::Progress {
+            op: "bed-mesh".into(),
+            line: cal::MESH_POINT.into(),
+        }));
+        r.g.render().unwrap();
+        // Abort is at least 48 px high on the medium layout, 24 on the
+        // small.
+        let step = if r.g.app().get_medium() { 40.0 } else { 20.0 };
+        let place = rect_by(&mut r, w, h as f32, &what, step, &mut |r, x, y| {
+            let before = looks(r);
+            r.tap(x, y);
+            let sent = r.sent();
+            let moved = r.g.app().global::<ui::Calib>().get_page() != page;
+            if moved || !sent.is_empty() || !r.ask().is_empty() || looks(r) != before {
+                calib_at(r, running.clone(), page);
+            }
+            sent.contains(&req)
+        });
+        calib_at(&mut r, idle.clone(), page);
+        for (x, y) in grid(place) {
+            let e = tapped(&mut r, x, y);
+            assert!(
+                e.is_empty(),
+                "{what}: Abort's place {place:?} is live while idle at ({x}, {y}): {e}"
+            );
+            if r.g.app().get_screen() != 4 || r.g.app().global::<ui::Calib>().get_page() != page {
+                calib_at(&mut r, idle.clone(), page);
+            }
+        }
+    }
+}
+
+macro_rules! abort_sizes {
+    ($($name:ident: $w:literal x $h:literal;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                abort_place($w, $h);
+            }
+        )*
+    };
+}
+
+abort_sizes! {
+    abort_place_800x480: 800 x 480;
+    abort_place_1024x600: 1024 x 600;
+    abort_place_640x400: 640 x 400;
+    abort_place_480x272: 480 x 272;
+    abort_place_320x240: 320 x 240;
+    abort_place_480x320: 480 x 320;
+    abort_place_240x320: 240 x 320;
+    abort_place_320x480: 320 x 480;
+    abort_place_1920x360: 1920 x 360;
+    abort_place_160x160: 160 x 160;
 }

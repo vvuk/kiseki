@@ -1,7 +1,7 @@
 # Touchscreen front end: `ks-gui`
 
 Status: **design; direction accepted by the user (2026-12-17); slices 0
-to 2 built (section 15).** Section 2 lists what the user decided. Everything
+to 4 built (section 15).** Section 2 lists what the user decided. Everything
 else is this document's choice (PROPOSED) or unsettled (OPEN). No
 decision is waiting for the user (section 14).
 
@@ -280,12 +280,13 @@ display offers them in full:
 |---|---|
 | Bed mesh | **Measure mesh** runs `BED_MESH_CALIBRATE`, with its progress from the event stream. **Clear** clears it. |
 | Level Z | Runs `Z_TILT_ADJUST`. |
-| Eddy probe | The guided session of five steps: home X and Y, start, lower the nozzle with Z buttons of 1, 0.1 and 0.01 mm, accept, home Z. Mock-up 4. |
+| Probe | The eddy probe's guided session of five steps: home X and Y, start, lower the nozzle with Z buttons of 1, 0.1 and 0.01 mm, accept, home Z. Mock-up 4. |
 | Input shaper | Check, measure one axis, and apply the result. The result is shown as its numbers, without the spectrum plot. |
 | Heater model | Runs the fit for one heater with a target. The result is config text, which the display cannot enter anywhere, so it says where to read it in the web interface. |
 
-One long operation runs at a time, with an **Abort** in its panel. An
-abort that halts the machine says so on its label.
+One long operation runs at a time, with an **Abort** at a place of its
+own, empty while nothing runs. An abort that halts the machine says so
+on its label.
 
 ### 7.3 Left out
 
@@ -302,9 +303,10 @@ abort that halts the machine says so on its label.
 
 ### 7.4 Questions
 
-Cancel, delete, exclude, all heaters off, reconnect, reload, abort and
-the calibration starts ask first, by the rule the other two front ends
-use. The pressed button's row becomes the question with its own answer
+Cancel, delete, exclude, all heaters off, reconnect, reload and the
+calibration starts ask first, by the rule the other two front ends use.
+Abort is one tap and never asks, as in the TUI: stopping is never
+harder than starting. The pressed button's row becomes the question with its own answer
 button. The answer is ignored for the first 500 ms and the question is
 withdrawn after 10 s, or when its subject changes, the connection drops
 or a stop is sent. A press acts once, when the finger lifts inside the
@@ -1192,3 +1194,141 @@ nothing.
 **Not built.** Thumbnails and times of files, the parameters of macros,
 `display { rotate scale diagonal-in }`, `home { panel }`, `layout` and
 `performance` (slice 5), changing the theme or brightness while running.
+
+### 15.5 Slice 4
+
+Calibrate (section 8, as built), on the rail on the medium layout and
+on More's menu on the small ones: a list of what the printer
+can be calibrated for and a page for each, side by side on the medium
+layout; on the small ones the list is a menu and `‹` goes back to it.
+The entries are Bed mesh, Level Z, Probe (the eddy probe, only when the
+daemon's state has one), Input shaper and Heater model. The `screens`
+setting removes Calibrate from the rail and from More's menu alike.
+
+**Starting.** Every start asks first, whatever the settings file says,
+with what happens in plain words: `Measure the mesh? The probe moves
+over the whole bed; the new mesh is used at once.`, `Level Z? Each Z
+motor moves on its own, then Z homes.`, `Shake the head along X? It
+moves fast: keep clear.`, `Heat hotend to 215° and hold it there? It
+ends off.` (the temperature the fit sends). The question follows
+the slice 2 rules: its answer shares no pixel with a control that was
+live before it, `Keep` takes exactly the asking button's place, an
+answer within 500 ms of the question is ignored, it withdraws after
+10 s and when what it is about changed (the result to apply, the
+heater's target, the eddy step or session). Each start is disabled with
+its true reason: not connected, during a job, halted, the machine not
+up, another calibration running (`Measuring the bed mesh: one at a
+time.`), not homed (`Home X, Y and Z first (Move).`), no mesh held, no
+result to apply, a heater that is on (`Hotend is on: turn it off
+first.`; the daemon itself waits for a steady cold reading), no
+temperature for a fit. A refusal of the daemon is the amber line with its
+reason (`Level Z: not done.` and `refused: no z-tilt in the printer
+config ...`).
+
+**Running.** The daemon's state says what runs: its queue's running
+request and the eddy session. Whatever started it (this display, the
+web interface, the TUI, a console), the page shows it on a status line
+with the daemon's progress line (its `event` messages without the
+operation's name, which the label already says: `Measuring the bed
+mesh: point 7/25 X166.2 Y68.8: z=-0.0012 (samples spread 0.0001)`).
+Each command is named from its own method: an operation's name (from
+the progress events) labels only the `gcode.run` it came with, and is
+forgotten when the running request changes. Leaving the screen,
+dimming, a lost session, or a restart of `ks-gui` change nothing: the
+next state shows it again. When a run ends, the page's line is its
+result line: the last line of the report (`z-tilt: done after 1
+round(s), spread 0.0004 mm; ...`), and on the mesh page always the
+range of the mesh held, whoever measured it.
+
+**Abort.** One tap, never asked, never waiting for anything (a busy
+request, the 500 ms of a new page): stopping is never harder than
+starting. It has a place of its own that is empty while nothing runs:
+the status line's right end, and at 160 x 160 the title row's right
+end. No control is there before it appears, so a tap aimed at a start
+cannot land on it, and a press that began before it appeared does not
+act when it lifts. It is offered only for what the daemon can abort and
+the panel can name: a mesh, Z levelling, homing, the eddy session's
+steps, a heater fit, a resonance measurement. Another client's ordinary
+command (a jog, a console `G28`, Recover, a reload, a G-code command the
+panel cannot name) is shown as running with no Abort; the stop is there
+for it. Its label says what it does for the command running now:
+`Abort (halts)` for a mesh, Z levelling, homing or the eddy start and
+sweep (the daemon halts the machine, and Recover follows), `Abort` for
+a heater fit or a resonance measurement (the heater goes off or the
+excitation stops; the machine stays up), `End session` while the eddy
+session is open (`eddy.abort`, nothing halts). The label is never cut
+at any size. It sends `machine.abort`, which the daemon refuses during
+a job: Cancel ends a job. When the daemon answers that nothing was
+running, or that the command cannot be aborted, the amber line says so
+(`Abort: not done.`).
+
+**Bed mesh.** The mesh the daemon holds (`mesh` object), seen from
+above with the back row at the top: a fixed grid of cells coloured from
+lowest (blue) to highest (red) with each height in mm when the cells are
+large enough (40 x 18 px), and the range under it (`Range 0.23 mm:
+−0.11 to +0.12`, `; not in use` when it is not applied). The colours
+span at least 0.2 mm around the mesh's middle, so a flat bed looks
+flat; when the span is wider than the mesh, the line says the scale
+(`Range 0.00 mm: 0.00 to 0.00; colours −0.10 to +0.10`). A height under
+half a hundredth shows as `0.00`, unsigned. No 3D view.
+Measure mesh (`BED_MESH_CALIBRATE`) and Clear (`BED_MESH_CLEAR`); the
+daemon keeps the mesh for the session only.
+
+**Level Z.** Level Z (`Z_TILT_ADJUST`) and the last result line. It
+is offered on every printer: the daemon says nothing of Z levelling
+until asked, and refuses where the config has none.
+
+**Input shaper.** Measure X, Measure Y (`resonance.measure`), each
+axis's last result (`resonance.last`: the suggested shaper and its
+frequency, or the error), and Apply X, Apply Y (`resonance.apply`),
+a separate asked step saying exactly what is set: `Use MZV 52.4 Hz on X
+until a restart or reload? Not saved.` The daemon never saves a shaper.
+Apply sets exactly what was shown. The question is about the result's
+identity (axis, type, frequency); the results are read again when it is
+asked, when the session comes back, and when any client's run ends, and
+a different result withdraws the question and says so (`Apply X:
+withdrawn.`). `resonance.apply` takes the type but not the frequency,
+so the session reads the results again just before it sends the apply:
+if the result changed meanwhile it sends nothing and says so (`Apply X:
+not done.`, `the X measurement changed since it was shown ...`); if the
+daemon still set something else, the amber line says what it set. At
+160 x 160 the page has room for its four buttons only, not the result
+lines.
+
+**Heater model.** Fit hotend and Fit bed (`heater.calibrate`) at the
+first preset's temperatures (215° and 60° without presets; a preset of
+0 for that heater, or one above its highest target, takes the default,
+held to that limit), each disabled while its heater is on. The bed is
+the `bed-heater` setting's heater, as for the presets. The result shows the model and the
+config text the daemon gives (`Not saved: put this in its config and
+reload`); it is held until `ks-gui` stops.
+
+**Probe.** The eddy probe's guided session of five steps, each the
+daemon's state (`calibration.eddy`), never advanced by the display: 1
+home X and Y,
+2 start (`eddy.start`: the head moves to the calibration point, Z no
+longer homed), 3 lower the nozzle to the paper with the Z keys (−1 to
++1 mm, `machine.force_move`, one at a time), then Accept (`eddy.accept`:
+Z sweeps and the calibration is written to the saved-data file, the only
+calibration that is), 4 the sweep (index of total), 5 home Z with the
+probe. A failed sweep goes back to step 2 with the daemon's reason.
+Next, Accept and the Z keys take no tap for 500 ms after a step appears.
+
+**Requests.** A slot for the starts, one for Abort and one for reading
+the resonance results: one outcome each through its token; a long call
+(a mesh takes minutes) keeps no other request from going out.
+
+**The stop.** Nothing of it changed: the pages, the grid, the eddy steps
+and the questions leave it uncovered at every size tested, 160 x 160 and
+1920 x 360 included, and the controls near it are guarded.
+
+**Redraw.** At 800 x 480: a new mesh redraws the grid, about 63,000
+pixels, in about 9 ms in a debug build on the development machine; a
+progress line its own line, about 9,600 pixels, in about 2 ms; nothing
+when idle.
+
+**Not built.** A 3D view of the mesh, the Z height during the eddy
+step 3 (the daemon's position is not homed then), the length of a
+resonance measurement in its question (`resonance.check`), choosing the
+heater fit's temperature, the heater fit's result after a restart, a
+capability list from the daemon (which calibrations the config has).

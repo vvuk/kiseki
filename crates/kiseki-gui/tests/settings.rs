@@ -13,6 +13,8 @@ use std::time::Duration;
 use kiseki_gui::defaults::{Choices, HomeMacro, Preset, Screen};
 use kiseki_gui::palette::{Accent, Theme};
 use kiseki_gui::settings::{self as st, From, Settings};
+use slint::ComponentHandle as _;
+use slint::Model as _;
 
 fn p(src: &str) -> (Settings, Vec<String>) {
     let (s, d) = st::parse(Path::new("/x/gui.kdl"), src);
@@ -132,6 +134,32 @@ fn settings_every_key_with_good_values() {
     assert!(!k.cancel && !k.delete && !k.all_off && !k.print && !k.reconnect && !k.reload);
     assert!(k.macros);
     assert_eq!(c.drag_px, 14.0);
+    // The screens left out are gone from the screens too: the rail, and
+    // the small layout's More (Files and Calibrate).
+    let clock = kiseki_time::World::new(1);
+    let mut g = kiseki_gui::platform::Gui::new(
+        clock.clone(),
+        Box::new(kiseki_gui::backend::Memory::new(
+            320,
+            240,
+            kiseki_gui::frame::PixelFormat::Xrgb8888,
+        )),
+        Theme::Graphite,
+    )
+    .unwrap();
+    g.set_shell(Box::new(kiseki_gui::view::View::configured(
+        g.app(),
+        &clock,
+        None,
+        None,
+        c.clone(),
+        Vec::new(),
+    )));
+    let pr = g.app().global::<kiseki_gui::ui::Printer>();
+    assert!(!pr.get_more_files(), "Files left out");
+    assert!(!pr.get_more_calibrate(), "Calibrate left out");
+    let rail: Vec<i32> = pr.get_rail().iter().collect();
+    assert_eq!(rail, vec![0, 3, 2, 5]);
     // Every row came from the file, but Recover's, which is no setting.
     for (key, _, from) in s.table() {
         let want = if key == "confirm.recover" {

@@ -277,12 +277,25 @@ component MoreMenu inherits VerticalLayout {
             }
         }
     }
-    Button {
-        text: "This display";
-        font-size: 14px;
-        clicked => {
-            More.page = 4;
-            Sheet.opened();
+    HorizontalLayout {
+        spacing: 4px;
+        if Printer.more-calibrate: Button {
+            horizontal-stretch: 1;
+            text: "Calibrate";
+            font-size: 14px;
+            clicked => {
+                root.screen = 4;
+                Leave.all();
+            }
+        }
+        Button {
+            horizontal-stretch: 1;
+            text: "This display";
+            font-size: 14px;
+            clicked => {
+                More.page = 4;
+                Sheet.opened();
+            }
         }
     }
 }

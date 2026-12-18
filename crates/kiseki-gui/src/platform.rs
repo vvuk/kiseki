@@ -183,10 +183,13 @@ impl Inbox {
             if let UiMsg::Stop(_) = m {
                 q.ordered.push_back(Ordered::Stop(m));
             } else {
-                // Only the latest state document and the latest extra.
+                // Only the latest state document, the latest extra and
+                // the latest progress line (a flood of progress never
+                // pushes a result out).
                 let latest = |x: &UiMsg| match x {
                     UiMsg::Session(SessionUi::State(_)) => 1,
                     UiMsg::Session(SessionUi::Extra(_)) => 2,
+                    UiMsg::Session(SessionUi::Progress { .. }) => 3,
                     _ => 0,
                 };
                 let k = latest(&m);
@@ -505,6 +508,30 @@ mod tests {
         .unwrap();
         d.t_s = t;
         UiMsg::Session(SessionUi::State(Box::new(d)))
+    }
+
+    /// A flood of progress lines keeps only the latest, and never pushes
+    /// a result out of a stuck loop's inbox.
+    #[test]
+    fn a_progress_flood_keeps_the_results() {
+        let clock = kiseki_time::World::new(1);
+        let inbox = Inbox::new(&clock);
+        inbox.post(UiMsg::Session(SessionUi::Output {
+            what: "Level Z".into(),
+            lines: vec!["z-tilt: done".into()],
+        }));
+        for i in 0..1_000 {
+            inbox.post(UiMsg::Session(SessionUi::Progress {
+                op: "bed-mesh".into(),
+                line: format!("bed-mesh: point {i}/1000"),
+            }));
+        }
+        let m = inbox.pending_msgs();
+        assert_eq!(m.len(), 2, "{m:?}");
+        assert!(matches!(&m[0], UiMsg::Session(SessionUi::Output { .. })));
+        assert!(
+            matches!(&m[1], UiMsg::Session(SessionUi::Progress { line, .. }) if line == "bed-mesh: point 999/1000")
+        );
     }
 
     /// A loop that never takes its messages: the state documents keep

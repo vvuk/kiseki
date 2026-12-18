@@ -44,6 +44,9 @@
 //! waits in a backlog and is applied right after: none is dropped.
 #![forbid(unsafe_code)]
 
+#[path = "view_cal.rs"]
+mod cal;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -131,7 +134,7 @@ struct St {
     sheet_at: Option<Instant>,
     /// Counts the pads (0), the sheets (1) and Home (2) shown: a timer
     /// of an earlier one does nothing.
-    fresh_gen: [u64; 3],
+    fresh_gen: [u64; 4],
     /// The print files as last served.
     files: Vec<FileInfo>,
     /// Counts the changes of the file list: a file question is about
@@ -163,6 +166,30 @@ struct St {
     guard: bool,
     /// The screen and More's page last drawn.
     seen: (i32, i32),
+    /// The operation the daemon's last progress event named, and its
+    /// line (while the daemon runs a command).
+    cal_op: Option<String>,
+    cal_line: String,
+    /// The operation this display's own calibration request runs (it
+    /// names a `gcode.run` until the daemon's first progress event).
+    cal_asked: Option<String>,
+    /// The last outcome of a calibration run from here, by page.
+    cal_outcome: [String; 5],
+    /// When a Calibrate page or eddy step appeared.
+    cal_at: Option<Instant>,
+    /// The eddy step last shown (a new one waits like a new page).
+    cal_step: Option<crate::calib::EddyStep>,
+    /// Counts the Calibrate pages and steps shown: a timer of an
+    /// earlier one does nothing.
+    cal_gen: Rc<std::cell::Cell<u64>>,
+    /// The Calibrate screen was the one last entered.
+    seen_calib: Option<bool>,
+    /// The daemon's running method when last looked.
+    cal_method: Option<String>,
+    /// The last resonance results (`resonance.last`).
+    resonance: Option<kiseki_api::ResonanceLastResult>,
+    /// The last heater model fit run from here.
+    fit: Option<kiseki_api::HeaterCalibrateResult>,
 }
 
 /// The number of events shown.
@@ -278,6 +305,8 @@ impl St {
         b.set_files(self.busy(Slot::Files));
         b.set_macro(self.busy(Slot::Macro));
         b.set_machine(self.busy(Slot::Machine));
+        app.global::<ui::Calib>()
+            .set_moving(self.busy(Slot::Motion));
     }
 
     /// Hand `rs` to the session (nothing without one: a fixture); their
@@ -513,6 +542,7 @@ impl St {
             }),
             // A macro's question carries its name ([`St::arm_macro`]).
             Topic::Macro => None,
+            t => self.cal_subject(t),
         }
     }
 
@@ -575,6 +605,7 @@ impl St {
                     Topic::Delete => self.why.delete.is_some(),
                     Topic::Reconnect | Topic::Reload => self.why.machine.is_some(),
                     Topic::Macro => self.why.macros.is_some() || self.runnable(subject).is_err(),
+                    _ => false,
                 };
                 blocked
                     || (topic != Topic::Macro && self.subject(topic).as_deref() != Some(subject))
@@ -595,6 +626,7 @@ impl St {
         self.show_pad(app);
         self.show_more(app);
         self.show_home_macros(app);
+        self.show_calib(app);
     }
 
     /// The Home macro buttons: each enabled only for a macro the daemon
@@ -987,6 +1019,10 @@ impl St {
         for l in 0..4 {
             self.show_list(app, l, false);
         }
+        if screen == 4 && self.seen_calib != Some(true) {
+            self.cal_entered(app);
+        }
+        self.seen_calib = Some(screen == 4);
         if screen == 0 {
             self.home_at = Some(self.clock.now());
             app.global::<ui::Lists>().set_home_ready(false);
@@ -1323,26 +1359,7 @@ impl St {
             .ok()
             .and_then(|i| self.choices.presets.get(i))
             .ok_or_else(|| ("Preheat".to_string(), "no such preset".to_string()))?;
-        let heaters = self
-            .doc
-            .as_ref()
-            .map(|d| d.heaters.as_slice())
-            .unwrap_or(&[]);
-        let hotend = self
-            .extra
-            .hotend
-            .clone()
-            .filter(|h| heaters.iter().any(|x| &x.name == h))
-            .or_else(|| {
-                heaters
-                    .iter()
-                    .find(|h| model::heater_role(&h.name) == ui::HeaterRole::Hotend)
-                    .map(|h| h.name.clone())
-            });
-        let bed = heaters
-            .iter()
-            .find(|h| model::heater_role(&h.name) == ui::HeaterRole::Bed)
-            .map(|h| h.name.clone());
+        let [hotend, bed] = self.hotend_and_bed();
         let mut rs = Vec::new();
         for (h, v) in [(hotend, p.hotend), (bed, p.bed)] {
             let Some(h) = h else { continue };
@@ -1382,6 +1399,14 @@ impl St {
             Topic::Reload => confirm.reload,
             // A macro's question is armed by `arm_macro`.
             Topic::Macro => return,
+            // A calibration always asks (it moves, heats or writes), and
+            // not before its page or step has settled.
+            _ => {
+                if !self.settled(self.cal_at) {
+                    return;
+                }
+                true
+            }
         };
         // Nothing to ask about (the job ended, the halt cleared): the
         // tap does nothing.
@@ -1407,6 +1432,11 @@ impl St {
             _ => String::new(),
         };
         self.ask_now(app, st, topic, &subject, &name);
+        // The result to apply is read again as it is asked: one that
+        // changed meanwhile withdraws the question.
+        if matches!(topic, Topic::ApplyX | Topic::ApplyY) {
+            self.send(app, vec![Request::ResonanceLast]);
+        }
     }
 
     /// The machine is halted.
@@ -1439,6 +1469,12 @@ impl St {
         self.ask_gen += 1;
         let g = self.ask_gen;
         show_ask(app, Some(topic), &shown_name(name));
+        if topic.calibrates() {
+            let (full, short) = self.cal_question(topic);
+            let a = app.global::<ui::Ask>();
+            a.set_text(full.into());
+            a.set_short(short.into());
+        }
         // The answer counts after IGNORE; the question goes after
         // ASK_FOR. The timers run in the clock's time (virtual in the
         // tests); the answer checks the time again itself.
@@ -1494,6 +1530,10 @@ impl St {
                 Some(f) => Request::Delete(f),
                 None => return,
             },
+            t => match self.cal_request(t, subject) {
+                Some(r) => r,
+                None => return,
+            },
         };
         self.send(app, vec![r]);
     }
@@ -1535,6 +1575,8 @@ pub fn question(topic: Topic, name: &str) -> (String, String) {
             "Heaters may go off.".into(),
         ),
         Topic::Macro => (format!("Run {name}?"), "Run it?".into()),
+        // Said by the view, from the state (`St::cal_question`).
+        _ => (String::new(), String::new()),
     };
     (full, short)
 }
@@ -1653,7 +1695,7 @@ impl View {
             pad_sent: false,
             pad_at: None,
             sheet_at: None,
-            fresh_gen: [0; 3],
+            fresh_gen: [0; 4],
             files: Vec::new(),
             files_gen: 0,
             chosen: None,
@@ -1669,6 +1711,17 @@ impl View {
             scrolls: Default::default(),
             guard: false,
             seen: (0, 0),
+            cal_op: None,
+            cal_line: String::new(),
+            cal_asked: None,
+            cal_outcome: Default::default(),
+            cal_at: None,
+            cal_step: None,
+            cal_method: None,
+            seen_calib: None,
+            cal_gen: Rc::default(),
+            resonance: None,
+            fit: None,
         }));
         let q: Backlog = Rc::default();
         let a = app.global::<ui::Actions>();
@@ -1756,6 +1809,10 @@ impl View {
                 }
                 s.show_chosen(app);
             }));
+        let c = app.global::<ui::Calib>();
+        c.on_abort(on0(app, &st, &q, |s, app, _| s.cal_abort(app)));
+        c.on_z(on(app, &st, &q, |s, app, _, i| s.cal_z(app, i)));
+        c.on_opened(on0(app, &st, &q, |s, app, _| s.cal_opened(app)));
         model::waiting(&app.global::<ui::Printer>(), None);
         if let Ok(mut s) = st.try_borrow_mut() {
             let n = s.problems.len();
@@ -1780,6 +1837,7 @@ impl View {
             let idx = |v: Vec<i32>| ModelRc::new(VecModel::from(v));
             let screens: Vec<i32> = s.choices.screens.iter().map(|x| x.index()).collect();
             p.set_more_files(screens.contains(&1));
+            p.set_more_calibrate(screens.contains(&4));
             p.set_rail_small(idx(screens
                 .iter()
                 .copied()
@@ -1933,6 +1991,14 @@ impl St {
                 if st.up {
                     let (screen, page) = (app.get_screen(), app.global::<ui::More>().get_page());
                     st.ask_lists(app, screen, page);
+                    // A measurement may have run meanwhile (any client's):
+                    // the results shown, or the page about them, are read
+                    // again.
+                    let shaper_page =
+                        app.get_screen() == 4 && app.global::<ui::Calib>().get_page() == 3;
+                    if st.resonance.is_some() || shaper_page {
+                        st.send(app, vec![Request::ResonanceLast]);
+                    }
                 }
             }
             SessionUi::State(doc) => {
@@ -1972,6 +2038,41 @@ impl St {
             SessionUi::Answered { slot, token, ok } => st.answered(app, slot, token, ok),
             SessionUi::Refused { what, why } => {
                 st.lines.refused = Some((format!("{what}: not done."), why));
+            }
+            SessionUi::Progress { op, line } => {
+                st.cal_progress(op, line);
+                st.refresh(app);
+            }
+            SessionUi::Resonance(r) => {
+                let asked = st
+                    .asks
+                    .open()
+                    .filter(|(t, _)| matches!(t, Topic::ApplyX | Topic::ApplyY))
+                    .map(|(t, s)| (t, s.to_string()));
+                st.resonance = Some(*r);
+                // An Apply asked about a result that is no longer the
+                // daemon's: withdrawn, and said.
+                if let Some((t, was)) = asked
+                    && st.subject(t).as_deref() != Some(was.as_str())
+                {
+                    let axis = if t == Topic::ApplyX { "X" } else { "Y" };
+                    st.lines.refused = Some((
+                        format!("Apply {axis}: withdrawn."),
+                        format!("The {axis} measurement changed: look at it again."),
+                    ));
+                }
+                st.refresh(app);
+            }
+            SessionUi::Said { text, detail } => {
+                st.lines.refused = Some((text, detail));
+            }
+            SessionUi::HeaterFit(f) => {
+                st.fit = Some(*f);
+                st.refresh(app);
+            }
+            SessionUi::Output { what, lines } => {
+                st.cal_output(&what, &lines);
+                st.refresh(app);
             }
         }
         st.show_lines(app);
