@@ -729,10 +729,11 @@ for its hwtest (427 to 438, section 11; bench only). What is not built
 | a precise step output (`precise-pio`) | K-963 |
 | the motion tick on core 1 | K-962 (built: "As built (b)" in section 5) |
 
-Stage (b) is built since ("As built (b)" in section 5). Stage (c) still needs: the `precise-pio` step output
-on PIO0 (slot words fed by two chained DMA channels, the countdown gate
-on SM1, the renderer's resolve pass, a simulator back end) and its cost
-model from the bench, measured with the RP2040 tick statistics (built).
+Stage (b) is built since ("As built (b)" in section 5). Stage (c) is the `precise-pio` step output as redesigned in
+[rp2040-pio-step-redesign.md](rp2040-pio-step-redesign.md): one PIO0
+state machine per motor fed with run words, the FIFO drain as the
+dead-man, a simulator back end, and a cost model from the bench measured
+with the RP2040 tick statistics (built).
 
 ## 5. Stage (b): the motion tick on core 1
 
@@ -866,6 +867,12 @@ stays in core 1's tick. Differences from the design above:
   `docs/rp2040.md`, "Tick statistics and the bench image").
 
 ## 6. Stage (c): a PIO step output (`precise-pio`)
+
+Superseded: the user decided on 2026-12-17 to build the redesign in
+[rp2040-pio-step-redesign.md](rp2040-pio-step-redesign.md) (one state
+machine per motor fed with run words) instead of the slot words below,
+which did not fit the 100 us tick on the bench. Decisions 6 and 7 are
+superseded by it.
 
 ### 6.1 Pin mapping (question 10)
 
@@ -1119,11 +1126,15 @@ A pointer to this proposal is added at the top of section 9.
    driver-side pads of RN1-RN4; (b) `stepper-mirror` on the RP2040 with
    mirror pins GPIO0, GPIO1, GPIO29. **DECIDED (b), in slice A3:** three
    header pins make hwtests 431 and 432 repeatable.
-6. **Stage (c) word format.** (a) One level word per 1 µs slot through
+6. **Stage (c) word format.** SUPERSEDED 2026-12-17 by
+   [rp2040-pio-step-redesign.md](rp2040-pio-step-redesign.md) (run words
+   per motor). (a) One level word per 1 µs slot through
    `out pins, 32`; (b) event words (delay plus levels). **DECIDED (a):**
    it reuses the `step_ring` renderer, its rules and its tests, and a
    late tick cannot shift the timeline silently.
-7. **Stage (c) dead-man gate.** (a) A PIO countdown state machine that
+7. **Stage (c) dead-man gate.** SUPERSEDED 2026-12-17 by
+   [rp2040-pio-step-redesign.md](rp2040-pio-step-redesign.md) (the FIFO
+   drain is the dead-man). (a) A PIO countdown state machine that
    stalls the step machine when the tick stops renewing it; (b)
    re-pointed DMA chaining. **DECIDED (a):** it works without the CPU and
    the DMA, on documented PIO behaviour only.

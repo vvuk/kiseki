@@ -162,9 +162,15 @@ representative and machine configs, `PROTOCOL_VERSION`).
   the cost model fitted to hwtest 73 (user, 2026-11-30 and 2026-12-01).
 - RP2040 main boards (user, 2026-12-16): the whole image runs from
   SRAM; `burst` on one core first, then the motion tick on core 1, then a
-  PIO step output (one word per 1 us slot, a PIO countdown as the
-  dead-man gate), not a `precise-ring` port; system clock 125 MHz.
+  PIO step output, not a `precise-ring` port; system clock 125 MHz.
   `docs/proposals/rp2040-motion-proposal.md`.
+- RP2040 precise step output (user, 2026-12-17): one PIO0 state machine
+  per motor, fed with per-sample run words; an empty FIFO stalls the
+  machine with STEP low, and that FIFO drain is the dead-man. This
+  supersedes the slot words and the PIO countdown gate of the entry
+  above. `docs/proposals/rp2040-pio-step-redesign.md`.
+- RP2040 `burst` step cap: 25 steps per tick, up from 16, on the strength
+  of the measured cost model (user, 2026-12-17).
 - Step outputs (user, 2026-11-29/30, 2026-12-11, 2026-12-14):
   - `burst` is the default; `precise-interrupt` (G0 only) is experimental.
   - `precise-ring` (STM32G0 at a 5 kHz motion tick, K-736; STM32H7 at
