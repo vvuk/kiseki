@@ -2880,3 +2880,163 @@ fn random_late_ticks_lose_no_step_before_late() {
     }
     assert!(late_runs > 0);
 }
+
+/// The motion tick's hot paths against the code they replaced, kept here as
+/// the reference: [`Encoder::sample`] (now [`Encoder::quick`] first)
+/// against the sample path as it was (waiting samples drained, re-anchor,
+/// the queue and room check, then the straight path or the general one),
+/// and [`Encoder::fill_each`] against one [`Encoder::fill`] per motor.
+/// Step by step over random states and samples, with FIFO levels that make
+/// samples wait (the queue, a full queue), late ticks (re-anchors, slips)
+/// and the tick's deadline set or not: the words written (and to which
+/// motor), the tags and tracks, the queues, the counters and the last
+/// overdue run must be identical.
+#[test]
+fn quick_path_matches_the_old_sample_path() {
+    #[derive(Default)]
+    struct Rec(Vec<(usize, u32)>);
+    impl TxFifo for Rec {
+        fn push(&mut self, m: usize, word: u32) {
+            self.0.push((m, word));
+        }
+    }
+    /// The sample path before [`Encoder::quick`] (verbatim but for `self`).
+    fn old_sample_with<F: TxFifo, const M: usize>(
+        e: &mut Encoder<M, 125>,
+        io: &mut F,
+        m: usize,
+        p: &Placed,
+        level: bool,
+        now: u32,
+    ) -> bool {
+        if m >= M {
+            e.counted.lost = e.counted.lost.wrapping_add(p.n);
+            return false;
+        }
+        if p.n == 0 {
+            return true;
+        }
+        if e.waiting(m) {
+            e.drain(io, m, now);
+        }
+        let (Some(t), Some(q)) = (e.tracks.get_mut(m), e.queues.get_mut(m)) else {
+            return false;
+        };
+        if Encoder::<M, 125>::reanchor(t, &mut e.counted, now) {
+            e.counted.slips = e.counted.slips.wrapping_add(1);
+        }
+        if !q.is_empty() || t.room < Encoder::<M, 125>::need(t, p) {
+            if !q.push(Waiting { p: *p, level }) {
+                e.counted.lost = e.counted.lost.wrapping_add(p.n);
+                return false;
+            }
+            let c = &mut e.counted;
+            c.waited = c.waited.wrapping_add(1);
+            c.queue_max = c.queue_max.max(u32::from(q.len));
+            return true;
+        }
+        e.encode(io, m, p, level, now, true)
+    }
+    let mut s = 0x5EED_0F_C0DE_1121u64;
+    let mut rnd = |n: u64| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s % n
+    };
+    let r = rules();
+    let mut a: Encoder<3, 125> = Encoder::new();
+    a.arm([false, true, false]);
+    let mut b = a;
+    let (mut ra, mut rb) = (Rec::default(), Rec::default());
+    let (mut quick, mut waited, mut full, mut slips) = (0u32, 0u32, 0u32, 0u32);
+    for k in 0..400_000u32 {
+        if k % 4 == 0 {
+            // FIFO levels: mostly roomy, often nearly full (samples wait).
+            let lv: [u32; 3] = core::array::from_fn(|_| match rnd(4) {
+                0 => 6 + rnd(4) as u32,
+                _ => rnd(9) as u32,
+            });
+            a.begin(lv);
+            b.begin(lv);
+            match rnd(3) {
+                0 => {}
+                _ => {
+                    let d = a.cursor(0).unwrap().wrapping_add(rnd(40_000) as u32);
+                    a.deadline(d);
+                    b.deadline(d);
+                }
+            }
+        }
+        // Mostly the three motors, sometimes one past the table.
+        let m = if rnd(500) == 0 { 3 } else { rnd(3) as usize };
+        let cur = a.cursor(m.min(2)).unwrap();
+        let now = match rnd(8) {
+            // A late tick: the machine ran dry.
+            0 => cur.wrapping_add(rnd(3_000) as u32),
+            _ => cur.wrapping_sub(1 + rnd(30_000) as u32),
+        };
+        if k % 5 == 0 {
+            let to: [u32; 3] = core::array::from_fn(|_| cur.wrapping_add(rnd(40_000) as u32));
+            let mask = rnd(8) as u8;
+            let at = now;
+            a.fill_each(&mut ra, mask, &to, || at);
+            for (i, &t) in to.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    b.fill(&mut rb, i, t, at);
+                }
+            }
+        } else {
+            let first = match rnd(6) {
+                0 => cur.wrapping_add(rnd(260) as u32),
+                1 => cur.wrapping_add(S_MAX + FIRST_EDGE - 2 + rnd(5) as u32),
+                2 => cur.wrapping_sub(rnd(3_000) as u32),
+                3 => cur.wrapping_add(rnd(60_000) as u32),
+                _ => cur.wrapping_add(rnd(12_500) as u32),
+            };
+            let n = match rnd(5) {
+                0 => rnd(41) as u32,
+                _ => 1 + rnd(25) as u32,
+            };
+            let period = match rnd(5) {
+                0 => r.min_period() - 2 + rnd(5) as u32,
+                1 => I_MAX + LOOP - 2 + rnd(5) as u32,
+                2 => rnd(40_000) as u32,
+                _ => r.min_period() + rnd(12_000) as u32,
+            };
+            let end = first.wrapping_add(rnd(14_000) as u32);
+            let level = if rnd(8) == 0 { rnd(2) == 1 } else { m == 1 };
+            let p = Placed {
+                first,
+                period,
+                end,
+                n,
+            };
+            let before = (b.counted.waited, b.counted.lost, b.counted.slips);
+            let mut c = a;
+            if m < 3 && !a.waiting(m) && n > 0 {
+                let mut rc = Rec::default();
+                if c.quick(&mut rc, m, &p, level, now) == Quick::Written {
+                    quick += 1;
+                }
+            }
+            let oa = a.sample(&mut ra, m, &p, level, now);
+            let ob = old_sample_with(&mut b, &mut rb, m, &p, level, now);
+            assert_eq!(oa, ob, "step {k}: result");
+            waited += u32::from(b.counted.waited != before.0);
+            full += u32::from(b.counted.lost != before.1 && !ob);
+            slips += u32::from(b.counted.slips != before.2);
+        }
+        assert_eq!(ra.0, rb.0, "step {k}: words");
+        assert_eq!(a.tracks, b.tracks, "step {k}: tracks and tags");
+        assert_eq!(a.queues, b.queues, "step {k}: queues");
+        assert_eq!(a.stats(), b.stats(), "step {k}: counters");
+        assert_eq!(a.overdue(), b.overdue(), "step {k}: overdue");
+        assert_eq!(a.deadline, b.deadline, "step {k}: deadline");
+    }
+    // Every branch of the old path met many times.
+    assert!(quick > 10_000, "{quick} quick");
+    assert!(waited > 1_000, "{waited} waited");
+    assert!(full > 100, "{full} lost");
+    assert!(slips > 1_000, "{slips} slips");
+}

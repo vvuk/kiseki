@@ -834,28 +834,33 @@ impl Steps {
     /// stream to its next sample's instant less a DIR setup, but never
     /// past the newest window's end, which is where a motor without one
     /// is filled to.
+    /// `next(m)` and `busy(m)` are fw-core's accessors, read per motor
+    /// right before its fill; `busy` only for a motor without a next
+    /// sample (the horizon ignores it otherwise).
     #[inline(never)]
-    pub fn end(&mut self, busy: u8, next: &[Option<u32>; N]) {
+    pub fn end(&mut self, next: impl Fn(u8) -> Option<u32>, busy: impl Fn(u8) -> bool) {
         if !self.gate.writable() {
             return;
         }
         let a = cycles_now();
         let due = self.cyc(self.tick_at.wrapping_add(LEAD_TICKS * MOTION_TICK_TICKS));
         let due_idle = due.wrapping_add(MOTION_TICK_TICKS.wrapping_mul(CPT));
-        for (m, nx) in next.iter().enumerate() {
-            if SM_MASK & (1 << m) == 0 {
-                continue;
-            }
-            let to = Encoder::<N, CPT>::horizon(
-                nx.map(|t| self.cyc(t)),
-                busy & (1 << m) != 0,
-                due,
-                due_idle,
-            );
-            // The present cycle per motor, right before its store.
-            let now = self.cyc(TickTimer::now_raw());
-            self.enc.fill(&mut Fifos, m, to, now);
+        let t0 = self.t0;
+        let cyc = move |t: u32| {
+            t.wrapping_sub(t0)
+                .wrapping_mul(CPT)
+                .wrapping_sub(ARM_OFFSET)
+        };
+        // Every horizon first (fw-core's accessors read before any fill).
+        let mut to = [0u32; N];
+        for (m, slot) in to.iter_mut().enumerate() {
+            let i = m as u8;
+            let nx = next(i);
+            *slot = Encoder::<N, CPT>::horizon(nx.map(cyc), nx.is_none() && busy(i), due, due_idle);
         }
+        // The present cycle per motor, right before its store.
+        self.enc
+            .fill_each(&mut Fifos, SM_MASK, &to, move || cyc(TickTimer::now_raw()));
         self.work = self.work.wrapping_add(cycles_between(a, cycles_now()));
     }
 

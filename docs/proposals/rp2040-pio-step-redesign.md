@@ -1330,12 +1330,20 @@ from.
   Left open, as are the reversing run's `moved` counts that differ from
   the run before (N = 1: 124 against 248; N = 24: 8 952 against 11 904).
 - **The tick's cost since D1** (4 motors moving: median 36, 40, 44 us
-  for D1, part 1 and the second cut) is not yet recounted path by path.
-  Recovered in the fix round without changing what is written: the
-  per-tick fold of the encoder's counters for the lost-step watch (about
-  0.5 us), the copy of the motors' next samples into the tick's end, and
-  the straight path's second re-anchor compare; added: the deadline's
-  store and the overdue check, a few cycles per tick.
+  for D1, part 1 and the second cut), counted path by path from the
+  linked bench image (cycles; D1 / before this pass / now): a sample
+  handed over on the straight path, no tail / a tail, 448 / 462, 581 /
+  610, 530 / 559; the tick's end with four busy motors 276, 511, 450,
+  four idle 388, 859, 771 (fw-core's `next_sample` and `motor_busy`
+  included since D2); the tick's start 175, 240, 240. The common sample
+  now takes one call (`Encoder::quick`: the waiting check, the re-anchor
+  and the straight path, register-relative), the tick's end one loop
+  over the tracks (`Encoder::fill_each`), and fw-core's accessors are
+  read inside the tick's end, all writing exactly what they wrote before
+  (a host test runs the replaced code against them). What is left above
+  D1 is mostly the tags, the queue and late checks and the spills around
+  them (about 80 cycles per sample, 45 per busy motor at the tick's end),
+  and the gate, the deadline and the level fold at the tick's start.
 - **The lock-out during motion** (bench images): the last timing page
   without and then with the reset (`pio_gate::Knock`; a reader asks for
   the pages in order and never sends this pair) asks for it; core 1

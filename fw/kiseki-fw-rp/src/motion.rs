@@ -314,20 +314,15 @@ impl MotionSide {
         let done = self.ctx.tick(&mut self.hal);
         // precise-pio: every state machine filled up to its horizon, which
         // depends on whether its motor has a stream running or queued.
-        // `busy` matters only for a motor without a next sample
-        // (`pio_run::Encoder::horizon`): asked only then (two barriers
-        // each, about 0.2 us per motor of a moving tick saved).
+        // fw-core's accessors read per motor inside the fill loop; `busy`
+        // matters only for a motor without a next sample
+        // (`pio_run::Encoder::horizon`): asked only then (two barriers).
         #[cfg(step_precise_pio)]
         {
-            let next: [Option<u32>; crate::board::MOTOR_COUNT] =
-                core::array::from_fn(|i| self.ctx.next_sample(i as u8));
-            let mut busy = 0u8;
-            for (i, n) in next.iter().enumerate() {
-                if n.is_none() && self.ctx.motor_busy(i as u8) {
-                    busy |= 1 << i;
-                }
-            }
-            self.hal.steps.end(busy, &next);
+            let ctx = &self.ctx;
+            self.hal
+                .steps
+                .end(|i| ctx.next_sample(i), |i| ctx.motor_busy(i));
         }
         if done.link || done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
             crate::core1::ring(&mut self.bell);

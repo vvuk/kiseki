@@ -730,6 +730,17 @@ impl Queue {
     }
 }
 
+/// What [`Encoder::quick`] did with a sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Quick {
+    /// Written by the straight path.
+    Written,
+    /// Re-anchored, no sample waiting; not for the straight path.
+    Refused,
+    /// Nothing done: a motor past `M`, no steps, or samples waiting.
+    Other,
+}
+
 /// The encoder's counters since boot (wrapping).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
@@ -1171,6 +1182,26 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         self.fill_long(io, m, to);
     }
 
+    /// The tick's end: [`Encoder::fill`] for each motor in `mask` (bit
+    /// `m`), in order, up to `to[m]`, `now()` giving the present cycle
+    /// right before its own fill. One call, the tracks register-relative.
+    #[inline(never)]
+    pub fn fill_each<F: TxFifo>(
+        &mut self,
+        io: &mut F,
+        mask: u8,
+        to: &[u32; M],
+        now: impl Fn() -> u32,
+    ) {
+        // Opaque, as in `straight`: fields at small offsets.
+        let this = core::hint::black_box(self);
+        for (m, &to) in to.iter().enumerate() {
+            if u32::from(mask).checked_shr(m as u32).unwrap_or(0) & 1 != 0 {
+                this.fill(io, m, to, now());
+            }
+        }
+    }
+
     /// The cycle a tick's end fills a motor's machine up to (given to
     /// [`Encoder::fill`]), the newest window being `due` to `due_idle`
     /// (its start and end):
@@ -1251,6 +1282,67 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         now: u32,
         fast: bool,
     ) -> bool {
+        if fast {
+            match self.quick(io, m, p, level, now) {
+                Quick::Written => return true,
+                // Re-anchored, nothing waiting, not straight: the rest of
+                // the way below, without trying the straight path again.
+                Quick::Refused => return self.settle(io, m, p, level, now, false),
+                Quick::Other => {}
+            }
+        }
+        self.sample_slow(io, m, p, level, now, fast)
+    }
+
+    /// The common sample in one call (the motion tick's hot path): a motor
+    /// with no sample waiting, re-anchored, then the straight path.
+    /// [`Quick::Other`] (a motor past `M`, no steps, or samples waiting)
+    /// before anything is changed; [`Quick::Refused`] after the re-anchor
+    /// when the straight path does not take it (it writes nothing then).
+    /// Its taking the sample implies what [`Encoder::settle`]'s queue
+    /// check asks (no sample waiting, `need` = 3, room for three words),
+    /// so the result is exactly [`Encoder::sample_slow`]'s.
+    #[inline(never)]
+    fn quick<F: TxFifo>(
+        &mut self,
+        io: &mut F,
+        m: usize,
+        p: &Placed,
+        level: bool,
+        now: u32,
+    ) -> Quick {
+        // Opaque, as in `straight`: fields at small offsets.
+        let this = core::hint::black_box(self);
+        let waiting = this.queues.get(m).is_none_or(|q| !q.is_empty());
+        if waiting || p.n == 0 {
+            return Quick::Other;
+        }
+        let Some(t) = this.tracks.get_mut(m) else {
+            return Quick::Other;
+        };
+        let c = &mut this.counted;
+        if Self::reanchor(t, c, now) {
+            c.slips = c.slips.wrapping_add(1);
+        }
+        if Self::straight_in(t, c, io, m, p, level) {
+            Quick::Written
+        } else {
+            Quick::Refused
+        }
+    }
+
+    /// [`Encoder::sample`] the long way (the tests' reference with `fast`
+    /// false): the waiting samples first, then [`Encoder::settle`].
+    #[inline(never)]
+    fn sample_slow<F: TxFifo>(
+        &mut self,
+        io: &mut F,
+        m: usize,
+        p: &Placed,
+        level: bool,
+        now: u32,
+        fast: bool,
+    ) -> bool {
         if m >= M {
             self.counted.lost = self.counted.lost.wrapping_add(p.n);
             return false;
@@ -1261,6 +1353,21 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         if self.waiting(m) {
             self.drain(io, m, now);
         }
+        self.settle(io, m, p, level, now, fast)
+    }
+
+    /// A sample of motor `m < M` with steps, the waiting samples written
+    /// as far as they fit: re-anchor, then it waits or is encoded.
+    #[inline(never)]
+    fn settle<F: TxFifo>(
+        &mut self,
+        io: &mut F,
+        m: usize,
+        p: &Placed,
+        level: bool,
+        now: u32,
+        fast: bool,
+    ) -> bool {
         let (Some(t), Some(q)) = (self.tracks.get_mut(m), self.queues.get_mut(m)) else {
             return false;
         };
@@ -1384,6 +1491,31 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         level: bool,
         now: u32,
     ) -> bool {
+        // Opaque: the encoder is a static, whose address the compiler
+        // would otherwise fold into every field's address (a literal load
+        // each); through a register, the fields are small offsets.
+        let this = core::hint::black_box(self);
+        let Some(t) = this.tracks.get_mut(m) else {
+            return false;
+        };
+        // No re-anchor here: its callers ([`Encoder::settle`],
+        // [`Encoder::drain`]) made it right before, with this `now`, so a
+        // second one would find the cursor ahead and change nothing.
+        let _ = now;
+        Self::straight_in(t, &mut this.counted, io, m, p, level)
+    }
+
+    /// [`Encoder::straight`]'s body on motor `m`'s track `t` and the
+    /// counters `c` (also [`Encoder::quick`]'s).
+    #[inline(always)]
+    fn straight_in<F: TxFifo>(
+        t: &mut Track,
+        c: &mut Counters,
+        io: &mut F,
+        m: usize,
+        p: &Placed,
+        level: bool,
+    ) -> bool {
         let r = Self::RULES;
         // A tail of at least `min_run` uses up both holds.
         const {
@@ -1392,17 +1524,6 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
                     && Self::RULES.min_run >= Self::RULES.dir_setup
             )
         };
-        // Opaque: the encoder is a static, whose address the compiler
-        // would otherwise fold into every field's address (a literal load
-        // each); through a register, the fields are small offsets.
-        let this = core::hint::black_box(self);
-        let Some(t) = this.tracks.get_mut(m) else {
-            return false;
-        };
-        // No re-anchor here: both callers ([`Encoder::sample_with`],
-        // [`Encoder::drain`]) made it right before, with this `now`, so a
-        // second one would find the cursor ahead and change nothing.
-        let _ = now;
         // Locals, one store each at the end: the compiler keeps them in
         // registers.
         let (n, first) = (p.n, p.first);
@@ -1441,7 +1562,6 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         );
         t.rec(tag_r(level, n));
         t.rec(0);
-        let c = &mut this.counted;
         c.steps = c.steps.wrapping_add(n);
         if last.wrapping_sub(end.wrapping_add(r.late_slack)) as i32 > 0 {
             c.late = c.late.wrapping_add(n);
