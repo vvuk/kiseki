@@ -49,6 +49,7 @@ type Res = Result<(), Box<dyn std::error::Error>>;
 /// lines to print, notices first, and what the chip id told.
 fn bootloader<L: BlockingLink>(
     c: &mut Client<L>,
+    port: Option<&str>,
 ) -> Result<(Vec<String>, Chip), Box<dyn std::error::Error>>
 where
     L::Error: std::fmt::Debug,
@@ -121,7 +122,7 @@ where
             None
         }
     };
-    out.extend(next_hints(kind, link, &chip));
+    out.extend(next_hints(kind, link, &chip, port));
     Ok((out, chip))
 }
 
@@ -145,6 +146,7 @@ fn next_hints(
     kind: Option<BootloaderKind>,
     link: Option<kiseki_board::build_word::LinkCode>,
     chip: &Chip,
+    port: Option<&str>,
 ) -> Vec<String> {
     use kiseki_board::build_word::LinkCode;
     let on_can = link == Some(LinkCode::Can);
@@ -180,6 +182,14 @@ fn next_hints(
             }
             v
         }
+        // A UART board enters Katapult on the same port, at its own baud.
+        Some(BootloaderKind::Katapult) | None if link == Some(LinkCode::Uart) => vec![
+            format!(
+                "next: Katapult answers on the same port (its baud rate is its build's); stop whatever else holds the port, then\n  \
+                 ks-fw flash --config <printer config> --device <name> --port {} --yes",
+                port.unwrap_or("<PORT>")
+            ),
+        ],
         Some(BootloaderKind::RomUsb) => vec![
             // RP2040 ROM: BOOTSEL mode, a USB drive taking UF2.
             "next: wait ~2 s for the RPI-RP2 USB drive (BOOTSEL mode, USB 2e8a:0003), then\n  \
@@ -202,13 +212,28 @@ fn next_hints(
     }
 }
 
-fn run<L: BlockingLink>(c: &mut Client<L>, cmd: &Cmd, schema_dir: &str) -> Res
+/// How long a UART device's port stays silent after the open: `--uart-quiet`,
+/// else the default host-loss timeout plus 2 s (the daemon's
+/// `uart_quiet_period` without a config: the device may still run a previous
+/// session with a longer timeout, which only a config or the user knows).
+/// `None`: not a UART (no `--baud`) or 0.
+fn uart_quiet(baud: Option<u32>, quiet: Option<f64>) -> Option<Duration> {
+    baud?;
+    let d = match quiet {
+        Some(q) => Duration::from_secs_f64(q),
+        None => Duration::from_millis(u64::from(HOST_TIMEOUT_DEFAULT_MS)) + Duration::from_secs(2),
+    };
+    (!d.is_zero()).then_some(d)
+}
+
+/// `port`: the serial path the device was opened by, for hints.
+fn run<L: BlockingLink>(c: &mut Client<L>, cmd: &Cmd, schema_dir: &str, port: Option<&str>) -> Res
 where
     L::Error: std::fmt::Debug,
 {
     if matches!(cmd, Cmd::Bootloader) {
         // On any schema: the stable identify and the frozen request (K-924).
-        for l in bootloader(c)?.0 {
+        for l in bootloader(c, port)?.0 {
             kiseki_term::outln!("{l}");
         }
         return Ok(());
@@ -1366,15 +1391,28 @@ fn real_main() -> Res {
         let sim =
             kiseki_sim::spawn_virtual(CanLink::with_clock(d, 0x101, 0x100, clock.clone()), config);
         let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock));
-        let r = run(&mut c, &cmd, &schema_dir);
+        let r = run(&mut c, &cmd, &schema_dir, None);
         drop(c);
         let s = sim.stop();
         r?;
         return Ok(s?);
     }
     if let Some(path) = serial {
-        let link = kiseki_link::serial::SerialLink::open(&path)?;
-        return run(&mut Client::new(link), &cmd, &schema_dir);
+        let link = match t.baud {
+            None => kiseki_link::serial::SerialLink::open(&path)?,
+            Some(baud) => {
+                let link = kiseki_link::serial::SerialLink::open_at(&path, baud)?;
+                if let Some(q) = uart_quiet(t.baud, t.uart_quiet) {
+                    kiseki_term::outln!(
+                        "UART device {path} at {baud} baud: silent for {:.0} s first, so that a previous host's session ends on it (--uart-quiet 0 skips this)",
+                        q.as_secs_f64()
+                    );
+                    kiseki_time::Clock::real().sleep(q);
+                }
+                link
+            }
+        };
+        return run(&mut Client::new(link), &cmd, &schema_dir, Some(&path));
     }
     match can {
         // A transport is named (the checks above) and it is not serial or sim.
@@ -1384,10 +1422,31 @@ fn real_main() -> Res {
             // Bring the bus up and talk to the device with this id (or the
             // only one); `--can-fixed-ids`: the fixed node-0 pair (debug).
             let link = can_open::CanBuses::default().open(&ifname, can_id.as_deref(), can_flags)?;
-            run(&mut Client::new(link), &cmd, &schema_dir)
+            run(&mut Client::new(link), &cmd, &schema_dir, None)
         }
         #[cfg(not(target_os = "linux"))]
         Some(_) => Err("--can needs SocketCAN (Linux only)".into()),
+    }
+}
+
+#[cfg(test)]
+mod uart_quiet_tests {
+    use super::uart_quiet;
+    use std::time::Duration;
+
+    #[test]
+    fn quiet_period() {
+        assert_eq!(uart_quiet(None, None), None);
+        assert_eq!(uart_quiet(None, Some(3.0)), None);
+        assert_eq!(
+            uart_quiet(Some(250_000), None),
+            Some(Duration::from_secs(7))
+        );
+        assert_eq!(uart_quiet(Some(250_000), Some(0.0)), None);
+        assert_eq!(
+            uart_quiet(Some(250_000), Some(12.5)),
+            Some(Duration::from_millis(12_500))
+        );
     }
 }
 
@@ -1447,6 +1506,7 @@ mod led_cmd_tests {
             &mut c,
             &cmd(&["call", "kiseki/system/info"]),
             "/nonexistent-schema-dir",
+            None,
         )
         .unwrap();
     }
@@ -1463,7 +1523,13 @@ mod led_cmd_tests {
             SimConfig::default(),
         );
         let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
-        run(&mut c, &cmd(&["clear-fault"]), "/nonexistent-schema-dir").unwrap();
+        run(
+            &mut c,
+            &cmd(&["clear-fault"]),
+            "/nonexistent-schema-dir",
+            None,
+        )
+        .unwrap();
         sim.inject_fault(
             kiseki_proto::Fault {
                 source: kiseki_proto::FaultSource::System,
@@ -1474,7 +1540,13 @@ mod led_cmd_tests {
             },
             true,
         );
-        let e = run(&mut c, &cmd(&["clear-fault"]), "/nonexistent-schema-dir").unwrap_err();
+        let e = run(
+            &mut c,
+            &cmd(&["clear-fault"]),
+            "/nonexistent-schema-dir",
+            None,
+        )
+        .unwrap_err();
         let e = e.to_string();
         assert!(
             e.contains("locked out until it is reset") && e.contains("dead-man gate closed"),
@@ -1502,7 +1574,7 @@ mod led_cmd_tests {
             let sim = spawn_virtual(CanLink::with_clock(d, 0x101, 0x100, clock.clone()), cfg);
             let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
             assert!(c.identify().is_err(), "the schema check refuses the rest");
-            let (lines, chip) = bootloader(&mut c).unwrap();
+            let (lines, chip) = bootloader(&mut c, None).unwrap();
             let all = lines.join("\n");
             assert!(
                 all.contains("another schema")
@@ -1515,7 +1587,7 @@ mod led_cmd_tests {
             // The build word decoded as CAN, so the chip id was asked for;
             // the hints a Katapult image would print follow from it.
             let can = Some(LinkCode::Can);
-            let hints = next_hints(Some(BootloaderKind::Katapult), can, &chip).join("\n");
+            let hints = next_hints(Some(BootloaderKind::Katapult), can, &chip, None).join("\n");
             if chip_id {
                 assert_eq!(chip, Chip::Uuid(uuid));
                 assert!(
@@ -1540,7 +1612,7 @@ mod led_cmd_tests {
         cfg.resources.schema_hash = SCHEMA_HASH ^ 1;
         let sim = spawn_virtual(CanLink::with_clock(d, 0x101, 0x100, clock.clone()), cfg);
         let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
-        run(&mut c, &cmd(&["bootloader"]), "").unwrap();
+        run(&mut c, &cmd(&["bootloader"]), "", None).unwrap();
         clock.sleep(Duration::from_millis(50));
         assert!(sim.is_finished());
     }
@@ -1558,7 +1630,7 @@ mod led_cmd_tests {
         cfg.resources.board_hash = 0x0078_0885_0bad_0001;
         let sim = spawn_virtual(CanLink::with_clock(d, 0x101, 0x100, clock.clone()), cfg);
         let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
-        let e = bootloader(&mut c).unwrap_err().to_string();
+        let e = bootloader(&mut c, None).unwrap_err().to_string();
         assert!(
             e.contains("does not know the bootloader request") && e.contains("2026-12-03"),
             "{e}"
@@ -1574,25 +1646,38 @@ mod led_cmd_tests {
         use kiseki_board::build_word::LinkCode;
         let can = Some(LinkCode::Can);
         let u = [0x75, 0x72, 0xa3, 0x17, 0x3e, 0xe8];
-        let h = next_hints(Some(BootloaderKind::Katapult), can, &Chip::Uuid(u)).join("\n");
+        let h = next_hints(Some(BootloaderKind::Katapult), can, &Chip::Uuid(u), None).join("\n");
         assert!(h.contains("--katapult-uuid 7572a3173ee8"), "{h}");
-        let h = next_hints(Some(BootloaderKind::Katapult), can, &Chip::NoMessage).join("\n");
+        let h = next_hints(Some(BootloaderKind::Katapult), can, &Chip::NoMessage, None).join("\n");
         assert!(
             h.contains("--katapult-uuid <UUID>")
                 && h.contains("no chip-id message")
                 && h.contains("-q"),
             "{h}"
         );
-        let h = next_hints(None, can, &Chip::NoMessage).join("\n");
+        let h = next_hints(None, can, &Chip::NoMessage, None).join("\n");
         assert!(h.contains("--katapult-uuid"), "{h}");
-        let h = next_hints(None, Some(LinkCode::Usb), &Chip::NoUid).join("\n");
+        let h = next_hints(None, Some(LinkCode::Usb), &Chip::NoUid, None).join("\n");
         assert!(
             h.contains("if it reset into Katapult") && h.contains("--port"),
             "{h}"
         );
-        assert!(next_hints(None, None, &Chip::NoUid).is_empty());
+        assert!(next_hints(None, None, &Chip::NoUid, None).is_empty());
+        // A UART board: Katapult on the same port, flashed with ks-fw.
+        let u = next_hints(
+            Some(BootloaderKind::Katapult),
+            Some(LinkCode::Uart),
+            &Chip::NoUid,
+            Some("/dev/ttyS1"),
+        );
         assert!(
-            next_hints(Some(BootloaderKind::RomUsb), None, &Chip::NoUid)[0].contains("RPI-RP2")
+            u[0].contains("ks-fw flash") && u[0].contains("--port /dev/ttyS1"),
+            "{u:?}"
+        );
+        assert!(!next_hints(None, Some(LinkCode::Uart), &Chip::NoUid, None).is_empty());
+        assert!(
+            next_hints(Some(BootloaderKind::RomUsb), None, &Chip::NoUid, None)[0]
+                .contains("RPI-RP2")
         );
     }
 
@@ -1610,8 +1695,14 @@ mod led_cmd_tests {
             },
         );
         let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock.clone()));
-        run(&mut c, &cmd(&["led", "info"]), "").unwrap();
-        run(&mut c, &cmd(&["led", "ff0000", "00ff00", "0000ff"]), "").unwrap();
+        run(&mut c, &cmd(&["led", "info"]), "", None).unwrap();
+        run(
+            &mut c,
+            &cmd(&["led", "ff0000", "00ff00", "0000ff"]),
+            "",
+            None,
+        )
+        .unwrap();
         clock.sleep(Duration::from_millis(5));
         assert_eq!(
             sim.outputs().leds.shown,
@@ -1624,6 +1715,7 @@ mod led_cmd_tests {
                 "led", "ff0000", "00ff00", "0000ff", "--repeat", "3", "--every", "5",
             ]),
             "",
+            None,
         )
         .unwrap();
         clock.sleep(Duration::from_millis(5));
@@ -1638,7 +1730,7 @@ mod led_cmd_tests {
             cmd(&["led", "zz"]),
             cmd(&["led", &"00".repeat(257)]),
         ] {
-            assert!(run(&mut c, &bad, "").is_err(), "{bad:?}");
+            assert!(run(&mut c, &bad, "", None).is_err(), "{bad:?}");
         }
         // No frame at all is a usage error of the parser.
         assert!(Cli::try_parse_from(["ks-device", "--sim", "led"]).is_err());
@@ -1654,9 +1746,9 @@ mod led_cmd_tests {
             SimConfig::default(),
         );
         let mut c = Client::new(CanLink::with_clock(h, 0x100, 0x101, clock));
-        let e = run(&mut c, &cmd(&["led", "ff0000"]), "").unwrap_err();
+        let e = run(&mut c, &cmd(&["led", "ff0000"]), "", None).unwrap_err();
         assert!(e.to_string().contains("drives 0 chains"), "{e}");
-        run(&mut c, &cmd(&["led", "info"]), "").unwrap();
+        run(&mut c, &cmd(&["led", "info"]), "", None).unwrap();
         drop(c);
         sim.stop().unwrap();
     }

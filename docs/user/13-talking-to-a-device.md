@@ -11,12 +11,13 @@ new board, or look into a problem below the level of the printer.
 ## Choosing the device
 
 ```text
-ks-device (--serial PATH | --can IFNAME [--id ID] | --sim) [COMMAND]
+ks-device (--serial PATH [--baud BAUD] | --can IFNAME [--id ID] | --sim) [COMMAND]
 ```
 
 | option | talks to |
 |---|---|
 | `--serial PATH` | a board on USB: `/dev/serial/by-id/usb-Kiseki_Kiseki_device_<id>-if00`, or `-if01` for an image with a CAN bridge |
+| `--serial PATH --baud BAUD` | a board on a UART, at the rate of its config's `link "uart" baud=` (250000 for the Sovol SV06 ACE main board on `/dev/ttyS1`) |
 | `--can IFNAME [--id ID]` | a board on a Linux SocketCAN interface such as `can0`; without `--id`, the only device on the bus |
 | `--sim` | a simulated device inside the tool, in virtual time, for this one command |
 
@@ -29,6 +30,24 @@ the options may come before or after it. Three more options go with
 | `--bitrate BIT/S` | The bus bit rate, for discovery timeouts. The interface's own rate is set with `ip link`. |
 | `--force-can-reset` | Reset the bus's node ids even when another host's traffic is seen. |
 | `--can-fixed-ids` | Skip discovery and use the fixed ids 0x100/0x101, for a simulated device started with `ks-sim --can`. |
+
+A UART has no sign that a previous host has gone, so with `--baud`
+the tool leaves the port silent for 7 s after opening it (the default
+host-loss timeout plus 2 s) before the first request, and says so;
+`--uart-quiet SECONDS` sets another time (0 skips it). Give a longer
+one when the device runs a longer `host-timeout` from an earlier
+session. The daemon waits the same way for the longest timeout in its
+config. `--baud` and `--uart-quiet` are refused with `--can` and
+`--sim`, and `--baud 1200` always.
+
+```sh
+ks-device --serial /dev/ttyS1 --baud 250000 identify
+ks-device --serial /dev/ttyS1 --baud 250000 bootloader   # then: ks-fw flash --port /dev/ttyS1
+```
+
+`bootloader` on a UART board resets it into Katapult on the same
+port, at the rate Katapult was built for, and prints the `ks-fw flash`
+step.
 
 A board that another Kiseki program has open, such as a running
 `ks-printer`, is refused before anything is sent. Use `ks` instead, or
@@ -53,6 +72,12 @@ ks-device --serial $DEV host-timeout          # show it
 ks-device --serial $DEV host-timeout 30       # 1 to 86400 s
 ks-device --serial $DEV host-timeout off      # never release
 ```
+
+On a UART nothing but this timer tells the device that `ks-device`
+has exited: a `move` still running when the tool ends is not stopped
+at once, as it is on USB, but only when the timeout runs out.
+`--uart-quiet` cannot end a session that runs `host-timeout off`:
+only a reset does.
 
 > **Note:** with `host-timeout off`, an enabled motor stays energised
 > after `ks-device` exits, until you release it.

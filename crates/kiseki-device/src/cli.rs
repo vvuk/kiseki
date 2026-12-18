@@ -66,6 +66,15 @@ pub struct Transport {
     /// USB CDC-ACM device (e.g. /dev/ttyACM0) or the pty printed by `ks-sim --pty`.
     #[arg(long, value_name = "PATH", global = true, help_heading = "Device")]
     pub serial: Option<String>,
+    /// With --serial: the device is on a UART at this rate (the printer config's `link "uart"
+    /// baud=`), not USB. The port is then left silent for --uart-quiet first.
+    #[arg(long, value_name = "BAUD", global = true, help_heading = "Device")]
+    pub baud: Option<u32>,
+    /// With --baud: seconds to leave the port silent before the first request, so that a previous
+    /// host's session ends on the device (its host-loss timeout; a UART has no session signal).
+    /// Default: the default host-loss timeout plus 2 s (7 s). 0 skips it.
+    #[arg(long, value_name = "SECONDS", global = true, help_heading = "Device")]
+    pub uart_quiet: Option<f64>,
     /// SocketCAN interface (Linux): brings the bus up as a host does (guard, reset of node ids,
     /// discovery) and talks to the device with --id, or to the only device on the bus. `devices`
     /// takes it more than once.
@@ -622,13 +631,40 @@ pub fn standalone_word(c: &Cmd) -> Option<&'static str> {
 const HIDDEN_ON_STANDALONE: [(&str, &[&str]); 5] = [
     ("board", &ALL_TRANSPORT),
     ("home-sim", &ALL_TRANSPORT),
-    ("devices", &["serial", "sim", "id", "schema_dir"]),
-    ("home", &["serial", "can", "sim", "id", "schema_dir"]),
-    ("sync-toggle", &["serial", "can", "sim", "id", "schema_dir"]),
+    (
+        "devices",
+        &["serial", "baud", "uart_quiet", "sim", "id", "schema_dir"],
+    ),
+    (
+        "home",
+        &[
+            "serial",
+            "baud",
+            "uart_quiet",
+            "can",
+            "sim",
+            "id",
+            "schema_dir",
+        ],
+    ),
+    (
+        "sync-toggle",
+        &[
+            "serial",
+            "baud",
+            "uart_quiet",
+            "can",
+            "sim",
+            "id",
+            "schema_dir",
+        ],
+    ),
 ];
 
-const ALL_TRANSPORT: [&str; 8] = [
+const ALL_TRANSPORT: [&str; 10] = [
     "serial",
+    "baud",
+    "uart_quiet",
     "can",
     "sim",
     "id",
@@ -714,6 +750,8 @@ impl Cli {
                 Some(Cmd::Home(_) | Cmd::SyncToggle(_) | Cmd::Devices(_))
             );
             let bad = t.serial.is_some()
+                || t.baud.is_some()
+                || t.uart_quiet.is_some()
                 || t.sim
                 || t.id.is_some()
                 || (!t.can.is_empty() && !allowed_can)
@@ -729,6 +767,20 @@ impl Cli {
         }
         if t.can.len() > 1 {
             return Err("give --can once: only `devices` takes several interfaces".into());
+        }
+        if (t.baud.is_some() || t.uart_quiet.is_some()) && t.serial.is_none() {
+            return Err("--baud and --uart-quiet belong to --serial PATH (a UART device)".into());
+        }
+        if t.baud == Some(0) || t.baud == Some(1200) {
+            return Err("--baud: 0 and 1200 are refused (1200 is the USB bootloader touch)".into());
+        }
+        if t.uart_quiet.is_some() && t.baud.is_none() {
+            return Err("--uart-quiet needs --baud N (it is for a UART device)".into());
+        }
+        if t.uart_quiet
+            .is_some_and(|q| !q.is_finite() || !(0.0..=3600.0).contains(&q))
+        {
+            return Err("--uart-quiet: 0 to 3600 seconds".into());
         }
         if t.sim && (t.serial.is_some() || !t.can.is_empty()) {
             return Err(
@@ -792,6 +844,61 @@ mod tests {
             c = c.find_subcommand_mut(p).unwrap();
         }
         c.render_help().to_string()
+    }
+
+    /// `--baud` and `--uart-quiet`: accepted with `--serial`, refused elsewhere.
+    #[test]
+    fn baud_options() {
+        let ok = |w: &[&str]| parse(w).unwrap().check();
+        let t = parse(&["--serial", "/dev/ttyS1", "--baud", "250000", "bootloader"]).unwrap();
+        assert_eq!(t.transport.baud, Some(250_000));
+        assert!(t.check().is_ok());
+        assert!(
+            ok(&[
+                "--serial",
+                "x",
+                "--baud",
+                "250000",
+                "--uart-quiet",
+                "0",
+                "clock"
+            ])
+            .is_ok()
+        );
+        for (w, msg) in [
+            (
+                &["--baud", "250000", "--sim", "clock"][..],
+                "belong to --serial",
+            ),
+            (
+                &["--can", "can0", "--baud", "250000", "clock"],
+                "belong to --serial",
+            ),
+            (&["--serial", "x", "--baud", "1200", "clock"], "1200"),
+            (
+                &["--serial", "x", "--uart-quiet", "5", "clock"],
+                "needs --baud",
+            ),
+            (
+                &[
+                    "--serial",
+                    "x",
+                    "--baud",
+                    "9600",
+                    "--uart-quiet",
+                    "99999",
+                    "clock",
+                ],
+                "0 to 3600",
+            ),
+            (
+                &["--serial", "x", "--baud", "9600", "home-sim"],
+                "no transport",
+            ),
+        ] {
+            let e = parse(w).unwrap().check().unwrap_err();
+            assert!(e.contains(msg), "{w:?}: {e}");
+        }
     }
 
     /// The standalone commands' help lists no transport option they refuse.
