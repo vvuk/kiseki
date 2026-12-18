@@ -15,7 +15,13 @@ fn machine_configs_load() {
         board_dirs: vec![root().join("configs/boards")],
         ..Default::default()
     };
-    for name in ["bigfoot", "crankyfrank", "deadender", "skr-pico-bench"] {
+    for name in [
+        "bigfoot",
+        "clawcar",
+        "crankyfrank",
+        "deadender",
+        "skr-pico-bench",
+    ] {
         let path = root().join(format!("configs/machines/{name}.kdl"));
         let r = PrinterConfig::load(&path, &opts);
         assert!(r.is_ok(), "{name}: {:?}", r.err());

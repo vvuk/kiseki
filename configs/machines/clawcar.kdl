@@ -1,0 +1,36 @@
+// clawcar: the owner's Sovol SV06 ACE (GD32F425 main board on the UART of
+// the printer's built-in Linux host, STM32F103xE toolhead on USB). The ssh
+// host of the built-in host is also `clawcar`.
+//
+// This file is the config of that one machine. It includes the tested,
+// representative config `configs/printers/sovol-sv06-ace.kdl` and sets the
+// values that belong to this instance: device ids and calibrations. Tune
+// values HERE, never in the included file: the tests pin that one, and
+// nothing but a load check (crates/kiseki-config/tests/machines.rs) reads
+// this one.
+//
+// A node given here merges into the included node of the same type and
+// name (docs/config.md, "Includes"): give only the values that differ.
+// `remove <type> [<name>]` drops an included node, at any depth.
+// A change that holds for every SV06 ACE (a fix, a new feature's
+// setting) goes in the included config instead.
+//
+// Both boards run Katapult (owner, 2026-12-17): the main board's at 16 KiB
+// on /dev/ttyS1 at 250 000 baud, the toolhead's at 8 KiB over USB. The
+// toolhead has no SWD access in practice, so it is flashed through
+// Katapult only.
+//
+// Run: ks-printer --config configs/machines/clawcar.kdl
+// Images: cargo fw build configs/machines/clawcar.kdl --device main
+//         (and --device toolhead)
+format-version 1
+include "../printers/sovol-sv06-ace.kdl"
+
+device "main" {
+    // The host's UART at the default 250 000 baud (Katapult's rate).
+    link "uart" path="/dev/ttyS1" id="clawcar-main"
+}
+device "toolhead" {
+    // The id the image presents as its USB serial.
+    link "usb" id="clawcar-toolhead"
+}

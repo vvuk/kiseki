@@ -3436,18 +3436,24 @@ cargo fw build --board sovol-sv06-ace-toolhead
   fixed is not known (no schematic read); a GPIO-switched one is not
   supported and would leave the device unseen. A lost host link is the
   host-loss timeout's, as on every USB device (`docs/protocol.md`).
-* **Bootloader.** Not known (hwtest 417 reads it). The board file says
-  `bootloader "none"`: the image is linked at 0x0800_0000 and flashed over
-  SWD with a debug probe (`cargo fw flash` takes probe-rs), and the
-  `kiseki/bootloader/enter` request is ignored. Once the board is read the
-  board file's one `bootloader` line changes. Behind Katapult the image
-  takes the split layout: Katapult's F103 build uses 20 KiB of RAM, so its
-  request slot is 0x2000_4FF8, the stack is the 20 KiB below it and the
-  statics are above it, up to 64 KiB (`build.rs`;
+* **Bootloader.** Katapult at 8 KiB, over USB: the
+  board file says `bootloader "katapult" offset=0x2000`, the image is
+  linked at 0x0800_2000 and flashed through Katapult with `cargo fw flash`
+  (the device's USB serial id, `configs/machines/clawcar.kdl`), and the
+  `kiseki/bootloader/enter` request reboots into it. The toolhead has no
+  SWD access in practice, so there is no probe flashing and no RTT log on
+  it. The owner's Katapult build configuration (stm32f103xe, 8 MHz
+  PLL reference (not yet checked against the crystal's marking), 72 MHz,
+  USB on PA11/PA12, double-reset entry,
+  application start 0x0800_2000) sets 20 KiB of RAM, so the request slot
+  is 0x2000_4FF8, the stack is the 20 KiB below it and the statics are
+  above it, up to 64 KiB (`build.rs`;
   `fw/test-configs/full/f1-xe-usb-katapult.kdl` builds that layout on a
-  fixture board; `fw/check-stack-frames.sh` checks it too). Katapult's
-  F103 flash window of 64 KiB ("Katapult's flash window" above) would
-  apply there as well: this image is about twice that.
+  fixture board; `fw/check-stack-frames.sh` checks it too). Its flash
+  size is 64 KiB ("Katapult's flash window" above): this image is
+  about twice that, so a flash relies on Katapult writing past its
+  window (not verified on hardware). Katapult drives PB0 and PA7 (the
+  two fans) low at start.
 * **The extruder's driver bus.** The soldered TMC2209 (address 3) sits on
   PB10, USART3_TX without a remap: a single-wire UART bus
   (`uart-bus ... mode "single-wire"`), run by the USART in half-duplex

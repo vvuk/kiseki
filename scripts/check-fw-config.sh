@@ -90,6 +90,8 @@ bfw --config configs/machines/bigfoot.kdl --device main
 bfw --config configs/machines/bigfoot.kdl --device tool
 bfw --config configs/machines/crankyfrank.kdl --device main
 bfw --config configs/machines/crankyfrank.kdl --device toolhead
+bfw --config configs/machines/clawcar.kdl --device main
+bfw --config configs/machines/clawcar.kdl --device toolhead
 bfw --config configs/machines/skr-pico-bench.kdl --device main
 
 # scripts/deploy.sh reads a config's device list from this refusal (K-733:

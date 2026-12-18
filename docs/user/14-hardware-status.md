@@ -61,9 +61,9 @@ Six notes on these boards:
   ([Flashing](05-flashing.md#rp2040-rom-bootloader)); the board needs
   the jumper JP3 fitted to run from USB power alone.
 * The SV06 ACE has board files and a printer config for the simulator.
-  Both images build; neither has run on hardware. The toolhead's
-  bootloader is not known yet, so for now its image is flashed with a
-  debug probe on its SWD pins.
+  Both images build; neither has run on hardware. The toolhead
+  image is built for Katapult at 8 KiB and flashed through it over USB
+  with `cargo fw flash`; neither has run on hardware.
 
 ## Features
 
