@@ -2,10 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The Sovol SV06 ACE toolhead (STM32F103RE) from its printer config: the
+// The Sovol SV06 ACE toolhead (STM32F103CB) from its printer config: the
 // USB link, the extruder's TMC2209 on the USART3 single wire (PB10,
 // driver_bus.rs `F1HalfDuplex`), the hotend heater, thermistor and fans,
-// and the probe input. The high-density F103 image.
+// and the probe input. The medium-density F103 image.
 test-build config="../../configs/printers/sovol-sv06-ace.kdl" device="toolhead" {
     clippy
 }

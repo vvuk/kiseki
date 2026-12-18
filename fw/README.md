@@ -3187,8 +3187,8 @@ cargo fw build --board sovol-zero-toolhead
   this layout (`kiseki_fw_support::chip::stack_below_statics`), the
   Katapult-less fixture images too; the split layout, statics above the
   slot and the stack below it, ksk-151w, applies instead to a part with
-  more RAM than Katapult's (the STM32F103RE behind Katapult: "Sovol SV06
-  ACE toolhead" below). The stack has what
+  more RAM than Katapult's (the STM32F103RE behind Katapult, a fixture:
+  `fw/test-configs/full/f1-xe-usb-katapult.kdl`). The stack has what
   the statics leave, measured 2026-12-10 on the crankyfrank toolhead
   (`configs/machines/crankyfrank.kdl --device toolhead`, the LDC1612 and
   the LIS2DW12, after K-615 and its tasks-future change): 6 792 bytes
@@ -3355,7 +3355,7 @@ cargo fw build --board sovol-zero-toolhead
   config (`kiseki_board::build_target::usb_can_refusal`, through
   `can_bridge_refusal`: a USB link with a `bridge`), build.rs
   (`link "usb"` with `can-bridge`), and a `compile_error!` in
-  `main.rs`. The Sovol SV06 ACE toolhead (an STM32F103RE, below) is the
+  `main.rs`. The Sovol SV06 ACE toolhead (an STM32F103CB, below) is the
   one F103 board on USB; the USB path is also built on a fixture board,
   `fw/test-configs/boards/stm32f103-usb-check.board.kdl` (the toolhead's MCU
   facts, the chip's only USB pins PA12/PA11, no other pin; never flash
@@ -3400,35 +3400,33 @@ cargo fw build --board sovol-zero-toolhead
   sizing first, then boot and clocks, CAN at 1 Mbit/s with Katapult
   flashing, ADC/thermistor, IWDG and reset cause, safe pins).
 
-## Sovol SV06 ACE toolhead (STM32F103RE) -- not run on hardware
+## Sovol SV06 ACE toolhead (STM32F103CB) -- not run on hardware
 
 Board file `configs/boards/sovol-sv06-ace-toolhead.board.kdl`; the same
-chip module as the Sovol Zero toolhead (`src/chip/f1.rs`, above), built
-for the high-density die. References: RM0008 Rev 21 and DS5792 Rev 13
-(F103xC/D/E), in `~/proj/kiseki-docs/`.
+chip module and the same part as the Sovol Zero toolhead (`src/chip/f1.rs`,
+above). References: RM0008 Rev 21 and DS5319 Rev 20 (F103x8/xB), in
+`~/proj/kiseki-docs/`.
 
 ```sh
 cargo fw build --config configs/printers/sovol-sv06-ace.kdl --device toolhead
 cargo fw build --board sovol-sv06-ace-toolhead
 ```
 
-* **The part.** An STM32F103xE by the stock firmware's USB id, confirmed
-  by the owner; built as the STM32F103RE (LQFP64, feature `stm32f103re`,
-  its own embassy chip: more timers, DMA2, UART4/5, 60 NVIC lines
-  against the xB's 43, `chip::NVIC_LINES`). 512 KiB of flash and 64 KiB
-  of SRAM (DS5792 Rev 13, Table 2, p. 11; `kiseki_fw_support::chip::ram`
-  takes the RAM from the part's size letter). Its flash pages are 2 KiB
-  (RM0008 Rev 21, section 3.3.3, p. 54), which nothing here writes. The
-  memory below the SRAM is the xB's (system memory, option bytes, then
-  2032 reserved bytes; DS5792 Figure 9, p. 40), so the stack below the
-  statics and its frame check ("RAM and the Katapult request slot" above)
-  hold unchanged. With 512 KiB the image builds at opt-level 2
-  (`release`), logging on by default. Not read on the board yet: F_SIZE,
-  DEV_ID, the package (hwtest 417).
-* **Size.** 2026-12-17, the printer config's toolhead image (USB, the
-  extruder's driver bus, heater, thermistor, two fans, the probe input,
-  logging on): 127 580 bytes of flash (24.3 % of 512 KiB), 12.6 KiB of
-  statics and a 51.4 KiB stack; boot chain 3 160 bytes.
+* **The part.** An STM32F103CB (LQFP48, medium density, feature
+  `stm32f103cb`), by the owner's reading of the chip marking
+  ("STM32F103CBT6", read under poor light; a C8T6 would be a 64 KiB part
+  that usually carries 128 KiB). The name "stm32f103xe" is only that of
+  the owner's Katapult build, which names every F103 so. 128 KiB of
+  flash and 20 KiB of SRAM; every pin the board file uses is on the
+  LQFP48 (DS5319 Rev 20, Table 5). It is an F103 like the Sovol Zero
+  toolhead's: the stack below the statics and its frame check ("RAM and
+  the Katapult request slot" above) apply. At 128 KiB the image builds at
+  opt-level s (`release-small`), logging off by default. Not read on the
+  board yet: F_SIZE, DEV_ID (hwtest 442).
+* **Size.** The printer config's toolhead image (USB, the extruder's
+  driver bus, heater, thermistor, two fans, the probe input, logging
+  off): 95 980 bytes of flash (93.7 KiB of the 120 KiB behind the
+  bootloader) and 11 612 bytes of statics, of the 20 KiB of SRAM.
 * **USB link.** The F103 USB device on PA12/PA11 ("USB link (ksk-pirk)"
   above): 48 MHz from the 72 MHz PLL / 1.5, the 10 ms SE0 at start for a
   fixed D+ pull-up, so a reset, a watchdog reset or a power cycle each
@@ -3442,17 +3440,15 @@ cargo fw build --board sovol-sv06-ace-toolhead
   (the device's USB serial id, `configs/machines/clawcar.kdl`), and the
   `kiseki/bootloader/enter` request reboots into it. The toolhead has no
   SWD access in practice, so there is no probe flashing and no RTT log on
-  it. The owner's Katapult build configuration (stm32f103xe, 8 MHz
+  it. The owner's Katapult build configuration (stm32f103xe name, 8 MHz
   PLL reference (not yet checked against the crystal's marking), 72 MHz,
   USB on PA11/PA12, double-reset entry,
   application start 0x0800_2000) sets 20 KiB of RAM, so the request slot
-  is 0x2000_4FF8, the stack is the 20 KiB below it and the statics are
-  above it, up to 64 KiB (`build.rs`;
-  `fw/test-configs/full/f1-xe-usb-katapult.kdl` builds that layout on a
-  fixture board; `fw/check-stack-frames.sh` checks it too). Its flash
-  size is 64 KiB ("Katapult's flash window" above): this image is
-  about twice that, so a flash relies on Katapult writing past its
-  window (not verified on hardware). Katapult drives PB0 and PA7 (the
+  is 0x2000_4FF8. Its flash size is 64 KiB ("Katapult's flash window"
+  above), which leaves 56 KiB behind the bootloader: this image is over
+  that, so the owner rebuilds Katapult with a `FLASH_SIZE` of 128 KiB
+  (0x20000), the part's whole flash, before flashing it. The 128 KiB
+  build is not verified on hardware. Katapult drives PB0 and PA7 (the
   two fans) low at start.
 * **The extruder's driver bus.** The soldered TMC2209 (address 3) sits on
   PB10, USART3_TX without a remap: a single-wire UART bus

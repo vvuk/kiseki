@@ -47,13 +47,13 @@ the next target. Its config runs on the simulator and its images build.
 | BTT Octopus V1.1 | STM32H723 | USB, with a CAN bridge | built |
 | BTT Octopus V1.1 | STM32F407, F446, F429 | USB | built; the F407's and F429's 12 MHz crystal is unverified, and the firmware does not measure it |
 | Sovol SV06 ACE main board | GD32F425 | UART | built |
-| Sovol SV06 ACE toolhead | STM32F103xE | USB | built |
+| Sovol SV06 ACE toolhead | STM32F103CB | USB | built |
 | BTT SKR Pico V1.0 | RP2040 | USB | built |
 
 The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. The main board's image builds from that config: its
 GD32F425 as part of the STM32F4 family, with the UART host link and its
-four drivers on single-wire lines; the toolhead's as the STM32F103RE, on
+four drivers on single-wire lines; the toolhead's as the STM32F103CB, on
 USB, with its extruder's driver on a half-duplex USART. Its bootloader is
 not known, so its board file builds for a debug probe. The SKR Pico has a
 board file, its

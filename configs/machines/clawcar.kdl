@@ -1,5 +1,5 @@
 // clawcar: the owner's Sovol SV06 ACE (GD32F425 main board on the UART of
-// the printer's built-in Linux host, STM32F103xE toolhead on USB). The ssh
+// the printer's built-in Linux host, STM32F103CB toolhead on USB). The ssh
 // host of the built-in host is also `clawcar`.
 //
 // This file is the config of that one machine. It includes the tested,

@@ -2,7 +2,7 @@
 // moves the bed, two Z lead screws (Z and Z1, one driver each). Main board:
 // Sovol's GD32F425 board (`sovol-sv06-ace-main`) on a UART to the printer's
 // built-in Linux host (/dev/ttyS1), its four TMC2209s on single-wire lines.
-// Toolhead: Sovol's STM32F103xE board (`sovol-sv06-ace-toolhead`) on USB:
+// Toolhead: Sovol's STM32F103CB board (`sovol-sv06-ace-toolhead`) on USB:
 // the extruder (TMC2209, address 3), hotend heater and thermistor, part and
 // hotend fans, and the probe trigger of its load-cell front end.
 //

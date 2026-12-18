@@ -60,12 +60,13 @@ bfw --test-config fw/test-configs/sv06-ace-main.kdl
 bfw --test-config fw/test-configs/full/gd32f425-uart-1m.kdl
 # An Octopus F4 with TMC2209 modules: lines on an STM32F4 part.
 bfw --test-config fw/test-configs/full/octopus-f446-lines.kdl
-# The high-density STM32F103RE: the SV06 ACE toolhead on USB, its extruder
+# The SV06 ACE toolhead (STM32F103CB) on USB, its extruder
 # driver on the USART3 single wire, from the board and from its printer
 # config. (The refusal of a UART driver bus elsewhere than a USART's own TX
 # pin is tested in kiseki-fw-support, `tables::tests`.)
 bfw --board sovol-sv06-ace-toolhead
 bfw --test-config fw/test-configs/sv06-ace-toolhead.kdl
+# The high-density STM32F103RE (no board uses it; a fixture).
 bfw --test-config fw/test-configs/full/f1-xe-usb-katapult.kdl
 
 # Every device of the representative printer configs.

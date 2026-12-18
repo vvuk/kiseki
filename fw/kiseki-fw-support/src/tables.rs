@@ -7320,7 +7320,7 @@ mod tests {
         assert!(s.contains("[kiseki_fw_support::driver_route::Route::Spi, kiseki_fw_support::driver_route::Route::Uart,"), "{s}");
     }
 
-    /// The SV06 ACE toolhead (STM32F103RE): its extruder's TMC2209 on the
+    /// The SV06 ACE toolhead (STM32F103CB): its extruder's TMC2209 on the
     /// USART3 single wire (PB10), routed to the UART bus at address 3; the
     /// same bus on a remapped or non-USART pin is refused.
     #[test]

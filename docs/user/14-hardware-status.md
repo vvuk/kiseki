@@ -33,7 +33,7 @@ simple test objects. Both home Z with an eddy probe.
 | BTT Octopus V1.1 | STM32H723 | not tested |
 | BTT Octopus V1.1 | STM32F407, F446, F429 | not tested; F407 and F429 crystal unverified |
 | Sovol SV06 ACE main board | GD32F425 | not tested |
-| Sovol SV06 ACE toolhead | STM32F103xE | not tested |
+| Sovol SV06 ACE toolhead | STM32F103CB | not tested |
 | BTT SKR Pico V1.0 | RP2040 | not tested |
 
 Six notes on these boards:

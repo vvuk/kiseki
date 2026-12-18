@@ -508,8 +508,7 @@ fn diagnostics_for_board_mcu_and_link() {
     let text =
         std::fs::read_to_string(repo().join("configs/boards/sovol-sv06-ace-toolhead.board.kdl"))
             .unwrap()
-            .replace("mcu \"STM32F103RE\"", "mcu \"STM32F103RB\"")
-            .replace("flash-kib 512", "flash-kib 128");
+            .replace("mcu \"STM32F103CB\"", "mcu \"STM32F103RB\"");
     std::fs::write(&rb, text).unwrap();
     let e = plan_of(&format!("{} --board", rb.display())).unwrap_err();
     std::fs::remove_dir_all(&tmp).ok();

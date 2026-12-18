@@ -364,12 +364,12 @@
     neopixel "off"
     log "on"
 
-[sv06-ace-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release features=stm32f103re hash=0x026005443dc5ec72
+[sv06-ace-toolhead] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb hash=0x02600484a0cfd60a
     board "sovol-sv06-ace-toolhead"
     link "usb"
     device-id "sv06-toolhead"
     neopixel "off"
-    log "on"
+    log "off"
 
 [trident-tool] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885cecca3da
     board "btt-ebb36-v1.2"
