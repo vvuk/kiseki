@@ -193,6 +193,11 @@ async fn main(_spawner: Spawner) {
         // levels; the first motion tick starts the state machines.
         #[cfg(step_precise_pio)]
         pio_step::init(p.PIO0);
+        // Bench images: the exact halt's self-test on the part, before
+        // core 1 starts (`pio_halt_test.rs`; read by `ks-device
+        // halt-test`).
+        #[cfg(all(step_precise_pio, feature = "bench-stream"))]
+        pio_step::halt_test::run();
     }
     // The heater and fan gates and their PWM slices, and the input pins,
     // the same way: the fans' slices start at compare 0 before their pins

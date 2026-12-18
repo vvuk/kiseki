@@ -15,7 +15,7 @@
 //! enable bit, so 4 delay bits remain: RP2040 datasheet build
 //! 4c5ccacb2c2f, 3.4.1, printed p. 312), DIR the one `out` pin
 //! (`OUT_BASE` = DIR, `OUT_COUNT` 1). Shift right, autopull off, TX FIFO
-//! joined to 8 words (3.5.3, printed p. 322).
+//! joined to 8 words (3.5.3, printed p. 323).
 //!
 //! **Words.** A run is a wait, the DIR level, then `n` steps equally
 //! spaced:
@@ -131,6 +131,47 @@
 //! is against the estimate, and after any number of re-anchors. A
 //! restarted motor's first step can therefore come up to one least period
 //! (1.5 us) later than the rule alone needs.
+//!
+//! **Halt.** A lock-out or `Shutdown` fault drops the steps not yet
+//! emitted and counts them exactly ([`Encoder::unplayed`]); no time or
+//! timeline enters the count. The machines are stopped together by one
+//! `CTRL` write (a disabled machine executes nothing further, 3.7, Table
+//! 377, printed p. 356); after [`HALT_SETTLE`] cycles (the stop and the
+//! last pin write through their register stages) the halt reads for each
+//! `SMx_ADDR`, the TX FIFO level, the STEP level the PIO drives
+//! (`DBG_PADOUT`) and Y (forced `mov isr, y` and `push` into the RX FIFO,
+//! with STEP kept at its level).
+//! The encoder keeps a tag per word written (R: steps and DIR level; P),
+//! so the FIFO level says which run the machine was in and which words it
+//! had not yet taken. Within the run: before address 10 no edge of it is
+//! out; at 11 to 16 step `n - Y` has risen; at 10 it has risen exactly
+//! when STEP is high. A rising edge is the step the driver sees, and the
+//! PIO's STEP level shows deterministically whether it happened: a step
+//! is counted emitted if and only if its rising edge left the machine.
+//! The pulse is then held high [`HALT_HOLD`] cycles more (at least
+//! [`HIGH`]) before STEP is driven low, so a step counted emitted is a
+//! full pulse, never a runt.
+//!
+//! Y comes through the RX FIFO, which clearing `FJOIN_TX` gives back.
+//! Unless the RX FIFO then holds exactly one word (`FLEVEL`), Y is not
+//! read and the run in progress is counted unknown
+//! ([`Unplayed::unknown`]), never guessed: empty, the `push` did not land;
+//! more, a word was there before it. Nothing relies on that change of
+//! `FJOIN_TX` flushing the FIFOs (the bench read the old TX level right
+//! after it): the next arm empties every TX FIFO by [`FIFO`] forced
+//! [`EXEC_PULL_NOBLOCK`] and arms only when they read back empty
+//! ([`crate::pio_gate`]). The datasheet says a
+//! forced instruction executes at once (3.5.7) but not what happens while
+//! the machine's own delay counter runs (only in the high phase, 10 to
+//! 13); on a part where it waits, the halt's closing `jmp 0 side 0` waits
+//! too, so STEP stays high (a longer pulse, no further edge) and the
+//! machine's program counter may stay in the high phase until the
+//! restart. `kiseki-fw-rp` latches `InternalError` for an unknown count, a
+//! lock-out until reset with the drivers released, which is what keeps
+//! that case safe. The bench image's self-test found that the part executes
+//! a forced instruction at once, also during a delay (no unknown count in
+//! about 20 000 halts, stops at every address of the high phase), and that
+//! `SMx_ADDR` shows the next instruction during a delay.
 
 use crate::step_interval::Entry;
 
@@ -210,6 +251,99 @@ pub const EXEC_SET_PINDIRS_1: u16 = 0xE081;
 pub const EXEC_SET_PINS_0: u16 = 0xE000;
 /// `set pins, 1 side 0`.
 pub const EXEC_SET_PINS_1: u16 = 0xE001;
+/// `mov isr, y side 0`: the halt's read of Y (3.4.8).
+pub const EXEC_MOV_ISR_Y: u16 = 0xA0C2;
+/// `push noblock side 0`: the ISR into the RX FIFO (3.4.6), which the
+/// halt has given back its four words by clearing `FJOIN_TX`.
+pub const EXEC_PUSH: u16 = 0x8000;
+/// `pull noblock side 0`: the arm's drain of a stopped machine's TX FIFO,
+/// one word per execution (3.4.7, printed p. 317: with the FIFO empty it
+/// copies X into the OSR instead, which the program's `pull` at `top`
+/// overwrites). Executed [`FIFO`] times it empties the FIFO whatever
+/// changing `FJOIN_TX` did (the arm does not rely on that flush).
+pub const EXEC_PULL_NOBLOCK: u16 = 0x8080;
+
+/// `instr` with its side-set bit (STEP) set to `high`: the halt executes
+/// its reads with STEP at the level the machine left, so that a forced
+/// instruction never makes an edge (every instruction carries a side-set
+/// value: `SIDESET_COUNT` 1 without the enable bit).
+#[inline(always)]
+pub const fn with_side(instr: u16, high: bool) -> u16 {
+    (instr & !(1 << 12)) | (high as u16) << 12
+}
+
+// ------------------------------------------------------------ halt
+
+/// What the exact halt reads from a stopped machine (all four are stopped
+/// by one `CTRL` write first, so nothing moves while they are read).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    /// `SMx_ADDR`: the instruction the machine executes next, or (during
+    /// an instruction's delay cycles) that instruction or the next: both
+    /// readings give the same count ([`Encoder::unplayed`]).
+    pub addr: u8,
+    /// Words in its TX FIFO (`FLEVEL`), read after the stop and before
+    /// the FIFO is cleared.
+    pub fifo: u32,
+    /// Its Y register, read through the RX FIFO; `None` when the FIFO was
+    /// empty after the forced `push` (`FSTAT.RXEMPTY`): then Y is not
+    /// known, and neither is the count of the run in progress
+    /// ([`Unplayed::unknown`]).
+    pub y: Option<u32>,
+    /// The STEP level the machine drives (`DBG_PADOUT`).
+    pub step_high: bool,
+}
+
+/// Steps written to a machine and not emitted at a halt, by the DIR level
+/// they were written with (the caller turns levels into signs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unplayed {
+    /// Steps at DIR high.
+    pub high: u32,
+    /// Steps at DIR low.
+    pub low: u32,
+    /// Steps of the run in progress whose count needs Y and Y was not
+    /// read ([`Stopped::y`] `None`): emitted or not is unknown, so they
+    /// are in neither `high` nor `low`. Non-zero means the count is not
+    /// trusted (`kiseki-fw-rp` latches `InternalError` for it).
+    pub unknown: u32,
+}
+
+impl Unplayed {
+    /// Both directions together.
+    pub const fn total(&self) -> u32 {
+        self.high.wrapping_add(self.low)
+    }
+
+    /// As motor steps: positive when DIR high means forward (`dir_low`
+    /// false).
+    pub const fn signed(&self, dir_low: bool) -> i32 {
+        let d = (self.high as i32).wrapping_sub(self.low as i32);
+        if dir_low { d.wrapping_neg() } else { d }
+    }
+
+    fn add(&mut self, tag: u8, n: u32) {
+        if tag & TAG_HIGH != 0 {
+            self.high = self.high.wrapping_add(n);
+        } else {
+            self.low = self.low.wrapping_add(n);
+        }
+    }
+}
+
+/// Words remembered per motor for the halt: the FIFO's 8, the run the
+/// machine plays (R and P) and room to spare.
+const HIST: usize = 16;
+/// Tag of an R word (the others are P words, tag 0).
+const TAG_R: u8 = 0x80;
+/// R word at DIR high.
+const TAG_HIGH: u8 = 0x40;
+
+/// The tag of an R word with `n` steps at DIR `level`.
+#[inline(always)]
+const fn tag_r(level: bool, n: u32) -> u8 {
+    TAG_R | (level as u8) << 6 | (n & N_MAX) as u8
+}
 
 // ------------------------------------------------------------ cycles
 
@@ -235,6 +369,31 @@ pub const N_MAX: u32 = 31;
 pub const FIFO: u32 = 8;
 /// Most motors (state machines of one PIO block).
 pub const MAX_MOTORS: usize = 4;
+/// The halt holds a pulse it caught high this many cycles more after its
+/// reads, before STEP is driven low (`kiseki-fw-rp` waits it with
+/// `cortex_m::asm::delay`, which waits at least the cycles it is given;
+/// the host model waits exactly this). At least [`HIGH`]: the pulse rose
+/// before the stop, so it is high at least `HIGH` cycles in all, never a
+/// runt. The 8 over are margin, not needed by the argument.
+pub const HALT_HOLD: u32 = HIGH + 8;
+const _: () = assert!(HALT_HOLD >= HIGH);
+/// The halt waits at least this many cycles (`kiseki-fw-rp`:
+/// `cortex_m::asm::delay`) after its `CTRL` store before it reads
+/// anything, so that the stop has taken effect and the last executed
+/// instruction's pin write has passed the register stage between a state
+/// machine and the pins (3.5.6.1, printed p. 330): `DBG_PADOUT` then shows
+/// the level the stopped machine drives. This settle is what makes the
+/// halt's reads of `FLEVEL` and `DBG_PADOUT` valid: on the SKR Pico a
+/// PIO register read by the very next load after a store still shows the
+/// value before it (the bench self-test: `DBG_PADOUT` after a forced
+/// side-set on both edges, the RX level after a forced `push`, the TX
+/// level after `FJOIN_TX` cleared), and after this settle the new one.
+/// The datasheet gives no such latency. The per-machine RX level read
+/// after the halt's forced `push` has no settle, only a literal load
+/// between them in the image; a stale read there gives level 0, which
+/// counts the run unknown (a lock-out, never a wrong count), and none was
+/// seen in the self-test's halts.
+pub const HALT_SETTLE: u32 = 8;
 /// A stalled machine's cursor moves to the present cycle plus this: the
 /// middle of the window in which the machine really restarts. The present
 /// cycle comes from the device tick (read up to one tick, 125 cycles,
@@ -398,6 +557,12 @@ struct Track {
     room: u32,
     /// DIR level the machine drives.
     level: bool,
+    /// Words written since the arm (wrapping): the next word's tag goes to
+    /// `tags[wr % HIST]`.
+    wr: u8,
+    /// Tags of the last [`HIST`] words written (`tag_r`, or 0 for P): the
+    /// halt's record of what the machine holds.
+    tags: [u8; HIST],
 }
 
 impl Track {
@@ -408,7 +573,25 @@ impl Track {
             dir_hold: 0,
             room: 0,
             level: false,
+            wr: 0,
+            tags: [0; HIST],
         }
+    }
+
+    /// Record a written word's tag.
+    #[inline(always)]
+    fn rec(&mut self, tag: u8) {
+        if let Some(s) = self.tags.get_mut(usize::from(self.wr) % HIST) {
+            *s = tag;
+        }
+        self.wr = self.wr.wrapping_add(1);
+    }
+
+    /// The tag of the word written `back` words before the last one.
+    #[inline(always)]
+    fn tag_back(&self, back: u32) -> u8 {
+        let i = u32::from(self.wr).wrapping_sub(1).wrapping_sub(back) as usize % HIST;
+        self.tags.get(i).copied().unwrap_or(0)
     }
 
     /// The cursor moved on by `d` cycles of runs without steps (which the
@@ -539,11 +722,69 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         self.counted.lost = self.counted.lost.wrapping_add(n);
     }
 
-    /// One word into motor `m`'s FIFO (room checked by the caller).
+    /// One word into motor `m`'s FIFO (room checked by the caller), with
+    /// its tag for the halt.
     #[inline(always)]
-    fn put<F: TxFifo>(t: &mut Track, io: &mut F, m: usize, word: u32) {
+    fn put<F: TxFifo>(t: &mut Track, io: &mut F, m: usize, word: u32, tag: u8) {
         io.push(m, word);
+        t.rec(tag);
         t.room = t.room.wrapping_sub(1);
+    }
+
+    /// The exact halt's count for motor `m` (module doc, "Halt"): the
+    /// steps written to its machine and not emitted, from what the stopped
+    /// machine shows (`s`) and the record of the words written since the
+    /// arm. Nothing for a motor past `M` or before the first arm.
+    pub fn unplayed(&self, m: usize, s: &Stopped) -> Unplayed {
+        let mut u = Unplayed::default();
+        let Some(t) = self.tracks.get(m) else {
+            return u;
+        };
+        if !self.armed {
+            return u;
+        }
+        // The FIFO holds the last `fifo` words written: none of their
+        // steps has started.
+        let fifo = s.fifo.min(FIFO);
+        for k in 0..fifo {
+            let tag = t.tag_back(k);
+            if tag & TAG_R != 0 {
+                u.add(tag, u32::from(tag) & N_MAX);
+            }
+        }
+        // The run the machine is in: its R is the last word pulled (after
+        // `top`, up to the pull of P) or the one before it (after the pull
+        // of P). At `top` (0) the last run has ended: every edge of it
+        // was emitted, the last one's high phase too.
+        let back = match s.addr {
+            1..=PULL_P => fifo,
+            8..=WRAP_TOP => fifo.wrapping_add(1),
+            _ => return u,
+        };
+        let tag = t.tag_back(back);
+        if tag & TAG_R == 0 {
+            return u;
+        }
+        let n = u32::from(tag) & N_MAX;
+        // In the step loop Y counts the steps after the present one: Y =
+        // n - 1 - k during step k (0-based) up to `jmp y--` at 16. Step k
+        // is emitted once its rising edge (the side-set of 10) is out:
+        // at 11 to 16 always, at 10 exactly when STEP is high (the pin
+        // shows whether 10 has executed, whichever address a delay
+        // shows). Before 10 nothing of the run is emitted.
+        let left = match (s.addr, s.y) {
+            (1..=9, _) => n,
+            // Y not read: the run's count is unknown (the FIFO's words
+            // above are still exact).
+            (_, None) => {
+                u.unknown = n;
+                return u;
+            }
+            (10, Some(y)) => y.saturating_add(1).saturating_sub(u32::from(s.step_high)),
+            (_, Some(y)) => y,
+        };
+        u.add(tag, left.min(n));
+        u
     }
 
     /// A cursor at or before `now` (the present cycle): the machine may be
@@ -575,7 +816,13 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             }
             let len = gap.min(W_MAX.wrapping_add(RUN_IDLE));
             let level = t.level;
-            Self::put(t, io, m, r_word(len.wrapping_sub(RUN_IDLE), level, 0));
+            Self::put(
+                t,
+                io,
+                m,
+                r_word(len.wrapping_sub(RUN_IDLE), level, 0),
+                tag_r(level, 0),
+            );
             t.advance(len);
         }
     }
@@ -606,6 +853,7 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             // `idle_to`'s one pass: the run uses up both holds (`min_run`
             // is above them).
             io.push(m, r_word(gap.wrapping_sub(RUN_IDLE), t.level, 0));
+            t.rec(tag_r(t.level, 0));
             t.cursor = cursor.wrapping_add(gap);
             t.rise_hold = 0;
             t.dir_hold = 0;
@@ -728,6 +976,8 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             m,
             p_word(g.wrapping_sub(FIRST_EDGE), period.wrapping_sub(LOOP)),
         );
+        t.rec(tag_r(level, n));
+        t.rec(0);
         let c = &mut this.counted;
         c.steps = c.steps.wrapping_add(n);
         let last = first.wrapping_add(n.wrapping_sub(1).wrapping_mul(period));
@@ -741,6 +991,7 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         let long = (tail as i32) >= r.min_run as i32;
         if long && tail <= W_MAX.wrapping_add(RUN_IDLE) {
             io.push(m, r_word(tail.wrapping_sub(RUN_IDLE), level, 0));
+            t.rec(tag_r(level, 0));
             t.cursor = after.wrapping_add(tail);
             t.rise_hold = 0;
             t.dir_hold = 0;
@@ -814,7 +1065,7 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
                     break;
                 }
                 let lv = t.level;
-                Self::put(t, io, m, r_word(W_MAX, lv, 0));
+                Self::put(t, io, m, r_word(W_MAX, lv, 0), tag_r(lv, 0));
                 t.advance(W_MAX.wrapping_add(RUN_IDLE));
             }
             let g = r1.wrapping_sub(t.cursor).wrapping_sub(FIRST_EDGE);
@@ -828,8 +1079,8 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             // `S` in its field if that relation were ever broken (the step
             // would then only come later).
             let s = g.saturating_sub(w);
-            Self::put(t, io, m, r_word(w, level, k));
-            Self::put(t, io, m, p_word(s, period.wrapping_sub(LOOP)));
+            Self::put(t, io, m, r_word(w, level, k), tag_r(level, k));
+            Self::put(t, io, m, p_word(s, period.wrapping_sub(LOOP)), 0);
             if turn {
                 stats.dir_changes = stats.dir_changes.wrapping_add(1);
                 t.level = level;
@@ -850,6 +1101,98 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         }
         Self::idle_to(t, r, io, m, p.end);
         left == 0
+    }
+}
+
+// ------------------------------------------------------------ self-test
+
+/// The plan of the bench image's halt self-test (`kiseki-fw-rp`'s
+/// `pio_halt_test`, check 3), shared with the host test that shows what
+/// it covers (`halt_sweep_covers_every_address_and_phase`).
+///
+/// Per combination (the first sample's steps 1 to 25, both DIR levels;
+/// [`combo`]) the encoder writes two samples to motor 0's machine
+/// ([`write`]), the machine starts, and the real halt stops it after a
+/// wait; once per offset `o` ([`offsets`]: from [`first`] to past the
+/// run's end, [`STRIDE`] cycles apart). The wait is `cortex_m::asm::delay`,
+/// 3 cycles per count on the M0+, so an offset is a count `q` and a shift
+/// `r` of 0 to 2 cycles of the samples themselves ([`wait`]: `3q - r =
+/// o`): the stop falls `o` cycles (plus a constant: the code between the
+/// enable and the halt's stop) into the run, to the cycle. `STRIDE` is
+/// prime and shares no factor with the program's cycles (64 high, 16 per
+/// delayed instruction, 67 per loop) or the samples' periods (300 and
+/// 280), and the first offset turns with the combination, so across the
+/// sweep every address, every cycle of a pulse and every cycle around
+/// each edge of both samples is a stop.
+pub mod sweep {
+    use super::{Encoder, Placed, TxFifo};
+
+    /// Cycles between two stops of one combination.
+    pub const STRIDE: u32 = 11;
+    /// Combinations: 25 step counts, two DIR levels.
+    pub const COMBOS: u32 = 50;
+
+    /// Combination `c`'s first sample: steps and DIR level.
+    pub const fn combo(c: u32) -> (u32, bool) {
+        ((c / 2).wrapping_add(1), c % 2 == 1)
+    }
+
+    /// Combination `c`'s first offset (`c` mod [`STRIDE`]).
+    pub const fn first(c: u32) -> u32 {
+        c % STRIDE
+    }
+
+    /// Offset `o` as the wait's count `q` and the samples' shift `r`
+    /// (`3q - r = o`, `r` 0 to 2).
+    pub const fn wait(o: u32) -> (u32, u32) {
+        let q = o.saturating_add(2) / 3;
+        (q, q.wrapping_mul(3).wrapping_sub(o))
+    }
+
+    /// The offsets of combination `c` for a run whose machine stalls at
+    /// `top` from cycle `end` on: up to a stride past it.
+    pub fn offsets(c: u32, end: u32) -> impl Iterator<Item = u32> {
+        (first(c)..=end.saturating_add(STRIDE)).step_by(STRIDE as usize)
+    }
+
+    /// Combination `c`'s two samples, shifted `r` cycles, into motor `m`'s
+    /// machine (the encoder just armed, the FIFO empty): `n` steps 300
+    /// cycles apart from cycle 300, then `1 + n % 5` steps 280 apart, 400
+    /// cycles after the first sample's runs, the other direction when `n`
+    /// is even. `Some((steps, end))`, `end` the cycle the machine pulls
+    /// again (stalls); `None` if the encoder refused them.
+    pub fn write<F: TxFifo, const M: usize, const CPT: u32>(
+        enc: &mut Encoder<M, CPT>,
+        io: &mut F,
+        m: usize,
+        c: u32,
+        r: u32,
+    ) -> Option<(u32, u32)> {
+        let (n, level) = combo(c);
+        // Before the cursor, so no re-anchor moves it.
+        let now = 0u32.wrapping_sub(1_000);
+        let a = 300u32.wrapping_add(r);
+        let one = Placed {
+            first: a,
+            period: 300,
+            end: a.wrapping_add(n.wrapping_mul(300)),
+            n,
+        };
+        if !enc.sample(io, m, &one, level, now) {
+            return None;
+        }
+        let b = enc.cursor(m)?.wrapping_add(400);
+        let n2 = (n % 5).wrapping_add(1);
+        let two = Placed {
+            first: b,
+            period: 280,
+            end: b.wrapping_add(n2.wrapping_mul(280)),
+            n: n2,
+        };
+        if !enc.sample(io, m, &two, level != (n % 2 == 0), now) {
+            return None;
+        }
+        Some((n.wrapping_add(n2), enc.cursor(m)?))
     }
 }
 

@@ -64,6 +64,9 @@
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions.
 //! * [`neopixel`] (no_std): addressable LED (WS2812B/SK6812) bit timing
 //!   for a timer clock, the compare-word encoder, a datasheet-window decoder.
+//! * [`pio_gate`] (no_std): when that step output may run: its state
+//!   machine (boot, arm, halt, forces) and the force note shared by the
+//!   two cores.
 //! * [`pio_run`] (no_std): the RP2040's run-word step output: its PIO
 //!   program, word format and encoder (bench images only so far).
 //! * [`polled_tx`] (no_std): sending a few bytes through a USART by
@@ -143,6 +146,7 @@ pub mod mailbox;
 pub mod motor_group;
 pub mod neopixel;
 pub mod otg_in_abort;
+pub mod pio_gate;
 pub mod pio_run;
 pub mod polled_tx;
 pub mod pwm;

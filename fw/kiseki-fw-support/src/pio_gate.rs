@@ -1,0 +1,260 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! When the RP2040's run-word step output (`step-output "precise-pio"`,
+//! [`crate::pio_run`]) may run: its state ([`Gate`]), the force note
+//! ([`ForceNote`]) and the decisions core 1 takes on them at a tick's
+//! start and at a discard. `kiseki-fw-rp`'s `pio_step` does the register
+//! work these decisions name ([`Machines`]); the host tests run the same
+//! decisions through every sequence, and every interleaving with the other
+//! core that its writes allow (`pio_gate_tests.rs`).
+//!
+//! **States** ([`Phase`]; core 1 alone reads and writes it):
+//!
+//! | phase | state machines | STEP and DIR | entered |
+//! |---|---|---|---|
+//! | `Idle` | disabled, at `top`, FIFOs empty or drained at the next arm | FUNCSEL PIO0, STEP latch low, DIR at its level | at boot (`pio_step::init`, core 0, before core 1 starts); by a halt without a force noted (core 1) |
+//! | `Armed` | enabled together, fed every tick | PIO0, driven by the program | by an arm (core 1, a tick's start, no force noted) |
+//! | `Off` | disabled (halted exactly if they ran) | PIO0, STEP low; after a terminal force the pads are overridden to the safe levels | by core 1's first tick start or arm that finds a force noted, until reset |
+//!
+//! **The force note** ([`ForceNote`]): one byte, set by a fault force
+//! from either core, never cleared until reset. The recoverable force
+//! (stall layer 2 on core 0; the tick guard on core 1) sets the SIO levels
+//! and notes; the terminal force (panic, HardFault, an unhandled
+//! exception, the bootloader entry; either core) overrides the pads to
+//! the safe levels, notes, then disables every machine (`CTRL` = 0). The
+//! boot's safe levels (`safe::after_init`, before `pio_step::init`, STEP
+//! and DIR still on SIO) are not a force and do not note.
+//!
+//! **Transitions** (core 1, [`Gate::begin`] and [`Gate::discard`]):
+//!
+//! | from | event | done ([`Machines`]) | to |
+//! |---|---|---|---|
+//! | `Idle` | tick start, no note | arm: FIFOs drained and read back empty, the first words, the wait for the start tick, the note read again, the machines enabled | `Armed` |
+//! | `Idle` | the arm reads the note set before its enable | nothing enabled | `Off` |
+//! | `Idle` | the arm finds a FIFO not empty after the drain | nothing written or enabled (samples lost: `InternalError`) | `Idle` |
+//! | `Idle` | tick start, note set | nothing | `Off` |
+//! | `Armed` | tick start, no note | the tick's flags and FIFO levels | `Armed` |
+//! | `Armed` | tick start, note set | the exact halt | `Off` |
+//! | `Armed` | discard (a lock-out, a `Shutdown` fault) | the exact halt | `Idle`, or `Off` if the note is set |
+//! | `Idle`, `Off` | discard | nothing (the machines are not running) | the same |
+//! | `Off` | anything | nothing | `Off` |
+//!
+//! Samples are written only while `Armed` ([`Gate::writable`]); any
+//! other sample is counted lost, which latches `InternalError`
+//! (`kiseki-fw-rp`'s `motion.rs`, through [`LostWatch`]).
+//!
+//! **The other core.** Core 0 writes only the note, the pads and `CTRL`
+//! = 0 (terminal); it reads nothing of the gate. Both cores write `CTRL`
+//! with a plain full store (core 0 the value 0, core 1's enable 0x0f0f),
+//! never a read-modify-write or a SET/CLR alias, so the bus orders the two
+//! stores and the later one wins. A force can land between any two of
+//! core 1's steps:
+//!
+//! * Before the arm's second read of the note: core 1 reads it, goes
+//!   `Off` and enables nothing.
+//! * Between that read and the enable store: in the bench image a byte
+//!   load, a compare and branch, two stack and two literal loads, then the
+//!   `CTRL` store, about a dozen cycles. If core 0's `CTRL` = 0 lands
+//!   there, core 1's enable starts the machines again.
+//!   - Terminal force: the pad overrides hold STEP low whatever the
+//!     machines drive. Core 1's next tick start finds the note, halts
+//!     exactly and goes `Off`. After a core 0 panic, core 1 is held in
+//!     reset and core 0 writes `CTRL` = 0 a second time.
+//!   - Recoverable force (no `CTRL` store, STEP still on PIO0): the
+//!     samples written in that tick start at the newest window's start,
+//!     200 us after the tick's scheduled time, and core 1's next tick
+//!     start (100 us after it) halts them. So a step plays only if that
+//!     tick comes more than about 100 us late. If core 1 does not tick
+//!     again, the machines run for at most the dead-man bound, about
+//!     700 us ([`crate::pio_run`], "Late runs"). The same force has
+//!     already driven ENABLE inactive through SIO, so a driver ignores
+//!     those steps.
+//!
+//! A compiler fence keeps the second read after `prepare`'s spin; it
+//! emits no instruction, and the order seen in the image is the code's.
+
+use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
+
+/// The step output's state (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Machines stopped, armable.
+    Idle,
+    /// Machines running.
+    Armed,
+    /// Stopped for good (a force was noted): until reset.
+    Off,
+}
+
+/// The fault forces' note (module doc): one byte, plain stores and loads
+/// from either core (no read-modify-write, no critical section).
+pub struct ForceNote(AtomicBool);
+
+impl ForceNote {
+    /// Not noted (reset).
+    pub const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    /// A fault force (either core, any context).
+    #[inline(always)]
+    pub fn note(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    /// A fault force was noted since reset.
+    #[inline(always)]
+    pub fn noted(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for ForceNote {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The register work the gate's decisions name (`kiseki-fw-rp`'s
+/// `pio_step::Steps`; a model in the host tests).
+pub trait Machines {
+    /// The arm's first step: every machine's FIFOs emptied, `true` when
+    /// they read back empty.
+    fn drain(&mut self) -> bool;
+    /// The arm's words (the encoder armed, the first runs written) and
+    /// the wait for the device tick the machines start on.
+    fn prepare(&mut self);
+    /// Every machine enabled, their clock dividers restarted together.
+    fn enable(&mut self);
+    /// The exact halt (stop, count, STEP low).
+    fn halt(&mut self);
+    /// An armed tick's start: the FIFOs' flags and levels.
+    fn levels(&mut self);
+}
+
+/// The output's state machine (module doc), core 1's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gate {
+    phase: Phase,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Gate {
+    /// After boot: `Idle`, armable.
+    pub const fn new() -> Self {
+        Self { phase: Phase::Idle }
+    }
+
+    /// The present phase.
+    #[inline(always)]
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// Samples may be written (the machines run).
+    #[inline(always)]
+    pub fn writable(&self) -> bool {
+        self.phase == Phase::Armed
+    }
+
+    /// A tick's start (core 1): arm, run, halt or nothing (module doc).
+    #[inline(always)]
+    pub fn begin<H: Machines>(&mut self, note: &ForceNote, hw: &mut H) {
+        match self.phase {
+            Phase::Armed if note.noted() => {
+                hw.halt();
+                self.phase = Phase::Off;
+            }
+            Phase::Armed => hw.levels(),
+            Phase::Idle if note.noted() => self.phase = Phase::Off,
+            Phase::Idle => self.arm(note, hw),
+            Phase::Off => {}
+        }
+    }
+
+    /// The arm (module doc). Out of line: rare, and its locals stay out
+    /// of the tick's hot path.
+    #[inline(never)]
+    fn arm<H: Machines>(&mut self, note: &ForceNote, hw: &mut H) {
+        if !hw.drain() {
+            return;
+        }
+        hw.prepare();
+        // Read again right before the enable: a force noted meanwhile (the
+        // other core) keeps every machine stopped. The fence keeps the
+        // compiler from hoisting this `Relaxed` load above `prepare`'s
+        // spin; it emits no instruction.
+        compiler_fence(Ordering::SeqCst);
+        if note.noted() {
+            self.phase = Phase::Off;
+            return;
+        }
+        hw.enable();
+        self.phase = Phase::Armed;
+    }
+
+    /// fw-core's discard (a lock-out or a `Shutdown` fault; core 1): the
+    /// exact halt if the machines run, then `Idle`, or `Off` once a force
+    /// is noted.
+    #[inline(always)]
+    pub fn discard<H: Machines>(&mut self, note: &ForceNote, hw: &mut H) {
+        if self.phase == Phase::Armed {
+            hw.halt();
+            self.phase = if note.noted() {
+                Phase::Off
+            } else {
+                Phase::Idle
+            };
+        }
+    }
+}
+
+/// The step output's losses turned into the value that latches
+/// `InternalError` (`INTERNAL_STEPS_LOST`): the encoder's lost steps (not
+/// written: no FIFO room, or the output not armed), TXOVER flags (a word
+/// lost) and halts whose count was unknown, each a running count since
+/// boot. A TXOVER or an unknown count is "not known", 0xFFFF.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LostWatch {
+    lost: u32,
+    txover: u32,
+    unknown: u32,
+}
+
+impl LostWatch {
+    /// Nothing seen.
+    pub const fn new() -> Self {
+        Self {
+            lost: 0,
+            txover: 0,
+            unknown: 0,
+        }
+    }
+
+    /// The counts now; `Some` (steps lost since the last call, or 0xFFFF)
+    /// when any grew.
+    pub fn take(&mut self, lost: u32, txover: u32, unknown: u32) -> Option<u32> {
+        let new = lost.wrapping_sub(self.lost);
+        let over = txover != self.txover || unknown != self.unknown;
+        *self = Self {
+            lost,
+            txover,
+            unknown,
+        };
+        if over {
+            return Some(0xFFFF);
+        }
+        (new != 0).then_some(new)
+    }
+}
+
+#[cfg(test)]
+#[path = "pio_gate_tests.rs"]
+mod tests;

@@ -32,6 +32,7 @@ mod bench;
 mod can_open;
 mod cli;
 mod devices_cmd;
+mod halt_test;
 
 use cli::{Cmd, DriverCmd};
 use kiseki_host::Client;
@@ -367,6 +368,17 @@ where
         Cmd::TickBench(args) => {
             let o = bench::Opts::from_args(args)?;
             bench::main(c, &caps, &o)?;
+        }
+        Cmd::HaltTest => {
+            bench::require_bench(c)?;
+            let t = bench::timing(c, false)?;
+            let (lines, ok) = halt_test::HaltTest::from_timing(&t).judge();
+            for l in &lines {
+                kiseki_term::outln!("{l}");
+            }
+            if !ok {
+                return Err("halt-test: a check failed".into());
+            }
         }
         Cmd::Halt => kiseki_term::outln!("{:?}", c.halt()?),
         Cmd::Pwm { index, duty, hold } => {

@@ -49,6 +49,12 @@ struct Sm {
     x: u32,
     y: u32,
     delay: u32,
+    /// The instruction whose delay cycles run (what `SMx_ADDR` may show
+    /// during them, [`Pio::addr`]).
+    cur: u8,
+    isr: u32,
+    /// RX FIFO (four words: the halt clears `FJOIN_TX` before it pushes).
+    rx: VecDeque<u32>,
     enabled: bool,
     fifo: VecDeque<u32>,
     txstall: bool,
@@ -59,7 +65,22 @@ struct Sm {
 
 /// One PIO block: shared instruction memory, the state machines, the
 /// pins it drives (levels and directions) and a log of every pin change.
+#[derive(Clone)]
 struct Pio {
+    /// `SMx_ADDR` during an instruction's delay shows that instruction
+    /// (`true`) or the next one (`false`): the datasheet does not say, and
+    /// the halt's count must hold either way.
+    addr_shows_current: bool,
+    /// A forced instruction (`SMx_INSTR`) on a machine whose delay
+    /// counter still runs does nothing (`true`), or executes at once
+    /// (`false`, the datasheet's reading): 3.5.7 does not cover the case,
+    /// so the halt must at least see it (an empty RX FIFO).
+    forced_waits_for_delay: bool,
+    /// Changing `FJOIN_TX` empties both FIFOs (`true`, the datasheet's
+    /// reading, 3.5.3) or leaves their words (`false`: the bench read TX 3
+    /// right after clearing it; the arm drains explicitly, so nothing may
+    /// depend on the flush).
+    join_flushes: bool,
     mem: [u16; 32],
     sm: Vec<Sm>,
     pins: u32,
@@ -79,6 +100,9 @@ impl Pio {
         let mut mem = [0u16; 32];
         mem[..PROGRAM.len()].copy_from_slice(&PROGRAM);
         Self {
+            addr_shows_current: false,
+            forced_waits_for_delay: false,
+            join_flushes: true,
             mem,
             sm: cfgs
                 .iter()
@@ -90,6 +114,9 @@ impl Pio {
                     x: 0,
                     y: 0,
                     delay: 0,
+                    cur: 0,
+                    isr: 0,
+                    rx: VecDeque::new(),
                     enabled: false,
                     fifo: VecDeque::new(),
                     txstall: false,
@@ -185,8 +212,16 @@ impl Pio {
                     d => panic!("out destination {d} not modelled"),
                 }
             }
+            4 if arg & 0x80 == 0 => {
+                // push (3.4.6): noblock only; a full RX FIFO drops it.
+                assert!(arg & 0x60 == 0, "push iffull or block not modelled");
+                let s = &mut self.sm[k];
+                if s.rx.len() < 4 {
+                    s.rx.push_back(s.isr);
+                }
+                s.isr = 0;
+            }
             4 => {
-                assert!(arg & 0x80 != 0, "push not modelled");
                 assert!(arg & 0x40 == 0, "pull ifempty not modelled");
                 let block = arg & 0x20 != 0;
                 let cycle = self.cycle;
@@ -220,6 +255,7 @@ impl Pio {
                         s.osr = v;
                         s.shift = 0;
                     }
+                    6 => s.isr = v,
                     0 => self.write_pins(c.out_base, c.out_count, v),
                     d => panic!("mov destination {d} not modelled"),
                 }
@@ -247,6 +283,9 @@ impl Pio {
     /// SMx_INSTR: executed at once, also while disabled; the program
     /// counter moves only if the instruction jumps (3.5.7).
     fn exec(&mut self, k: usize, instr: u16) {
+        if self.forced_waits_for_delay && self.sm[k].delay > 0 {
+            return;
+        }
         match self.execute(k, instr, true) {
             Done::Next(Some(t)) => self.sm[k].pc = t,
             Done::Next(None) => {}
@@ -265,6 +304,7 @@ impl Pio {
                 continue;
             }
             let pc = self.sm[k].pc;
+            self.sm[k].cur = pc;
             let instr = self.mem[usize::from(pc)];
             match self.execute(k, instr, false) {
                 Done::Stall => {}
@@ -312,6 +352,96 @@ impl Pio {
             .filter(|e| e.1 == gpio && e.0 <= cycle)
             .last()
             .is_some_and(|e| e.2)
+    }
+
+    /// `SMx_ADDR` of machine `k` (see [`Pio::addr_shows_current`]).
+    fn addr(&self, k: usize) -> u8 {
+        let s = &self.sm[k];
+        if s.delay > 0 && self.addr_shows_current {
+            s.cur
+        } else {
+            s.pc
+        }
+    }
+
+    /// Motor `m`'s rising edges, each signed by the DIR level at it
+    /// (high: +1).
+    fn signed_rises(&self, m: usize) -> i64 {
+        let mut dir = false;
+        let mut n = 0;
+        for e in &self.edges {
+            if e.1 == dir_pin(m) {
+                dir = e.2;
+            } else if e.1 == step_pin(m) && e.2 {
+                n += if dir { 1 } else { -1 };
+            }
+        }
+        n
+    }
+
+    /// The exact halt as `kiseki-fw-rp`'s `Steps::halt` does it: every
+    /// machine stopped (one CTRL write; the settle, [`HALT_SETTLE`], is
+    /// instant here), then per machine its address, TX level and STEP
+    /// level read, `FJOIN_TX` cleared (both FIFOs emptied if
+    /// [`Pio::join_flushes`]), Y read by forced `mov isr, y` and `push`
+    /// with STEP at its level (`None` unless the RX FIFO then holds exactly
+    /// one word: `FLEVEL`); a pulse in progress held [`HALT_HOLD`] cycles
+    /// more; then `jmp 0 side 0` (STEP low). Returns each machine's count
+    /// and the cycle of the stop.
+    fn halt<const M: usize>(&mut self, enc: &Encoder<M, 125>) -> ([Unplayed; M], u64) {
+        for s in &mut self.sm {
+            s.enabled = false;
+        }
+        let at = self.cycle;
+        let mut out = [Unplayed::default(); M];
+        let mut any_high = false;
+        for (m, o) in out.iter_mut().enumerate() {
+            let addr = self.addr(m);
+            let fifo = self.sm[m].fifo.len() as u32;
+            let high = self.pins >> step_pin(m) & 1 != 0;
+            any_high |= high;
+            if self.join_flushes {
+                self.sm[m].fifo.clear();
+                self.sm[m].rx.clear();
+            }
+            self.exec(m, with_side(EXEC_MOV_ISR_Y, high));
+            self.exec(m, with_side(EXEC_PUSH, high));
+            let y = if self.sm[m].rx.len() == 1 {
+                self.sm[m].rx.pop_front()
+            } else {
+                None
+            };
+            *o = enc.unplayed(
+                m,
+                &Stopped {
+                    addr,
+                    fifo,
+                    y,
+                    step_high: high,
+                },
+            );
+        }
+        if any_high {
+            // A disabled machine does nothing: only time passes.
+            self.run_to(self.cycle + u64::from(HALT_HOLD));
+        }
+        for m in 0..M {
+            self.exec(m, EXEC_JMP_TOP);
+            if self.join_flushes {
+                self.sm[m].fifo.clear();
+            }
+        }
+        (out, at)
+    }
+
+    /// The arm's drain (`kiseki-fw-rp`'s `drain`): [`FIFO`] forced `pull
+    /// noblock` on the stopped machine; `true` when its TX FIFO is then
+    /// empty.
+    fn drain(&mut self, k: usize) -> bool {
+        for _ in 0..FIFO {
+            self.exec(k, EXEC_PULL_NOBLOCK);
+        }
+        self.sm[k].fifo.is_empty()
     }
 }
 
@@ -513,6 +643,19 @@ struct Rig<const M: usize> {
     general: bool,
     /// (cursor, window end) after each sample.
     ends: Vec<(u32, u32)>,
+    /// Steps written per motor, signed (DIR high = positive: the rig's
+    /// level is `steps > 0`).
+    written: [i64; M],
+    /// Halt probe: at every cycle that is a multiple of `.0` (between the
+    /// rig's own writes, as a halt on core 1 is) a copy of the machines is
+    /// halted and its count checked ([`Rig::check_halt`]).
+    probe: Option<u64>,
+    /// Halts checked.
+    halts: u64,
+    /// Addresses seen at the halts (bit per address).
+    seen: u32,
+    /// Halted machines whose count was unknown (Y not read).
+    unknown: u64,
 }
 
 impl<const M: usize> Rig<M> {
@@ -536,6 +679,11 @@ impl<const M: usize> Rig<M> {
             phase: 0x5DEE_CE66_D1CE_4E5B,
             general: false,
             ends: Vec::new(),
+            written: [0; M],
+            probe: None,
+            halts: 0,
+            seen: 0,
+            unknown: 0,
         };
         r.arm(t0.wrapping_sub(3));
         r
@@ -555,6 +703,9 @@ impl<const M: usize> Rig<M> {
             self.pio.exec(m, EXEC_SET_PINS_0);
             self.pio.exec(m, EXEC_SET_PINDIRS_1);
             self.pio.exec(m, EXEC_JMP_TOP);
+        }
+        for m in 0..M {
+            assert!(self.pio.drain(m));
         }
         self.pio.edges.clear();
         self.enc.arm([false; M]);
@@ -580,8 +731,76 @@ impl<const M: usize> Rig<M> {
         if self.store_jit > 0 {
             sub += (self.phase >> 20) as u32 % self.store_jit;
         }
-        self.pio.run_to(u64::from(c.wrapping_add(sub)));
+        self.advance(u64::from(c.wrapping_add(sub)));
         c
+    }
+
+    /// The machines run to `cycle`, halt-probed on the way if asked.
+    fn advance(&mut self, cycle: u64) {
+        let Some(every) = self.probe else {
+            self.pio.run_to(cycle);
+            return;
+        };
+        while self.pio.cycle < cycle {
+            if self.pio.cycle % every == 0 {
+                self.check_halt();
+            }
+            self.pio.step();
+        }
+    }
+
+    /// A copy of the machines halted now: per motor the steps emitted
+    /// (rising edges, signed by DIR) plus the halt's count of steps not
+    /// emitted equal the steps written; no rising edge after the stop,
+    /// STEP low at the end, and the last pulse at least [`HIGH`] cycles.
+    fn check_halt(&mut self) {
+        let mut p = self.pio.clone();
+        for m in 0..M {
+            self.seen |= 1 << self.pio.addr(m);
+        }
+        let (u, at) = p.halt(&self.enc);
+        for m in 0..M {
+            let emitted = p.signed_rises(m);
+            let counted = emitted + i64::from(u[m].signed(false));
+            assert!(p.rises(step_pin(m)).iter().all(|r| *r < at));
+            if u[m].unknown != 0 {
+                // Y not read (only on a chip whose forced instructions
+                // wait for a delay): the FIFO's words are still exact, the
+                // run in progress is somewhere between none and all of it
+                // emitted. Its closing `jmp 0 side 0` waited too, so STEP
+                // may stay high: the lock-out the firmware latches for an
+                // unknown count covers that.
+                assert!(p.forced_waits_for_delay, "Y not read at cycle {at}");
+                let off = (self.written[m] - counted).unsigned_abs();
+                assert!(
+                    off <= u64::from(u[m].unknown),
+                    "motor {m} at cycle {at}: off {off}"
+                );
+                self.unknown += 1;
+                continue;
+            }
+            assert_eq!(
+                counted,
+                self.written[m],
+                "motor {m} halted at cycle {at}, addr {} y {} fifo {}",
+                self.pio.addr(m),
+                self.pio.sm[m].y,
+                self.pio.sm[m].fifo.len()
+            );
+            // A chip whose forced instructions wait for a delay leaves
+            // STEP high also when the delay is 13's last one and
+            // `SMx_ADDR` already shows `top` (count exact: every step of
+            // the run is out): a longer pulse, no further edge.
+            if p.forced_waits_for_delay {
+                continue;
+            }
+            assert!(p.pins >> step_pin(m) & 1 == 0);
+            let st: Vec<_> = p.edges.iter().filter(|e| e.1 == step_pin(m)).collect();
+            if let [.., rise, fall] = st.as_slice() {
+                assert!(rise.2 && !fall.2 && fall.0 - rise.0 >= u64::from(HIGH));
+            }
+        }
+        self.halts += 1;
     }
 
     /// Motor `m` has a stream running or queued (fw-core's `motor_busy`).
@@ -592,7 +811,7 @@ impl<const M: usize> Rig<M> {
     /// One motion tick entered at device tick `now` (after `t0`).
     fn tick(&mut self, now: u32) {
         let now_c = u64::from(self.cyc(now));
-        self.pio.run_to(now_c);
+        self.advance(now_c);
         let levels: [u32; M] = core::array::from_fn(|m| self.pio.sm[m].fifo.len() as u32);
         self.enc.begin(levels);
         let due = now.wrapping_add(LEAD_TICKS * T);
@@ -631,7 +850,9 @@ impl<const M: usize> Rig<M> {
                     let ok =
                         self.enc
                             .sample_with(&mut self.pio, m, &p, steps > 0, wc, !self.general);
-                    if !ok {
+                    if ok {
+                        self.written[m] += i64::from(steps);
+                    } else {
                         // Not written (no room; counted lost): one run, so
                         // none of its steps.
                         assert!(p.n <= N_MAX);
@@ -1540,5 +1761,359 @@ fn slow_motors_step_at_the_evaluator_crossings() {
             // here), plus the Q.16 fraction and rounding.
             assert!(err.abs() <= 2.0, "{v}: step {k} at {x}, ideal {ideal:.1}");
         }
+    }
+}
+
+// ------------------------------------------------------------ exact halt
+
+/// The halt's count at every cycle of a tick, for steady motion at every
+/// step count from 0 to 25 per tick, both directions, with either reading
+/// of `SMx_ADDR` during a delay: the steps emitted plus the count equal
+/// the steps written, no runt pulse, nothing after the stop. Every
+/// program address is seen at some halt.
+#[test]
+fn halt_counts_exactly_at_every_cycle() {
+    let mut seen = 0u32;
+    let mut halts = 0;
+    for n in 0..=25i32 {
+        for (k, shows) in [false, true].into_iter().enumerate() {
+            let v = if k == 0 { f64::from(n) } else { -f64::from(n) };
+            let mut r: Rig<1> = Rig::new(6_000, 6_100, [vec![seg(v, 0.0, 40)]]);
+            r.pio.addr_shows_current = shows;
+            let now = r.run(6_000, 4);
+            r.probe = Some(1);
+            r.run(now, 1);
+            seen |= r.seen;
+            halts += r.halts;
+        }
+    }
+    assert_eq!(seen & 0x1_FFFF, 0x1_FFFF, "addresses seen: {seen:#b}");
+    assert!(halts > 50 * 12_000, "{halts}");
+}
+
+/// The same on four motors with ramps, reversals and late ticks (stalls
+/// and re-anchors), halted every 157 cycles.
+#[test]
+fn halt_counts_exactly_with_reversals_and_late_ticks() {
+    for (i, shows) in [false, true].into_iter().enumerate() {
+        let seed = 0x4A17_0001 + i as u64;
+        let segs = random_segs::<4>(seed, 200, true);
+        let mut r: Rig<4> = Rig::new(6_000, 6_100, segs);
+        r.pio.addr_shows_current = shows;
+        r.store_jit = 60;
+        r.probe = Some(157);
+        run_late(&mut r, seed, 6_000, 200, 7, 220);
+        assert!(r.halts > 15_000, "{}", r.halts);
+        assert_eq!(r.seen & 0x1_FFFF, 0x1_FFFF);
+    }
+}
+
+/// The halt's own instructions: `mov isr, y` and `push noblock` from
+/// their fields (Table 373; 3.4.6 and 3.4.8), and the side-set bit.
+#[test]
+fn halt_instruction_encodings() {
+    let enc = |op: u16, side: u16, arg: u16| op << 13 | side << 12 | arg;
+    let (isr, y) = (6, 2);
+    assert_eq!(EXEC_MOV_ISR_Y, enc(5, 0, isr << 5 | y));
+    // push: bit 7 clear, IfFull and Block clear.
+    assert_eq!(EXEC_PUSH, enc(4, 0, 0));
+    assert_eq!(with_side(EXEC_PUSH, true), enc(4, 1, 0));
+    assert_eq!(
+        with_side(with_side(EXEC_MOV_ISR_Y, true), false),
+        EXEC_MOV_ISR_Y
+    );
+    // pull: bit 7 set, IfEmpty and Block clear (3.4.7).
+    assert_eq!(EXEC_PULL_NOBLOCK, enc(4, 0, 0x80));
+}
+
+/// Before the first arm and for a motor past `M` nothing is counted; a
+/// machine stopped at `top` with an empty FIFO owes nothing.
+#[test]
+fn halt_count_edges() {
+    let e: Encoder<1, 125> = Encoder::new();
+    let s = Stopped {
+        addr: 12,
+        fifo: 3,
+        y: Some(4),
+        step_high: true,
+    };
+    assert_eq!(e.unplayed(0, &s), Unplayed::default());
+    let mut e: Encoder<1, 125> = Encoder::new();
+    e.arm([false]);
+    assert_eq!(e.unplayed(1, &s), Unplayed::default());
+    let s0 = Stopped {
+        addr: 0,
+        fifo: 0,
+        y: Some(9),
+        step_high: false,
+    };
+    assert_eq!(e.unplayed(0, &s0), Unplayed::default());
+    let u = Unplayed {
+        high: 5,
+        low: 2,
+        unknown: 0,
+    };
+    assert_eq!((u.total(), u.signed(false), u.signed(true)), (7, 3, -3));
+}
+
+/// Y not read (the RX FIFO empty after the forced `push`): at 10 to 16,
+/// where the count needs Y, the run in progress is counted unknown and
+/// nothing of it is guessed; the FIFO's words are still counted; before
+/// 10 Y is not needed, so nothing is unknown.
+#[test]
+fn halt_without_y_counts_the_run_unknown() {
+    let mut e: Encoder<1, 125> = Encoder::new();
+    e.arm([false]);
+    let mut io = Pio::new(&[cfg(0)]);
+    // Two runs of 7 and 3 steps at DIR high: R, P, R, P.
+    let p = |first: u32, n: u32| Placed {
+        first,
+        period: 400,
+        end: first + n * 400,
+        n,
+    };
+    assert!(e.sample(&mut io, 0, &p(2_000, 7), true, 0));
+    let c = e.cursor(0).unwrap();
+    assert!(e.sample(&mut io, 0, &p(c + 500, 3), true, 0));
+    // Only R and P of each run were written: no wait or tail runs.
+    assert_eq!(io.sm[0].fifo.len(), 4);
+    for addr in 0..=16u8 {
+        // At 0 the first run has ended (R and P of the second queued);
+        // from 1 to 7 its R is pulled, from 8 on its P too.
+        let fifo = match addr {
+            1..=7 => 3,
+            _ => 2,
+        };
+        let s = Stopped {
+            addr,
+            fifo,
+            y: None,
+            step_high: true,
+        };
+        let want = match addr {
+            0 => Unplayed {
+                high: 3,
+                low: 0,
+                unknown: 0,
+            },
+            1..=9 => Unplayed {
+                high: 10,
+                low: 0,
+                unknown: 0,
+            },
+            _ => Unplayed {
+                high: 3,
+                low: 0,
+                unknown: 7,
+            },
+        };
+        assert_eq!(e.unplayed(0, &s), want, "addr {addr}");
+    }
+}
+
+/// A chip whose forced instructions wait for a running delay (the case
+/// 3.5.7 leaves open): a halt in the high phase finds the RX FIFO empty
+/// and counts the run unknown, never wrong; everywhere else the count
+/// stays exact. With the datasheet's reading (the other tests) no count
+/// is ever unknown.
+#[test]
+fn halt_with_forced_instructions_waiting_for_a_delay() {
+    let mut unknown = 0;
+    for n in [1i32, 2, 7, 25] {
+        for v in [f64::from(n), -f64::from(n)] {
+            let mut r: Rig<1> = Rig::new(6_000, 6_100, [vec![seg(v, 0.0, 40)]]);
+            r.pio.forced_waits_for_delay = true;
+            let now = r.run(6_000, 4);
+            r.probe = Some(1);
+            r.run(now, 1);
+            assert!(r.unknown > 0, "n {n}: no halt in a delay");
+            unknown += r.unknown;
+        }
+    }
+    assert!(unknown > 1_000, "{unknown}");
+}
+
+/// K-1114 (check 2): words a halt left in a FIFO never play after the
+/// next arm, whether or not changing `FJOIN_TX` flushes (the bench read
+/// the TX level 3 right after clearing it). The arm drains explicitly
+/// ([`EXEC_PULL_NOBLOCK`], [`FIFO`] times) and checks the FIFO empty;
+/// without the drain, on a part that does not flush, the old words would
+/// play first.
+#[test]
+fn rearm_after_a_halt_never_plays_words_from_before_it() {
+    for drain in [true, false] {
+        let mut extra = 0;
+        for stop in (0..9_000u64).step_by(97) {
+            let mut p = Pio::new(&[cfg(0)]);
+            p.join_flushes = false;
+            let mut e: Encoder<1, 125> = Encoder::new();
+            assert!(p.drain(0));
+            e.arm([false]);
+            let now = 0u32.wrapping_sub(1);
+            // Two samples: the second's words still queued at most stops.
+            for (first, n) in [(400u32, 7u32), (4_400, 9)] {
+                let pl = Placed {
+                    first,
+                    period: 400,
+                    end: first + 3_900,
+                    n,
+                };
+                assert!(e.sample(&mut p, 0, &pl, true, now));
+            }
+            p.sm[0].enabled = true;
+            p.run_to(stop);
+            let (u, _) = p.halt(&e);
+            let before = p.rises(step_pin(0)).len() as u32;
+            assert_eq!(before + u[0].total(), 16, "stop {stop}");
+            let stale = p.sm[0].fifo.len();
+            // The next arm.
+            p.exec(0, EXEC_JMP_TOP);
+            if drain {
+                assert!(p.drain(0), "stop {stop}: FIFO not empty after the drain");
+            }
+            e.arm([true]);
+            let pl = Placed {
+                first: 300,
+                period: 300,
+                end: 1_500,
+                n: 3,
+            };
+            assert!(e.sample(&mut p, 0, &pl, true, now));
+            p.sm[0].enabled = true;
+            p.run_to(p.cycle + 40_000);
+            let after = p.rises(step_pin(0)).len() as u32 - before;
+            if drain || stale == 0 {
+                assert_eq!(after, 3, "stop {stop}: drain {drain}, {stale} stale words");
+            } else if after != 3 {
+                extra += 1;
+            }
+        }
+        // Without the drain the old words do play on such a part.
+        assert_eq!(extra > 0, !drain);
+    }
+}
+
+/// The Y read's guard (`FLEVEL`'s RX level exactly one after the forced
+/// `push`): an RX FIFO that held a word before the push (a part whose
+/// join change does not flush) gives no Y, so the run in progress is
+/// counted unknown, never from a stale word.
+#[test]
+fn halt_with_a_stale_rx_word_counts_unknown() {
+    let mut p = Pio::new(&[cfg(0)]);
+    p.join_flushes = false;
+    let mut e: Encoder<1, 125> = Encoder::new();
+    e.arm([false]);
+    let now = 0u32.wrapping_sub(1);
+    let pl = Placed {
+        first: 400,
+        period: 400,
+        end: 4_300,
+        n: 9,
+    };
+    assert!(e.sample(&mut p, 0, &pl, true, now));
+    p.sm[0].enabled = true;
+    // In the step loop (address 11 to 16).
+    p.run_to(2_100);
+    assert!((11..=16).contains(&p.addr(0)), "addr {}", p.addr(0));
+    p.sm[0].rx.push_back(0xDEAD);
+    let (u, _) = p.halt(&e);
+    assert_eq!(u[0].unknown, 9);
+    assert_eq!(u[0].total(), 0);
+}
+
+/// K-1114 (check 3): the self-test's sweep ([`sweep`]), run on the model
+/// with the stop at every planned offset plus a constant (the code between
+/// the enable and the halt's stop: 0, 37 and 120 cycles), under both
+/// `SMx_ADDR` readings: every one of the 17 addresses is a stop (the bench
+/// never saw 3 and 6 with the old 39-cycle steps), so is every cycle of a
+/// pulse, and every cycle from 3 before to 3 after each rising and falling
+/// edge of both samples. Also the sweep's size: 22 731 halts and 0.54 s
+/// of waits, so with the per-round work (about 35 us: the halt, the drain,
+/// the encoder, the counter) about 1.4 s at boot. Without the shift (the
+/// old waits, 3 cycles a count) addresses are missed.
+#[test]
+fn halt_sweep_covers_every_address_and_phase() {
+    for c_const in [0u64, 37, 120] {
+        let (mut addr_next, mut addr_cur) = (0u32, 0u32);
+        let mut high = [false; HIGH as usize];
+        // [sample][rise, fall][d + 3]
+        let mut near = [[[false; 7]; 2]; 2];
+        let (mut rounds, mut waits) = (0u64, 0u64);
+        for c in 0..sweep::COMBOS {
+            let (n, _) = sweep::combo(c);
+            // One traced run per shift.
+            let mut traces = Vec::new();
+            let mut end0 = 0;
+            for r in 0..3u32 {
+                let mut p = Pio::new(&[cfg(0)]);
+                let mut e: Encoder<1, 125> = Encoder::new();
+                e.arm([false]);
+                let (steps, end) = sweep::write(&mut e, &mut p, 0, c, r).unwrap();
+                assert_eq!(steps, n + 1 + n % 5);
+                if r == 0 {
+                    end0 = end;
+                }
+                p.sm[0].enabled = true;
+                let lim = u64::from(end0) + u64::from(sweep::STRIDE) + c_const + 20;
+                let mut tr = Vec::new();
+                while p.cycle < lim {
+                    p.addr_shows_current = false;
+                    let a = p.addr(0);
+                    p.addr_shows_current = true;
+                    tr.push((a, p.addr(0)));
+                    p.step();
+                }
+                let rises = p.rises(step_pin(0));
+                let falls: Vec<u64> = p
+                    .edges
+                    .iter()
+                    .filter(|x| x.1 == step_pin(0) && !x.2)
+                    .map(|x| x.0)
+                    .collect();
+                assert_eq!(rises.len() as u32, steps);
+                traces.push((tr, rises, falls));
+            }
+            for o in sweep::offsets(c, end0) {
+                let (q, r) = sweep::wait(o);
+                assert_eq!(3 * q - r, o);
+                rounds += 1;
+                waits += u64::from(3 * q + 2);
+                let s = u64::from(3 * q) + c_const;
+                let (tr, rises, falls) = &traces[r as usize];
+                let (an, ac) = tr[s as usize];
+                addr_next |= 1 << an;
+                addr_cur |= 1 << ac;
+                for (i, x) in rises.iter().enumerate() {
+                    let sample = usize::from(i as u32 >= n);
+                    let d = s as i64 - *x as i64;
+                    if (-3..=3).contains(&d) {
+                        near[sample][0][(d + 3) as usize] = true;
+                    }
+                    if (0..i64::from(HIGH)).contains(&d) {
+                        high[d as usize] = true;
+                    }
+                }
+                for (i, x) in falls.iter().enumerate() {
+                    let sample = usize::from(i as u32 >= n);
+                    let d = s as i64 - *x as i64;
+                    if (-3..=3).contains(&d) {
+                        near[sample][1][(d + 3) as usize] = true;
+                    }
+                }
+            }
+        }
+        assert_eq!(addr_next, 0x1_FFFF, "C {c_const}: {addr_next:#x}");
+        assert_eq!(addr_cur, 0x1_FFFF, "C {c_const}: {addr_cur:#x}");
+        assert!(high.iter().all(|h| *h), "C {c_const}: a pulse cycle missed");
+        assert!(
+            near.iter().flatten().flatten().all(|h| *h),
+            "C {c_const}: an edge cycle missed: {near:?}"
+        );
+        // The sweep's size (module doc of `kiseki-fw-rp`'s `pio_halt_test`).
+        assert!((20_000..27_000).contains(&rounds), "{rounds} rounds");
+        let wait_s = waits as f64 / 125e6;
+        assert!(wait_s < 0.7, "{wait_s} s of waits");
+        let total = wait_s + rounds as f64 * 35e-6;
+        assert!(total < 2.0, "about {total} s");
     }
 }

@@ -31,6 +31,12 @@ fn stop_other(kind: StopKind, detail: u32) -> bool {
     let _ = STOP.note(core, kind, detail);
     if core == 0 {
         crate::core1::stop();
+        // Again with core 1 held in reset, so nothing it wrote while the
+        // first force ran survives. Core 1 writes no IO_BANK0 register
+        // after boot: today that is only a precise-pio arm's PIO0 `CTRL`
+        // enable, which the pad overrides already mask; this stops those
+        // machines again.
+        crate::safe::force_terminal();
     }
     core == 0
 }

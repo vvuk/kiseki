@@ -18,13 +18,19 @@
 //!   pins' present SIO levels (STEP low, DIR as `stepper::init` drove it),
 //!   then STEP and DIR moved to FUNCSEL PIO0: no edge. Core 0 writes no
 //!   PIO0 or motor GPIO register after this.
-//! * Arm (core 1, the first motion tick, and the tick after a halt): one
-//!   run without steps per machine up to the evaluation horizon, then a
-//!   spin (at most one device tick) for the system timer's next tick and
-//!   one CTRL write that enables the machines and restarts their clock
-//!   dividers together (RP2040 datasheet 3.7, Table 377, printed p. 356):
-//!   every machine's cycle 0 is the same system cycle, `ARM_OFFSET`
-//!   cycles after that device tick.
+//! * When the output may run is `kiseki_fw_support::pio_gate`'s state
+//!   machine (`Gate`: idle, armed, off; the force note), host-tested
+//!   through boot, moves, lock-outs, both forces and a force racing the
+//!   arm; this file does the register work it names ([`Machines`]).
+//! * Arm (core 1, the first motion tick after boot or after a halt
+//!   without a force): every TX FIFO drained by forced `pull noblock` and
+//!   read back empty ([`drain`]), one run without steps per machine up to
+//!   the evaluation horizon, then a spin (at most one device tick) for the
+//!   system timer's next tick, the force note read again, and one CTRL
+//!   write that enables the machines and restarts their clock dividers
+//!   together (RP2040 datasheet 3.7, Table 377, printed p. 356): every
+//!   machine's cycle 0 is the same system cycle, `ARM_OFFSET` cycles after
+//!   that device tick.
 //! * Each tick (core 1): the tick placed on the SysTick grid (its
 //!   scheduled time is fw-core's `tick_time`, so a tick evaluates at most
 //!   one sample per motor unless a trigger was lost or a stream arrived
@@ -39,14 +45,21 @@
 //!   window may start anywhere after it; the newest window's end, one
 //!   period further, for a motor without one, whose next stream reaches
 //!   fw-core through a later tick's intake.
-//! * Halt (fw-core's `discard_steps`: a lock-out or a `Shutdown` fault):
-//!   the machines disabled in one CTRL write, `jmp 0 side 0` executed on
-//!   each (STEP low, program counter to `top`), the FIFOs emptied by
-//!   toggling FJOIN_TX (3.5.3, printed p. 322), the machines restarted;
-//!   the next tick arms again. The steps queued in the FIFOs then are not
-//!   played and not counted (fw-core's position includes them): positions
-//!   are exact only for runs without a halt. The exact halt is the next
-//!   slice's.
+//! * Halt (fw-core's `discard_steps`: a lock-out or a `Shutdown` fault;
+//!   and the first tick after a force; only while armed): exact
+//!   ([`Steps::halt`]): the machines stopped in one CTRL write, after a
+//!   settle each machine's address, FIFO level, STEP level and Y read,
+//!   the steps written and not emitted counted from them and dropped
+//!   (`dropped`), a pulse in progress held to its full width, then STEP
+//!   low and the machines restarted; the next tick arms again unless a
+//!   force is noted.
+//! * Forces (`safe.rs`, either core): both note the force (`FORCE`);
+//!   core 1 then halts exactly at its next tick and never arms again, so
+//!   a step handed over afterwards is lost and latches `InternalError`
+//!   (`motion.rs`). The terminal force's pad overrides drive STEP low
+//!   whatever PIO0 does, and it stops the machines; the recoverable force
+//!   leaves STEP on PIO0 ([`force_recoverable`]). The boot's safe levels
+//!   (`safe::after_init`) are not a force and leave the output armable.
 //!
 //! The entry points are out of line: inlined into the SysTick handler, the
 //! compiler laid out a jump table whose target it spilled to the stack,
@@ -64,7 +77,9 @@
 use crate::board;
 use crate::hal::{TICK_HZ, TickTimer};
 use crate::motion::MOTION_TICK_TICKS;
+use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_rp::pac;
+use kiseki_fw_support::pio_gate::{ForceNote, Gate, LostWatch, Machines};
 use kiseki_fw_support::pio_run::{self as pr, Encoder, TxFifo};
 use kiseki_fw_support::step::OverrunMonitor;
 use kiseki_fw_support::step_interval::{Chord, Filler, LEAD_TICKS, PlayTiming};
@@ -90,9 +105,11 @@ const FILLER: Filler<N> = match Filler::new(MOTION_TICK_TICKS, PlayTiming::for_t
 };
 
 /// Cycles from the device tick the arm waits for to the machines' first
-/// cycle: the spin's read of TIMERAWL, its compare and branch, and the
-/// CTRL store (an estimate; the analyser test of the next slice measures
-/// it). Common to every motor, so it shifts all steps alike.
+/// cycle (an estimate; the analyser test of the next slice measures it).
+/// The spin's read of TIMERAWL, its compare and branch, the force note's
+/// second read and its branch, and the CTRL store come to about 20 to 28
+/// cycles in the bench image, not this 6: a common shift of every motor's
+/// steps by a fraction of a microsecond, not a safety matter.
 const ARM_OFFSET: u32 = 6;
 
 /// FUNCSEL of PIO0 (datasheet 2.19.2, Table 280: F6).
@@ -120,6 +137,20 @@ const DIR_LOW: [bool; N] = {
         i += 1;
     }
     d
+};
+
+/// STEP pins of the driven motors (bit per GPIO).
+#[cfg(feature = "bench-stream")]
+const STEP_PINS: u32 = {
+    let mut m = 0u32;
+    let mut i = 0;
+    while i < N {
+        if board::MOTORS[i].available {
+            m |= 1 << board::MOTORS[i].step;
+        }
+        i += 1;
+    }
+    m
 };
 
 /// Spins of the arm's wait for the next device tick (each at least a few
@@ -205,6 +236,87 @@ pub fn init(_pio: embassy_rp::Peri<'static, embassy_rp::peripherals::PIO0>) {
     }
 }
 
+/// Halts whose count was unknown since boot ([`Steps::halt`], core 1
+/// writes; core 0 reads it for the bench page: a counter, relaxed).
+static HALT_UNKNOWN: AtomicU32 = AtomicU32::new(0);
+
+/// Halts whose count was unknown since boot (the bench page).
+#[cfg(feature = "bench-stream")]
+pub fn halt_unknown() -> u32 {
+    HALT_UNKNOWN.load(Ordering::Relaxed)
+}
+
+/// Set by either fault force, from either core (one byte store): core
+/// 1's next tick halts the machines exactly and never arms them again
+/// (`kiseki_fw_support::pio_gate`). The boot's safe levels do not set it.
+static FORCE: ForceNote = ForceNote::new();
+
+/// A fault force was noted since reset (the bench self-test's boot check).
+#[cfg(feature = "bench-stream")]
+pub fn force_noted() -> bool {
+    FORCE.noted()
+}
+
+/// The recoverable force's part (`safe::force_recoverable`, either core):
+/// note the force. STEP and DIR stay on PIO0: the dead-man has already
+/// stalled every machine with STEP low when stall layer 2 forces (it
+/// waits at least 100 ms without a tick; the FIFOs drain within 300 us of
+/// encoder words, 85 ms of any words), and core 1's own forces (the
+/// guard, a refused tick) are followed by its exact halt. A force that
+/// lands inside an arm, after its second read of the note and before its
+/// enable, is bounded as `kiseki_fw_support::pio_gate`'s module doc says
+/// (no step unless the next tick is about 100 us late; at most the
+/// dead-man's 700 us if core 1 stops). ENABLE, on SIO, is forced inactive
+/// by the caller. Moving the pins would be a read-modify-write of
+/// `GPIOn_CTRL` that could race the other core's terminal force.
+#[inline(always)]
+pub fn force_recoverable() {
+    FORCE.note();
+}
+
+/// The terminal force's part (`safe::force_terminal`, either core, after
+/// the pad overrides, which drive STEP low whatever PIO0 does: 2.19.6.1,
+/// Table 286): note the force and stop every machine (one `CTRL` store).
+/// Core 1 could enable them again only in an arm it began before the note;
+/// the panic path forces again once core 1 is held in reset.
+#[inline(always)]
+pub fn force_terminal() {
+    FORCE.note();
+    pac::PIO0.ctrl().write(|_| {});
+}
+
+/// The arm's first step (and the self-test's): every driven machine's TX
+/// FIFO emptied by [`pr::FIFO`] forced `pull noblock` (STEP stays low: a
+/// stopped machine, at `top` after a halt or `init`), any word in an RX
+/// FIFO read away, then, after the settle, `true` when every TX FIFO and
+/// RX FIFO reads empty (`FSTAT`, RP2040 datasheet 3.7, Table 378, printed
+/// p. 357). Nothing relies on a change of `FJOIN_TX` flushing them.
+pub(crate) fn drain() -> bool {
+    let pio = pac::PIO0;
+    for m in 0..N {
+        if SM_MASK & (1 << m) == 0 {
+            continue;
+        }
+        for _ in 0..pr::FIFO {
+            exec(m, pr::EXEC_PULL_NOBLOCK);
+        }
+        for _ in 0..4 {
+            if pio.fstat().read().rxempty() & (1 << m) != 0 {
+                break;
+            }
+            let _ = pio.rxf(m).read();
+        }
+    }
+    cortex_m::asm::delay(pr::HALT_SETTLE);
+    let f = pio.fstat().read();
+    f.txempty() & SM_MASK == SM_MASK && f.rxempty() & SM_MASK == SM_MASK
+}
+
+/// The halt's self-test (bench images: core 0, boot).
+#[cfg(feature = "bench-stream")]
+#[path = "pio_halt_test.rs"]
+pub mod halt_test;
+
 /// The TX FIFOs of PIO0 as the encoder writes them.
 struct Fifos;
 
@@ -247,7 +359,8 @@ pub struct Steps {
     t0: u32,
     /// Cycles of this output's own work in the current tick.
     work: u32,
-    armed: bool,
+    /// Idle, armed or off (`kiseki_fw_support::pio_gate`).
+    gate: Gate,
     /// First sample above `MAX_STEPS_PER_TICK` since the last check
     /// (motor, steps), turned into a `Late` fault as the burst output's.
     overrun: Option<(u8, i32)>,
@@ -263,8 +376,27 @@ pub struct Steps {
     stalls: u32,
     /// TXOVER flags seen (never expected: the encoder counts room).
     txover: u32,
-    /// Halts (lock-outs, `Shutdown` faults).
+    /// Halts (lock-outs, `Shutdown` faults, forces) with the output armed.
     halts: u32,
+    /// Steps dropped by halts (written, not emitted), and per motor signed.
+    dropped: u32,
+    dropped_motor: [i32; N],
+    /// Halted machines whose count was unknown (Y not read: the RX FIFO
+    /// not holding exactly the forced `push`'s word).
+    unknown: u32,
+    /// The losses as of the last [`Steps::take_lost`].
+    lost_watch: LostWatch,
+    /// Bench: `SMx_ADDR` values seen at halts (bit per address), and
+    /// those seen with the STEP level high (`DBG_PADOUT`).
+    #[cfg(feature = "bench-stream")]
+    seen_addr: u32,
+    #[cfg(feature = "bench-stream")]
+    seen_high: u32,
+    /// Bench: halts whose STEP level read (`DBG_PADOUT` after the settle)
+    /// differed from a second read after another settle or from the pad
+    /// (SIO `GPIO_IN`), on a driven motor's STEP.
+    #[cfg(feature = "bench-stream")]
+    level_bad: u32,
 }
 
 impl Steps {
@@ -273,7 +405,7 @@ impl Steps {
         Self {
             enc: Encoder::new(),
             filler: FILLER,
-            armed: false,
+            gate: Gate::new(),
             t0: 0,
             grid: TickGrid::new(),
             tick_at: 0,
@@ -282,7 +414,17 @@ impl Steps {
             stalls: 0,
             txover: 0,
             halts: 0,
+            dropped: 0,
+            dropped_motor: [0; N],
+            unknown: 0,
+            lost_watch: LostWatch::new(),
             work: 0,
+            #[cfg(feature = "bench-stream")]
+            seen_addr: 0,
+            #[cfg(feature = "bench-stream")]
+            seen_high: 0,
+            #[cfg(feature = "bench-stream")]
+            level_bad: 0,
         }
     }
 
@@ -306,8 +448,10 @@ impl Steps {
     /// device tick the tick's body began at): the tick placed on the
     /// SysTick grid (`kiseki_fw_support::tick_grid`: anchored once on the
     /// first trigger, read from SysTick; then one period per tick, entry
-    /// jitter never moves it); arm if not armed, else take the stall and
-    /// overflow flags and the FIFO levels.
+    /// jitter never moves it); then the gate's decision
+    /// (`kiseki_fw_support::pio_gate::Gate::begin`): arm, the stall and
+    /// overflow flags and the FIFO levels, the exact halt after a force,
+    /// or nothing.
     #[inline(never)]
     pub fn begin(&mut self, start: u32) {
         let a = cycles_now();
@@ -327,35 +471,47 @@ impl Steps {
                 )
             })
             .at;
-        if self.armed {
-            let pio = pac::PIO0;
-            let d = pio.fdebug().read().0;
-            let stall = (d >> 24) as u8 & SM_MASK;
-            let over = (d >> 16) as u8 & SM_MASK;
-            if stall | over != 0 {
-                pio.fdebug().write(|w| {
-                    w.set_txstall(stall);
-                    w.set_txover(over);
-                });
-                self.stalls = self.stalls.wrapping_add(stall.count_ones());
-                self.txover = self.txover.wrapping_add(over.count_ones());
-            }
-            let lv = pio.flevel().read().0;
-            self.enc
-                .begin(core::array::from_fn(|m| (lv >> (8 * m)) & 0xF));
-        } else {
-            self.arm();
-        }
+        let mut gate = self.gate;
+        gate.begin(&FORCE, self);
+        self.gate = gate;
         self.work = cycles_between(a, cycles_now());
     }
 
-    /// The arm (module doc): the encoder's machines at cycle 0, a run
-    /// without steps each up to the newest window's start (the tick's end
-    /// fills the rest as on every tick), then the machines started
-    /// together on the next device tick.
-    #[inline(never)]
-    fn arm(&mut self) {
+    /// fw-core's discard (a lock-out or a `Shutdown` fault): the exact halt
+    /// if the machines run (`Gate::discard`).
+    pub fn discard(&mut self) {
+        let mut gate = self.gate;
+        gate.discard(&FORCE, self);
+        self.gate = gate;
+    }
+
+    /// An armed tick's start: the stall and overflow flags (counted,
+    /// cleared) and the FIFO levels (the encoder's room).
+    #[inline(always)]
+    fn tick_levels(&mut self) {
         let pio = pac::PIO0;
+        let d = pio.fdebug().read().0;
+        let stall = (d >> 24) as u8 & SM_MASK;
+        let over = (d >> 16) as u8 & SM_MASK;
+        if stall | over != 0 {
+            pio.fdebug().write(|w| {
+                w.set_txstall(stall);
+                w.set_txover(over);
+            });
+            self.stalls = self.stalls.wrapping_add(stall.count_ones());
+            self.txover = self.txover.wrapping_add(over.count_ones());
+        }
+        let lv = pio.flevel().read().0;
+        self.enc
+            .begin(core::array::from_fn(|m| (lv >> (8 * m)) & 0xF));
+    }
+
+    /// The arm's words (module doc; after [`drain`]): the encoder's
+    /// machines at cycle 0, a run without steps each up to the newest
+    /// window's start (the tick's end fills the rest as on every tick),
+    /// then the wait for the device tick the machines start on.
+    #[inline(always)]
+    fn prepare(&mut self) {
         let pads = pac::SIO.gpio_in(0).read();
         self.enc.arm(core::array::from_fn(|m| {
             board::MOTORS
@@ -376,7 +532,13 @@ impl Steps {
         while (TickTimer::now_raw().wrapping_sub(self.t0) as i32) < 0 && n < ARM_SPIN {
             n += 1;
         }
-        pio.ctrl().write(|w| {
+    }
+
+    /// The arm's last step (the gate has read the note again just before):
+    /// every machine enabled, their dividers restarted together.
+    #[inline(always)]
+    fn enable(&mut self) {
+        pac::PIO0.ctrl().write(|w| {
             w.set_sm_enable(SM_MASK);
             w.set_clkdiv_restart(SM_MASK);
         });
@@ -384,7 +546,6 @@ impl Steps {
         // the origin with it: the words are lengths, so nothing else
         // changes.
         self.t0 = TickTimer::now_raw();
-        self.armed = true;
     }
 
     /// A sample (fw-core's `step_timed`): its steps encoded and written.
@@ -405,7 +566,7 @@ impl Steps {
             if n > board::MAX_STEPS_PER_TICK && self.overrun.is_none() {
                 self.overrun = Some((motor, steps));
             }
-            let e = if self.armed {
+            let e = if self.gate.writable() {
                 let (f, d1) = eval.chord_before_last();
                 self.filler
                     .entry(m, steps, Chord::from_q55_in_limit(f, d1), at)
@@ -437,7 +598,7 @@ impl Steps {
     /// the newest window's start; the others to its end.
     #[inline(never)]
     pub fn end(&mut self, busy: u8) {
-        if !self.armed {
+        if !self.gate.writable() {
             return;
         }
         let a = cycles_now();
@@ -454,29 +615,138 @@ impl Steps {
         self.work = self.work.wrapping_add(cycles_between(a, cycles_now()));
     }
 
-    /// Halt (module doc): machines stopped, STEP low, FIFOs emptied; the
-    /// next tick arms again.
+    /// The exact halt (the gate's: fw-core's `discard_steps`, a lock-out
+    /// or a `Shutdown` fault; and the first tick after a force). One
+    /// `CTRL` write stops every machine in the same cycle; after the
+    /// settle (`pr::HALT_SETTLE`: the stop and the last pin write through
+    /// their register stages) per machine its address, TX level, STEP
+    /// level (`DBG_PADOUT`) and Y (forced `mov isr, y` and `push`, STEP
+    /// kept at its level, into the RX FIFO that clearing `FJOIN_TX` gives
+    /// back) go to `Encoder::unplayed`, which counts the steps written and
+    /// not emitted exactly (`kiseki_fw_support::pio_run`, "Halt"). A pulse
+    /// left high is held at least `HIGH` cycles (512 ns) more, then `jmp 0
+    /// side 0` drives STEP low on each: a step counted emitted is a whole
+    /// pulse, never a runt. The machines are restarted (their internal
+    /// state cleared, 3.7); the next arm drains the FIFOs ([`drain`]). The
+    /// dropped steps are counted (`dropped`, and signed per motor in
+    /// `dropped_motor`). DIR keeps its level.
     #[inline(never)]
     pub fn halt(&mut self) {
         let pio = pac::PIO0;
         pio.ctrl().write(|_| {});
+        cortex_m::asm::delay(pr::HALT_SETTLE);
+        let lv = pio.flevel().read().0;
+        let pad = pio.dbg_padout().read();
+        #[cfg(feature = "bench-stream")]
+        self.check_level(pad);
+        let mut hold = false;
+        for m in 0..N {
+            let Some(d) = board::MOTORS.get(m) else {
+                continue;
+            };
+            if SM_MASK & (1 << m) == 0 {
+                continue;
+            }
+            let high = pad & (1u32 << d.step) != 0;
+            hold |= high;
+            let sm = pio.sm(m);
+            let addr = sm.addr().read().addr();
+            sm.shiftctrl().modify(|w| w.set_fjoin_tx(false));
+            exec(m, pr::with_side(pr::EXEC_MOV_ISR_Y, high));
+            exec(m, pr::with_side(pr::EXEC_PUSH, high));
+            // Y only from an RX FIFO holding exactly the `push`'s word
+            // (FLEVEL, RP2040 datasheet 3.7, Table 380, printed p. 358):
+            // empty, the `push` did not land; more, a word was there
+            // before. Otherwise the run in progress is counted unknown
+            // (`take_lost` then latches `InternalError`), the FIFO read
+            // away.
+            let rx = (pio.flevel().read().0 >> (8 * m + 4)) & 0xF;
+            let y = if rx == 1 {
+                Some(pio.rxf(m).read())
+            } else {
+                for _ in 0..rx.min(4) {
+                    let _ = pio.rxf(m).read();
+                }
+                None
+            };
+            let u = self.enc.unplayed(
+                m,
+                &pr::Stopped {
+                    addr,
+                    fifo: (lv >> (8 * m)) & 0xF,
+                    y,
+                    step_high: high,
+                },
+            );
+            self.dropped = self.dropped.wrapping_add(u.total());
+            if u.unknown != 0 {
+                self.unknown = self.unknown.wrapping_add(1);
+                // One writer (core 1; core 0's boot self-test before it
+                // starts): a load and a store, no read-modify-write.
+                let all = HALT_UNKNOWN.load(Ordering::Relaxed);
+                HALT_UNKNOWN.store(all.wrapping_add(1), Ordering::Relaxed);
+            }
+            #[cfg(feature = "bench-stream")]
+            {
+                self.seen_addr |= 1 << (addr & 31);
+                if high {
+                    self.seen_high |= 1 << (addr & 31);
+                }
+            }
+            if let Some(c) = self.dropped_motor.get_mut(m) {
+                *c = c.wrapping_add(u.signed(d.dir_low));
+            }
+        }
+        if hold {
+            // At least `HALT_HOLD` cycles, which is at least `HIGH`
+            // (`delay` waits at least the cycles it is given).
+            cortex_m::asm::delay(pr::HALT_HOLD);
+        }
         for m in 0..N {
             if SM_MASK & (1 << m) != 0 {
                 exec(m, pr::EXEC_JMP_TOP);
-                let sm = pio.sm(m);
-                sm.shiftctrl().modify(|w| w.set_fjoin_tx(false));
-                sm.shiftctrl().modify(|w| w.set_fjoin_tx(true));
+                pio.sm(m).shiftctrl().modify(|w| w.set_fjoin_tx(true));
             }
         }
         pio.ctrl().write(|w| w.set_sm_restart(SM_MASK));
         pio.fdebug().write(|w| {
             w.set_txstall(SM_MASK);
             w.set_txover(SM_MASK);
+            w.set_rxunder(SM_MASK);
         });
-        if self.armed {
-            self.halts = self.halts.wrapping_add(1);
+        self.halts = self.halts.wrapping_add(1);
+    }
+
+    /// Bench: the halt's STEP level read (`pad`) against a second read
+    /// after another settle and against the pads themselves (SIO
+    /// `GPIO_IN`, through its synchroniser): any difference on a driven
+    /// motor's STEP is counted (`level_bad`; the self-test wants none).
+    /// After a terminal force the pads are overridden low, so a motion
+    /// halt then may count one: only the self-test's own halts are judged.
+    #[cfg(feature = "bench-stream")]
+    #[inline(always)]
+    fn check_level(&mut self, pad: u32) {
+        cortex_m::asm::delay(pr::HALT_SETTLE);
+        let late = pac::PIO0.dbg_padout().read();
+        let pins = pac::SIO.gpio_in(0).read();
+        if ((pad ^ late) | (pad ^ pins)) & STEP_PINS != 0 {
+            self.level_bad = self.level_bad.wrapping_add(1);
         }
-        self.armed = false;
+    }
+
+    /// Bench: see [`Steps::check_level`].
+    #[cfg(feature = "bench-stream")]
+    pub(crate) fn level_bad(&self) -> u32 {
+        self.level_bad
+    }
+
+    /// Steps lost since the last call (not written: no FIFO room, or the
+    /// output stopped by a force; or a TXOVER, which loses a word, or a
+    /// halt whose count is unknown: both counted as 0xFFFF, "not known").
+    /// `Some` latches `InternalError` (`motion.rs`).
+    pub fn take_lost(&mut self) -> Option<u32> {
+        let lost = self.enc.stats().lost;
+        self.lost_watch.take(lost, self.txover, self.unknown)
     }
 
     /// Take the recorded step overrun.
@@ -484,18 +754,20 @@ impl Steps {
         self.overrun.take()
     }
 
-    /// This tick's own work in cycles (0 when not armed).
+    /// This tick's own work in cycles (`None` when not armed).
     pub fn work(&self) -> Option<u32> {
-        self.armed.then_some(self.work)
+        self.gate.writable().then_some(self.work)
     }
 
     /// The counters for the `StepDma` page of the bench statistics (the
     /// page's fields, this output's meanings): `steps` written, `moved` by
     /// a pulse rule, `late` (counted per run), `dir_changes`, `lost` (not
-    /// written: no FIFO room or not armed), `dropped` = TXOVER flags seen
-    /// (never expected), `ahead_max` = most words one FIFO held,
-    /// `gate_trips` = halts, `rearms` = stalled machines restarted by the
-    /// encoder, `desyncs` = TXSTALL flags seen (one per machine and tick).
+    /// written: no FIFO room or not armed), `dropped` = steps the halts
+    /// dropped (written, not emitted), `ahead_max` = most words one FIFO
+    /// held, `gate_trips` = halts, `rearms` = stalled machines restarted by
+    /// the encoder, `desyncs` = TXSTALL and TXOVER flags seen (one per
+    /// machine and tick). The host labels the page for precise-dma
+    /// ("ring desyncs", "gate trips").
     pub fn counters(&self) -> StepCounters {
         let s = self.enc.stats();
         StepCounters {
@@ -504,11 +776,35 @@ impl Steps {
             late: s.late,
             dir_changes: s.dir_changes,
             lost: s.lost,
-            dropped: self.txover,
+            dropped: self.dropped,
             ahead_max: s.fifo_max,
             gate_trips: self.halts,
             rearms: s.rearms,
-            desyncs: self.stalls,
+            desyncs: self.stalls.wrapping_add(self.txover),
         }
+    }
+}
+
+/// The register work of the gate's decisions (`kiseki_fw_support::pio_gate`).
+impl Machines for Steps {
+    #[inline(always)]
+    fn drain(&mut self) -> bool {
+        drain()
+    }
+    #[inline(always)]
+    fn prepare(&mut self) {
+        Steps::prepare(self);
+    }
+    #[inline(always)]
+    fn enable(&mut self) {
+        Steps::enable(self);
+    }
+    #[inline(always)]
+    fn halt(&mut self) {
+        Steps::halt(self);
+    }
+    #[inline(always)]
+    fn levels(&mut self) {
+        self.tick_levels();
     }
 }

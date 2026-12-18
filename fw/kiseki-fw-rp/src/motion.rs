@@ -383,6 +383,15 @@ impl MotionSide {
     fn step_faults(&mut self, start: u32) {
         use kiseki_proto::{FaultCode, FaultSource, Severity};
         let (m, hal) = (&mut self.ctx, &mut self.hal);
+        // precise-pio: steps fw-core counted that never reached a machine
+        // (no FIFO room, the output stopped by a force, a TXOVER): the
+        // count is wrong, so `InternalError` is latched like a boot
+        // lock-out (as the STM32 timed outputs).
+        #[cfg(step_precise_pio)]
+        if let Some(lost) = hal.steps.take_lost() {
+            steps_lost(m, hal, lost);
+            crate::core1::ring(&mut self.bell);
+        }
         if let Some((motor, steps)) = hal.steps.take_overrun() {
             let tick = crate::hal::TickTimer::now_raw();
             m.raise_fault(
@@ -414,6 +423,26 @@ impl MotionSide {
             crate::core1::ring(&mut self.bell);
         }
     }
+}
+
+/// precise-pio: steps lost (`MotionSide::step_faults`): `InternalError`
+/// with `INTERNAL_STEPS_LOST` and the count (low 16 bits, saturated),
+/// latched like a boot lock-out, which also halts the output.
+#[cfg(step_precise_pio)]
+#[cold]
+#[inline(never)]
+fn steps_lost(m: &mut Motion, hal: &mut crate::hal::MotionHal, lost: u32) {
+    let tick = kiseki_fw_core::Clock::now(hal);
+    m.lock_out(
+        hal,
+        Fault {
+            source: kiseki_proto::FaultSource::System,
+            code: kiseki_proto::FaultCode::InternalError,
+            severity: kiseki_proto::Severity::Shutdown,
+            tick,
+            detail: kiseki_proto::INTERNAL_STEPS_LOST | lost.min(0xFFFF),
+        },
+    );
 }
 
 /// A refused earlier tick: latched as `InternalError` like a boot lock-out.

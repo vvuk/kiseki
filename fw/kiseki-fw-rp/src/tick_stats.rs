@@ -220,6 +220,54 @@ pub fn timing(page: u8, reset: bool) -> Option<kiseki_proto::TickTiming> {
         if reset {
             h.reset(now);
         }
+        #[cfg(step_precise_pio)]
+        let t = with_halt_test(t);
         Some(t)
     })
+}
+
+/// precise-pio: the halt's self-test and the halts whose count was
+/// unknown, in the pages of the precise-interrupt output, which this image
+/// does not have (`precise_interrupt` stays false; the `StepDma` page made
+/// the same choice). `ks-device halt-test` reads them; the layout is
+/// `pio_halt_test::word`:
+///
+/// | page field | holds |
+/// |---|---|
+/// | `StepEvents.entries` | `RAN` (`MAGIC` once the test ran) |
+/// | `StepEvents.steps`, `busy` | `STEPS`, `HALTS` |
+/// | `StepEvents.run_max`, `late_max` | `MISMATCH`, `UNKNOWN` (saturated to 16 bits) |
+/// | `StepEvents.late_hist` | `SIDE`, `JOIN`, `Y_A`, `Y_B`, `ADDR`, `ADDR_HIGH`, `COUNTER_EMPTY` |
+/// | `StepFill.pulses`, `dirs`, `capped`, `merged` | `PULSES`, `DROPPED`, `FIRST_BAD`, `HALT_US` |
+/// | `StepFill.held` | halts of the motion whose count was unknown, since boot |
+/// | `StepFill.lost`, `fill_ticks` | `BOOT`, `LEVEL_BAD` |
+/// | `StepFill.fill` (16 bits each) | `PLANNED`, `DRAIN_BAD`, 0 |
+#[cfg(step_precise_pio)]
+fn with_halt_test(mut t: kiseki_proto::TickTiming) -> kiseki_proto::TickTiming {
+    use crate::pio_step::halt_test::{result, word};
+    let r = result();
+    let w = |i: usize| r.get(i).copied().unwrap_or(0);
+    t.step_entries = w(word::RAN);
+    t.step_steps = w(word::STEPS);
+    t.step_busy = w(word::HALTS);
+    t.step_run_max = w(word::MISMATCH);
+    t.step_late_max = w(word::UNKNOWN);
+    t.step_late_hist = [
+        w(word::SIDE),
+        w(word::JOIN),
+        w(word::Y_A),
+        w(word::Y_B),
+        w(word::ADDR),
+        w(word::ADDR_HIGH),
+        w(word::COUNTER_EMPTY),
+    ];
+    t.step_pulses = w(word::PULSES);
+    t.step_dirs = w(word::DROPPED);
+    t.step_capped = w(word::FIRST_BAD);
+    t.step_merged = w(word::HALT_US);
+    t.step_held = crate::pio_step::halt_unknown();
+    t.step_lost = w(word::BOOT);
+    t.step_fill_ticks = w(word::LEVEL_BAD);
+    t.step_fill = [w(word::PLANNED), w(word::DRAIN_BAD).min(0xFFFF), 0];
+    t
 }

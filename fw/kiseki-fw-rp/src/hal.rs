@@ -213,12 +213,13 @@ impl<const LINK: bool> StepOutput for Hal<LINK> {
         }
     }
 
-    /// precise-pio: a lock-out or `Shutdown`: the machines halted, what
-    /// they held dropped (not counted exactly in this bench slice).
+    /// precise-pio: a lock-out or `Shutdown`: the exact halt if the
+    /// machines run, what they held dropped and counted
+    /// (`pio_step::Steps::discard`).
     #[cfg(step_precise_pio)]
     fn discard_steps(&mut self) {
         if !LINK {
-            self.steps.halt();
+            self.steps.discard();
         }
     }
 

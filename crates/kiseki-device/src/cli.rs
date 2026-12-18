@@ -208,6 +208,18 @@ Measure the motion tick with motors streaming (profiles a to d, s). Refused unle
 is a bench image (firmware feature `bench-stream`); `--sim` gives a simulated bench device in \
 virtual time. The recorded profiles (b, d, all) replay a print and need a printer config (--config, else $KISEKI_CONFIG, else $XDG_CONFIG_HOME/kiseki/printer.kdl) and --gcode.")]
     TickBench(BenchArgs),
+    /// Read and judge the exact halt's self-test (precise-pio bench image)
+    #[command(long_about = "\
+Read the self-test of the precise-pio step output's exact halt, which the `bench-stream` image \
+with `step-output \"precise-pio\"` runs once at boot, before USB comes up (about 1.4 s; motor \
+0's STEP pulses meanwhile, drivers never enabled), and judge it: no fault force noted at boot, \
+a forced side-set on a stopped state machine read back after the halt's settle, the arm's FIFO \
+drain, the FIFO join and the forced push, and the halt's count against a PIO1 pulse counter at \
+22 731 halts, one every 11 cycles of each run to the cycle (every address, every cycle of a \
+pulse and around each edge), with its STEP level read checked against the pad. One line per \
+check, PASS or FAIL; the exit status fails unless all pass. Refused unless the device is a \
+bench image.")]
+    HaltTest,
     /// Call an endpoint by name using the schema file
     Call {
         /// The endpoint path, e.g. kiseki/system/info.
