@@ -50,7 +50,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `board` R | none (the board id is the file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below), `simulated` O (`#true`: simulator-only board; the firmware build and real host links refuse it; not in the hash when absent) | |
 | `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=`, `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O, `tick-in-ram #true\|#false` O (a firmware build option) | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
 | `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
-| `uart-bus`/`spi-bus`/`i2c-bus` | name (`<X>-BUS` by convention, "One namespace per board" below), `peripheral=` R (the chip's peripheral instance; on an `spi-bus` `"none"` means plain pins the firmware bit-bangs, driver buses only), the pins: `uart-bus` `tx= rx=` (each O, at least one), `spi-bus` `sck= miso= mosi=` R, `i2c-bus` `scl= sda=` R | `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O; an `spi-bus` takes none | only buses that the board wiring dedicates to something; "Buses" and "I2C bus settings" below |
+| `uart-bus`/`spi-bus`/`i2c-bus` | name (`<X>-BUS` by convention, "One namespace per board" below), `peripheral=` R (the chip's peripheral instance; on an `spi-bus` `"none"` means plain pins the firmware bit-bangs, driver buses only), the pins: `uart-bus` `tx= rx=` (each O, at least one), `spi-bus` `sck= miso= mosi=` R, `i2c-bus` `scl= sda=` R | `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`), `idle` O (`"pull-up"`\|`"driven"`, `driven` with `mode "single-wire"` only); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O; an `spi-bus` takes none | only buses that the board wiring dedicates to something; "Buses" and "I2C bus settings" below |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
 | `driver` (in `stepper`) | `"tmc2209"`\|`"tmc5160"`\|`"socket"` | `uart-bus "<bus>" address=` O, `spi-bus "<bus>" cs=` O (`tmc5160`: required, with its chip select; `socket`: without `cs=`, the socket's SPI bus, its `comm-pin` being an SPI module's chip select), `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`; `address=` required on a `tmc2209`, refused on a `socket`; `idle="pull-up"`\|`"driven"` O, `driven` on a `tmc2209` only), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); a soldered `tmc2209` on its own line is `comm-pin "<pin>" address=<0..3>` (see "Socketed drivers"); more kinds are added as boards need them |
 | `heater`, `pwm-output` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `pwm-output` only: `pwm="TIMx_CHy"` (RP2040: `pwm="PWM<s>_<A\|B>"`) O, `pwm-hz=` O | | PWM-capable switched power output; a `pwm-output` is generic (a fan or a light is a printer-config role placed on one; the old keyword `fan` is an error); "Hardware PWM" below |
@@ -350,6 +350,15 @@ firmware) reads the file in `build.rs` and generates the following:
      one goes out; that the receiver reads the pin while it is an input
      is UNVERIFIED (hwtest 443) (Sovol SV06 ACE toolhead: `tx="PB10"`;
      [tmc2209.md](tmc2209.md) "Single wire on the STM32F103").
+     A single-wire bus may say `idle "driven"`: the line is driven high
+     by the MCU between datagrams and released only for a read's reply,
+     for a board whose line the MCU pull-up cannot hold high (the SV06
+     ACE toolhead, where a pull-down on the line is assumed, UNVERIFIED).
+     `idle "pull-up"` is the default. The firmware builds `driven` for
+     the STM32F103 only (the STM32G0 and the RP2040 refuse it; a
+     single-wire-resistor bus refuses it in the board file, its TX idling
+     high already), and it changes the board hash (the default leaves it
+     as it was).
 
    The host takes `sense-ohm` from the board file.
 6. **A resource table** (`static RESOURCES: [Resource; N]`) of resource index, kind,
@@ -508,7 +517,9 @@ is driven high by the MCU from boot and released only for a read's reply,
 for a board whose lines the MCU pull-up cannot hold high (the Sovol SV06
 ACE main board, where a pull-down on each line is assumed, UNVERIFIED). `driven` is accepted on a soldered
 `tmc2209`'s line only (a socket's line stays a pull-up line), the firmware
-builds it for the STM32F4 only (the H7 and the F103 refuse it), and it
+builds it for the STM32F4 only (the H7 and the F103 lines refuse it; a
+single-wire `uart-bus` has its own `idle`, "How the firmware build uses
+it" above), and it
 changes the board hash (the default leaves it as it was)
 ([tmc2209.md](tmc2209.md) "Socket lines", the STM32F4 lines).
 `comm-pin` is a claimed MCU pin (`MOTOR0.comm` in references). The

@@ -124,6 +124,10 @@ pub struct DriverBus {
     pub periph: String,
     /// How the pins are wired.
     pub wiring: BusWiring,
+    /// The board drives the line high between datagrams (`idle "driven"`
+    /// on a single-wire bus): `driver_bus.rs` `F1HalfDuplex`, STM32F103
+    /// only.
+    pub driven: bool,
 }
 
 /// Driver bus wiring.
@@ -1939,7 +1943,7 @@ fn driver_uart_bus(board: &kiseki_board::Board, name: &str) -> Result<DriverBus,
         .iter()
         .find(|b| b.name == name)
         .ok_or_else(|| format!("no uart-bus `{name}`"))?;
-    let BusKind::Uart { pins, mode } = &bus.kind else {
+    let BusKind::Uart { pins, mode, idle } = &bus.kind else {
         return Err(format!("bus `{name}` is not a uart-bus"));
     };
     let wiring = match (mode, &pins.tx, &pins.rx) {
@@ -1973,6 +1977,7 @@ fn driver_uart_bus(board: &kiseki_board::Board, name: &str) -> Result<DriverBus,
         name: name.to_string(),
         periph: pins.periph.clone(),
         wiring,
+        driven: *idle == kiseki_board::model::LineIdle::Driven,
     })
 }
 
@@ -2893,6 +2898,11 @@ pub fn driver_table(
             (Route::Uart, Family::H7 | Family::F4) => {
                 Some("a UART driver bus is built for the STM32G0 and the STM32F103 only so far")
             }
+            // Driven idle: the F103's pin switching (`driver_bus.rs`,
+            // `F1HalfDuplex`); the G0 leaves the pin to the USART.
+            (Route::Uart, Family::G0) if res.driver_bus.as_ref().is_some_and(|b| b.driven) => Some(
+                "a UART driver bus driven between datagrams (`idle \"driven\"`) is built for the STM32F103 only",
+            ),
             // The F103: the single wire on a USART's own TX pin
             // (`driver_bus.rs`, `F1HalfDuplex`).
             (Route::Uart, Family::F1)
@@ -3670,7 +3680,10 @@ pub fn render(r: &Resources) -> String {
                     format!("$p.{}, $p.{rx}, $p.{tx}", b.periph),
                 ),
                 BusWiring::HalfDuplexTx(pin) => (
-                    format!("half duplex on {pin} (TX)"),
+                    format!(
+                        "half duplex on {pin} (TX){}",
+                        if b.driven { ", driven at idle" } else { "" }
+                    ),
                     format!("$p.{}, $p.{pin}", b.periph),
                 ),
                 BusWiring::HalfDuplexRx(pin) => (
@@ -5772,6 +5785,7 @@ mod tests {
                 tx: "PB9".into(),
                 rx: "PB5".into(),
             },
+            driven: false,
         });
         for pin in ["PB9", "PB5"] {
             let e = test_pwm_outputs(&d, &mut nb.clone(), pin, &[]).unwrap_err();
@@ -5985,6 +5999,7 @@ mod tests {
                     tx: "PC10".into(),
                     rx: "PC11".into(),
                 },
+                driven: false,
             })
         );
         let addrs: Vec<_> = r.motors.iter().map(|m| m.driver_address).collect();
@@ -7365,6 +7380,24 @@ mod tests {
         let bus = r.driver_bus.as_ref().unwrap();
         assert_eq!(bus.periph, "USART3");
         assert_eq!(bus.wiring, BusWiring::HalfDuplexTx("PB10".into()));
+        // Its line is driven between datagrams (board `idle "driven"`);
+        // the STM32G0 refuses that.
+        assert!(bus.driven);
+        let rendered = render(&r);
+        assert!(
+            rendered
+                .contains("\"TMC-E-UART-BUS on USART3 half duplex on PB10 (TX), driven at idle\""),
+            "{rendered}"
+        );
+        let e = table(&b, &[], None, "", G0).unwrap_err();
+        assert!(e.contains("built for the STM32F103 only"), "{e}");
+        let plain = board_edited(
+            "sovol-sv06-ace-toolhead",
+            "sv06-th-bus-pull-up",
+            &[("    idle \"driven\"\n", "")],
+        );
+        let r_up = table(&plain, &[], None, "", F1).unwrap();
+        assert!(!r_up.driver_bus.as_ref().unwrap().driven);
         let s = render(&r);
         assert!(
             s.contains("macro_rules! driver_uart { ($p:ident) => { ($p.USART3, $p.PB10) }; }"),

@@ -1284,6 +1284,62 @@ fn comm_pin_idle_driven() {
     assert_eq!(lines, vec![LineIdle::Driven; 4]);
 }
 
+/// `uart-bus ... { idle .. }`: the default pull-up, `driven` on a
+/// single-wire bus (in the hash only when driven), refused on a
+/// single-wire-resistor bus and for an unknown value.
+#[test]
+fn uart_bus_idle_driven() {
+    let uart = "uart-bus \"TMC\" peripheral=\"USART4\" tx=\"PC10\" rx=\"PC11\"";
+    let single = "uart-bus \"TMC\" peripheral=\"USART4\" tx=\"PC10\"";
+    let bus = |line: &str, body: &str| MINI.replace(uart, &format!("{line} {{ {body} }}"));
+    let idle = |b: &Board| match &b.buses[0].kind {
+        BusKind::Uart { idle, .. } => *idle,
+        k => panic!("{k:?}"),
+    };
+    let plain = load_text(&bus(single, "mode \"single-wire\";")).unwrap();
+    let up = load_text(&bus(single, "mode \"single-wire\"; idle \"pull-up\";")).unwrap();
+    let driven = load_text(&bus(single, "mode \"single-wire\"; idle \"driven\";")).unwrap();
+    assert_eq!(idle(&plain), LineIdle::PullUp);
+    assert_eq!(idle(&up), LineIdle::PullUp);
+    assert_eq!(idle(&driven), LineIdle::Driven);
+    assert_eq!(plain.hash(), up.hash());
+    assert_ne!(plain.hash(), driven.hash());
+    assert!(!serde_json::to_string(&plain).unwrap().contains("idle"));
+    for (body, line, msg) in [
+        (
+            "mode \"single-wire-resistor\"; idle \"driven\";",
+            uart,
+            "is for a `mode \"single-wire\"` bus",
+        ),
+        (
+            "idle \"driven\";",
+            single,
+            "is for a `mode \"single-wire\"` bus",
+        ),
+        ("mode \"single-wire\"; idle \"high\";", single, "high"),
+    ] {
+        let e = errors(&bus(line, body));
+        assert!(has(&e, msg), "{body}: {e:?}");
+    }
+    // A single-wire-resistor bus may say the default.
+    let r = load_text(&bus(
+        uart,
+        "mode \"single-wire-resistor\"; idle \"pull-up\";",
+    ))
+    .unwrap();
+    assert_eq!(idle(&r), LineIdle::PullUp);
+    // The SV06 ACE toolhead's extruder bus is driven.
+    let th = Board::load(boards_dir().join("sovol-sv06-ace-toolhead.board.kdl")).unwrap();
+    assert!(matches!(
+        &th.buses[0].kind,
+        BusKind::Uart {
+            mode: Some(UartMode::SingleWire),
+            idle: LineIdle::Driven,
+            ..
+        }
+    ));
+}
+
 /// SPI drivers (ksk-fu66, ksk-4jik): a bit-banged spi-bus, a
 /// soldered TMC5160 with its chip select, a socket's SPI bus, and the
 /// refusals.
@@ -1417,7 +1473,7 @@ fn bus_peripheral_on_the_bus_line() {
     let b = load_text(&MINI.replace(uart, &format!("{uart} {{ mode \"single-wire\"; }}"))).unwrap();
     assert!(matches!(
         &b.buses[0].kind,
-        BusKind::Uart { pins, mode: Some(UartMode::SingleWire) } if pins.periph == "USART4"
+        BusKind::Uart { pins, mode: Some(UartMode::SingleWire), .. } if pins.periph == "USART4"
     ));
     // `peripheral=` is required on a uart-bus and an i2c-bus.
     let e = errors(&MINI.replace(uart, "uart-bus \"TMC\" tx=\"PC10\" rx=\"PC11\""));

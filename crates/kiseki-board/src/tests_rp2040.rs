@@ -204,7 +204,7 @@ fn skr_pico_board_facts() {
     // The drivers' UART: UART1 on GPIO8/GPIO9, TX through 1 kOhm.
     assert_eq!(b.buses.len(), 1);
     match &b.buses[0].kind {
-        BusKind::Uart { pins, mode } => {
+        BusKind::Uart { pins, mode, .. } => {
             assert_eq!(b.buses[0].name, "TMC-UART-BUS");
             assert_eq!(pins.periph, "UART1");
             assert_eq!(pins.tx.as_ref().unwrap().as_str(), "GPIO8");

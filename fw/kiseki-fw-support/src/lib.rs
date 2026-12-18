@@ -111,6 +111,7 @@ pub mod can_timing;
 #[cfg(feature = "build")]
 pub mod chip;
 pub mod clock;
+pub mod driven_uart;
 pub mod driver_route;
 pub mod dual_core;
 pub mod entropy;

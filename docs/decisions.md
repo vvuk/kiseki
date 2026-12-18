@@ -265,6 +265,10 @@ representative and machine configs, `PROTOCOL_VERSION`).
   read's reply, on that board only, as a board-file fact (`comm-pin ...
   idle="driven"`); no general driven idle, and no H7 or F103 path (user,
   2026-12-17). `docs/tmc2209.md`, the STM32F4 lines.
+- The same for the SV06 ACE toolhead's driver bus (owner, 2026-12-17):
+  its STM32F103 single-wire bus is driven high between datagrams as a
+  board-file fact (`uart-bus ... { idle "driven" }`). `docs/tmc2209.md`
+  "Single wire on the STM32F103".
 - Sensorless homing on Z is accepted like on X and Y (user, 2026-12-06).
   A driver change on a Z motor that fails after its first register write
   releases that motor and faults the machine, as any driver fault; a Z

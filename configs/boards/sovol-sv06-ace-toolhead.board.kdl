@@ -67,11 +67,17 @@ link "usb" {
 // The extruder: step PA8, dir PA9, enable PB11 active low [STOCK]. DIR polarity is a printer
 // fact. A soldered TMC2209 [STOCK] at address 3 on the single-wire line PB10, which is
 // USART3_TX without a remap ([DS] Table 5, p. 33), so the line is the USART's own half-duplex
-// TX (the image keeps it an input with pull-up between datagrams). The
-// sense resistor is not in [STOCK]: 0.110 ohm is UNVERIFIED (read the resistor).
+// TX. The sense resistor is not in [STOCK]: 0.110 ohm is UNVERIFIED (read the resistor).
 // UNVERIFIED: the driver answering (hardware test).
+// The line is `idle "driven"`: held high by the MCU between datagrams, released only for a
+// read's reply. The stock firmware runs PB10 so (driven high from configuration on, released
+// only while it waits for a reply, a start bit counted only after the line was seen high), and
+// with the line left to the MCU pull-up Kiseki's reads fail their echo (`BadEcho`) as on the
+// main board's lines, where the line falls when released. A pull-down on the line is assumed
+// from that: UNVERIFIED (not measured; hardware test 443 step 0 measures it with the board off).
 uart-bus "TMC-E-UART-BUS" peripheral="USART3" tx="PB10" {
     mode "single-wire"
+    idle "driven"
 }
 
 stepper "E" connector="extruder motor" {

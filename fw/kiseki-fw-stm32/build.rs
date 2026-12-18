@@ -1942,8 +1942,9 @@ fn main() {
             let _ = writeln!(
                 rs,
                 "/// The driver bus USART's registers (its transmitter is enabled by\n/// `driver_bus::F1HalfDuplex`).\npub const DRIVER_UART_REGS: embassy_stm32::pac::usart::Usart = embassy_stm32::pac::{};\n\
-                 /// The driver bus pin as (port, pin), port A = 0.\npub const DRIVER_UART_PIN: (u8, u8) = ({port}, {n});",
-                b.periph
+                 /// The driver bus pin as (port, pin), port A = 0.\npub const DRIVER_UART_PIN: (u8, u8) = ({port}, {n});\n\
+                 /// The driver bus line is driven high between datagrams (board `idle \"driven\"`).\npub const DRIVER_UART_DRIVEN: bool = {};",
+                b.periph, b.driven
             );
         }
         println!("cargo::rustc-cfg=driver_uart");

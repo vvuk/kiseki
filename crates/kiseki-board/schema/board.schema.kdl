@@ -156,6 +156,7 @@ node "uart-bus" parent="" repeat="keyed" {
     prop "tx" type="pin" help="TX pin"
     prop "rx" type="pin" help="RX pin"
     value "mode" type="enum" enum="single-wire single-wire-resistor" help="single-wire: half duplex on one pin; single-wire-resistor: TX through a resistor, RX tapped directly"
+    value "idle" type="enum" enum="pull-up driven" default="pull-up" help="Between datagrams: left to the pull-up, or driven high by the MCU and released only for a read's reply (a board whose line the MCU pull-up cannot hold high; a single-wire bus only, STM32F103 firmware only)"
     example #"""
         uart-bus "TMC-UART-BUS" peripheral="USART4" tx="PC10" rx="PC11" {
             mode "single-wire-resistor"

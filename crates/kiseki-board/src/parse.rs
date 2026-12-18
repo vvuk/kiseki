@@ -623,7 +623,7 @@ fn link(ctx: &mut Ctx<'_>, node: &KdlNode, name: &str) -> Option<Link> {
 fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
     let want = &ty[..ty.len() - 4]; // "uart" / "spi" / "i2c"
     let (props, allowed): (&[&str], &str) = match want {
-        "uart" => (&["peripheral", "tx", "rx"], "mode"),
+        "uart" => (&["peripheral", "tx", "rx"], "mode, idle"),
         "spi" => (&["peripheral", "sck", "miso", "mosi"], ""),
         _ => (
             &["peripheral", "scl", "sda"],
@@ -672,6 +672,7 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
                     (Some(periph), Some(tx), Some(rx)) => Some(BusKind::Uart {
                         pins: UartPins { periph, tx, rx },
                         mode: None,
+                        idle: LineIdle::PullUp,
                     }),
                     _ => None,
                 }
@@ -698,6 +699,7 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
         }
     };
     let mut mode = Some(None);
+    let mut idle = Some((LineIdle::PullUp, None));
     let (mut speed_khz, mut internal_pull_ups) = (Some(None), Some(None));
     let mut seen = Vec::new();
     for c in children(node) {
@@ -726,6 +728,18 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
                     )
                 })
                 .map(Some);
+        } else if cn == "idle" && want == "uart" {
+            shape(ctx, c, 1, &[], false);
+            let at = c.name().span().offset();
+            idle = arg(ctx, c, 0, "the idle state")
+                .and_then(|e| {
+                    v_enum(
+                        ctx,
+                        e,
+                        &[("pull-up", LineIdle::PullUp), ("driven", LineIdle::Driven)],
+                    )
+                })
+                .map(|i| (i, Some(at)));
         } else if allowed.is_empty() {
             ctx.err(
                 c.name().span().offset(),
@@ -736,8 +750,23 @@ fn bus(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str, name: &str) -> Option<Bus> {
         }
     }
     let mut kind = kind?;
-    if let BusKind::Uart { mode: m, .. } = &mut kind {
+    if let BusKind::Uart {
+        mode: m, idle: i, ..
+    } = &mut kind
+    {
         *m = mode?;
+        let (state, at) = idle?;
+        if let (LineIdle::Driven, Some(at)) = (state, at)
+            && *m != Some(UartMode::SingleWire)
+        {
+            ctx.err_help(
+                at,
+                format!("uart-bus `{name}`: `idle \"driven\"` is for a `mode \"single-wire\"` bus"),
+                Some("a single-wire-resistor bus's TX already idles high; leave `idle` out"),
+            );
+            return None;
+        }
+        *i = state;
     }
     Some(Bus {
         name: name.to_string(),

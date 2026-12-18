@@ -247,6 +247,13 @@ pub enum BusKind {
         pins: UartPins,
         /// Wiring mode.
         mode: Option<UartMode>,
+        /// How the line is held between datagrams (`idle "driven"`, a
+        /// `"single-wire"` bus only): the default leaves it to the USART
+        /// and the pull-up; driven holds it high from the MCU and releases
+        /// it only for a read's reply, on a board whose line the MCU
+        /// pull-up cannot hold high. In the board hash only when driven.
+        #[serde(skip_serializing_if = "LineIdle::is_pull_up")]
+        idle: LineIdle,
     },
     /// `spi-bus "<n>" peripheral="<periph>" sck= miso= mosi=` (a hardware
     /// SPI) or `peripheral="none"` (plain GPIO pins, bit-banged by the
@@ -460,8 +467,8 @@ pub struct DriverSpi {
     pub cs: Option<Pin>,
 }
 
-/// How a driver's own line is held between transfers (`comm-pin "<pin>"
-/// idle=`).
+/// How a driver's line is held between transfers (`comm-pin "<pin>"
+/// idle=` on a driver's own line, `idle` on a single-wire `uart-bus`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum LineIdle {
     /// `idle="pull-up"` (the default): an input with the MCU pull-up.

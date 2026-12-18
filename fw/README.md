@@ -3425,8 +3425,8 @@ cargo fw build --board sovol-sv06-ace-toolhead
   board yet: F_SIZE, DEV_ID (hwtest 442).
 * **Size.** The printer config's toolhead image (USB, the extruder's
   driver bus, heater, thermistor, two fans, the probe input, logging
-  off): 95 980 bytes of flash (93.7 KiB of the 120 KiB behind the
-  bootloader) and 11 612 bytes of statics, of the 20 KiB of SRAM.
+  off): 97 472 bytes of flash (95.2 KiB of the 120 KiB behind the
+  bootloader) and 11 692 bytes of statics, of the 20 KiB of SRAM.
 * **USB link.** The F103 USB device on PA12/PA11 ("USB link (ksk-pirk)"
   above): 48 MHz from the 72 MHz PLL / 1.5, the 10 ms SE0 at start for a
   fixed D+ pull-up, so a reset, a watchdog reset or a power cycle each
@@ -3454,17 +3454,24 @@ cargo fw build --board sovol-sv06-ace-toolhead
   PB10, USART3_TX without a remap: a single-wire UART bus
   (`uart-bus ... mode "single-wire"`), run by the USART in half-duplex
   mode (`src/driver_bus.rs`, `F1HalfDuplex`), not a socket line (the F1
-  line needs PA12 as TIM1_ETR). RM0008 wants the pin released when the
-  USART does not send, and an F1 output has no pull-up, so the pin is an
-  input with pull-up between datagrams and alternate-function push-pull
-  only while one goes out. The driver task does not yield between
+  line needs PA12 as TIM1_ETR). The line reads low when nothing drives
+  it (a pull-down is assumed, UNVERIFIED), so the board file says
+  `idle "driven"`: the pin is a push-pull output, high, between
+  datagrams, alternate-function push-pull while one goes out, and a
+  floating input only for a read's reply, with the USART's receiver off
+  over the release and on again on the fallen line, so the first start
+  bit it takes follows the module's own high; after the read the line is
+  driven again (`docs/tmc2209.md` "Single wire on the STM32F103",
+  "Driven bus"). Without `idle` the pin is an input with pull-up between
+  datagrams. The driver task does not yield between
   queueing a datagram and the release: thread mode polls the
   transmission until it is complete (TC), with interrupts enabled, so
   only interrupts delay the release (a motion tick, at most 87.5 us;
   the driver's reply comes 69 us after our stop bit at the reset
   SENDDELAY, 208 us at the 2 the host writes first; figures in
   `docs/tmc2209.md` "Single wire on the STM32F103"). The USART's
-  receiver reads the pin throughout (UNVERIFIED, hwtest 443), so
+  receiver reads the pin while it is an input or the USART's
+  (UNVERIFIED, hwtest 443), so
   the datagram's own bytes come back as the echo. The single wire on the
   F103 is built on the default TX pins of USART1 (PA9), USART2 (PA2) and
   USART3 (PB10) only (`kiseki_fw_support::tables::stm32f103_usart_tx`);
