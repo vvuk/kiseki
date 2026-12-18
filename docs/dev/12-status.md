@@ -212,7 +212,7 @@ Image sizes and their budgets are in "Size" in
 | extension hosts, streams and motion stages for plugins | `docs/proposals/plugin-interface-proposal.md`, `docs/proposals/plugin-proposal-phase-correction.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
-| an RP2040 main board (BTT SKR Pico V1.0; the `burst` step output with the motion tick on core 1 is built): a PIO step output (designed, being built: one state machine per motor fed run words) | `docs/proposals/rp2040-motion-proposal.md`, `docs/proposals/rp2040-pio-step-redesign.md` |
+| an RP2040 main board (BTT SKR Pico V1.0; the `burst` step output with the motion tick on core 1 is built): a PIO step output (one state machine per motor fed run words: its first slice is built into the bench image only and measured on the bare board, not on a printer; stops, faults, cost model, mirrors and the simulator are designed, not built) | `docs/proposals/rp2040-motion-proposal.md`, `docs/proposals/rp2040-pio-step-redesign.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 

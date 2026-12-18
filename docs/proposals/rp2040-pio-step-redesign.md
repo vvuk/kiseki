@@ -29,6 +29,7 @@ enough to build.
 11. Where this disagrees with older design text
 12. Open points
 13. Decisions
+14. As built (D1)
 
 ## 1. What it is and is not
 
@@ -611,6 +612,17 @@ the fill figure and the flat slope. The estimate is a whole tick of 28 to
 - no tick exceeds 87.5 us, and positions are bit-exact;
 - no TXSTALL, TXOVER or lock-out in the idle minutes.
 
+D2 also has to settle two things D1 leaves open (section 14):
+
+- **Zero-step samples of a running stream** are filled only to the newest
+  window's start, about 90 us of margin before a stall against about
+  190 us for an idle motor. Filling to the window's end needs the
+  stream's next sample time per motor.
+- **The two-sample tick.** With two samples for every motor the tick body
+  is about 92 to 96 us, above the 87.5 us guard. The cost model has to
+  cover that tick for every motor, evaluation included, or catch-up has
+  to be limited so that it fits the guard.
+
 Any other result stops the work after D1 with a report. Each slice has an
 issue, a step of stage (c) in the plan: K-1076 (D1), K-1077 (D2) and
 K-1078 (D3). K-963 holds the stage and the decisions. The cost model
@@ -647,8 +659,8 @@ pointer to this document:
 
 ## 12. Open points
 
-1. OPEN: the fill cost on the RP2040 (`Filler::entry` and the encoder);
-   D1 measures it. The G0's figure is the upper anchor.
+1. CLOSED: the fill cost on the RP2040 (`Filler::entry` and the
+   encoder) is measured: 2.85 to 3.6 us per moving motor (section 14).
 2. OPEN: the arm offset `c0` and the halt bracket's width under core 0's
    bus traffic; the interpreter assumes a fixed offset, the D2 analyser
    test measures it.
@@ -679,3 +691,196 @@ Taken by the user on 2026-12-17, after reading the design.
    reference until D2 lands.
 6. **Mirrors:** PIO1 copy state machines on GPIO0, GPIO1 and GPIO29 keep
    the analyser mirror pins in a precise-pio image.
+
+## 14. As built (D1)
+
+Slice D1 is built: `kiseki_fw_support::pio_run` (program, word format,
+encoder, host tests on a PIO interpreter) and `kiseki-fw-rp`'s
+`pio_step.rs` (registers only). The option is accepted by the config
+and refused by `kiseki-fwbuild` and by the firmware build script for any
+image that is not `bench-stream` (so also `motors-only`, ENABLE never
+driven, no driver traffic). Test config
+`fw/test-configs/skr-pico-precise-pio-bench.kdl` (limit 25). An earlier
+build has been measured on the bare board without an analyser (below), so
+nothing is known about the pins' waveform.
+
+**Program and words** as 6.2 and 6.3, at offset 0 of PIO0, one machine
+per motor (motors 0 to 3 on SM0 to SM3). The interpreter runs the
+program's words and confirms the cycle table of 6.3 (DIR at `W + 3`,
+first edge at `W + S + 10`, period `I + 67`, high 64, a run without steps
+`W + 6`). A step lands at `r1 + i P` with `P` the rounded period: at most
+half a cycle per step plus half a cycle for `r1`, so 12.5 cycles
+(100 ns) at the 25th step, as 6.4 says. No division anywhere on the
+path: the Q.16 interval and fraction of `Filler::entry` are converted
+with one multiply each, and a motor slower than 1/256 step per tick gets
+its first crossing from a 16-step shift and subtract (the same value as
+the 64-bit division it replaces).
+
+**The tick's time.** fw-core decides which samples are due against the
+tick's scheduled time on the SysTick grid (`tick_grid`, anchored on the
+first trigger as on the STM32), not against the timer read after the
+intake. Each tick moves that time by exactly one period and each
+evaluated sample moves its motor's next sample by one period, so a tick
+evaluates at most one sample per motor. Two (fw-core's catch-up limit)
+come only after a lost trigger, which needs a body longer than a period,
+or for a stream that arrived less than about the lead (200 us) before its
+start. The tick's start, the horizons below and the arm use the same
+time.
+
+**Fill horizons.** A motor with a stream running or queued (fw-core's
+`motor_busy`) is filled with runs without steps up to the newest
+window's start (the scheduled time plus the lead): its next window may
+start anywhere after it, because a stream's start time is the host's and
+is not on the tick grid. A motor with no stream is filled one period
+further, to the newest window's end: its next stream reaches fw-core
+through a later tick's intake, so a window before that end could only be
+one whose stream arrived with less than the lead plus a period (300 us)
+to spare; its first steps would then come up to a period late (counted,
+positions exact). A moving motor's machine holds its own windows to
+their ends. So after a tick the machines hold work until at least the
+newest window's start less 10 us for a busy motor without steps there,
+until 290 us after the tick's scheduled time for an idle motor, and
+until the end of the newest window it was given for a moving one. A
+tick whose writes come more than about 90 us late (190 us for an idle
+motor) can let a machine stall; the re-anchor below takes it up. A motor
+whose running stream has a sample without steps (Z, the extruder, the
+slow ends of moves) is busy, so it is filled only to the window's start
+and has about 90 us of margin.
+
+**Choices beyond 6.4:**
+
+- `S` takes as much of the gap from the cursor as fits (16 383 cycles),
+  `W` the rest, so P is pulled early in its run; on a direction change
+  `W` covers the DIR hold and `S` at least the DIR setup. A gap above
+  `W` and `S` together (393 us) is spent first in runs without steps.
+- **Tail runs.** A run ends 64 cycles after its last edge. When the rest
+  of its window is at least 10 us, a run without steps follows to the
+  window's end, so the next tick's words come before the machine needs
+  them. Every run without steps ends 10 cycles before its target, so a
+  step due exactly at a window's start (a backward step from a whole
+  position) keeps its cycle. A sample takes two or three words. At a
+  tick's writes a FIFO holds the current window's last word, the next
+  window's three and this tick's three: 7 of 8. A tick that evaluates two
+  samples for a motor fills it: 8 of 8 is within the rule, the room
+  check keeps it there, and nothing is lost when it does.
+- **Two paths.** The common sample (same direction, 1 to 31 steps, the
+  period within the rules, the first step within `S` of the cursor and
+  not held back by a rule, room for three words) takes a straight path
+  out of line, the rest the general one. Both write the same words for
+  every sample the straight path takes (host-tested against each other on
+  random samples and on whole runs). The rules are compile-time constants
+  of the cycles per device tick.
+- **No room:** a sample whose R and P do not both fit is not written and
+  its steps are counted `lost` (the cursor stays). There is no software
+  queue.
+- **Stall and re-anchor:** a cursor at or before the present cycle (from
+  the device tick, 1 us resolution, read right before the encoder) means
+  the machine may wait at `pull`. The encoder moves its cursor to the
+  present cycle plus 94 cycles, the middle of the window in which the
+  store restarts the machine, and counts it (`rearms`). The restarted
+  timeline is right to about 0.6 us. The pulse rules do not depend on
+  that: the least period and the DIR hold are counted from the machine's
+  pull of the next R, which comes no earlier than the end of its last
+  run, and only runs the machine plays use them up. A re-anchor leaves
+  them as they are, so no sequence of stalls and re-anchors brings a
+  period, a STEP low time or a DIR hold below the rules (host-tested with
+  close re-anchors and a varying store delay). A restarted motor's first
+  step can come up to one least period (1.5 us) later than the rule
+  alone needs. No step is lost. TXSTALL and TXOVER are read and counted
+  each tick. No fault is raised: D2's re-anchor (from SysTick) and its
+  accounting replace this. The lock-out of section 9's D1 row is not
+  built.
+- **Halt** (fw-core's `discard_steps`, on a lock-out or `Shutdown`): one
+  CTRL write disables the machines, `jmp 0 side 0` is executed on each
+  (STEP low), FJOIN_TX is toggled (FIFOs emptied), the machines are
+  restarted and the next tick arms again. A halt inside the high phase
+  cuts that pulse short of 512 ns. The steps that were queued are
+  neither played nor counted, so positions are exact only for runs
+  without a halt. STEP and DIR stay on PIO0 for the life of the image:
+  core 0 moves them there at boot, and nothing moves them back.
+- **Ordinary stops and host loss** play out (at most about 300 us); then
+  the machines go on with runs without steps. A guard trip stops the
+  tick; the FIFOs drain and every machine stalls with STEP low.
+- **Forces** are not changed (D2): the recoverable force's SIO writes do
+  not reach the PIO pins (the drain bounds them, and ENABLE is never
+  active in a bench image); the terminal force's OUTOVER covers STEP. The
+  panic path's second force is not brought over, so every image but the
+  bench one is unchanged.
+- The arm offset is an estimate of 6 cycles (open point 2).
+- `late` counts every step of a run whose last step is late.
+- A printer config may name `precise-pio`; the simulator runs it as
+  `burst`, and `cargo fw` refuses its build (D3 replaces the simulator's
+  mapping).
+
+**Counters on the `StepDma` page** (its fields, D1's meanings):
+`steps` written, `moved` by a rule, `late`, `dir_changes`, `lost`,
+`dropped` = TXOVER flags, `ahead_max` = most words one FIFO held after a
+tick's writes (an upper bound; 8 after a two-sample tick), `gate_trips`
+= halts, `rearms` = restarted stalls, `desyncs` = TXSTALL flags. `fill`
+is the output's own work per tick: the tick's start (grid, flags,
+levels), every sample's hand-over, encode and FIFO writes, and the end's
+fills, timed with core 1's SysTick. The busy mask the end needs is
+computed outside it (about 10 cycles per moving motor, 25 per idle one).
+
+**Cycles counted from the linked bench image** (Cortex-M0+ table,
+datasheet 2.4.3; loads and stores 2 cycles, peripheral wait states not
+added; not measured):
+
+| part | cycles | us |
+|---|---|---|
+| one sample, straight path (`push`: chord, `Filler::entry`, conversion, encoder, R and P), no tail / a tail run | 451 / 464 | 3.6 / 3.7 |
+| of which the hand-over before the encoder (chord, entry, placement, timing) | 248 | 2.0 |
+| a change of speed adds `recip_change`: the reciprocal kept / one Newton step / reseeded | 149 / 165 / 170 | 1.2 / 1.3 / 1.4 |
+| a motor below 1/256 step per tick: the first crossing (`first_slow`, no helper call) | 221 | 1.8 |
+| a reversal: the general path (after the straight path refuses, about 45), with a tail | 364 | 2.9 |
+| tick start, armed, no flags (grid included) | 175 | 1.4 |
+| tick end, four motors with streams, past their horizon | 276 | 2.2 |
+| tick end, four idle motors (one fill word each) | 388 | 3.1 |
+
+**What a tick costs, counted.** At 4 x 16 (and at 4 x 25: nothing
+depends on the step count up to 31) the output's own work is 175 + 4 x
+451 to 464 + 276, about 2 270 cycles or 18 us, and 23 us when every motor
+accelerates.
+
+**The longest tick, by construction.** A tick evaluates at most one
+sample per motor, or two after a lost trigger or for a late stream (above).
+A motor gets at most 8 words per tick (the FIFO room), so the general
+path writes at most four runs for it. A sample of up to 31 steps, one
+run, costs at most about 910 cycles (the hand-over 248, the slow motor's
+first crossing 221 and the reciprocal's slow branch, the straight path's
+refusal, the general path with a reversal and a tail). A further run or
+a run without steps before a gap of more than 393 us adds about 150
+cycles, within the eight words; the horizons above leave no such gap in
+normal operation. The output's own work in a tick is therefore at most
+about 4 x 910 + 175 + 388 = 4 200 cycles (34 us), and about 7 800 cycles
+(63 us) in a tick with two samples for every motor, which only a lost
+trigger (a tick that already overran) or a late stream brings.
+With fw-core's evaluation of eight samples (about 20 to 24 us) and the
+tail (7 us) such a tick body is about 92 to 96 us, above the overrun
+guard's 87.5 us. In a bench image a guard trip locks out: the tick stops
+and every machine drains and stalls with STEP low, which is safe. D2's
+cost model has to bound this tick.
+
+**Measured on the bare board** (four motors, limit 25, `ks-device
+tick-bench`, against `burst` from the same tree):
+
+| quantity | precise-pio | `burst` |
+|---|---|---|
+| whole tick, median of the running means, 4 motors | 36 to 37 us at every N | 38 us at N = 16, 46 us at N = 25 |
+| whole tick, highest running mean | 43 us (37 us at N = 1) | the same as its median |
+| longest tick, 4 motors, steady | 48 to 50 us at every N | 45 us at N = 16, 52 us at N = 25 |
+| idle tick, typical | 14 us | 8 us |
+| hand-over per moving motor (median) | 2.85 to 3.6 us | |
+
+No tick was above 60 us in 200 runs; the longest was 59 us, on reversing
+moves. Positions were bit-exact in every run, with no stall, no TXOVER, no
+lost step and no halt.
+
+Open: in steady runs from N = 2, one running-mean snapshot in five reads
+about 6 us above the median at four motors (about 1.7 us per moving
+motor). It does not appear at N = 1 or on reversing moves, and the cause
+is unknown. Two other observations are open. The device dropped up to 76
+replies and reports over a session, against 0 to 19 with `burst`. On
+reversing moves the count of steps moved by a pulse rule was twice, per
+N, what the build without the straight path and the grid showed.
+
