@@ -15,6 +15,7 @@ kiseki-api.workspace = true
 kiseki-time.workspace = true
 kiseki-httpd.workspace = true
 kiseki-term.workspace = true
+kiseki-kdl.workspace = true
 # The session's client (Conn, the transports, the object mirror), as
 # ks-tui uses it (proposal U6).
 kiseki-cli = { path = "../kiseki-cli" }

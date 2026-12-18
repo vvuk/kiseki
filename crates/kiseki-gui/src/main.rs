@@ -8,15 +8,19 @@
 //! ks-gui [--socket SOCK] [--fb DEVICE] [--touch DEVICE|auto|none]
 //!        [--touch-swap-xy] [--touch-invert-x] [--touch-invert-y]
 //!        [--backlight DIR|auto|none] [--theme graphite|paper]
+//!        [--settings FILE] [--check-settings]
 //! ks-gui --preview ADDR [--size WxH] [--format rgb565|xrgb8888] ...
 //! ks-gui --fixture FILE ...
 //! ```
 //!
 //! Connects to `ks-printer` on its Unix socket and draws on the
-//! framebuffer (`/dev/fb0` unless `--fb`), or with `--preview` on a page
-//! served on loopback. `--fixture` draws a state document instead of a
-//! session (the stop still has its own connection to the socket).
-//! Exit codes: 0 ended, 1 failed, 64 usage.
+//! framebuffer (`/dev/fb0` unless `--fb` or the settings file names
+//! another), or with `--preview` on a page served on loopback.
+//! `--fixture` draws a state document instead of a session (the stop
+//! still has its own connection to the socket). The settings file
+//! (`gui.kdl`, [`kiseki_gui::settings`]) is read at start; its problems
+//! are warnings, never fatal; a flag given beats it. Exit codes: 0 ended,
+//! 1 failed (`--check-settings`: the file has problems), 64 usage.
 //!
 //! Threads: the screens' loop (this thread), the session, the touch
 //! thread with the stop's own connection, the touch device's reader,
@@ -33,18 +37,15 @@ use std::sync::Arc;
 
 use clap::Parser;
 use kiseki_gui::backend::Backend;
-use kiseki_gui::backlight::{self, Levels, Sysfs};
-use kiseki_gui::dim::{DimTimes, Dimmer, LightReport};
+use kiseki_gui::backlight;
 use kiseki_gui::frame::PixelFormat;
 use kiseki_gui::msg::{Link, SessionUi, UiMsg};
 use kiseki_gui::palette::Theme;
-use kiseki_gui::platform::{Gui, TouchIn};
+use kiseki_gui::platform::TouchIn;
 use kiseki_gui::session::{Requests, Session};
-use kiseki_gui::touch::{LightOut, TouchCore, Touches};
-use kiseki_gui::view::View;
-use kiseki_gui::{evdev_in, fbdev, model, preview, session, touch};
+use kiseki_gui::settings as st;
+use kiseki_gui::{evdev_in, fbdev, model, preview, session, start, touch};
 use kiseki_term::Message;
-use kiseki_tui::stop::StopLine;
 use slint::ComponentHandle as _;
 
 /// The command line.
@@ -62,34 +63,34 @@ struct Args {
     /// of following the daemon (for development and pictures).
     #[arg(long, value_name = "FILE")]
     fixture: Option<PathBuf>,
-    /// The framebuffer device.
-    #[arg(
-        long,
-        value_name = "DEVICE",
-        default_value = "/dev/fb0",
-        conflicts_with = "preview"
-    )]
-    fb: PathBuf,
+    /// The framebuffer device (default: the settings file's, else
+    /// /dev/fb0).
+    #[arg(long, value_name = "DEVICE", conflicts_with = "preview")]
+    fb: Option<PathBuf>,
     /// The touch screen: an input event device, `auto` (a device that
     /// says it is a touch screen, else one that is no touchpad; looked
-    /// for again while there is none) or `none`. The preview takes mouse
-    /// presses instead.
-    #[arg(long, value_name = "DEVICE", default_value = "auto")]
-    touch: String,
-    /// The touch panel's X is the display's Y (and the other way).
-    #[arg(long)]
-    touch_swap_xy: bool,
-    /// Mirror the touch panel's X on the display (after the swap).
-    #[arg(long)]
-    touch_invert_x: bool,
-    /// Mirror the touch panel's Y on the display (after the swap).
-    #[arg(long)]
-    touch_invert_y: bool,
+    /// for again while there is none) or `none` (default: the settings
+    /// file's, else auto). The preview takes mouse presses instead.
+    #[arg(long, value_name = "DEVICE")]
+    touch: Option<String>,
+    /// The touch panel's X is the display's Y (and the other way);
+    /// `--touch-swap-xy=false` turns off the settings file's.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    touch_swap_xy: Option<bool>,
+    /// Mirror the touch panel's X on the display (after the swap);
+    /// `=false` turns off the settings file's.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    touch_invert_x: Option<bool>,
+    /// Mirror the touch panel's Y on the display (after the swap);
+    /// `=false` turns off the settings file's.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    touch_invert_y: Option<bool>,
     /// The backlight: a directory in /sys/class/backlight, `auto` (the
-    /// only one there; none or several: no dimming) or `none`. A
-    /// backlight that cannot be written is not dimmed.
-    #[arg(long, value_name = "DIR", default_value = "auto")]
-    backlight: String,
+    /// only one there; none or several: no dimming) or `none` (default:
+    /// the settings file's, else auto). A backlight that cannot be
+    /// written is not dimmed.
+    #[arg(long, value_name = "DIR")]
+    backlight: Option<String>,
     /// Serve the screen on this loopback address instead (a page for a
     /// browser; mouse presses are touches), e.g. 127.0.0.1:8090.
     #[arg(long, value_name = "ADDR")]
@@ -101,9 +102,51 @@ struct Args {
     /// The preview's pixel format (as a display of that format draws).
     #[arg(long, value_enum, default_value = "xrgb8888", requires = "preview")]
     format: FormatArg,
-    /// The colour theme.
-    #[arg(long, value_enum, default_value = "graphite")]
-    theme: Theme,
+    /// The colour theme (default: the settings file's, else graphite).
+    #[arg(long, value_enum)]
+    theme: Option<Theme>,
+    /// The settings file (default $XDG_CONFIG_HOME/kiseki/gui.kdl, else
+    /// ~/.config/kiseki/gui.kdl).
+    #[arg(long, value_name = "FILE")]
+    settings: Option<PathBuf>,
+    /// Print the settings in force, where each comes from, and the
+    /// settings file's problems; exit 1 when it has any, else 0.
+    #[arg(long)]
+    check_settings: bool,
+}
+
+impl Args {
+    /// The flags that beat the settings file.
+    fn flags(&self) -> st::Flags {
+        st::Flags {
+            fb: self.fb.clone(),
+            backlight: self.backlight.clone(),
+            touch: self.touch.clone(),
+            swap_xy: self.touch_swap_xy,
+            invert_x: self.touch_invert_x,
+            invert_y: self.touch_invert_y,
+            theme: self.theme,
+        }
+    }
+}
+
+/// The settings file's path (named or the default) and whether it was
+/// named.
+fn settings_path(args: &Args) -> (Option<PathBuf>, bool) {
+    match &args.settings {
+        Some(p) => (Some(p.clone()), true),
+        None => (
+            st::default_path(
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .as_deref()
+                    .map(std::path::Path::new),
+                std::env::var_os("HOME")
+                    .as_deref()
+                    .map(std::path::Path::new),
+            ),
+            false,
+        ),
+    }
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -138,6 +181,44 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(code);
         }
     };
+    let (spath, named) = settings_path(&args);
+    let (file, diags) = match &spath {
+        Some(p) => st::load(p, named),
+        None => (st::Settings::default(), vec![]),
+    };
+    let set = file.with_flags(&args.flags());
+    if args.check_settings {
+        let mut out = std::io::stdout();
+        let _ = writeln!(
+            out,
+            "settings file: {}",
+            spath
+                .as_deref()
+                .map_or_else(|| "none (no HOME)".into(), |p| p.display().to_string())
+        );
+        for (k, v, from) in set.table() {
+            let _ = writeln!(
+                out,
+                "{k:<19} {:<40} {}",
+                kiseki_api::text::escape_controls(&v),
+                from.word()
+            );
+        }
+        for d in &diags {
+            let _ = writeln!(out, "problem: {}", st::line(d));
+        }
+        return if diags.is_empty() {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
+    // Never fatal: ks-gui, and so its stop, always starts (a device the
+    // file names that does not open: the default, see `start`).
+    for d in &diags {
+        say(Message::warning(format!("settings: {}", st::line(d))));
+    }
+    let problems: Vec<String> = diags.iter().map(st::line).collect();
     let doc = match &args.fixture {
         Some(f) => match model::read_doc(f) {
             Ok(d) => Some(d),
@@ -155,6 +236,7 @@ fn main() -> std::process::ExitCode {
         }
     };
     let clock = kiseki_time::Clock::real();
+    let mut problems = problems;
     let (backend, server): (Box<dyn Backend>, _) = match &args.preview {
         Some(_) => {
             let format = match args.format {
@@ -164,140 +246,91 @@ fn main() -> std::process::ExitCode {
             let (b, s) = preview::Preview::new(args.size.0, args.size.1, format);
             (Box::new(b), Some(s))
         }
-        None => match fbdev::Fbdev::open(&args.fb) {
-            Ok(b) => {
-                let i = b.info();
-                if i.visible_assumed {
-                    say(Message::warning(format!(
-                        "{}: sysfs names no visible size; drawing at the virtual size {}x{} \
+        None => {
+            match start::framebuffer(&set, |p| fbdev::Fbdev::open(p).map_err(|e| e.to_string())) {
+                Ok((b, dev, problem)) => {
+                    if let Some(p) = problem {
+                        say(Message::warning(format!("settings: {p}")));
+                        problems.push(p);
+                    }
+                    let i = b.info();
+                    if i.visible_assumed {
+                        say(Message::warning(format!(
+                            "{}: sysfs names no visible size; drawing at the virtual size {}x{} \
                          (too tall on a double-buffered display)",
-                        args.fb.display(),
-                        i.width,
-                        i.height
-                    )));
+                            dev.display(),
+                            i.width,
+                            i.height
+                        )));
+                    }
+                    (Box::new(b), None)
                 }
-                (Box::new(b), None)
+                Err(e) => {
+                    return fail(
+                        Message::error(e)
+                            .help("on a computer without a framebuffer: --preview 127.0.0.1:8090"),
+                    );
+                }
             }
-            Err(e) => {
-                return fail(
-                    Message::error(e.to_string())
-                        .help("on a computer without a framebuffer: --preview 127.0.0.1:8090"),
-                );
-            }
-        },
+        }
     };
+    let preview = args.preview.is_some();
+    // The backlight and the touch device: nothing here keeps ks-gui from
+    // starting (without a backlight it can write, the screen is not
+    // dimmed and every touch acts).
+    let (light, light_problem, warnings) =
+        start::backlight(&set, preview, std::path::Path::new(backlight::SYSFS));
+    for w in warnings {
+        say(Message::warning(w));
+    }
+    let light_from_file = set.source("display.backlight") == st::From::File;
     let size = backend.size();
-    let mut gui = match Gui::new(clock.clone(), backend, args.theme) {
-        Ok(g) => g,
-        Err(e) => return fail(Message::error(e)),
-    };
-    let inbox = gui.inbox();
-    let touches = Touches::new(&clock);
+    let (touch_src, touch_problem) = start::touch_source(&set, preview, |p| {
+        evdev_in::open(p, size, set.touch.orientation).map(|_| ())
+    });
+    for p in [light_problem, touch_problem].into_iter().flatten() {
+        say(Message::warning(format!("settings: {p}")));
+        problems.push(p);
+    }
     let requests = Requests::new(&clock);
     if doc.is_some() {
         say(Message::warning(
             "--fixture draws a fixture, but the stop is live: two taps halt the printer on the socket",
         ));
     }
-    // The screens first: they hand the stop's place to the touch thread
-    // now, before any touch can reach it.
-    gui.set_shell(Box::new(View::new(
-        gui.app(),
-        &clock,
-        doc.is_none().then(|| requests.clone()),
-        Some(touches.clone()),
-    )));
-
-    // The backlight (none with the preview unless named). Nothing here
-    // keeps ks-gui from starting: without a backlight it can write, the
-    // screen is not dimmed and every touch acts.
-    let light_dir = match args.backlight.as_str() {
-        "none" => None,
-        "auto" if args.preview.is_some() => None,
-        "auto" => match Sysfs::find(std::path::Path::new(backlight::SYSFS)) {
-            backlight::Found::None => None,
-            backlight::Found::One(d) => Some(d),
-            backlight::Found::Several(names) => {
-                say(Message::warning(format!(
-                    "{} holds several backlights ({}); no dimming (--backlight DIR names one)",
-                    backlight::SYSFS,
-                    names.join(", ")
-                )));
-                None
-            }
+    let running = match start::launch(
+        start::Launch {
+            clock: clock.clone(),
+            backend,
+            set,
+            problems,
+            requests: doc.is_none().then(|| requests.clone()),
+            light,
+            light_from_file,
+            stop: touch::socket_connector(&clock, sock.clone()),
+            touch: touch_src,
+            preview,
         },
-        d => Some(PathBuf::from(d)),
-    };
-    let report = Arc::new(LightReport::default());
-    let light = match light_dir {
-        None => None,
-        Some(d) => match Sysfs::open(&d) {
-            Ok(dev) => match backlight::start(&clock, dev, Levels::default(), report.clone(), |m| {
-                say(Message::warning(format!("backlight: {m}")))
-            }) {
-                Ok(w) => Some(w),
-                Err(e) => {
-                    say(Message::warning(format!("backlight: {e}; no dimming")));
-                    None
-                }
-            },
-            Err(e) => {
-                say(Message::warning(format!("backlight: {e}; no dimming")));
-                None
-            }
-        },
-    };
-
-    // The touch thread and the stop's own connection.
-    let dimmer = light
-        .as_ref()
-        .map(|_| Dimmer::new(DimTimes::default(), clock.now()));
-    let core = TouchCore::new(
-        StopLine::new(touch::socket_connector(&clock, sock.clone()), clock.now()),
-        dimmer,
-    )
-    .with_light_report(report);
-    let dimmed = core.dimmed();
-    {
-        let (c, t, i) = (clock.clone(), touches.clone(), inbox.clone());
-        let l = light.clone();
-        if let Err(e) = clock.spawn_daemon("ks-gui-touch", move || {
-            touch::run(&c, core, &t, &i, l.as_ref().map(|w| w as &dyn LightOut));
-        }) {
-            return fail(Message::error(format!("touch thread: {e}")));
-        }
-    }
-
-    // The touch device (none with the preview unless named: the preview
-    // feeds touches itself).
-    let source = match args.touch.as_str() {
-        "none" => None,
-        "auto" if args.preview.is_some() => None,
-        "auto" => Some(evdev_in::Source::Auto),
-        d => Some(evdev_in::Source::Path(PathBuf::from(d))),
-    };
-    let orient = evdev_in::Orientation {
-        swap_xy: args.touch_swap_xy,
-        invert_x: args.touch_invert_x,
-        invert_y: args.touch_invert_y,
-    };
-    match source {
-        Some(src) => {
-            if let Err(e) = evdev_in::start(&clock, src, size, orient, touches.clone(), |n| match n
-            {
+        |clock, src, size, orient, touches| {
+            evdev_in::start(clock, src, size, orient, touches, |n| match n {
                 evdev_in::Note::Reading(what) => {
                     let _ = writeln!(kiseki_term::stderr(), "ks-gui: touch: reading {what}");
                 }
                 evdev_in::Note::Failed(why) => say(Message::warning(format!("touch: {why}"))),
-            }) {
-                return fail(Message::error(format!("touch reader: {e}")));
-            }
-        }
-        // No touch input at all: the screens say the stop cannot be
-        // tapped.
-        None if args.preview.is_none() => touches.device(false),
-        None => {}
-    }
+            })
+        },
+        |m| say(Message::warning(m)),
+    ) {
+        Ok(r) => r,
+        Err(e) => return fail(Message::error(e)),
+    };
+    let start::Running {
+        mut gui,
+        touches,
+        inbox,
+        dimmed,
+        ..
+    } = running;
 
     match &doc {
         Some(d) => {

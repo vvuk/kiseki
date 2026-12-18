@@ -195,6 +195,36 @@ impl Session {
         }
     }
 
+    /// The answer `v` to `req`: what it carries for the screens (the
+    /// macros, the events), then its outcome.
+    fn post_result(&self, req: &Request, v: serde_json::Value, token: u64) {
+        let parsed = match req {
+            Request::ListMacros => serde_json::from_value::<kiseki_api::MacrosResult>(v)
+                .map(|m| self.post(SessionUi::Macros(m.macros)))
+                .map_err(|e| e.to_string()),
+            Request::Events(_) => serde_json::from_value::<kiseki_api::LogResult>(v)
+                .map(|l| {
+                    self.post(SessionUi::Events {
+                        events: l.events,
+                        more: l.more,
+                    })
+                })
+                .map_err(|e| e.to_string()),
+            _ => Ok(()),
+        };
+        match parsed {
+            Ok(()) => self.post(SessionUi::Answered {
+                slot: req.slot(),
+                token,
+                ok: true,
+            }),
+            Err(e) => self.refuse(
+                &[(token, req.clone())],
+                &format!("an answer not understood: {e}"),
+            ),
+        }
+    }
+
     fn busy(&mut self, b: bool) {
         if self.busy != Some(b) {
             self.busy = Some(b);
@@ -415,11 +445,7 @@ impl Session {
             {
                 if let Some((token, req)) = pending.remove(&id) {
                     match r.into_result() {
-                        Ok(_) => self.post(SessionUi::Answered {
-                            slot: req.slot(),
-                            token,
-                            ok: true,
-                        }),
+                        Ok(v) => self.post_result(&req, v, token),
                         Err(e) => self.refuse(&[(token, req)], &e.to_string()),
                     }
                 } else if let Some(i) = subs.iter().position(|s| *s == id) {
@@ -471,7 +497,26 @@ pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
                 rule: rule.clone(),
             })
         });
+    let mut devices = Vec::new();
+    let (mut files, mut daemon, mut config) = (None, None, None);
+    for (id, o) in &model.objects {
+        match o {
+            Object::Device(d) => {
+                if let Some(n) = name(id, "devices.") {
+                    devices.push((n, d.board.clone(), d.link_failed.clone()));
+                }
+            }
+            Object::Files(f) => files = f.files.clone(),
+            Object::Daemon(d) => daemon = Some(d.version.clone()),
+            Object::Config(c) => config = Some((c.file.clone(), c.ok)),
+            _ => {}
+        }
+    }
     Extra {
+        files,
+        daemon,
+        config,
+        devices,
         limits,
         factors: model.factors().map(|f| (f.speed, f.flow)),
         part_fan,

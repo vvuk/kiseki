@@ -27,6 +27,16 @@ pub enum Topic {
     AllOff,
     /// Recover from a halt.
     Recover,
+    /// Print a file.
+    Print,
+    /// Delete a file.
+    Delete,
+    /// Reconnect the devices.
+    Reconnect,
+    /// Reload the config.
+    Reload,
+    /// Run a macro (only when the settings ask for it).
+    Macro,
 }
 
 impl Topic {
@@ -36,14 +46,28 @@ impl Topic {
             Topic::Cancel => "cancel",
             Topic::AllOff => "all-off",
             Topic::Recover => "recover",
+            Topic::Print => "print",
+            Topic::Delete => "delete",
+            Topic::Reconnect => "reconnect",
+            Topic::Reload => "reload",
+            Topic::Macro => "macro",
         }
     }
 
     /// The topic of a key.
     pub fn of(key: &str) -> Option<Topic> {
-        [Topic::Cancel, Topic::AllOff, Topic::Recover]
-            .into_iter()
-            .find(|t| t.key() == key)
+        [
+            Topic::Cancel,
+            Topic::AllOff,
+            Topic::Recover,
+            Topic::Print,
+            Topic::Delete,
+            Topic::Reconnect,
+            Topic::Reload,
+            Topic::Macro,
+        ]
+        .into_iter()
+        .find(|t| t.key() == key)
     }
 }
 

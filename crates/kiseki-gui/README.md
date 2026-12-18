@@ -28,6 +28,8 @@ ks-gui --socket SOCK --fb /dev/fb1 --touch /dev/input/event2 --backlight /sys/cl
 ks-gui --touch-swap-xy --touch-invert-x      # a panel turned against the display
 ks-gui --preview 127.0.0.1:8090 [--size 320x240] [--format rgb565]
 ks-gui --fixture FILE [--preview ...]        # a state document instead of the daemon
+ks-gui --settings FILE                       # another settings file
+ks-gui --check-settings                      # the settings in force and the file's problems
 ```
 
 It connects to `ks-printer` on its Unix socket (`$XDG_RUNTIME_DIR/kiseki.sock`
@@ -82,18 +84,38 @@ and Set, and the controls that send on a sheet, take no touch for half a
 second after it opens. Each control shows only what the daemon then
 reports, and a refusal is the amber line with the daemon's reason;
 controls the daemon would refuse are disabled with the reason above
-them. Presets and steps are fixed defaults until the settings file
-(proposal section 15.3). The screen dims after
+them. Files lists the daemon's G-code files by name and size; a tap
+chooses one, and Print and Delete ask first. A list scrolls under a
+finger: a touch that moves more than 10 px from where it went down, in
+any direction, drags and never taps. More has the macros (a tap runs
+one, or asks first when the settings say so; a macro that needs a
+parameter is run from the web interface or the console; none during a
+job), the machine (versions, the config file, the devices, Reconnect and
+Reload config, both asking; Reconnect always while halted),
+the last events and this display's version and settings problems.
+
+The settings file `$XDG_CONFIG_HOME/kiseki/gui.kdl` (or `--settings
+FILE`) sets the display and touch devices and axes, the backlight's
+brightness and dim and off times, the theme and accent, the screens on
+the rail, macro buttons on Home, the presets and steps, the bed heater
+and which actions ask; the commented example
+`docs/user/examples/gui.kdl` lists every key at its default. A bad key
+is a warning (on stderr and on More's `This display`), its default is
+used, and `ks-gui` still starts, with its stop: a device the file names
+that does not open is a warning too, and the default device is used.
+A flag given beats the file. Nothing
+in it can change the stop, and Recover always asks (proposal section
+9). The screen dims after
 2 minutes and goes off after 30, never while a job runs or a heater has
 a target, nor while the connection to the daemon is lost after it had
 answered; with it off the first touch only wakes it (proposal sections
-6.2, 8 and 15.2).
+6.2, 8, 15.2 and 15.4); the settings file changes these times.
 
 ## Layout of the crate
 
 | path | contents |
 |---|---|
-| `ui/` | the screens in Slint's language: `palette.slint` (colours), `components.slint` (our own components), `model.slint` (what the screens show), `home.slint`, `heat.slint`, `move.slint`, `pad.slint` (the number pad), `app.slint` (the window and its shells) |
+| `ui/` | the screens in Slint's language: `palette.slint` (colours), `components.slint` (our own components), `model.slint` (what the screens show), `home.slint`, `heat.slint`, `move.slint`, `pad.slint` (the number pad), `lists.slint` (a scrolled list), `files.slint`, `more.slint`, `app.slint` (the window and its shells) |
 | `src/platform.rs` | the Slint platform: one software-rendered window, time from `kiseki-time`, the loop |
 | `src/frame.rs` | the frame in RGB565 or XRGB8888 |
 | `src/backend.rs`, `src/fbdev.rs`, `src/preview.rs` | the back ends: memory (tests), framebuffer, preview |
@@ -103,11 +125,19 @@ answered; with it off the first touch only wakes it (proposal sections
 | `src/taps.rs`, `src/dim.rs` | the stop's two taps and the dimming, pure |
 | `src/evdev_in.rs`, `src/backlight.rs` | the touch device (`evdev`) and the backlight (sysfs) |
 | `src/msg.rs`, `src/view.rs` | what the threads tell the screens, applied on the loop's thread |
-| `src/palette.rs` | the web theme's palettes, Graphite and Paper |
+| `src/palette.rs` | the web theme's palettes, Graphite and Paper, and its accents |
+| `src/scroll.rs` | a list's scrolling and what is a tap, pure |
+| `src/settings.rs` | the settings file `gui.kdl`, read and checked |
+| `src/start.rs` | starting from the settings: the devices (the file's falling back to the defaults), the screens, the touch thread and reader |
 | `src/pad.rs`, `src/ask.rs` | the number pad's entry and limits, the questions' timing, pure |
 | `src/controls.rs` | why each control is disabled, from the state |
-| `src/defaults.rs` | presets and steps until the settings file |
+| `src/defaults.rs` | the settings' choices and their defaults |
 | `tests/home.rs`, `tests/screens.rs` | golden images (`KISEKI_UPDATE_SNAPSHOTS=1` rewrites them), redraw sizes |
 | `tests/stop.rs` | the stop never covered, at every size, screen, sheet and question; the touch thread's rectangle against the red drawn; the guard over the near-miss zone |
+| `tests/lists.rs` | Files and the macros through scripted touches: taps, drags and sideways swipes, a lift outside, a list changed under a finger, the questions' subjects and withdrawals, the lists' slots, Home's macro buttons, a long list's cost |
+| `tests/questions.rs` | every question's geometry at every size: a double tap lands on Keep, the answer where no control was |
+| `tests/fit.rs` | every question, its answer and Keep shown whole at every size |
+| `tests/startup.rs` | every settings key with a bad value: `ks-gui` starts, says so, and its stop works |
+| `tests/settings.rs` | the settings file: every key, bad values, the stop refused, the bounded read, fuzzing |
 | `tests/e2e.rs` | end to end against a simulated daemon, in virtual time |
 | `examples/measure.rs` | frame times |

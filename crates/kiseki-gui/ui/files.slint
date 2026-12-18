@@ -1,0 +1,268 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Files: the print files by name and size, scrolled by touch; a tap on
+// one chooses it, and its panel offers Print and Delete. Both ask
+// first: Keep takes the asking button's place, and the question with
+// its answer takes the line above the buttons, where only text was.
+// The question is about the file chosen and the list as it was: a list
+// that changes withdraws it (src/view.rs).
+
+import { Palette } from "palette.slint";
+import { Button, ButtonKind, Caption, Fit, Panel, QuestionRow, QuestionText, Value, WhyLine } from "components.slint";
+import { Ask, Busy, Chosen, Lists, Session, Why } from "model.slint";
+import { ScrollList } from "lists.slint";
+
+// A page's title row while a question is open on a display too narrow
+// for its text beside its answer (`Fit.bare`): the question, in two
+// lines at most; nothing to tap.
+export component QuestionHead inherits Rectangle {
+    QuestionText {
+        width: root.width;
+        height: root.height;
+        text: Ask.text;
+        short: Ask.short;
+        text-size: 11px;
+    }
+}
+
+// The question's line and the two buttons under it, shared by the file
+// panel and the machine page: `a` and `b` are the asking buttons' keys
+// ("print", "delete"), `a-text` and `b-text` their labels, `yes-a` and
+// `yes-b` the answers' labels. Without a question the line shows `note`
+// (a reason, in amber).
+export component AskButtons inherits VerticalLayout {
+    in property <bool> small;
+    in property <string> a;
+    in property <string> b;
+    in property <string> a-text;
+    in property <string> b-text;
+    in property <string> yes-a;
+    in property <string> yes-b;
+    in property <bool> a-enabled;
+    in property <bool> b-enabled;
+    in property <ButtonKind> a-kind: ButtonKind.primary;
+    in property <ButtonKind> b-kind: ButtonKind.secondary;
+    in property <string> note;
+    property <bool> asking: Ask.key != "" && (Ask.key == root.a || Ask.key == root.b);
+    // Each button half the row, whatever its text (no width of its
+    // own: the stretch alone shares the row): Keep takes exactly the
+    // asking button's place.
+    property <length> gap: root.small ? 6px : 8px;
+    spacing: root.small ? 3px : 8px;
+    Rectangle {
+        height: root.small ? 28px : 52px;
+        if !root.asking: WhyLine {
+            width: parent.width;
+            height: parent.height;
+            text: root.note;
+            font-size: root.small ? 12px : 13px;
+        }
+        if root.asking: QuestionRow {
+            width: parent.width;
+            height: parent.height;
+            text: Ask.text;
+            short: Ask.short;
+            yes: Ask.key == root.a ? root.yes-a : root.yes-b;
+            ready: Ask.ready && Session.up;
+            font-size: root.small ? 13px : 17px;
+            text-size: root.small ? 12px : 15px;
+            button-width: root.small ? 88px : 130px;
+            one-line: root.small;
+            answer => {
+                Ask.yes(Ask.key);
+            }
+        }
+    }
+    HorizontalLayout {
+        height: root.small ? 32px : 58px;
+        spacing: root.gap;
+        if Ask.key != root.a: Button {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            kind: root.a-kind;
+            text: root.a-text;
+            font-size: Fit.bare ? 12px : root.small ? 14px : 18px;
+            pad: Fit.bare ? 2px : 8px;
+            enabled: root.a-enabled;
+            clicked => {
+                Ask.arm(root.a);
+            }
+        }
+        if Ask.key == root.a: Button {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            text: "Keep";
+            font-size: Fit.bare ? 12px : root.small ? 14px : 18px;
+            pad: Fit.bare ? 2px : 8px;
+            report-fit: true;
+            clicked => {
+                Ask.no();
+            }
+        }
+        if Ask.key != root.b: Button {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            kind: root.b-kind;
+            text: root.b-text;
+            font-size: Fit.bare ? 12px : root.small ? 14px : 18px;
+            pad: Fit.bare ? 2px : 8px;
+            enabled: root.b-enabled;
+            clicked => {
+                Ask.arm(root.b);
+            }
+        }
+        if Ask.key == root.b: Button {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            text: "Keep";
+            font-size: Fit.bare ? 12px : root.small ? 14px : 18px;
+            pad: Fit.bare ? 2px : 8px;
+            report-fit: true;
+            clicked => {
+                Ask.no();
+            }
+        }
+    }
+}
+
+// The file chosen: its name and size, Print and Delete.
+component FileDetail inherits Panel {
+    in property <bool> small;
+    VerticalLayout {
+        padding: root.small ? 4px : 12px;
+        spacing: root.small ? 3px : 8px;
+        // Too narrow for a question's text beside its answer: the text
+        // takes this row while asked.
+        if Fit.bare && (Ask.key == "print" || Ask.key == "delete"): QuestionHead {
+            height: 28px;
+        }
+        if !(Fit.bare && (Ask.key == "print" || Ask.key == "delete")): HorizontalLayout {
+            height: 28px;
+            spacing: 4px;
+            if root.small: Button {
+                width: 30px;
+                kind: ButtonKind.ghost;
+                text: "‹";
+                font-size: 24px;
+                min-height: 0px;
+                clicked => {
+                    Chosen.close();
+                }
+            }
+            if !root.small: Caption {
+                vertical-alignment: center;
+                text: "FILE";
+            }
+            if root.small: Value {
+                horizontal-stretch: 1;
+                text: Chosen.name;
+                font-size: 14px;
+                font-weight: 600;
+            }
+        }
+        if !root.small: Rectangle {
+            height: 52px;
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: Chosen.shown ? Chosen.name : "Tap a file to print or delete it.";
+                color: Chosen.shown ? Palette.text : Palette.text-2;
+                font-size: Chosen.shown ? 19px : 15px;
+                font-weight: Chosen.shown ? 600 : 400;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-alignment: top;
+            }
+        }
+        if !root.small: Value {
+            height: 24px;
+            text: Chosen.size;
+            font-size: 15px;
+            ink: Palette.text-2;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+        }
+        if Chosen.shown: AskButtons {
+            small: root.small;
+            a: "print";
+            b: "delete";
+            a-text: "Print";
+            b-text: "Delete";
+            yes-a: "Print";
+            yes-b: "Delete";
+            b-kind: ButtonKind.danger;
+            a-enabled: Why.print == "" && !Busy.job;
+            b-enabled: Why.delete == "" && !Busy.files;
+            note: Why.print != "" ? Why.print : root.small ? Chosen.size : "";
+        }
+    }
+}
+
+component FileList inherits Panel {
+    in property <bool> small;
+    VerticalLayout {
+        padding: root.small ? 6px : 12px;
+        spacing: root.small ? 2px : 6px;
+        HorizontalLayout {
+            height: root.small ? 18px : 22px;
+            Caption {
+                vertical-alignment: center;
+                text: "FILES";
+            }
+            Value {
+                horizontal-stretch: 1;
+                text: Lists.files-note;
+                font-size: 12px;
+                ink: Palette.text-3;
+                align: TextHorizontalAlignment.right;
+            }
+        }
+        ScrollList {
+            vertical-stretch: 1;
+            list: 0;
+            rows: Lists.files;
+            first: Lists.files-first;
+            offset: Lists.files-offset;
+            row-h: root.small ? 40px : 54px;
+            name-size: root.small ? 14px : 17px;
+            detail-size: 12px;
+            empty: Lists.files-note == "" ? "No print files." : "";
+        }
+    }
+}
+
+export component FilesMedium inherits HorizontalLayout {
+    in property <length> room;
+    padding: 8px;
+    spacing: 8px;
+    FileList {
+        width: (root.room - 24px) * 392 / 700;
+    }
+    FileDetail {
+        horizontal-stretch: 1;
+    }
+}
+
+export component FilesSmall inherits Rectangle {
+    if !Chosen.shown: FileList {
+        x: 4px;
+        y: 4px;
+        width: root.width - 8px;
+        height: root.height - 8px;
+        small: true;
+    }
+    if Chosen.shown: FileDetail {
+        x: 4px;
+        y: 4px;
+        width: root.width - 8px;
+        height: root.height - 8px;
+        small: true;
+    }
+}

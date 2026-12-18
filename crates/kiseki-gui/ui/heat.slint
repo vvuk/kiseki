@@ -6,7 +6,7 @@
 // a heater's row opens its number pad; all heaters off asks first.
 
 import { Palette } from "palette.slint";
-import { Button, ButtonKind, Caption, Divider, HeaterRow, Look, Panel, WhyLine } from "components.slint";
+import { Button, ButtonKind, Caption, Divider, HeaterRow, Look, Panel, QuestionRow, WhyLine } from "components.slint";
 import { Ask, Busy, Pad, Printer, Why } from "model.slint";
 import { PadPanel } from "pad.slint";
 
@@ -57,36 +57,24 @@ component AllOff inherits VerticalLayout {
             Ask.arm("all-off");
         }
     }
-    if Ask.key == "all-off": HorizontalLayout {
+    if Ask.key == "all-off": QuestionRow {
         height: root.small ? 36px : 52px;
-        spacing: 8px;
-        Text {
-            horizontal-stretch: 1;
-            text: Ask.text;
-            color: Palette.text;
-            font-size: root.small ? 13px : 16px;
-            font-weight: 600;
-            vertical-alignment: center;
-            wrap: word-wrap;
-            overflow: elide;
-        }
-        Button {
-            width: root.small ? 96px : 140px;
-            kind: ButtonKind.danger;
-            text: "Turn all off";
-            font-size: root.small ? 14px : 16px;
-            font-weight: 600;
-            pad: 4px;
-            enabled: Ask.ready;
-            clicked => {
-                Ask.yes("all-off");
-            }
+        text: Ask.text;
+        short: Ask.short;
+        yes: "Turn all off";
+        ready: Ask.ready;
+        font-size: root.small ? 14px : 16px;
+        text-size: root.small ? 13px : 16px;
+        button-width: root.small ? 96px : 140px;
+        answer => {
+            Ask.yes("all-off");
         }
     }
     if Ask.key == "all-off": Button {
         height: root.small ? 40px : 52px;
         text: "Keep";
         font-size: root.small ? 14px : 17px;
+        report-fit: true;
         clicked => {
             Ask.no();
         }

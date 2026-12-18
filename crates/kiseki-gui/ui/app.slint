@@ -13,26 +13,34 @@ import "../fonts/Inter-Medium.ttf";
 import "../fonts/Inter-SemiBold.ttf";
 
 import { Ink, Palette } from "palette.slint";
-import { Button, ButtonKind, Caption, HeaterChip, IconKind, Look, Panel, RailItem, StatePill, StopButton, Tone, HeaterRole } from "components.slint";
-import { Actions, Ask, Busy, Fact, Halt, HeaterView, LinkState, Notice, NoticeKind, Pad, PresetView, Printer, Session, Sheet, Stop, Why } from "model.slint";
+import { Button, ButtonKind, Caption, Fit, HeaterChip, Said, IconKind, Look, Panel, RailItem, StatePill, StopButton, Tone, HeaterRole } from "components.slint";
+import { Actions, Ask, Busy, Chosen, Fact, Halt, HeaterView, Leave, LinkState, Lists, MacroButton, More, Notice, NoticeKind, Pad, PresetView, Printer, RowView, Session, Sheet, Stop, Why } from "model.slint";
+import { FilesMedium, FilesSmall } from "files.slint";
+import { MoreMedium, MoreSmall } from "more.slint";
 import { HomeMedium, HomeSmall } from "home.slint";
 import { HeatMedium, HeatSmall } from "heat.slint";
 import { MoveMedium, MoveSmall } from "move.slint";
 import { PadSheet } from "pad.slint";
 
-export { Palette, Ink, Printer, HeaterView, Fact, Tone, HeaterRole, Session, LinkState, Actions, Halt, Notice, NoticeKind, Stop, Why, Busy, Pad, PresetView, Ask, Sheet }
+export { Palette, Ink, Printer, HeaterView, Fact, Tone, HeaterRole, Session, LinkState, Actions, Halt, Notice, NoticeKind, Stop, Why, Busy, Pad, PresetView, Ask, Sheet, Lists, RowView, Chosen, More, MacroButton, Fit }
 
-// Leave a screen: its sheet, pad and question go with it, and the
-// steps chosen go back to their defaults (a 50 mm step is not still
-// chosen on the next visit).
-global Leave {
-    public function all() {
-        Pad.close();
-        Ask.no();
-        Sheet.home = 0;
-        Sheet.filament = false;
-        Sheet.step = 1;
-        Sheet.e-step = 1;
+// A screen's rail entry: its icon and label.
+global Rail {
+    public pure function icon(s: int) -> IconKind {
+        if s == 1 { return IconKind.files; }
+        if s == 2 { return IconKind.move; }
+        if s == 3 { return IconKind.heat; }
+        if s == 4 { return IconKind.calibrate; }
+        if s == 5 { return IconKind.more; }
+        return IconKind.home;
+    }
+    public pure function label(s: int) -> string {
+        if s == 1 { return "Files"; }
+        if s == 2 { return "Move"; }
+        if s == 3 { return "Heat"; }
+        if s == 4 { return "Calibrate"; }
+        if s == 5 { return "More"; }
+        return "Home";
     }
 }
 
@@ -109,7 +117,9 @@ component HaltBanner inherits Rectangle {
     height: Halt.shown ? (small ? 48px : 72px) : 0px;
     visible: Halt.shown;
     background: Palette.danger-bg;
-    HorizontalLayout {
+    // Nothing in it while not halted: its texts (which measure
+    // themselves) are not laid out or redrawn under the screens.
+    if Halt.shown: HorizontalLayout {
         padding-left: small ? 8px : 16px;
         padding-right: small ? 4px : 12px;
         padding-top: small ? 4px : 10px;
@@ -129,6 +139,7 @@ component HaltBanner inherits Rectangle {
             font-weight: 600;
             pad: small ? 2px : 8px;
             min-height: 0px;
+            report-fit: true;
             enabled: Ask.ready && Session.up && !Stop.guard;
             clicked => {
                 Ask.yes("recover");
@@ -139,7 +150,7 @@ component HaltBanner inherits Rectangle {
             horizontal-stretch: 1;
             // The small banner's question in its short form: two lines
             // at most between the answer and Keep.
-            Text {
+            Said {
                 text: small && Ask.key == "recover" ? "Clear the halt?" : Halt.title;
                 color: Palette.danger-text;
                 font-size: small ? (Ask.key == "recover" ? 13px : 14px) : 19px;
@@ -147,7 +158,7 @@ component HaltBanner inherits Rectangle {
                 wrap: small && Ask.key == "recover" ? word-wrap : no-wrap;
                 overflow: elide;
             }
-            if !small: Text {
+            if !small: Said {
                 text: Ask.key == "recover" ? Ask.text : Halt.detail;
                 color: Palette.text-2;
                 font-size: 15px;
@@ -171,6 +182,7 @@ component HaltBanner inherits Rectangle {
             text: "Keep";
             font-size: root.narrow ? 13px : small ? 14px : 19px;
             min-height: 0px;
+            report-fit: true;
             clicked => {
                 Ask.no();
             }
@@ -191,7 +203,7 @@ component HaltQuestion inherits Rectangle {
         padding: 8px;
         spacing: 4px;
         alignment: start;
-        Text {
+        Said {
             text: Ask.text;
             color: Palette.danger-text;
             font-size: 15px;
@@ -227,7 +239,7 @@ component Placeholder inherits Rectangle {
 
 // The screen chosen on the rail.
 component Screens inherits Rectangle {
-    in property <int> screen;
+    in-out property <int> screen;
     in property <bool> small;
     in property <length> room;
     // The small shell in portrait (the screens' own box is wider than
@@ -243,14 +255,21 @@ component Screens inherits Rectangle {
         width: root.width;
         height: root.height;
         room: root.room;
+        screen <=> root.screen;
     }
     if root.screen == 0 && root.small: HomeSmall {
         width: root.width;
         height: root.height;
+        screen <=> root.screen;
     }
-    if root.screen == 1: Placeholder {
-        title: "FILES";
-        small: root.small;
+    if root.screen == 1 && !root.small: FilesMedium {
+        width: root.width;
+        height: root.height;
+        room: root.room;
+    }
+    if root.screen == 1 && root.small: FilesSmall {
+        width: root.width;
+        height: root.height;
     }
     if root.screen == 2 && !root.small: MoveMedium {
         width: root.width;
@@ -275,9 +294,14 @@ component Screens inherits Rectangle {
         title: "CALIBRATE";
         small: root.small;
     }
-    if root.screen == 5: Placeholder {
-        title: "MORE";
-        small: root.small;
+    if root.screen == 5 && !root.small: MoreMedium {
+        width: root.width;
+        height: root.height;
+    }
+    if root.screen == 5 && root.small: MoreSmall {
+        width: root.width;
+        height: root.height;
+        screen <=> root.screen;
     }
 }
 
@@ -343,57 +367,12 @@ component MediumShell inherits VerticalLayout {
                 padding: 4px;
                 padding-right: 5px;
                 spacing: 2px;
-                RailItem {
-                    icon: IconKind.home;
-                    label: "Home";
-                    active: root.screen == 0;
+                for e in Printer.rail: RailItem {
+                    icon: Rail.icon(e);
+                    label: Rail.label(e);
+                    active: root.screen == e;
                     clicked => {
-                        root.screen = 0;
-                        Leave.all();
-                    }
-                }
-                RailItem {
-                    icon: IconKind.files;
-                    label: "Files";
-                    active: root.screen == 1;
-                    clicked => {
-                        root.screen = 1;
-                        Leave.all();
-                    }
-                }
-                RailItem {
-                    icon: IconKind.move;
-                    label: "Move";
-                    active: root.screen == 2;
-                    clicked => {
-                        root.screen = 2;
-                        Leave.all();
-                    }
-                }
-                RailItem {
-                    icon: IconKind.heat;
-                    label: "Heat";
-                    active: root.screen == 3;
-                    clicked => {
-                        root.screen = 3;
-                        Leave.all();
-                    }
-                }
-                RailItem {
-                    icon: IconKind.calibrate;
-                    label: "Calibrate";
-                    active: root.screen == 4;
-                    clicked => {
-                        root.screen = 4;
-                        Leave.all();
-                    }
-                }
-                RailItem {
-                    icon: IconKind.more;
-                    label: "More";
-                    active: root.screen == 5;
-                    clicked => {
-                        root.screen = 5;
+                        root.screen = e;
                         Leave.all();
                     }
                 }
@@ -406,7 +385,7 @@ component MediumShell inherits VerticalLayout {
         }
         Screens {
             horizontal-stretch: 1;
-            screen: root.screen;
+            screen <=> root.screen;
             small: false;
             room: root.width - 76px;
         }
@@ -465,43 +444,14 @@ component SmallShell inherits VerticalLayout {
                 padding: 3px;
                 padding-right: 4px;
                 spacing: 2px;
-                RailItem {
-                    icon: IconKind.home;
+                for e in Printer.rail-small: RailItem {
+                    icon: Rail.icon(e);
                     show-label: false;
                     radius: 6px;
-                    active: root.screen == 0;
+                    // Files and Calibrate are under More here.
+                    active: root.screen == e || (e == 5 && (root.screen == 1 || root.screen == 4));
                     clicked => {
-                        root.screen = 0;
-                        Leave.all();
-                    }
-                }
-                RailItem {
-                    icon: IconKind.move;
-                    show-label: false;
-                    radius: 6px;
-                    active: root.screen == 2;
-                    clicked => {
-                        root.screen = 2;
-                        Leave.all();
-                    }
-                }
-                RailItem {
-                    icon: IconKind.heat;
-                    show-label: false;
-                    radius: 6px;
-                    active: root.screen == 3;
-                    clicked => {
-                        root.screen = 3;
-                        Leave.all();
-                    }
-                }
-                RailItem {
-                    icon: IconKind.more;
-                    show-label: false;
-                    radius: 6px;
-                    active: root.screen == 5;
-                    clicked => {
-                        root.screen = 5;
+                        root.screen = e;
                         Leave.all();
                     }
                 }
@@ -514,7 +464,7 @@ component SmallShell inherits VerticalLayout {
         }
         if !(banner.narrow && Ask.key == "recover"): Screens {
             horizontal-stretch: 1;
-            screen: root.screen;
+            screen <=> root.screen;
             small: true;
         }
         if banner.narrow && Ask.key == "recover": HaltQuestion {
@@ -539,7 +489,7 @@ component SmallPortraitShell inherits VerticalLayout {
     }
     if !Pad.open && !(banner.narrow && Ask.key == "recover"): Screens {
         vertical-stretch: 1;
-        screen: root.screen;
+        screen <=> root.screen;
         small: true;
         portrait: true;
     }
@@ -555,45 +505,16 @@ component SmallPortraitShell inherits VerticalLayout {
             padding: 3px;
             padding-top: 4px;
             spacing: 2px;
-            RailItem {
-                icon: IconKind.home;
+            for e in Printer.rail-small: RailItem {
+                icon: Rail.icon(e);
                 show-label: false;
                 radius: 6px;
-                active: root.screen == 0;
+                // Files and Calibrate are under More here.
+                active: root.screen == e || (e == 5 && (root.screen == 1 || root.screen == 4));
                 clicked => {
-                        root.screen = 0;
-                        Leave.all();
-                    }
-            }
-            RailItem {
-                icon: IconKind.move;
-                show-label: false;
-                radius: 6px;
-                active: root.screen == 2;
-                clicked => {
-                        root.screen = 2;
-                        Leave.all();
-                    }
-            }
-            RailItem {
-                icon: IconKind.heat;
-                show-label: false;
-                radius: 6px;
-                active: root.screen == 3;
-                clicked => {
-                        root.screen = 3;
-                        Leave.all();
-                    }
-            }
-            RailItem {
-                icon: IconKind.more;
-                show-label: false;
-                radius: 6px;
-                active: root.screen == 5;
-                clicked => {
-                        root.screen = 5;
-                        Leave.all();
-                    }
+                    root.screen = e;
+                    Leave.all();
+                }
             }
         }
     }
@@ -612,6 +533,13 @@ export component App inherits Window {
     out property <length> stop-y: ((root.medium ? StopPlace.medium-bar : StopPlace.small-bar) - self.stop-h) / 2;
     default-font-family: "Inter";
     background: Palette.bg;
+    property <bool> bare: self.width < 220px;
+    init => {
+        Fit.bare = self.bare;
+    }
+    changed bare => {
+        Fit.bare = self.bare;
+    }
     if root.medium: MediumShell {
         width: root.width;
         height: root.height;

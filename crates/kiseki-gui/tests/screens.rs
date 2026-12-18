@@ -45,6 +45,7 @@ pub fn extra() -> Extra {
             rule: None,
         }),
         hotend: Some("hotend".into()),
+        ..Default::default()
     }
 }
 
@@ -395,4 +396,350 @@ fn key_of(g: &Gui, k: i32) -> (f32, f32) {
     let (col, row) = (((k - 1) % 3) as f32, ((k - 1) / 3) as f32);
     let _ = g;
     (left + 12.0 + cw * (col + 0.5), top + ch * (row + 0.5))
+}
+
+/// The files the daemon serves in these pictures.
+fn files() -> Vec<kiseki_api::FileInfo> {
+    [
+        ("benchy_0.2mm_PLA.gcode", 3_412_331),
+        ("calibration-cube.gcode", 412_007),
+        ("first-layer-test.gcode", 88_120),
+        ("spool-holder_v3_PETG_long-name-to-elide.gcode", 12_544_002),
+        ("tiny.gcode", 512),
+    ]
+    .into_iter()
+    .map(|(n, s)| kiseki_api::FileInfo {
+        name: n.into(),
+        size: s,
+    })
+    .collect()
+}
+
+/// A Gui showing `doc` with the files served.
+fn with_files(doc: StateDoc, w: u32, h: u32) -> Gui {
+    let mut g = shown(doc, w, h, PixelFormat::Xrgb8888);
+    let mut e = extra();
+    e.files = Some(files());
+    e.daemon = Some("0.1.0".into());
+    e.config = Some(("ender3.kdl".into(), true));
+    e.devices = vec![
+        ("mcu".into(), "skr-mini-e3-v3".into(), None),
+        (
+            "eddy".into(),
+            "btt-eddy-usb".into(),
+            Some("no answer".into()),
+        ),
+    ];
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(e))));
+    g.message(UiMsg::Session(SessionUi::Macros(macros())));
+    g.render().unwrap();
+    g
+}
+
+fn macros() -> Vec<kiseki_api::MacroInfo> {
+    let m = |name: &str, d: &str, needs: bool| kiseki_api::MacroInfo {
+        name: name.into(),
+        description: d.into(),
+        visible: true,
+        group: None,
+        params: if needs {
+            vec![kiseki_api::MacroParamInfo {
+                name: "TEMP".into(),
+                ty: "number".into(),
+                default: None,
+                min: None,
+                max: None,
+                required: true,
+                description: None,
+            }]
+        } else {
+            vec![]
+        },
+        plugin: None,
+    };
+    vec![
+        m("LOAD_FILAMENT", "Heat and load the filament", false),
+        m("PURGE", "", false),
+        m("SET_HOTEND", "Set the hotend", true),
+        m("UNLOAD_FILAMENT", "Heat and unload the filament", false),
+    ]
+}
+
+/// Choose row `i` of the file list, as a tap does.
+fn choose(g: &Gui, i: usize) {
+    let l = g.app().global::<ui::Lists>();
+    let y = 40.0 * i as f32 + 5.0;
+    l.invoke_pointer(0, 0, 20.0, y, 400.0, 40.0, false);
+    l.invoke_pointer(0, 2, 20.0, y, 400.0, 40.0, false);
+}
+
+fn ask(g: &Gui, key: &str) {
+    g.app().global::<ui::Ask>().invoke_arm(key.into());
+}
+
+#[test]
+fn files_ask_print_800x480() {
+    let mut g = with_files(fixture("idle"), 800, 480);
+    g.app().set_screen(1);
+    choose(&g, 1);
+    ask(&g, "print");
+    settle(&mut g);
+    assert_eq!(g.app().global::<ui::Ask>().get_key().as_str(), "print");
+    snapshot("files-ask-print-800x480.png", g.frame());
+}
+
+#[test]
+fn files_320x240() {
+    let mut g = with_files(fixture("idle"), 320, 240);
+    g.app().set_screen(1);
+    settle(&mut g);
+    snapshot("files-320x240.png", g.frame());
+}
+
+#[test]
+fn files_ask_delete_240x320() {
+    let mut g = with_files(fixture("idle"), 240, 320);
+    g.app().set_screen(1);
+    choose(&g, 3);
+    ask(&g, "delete");
+    settle(&mut g);
+    assert_eq!(g.app().global::<ui::Ask>().get_key().as_str(), "delete");
+    snapshot("files-ask-delete-240x320.png", g.frame());
+}
+
+/// While printing, Print is disabled with the reason.
+#[test]
+fn files_printing_480x272() {
+    let mut g = with_files(fixture("printing"), 480, 272);
+    g.app().set_screen(1);
+    choose(&g, 0);
+    settle(&mut g);
+    snapshot("files-printing-480x272.png", g.frame());
+}
+
+#[test]
+fn more_macros_800x480() {
+    let mut g = with_files(fixture("idle"), 800, 480);
+    g.app().set_screen(5);
+    settle(&mut g);
+    snapshot("more-macros-800x480.png", g.frame());
+}
+
+#[test]
+fn more_machine_ask_reload_800x480() {
+    let mut g = with_files(fixture("idle"), 800, 480);
+    g.app().set_screen(5);
+    g.app().global::<ui::More>().set_page(2);
+    ask(&g, "reload");
+    settle(&mut g);
+    assert_eq!(g.app().global::<ui::Ask>().get_key().as_str(), "reload");
+    snapshot("more-machine-ask-reload-800x480.png", g.frame());
+}
+
+#[test]
+fn more_menu_320x240() {
+    let mut g = with_files(fixture("idle"), 320, 240);
+    g.app().set_screen(5);
+    settle(&mut g);
+    snapshot("more-menu-320x240.png", g.frame());
+}
+
+#[test]
+fn more_machine_ask_reconnect_480x272() {
+    let mut g = with_files(fixture("idle"), 480, 272);
+    g.app().set_screen(5);
+    g.app().global::<ui::More>().set_page(2);
+    ask(&g, "reconnect");
+    settle(&mut g);
+    snapshot("more-machine-ask-reconnect-480x272.png", g.frame());
+}
+
+#[test]
+fn more_macros_240x320() {
+    let mut g = with_files(fixture("printing"), 240, 320);
+    g.app().set_screen(5);
+    g.app().global::<ui::More>().set_page(1);
+    settle(&mut g);
+    snapshot("more-macros-240x320.png", g.frame());
+}
+
+/// The settings file's problems on This display.
+#[test]
+fn more_display_800x480() {
+    let clock = kiseki_time::World::new(1);
+    let mut g = Gui::new(
+        clock.clone(),
+        Box::new(Memory::new(800, 480, PixelFormat::Xrgb8888)),
+        Theme::Graphite,
+    )
+    .unwrap();
+    g.set_shell(Box::new(View::configured(
+        g.app(),
+        &clock,
+        None,
+        None,
+        kiseki_gui::defaults::Choices::default(),
+        vec![
+            "gui.kdl:3: unknown key `thme` (did you mean `theme`?)".into(),
+            "gui.kdl:9: `jog-steps`: 0 mm is not above 0".into(),
+        ],
+    )));
+    g.message(UiMsg::Session(SessionUi::Link(Link::Up {
+        printer: "p".into(),
+    })));
+    g.message(UiMsg::Session(SessionUi::State(Box::new(fixture("idle")))));
+    g.app().set_screen(5);
+    g.app().global::<ui::More>().set_page(4);
+    settle(&mut g);
+    snapshot("more-display-800x480.png", g.frame());
+}
+
+/// Files and More at the sizes whose own layouts come later: drawn for
+/// a look (one Gui per process).
+fn odd_size(w: u32, h: u32) {
+    let mut g = with_files(fixture("idle"), w, h);
+    for (screen, page, key) in [(1, 0, "print"), (5, 2, "reload"), (5, 1, "")] {
+        g.app().global::<ui::Ask>().invoke_no();
+        g.app().set_screen(screen);
+        g.app().global::<ui::More>().set_page(page);
+        choose(&g, 0);
+        if !key.is_empty() {
+            ask(&g, key);
+            assert_eq!(g.app().global::<ui::Ask>().get_key().as_str(), key);
+        }
+        settle(&mut g);
+        snapshot(&format!("odd-{screen}-{page}-{w}x{h}.png"), g.frame());
+    }
+}
+
+#[test]
+fn odd_size_160x160() {
+    odd_size(160, 160);
+}
+
+#[test]
+fn odd_size_1024x600() {
+    odd_size(1024, 600);
+}
+
+#[test]
+fn odd_size_1920x360() {
+    odd_size(1920, 360);
+}
+
+/// What the lists redraw: a scroll step (the list's box, nothing else),
+/// a list update with one more file (the list's box), and a list update
+/// equal to the shown one (nothing). The cost of each is printed: the
+/// pixels and the time of the render on this machine (the software
+/// renderer, a debug build: an upper bound for the comparison only).
+#[test]
+fn redraws_of_the_lists_are_the_lists() {
+    let mut g = with_files(fixture("idle"), 800, 480);
+    let mut many: Vec<kiseki_api::FileInfo> = (0..40)
+        .map(|i| kiseki_api::FileInfo {
+            name: format!("part-{i:02}.gcode"),
+            size: 1000 * i,
+        })
+        .collect();
+    let mut e = extra();
+    e.files = Some(many.clone());
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(e.clone()))));
+    g.app().set_screen(1);
+    settle(&mut g);
+    g.render().unwrap();
+    assert_eq!(g.render().unwrap(), None);
+    // The list's box at 800 x 480: Files' left panel.
+    let list = 800 * 480 / 2;
+    // The render's real time (a measurement, not a timing the test
+    // depends on).
+    let real = kiseki_time::Clock::real();
+    let timed = |g: &mut Gui| {
+        let t = real.now();
+        let d = g.render().unwrap();
+        (d, real.elapsed(t))
+    };
+    let (x, y) = (250.0, 200.0);
+    g.dispatch(Input::Press { x, y });
+    g.render().unwrap();
+    for step in 1..=3 {
+        g.dispatch(Input::Move {
+            x,
+            y: y - 12.0 * step as f32,
+        });
+        let (d, t) = timed(&mut g);
+        let d = d.expect("the scroll");
+        small(&d, &format!("scroll step {step} ({t:?})"), list);
+    }
+    g.dispatch(Input::Release { x, y: y - 36.0 });
+    g.render().unwrap();
+    assert!(g.app().global::<ui::Lists>().get_files_offset() > 30.0);
+    // One more file.
+    many.push(kiseki_api::FileInfo {
+        name: "zz-new.gcode".into(),
+        size: 7,
+    });
+    e.files = Some(many);
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(e.clone()))));
+    let (d, t) = timed(&mut g);
+    let d = d.expect("the new list");
+    small(&d, &format!("list update ({t:?})"), list);
+    // The same list again: nothing drawn.
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(e))));
+    assert_eq!(g.render().unwrap(), None, "an equal list redraws nothing");
+}
+
+/// Home with two macro buttons from the settings (the medium layout).
+fn home_macros(w: u32, h: u32) -> Gui {
+    let clock = kiseki_time::World::new(1);
+    let mut g = Gui::new(
+        clock.clone(),
+        Box::new(Memory::new(w, h, PixelFormat::Xrgb8888)),
+        Theme::Graphite,
+    )
+    .unwrap();
+    let c = kiseki_gui::defaults::Choices {
+        home_macros: vec![
+            kiseki_gui::defaults::HomeMacro {
+                name: "LOAD_FILAMENT".into(),
+                label: "Load".into(),
+                ask: false,
+            },
+            kiseki_gui::defaults::HomeMacro {
+                name: "UNLOAD_FILAMENT".into(),
+                label: "Unload".into(),
+                ask: false,
+            },
+        ],
+        ..Default::default()
+    };
+    g.set_shell(Box::new(View::configured(
+        g.app(),
+        &clock,
+        None,
+        None,
+        c,
+        Vec::new(),
+    )));
+    g.message(UiMsg::Session(SessionUi::Link(Link::Up {
+        printer: "p".into(),
+    })));
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(extra()))));
+    g.message(UiMsg::Session(SessionUi::State(Box::new(homed()))));
+    g.message(UiMsg::Session(SessionUi::Macros(macros())));
+    settle(&mut g);
+    g
+}
+
+#[test]
+fn home_macros_800x480() {
+    let g = home_macros(800, 480);
+    snapshot("home-macros-800x480.png", g.frame());
+}
+
+/// The small layout (1920 x 360 is small: under 400 px high) has no
+/// macro buttons, whatever the settings name.
+#[test]
+fn home_small_has_no_macro_buttons_1920x360() {
+    let g = home_macros(1920, 360);
+    snapshot("home-small-no-macros-1920x360.png", g.frame());
 }

@@ -116,6 +116,18 @@ impl Drop for Rig {
 
 impl Rig {
     fn up(seed: u64) -> Rig {
+        Rig::with(seed, "", &[], kiseki_gui::defaults::Choices::default())
+    }
+
+    /// The simulated Ender 3 with `more` added to its config (macros),
+    /// `files` in its G-code directory (name, text), and the screens'
+    /// `choices` (as the settings file gives them).
+    fn with(
+        seed: u64,
+        more: &str,
+        files: &[(&str, &str)],
+        choices: kiseki_gui::defaults::Choices,
+    ) -> Rig {
         let dir = std::env::temp_dir().join(format!(
             "kiseki-gui-e2e-{}-{}",
             std::process::id(),
@@ -123,9 +135,31 @@ impl Rig {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = root().join("configs/printers/ender3-skr-mini-test-fixture.kdl");
+        let mut path = root().join("configs/printers/ender3-skr-mini-test-fixture.kdl");
+        for (name, text) in files {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        if !more.is_empty() {
+            // The fixture with the macros added, beside the G-code
+            // directory (not in it: it would be listed).
+            let p = dir.with_extension("kdl");
+            std::fs::write(
+                &p,
+                format!("format-version 1\ninclude \"ender3-skr-mini-test-fixture.kdl\"\n{more}"),
+            )
+            .unwrap();
+            path = p;
+        }
         let cfg = kiseki_machine::sim::with_model_calibration(
-            PrinterConfig::load(&path, &LoadOptions::default()).unwrap(),
+            PrinterConfig::load(
+                &path,
+                &LoadOptions {
+                    board_dirs: vec![root().join("configs/boards")],
+                    include_dirs: vec![root().join("configs/printers")],
+                    ..LoadOptions::default()
+                },
+            )
+            .unwrap(),
         );
         let clock = kiseki_time::World::new(seed);
         let (source, _sim) = kiseki_printer::sim_source(SimOptions {
@@ -208,11 +242,13 @@ impl Rig {
             dimmed,
         );
         clock.spawn_daemon("session", move || s.run()).unwrap();
-        gui.set_shell(Box::new(View::new(
+        gui.set_shell(Box::new(View::configured(
             gui.app(),
             &clock,
             Some(requests),
             Some(touches.clone()),
+            choices,
+            Vec::new(),
         )));
         Rig {
             clock,
@@ -278,6 +314,13 @@ struct Seen {
     /// recover.
     busy: [bool; 7],
     targets: Vec<String>,
+    screen: i32,
+    page: i32,
+    files: Vec<String>,
+    chosen: String,
+    macros: Vec<String>,
+    events: usize,
+    busy_more: [bool; 3],
 }
 
 /// The answer of the Recover question on the medium banner: at the
@@ -337,6 +380,26 @@ impl Driver {
                     .iter()
                     .map(|h| h.target.to_string())
                     .collect(),
+                screen: app.get_screen(),
+                page: app.global::<ui::More>().get_page(),
+                files: app
+                    .global::<ui::Lists>()
+                    .get_files()
+                    .iter()
+                    .map(|r| r.name.to_string())
+                    .collect(),
+                chosen: app.global::<ui::Chosen>().get_name().to_string(),
+                macros: app
+                    .global::<ui::Lists>()
+                    .get_macros()
+                    .iter()
+                    .map(|r| r.name.to_string())
+                    .collect(),
+                events: app.global::<ui::Lists>().get_events().row_count(),
+                busy_more: {
+                    let b = app.global::<ui::Busy>();
+                    [b.get_files(), b.get_macro(), b.get_machine()]
+                },
             };
             *s2.lock() = Some(seen);
             s2.notify_all();
@@ -1331,5 +1394,260 @@ fn no_slot_stays_busy_whatever_happens() {
                 s.busy == [false; 7]
             });
         }
+    });
+}
+
+/// The rows of Files' list and More's macro list on the medium layout,
+/// and the buttons under the file and machine panels.
+fn file_row(i: usize) -> (f32, f32) {
+    (250.0, 139.0 + 54.0 * i as f32)
+}
+fn macro_row(i: usize) -> (f32, f32) {
+    (300.0, 220.0 + 54.0 * i as f32)
+}
+const PRINT: (f32, f32) = (562.0, 431.0);
+const DELETE: (f32, f32) = (708.0, 431.0);
+const RECONNECT: (f32, f32) = (276.0, 431.0);
+const RELOAD: (f32, f32) = (622.0, 431.0);
+/// The answer of a question on the file or machine panel.
+const ANSWER: (f32, f32) = (715.0, 367.0);
+
+/// Files on the simulated Ender 3: Print a file opens the list the
+/// daemon serves; a file is chosen by a tap; Print asks, an early answer
+/// is not taken, a file added meanwhile withdraws the question, and the
+/// answer prints exactly that file; Delete asks and deletes it.
+#[test]
+fn files_print_and_delete() {
+    let mut rig = Rig::with(
+        11,
+        "",
+        &[("a.gcode", "G4 P1000\n"), ("b.gcode", "G4 P4000\n")],
+        kiseki_gui::defaults::Choices::default(),
+    );
+    let dir = rig.dir.clone();
+    rig.run(move |d| {
+        d.connected();
+        d.touch(214.0, 426.0);
+        let s = d.until("the files listed", Duration::from_secs(5), |s| {
+            s.screen == 1 && s.files.len() == 2
+        });
+        assert_eq!(s.files, vec!["a.gcode", "b.gcode"]);
+        d.touch(file_row(1).0, file_row(1).1);
+        d.until("b chosen", Duration::from_secs(2), |s| {
+            s.chosen == "b.gcode"
+        });
+        d.touch(PRINT.0, PRINT.1);
+        d.until("print asked", Duration::from_secs(2), |s| s.ask == "print");
+        // An answer before 500 ms is not taken.
+        d.touch(ANSWER.0, ANSWER.1);
+        assert_eq!(d.seen().ask, "print");
+        assert!(d.doc().job.is_none());
+        // A file added and listed: the question goes.
+        std::fs::write(dir.join("c.gcode"), "G4 P1\n").unwrap();
+        d.local.call(Call::FilesList).unwrap();
+        d.until("withdrawn by the new list", Duration::from_secs(3), |s| {
+            s.ask.is_empty() && s.files.len() == 3
+        });
+        assert_eq!(d.seen().chosen, "b.gcode", "still chosen");
+        d.touch(PRINT.0, PRINT.1);
+        d.until("asked again", Duration::from_secs(2), |s| s.ask == "print");
+        d.clock.sleep(ms(600));
+        d.touch(ANSWER.0, ANSWER.1);
+        d.until_doc("b printing", Duration::from_secs(5), |doc| {
+            doc.job.as_ref().is_some_and(|j| j.name == "b.gcode")
+        });
+        d.until_doc("the job done", Duration::from_secs(30), |doc| {
+            doc.summary == Summary::Idle
+        });
+        // Delete a.gcode.
+        d.until("print free", Duration::from_secs(5), |s| !s.busy[5]);
+        d.touch(file_row(0).0, file_row(0).1);
+        d.until("a chosen", Duration::from_secs(2), |s| {
+            s.chosen == "a.gcode"
+        });
+        d.touch(DELETE.0, DELETE.1);
+        d.until("delete asked", Duration::from_secs(2), |s| {
+            s.ask == "delete"
+        });
+        d.clock.sleep(ms(600));
+        d.touch(ANSWER.0, ANSWER.1);
+        let s = d.until("a gone", Duration::from_secs(5), |s| {
+            s.files == ["b.gcode", "c.gcode"]
+        });
+        assert_eq!(s.chosen, "", "no longer chosen");
+        assert!(!dir.join("a.gcode").exists());
+        assert!(dir.join("b.gcode").exists());
+        assert_eq!(s.notice, "", "{s:?}");
+    });
+}
+
+/// More on the simulated Ender 3 with two macros and the settings'
+/// choices (a macro button on Home, Reconnect without a question): the
+/// macro list from the daemon, a macro that needs a parameter not run, a
+/// drag over the list running nothing, a tap running the other; the
+/// Home button running it again; Reload config asked, answered and
+/// refused (this daemon has no file to read again) with the daemon's
+/// reason; Reconnect sent at once; the events listed.
+#[test]
+fn more_macros_machine_and_events() {
+    let mut choices = kiseki_gui::defaults::Choices {
+        home_macros: vec![kiseki_gui::defaults::HomeMacro {
+            name: "GUI_FAN".into(),
+            label: "Fan on".into(),
+            ask: false,
+        }],
+        ..Default::default()
+    };
+    choices.confirm.reconnect = false;
+    let more = r#"
+gcode-macro "GUI_FAN" {
+    description "The part fan on"
+    gcode "M106 S255"
+}
+gcode-macro "GUI_NEEDS" {
+    param "N" type="number"
+    gcode "M117 {N}"
+}
+"#;
+    let mut rig = Rig::with(12, more, &[], choices);
+    rig.run(move |d| {
+        d.connected();
+        let fan = |d: &Driver| d.doc().fans.first().map_or(0.0, |f| f.duty);
+        assert_eq!(fan(&d), 0.0);
+        // More: the rail's last entry.
+        d.touch(37.0, 445.0);
+        let s = d.until("the macros", Duration::from_secs(5), |s| {
+            s.screen == 5 && s.macros.len() == 2
+        });
+        assert_eq!(s.macros, vec!["GUI_FAN", "GUI_NEEDS"]);
+        d.clock.sleep(ms(600));
+        d.touch(macro_row(1).0, macro_row(1).1);
+        d.clock.sleep(ms(500));
+        assert_eq!(fan(&d), 0.0);
+        assert!(!d.seen().busy_more[1], "GUI_NEEDS sent nothing");
+        // A drag from the first row down over the second.
+        let (x, y) = macro_row(0);
+        d.touches.input(Input::Press { x, y });
+        for i in 1..=6 {
+            d.clock.sleep(ms(20));
+            d.touches.input(Input::Move {
+                x,
+                y: y + 10.0 * i as f32,
+            });
+        }
+        d.touches.input(Input::Release { x, y: y + 60.0 });
+        d.clock.sleep(ms(500));
+        assert_eq!(fan(&d), 0.0, "a drag ran a macro");
+        d.touch(x, y);
+        d.until_doc("the fan on", Duration::from_secs(5), |doc| {
+            doc.fans.first().is_some_and(|f| f.duty > 0.99)
+        });
+        d.until("the macro answered", Duration::from_secs(5), |s| {
+            !s.busy_more[1]
+        });
+        // The fan off again; Home's button runs the macro.
+        d.local
+            .call(Call::GcodeRun(kiseki_api::GcodeRunParams {
+                line: "M107".into(),
+            }))
+            .unwrap();
+        d.until_doc("the fan off", Duration::from_secs(5), |doc| {
+            doc.fans.first().is_some_and(|f| f.duty == 0.0)
+        });
+        d.touch(37.0, 100.0);
+        d.until("home", Duration::from_secs(2), |s| s.screen == 0);
+        // Home's buttons take nothing for 500 ms after it appeared.
+        d.clock.sleep(ms(600));
+        d.ui(|app| app.global::<ui::Lists>().invoke_home_macro(0));
+        d.until_doc("the fan on from Home", Duration::from_secs(5), |doc| {
+            doc.fans.first().is_some_and(|f| f.duty > 0.99)
+        });
+        // The machine page: Reload asks; Reconnect does not (settings).
+        d.touch(37.0, 445.0);
+        d.until("more", Duration::from_secs(2), |s| s.screen == 5);
+        d.touch(338.0, 96.0);
+        d.until("machine page", Duration::from_secs(2), |s| s.page == 2);
+        d.until("the macro free", Duration::from_secs(5), |s| {
+            !s.busy_more[1]
+        });
+        d.touch(RELOAD.0, RELOAD.1);
+        d.until("reload asked", Duration::from_secs(2), |s| {
+            s.ask == "reload"
+        });
+        d.clock.sleep(ms(600));
+        d.touch(ANSWER.0, ANSWER.1);
+        d.until("reload answered", Duration::from_secs(30), |s| {
+            !s.busy_more[2] && s.ask.is_empty()
+        });
+        d.until_doc("idle after the reload", Duration::from_secs(30), |doc| {
+            doc.summary == Summary::Idle
+        });
+        // This daemon was given its config, not a file to read again:
+        // the refusal is shown with its reason.
+        let s = d.seen();
+        assert_eq!(s.notice, "Reload the config: not done.", "{s:?}");
+        assert!(s.notice_detail.contains("no config file"), "{s:?}");
+        d.touch(RECONNECT.0, RECONNECT.1);
+        assert_eq!(d.seen().ask, "", "Reconnect does not ask (settings)");
+        d.until("reconnect answered", Duration::from_secs(30), |s| {
+            !s.busy_more[2]
+        });
+        d.until_doc("idle after the reconnect", Duration::from_secs(30), |doc| {
+            doc.summary == Summary::Idle
+        });
+        let s = d.seen();
+        assert!(!s.notice.starts_with("Reconnect"), "{s:?}");
+        // The events page lists the daemon's events.
+        // (The refusal's line, 36 px, sits above the page: the tabs are
+        // lower while it shows.)
+        d.touch(509.0, if s.notice.is_empty() { 96.0 } else { 132.0 });
+        d.until("events page", Duration::from_secs(5), |s| s.page == 3);
+        d.until("events", Duration::from_secs(5), |s| {
+            s.page == 3 && s.events > 0
+        });
+    });
+}
+
+/// Halted by the stop, Reconnect asks whatever `confirm reconnect=`
+/// says, and its question says it may clear the halt but not a STOP's:
+/// answered, the daemon reconnects and stays halted (the stop's halt is
+/// latched).
+#[test]
+fn reconnect_while_halted_asks_and_a_stop_stays_halted() {
+    let mut choices = kiseki_gui::defaults::Choices::default();
+    choices.confirm.reconnect = false;
+    let mut rig = Rig::with(13, "", &[], choices);
+    rig.run(move |d| {
+        d.connected();
+        d.touch(726.0, 32.0);
+        d.until("armed", Duration::from_secs(1), |s| s.armed);
+        d.touch(700.0, 20.0);
+        d.until("halted", Duration::from_secs(2), |s| s.halted);
+        assert_eq!(d.summary(), Summary::Faulted);
+        d.ui(|app| app.global::<ui::Ask>().invoke_arm("reconnect".into()));
+        let s = d.until("asked", Duration::from_secs(1), |s| s.ask == "reconnect");
+        assert_eq!(d.summary(), Summary::Faulted, "asking sends nothing: {s:?}");
+        let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let t2 = text.clone();
+        d.ui(move |app| {
+            *t2.lock().unwrap() = app.global::<ui::Ask>().get_text().to_string();
+        });
+        assert!(
+            text.lock()
+                .unwrap()
+                .contains("may clear the halt (not a STOP's)"),
+            "{text:?}"
+        );
+        d.clock.sleep(ms(600));
+        d.ui(|app| app.global::<ui::Ask>().invoke_yes("reconnect".into()));
+        d.until("reconnect answered", Duration::from_secs(30), |s| {
+            !s.busy_more[2] && s.ask.is_empty()
+        });
+        d.clock.sleep(ms(1000));
+        assert_eq!(
+            d.summary(),
+            Summary::Faulted,
+            "a STOP's halt stays after a reconnect"
+        );
     });
 }

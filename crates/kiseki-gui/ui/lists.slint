@@ -1,0 +1,100 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// A list scrolled by touch. The rows have no touch areas of their own:
+// one touch area over the list hands every press, move and lift to
+// src/view.rs (Lists.pointer), which scrolls the list (Lists.*-offset)
+// once a finger has moved past the slop in any direction, and takes a
+// lift within it, on the row it went down on, as a tap (src/scroll.rs).
+// The list holds only the rows in view (`first` is the index of the
+// first). Each row's text is in boxes of fixed size: a list that changes
+// or scrolls redraws only the list.
+
+import { Palette } from "palette.slint";
+import { Stop } from "components.slint";
+import { Lists, RowView } from "model.slint";
+
+export component ScrollList inherits Rectangle {
+    // Which list (Lists.pointer's first argument).
+    in property <int> list;
+    // The rows in view, and the index of the first of them.
+    in property <[RowView]> rows;
+    in property <int> first;
+    in property <length> offset;
+    in property <length> row-h: 52px;
+    in property <length> name-size: 17px;
+    in property <length> detail-size: 13px;
+    // Taps act (a list only read takes none, but still scrolls).
+    in property <bool> tappable: true;
+    // Every row's taps are off (a request of the list waits, the
+    // machine cannot): drawn dim.
+    in property <bool> enabled: true;
+    // What the list says when it is empty.
+    in property <string> empty;
+    property <bool> near-stop: self.absolute-position.x + self.width > Stop.zone-x
+        && self.absolute-position.y < Stop.zone-y;
+    // Under the stop's guard a list reaching its near-miss zone takes no
+    // tap (src/view.rs checks it again).
+    property <bool> live: root.enabled && !(Stop.guard && root.near-stop);
+    clip: true;
+    for r[i] in root.rows: Rectangle {
+        x: 0;
+        y: (root.first + i) * root.row-h - root.offset;
+        width: root.width;
+        height: root.row-h;
+        Text {
+            x: 10px;
+            y: 0;
+            width: parent.width - 20px;
+            height: r.detail == "" ? parent.height : parent.height * 0.58;
+            text: r.name;
+            color: root.tappable && (!root.live || !r.enabled) ? Palette.text-3 : Palette.text;
+            font-size: root.name-size;
+            font-weight: 500;
+            vertical-alignment: r.detail == "" ? center : bottom;
+            overflow: elide;
+        }
+        if r.detail != "": Text {
+            x: 10px;
+            y: parent.height * 0.6;
+            width: parent.width - 20px;
+            height: parent.height * 0.4;
+            text: r.detail;
+            color: Palette.text-2;
+            font-size: root.detail-size;
+            vertical-alignment: top;
+            overflow: elide;
+        }
+        Rectangle {
+            x: 6px;
+            y: parent.height - 1px;
+            width: parent.width - 12px;
+            height: 1px;
+            background: Palette.border;
+        }
+    }
+    if root.rows.length == 0: Text {
+        x: 10px;
+        y: 8px;
+        width: root.width - 20px;
+        text: root.empty;
+        color: Palette.text-2;
+        font-size: root.detail-size + 1px;
+        wrap: word-wrap;
+    }
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down {
+                Lists.pointer(root.list, 0, self.mouse-x, self.mouse-y, root.height, root.row-h, root.near-stop);
+            } else if e.kind == PointerEventKind.up {
+                Lists.pointer(root.list, root.live && root.tappable ? 2 : 3, self.mouse-x, self.mouse-y, root.height, root.row-h, root.near-stop);
+            } else if e.kind == PointerEventKind.cancel {
+                Lists.pointer(root.list, 3, self.mouse-x, self.mouse-y, root.height, root.row-h, root.near-stop);
+            }
+        }
+        moved => {
+            Lists.pointer(root.list, 1, self.mouse-x, self.mouse-y, root.height, root.row-h, root.near-stop);
+        }
+    }
+}

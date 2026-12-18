@@ -76,6 +76,34 @@ export global Stop {
 
 export enum ButtonKind { primary, secondary, danger, ghost }
 
+// Whether a question's text and its buttons' labels are shown whole
+// (none elided or cut): each tells it as it is laid out, and again when
+// its text or that changes (tests/questions.rs checks every question at
+// every size). Nothing listens on a display.
+export global Fit {
+    callback seen(string, bool);
+    // The display is too narrow for a question's text beside its answer
+    // (under 220 px): the text takes the page's title row
+    // (QuestionHead) and the answer its whole line.
+    in-out property <bool> bare;
+}
+
+// A text that tells Fit whether it is shown whole, from what it needs
+// against what it has (its own sizes: not for a text whose sizes are
+// set; QuestionRow measures its own).
+export component Said inherits Text {
+    out property <bool> whole: self.preferred-height <= self.height + 0.5px
+        && (self.wrap == TextWrap.no-wrap ? self.preferred-width <= self.width + 0.5px
+            : self.min-width <= self.width + 0.5px);
+    property <string> said: root.text + (root.whole ? "|1" : "|0");
+    init => {
+        Fit.seen(root.text, root.whole);
+    }
+    changed said => {
+        Fit.seen(root.text, root.whole);
+    }
+}
+
 // A button: a press shows at once; `clicked` fires when the finger lifts
 // inside it. It never repeats while held. While the stop's guard is on,
 // a button that reaches into the stop's near-miss zone takes no touch
@@ -95,6 +123,8 @@ export component Button inherits Rectangle {
     in property <length> icon-size: 20px;
     // The room left and right of the label.
     in property <length> pad: 8px;
+    // Tell Fit whether the label is shown whole (a question's buttons).
+    in property <bool> report-fit: false;
     callback clicked();
     property <bool> near-stop: self.absolute-position.x + self.width > Stop.zone-x
         && self.absolute-position.y < Stop.zone-y;
@@ -135,7 +165,15 @@ export component Button inherits Rectangle {
                 size: root.icon-size;
             }
         }
-        if root.text != "": Text {
+        if root.text != "" && !root.report-fit: Text {
+            text: root.text;
+            color: root.ink;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.text != "" && root.report-fit: Said {
             text: root.text;
             color: root.ink;
             font-size: root.font-size;
@@ -303,33 +341,103 @@ export component WhyLine inherits Value {
 // (tests/questions.rs). All heaters off and Recover have their own rows
 // too (heat.slint, app.slint). The answer takes no touch for its first
 // 500 ms (`ready`); src/view.rs checks the time again.
-export component QuestionRow inherits HorizontalLayout {
+// A question's text in the room it has: the whole of `text` where it
+// fits, else `short`; it tells Fit whether what it shows is whole (each
+// form measured at its width by a copy not drawn and of no height).
+export component QuestionText inherits Rectangle {
     in property <string> text;
+    in property <string> short;
+    in property <length> text-size: 15px;
+    in property <bool> one-line;
+    in property <color> ink: Palette.text;
+    full := Text {
+        visible: false;
+        width: root.width;
+        height: 0px;
+        text: root.text;
+        font-size: root.text-size;
+        font-weight: 600;
+        wrap: root.one-line ? TextWrap.no-wrap : TextWrap.word-wrap;
+    }
+    property <bool> full-fits: full.preferred-height <= root.height + 0.5px
+        && (root.one-line ? full.preferred-width <= root.width + 0.5px
+            : full.min-width <= root.width + 0.5px);
+    part := Text {
+        visible: false;
+        width: root.width;
+        height: 0px;
+        text: root.short;
+        font-size: root.text-size;
+        font-weight: 600;
+        wrap: root.one-line ? TextWrap.no-wrap : TextWrap.word-wrap;
+    }
+    property <bool> part-fits: part.preferred-height <= root.height + 0.5px
+        && (root.one-line ? part.preferred-width <= root.width + 0.5px
+            : part.min-width <= root.width + 0.5px);
+    property <string> shown: root.full-fits || root.short == "" ? root.text : root.short;
+    property <bool> whole: root.shown == root.text ? root.full-fits : root.part-fits;
+    property <string> said: root.shown + (root.whole ? "|1" : "|0");
+    init => {
+        Fit.seen(root.shown, root.whole);
+    }
+    changed said => {
+        Fit.seen(root.shown, root.whole);
+    }
+    // Placed: its text takes no part in the row's own size.
+    Text {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        text: root.shown;
+        color: root.ink;
+        font-size: root.text-size;
+        font-weight: 600;
+        vertical-alignment: center;
+        wrap: root.one-line ? TextWrap.no-wrap : TextWrap.word-wrap;
+        overflow: elide;
+    }
+}
+
+// A question's line: its text (QuestionText) and its answer. Where
+// the display is too narrow for both (`Fit.bare`) the answer takes the
+// whole line and the page's title row shows the text (QuestionHead).
+export component QuestionRow inherits Rectangle {
+    in property <string> text;
+    // Said instead where `text` does not fit ("" : always `text`).
+    in property <string> short;
     in property <string> yes;
     in property <bool> ready;
     in property <length> font-size: 17px;
     in property <length> text-size: root.font-size;
     in property <length> button-width: 140px;
+    // One line (a row too low for two).
+    in property <bool> one-line;
     callback answer();
-    spacing: 8px;
-    Text {
-        horizontal-stretch: 1;
+    property <length> answer-w: Fit.bare ? root.width : root.button-width;
+    // Placed, not sized from its content: the row's size is its own.
+    if !Fit.bare: QuestionText {
+        x: 0;
+        y: 0;
+        width: max(0px, root.width - root.answer-w - 8px);
+        height: root.height;
         text: root.text;
-        color: Palette.text;
-        font-size: root.text-size;
-        font-weight: 600;
-        vertical-alignment: center;
-        wrap: word-wrap;
-        overflow: elide;
+        short: root.short;
+        text-size: root.text-size;
+        one-line: root.one-line;
     }
     Button {
-        width: root.button-width;
+        x: root.width - root.answer-w;
+        y: 0;
+        width: root.answer-w;
+        height: root.height;
         kind: ButtonKind.danger;
         text: root.yes;
         font-size: root.font-size;
         font-weight: 600;
         pad: 4px;
         enabled: root.ready;
+        report-fit: true;
         clicked => {
             root.answer();
         }

@@ -3,12 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // Home: the job and the heaters, the live tune while printing, the
-// machine while idle. Cancel asks first. The controls without an action
-// on this display yet (Objects, Print a file, Files) are drawn disabled.
+// machine while idle (with the settings file's macro buttons on the
+// medium layout). Cancel asks first. Print a file and Files open Files.
+// Objects, without an action on this display yet, is drawn disabled.
 
 import { Ink, Palette } from "palette.slint";
 import { Button, ButtonKind, Caption, Value, Divider, HeaterChip, HeaterRow, IconKind, Look, Panel, ProgressBar, QuestionRow, Stepper, ValueTile, WhyLine } from "components.slint";
-import { Actions, Ask, Busy, Fact, Pad, Printer, Session, Sheet, Why } from "model.slint";
+import { Actions, Ask, Busy, Fact, Leave, Lists, Pad, Printer, Session, Sheet, Why } from "model.slint";
 import { PadPanel } from "pad.slint";
 
 // A fact line, right-aligned: lead, bold value, tail. Drawn outside a
@@ -90,6 +91,7 @@ component Percent inherits Rectangle {
 
 // The job panel of the medium layout.
 component JobPanel inherits Panel {
+    in-out property <int> screen;
     // A quarter of the row of job buttons (Pause 2, Objects 1, Cancel 1).
     property <length> job-unit: (self.width - 32px - 16px) / 4;
     VerticalLayout {
@@ -168,6 +170,7 @@ component JobPanel inherits Panel {
         if Printer.has-job && Ask.key == "cancel": QuestionRow {
             height: 48px;
             text: Ask.text;
+            short: Ask.short;
             yes: "Cancel print";
             ready: Ask.ready;
             font-size: 15px;
@@ -219,6 +222,7 @@ component JobPanel inherits Panel {
                 width: root.job-unit;
                 height: 60px;
                 text: "Keep";
+                report-fit: true;
                 clicked => {
                     Ask.no();
                 }
@@ -232,7 +236,10 @@ component JobPanel inherits Panel {
                 kind: ButtonKind.primary;
                 font-size: 19px;
                 text: "Print a file";
-                enabled: false;
+                clicked => {
+                    root.screen = 1;
+                    Leave.all();
+                }
                 has-icon: true;
                 icon: IconKind.files;
             }
@@ -340,6 +347,58 @@ component MachinePanel inherits Panel {
             wrap: word-wrap;
         }
         Rectangle { vertical-stretch: 1; }
+        // The settings file's macros: each runs by name, as a macro of
+        // More's list (one the daemon lists, that needs no parameter;
+        // 500 ms after Home appeared), and asks first when the settings
+        // say so. The row above the buttons is kept for them: the first
+        // reason one is disabled, or the question, where no control was
+        // (nothing moves when it is asked); Keep takes the asking
+        // button's place.
+        if Printer.home-macros.length > 0: Rectangle {
+            height: 40px;
+            if Ask.key != "macro" && Lists.home-macros-note != "": WhyLine {
+                y: parent.height - 18px;
+                width: parent.width;
+                height: 18px;
+                text: Lists.home-macros-note;
+                font-size: 12px;
+            }
+            if Ask.key == "macro": QuestionRow {
+                width: parent.width;
+                height: parent.height;
+                text: Ask.text;
+                short: Ask.short;
+                yes: "Run";
+                ready: Ask.ready && Session.up;
+                font-size: 15px;
+                text-size: 14px;
+                button-width: 110px;
+                answer => {
+                    Ask.yes("macro");
+                }
+            }
+        }
+        if Printer.home-macros.length > 0: HorizontalLayout {
+            spacing: 8px;
+            for m[i] in Printer.home-macros: Button {
+                property <bool> keep: Ask.key == "macro" && Lists.home-asking == i;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                preferred-width: 0px;
+                height: 52px;
+                text: self.keep ? "Keep" : m.label;
+                font-size: 15px;
+                report-fit: self.keep;
+                enabled: self.keep || (m.why == "" && Why.macros == "" && !Busy.macro && Lists.home-ready);
+                clicked => {
+                    if self.keep {
+                        Ask.no();
+                    } else {
+                        Lists.home-macro(i);
+                    }
+                }
+            }
+        }
         HorizontalLayout {
             spacing: 8px;
             Button {
@@ -532,6 +591,7 @@ component SmallTune inherits VerticalLayout {
 
 // Home on the medium layout: two columns.
 export component HomeMedium inherits HorizontalLayout {
+    in-out property <int> screen;
     // The width the shell gives the screen (not this layout's own width,
     // which the layout computes).
     in property <length> room;
@@ -540,6 +600,7 @@ export component HomeMedium inherits HorizontalLayout {
     // The columns share the width 392 : 308 whatever their text, so a
     // value that changes never moves them.
     JobPanel {
+        screen <=> root.screen;
         width: (root.room - 24px) * 392 / 700;
     }
     // A sheet (the number pad of a tile, the presets) replaces the
@@ -564,6 +625,7 @@ export component HomeMedium inherits HorizontalLayout {
 }
 
 component HomeSmallMain inherits VerticalLayout {
+    in-out property <int> screen;
     // A third of the row of job buttons (Pause, Tune, Cancel).
     property <length> job-unit: (self.width - 16px - 12px) / 3;
     padding-left: 8px;
@@ -643,10 +705,13 @@ component HomeSmallMain inherits VerticalLayout {
             gap: 5px;
         }
     }
+    if Printer.has-job && Ask.key == "cancel": Rectangle {
+        height: 6px;
+    }
     if Printer.has-job && Ask.key == "cancel": QuestionRow {
-        padding-top: 6px;
-        height: 46px;
+        height: 40px;
         text: Ask.text;
+        short: Ask.short;
         yes: "Cancel print";
         ready: Ask.ready;
         font-size: 14px;
@@ -705,6 +770,7 @@ component HomeSmallMain inherits VerticalLayout {
             height: 42px;
             font-size: 14px;
             text: "Keep";
+            report-fit: true;
             clicked => {
                 Ask.no();
             }
@@ -718,7 +784,10 @@ component HomeSmallMain inherits VerticalLayout {
             kind: ButtonKind.primary;
             font-size: 14px;
             text: "Files";
-            enabled: false;
+            clicked => {
+                root.screen = 1;
+                Leave.all();
+            }
         }
         Button {
             horizontal-stretch: 1;
@@ -736,7 +805,9 @@ component HomeSmallMain inherits VerticalLayout {
 
 // Home on the small layout: one panel, or a sheet in its place.
 export component HomeSmall inherits Rectangle {
+    in-out property <int> screen;
     if Sheet.home == 0: HomeSmallMain {
+        screen <=> root.screen;
         width: root.width;
         height: root.height;
     }

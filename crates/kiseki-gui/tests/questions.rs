@@ -54,6 +54,27 @@ struct Rig {
     g: Gui,
     clock: Clock,
     requests: Arc<Requests>,
+    /// The question under test: what `reset` puts back (the file
+    /// chosen, More's machine page).
+    key: String,
+}
+
+/// The files served: the questions are about the first.
+fn files() -> Vec<kiseki_api::FileInfo> {
+    ["a.gcode", "b.gcode", "c.gcode"]
+        .into_iter()
+        .map(|n| kiseki_api::FileInfo {
+            name: n.into(),
+            size: 1000,
+        })
+        .collect()
+}
+
+/// Choose the first file, as a tap on its row does.
+fn choose_first(g: &Gui) {
+    let l = g.app().global::<ui::Lists>();
+    l.invoke_pointer(0, 0, 20.0, 5.0, 200.0, 40.0, false);
+    l.invoke_pointer(0, 2, 20.0, 5.0, 200.0, 40.0, false);
 }
 
 fn rig(w: u32, h: u32) -> Rig {
@@ -82,9 +103,16 @@ fn rig(w: u32, h: u32) -> Rig {
             rule: None,
         }),
         hotend: Some("hotend".into()),
+        files: Some(files()),
+        ..Default::default()
     }))));
     g.render().unwrap();
-    Rig { g, clock, requests }
+    Rig {
+        g,
+        clock,
+        requests,
+        key: String::new(),
+    }
 }
 
 impl Rig {
@@ -128,20 +156,33 @@ impl Rig {
     fn reset(&mut self, screen: i32) {
         let sent = !self.sent().is_empty();
         let app = self.g.app();
+        let file = matches!(self.key.as_str(), "print" | "delete");
+        let machine = matches!(self.key.as_str(), "reconnect" | "reload");
+        let chosen = app.global::<ui::Chosen>().get_name().to_string();
+        let page = app.global::<ui::More>().get_page();
         let changed = sent
             || app.get_screen() != screen
             || !self.ask().is_empty()
             || app.global::<ui::Pad>().get_open()
             || app.global::<ui::Sheet>().get_home() != 0
-            || app.global::<ui::Sheet>().get_filament();
+            || app.global::<ui::Sheet>().get_filament()
+            || (file && chosen != "a.gcode")
+            || (!file && !chosen.is_empty())
+            || page != if machine { 2 } else { 0 };
         if !changed {
             return;
         }
         app.global::<ui::Ask>().invoke_no();
         app.global::<ui::Pad>().invoke_close();
+        app.global::<ui::Chosen>().invoke_close();
         app.global::<ui::Sheet>().set_home(0);
         app.global::<ui::Sheet>().set_filament(false);
+        app.global::<ui::More>()
+            .set_page(if machine { 2 } else { 0 });
         app.set_screen(screen);
+        if file {
+            choose_first(&self.g);
+        }
     }
 }
 
@@ -241,6 +282,8 @@ struct Looks {
     step: i32,
     e_step: i32,
     notice: String,
+    chosen: String,
+    page: i32,
 }
 
 fn looks(r: &Rig) -> Looks {
@@ -254,6 +297,8 @@ fn looks(r: &Rig) -> Looks {
         step: sheet.get_step(),
         e_step: sheet.get_e_step(),
         notice: app.global::<ui::Notice>().get_text().to_string(),
+        chosen: app.global::<ui::Chosen>().get_name().to_string(),
+        page: app.global::<ui::More>().get_page(),
     }
 }
 
@@ -290,6 +335,10 @@ fn answer_of(key: &str) -> Request {
     match key {
         "cancel" => Request::Cancel,
         "all-off" => Request::AllOff,
+        "print" => Request::Print("a.gcode".into()),
+        "delete" => Request::Delete("a.gcode".into()),
+        "reconnect" => Request::Reconnect,
+        "reload" => Request::Reload,
         _ => Request::Recover,
     }
 }
@@ -300,8 +349,11 @@ fn setup(w: u32, h: u32, key: &str) -> (Rig, i32) {
     let (doc, screen) = match key {
         "cancel" => (fixture("printing"), 0),
         "all-off" => (idle_hot(), 3),
+        "print" | "delete" => (fixture("idle"), 1),
+        "reconnect" | "reload" => (fixture("idle"), 5),
         _ => (fixture("halted"), 0),
     };
+    r.key = key.into();
     r.state(doc);
     r.reset(screen);
     (r, screen)
@@ -476,6 +528,38 @@ sizes! {
     recover_320x480: 320 x 480, "recover";
     recover_1920x360: 1920 x 360, "recover";
     recover_160x160: 160 x 160, "recover";
+    print_800x480: 800 x 480, "print";
+    print_1024x600: 1024 x 600, "print";
+    print_640x400: 640 x 400, "print";
+    print_480x272: 480 x 272, "print";
+    print_320x240: 320 x 240, "print";
+    print_480x320: 480 x 320, "print";
+    print_240x320: 240 x 320, "print";
+    print_320x480: 320 x 480, "print";
+    print_1920x360: 1920 x 360, "print";
+    print_160x160: 160 x 160, "print";
+    delete_800x480: 800 x 480, "delete";
+    delete_640x400: 640 x 400, "delete";
+    delete_480x272: 480 x 272, "delete";
+    delete_320x240: 320 x 240, "delete";
+    delete_240x320: 240 x 320, "delete";
+    delete_160x160: 160 x 160, "delete";
+    delete_1920x360: 1920 x 360, "delete";
+    reconnect_800x480: 800 x 480, "reconnect";
+    reconnect_1024x600: 1024 x 600, "reconnect";
+    reconnect_480x272: 480 x 272, "reconnect";
+    reconnect_320x240: 320 x 240, "reconnect";
+    reconnect_240x320: 240 x 320, "reconnect";
+    reconnect_160x160: 160 x 160, "reconnect";
+    reconnect_1920x360: 1920 x 360, "reconnect";
+    reload_800x480: 800 x 480, "reload";
+    reload_640x400: 640 x 400, "reload";
+    reload_480x272: 480 x 272, "reload";
+    reload_320x240: 320 x 240, "reload";
+    reload_480x320: 480 x 320, "reload";
+    reload_240x320: 240 x 320, "reload";
+    reload_320x480: 320 x 480, "reload";
+    reload_160x160: 160 x 160, "reload";
 }
 
 /// 160 x 160 has no room for the job row or All heaters off (its own
@@ -933,4 +1017,151 @@ fn the_medium_tune_and_filament_do_not_wait_for_a_sheet() {
         r.sent().iter().any(extrude),
         "Extrude at once after a sheet"
     );
+}
+
+/// A rig whose macros ask (`confirm macros=#true`, and Home's one
+/// button with `ask=#true`), the daemon's macros listed.
+fn macro_rig(w: u32, h: u32) -> Rig {
+    let clock = kiseki_time::World::new(1);
+    let mut g = Gui::new(
+        clock.clone(),
+        Box::new(Memory::new(w, h, PixelFormat::Xrgb8888)),
+        Theme::Graphite,
+    )
+    .unwrap();
+    let requests = Requests::new(&clock);
+    let mut c = kiseki_gui::defaults::Choices::default();
+    c.confirm.macros = true;
+    c.home_macros = vec![kiseki_gui::defaults::HomeMacro {
+        name: "LOAD_FILAMENT".into(),
+        label: "Load".into(),
+        ask: true,
+    }];
+    g.set_shell(Box::new(View::configured(
+        g.app(),
+        &clock,
+        Some(requests.clone()),
+        None,
+        c,
+        Vec::new(),
+    )));
+    g.message(UiMsg::Session(SessionUi::Link(Link::Up {
+        printer: "p".into(),
+    })));
+    let mac = |n: &str| kiseki_api::MacroInfo {
+        name: n.into(),
+        description: String::new(),
+        visible: true,
+        group: None,
+        params: vec![],
+        plugin: None,
+    };
+    g.message(UiMsg::Session(SessionUi::Macros(vec![
+        mac("LOAD_FILAMENT"),
+        mac("PURGE"),
+    ])));
+    g.message(UiMsg::Session(SessionUi::State(Box::new(fixture("idle")))));
+    g.render().unwrap();
+    Rig {
+        g,
+        clock,
+        requests,
+        key: "macro".into(),
+    }
+}
+
+/// Home (`home`) or More's macro page, with nothing open, 600 ms after
+/// it appeared.
+fn macro_show(r: &mut Rig, home: bool) {
+    r.sent();
+    let app = r.g.app();
+    app.global::<ui::Ask>().invoke_no();
+    app.global::<ui::Pad>().invoke_close();
+    app.global::<ui::Chosen>().invoke_close();
+    app.global::<ui::Sheet>().set_home(0);
+    app.global::<ui::Sheet>().set_filament(false);
+    app.set_screen(if home { 0 } else { 5 });
+    app.global::<ui::More>().set_page(if home { 0 } else { 1 });
+    app.global::<ui::Sheet>().invoke_opened();
+    r.g.render().unwrap();
+    r.wait(600);
+}
+
+/// The macro questions as the others: every point of the macro's row
+/// (More) or button (Home) tapped twice 0.6 s apart asks, then lands on
+/// Keep, and sends nothing; every point of the answer, tapped before
+/// the question, does nothing.
+fn macro_double_taps(w: u32, h: u32, home: bool) {
+    let mut r = macro_rig(w, h);
+    macro_show(&mut r, home);
+    let rect = rect_of(&mut r, w, h as f32, "the macro", &mut |r, x, y| {
+        r.tap(x, y);
+        let yes = r.ask() == "macro" && r.g.app().global::<ui::Ask>().get_text().contains("LOAD");
+        macro_show(r, home);
+        yes
+    });
+    let points = grid(rect);
+    for &(x, y) in &points {
+        r.tap(x, y);
+        assert_eq!(r.ask(), "macro", "{w}x{h}: ({x}, {y}) asked before");
+        r.wait(600);
+        r.tap(x, y);
+        let sent = r.sent();
+        assert!(
+            sent.is_empty(),
+            "{w}x{h}: a second tap at ({x}, {y}) sent {sent:?}"
+        );
+        assert_eq!(
+            r.ask(),
+            "",
+            "{w}x{h}: a second tap at ({x}, {y}) did not land on Keep"
+        );
+        macro_show(&mut r, home);
+    }
+    let (cx, cy) = ((rect.0 + rect.2) / 2.0, (rect.1 + rect.3) / 2.0);
+    let want = Request::Macro("LOAD_FILAMENT".into());
+    let answer = rect_of(&mut r, w, h as f32, "the answer", &mut |r, x, y| {
+        r.tap(cx, cy);
+        r.wait(600);
+        r.tap(x, y);
+        let hit = r.sent().contains(&want);
+        macro_show(r, home);
+        hit
+    });
+    for (x, y) in grid(answer) {
+        macro_show(&mut r, home);
+        let e = tapped(&mut r, x, y);
+        assert!(
+            e.is_empty(),
+            "{w}x{h}: the answer {answer:?} covers ({x}, {y}), where a tap before the question did: {e}"
+        );
+    }
+    eprintln!("{w}x{h} macro (home: {home}): the asking {rect:?}, the answer {answer:?}");
+}
+
+macro_rules! macro_sizes {
+    ($($name:ident: $w:literal x $h:literal, $home:literal;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                macro_double_taps($w, $h, $home);
+            }
+        )*
+    };
+}
+
+macro_sizes! {
+    macro_800x480: 800 x 480, false;
+    macro_1024x600: 1024 x 600, false;
+    macro_640x400: 640 x 400, false;
+    macro_480x272: 480 x 272, false;
+    macro_320x240: 320 x 240, false;
+    macro_480x320: 480 x 320, false;
+    macro_240x320: 240 x 320, false;
+    macro_320x480: 320 x 480, false;
+    macro_1920x360: 1920 x 360, false;
+    macro_160x160: 160 x 160, false;
+    home_macro_800x480: 800 x 480, true;
+    home_macro_1024x600: 1024 x 600, true;
+    home_macro_640x400: 640 x 400, true;
 }

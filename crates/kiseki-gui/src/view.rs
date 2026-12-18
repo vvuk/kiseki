@@ -50,7 +50,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use kiseki_api::{StateDoc, Summary};
+use kiseki_api::{Event, FileInfo, MacroInfo, StateDoc, Summary};
 use kiseki_time::Clock;
 use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
 
@@ -61,6 +61,7 @@ use crate::model;
 use crate::msg::{Axis, Extra, Homing, Link, Request, SessionUi, Slot, StopUi, UiMsg};
 use crate::pad::{self, Entry, Limit};
 use crate::platform::Shell;
+use crate::scroll::{Scroll, Tap};
 use crate::session::Requests;
 use crate::taps::Area;
 use crate::touch::Touches;
@@ -128,9 +129,109 @@ struct St {
     /// When a sheet or page appeared (`Sheet.opened`): the same for its
     /// controls that send.
     sheet_at: Option<Instant>,
-    /// Counts the pads (0) and the sheets (1) opened: a timer of an
-    /// earlier one does nothing.
-    fresh_gen: [u64; 2],
+    /// Counts the pads (0), the sheets (1) and Home (2) shown: a timer
+    /// of an earlier one does nothing.
+    fresh_gen: [u64; 3],
+    /// The print files as last served.
+    files: Vec<FileInfo>,
+    /// Counts the changes of the file list: a file question is about
+    /// the list as it was asked.
+    files_gen: u64,
+    /// The file chosen on Files.
+    chosen: Option<FileInfo>,
+    /// The macros a front end lists (`visible`), by name.
+    macros: Vec<MacroInfo>,
+    /// Every macro the daemon lists (a Home button may name one that
+    /// is not `visible`).
+    macros_all: Vec<MacroInfo>,
+    /// The last events, newest first.
+    events: Vec<Event>,
+    /// Events being read page by page: those so far, oldest first, and
+    /// the `seq` to ask after next (the daemon said there are more).
+    events_more: Option<(Vec<Event>, u64)>,
+    /// What is known of the files, macros and events lists.
+    listed: [Listed; 3],
+    /// The rows each list holds now (its window: first, count).
+    windows: [(usize, usize); 4],
+    /// When Home appeared: its macro buttons wait [`IGNORE`].
+    home_at: Option<Instant>,
+    /// The settings file's problems, one line each.
+    problems: Vec<String>,
+    /// The lists: files, macros, events, problems.
+    scrolls: [Scroll; 4],
+    /// The stop's guard (as the screens show it).
+    guard: bool,
+    /// The screen and More's page last drawn.
+    seen: (i32, i32),
+}
+
+/// The number of events shown.
+const EVENTS: usize = 30;
+
+/// What is known of a list the daemon serves.
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Listed {
+    /// Not answered yet.
+    #[default]
+    NotYet,
+    /// The last request was not answered (refused, not sent, lost).
+    Failed,
+    /// Answered.
+    Done,
+}
+
+/// The row heights of the lists, as the screens lay them out (files,
+/// macros, events, problems; medium and small): the rows drawn before a
+/// touch has told the view the list's own geometry
+/// (`tests/lists.rs` checks them against the screens).
+pub const ROW_H: [(f32, f32); 4] = [(54.0, 40.0), (54.0, 40.0), (48.0, 40.0), (48.0, 40.0)];
+
+/// Characters that draw nothing or change the direction of the text
+/// around them: shown as `<U+XXXX>` in a name, so two names that look
+/// alike are told apart on the screen.
+fn invisible(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5
+        | 0x180B..=0x180F | 0x200B..=0x200F | 0x2028..=0x202E
+        | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0
+        | 0xFFF0..=0xFFFB | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+}
+
+/// A name as shown: control characters escaped, and characters that
+/// draw nothing or turn the text's direction shown as `<U+XXXX>`.
+pub fn shown_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in kiseki_api::text::escape_controls(name).chars() {
+        if invisible(c) {
+            out.push_str(&format!("<U+{:04X}>", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A size in bytes, for people.
+pub fn size_text(n: u64) -> String {
+    let f = n as f64;
+    if n < 1000 {
+        format!("{n} B")
+    } else if n < 1_000_000 {
+        format!("{:.1} kB", f / 1e3)
+    } else if n < 1_000_000_000 {
+        format!("{:.1} MB", f / 1e6)
+    } else {
+        format!("{:.2} GB", f / 1e9)
+    }
+}
+
+/// A macro's parameter that a call must give (no default): this
+/// display cannot type one.
+fn required(m: &MacroInfo) -> Option<&str> {
+    m.params
+        .iter()
+        .find(|p| p.required || p.default.is_none())
+        .map(|p| p.name.as_str())
 }
 
 /// Applies the messages to the screens.
@@ -174,6 +275,9 @@ impl St {
         b.set_fan(self.busy(Slot::Fan));
         b.set_job(self.busy(Slot::Job));
         b.set_recover(self.busy(Slot::Recover));
+        b.set_files(self.busy(Slot::Files));
+        b.set_macro(self.busy(Slot::Macro));
+        b.set_machine(self.busy(Slot::Machine));
     }
 
     /// Hand `rs` to the session (nothing without one: a fixture); their
@@ -223,7 +327,69 @@ impl St {
                 }
             }
         }
+        let list = match slot {
+            Slot::ReadFiles => Some(0),
+            Slot::ReadMacros => Some(1),
+            Slot::ReadEvents => Some(2),
+            _ => None,
+        };
+        if let Some(i) = list {
+            if !ok {
+                self.events_more = None;
+                if self.listed[i] != Listed::Done {
+                    self.listed[i] = Listed::Failed;
+                }
+                self.show_notes(app);
+            } else if let Some((_, after)) = &self.events_more
+                && i == 2
+            {
+                // The daemon has more events: the next page.
+                let after = *after;
+                if !self.send(app, vec![Request::Events(Some(after))]) {
+                    self.events_more = None;
+                }
+            }
+        }
         self.refresh(app);
+    }
+
+    /// What the lists say when they show nothing yet, or could not be
+    /// read: "No macros." only when the daemon said so.
+    fn show_notes(&self, app: &ui::App) {
+        let l = app.global::<ui::Lists>();
+        let [files, macros, events] = &self.listed;
+        l.set_files_note(
+            match files {
+                Listed::NotYet => "Not listed yet.",
+                Listed::Failed => "Could not be listed.",
+                Listed::Done => "",
+            }
+            .into(),
+        );
+        l.set_macros_note(
+            match macros {
+                Listed::NotYet => "Not listed yet.",
+                Listed::Failed => "The macros could not be listed.",
+                Listed::Done => "",
+            }
+            .into(),
+        );
+        l.set_macros_empty(
+            if *macros == Listed::Done {
+                "No macros."
+            } else {
+                ""
+            }
+            .into(),
+        );
+        l.set_events_empty(
+            match events {
+                Listed::NotYet => "Not listed yet.",
+                Listed::Failed => "The events could not be read.",
+                Listed::Done => "No events.",
+            }
+            .into(),
+        );
     }
 
     fn show_lines(&self, app: &ui::App) {
@@ -326,13 +492,46 @@ impl St {
                 .job
                 .as_ref()
                 .map(|j| j.id.clone().unwrap_or_else(|| format!("name:{}", j.name))),
-            Topic::AllOff => Some(String::new()),
+            Topic::AllOff | Topic::Reload => Some(String::new()),
+            // Whether halted: its question says so, and is withdrawn
+            // when that changes.
+            Topic::Reconnect => Some(if self.halted() { "halt" } else { "" }.into()),
+            // The file chosen, in the list as it is now: a list that
+            // changes (a file added, gone, rewritten) withdraws it.
+            Topic::Print | Topic::Delete => {
+                let f = self.chosen.as_ref()?;
+                self.files
+                    .iter()
+                    .any(|x| x == f)
+                    .then(|| format!("{}:{}", self.files_gen, f.name))
+            }
             Topic::Recover => (d.summary == Summary::Faulted).then(|| {
                 d.machine
                     .as_ref()
                     .and_then(|m| m.reason.clone())
                     .unwrap_or_default()
             }),
+            // A macro's question carries its name ([`St::arm_macro`]).
+            Topic::Macro => None,
+        }
+    }
+
+    /// The macro `name` the daemon lists, if a call by name alone can
+    /// run it: `Err` says why not.
+    fn runnable(&self, name: &str) -> Result<&MacroInfo, String> {
+        if self.listed[1] != Listed::Done {
+            return Err("the macros are not listed yet".into());
+        }
+        let m = self
+            .macros_all
+            .iter()
+            .find(|m| m.name == name)
+            .ok_or_else(|| format!("{name} is not a macro ks-printer lists"))?;
+        match required(m) {
+            Some(p) => Err(format!(
+                "{name} needs {p}: from the web interface or the console"
+            )),
+            None => Ok(m),
         }
     }
 
@@ -355,6 +554,10 @@ impl St {
         g.set_pause(t(&w.pause));
         g.set_resume(t(&w.resume));
         g.set_cancel(t(&w.cancel));
+        g.set_print(t(&w.print));
+        g.set_delete(t(&w.delete));
+        g.set_macros(t(&w.macros));
+        g.set_machine(t(&w.machine));
         model::apply_extra(self.doc.as_ref(), &self.extra, &app.global::<ui::Printer>());
 
         // A question whose subject changed is withdrawn: compared on
@@ -368,8 +571,13 @@ impl St {
                     Topic::Cancel => self.why.cancel.is_some(),
                     Topic::AllOff => self.why.all_off.is_some(),
                     Topic::Recover => false,
+                    Topic::Print => self.why.print.is_some(),
+                    Topic::Delete => self.why.delete.is_some(),
+                    Topic::Reconnect | Topic::Reload => self.why.machine.is_some(),
+                    Topic::Macro => self.why.macros.is_some() || self.runnable(subject).is_err(),
                 };
-                blocked || self.subject(topic).as_deref() != Some(subject)
+                blocked
+                    || (topic != Topic::Macro && self.subject(topic).as_deref() != Some(subject))
             }
         };
         if gone {
@@ -385,6 +593,457 @@ impl St {
             self.pad = None;
         }
         self.show_pad(app);
+        self.show_more(app);
+        self.show_home_macros(app);
+    }
+
+    /// The Home macro buttons: each enabled only for a macro the daemon
+    /// lists that runs by its name alone; the first reason a button is
+    /// disabled is said in the line above them.
+    fn show_home_macros(&self, app: &ui::App) {
+        let mut note = String::new();
+        let rows: Vec<ui::MacroButton> = self
+            .choices
+            .home_macros
+            .iter()
+            .map(|h| {
+                let why = match self.runnable(&h.name) {
+                    Ok(_) => String::new(),
+                    Err(e) => {
+                        if note.is_empty() {
+                            note = cap(&e);
+                        }
+                        e
+                    }
+                };
+                ui::MacroButton {
+                    label: h.label.as_str().into(),
+                    why: why.into(),
+                }
+            })
+            .collect();
+        let p = app.global::<ui::Printer>();
+        let m = p.get_home_macros();
+        if m.row_count() != rows.len()
+            || (0..rows.len()).any(|i| m.row_data(i).as_ref() != rows.get(i))
+        {
+            p.set_home_macros(ModelRc::new(VecModel::from(rows)));
+        }
+        let note = self.why.macros.clone().unwrap_or(note);
+        app.global::<ui::Lists>().set_home_macros_note(note.into());
+    }
+
+    /// What the machine page says.
+    fn show_more(&self, app: &ui::App) {
+        let m = app.global::<ui::More>();
+        let p = app.global::<ui::Printer>();
+        let halted = self.doc.as_ref().and_then(|d| {
+            (d.summary == Summary::Faulted).then(|| {
+                d.machine
+                    .as_ref()
+                    .and_then(|m| m.reason.clone())
+                    .unwrap_or_default()
+            })
+        });
+        m.set_state(
+            match halted {
+                Some(r) if !r.is_empty() => format!("Halted: {r}"),
+                Some(_) => "Halted".into(),
+                None => p.get_state_text().to_string(),
+            }
+            .into(),
+        );
+        let e = &self.extra;
+        m.set_daemon(
+            e.daemon
+                .as_ref()
+                .map_or("ks-printer: version not known".into(), |v| {
+                    format!("ks-printer {v}")
+                })
+                .into(),
+        );
+        m.set_config(
+            match &e.config {
+                Some((f, true)) => format!("Config {f}"),
+                Some((f, false)) => {
+                    format!("Config {f}: has errors (the web interface shows them)")
+                }
+                None => "No config".into(),
+            }
+            .into(),
+        );
+        let lines: Vec<SharedString> = e
+            .devices
+            .iter()
+            .map(|(n, b, why)| {
+                match why {
+                    None => format!("{n} ({b}): connected"),
+                    Some(w) => format!("{n} ({b}): {w}"),
+                }
+                .into()
+            })
+            .collect();
+        let down = e.devices.iter().filter(|d| d.2.is_some()).count();
+        m.set_devices_short(
+            match (e.devices.len(), down) {
+                (0, _) => "No devices".to_string(),
+                (n, 0) => format!("{n} device{}, connected", if n == 1 { "" } else { "s" }),
+                (n, d) => format!("{d} of {n} devices not connected"),
+            }
+            .into(),
+        );
+        if m.get_devices().row_count() != lines.len()
+            || (0..lines.len()).any(|i| m.get_devices().row_data(i).as_ref() != lines.get(i))
+        {
+            m.set_devices(ModelRc::new(VecModel::from(lines)));
+        }
+    }
+
+    /// The rows `first..first + n` of `list`.
+    fn rows(&self, list: i32, first: usize, n: usize) -> Vec<ui::RowView> {
+        let row = |name: String, detail: String, enabled: bool| ui::RowView {
+            name: name.into(),
+            detail: detail.into(),
+            enabled,
+        };
+        match list {
+            0 => self
+                .files
+                .iter()
+                .skip(first)
+                .take(n)
+                .map(|f| row(shown_name(&f.name), size_text(f.size), true))
+                .collect(),
+            1 => self
+                .macros
+                .iter()
+                .skip(first)
+                .take(n)
+                .map(|m| match required(m) {
+                    Some(p) => row(
+                        m.name.clone(),
+                        format!("needs {p}: from the web interface or the console"),
+                        false,
+                    ),
+                    None => row(m.name.clone(), m.description.clone(), true),
+                })
+                .collect(),
+            2 => self
+                .events
+                .iter()
+                .skip(first)
+                .take(n)
+                .map(|e| {
+                    let level = format!("{:?}", e.level).to_lowercase();
+                    row(
+                        e.message.clone(),
+                        format!("{level} · {}", model::duration(e.t_s)),
+                        true,
+                    )
+                })
+                .collect(),
+            _ => self
+                .problems
+                .iter()
+                .skip(first)
+                .take(n)
+                .map(|p| row(p.clone(), String::new(), true))
+                .collect(),
+        }
+    }
+
+    /// Show `list`: the rows in view (again when `rows`: they
+    /// changed, or when the view moved to other rows), where the first
+    /// of them is, and the offset. Only the rows in view are handed to
+    /// the screens, so a long list costs no more to draw or scroll than
+    /// one that fills the view.
+    fn show_list(&mut self, app: &ui::App, list: i32, rows: bool) {
+        let Some(i) = usize::try_from(list).ok().filter(|i| *i < 4) else {
+            return;
+        };
+        let sc = &self.scrolls[i];
+        let off = sc.offset();
+        // Before a touch the list's own geometry is not known: the
+        // layout's row height and the window's height (at least the
+        // view's) say which rows can be seen.
+        let row_h = if sc.row_h() > 0.0 {
+            sc.row_h()
+        } else if app.get_medium() {
+            ROW_H[i].0
+        } else {
+            ROW_H[i].1
+        };
+        let w = app.window();
+        let view_h = w.size().to_logical(w.scale_factor()).height;
+        let (first, n, _) = sc.window_for(view_h.max(1.0), row_h);
+        let l = app.global::<ui::Lists>();
+        if rows || self.windows[i] != (first, n) {
+            self.windows[i] = (first, n);
+            let all = self.rows(list, first, n);
+            let model = ModelRc::new(VecModel::from(all));
+            let first = i32::try_from(first).unwrap_or(i32::MAX);
+            match i {
+                0 => {
+                    l.set_files(model);
+                    l.set_files_first(first);
+                }
+                1 => {
+                    l.set_macros(model);
+                    l.set_macros_first(first);
+                }
+                2 => {
+                    l.set_events(model);
+                    l.set_events_first(first);
+                }
+                _ => {
+                    l.set_problems(model);
+                    l.set_problems_first(first);
+                }
+            }
+        }
+        match i {
+            0 => l.set_files_offset(off),
+            1 => l.set_macros_offset(off),
+            2 => l.set_events_offset(off),
+            _ => l.set_problems_offset(off),
+        }
+    }
+
+    /// A touch of a list at (`x`, `y`) in the list (`kind` 0 down, 1
+    /// move, 2 up, 3 cancel; `near`: the list reaches the stop's
+    /// near-miss zone).
+    fn pointer(
+        &mut self,
+        app: &ui::App,
+        st: &Rc<RefCell<St>>,
+        (list, kind): (i32, i32),
+        (x, y): (f32, f32),
+        view: (f32, f32),
+        near: bool,
+    ) {
+        let now = self.clock.now();
+        let Some(sc) = usize::try_from(list)
+            .ok()
+            .and_then(|i| self.scrolls.get_mut(i))
+        else {
+            return;
+        };
+        sc.set_view(view.0, view.1);
+        let tap = match kind {
+            0 => {
+                sc.down(x, y, now);
+                None
+            }
+            1 => {
+                if sc.moved(x, y) {
+                    self.show_list(app, list, false);
+                }
+                None
+            }
+            2 => sc.up(x, y),
+            _ => {
+                sc.cancel();
+                None
+            }
+        };
+        // Under the guard a list near the stop takes no tap.
+        if let Some(t) = tap
+            && !(near && self.guard)
+        {
+            self.tapped(app, st, list, t);
+        }
+    }
+
+    /// A tap on row `t.row` of `list`.
+    fn tapped(&mut self, app: &ui::App, st: &Rc<RefCell<St>>, list: i32, t: Tap) {
+        match list {
+            0 => {
+                let Some(f) = self.files.get(t.row).cloned() else {
+                    return;
+                };
+                if self.chosen.as_ref() != Some(&f) {
+                    self.withdraw(app);
+                }
+                self.chosen = Some(f);
+                self.show_chosen(app);
+            }
+            1 => {
+                // A macro runs at once: only from a press that began
+                // after its page appeared (one at the same instant
+                // counts as before), and IGNORE after it.
+                let fresh = self
+                    .sheet_at
+                    .is_some_and(|at| t.down <= at || self.clock.now() < at + IGNORE);
+                // While a macro's question is open the list is its Keep.
+                if matches!(self.asks.open(), Some((Topic::Macro, _))) {
+                    return self.withdraw(app);
+                }
+                let Some(m) = self.macros.get(t.row) else {
+                    return;
+                };
+                if fresh || required(m).is_some() || self.why.macros.is_some() {
+                    return;
+                }
+                let name = m.name.clone();
+                if self.choices.confirm.macros {
+                    self.arm_macro(app, st, &name);
+                } else {
+                    self.send(app, vec![Request::Macro(name)]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn show_chosen(&self, app: &ui::App) {
+        let c = app.global::<ui::Chosen>();
+        match &self.chosen {
+            Some(f) => {
+                c.set_shown(true);
+                c.set_name(shown_name(&f.name).into());
+                c.set_size(size_text(f.size).into());
+            }
+            None => {
+                c.set_shown(false);
+                c.set_name(SharedString::new());
+                c.set_size(SharedString::new());
+            }
+        }
+    }
+
+    /// The daemon's file list: a change withdraws a file question (its
+    /// subject carries the list's generation), and a file chosen that is
+    /// gone or changed is no longer chosen.
+    fn set_files(&mut self, app: &ui::App, files: Option<Vec<FileInfo>>) {
+        if files.is_some() {
+            self.listed[0] = Listed::Done;
+        }
+        self.show_notes(app);
+        let files = files.unwrap_or_default();
+        if files == self.files {
+            return;
+        }
+        self.files = files;
+        self.files_gen += 1;
+        self.scrolls[0].set_rows(self.files.len(), true);
+        if let Some(c) = &self.chosen
+            && !self.files.contains(c)
+        {
+            self.chosen = None;
+        }
+        self.show_list(app, 0, true);
+        self.show_chosen(app);
+    }
+
+    /// The daemon's macros: the list shows those it asks front ends to
+    /// list, by name; a Home button may name any. A macro question whose
+    /// macro is gone, or now needs a parameter, is withdrawn.
+    fn set_macros(&mut self, app: &ui::App, mut all: Vec<MacroInfo>) {
+        self.listed[1] = Listed::Done;
+        self.show_notes(app);
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        let macros: Vec<MacroInfo> = all.iter().filter(|m| m.visible).cloned().collect();
+        self.macros_all = all;
+        if macros != self.macros {
+            self.macros = macros;
+            self.scrolls[1].set_rows(self.macros.len(), true);
+            self.show_list(app, 1, true);
+        }
+        self.refresh(app);
+    }
+
+    /// A page of the daemon's events (oldest first; `more`: more kept
+    /// events follow). The last [`EVENTS`] are kept, newest first, once
+    /// every page is read: the newest are shown however many the daemon
+    /// keeps.
+    fn set_events(&mut self, app: &ui::App, page: Vec<Event>, more: bool) {
+        let mut so_far = self.events_more.take().map(|(v, _)| v).unwrap_or_default();
+        so_far.extend(page);
+        let skip = so_far.len().saturating_sub(EVENTS);
+        so_far.drain(..skip);
+        if more && let Some(last) = so_far.last() {
+            let seq = last.seq;
+            self.events_more = Some((so_far, seq));
+            return;
+        }
+        self.listed[2] = Listed::Done;
+        self.show_notes(app);
+        let events: Vec<Event> = so_far.into_iter().rev().collect();
+        if events == self.events {
+            return;
+        }
+        self.events = events;
+        self.scrolls[2].set_rows(self.events.len(), true);
+        self.show_list(app, 2, true);
+    }
+
+    /// The screen or More's page changed (seen after a frame): the lists
+    /// go back to their top, and what the new one shows is asked for.
+    /// Home's macro buttons wait [`IGNORE`] after Home appeared.
+    fn entered(&mut self, app: &ui::App, st: &Rc<RefCell<St>>, screen: i32, page: i32) {
+        for s in &mut self.scrolls {
+            s.reset();
+        }
+        for l in 0..4 {
+            self.show_list(app, l, false);
+        }
+        if screen == 0 {
+            self.home_at = Some(self.clock.now());
+            app.global::<ui::Lists>().set_home_ready(false);
+            self.fresh(app, st, 2, |app| {
+                app.global::<ui::Lists>().set_home_ready(true);
+            });
+        }
+        self.ask_lists(app, screen, page);
+    }
+
+    /// Ask for the lists `screen` and More's `page` show (Home: the
+    /// macros, when it has macro buttons). Each list has its own slot:
+    /// one waiting never keeps another from being asked.
+    fn ask_lists(&mut self, app: &ui::App, screen: i32, page: i32) {
+        let medium = app.get_medium();
+        let r = match (screen, page) {
+            (0, _) if medium && !self.choices.home_macros.is_empty() => Some(Request::ListMacros),
+            (1, _) => Some(Request::ListFiles),
+            (5, 1) => Some(Request::ListMacros),
+            (5, 0) if medium => Some(Request::ListMacros),
+            (5, 3) => Some(Request::Events(None)),
+            _ => None,
+        };
+        if let Some(r) = r {
+            if matches!(r, Request::Events(_)) && self.busy(Slot::ReadEvents) {
+                return;
+            }
+            self.events_more = None;
+            self.send(app, vec![r]);
+        }
+    }
+
+    /// Home's macro button `i`: as a macro of the list (one the daemon
+    /// lists that runs by name alone, not during a job, [`IGNORE`] after
+    /// Home appeared), asking first when the settings say so.
+    fn home_macro(&mut self, app: &ui::App, st: &Rc<RefCell<St>>, i: i32) {
+        let Some(m) = usize::try_from(i)
+            .ok()
+            .and_then(|i| self.choices.home_macros.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        if self.why.macros.is_some()
+            || self.runnable(&m.name).is_err()
+            || !self.settled(self.home_at)
+        {
+            return;
+        }
+        if m.ask || self.choices.confirm.macros {
+            self.arm_macro(app, st, &m.name);
+            if matches!(self.asks.open(), Some((Topic::Macro, _))) {
+                app.global::<ui::Lists>().set_home_asking(i);
+            }
+        } else {
+            self.send(app, vec![Request::Macro(m.name)]);
+        }
     }
 
     fn show_pad(&self, app: &ui::App) {
@@ -451,7 +1110,7 @@ impl St {
     }
 
     /// Run `ready` on `app` IGNORE from now (on the clock), unless
-    /// another pad (`kind` 0) or sheet (1) has appeared since.
+    /// another pad (`kind` 0), sheet (1) or Home (2) has appeared since.
     fn fresh(&mut self, app: &ui::App, st: &Rc<RefCell<St>>, kind: usize, ready: fn(&ui::App)) {
         self.fresh_gen[kind] += 1;
         let g = self.fresh_gen[kind];
@@ -713,7 +1372,16 @@ impl St {
         let asks = match topic {
             Topic::Cancel => confirm.cancel,
             Topic::AllOff => confirm.all_off,
-            Topic::Recover => confirm.recover,
+            // Recover always asks (U14).
+            Topic::Recover => true,
+            Topic::Print => confirm.print,
+            Topic::Delete => confirm.delete,
+            // Reconnect may clear a halt (not a STOP's): while halted it
+            // asks, whatever the settings say.
+            Topic::Reconnect => confirm.reconnect || self.halted(),
+            Topic::Reload => confirm.reload,
+            // A macro's question is armed by `arm_macro`.
+            Topic::Macro => return,
         };
         // Nothing to ask about (the job ended, the halt cleared): the
         // tap does nothing.
@@ -721,7 +1389,7 @@ impl St {
             return;
         };
         if !asks {
-            return self.answer_with(app, topic);
+            return self.answer_with(app, topic, &subject);
         }
         let name = match topic {
             Topic::Cancel => self
@@ -730,12 +1398,47 @@ impl St {
                 .and_then(|d| d.job.as_ref())
                 .map(|j| j.name.clone())
                 .unwrap_or_default(),
+            Topic::Print | Topic::Delete => self
+                .chosen
+                .as_ref()
+                .map(|f| f.name.clone())
+                .unwrap_or_default(),
+            Topic::Reconnect => subject.clone(),
             _ => String::new(),
         };
-        self.asks.arm(topic, &subject, self.clock.now());
+        self.ask_now(app, st, topic, &subject, &name);
+    }
+
+    /// The machine is halted.
+    fn halted(&self) -> bool {
+        self.doc
+            .as_ref()
+            .is_some_and(|d| d.summary == Summary::Faulted)
+    }
+
+    /// Ask whether to run macro `name` (its question's subject is the
+    /// name; a list that drops the macro, or a job, withdraws it).
+    fn arm_macro(&mut self, app: &ui::App, st: &Rc<RefCell<St>>, name: &str) {
+        if self.runnable(name).is_err() || self.why.macros.is_some() {
+            return;
+        }
+        self.ask_now(app, st, Topic::Macro, name, name);
+    }
+
+    /// Show the question about `topic` and `subject` (`name`: what it
+    /// names), its answer counting after IGNORE, withdrawn after ASK_FOR.
+    fn ask_now(
+        &mut self,
+        app: &ui::App,
+        st: &Rc<RefCell<St>>,
+        topic: Topic,
+        subject: &str,
+        name: &str,
+    ) {
+        self.asks.arm(topic, subject, self.clock.now());
         self.ask_gen += 1;
         let g = self.ask_gen;
-        show_ask(app, Some(topic), &name);
+        show_ask(app, Some(topic), &shown_name(name));
         // The answer counts after IGNORE; the question goes after
         // ASK_FOR. The timers run in the clock's time (virtual in the
         // tests); the answer checks the time again itself.
@@ -760,18 +1463,37 @@ impl St {
     }
 
     fn answer(&mut self, app: &ui::App, topic: Topic) {
-        if self.asks.answer(topic, self.clock.now()).is_none() {
+        let Some(subject) = self.asks.answer(topic, self.clock.now()) else {
             return;
-        }
+        };
         show_ask(app, None, "");
-        self.answer_with(app, topic);
+        self.answer_with(app, topic, &subject);
     }
 
-    fn answer_with(&mut self, app: &ui::App, topic: Topic) {
+    /// Do what `topic` asked about `subject` (a file question's subject
+    /// names the file: exactly that file is printed or deleted).
+    fn answer_with(&mut self, app: &ui::App, topic: Topic, subject: &str) {
+        let file = || subject.split_once(':').map(|(_, f)| f.to_string());
         let r = match topic {
             Topic::Cancel => Request::Cancel,
             Topic::AllOff => Request::AllOff,
             Topic::Recover => Request::Recover,
+            Topic::Reconnect => Request::Reconnect,
+            Topic::Reload => Request::Reload,
+            Topic::Macro => {
+                if self.why.macros.is_some() || self.runnable(subject).is_err() {
+                    return;
+                }
+                Request::Macro(subject.to_string())
+            }
+            Topic::Print => match file() {
+                Some(f) => Request::Print(f),
+                None => return,
+            },
+            Topic::Delete => match file() {
+                Some(f) => Request::Delete(f),
+                None => return,
+            },
         };
         self.send(app, vec![r]);
     }
@@ -783,22 +1505,51 @@ impl St {
     }
 }
 
-/// Show the question about `topic` (none: no question); `name` is the
-/// job's name for Cancel.
+/// What the question about `topic` asks (`name`: the job, file or
+/// macro it names), in full and in short (shown where the full text
+/// does not fit; empty: the full text always fits).
+pub fn question(topic: Topic, name: &str) -> (String, String) {
+    let (full, short) = match topic {
+        Topic::Cancel if name.is_empty() => ("Cancel this print?".into(), String::new()),
+        Topic::Cancel => (format!("Cancel {name}?"), "Cancel the print?".into()),
+        Topic::AllOff => ("Turn every heater off?".into(), "All heaters off?".into()),
+        Topic::Recover => (
+            "Clear the halt? Home again after.".into(),
+            "Clear the halt?".into(),
+        ),
+        Topic::Print => (format!("Print {name}?"), "Print it?".into()),
+        Topic::Delete => (format!("Delete {name}?"), "Delete it?".into()),
+        // `name` is "halt" while halted.
+        Topic::Reconnect if name.is_empty() => (
+            "Reconnect? Heaters off, motors released.".into(),
+            "Reconnect?".into(),
+        ),
+        Topic::Reconnect => (
+            "Reconnect? It may clear the halt (not a STOP's). Heaters off, \
+             motors released."
+                .into(),
+            "May clear the halt.".into(),
+        ),
+        Topic::Reload => (
+            "Reload the config? If it changed: heaters off, motors released.".into(),
+            "Heaters may go off.".into(),
+        ),
+        Topic::Macro => (format!("Run {name}?"), "Run it?".into()),
+    };
+    (full, short)
+}
+
+/// Show the question about `topic` (none: no question); `name` is what
+/// it names (the job, the file, the macro).
 fn show_ask(app: &ui::App, topic: Option<Topic>, name: &str) {
     let a = app.global::<ui::Ask>();
     a.set_ready(false);
     a.set_key(topic.map_or("", Topic::key).into());
-    a.set_text(
-        match topic {
-            None => String::new(),
-            Some(Topic::Cancel) if name.is_empty() => "Cancel this print?".into(),
-            Some(Topic::Cancel) => format!("Cancel {name}?"),
-            Some(Topic::AllOff) => "Turn every heater off?".into(),
-            Some(Topic::Recover) => "Clear the halt? Home again after.".into(),
-        }
-        .into(),
-    );
+    let (full, short) = topic.map(|t| question(t, name)).unwrap_or_default();
+    a.set_text(full.into());
+    a.set_short(short.into());
+    // Which Home macro button asks: set by `home_macro` after this.
+    app.global::<ui::Lists>().set_home_asking(-1);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -855,15 +1606,33 @@ fn on0(
 impl View {
     /// Connect the screens' callbacks: requests to `requests` (none: the
     /// fixture, nothing is sent), and the stop's place to `touches`. The
-    /// presets, steps and questions are [`Choices::default`] until the
-    /// settings file exists.
+    /// presets, steps and questions are [`Choices::default`].
     pub fn new(
         app: &ui::App,
         clock: &Clock,
         requests: Option<Arc<Requests>>,
         touches: Option<Arc<Touches>>,
     ) -> View {
-        let choices = Choices::default();
+        View::configured(
+            app,
+            clock,
+            requests,
+            touches,
+            Choices::default(),
+            Vec::new(),
+        )
+    }
+
+    /// [`View::new`] with the settings file's choices, and its problems
+    /// (one line each) for the More screen.
+    pub fn configured(
+        app: &ui::App,
+        clock: &Clock,
+        requests: Option<Arc<Requests>>,
+        touches: Option<Arc<Touches>>,
+        choices: Choices,
+        problems: Vec<String>,
+    ) -> View {
         model::choices(&choices, &app.global::<ui::Printer>());
         let st = Rc::new(RefCell::new(St {
             clock: clock.clone(),
@@ -884,7 +1653,22 @@ impl View {
             pad_sent: false,
             pad_at: None,
             sheet_at: None,
-            fresh_gen: [0; 2],
+            fresh_gen: [0; 3],
+            files: Vec::new(),
+            files_gen: 0,
+            chosen: None,
+            macros: Vec::new(),
+            macros_all: Vec::new(),
+            events: Vec::new(),
+            events_more: None,
+            listed: Default::default(),
+            windows: [(usize::MAX, 0); 4],
+            // Home is the screen shown first.
+            home_at: Some(clock.now()),
+            problems,
+            scrolls: Default::default(),
+            guard: false,
+            seen: (0, 0),
         }));
         let q: Backlog = Rc::default();
         let a = app.global::<ui::Actions>();
@@ -954,8 +1738,55 @@ impl View {
                 }
                 s.show_lines(app);
             }));
+        let l = app.global::<ui::Lists>();
+        let ptr = on(
+            app,
+            &st,
+            &q,
+            |s, app, st, (list, kind, x, y, vh, rh, near): (i32, i32, f32, f32, f32, f32, bool)| {
+                s.pointer(app, st, (list, kind), (x, y), (vh, rh), near)
+            },
+        );
+        l.on_pointer(move |a, b, c, d, e, f, g| ptr((a, b, c, d, e, f, g)));
+        l.on_home_macro(on(app, &st, &q, |s, app, st, i| s.home_macro(app, st, i)));
+        app.global::<ui::Chosen>()
+            .on_close(on0(app, &st, &q, |s, app, _| {
+                if s.chosen.take().is_some() {
+                    s.withdraw(app);
+                }
+                s.show_chosen(app);
+            }));
         model::waiting(&app.global::<ui::Printer>(), None);
         if let Ok(mut s) = st.try_borrow_mut() {
+            let n = s.problems.len();
+            let slop = s.choices.drag_px;
+            for sc in &mut s.scrolls {
+                sc.set_slop(slop);
+            }
+            s.scrolls[3].set_rows(n, true);
+            let m = app.global::<ui::More>();
+            m.set_display(format!("ks-gui {}", env!("CARGO_PKG_VERSION")).into());
+            m.set_settings(
+                match n {
+                    0 => "The settings file: no problems.".to_string(),
+                    1 => "The settings file: 1 problem; its default is used.".to_string(),
+                    n => format!("The settings file: {n} problems; their defaults are used."),
+                }
+                .into(),
+            );
+            let p = app.global::<ui::Printer>();
+            app.global::<ui::Lists>().set_home_ready(true);
+            s.show_notes(app);
+            let idx = |v: Vec<i32>| ModelRc::new(VecModel::from(v));
+            let screens: Vec<i32> = s.choices.screens.iter().map(|x| x.index()).collect();
+            p.set_more_files(screens.contains(&1));
+            p.set_rail_small(idx(screens
+                .iter()
+                .copied()
+                .filter(|x| matches!(x, 0 | 2 | 3 | 5))
+                .collect()));
+            p.set_rail(idx(screens));
+            s.show_list(app, 3, true);
             s.refresh(app);
         }
         let mut v = View {
@@ -1006,7 +1837,10 @@ impl St {
         let l = &mut st.lines;
         match s {
             StopUi::Armed(a) => app.global::<ui::Stop>().set_armed(a),
-            StopUi::Guard(g) => app.global::<ui::Stop>().set_guard(g),
+            StopUi::Guard(g) => {
+                st.guard = g;
+                app.global::<ui::Stop>().set_guard(g);
+            }
             StopUi::Touch(up) => l.no_touch = !up,
             StopUi::Ended => {
                 l.ended = true;
@@ -1094,6 +1928,12 @@ impl St {
                 }
                 st.lines.link = Some(link);
                 st.refresh(app);
+                // Up again: the lists the screen shows are asked for
+                // (nothing was while the connection was down).
+                if st.up {
+                    let (screen, page) = (app.get_screen(), app.global::<ui::More>().get_page());
+                    st.ask_lists(app, screen, page);
+                }
             }
             SessionUi::State(doc) => {
                 model::apply(&doc, &p);
@@ -1123,9 +1963,12 @@ impl St {
                 st.refresh(app);
             }
             SessionUi::Extra(e) => {
+                st.set_files(app, e.files.clone());
                 st.extra = *e;
                 st.refresh(app);
             }
+            SessionUi::Macros(m) => st.set_macros(app, m),
+            SessionUi::Events { events, more } => st.set_events(app, events, more),
             SessionUi::Answered { slot, token, ok } => st.answered(app, slot, token, ok),
             SessionUi::Refused { what, why } => {
                 st.lines.refused = Some((format!("{what}: not done."), why));
@@ -1205,6 +2048,14 @@ impl Shell for View {
 
     fn drawn(&mut self, app: &ui::App) {
         self.publish_area(app);
+        let now = (app.get_screen(), app.global::<ui::More>().get_page());
+        if let Ok(mut s) = self.st.try_borrow_mut()
+            && s.seen != now
+        {
+            s.seen = now;
+            s.entered(app, &self.st, now.0, now.1);
+        }
+        catch_up(app, &self.st, &self.backlog);
     }
 }
 

@@ -2991,6 +2991,7 @@ dependencies = [
  "kiseki-cli",
  "kiseki-config",
  "kiseki-httpd",
+ "kiseki-kdl",
  "kiseki-machine",
  "kiseki-printer",
  "kiseki-term",

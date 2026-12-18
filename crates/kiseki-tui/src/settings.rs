@@ -189,8 +189,9 @@ pub fn load(path: &Path, named: bool) -> (File, Vec<Diagnostic>) {
     (f, d)
 }
 
-/// Why the file could not be read.
-enum Read {
+/// Why a settings file could not be read ([`read`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Read {
     /// It is not there.
     Missing,
     /// Anything else, said.
@@ -198,7 +199,8 @@ enum Read {
 }
 
 impl Read {
-    fn why(&self) -> String {
+    /// Why, for people.
+    pub fn why(&self) -> String {
         match self {
             Read::Missing => "no such file".into(),
             Read::Other(s) => s.clone(),
@@ -224,8 +226,10 @@ fn what(t: std::fs::FileType) -> &'static str {
     }
 }
 
-/// The file's text: a regular file of at most [`MAX_BYTES`], in UTF-8.
-fn read(path: &Path) -> Result<String, Read> {
+/// The text of a settings file: a regular file of at most [`MAX_BYTES`],
+/// in UTF-8, read without blocking (see [`load`]). `ks-gui` reads its
+/// `gui.kdl` through this too.
+pub fn read(path: &Path) -> Result<String, Read> {
     use std::io::Read as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     let io = |e: std::io::Error| {

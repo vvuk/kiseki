@@ -35,6 +35,15 @@ pub struct Why {
     pub resume: Option<String>,
     /// Cancel.
     pub cancel: Option<String>,
+    /// Print a file: a machine, no job.
+    pub print: Option<String>,
+    /// Delete a file: whenever connected (the daemon refuses the file
+    /// being printed).
+    pub delete: Option<String>,
+    /// Run a macro: a machine, not during a job (printing or paused).
+    pub macros: Option<String>,
+    /// Reconnect, reload the config: not during a job.
+    pub machine: Option<String>,
 }
 
 fn s(x: &str) -> Option<String> {
@@ -68,7 +77,11 @@ pub fn why(doc: Option<&StateDoc>, extra: &Extra, up: bool) -> Why {
             fan: w.clone(),
             pause: w.clone(),
             resume: w.clone(),
-            cancel: w,
+            cancel: w.clone(),
+            print: w.clone(),
+            delete: w.clone(),
+            macros: w.clone(),
+            machine: w,
         };
     };
     let none = no_machine(doc.summary);
@@ -120,7 +133,20 @@ pub fn why(doc: Option<&StateDoc>, extra: &Extra, up: bool) -> Why {
         Some(_) => None,
         None => s("No job."),
     };
+    let print = none
+        .clone()
+        .or_else(|| in_job.then(|| "Not during a job.".to_string()));
+    // A macro may move the head or heat: not during a job, paused or
+    // not (as Move).
+    let macros = none
+        .clone()
+        .or_else(|| in_job.then(|| "Not during a job.".to_string()));
+    let machine = in_job.then(|| "Not during a job.".to_string());
     Why {
+        print,
+        delete: None,
+        macros,
+        machine,
         motion,
         jog,
         heat: none.clone(),
@@ -163,6 +189,7 @@ mod tests {
                 rule: None,
             }),
             hotend: Some("hotend".into()),
+            ..Default::default()
         }
     }
 
@@ -189,6 +216,11 @@ mod tests {
         assert_eq!(w.cancel, None);
         assert_eq!(w.pause, None);
         assert!(w.resume.is_some());
+        assert_eq!(w.macros.as_deref(), Some("Not during a job."));
+        let mut paused = fixture("printing");
+        paused.summary = Summary::Paused;
+        let w = why(Some(&paused), &extra(), true);
+        assert_eq!(w.macros.as_deref(), Some("Not during a job."), "paused too");
     }
 
     #[test]

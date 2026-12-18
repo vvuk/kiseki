@@ -3,8 +3,10 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The palettes: the web theme's (`web/src/styles/theme.css`), token for
-//! token, Graphite (dark, the default) and Paper (light). A test keeps
-//! them, and the defaults in `ui/palette.slint`, in step with the CSS.
+//! token, Graphite (dark, the default) and Paper (light), and its accents
+//! (blue, the default, violet, teal, magenta, slate), which change the
+//! four accent tokens only. Tests keep them, and the defaults in
+//! `ui/palette.slint`, in step with the CSS.
 #![forbid(unsafe_code)]
 
 use crate::ui;
@@ -17,6 +19,118 @@ pub enum Theme {
     Graphite,
     /// Light.
     Paper,
+}
+
+impl Theme {
+    /// Every theme with its word in `gui.kdl`.
+    pub const WORDS: [(&'static str, Theme); 2] =
+        [("graphite", Theme::Graphite), ("paper", Theme::Paper)];
+
+    /// Its word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Theme::Graphite => "graphite",
+            Theme::Paper => "paper",
+        }
+    }
+}
+
+/// An accent: the colour of the selected and primary controls. It
+/// changes `accent`, `accent-fg`, `accent-soft` and `accent-text` only,
+/// never a state, heater or fault colour, nor the stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Accent {
+    /// The themes' own.
+    #[default]
+    Blue,
+    /// Violet.
+    Violet,
+    /// Teal.
+    Teal,
+    /// Magenta.
+    Magenta,
+    /// Slate.
+    Slate,
+}
+
+impl Accent {
+    /// Every accent with its word in `gui.kdl`.
+    pub const WORDS: [(&'static str, Accent); 5] = [
+        ("blue", Accent::Blue),
+        ("violet", Accent::Violet),
+        ("teal", Accent::Teal),
+        ("magenta", Accent::Magenta),
+        ("slate", Accent::Slate),
+    ];
+
+    /// Its word.
+    pub fn word(self) -> &'static str {
+        Accent::WORDS
+            .iter()
+            .find(|(_, a)| *a == self)
+            .map_or("blue", |(w, _)| w)
+    }
+}
+
+/// The four accent tokens: `accent`, `accent-fg`, `accent-soft`,
+/// `accent-text`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccentTokens {
+    /// `--accent`
+    pub accent: u32,
+    /// `--accent-fg`
+    pub accent_fg: u32,
+    /// `--accent-soft`
+    pub accent_soft: u32,
+    /// `--accent-text`
+    pub accent_text: u32,
+}
+
+/// The accent tokens of `accent` in `theme` (theme.css
+/// `:root[data-accent=...]` for Paper,
+/// `:root[data-theme='dark'][data-accent=...]` for Graphite; blue is the
+/// scheme's own block).
+pub fn accent_tokens(theme: Theme, accent: Accent) -> AccentTokens {
+    let t = |accent, accent_fg, accent_soft, accent_text| AccentTokens {
+        accent,
+        accent_fg,
+        accent_soft,
+        accent_text,
+    };
+    let base = of(theme);
+    match (theme, accent) {
+        (_, Accent::Blue) => t(
+            base.accent,
+            base.accent_fg,
+            base.accent_soft,
+            base.accent_text,
+        ),
+        (Theme::Paper, Accent::Violet) => t(0x6741ca, 0xffffff, 0xeeebff, 0x5c37b8),
+        (Theme::Paper, Accent::Teal) => t(0x008074, 0xffffff, 0xd6f7f1, 0x007368),
+        (Theme::Paper, Accent::Magenta) => t(0xad2f8d, 0xffffff, 0xffe6f6, 0x9d2680),
+        (Theme::Paper, Accent::Slate) => t(0x546577, 0xffffff, 0xe9eff6, 0x4a5a6a),
+        (Theme::Graphite, Accent::Violet) => t(0xb6a8ff, 0x0b1014, 0x2d2945, 0xc9c1ff),
+        (Theme::Graphite, Accent::Teal) => t(0x44d0c1, 0x0b1014, 0x053631, 0x90dfd4),
+        (Theme::Graphite, Accent::Magenta) => t(0xef89cf, 0x0b1014, 0x3e2336, 0xf7b1df),
+        (Theme::Graphite, Accent::Slate) => t(0xa1b3c7, 0x0b1014, 0x282f35, 0xbccdde),
+    }
+}
+
+/// The palette of `theme` with `accent`.
+pub fn themed(theme: Theme, accent: Accent) -> Palette {
+    let a = accent_tokens(theme, accent);
+    Palette {
+        accent: a.accent,
+        accent_fg: a.accent_fg,
+        accent_soft: a.accent_soft,
+        accent_text: a.accent_text,
+        ..*of(theme)
+    }
+}
+
+/// Set the screens' palette to `theme` with `accent`.
+pub fn apply(theme: Theme, accent: Accent, g: &ui::Palette<'_>) {
+    themed(theme, accent).apply(g);
 }
 
 macro_rules! palette {
@@ -84,7 +198,12 @@ impl Palette {
     /// A danger button's fill: the fault colour mixed into the surface,
     /// 14 % in Graphite and 8 % in Paper (theme.css `--danger-bg`).
     pub fn danger_bg(&self) -> u32 {
-        let pct = if *self == GRAPHITE { 14 } else { 8 };
+        // Graphite's surface (any accent: the accent leaves it).
+        let pct = if self.surface == GRAPHITE.surface {
+            14
+        } else {
+            8
+        };
         mix(self.fault, self.surface, pct)
     }
 
@@ -270,6 +389,57 @@ mod tests {
         assert!(css.contains("--danger-bg: color-mix(in srgb, var(--fault) 8%, var(--surface));"));
         assert_eq!(mix(0xffffff, 0x000000, 50), 0x808080);
         assert_eq!(GRAPHITE.danger_bg(), 0x34252b);
+    }
+
+    /// Every accent's four tokens are the CSS's, in both schemes; blue is
+    /// the scheme's own; the rest of the palette is the scheme's.
+    #[test]
+    fn every_accent_is_the_webs() {
+        for (word, accent) in Accent::WORDS {
+            for (theme, head) in [
+                (Theme::Paper, format!(":root[data-accent='{word}'] {{")),
+                (
+                    Theme::Graphite,
+                    format!(":root[data-theme='dark'][data-accent='{word}'] {{"),
+                ),
+            ] {
+                let p = themed(theme, accent);
+                let css = if accent == Accent::Blue {
+                    let base = if theme == Theme::Paper {
+                        ":root {\n  /* Palette: Paper".to_string()
+                    } else {
+                        ":root[data-theme='dark'] {".to_string()
+                    };
+                    css_block(&base)
+                } else {
+                    css_block(&head)
+                };
+                let want = |n: &str| css.get(n).copied();
+                let what = format!("{word} in {theme:?}");
+                assert_eq!(want("accent"), Some(p.accent), "{what}");
+                assert_eq!(want("accent-fg"), Some(p.accent_fg), "{what}");
+                assert_eq!(want("accent-soft"), Some(p.accent_soft), "{what}");
+                assert_eq!(want("accent-text"), Some(p.accent_text), "{what}");
+                if accent != Accent::Blue {
+                    assert_eq!(css.len(), 4, "{what}: the CSS block sets more: {css:?}");
+                }
+                let base = of(theme);
+                assert_eq!(p.danger_bg(), base.danger_bg(), "{what}");
+                assert_eq!(
+                    Palette {
+                        accent: base.accent,
+                        accent_fg: base.accent_fg,
+                        accent_soft: base.accent_soft,
+                        accent_text: base.accent_text,
+                        ..p
+                    },
+                    *base,
+                    "{what}"
+                );
+            }
+        }
+        assert_eq!(Accent::default().word(), "blue");
+        assert_eq!(Theme::Paper.word(), "paper");
     }
 
     /// `ui/palette.slint` starts in Graphite: its defaults are this

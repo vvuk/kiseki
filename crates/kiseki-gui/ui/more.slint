@@ -1,0 +1,391 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// More: the macros, the machine (its state, the daemon and config, the
+// devices; Reconnect and Reload config, which ask first), the last
+// events, and this display (its version, the settings file and its
+// problems). The medium layout shows the pages as tabs; the small one
+// starts on a menu, which also leads to Files.
+
+import { Palette } from "palette.slint";
+import { Button, ButtonKind, Caption, Fit, Panel, QuestionRow, Value, WhyLine } from "components.slint";
+import { Ask, Busy, Leave, Lists, More, Printer, Session, Sheet, Why } from "model.slint";
+import { ScrollList } from "lists.slint";
+import { AskButtons, QuestionHead } from "files.slint";
+
+// A page's title row: `‹` back to the menu on the small layout.
+// Too narrow for a question's text beside its answer (`Fit.bare`), the
+// question takes it while asked.
+component PageHead inherits HorizontalLayout {
+    in property <bool> small;
+    in property <string> title;
+    property <bool> asked: Fit.bare && Ask.key != "";
+    height: root.small ? 28px : 22px;
+    spacing: 4px;
+    if root.asked: QuestionHead { }
+    if root.small && !root.asked: Button {
+        width: 30px;
+        kind: ButtonKind.ghost;
+        text: "‹";
+        font-size: 24px;
+        min-height: 0px;
+        clicked => {
+            Ask.no();
+            More.page = 0;
+        }
+    }
+    if !root.asked: Caption {
+        vertical-alignment: center;
+        text: root.title;
+    }
+}
+
+component MacrosPage inherits VerticalLayout {
+    in property <bool> small;
+    // A macro's question (the settings may ask for one): its text and
+    // answer take the line above the list, where no control was, and
+    // the whole list becomes its Keep, so a second tap where the macro
+    // was withdraws the question and never answers it.
+    property <bool> asking: Ask.key == "macro";
+    padding: root.small ? 4px : 12px;
+    spacing: root.small ? 2px : 6px;
+    PageHead {
+        small: root.small;
+        title: "MACROS";
+    }
+    Rectangle {
+        height: root.small ? 28px : 40px;
+        if !root.asking: WhyLine {
+            width: parent.width;
+            height: parent.height;
+            text: Why.macros != "" ? Why.macros : Lists.macros-note;
+            font-size: 12px;
+        }
+        if root.asking: QuestionRow {
+            width: parent.width;
+            height: parent.height;
+            text: Ask.text;
+            short: Ask.short;
+            yes: "Run";
+            ready: Ask.ready && Session.up;
+            font-size: root.small ? 13px : 16px;
+            text-size: root.small ? 12px : 15px;
+            button-width: root.small ? 56px : 110px;
+            one-line: true;
+            answer => {
+                Ask.yes("macro");
+            }
+        }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        ScrollList {
+            width: parent.width;
+            height: parent.height;
+            list: 1;
+            rows: Lists.macros;
+            first: Lists.macros-first;
+            offset: Lists.macros-offset;
+            row-h: root.small ? 40px : 54px;
+            name-size: root.small ? 14px : 17px;
+            detail-size: 12px;
+            enabled: Why.macros == "" && !Busy.macro && Sheet.ready && !root.asking;
+            empty: Lists.macros-empty;
+        }
+        if root.asking: Button {
+            width: parent.width;
+            height: parent.height;
+            text: "Keep";
+            font-size: root.small ? 14px : 18px;
+            report-fit: true;
+            clicked => {
+                Ask.no();
+            }
+        }
+    }
+}
+
+component MachinePage inherits VerticalLayout {
+    in property <bool> small;
+    // Too short for the lines (160 x 160): the buttons only.
+    property <bool> tight: root.small && root.height < 170px;
+    padding: root.small ? 4px : 12px;
+    spacing: root.small ? 2px : 6px;
+    PageHead {
+        small: root.small;
+        title: "MACHINE";
+    }
+    if !root.tight: Value {
+        height: root.small ? 18px : 26px;
+        text: More.state;
+        font-size: root.small ? 14px : 19px;
+        font-weight: 600;
+    }
+    if !root.tight: Value {
+        height: root.small ? 16px : 22px;
+        text: More.daemon;
+        font-size: root.small ? 12px : 15px;
+        ink: Palette.text-2;
+    }
+    if !root.tight: Value {
+        height: root.small ? 16px : 22px;
+        text: More.config;
+        font-size: root.small ? 12px : 15px;
+        ink: Palette.text-2;
+    }
+    if root.small && !root.tight: Value {
+        height: 16px;
+        text: More.devices-short;
+        font-size: 12px;
+        ink: Palette.text-2;
+    }
+    if !root.small: Rectangle {
+        vertical-stretch: 1;
+        clip: true;
+        VerticalLayout {
+            alignment: start;
+            spacing: 2px;
+            for d in More.devices: Value {
+                height: 22px;
+                text: d;
+                font-size: 15px;
+                ink: Palette.text-2;
+            }
+        }
+    }
+    if root.small: Rectangle {
+        vertical-stretch: 1;
+    }
+    AskButtons {
+        small: root.small;
+        a: "reconnect";
+        b: "reload";
+        a-text: "Reconnect";
+        b-text: root.small ? "Reload" : "Reload config";
+        yes-a: "Reconnect";
+        yes-b: "Reload";
+        a-kind: ButtonKind.secondary;
+        a-enabled: Why.machine == "" && !Busy.machine;
+        b-enabled: Why.machine == "" && !Busy.machine;
+        note: Why.machine;
+    }
+}
+
+component EventsPage inherits VerticalLayout {
+    in property <bool> small;
+    padding: root.small ? 4px : 12px;
+    spacing: root.small ? 2px : 6px;
+    PageHead {
+        small: root.small;
+        title: "EVENTS";
+    }
+    ScrollList {
+        vertical-stretch: 1;
+        list: 2;
+        rows: Lists.events;
+        first: Lists.events-first;
+        offset: Lists.events-offset;
+        row-h: root.small ? 40px : 48px;
+        name-size: root.small ? 13px : 15px;
+        detail-size: 12px;
+        tappable: false;
+        empty: Lists.events-empty;
+    }
+}
+
+component DisplayPage inherits VerticalLayout {
+    in property <bool> small;
+    padding: root.small ? 4px : 12px;
+    spacing: root.small ? 2px : 6px;
+    PageHead {
+        small: root.small;
+        title: "THIS DISPLAY";
+    }
+    Value {
+        height: root.small ? 16px : 22px;
+        text: More.display;
+        font-size: root.small ? 12px : 15px;
+    }
+    Value {
+        height: root.small ? 16px : 22px;
+        text: More.settings;
+        font-size: root.small ? 12px : 15px;
+        ink: Palette.text-2;
+    }
+    ScrollList {
+        vertical-stretch: 1;
+        list: 3;
+        rows: Lists.problems;
+        first: Lists.problems-first;
+        offset: Lists.problems-offset;
+        row-h: root.small ? 40px : 48px;
+        name-size: root.small ? 12px : 14px;
+        detail-size: 12px;
+        tappable: false;
+        empty: "The settings file has no problems.";
+    }
+}
+
+// The small layout's menu.
+component MoreMenu inherits VerticalLayout {
+    in-out property <int> screen;
+    padding: 4px;
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 4px;
+        if Printer.more-files: Button {
+            horizontal-stretch: 1;
+            text: "Files";
+            font-size: 14px;
+            clicked => {
+                root.screen = 1;
+                Leave.all();
+            }
+        }
+        Button {
+            horizontal-stretch: 1;
+            text: "Macros";
+            font-size: 14px;
+            clicked => {
+                Ask.no();
+                More.page = 1;
+                Sheet.opened();
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        Button {
+            horizontal-stretch: 1;
+            text: "Machine";
+            font-size: 14px;
+            clicked => {
+                Ask.no();
+                More.page = 2;
+                Sheet.opened();
+            }
+        }
+        Button {
+            horizontal-stretch: 1;
+            text: "Events";
+            font-size: 14px;
+            clicked => {
+                Ask.no();
+                More.page = 3;
+                Sheet.opened();
+            }
+        }
+    }
+    Button {
+        text: "This display";
+        font-size: 14px;
+        clicked => {
+            More.page = 4;
+            Sheet.opened();
+        }
+    }
+}
+
+export component MoreMedium inherits VerticalLayout {
+    padding: 8px;
+    spacing: 8px;
+    HorizontalLayout {
+        height: 48px;
+        spacing: 8px;
+        Button {
+            horizontal-stretch: 1;
+            text: "Macros";
+            selected: More.page <= 1;
+            clicked => {
+                Ask.no();
+                More.page = 1;
+                Sheet.opened();
+            }
+        }
+        Button {
+            horizontal-stretch: 1;
+            text: "Machine";
+            selected: More.page == 2;
+            clicked => {
+                Ask.no();
+                More.page = 2;
+                Sheet.opened();
+            }
+        }
+        Button {
+            horizontal-stretch: 1;
+            text: "Events";
+            selected: More.page == 3;
+            clicked => {
+                Ask.no();
+                More.page = 3;
+                Sheet.opened();
+            }
+        }
+        Button {
+            horizontal-stretch: 1;
+            text: "This display";
+            selected: More.page == 4;
+            clicked => {
+                Ask.no();
+                More.page = 4;
+                Sheet.opened();
+            }
+        }
+    }
+    Panel {
+        vertical-stretch: 1;
+        if More.page <= 1: MacrosPage {
+            width: parent.width;
+            height: parent.height;
+        }
+        if More.page == 2: MachinePage {
+            width: parent.width;
+            height: parent.height;
+        }
+        if More.page == 3: EventsPage {
+            width: parent.width;
+            height: parent.height;
+        }
+        if More.page == 4: DisplayPage {
+            width: parent.width;
+            height: parent.height;
+        }
+    }
+}
+
+export component MoreSmall inherits Rectangle {
+    in-out property <int> screen;
+    if More.page == 0: MoreMenu {
+        width: root.width;
+        height: root.height;
+        screen <=> root.screen;
+    }
+    if More.page != 0: Panel {
+        x: 4px;
+        y: 4px;
+        width: root.width - 8px;
+        height: root.height - 8px;
+        if More.page == 1: MacrosPage {
+            width: parent.width;
+            height: parent.height;
+            small: true;
+        }
+        if More.page == 2: MachinePage {
+            width: parent.width;
+            height: parent.height;
+            small: true;
+        }
+        if More.page == 3: EventsPage {
+            width: parent.width;
+            height: parent.height;
+            small: true;
+        }
+        if More.page == 4: DisplayPage {
+            width: parent.width;
+            height: parent.height;
+            small: true;
+        }
+    }
+}

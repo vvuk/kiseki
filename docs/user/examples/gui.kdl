@@ -1,0 +1,88 @@
+// ks-gui settings: ~/.config/kiseki/gui.kdl ($XDG_CONFIG_HOME/kiseki/gui.kdl),
+// or the file named by `ks-gui --settings FILE`. KDL v2. Every key is
+// optional; the values below are the defaults. A bad key or value is
+// reported (on stderr at start, on the More screen, and by
+// `ks-gui --check-settings`) and its default is used; the rest of the file
+// still applies. A device named here that does not open is reported too,
+// and the default is used: nothing here keeps ks-gui, or its stop, from
+// starting. The file is read once, at start. Flags (--fb, --backlight, --touch, --touch-swap-xy,
+// --touch-invert-x, --touch-invert-y, --theme) beat the file.
+//
+// The emergency stop cannot be changed here: it always takes two taps,
+// stays armed for 3 s, and keeps its place and size on every screen. A key
+// or property that names it is refused, and so is `confirm recover=`
+// (Recover always asks).
+
+format-version 1
+
+display {
+    device "/dev/fb0"          // the framebuffer
+    backlight "auto"           // "auto" (the only one in /sys/class/backlight),
+                               // "none", or a directory there
+    brightness 100             // percent, 10 to 100
+    dim after-s=120 to=20      // dim after 10 to 86400 s without a touch, to
+                               // 5 percent up to the brightness;
+                               // `dim #false`: never dim
+    off after-s=1800 while-printing=#false
+                               // off after 60 to 86400 s; while-printing=#true
+                               // also while busy (the first touch then only
+                               // wakes it: the stop takes a third tap);
+                               // `off #false`: never off
+}
+
+touch {
+    device "auto"              // "auto", "none", or /dev/input/eventN
+    swap-xy #false             // the panel's X is the display's Y
+    invert-x #false            // mirror X (after the swap)
+    invert-y #false            // mirror Y (after the swap)
+    drag-px 10                 // a finger that moves more than this (4 to 40 px)
+                               // drags and never taps; 12 to 15 on a
+                               // resistive panel
+}
+
+// "graphite" (dark) or "paper" (light); accent: "blue", "violet", "teal",
+// "magenta" or "slate"
+theme "graphite" accent="blue"
+
+// The screens on the rail, in order. "home" and "more" are always there
+// (added first and last when left out); the others may be left out.
+screens "home" "files" "move" "heat" "calibrate" "more"
+
+// Up to 4 macro buttons on Home while idle, on displays of the medium
+// size (from about 640 x 400; the small layouts have no room for them):
+// the macro's name (letters,
+// digits, `_`; upper-cased), the button's label (at most 24 characters;
+// default: the name) and whether it asks first (ask=#true; default: as
+// `confirm macros=`). A name ks-printer does not list as a macro, or one
+// that needs a parameter, is shown disabled with the reason. None by
+// default.
+home {
+    // macro "LOAD_FILAMENT" label="Load"
+    // macro "UNLOAD_FILAMENT" label="Unload" ask=#true
+}
+
+// Preheat presets, in order, up to 4: a name of 1 to 12 characters and
+// the hotend's and the bed's targets, 0 to 9999 °C (each heater's own
+// limit is checked when a preset is used). Any preset here replaces the
+// whole default list.
+preheat "PLA" hotend=215 bed=60
+preheat "PETG" hotend=240 bed=80
+preheat "ABS" hotend=245 bed=100
+
+// The jog steps: exactly 4, in mm, each above 0 and at most 100, smallest
+// first. The extrude steps: exactly 3, likewise.
+jog-steps 0.1 1 10 50
+extrude-steps 1 5 10
+
+// One step of the live tune: Z offset 0.001 to 1 mm; speed, flow and part
+// fan 1 to 100 percent.
+tune-steps z=0.01 speed=5 flow=1 fan=10
+
+// The bed heater the presets set (its config name). Default: the first
+// heater with `bed` or `plate` in its name.
+// bed-heater "bed"
+
+// Which actions ask first. Recover always asks, and Reconnect always asks
+// while the printer is halted (it may clear the halt). Macros run at one
+// tap unless macros=#true.
+confirm cancel=#true delete=#true all-off=#true print=#true reconnect=#true reload=#true macros=#false

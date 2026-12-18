@@ -31,6 +31,13 @@ export struct PresetView {
     detail: string,
 }
 
+// A macro button on Home: its label, and why it cannot run ("" : it
+// can).
+export struct MacroButton {
+    label: string,
+    why: string,
+}
+
 // A line of the job panel: a lead-in, a value drawn bold, a tail
 // ("Layer", "84", "of 200").
 export struct Fact {
@@ -88,6 +95,84 @@ export global Printer {
     in property <string> e-speed;
     // The live tune steps as shown ("step 0.01 mm").
     in property <string> z-step;
+    // The screens on the rail, in order (App.screen's numbers): every
+    // one on the medium layout; Home, Move, Heat and More on the small.
+    in property <[int]> rail: [0, 1, 2, 3, 4, 5];
+    in property <[int]> rail-small: [0, 2, 3, 5];
+    // The screens the small layout's More lists (Files, Calibrate).
+    in property <bool> more-files: true;
+    // The macro buttons on Home while idle (the settings file's).
+    in property <[MacroButton]> home-macros;
+}
+
+// A row of a scrolled list: its text, the line under it, and whether a
+// tap on it can act (a macro that needs a parameter cannot).
+export struct RowView {
+    name: string,
+    detail: string,
+    enabled: bool,
+}
+
+// The lists scrolled by touch (src/scroll.rs): 0 the files, 1 the
+// macros, 2 the events, 3 the settings file's problems. Every row is
+// there; `offset` is how far the list is scrolled. The screens hand
+// each touch of a list to src/view.rs, which decides tap or drag.
+// The lists hold only the rows in view: `*-first` is the index of the
+// first of them (src/view.rs).
+export global Lists {
+    in property <[RowView]> files;
+    in property <int> files-first;
+    in property <length> files-offset;
+    in property <string> files-note;
+    in property <[RowView]> macros;
+    in property <int> macros-first;
+    in property <length> macros-offset;
+    in property <string> macros-note;
+    // What the macro list says when empty ("No macros." only when the
+    // daemon said so).
+    in property <string> macros-empty;
+    in property <[RowView]> events;
+    in property <int> events-first;
+    in property <length> events-offset;
+    in property <string> events-empty;
+    in property <[RowView]> problems;
+    in property <int> problems-first;
+    in property <length> problems-offset;
+    // Why a Home macro button cannot run (the first such), or why none
+    // can ("" : nothing to say).
+    in property <string> home-macros-note;
+    // 500 ms after Home appeared: its macro buttons take touches.
+    in property <bool> home-ready: true;
+    // The Home macro button whose question is open (-1: none).
+    in property <int> home-asking: -1;
+    // list, kind (0 down, 1 move, 2 up, 3 cancel), x and y in the list,
+    // the list's height, one row's height, the list reaches the stop's
+    // near-miss zone.
+    callback pointer(int, int, length, length, length, length, bool);
+    // A macro button on Home.
+    callback home-macro(int);
+}
+
+// The file chosen on Files.
+export global Chosen {
+    in property <bool> shown;
+    in property <string> name;
+    in property <string> size;
+    callback close();
+}
+
+// The More screen: its page (0 the menu on the small layout, the
+// macros on the medium; 1 macros, 2 machine, 3 events, 4 this display)
+// and what the machine and display pages say.
+export global More {
+    in-out property <int> page;
+    in property <string> state;
+    in property <string> daemon;
+    in property <string> config;
+    in property <[string]> devices;
+    in property <string> devices-short;
+    in property <string> display;
+    in property <string> settings;
 }
 
 // Why each control is disabled ("" : enabled), from the daemon's state
@@ -106,6 +191,10 @@ export global Why {
     in property <string> pause;
     in property <string> resume;
     in property <string> cancel;
+    in property <string> print;
+    in property <string> delete;
+    in property <string> macros;
+    in property <string> machine;
 }
 
 // A request of this kind waits for its answer: its controls send
@@ -118,6 +207,9 @@ export global Busy {
     in property <bool> fan;
     in property <bool> job;
     in property <bool> recover;
+    in property <bool> files;
+    in property <bool> macro;
+    in property <bool> machine;
 }
 
 // The number pad (src/pad.rs holds the digits; src/view.rs the rest).
@@ -159,13 +251,14 @@ export global Pad {
 }
 
 // The question open (src/ask.rs): its key ("cancel", "all-off",
-// "recover"; "" : none), and whether its answer counts yet (500 ms after
+// "recover", "print", "delete", "reconnect", "reload"; "" : none), and whether its answer counts yet (500 ms after
 // it appeared).
 export global Ask {
     in property <string> key;
     in property <bool> ready;
-    // What it asks, in words.
+    // What it asks, in words; `short` where that does not fit.
     in property <string> text;
+    in property <string> short;
     callback arm(string);
     callback yes(string);
     callback no();
@@ -234,3 +327,21 @@ export global Notice {
 }
 
 export { Stop } from "components.slint";
+
+// Leave a screen: its sheet, pad, question and page go with it, and
+// the steps chosen go back to their defaults (a 50 mm step is not still
+// chosen on the next visit). What appears next counts as a sheet: its
+// controls that send wait 500 ms (Sheet.opened).
+export global Leave {
+    public function all() {
+        Pad.close();
+        Ask.no();
+        Chosen.close();
+        Sheet.home = 0;
+        Sheet.filament = false;
+        Sheet.step = 1;
+        Sheet.e-step = 1;
+        More.page = 0;
+        Sheet.opened();
+    }
+}

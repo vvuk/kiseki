@@ -2,10 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the settings file will set (proposal section 9), until it
-//! exists: the presets, the steps and which actions ask first. One
-//! [`Choices`] value holds them, so the settings file only has to build
-//! another.
+//! The screens' choices (proposal section 9): the presets, the steps,
+//! which actions ask first, the screens on the rail and the macros on
+//! Home. [`Choices::default`] is what holds without a settings file;
+//! [`crate::settings`] builds another from `gui.kdl`.
 #![forbid(unsafe_code)]
 
 /// A preheat preset: a name and the hotend's and the bed's targets, °C.
@@ -26,8 +26,68 @@ pub struct Confirm {
     pub cancel: bool,
     /// All heaters off.
     pub all_off: bool,
-    /// Recover from a halt (user decision U14: it asks).
-    pub recover: bool,
+    /// Delete a file.
+    pub delete: bool,
+    /// Start printing a file.
+    pub print: bool,
+    /// Reconnect the devices (`session.reconnect`).
+    pub reconnect: bool,
+    /// Reload the printer config (`config.reload`).
+    pub reload: bool,
+    /// Run a macro (from More or a Home button).
+    pub macros: bool,
+}
+
+/// A screen of the rail (its number is `App.screen`'s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// Home (0).
+    Home,
+    /// Files (1).
+    Files,
+    /// Move (2).
+    Move,
+    /// Heat (3).
+    Heat,
+    /// Calibrate (4).
+    Calibrate,
+    /// More (5).
+    More,
+}
+
+impl Screen {
+    /// Every screen, in the default order, with its word in `gui.kdl`.
+    pub const ALL: [(&'static str, Screen); 6] = [
+        ("home", Screen::Home),
+        ("files", Screen::Files),
+        ("move", Screen::Move),
+        ("heat", Screen::Heat),
+        ("calibrate", Screen::Calibrate),
+        ("more", Screen::More),
+    ];
+
+    /// Its number (`App.screen`).
+    pub fn index(self) -> i32 {
+        match self {
+            Screen::Home => 0,
+            Screen::Files => 1,
+            Screen::Move => 2,
+            Screen::Heat => 3,
+            Screen::Calibrate => 4,
+            Screen::More => 5,
+        }
+    }
+}
+
+/// A macro button on Home: the macro's name and the button's label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeMacro {
+    /// The macro (called by name, no parameters).
+    pub name: String,
+    /// The button's text.
+    pub label: String,
+    /// It asks first, whatever `confirm macros=` says.
+    pub ask: bool,
 }
 
 /// The choices of the settings file that the screens of this version
@@ -50,6 +110,17 @@ pub struct Choices {
     pub fan_step: f64,
     /// Which actions ask first.
     pub confirm: Confirm,
+    /// The screens on the rail, in order (Home and More always among
+    /// them).
+    pub screens: Vec<Screen>,
+    /// The macro buttons on Home (while idle).
+    pub home_macros: Vec<HomeMacro>,
+    /// The bed heater's config name for the presets (`None`: the first
+    /// heater whose name has `bed` or `plate` in it).
+    pub bed: Option<String>,
+    /// How far a finger may move on a list and still tap, pixels
+    /// ([`crate::scroll`]).
+    pub drag_px: f32,
 }
 
 impl Default for Choices {
@@ -74,8 +145,16 @@ impl Default for Choices {
             confirm: Confirm {
                 cancel: true,
                 all_off: true,
-                recover: true,
+                delete: true,
+                print: true,
+                reconnect: true,
+                reload: true,
+                macros: false,
             },
+            screens: Screen::ALL.iter().map(|(_, s)| *s).collect(),
+            home_macros: Vec::new(),
+            bed: None,
+            drag_px: crate::scroll::SLOP,
         }
     }
 }

@@ -346,50 +346,73 @@ After a stop the banner says what happened and offers **Recover**
 
 ## 9. The settings file
 
-`$XDG_CONFIG_HOME/kiseki/gui.kdl`, beside `tui.kdl`, or the file named
-by `--config`. It is read at start-up through `kiseki-kdl` and never
-written. An unknown or bad node is reported on the More screen and in
-the log, and its default is used, so a typing error cannot keep the
-interface, or the stop, off the screen.
+`$XDG_CONFIG_HOME/kiseki/gui.kdl` (else `~/.config/kiseki/gui.kdl`),
+beside `tui.kdl`, or the file named by `--settings`. It is read once at
+start-up through `kiseki-kdl` and never written: only a regular UTF-8
+file of at most 64 KiB, read without blocking (a FIFO or a device is
+refused). A missing default file is silent; a missing file named with
+`--settings` is a problem. A bad key or value is a problem: it is
+printed on stderr (`settings: gui.kdl:LINE: message (help)`), listed on
+More's `This display` page, and its default is used; the rest of the
+file applies, and nothing in the file can keep the interface, or the
+stop, off the screen. A device the file names that does not open is a
+problem too (printed, listed on This display), and the default is used:
+`/dev/fb0` for the framebuffer, `auto` for the backlight and the touch
+screen. Only a framebuffer named by `--fb`, or `/dev/fb0` itself, that
+does not open ends the start: there is nothing to draw on. At most 20 problems are listed, then `and N more
+problems`. `ks-gui --check-settings` prints every setting in force with
+where it came from (flag, settings file, default) and the problems,
+and exits 1 when there are any; it touches neither the socket nor the
+display. A flag given on the command line beats the file
+(`--touch-swap-xy=false` turns off the file's `swap-xy`).
 
-```kdl
-format-version 1
+The commented example `docs/user/examples/gui.kdl` has every key at its
+default:
 
-display {
-    device "/dev/fb0"
-    rotate 90
-    diagonal-in 5.0            // or: scale 1.25
-    backlight "/sys/class/backlight/rpi_backlight"
-    brightness 80
-    dim after-s=120 to=20
-    off after-s=1800 while-printing=#false
-}
-touch {
-    device "auto"
-    swap-xy #false
-}
-theme "graphite" accent="blue"
-performance "auto"
+| key | values | default | limits | a bad value |
+|---|---|---|---|---|
+| `format-version` | integer | 1 | 1 | a problem; read as 1 |
+| `display { device }` | path | `/dev/fb0` | not empty | the default |
+| `display { backlight }` | `auto`, `none`, a directory | `auto` | not empty | the default |
+| `display { brightness }` | whole % | 100 | 10 to 100 | the default |
+| `display { dim after-s= to= }`, `dim #false` | s, whole % | 120 s, 20 % | 10 to 86400 s; 5 to 100 %, at most the brightness | each property its own default; `to=` above the brightness: the brightness |
+| `display { off after-s= while-printing= }`, `off #false` | s, bool | 1800 s, `#false` | 60 to 86400 s | each property its own default |
+| `touch { device }` | `auto`, `none`, a path | `auto` | not empty | the default |
+| `touch { swap-xy invert-x invert-y }` | bool | `#false` | | the default |
+| `touch { drag-px }` | px | 10 | 4 to 40 | the default |
+| `theme "…" accent="…"` | `graphite`, `paper`; `blue`, `violet`, `teal`, `magenta`, `slate` | graphite, blue | | each its own default |
+| `screens "…" …` | `home files move heat calibrate more` | all six in that order | | an unknown or repeated word is left out; `home` missing is added first, `more` missing last |
+| `home { macro "NAME" label="…" ask= }` | a macro name (`A-Z a-z 0-9 _`, upper-cased), a label, bool | none; label: the name; ask `#false` | 4 macros; label 24 characters | the macro left out; a bad label: the name; a bad `ask=`: `#false` |
+| `preheat "NAME" hotend= bed=` | name, °C | PLA 215/60, PETG 240/80, ABS 245/100 | 4 presets; name 1 to 12 characters; 0 to 9999 | the preset left out; any good preset replaces the whole default list |
+| `jog-steps` | 4 lengths, mm | 0.1 1 10 50 | each above 0, at most 100, increasing | the whole default list |
+| `extrude-steps` | 3 lengths, mm | 1 5 10 | the same | the whole default list |
+| `tune-steps z= speed= flow= fan=` | mm, %, %, % | 0.01, 5, 1, 10 | z 0.001 to 1; the others 1 to 100 | each property its own default |
+| `bed-heater "NAME"` | a heater's config name | the first heater with `bed` or `plate` in its name | | the default |
+| `confirm cancel= delete= all-off= print= reconnect= reload= macros=` | bool | all `#true` but `macros` (`#false`) | | each property its own default |
 
-screens "home" "files" "move" "heat" "calibrate" "more"
+An unknown key, child or property is a problem with the nearest known
+name; a repeated key is a problem and the first counts (`preheat` and
+`macro` repeat). `display { rotate scale diagonal-in }`, `home { panel }`,
+`performance` and `layout` are reported as not built yet and ignored.
+Two things cannot be set: `confirm recover=` is refused (Recover always
+asks), and every key, child or property that names the emergency stop
+(`stop`, `estop`, `e-stop`, `emergency-stop`, `emergency`, in any case,
+`_` read as `-`) is refused: the stop always takes two taps, stays
+armed 3 s and keeps its place and size.
 
-home {
-    panel "job"
-    panel "heaters"
-    panel "live-tune"
-    macro "LOAD_FILAMENT" label="Load"
-    macro "UNLOAD_FILAMENT" label="Unload"
-}
-preheat "PLA" hotend=215 bed=60
-preheat "ABS" hotend=245 bed=100
-jog-steps 0.1 1 10 50
-confirm cancel=#true delete=#true all-off=#false
-```
+What it can change: the display and touch devices and the touch axes,
+the backlight's brightness and its dim and off times, the theme and
+accent, the screens on the rail and their order, macro buttons on Home,
+the presets and steps, the bed the presets set, and which actions ask.
+It cannot define new panels or new screens. The whole file is read once,
+at start: a change to it takes effect at the next start.
 
-What it can change: the display and touch devices, the scale, the
-theme, the screens on the rail and their order, the panels and macro
-buttons on Home, the presets and steps, which actions ask, and the
-performance level. It cannot define new panels or new screens.
+The floors keep the stop easy to see and quick to reach: the screen is
+never dimmer than 10 % (5 % dimmed), and with `off while-printing=#true`
+it goes dark after a minute at the soonest (its first touch then only
+wakes it, so the stop takes a third tap). `drag-px` is how far a finger
+may move and still tap: 10 px suits a capacitive panel; a resistive
+panel or a shaky hand may need 12 to 15.
 
 ### 9.1 A layout for one display (PROPOSED)
 
@@ -1047,3 +1070,125 @@ answer during a change of pace, a connection lost before the answer, a
 lost connection with a late answer, and a random sequence of 40
 operations over three seeds; a message during a callback applied after
 it.
+
+### 15.4 Slice 3
+
+Files, the macros, More and the settings file (section 9, as built).
+Print a file and Files on Home open Files.
+
+**Files.** The list the daemon serves in its `files` object, by name and
+size (`3.4 MB`, decimal units); nothing else is shown, no times and no
+thumbnails. `Not listed yet.` until the daemon has listed its directory;
+entering Files asks it to list again (`files.list`). A tap on a row
+chooses the file: on the medium layout the right panel shows its name,
+its size, Print and Delete; on the small layouts the file takes the
+screen, `‹` goes back to the list. On the small layouts Files is on
+More's menu (the bottom bar keeps four entries). Print is disabled
+during a job (`Not during a job.`); Delete while not connected only (the
+daemon refuses to delete the file a job prints, with its reason).
+
+Print and Delete ask by default (`confirm print= delete=`). The question
+replaces the note row above the two buttons, with the answer at its
+right end above the other button; `Keep` takes the asking button's
+place, and both buttons are exactly half the row, so `Keep` covers the
+whole of it at every size. The question is about the file chosen and
+the list as it was: a new list from the daemon (a file added, gone,
+resized), even with the file still in it, withdraws it, and a file gone
+is no longer chosen. The answer prints or deletes exactly that file
+(`job.start` with its name, `files.delete`). Choosing another file
+withdraws it too, as a job started from elsewhere withdraws Print. A
+file rewritten with the same name and size is not seen (the daemon
+serves no time or content id of a file): the question stays and the
+answer prints the file as it is now.
+
+File names show a character that draws nothing or turns the text (a
+zero-width space, a direction mark) as `<U+200B>`, in the list, the
+panel and the question, so two names that look alike can be told
+apart.
+
+**Scrolling.** A finger that moves more than 10 px (`touch { drag-px }`)
+from where it went down, in any direction, drags: up or down it scrolls
+the list, sideways it only stops being a tap. From then on that touch
+taps nothing, wherever it lifts, back on its row included. A touch taps
+the row it went down on only if it never moved more than the slop and
+lifted on the same row. The lift itself never scrolls: a lift reported
+outside the display (a second finger, the device lost) taps nothing and
+leaves the list where the finger left it. A list that changes while the
+finger is down (its rows or their content) takes no tap from that touch.
+Only the rows in view are handed to the screens: a scroll step costs the
+same with 100 files or 10,000. A list scrolls only while it is longer
+than its box, and leaving the screen puts every list back at its top.
+
+**Macros.** More's first page: the macros the daemon lists as visible
+(`macros.list`), by name, with their description; `Not listed yet.`
+until it answered, `The macros could not be listed.` when the request
+failed, `No macros.` only when it listed none. A tap runs one at once
+(`gcode.run` with its name). With `confirm macros=#true` it asks first:
+`Run NAME?` and `Run` take the line above the list, and the whole list
+becomes `Keep`, so a second tap where the macro was withdraws the
+question. A macro with a parameter that is required or has no default is
+drawn disabled, `needs N: from the web interface or the console`: the
+display has no entry for parameters yet. Macros are disabled during a
+job, paused or not (`Not during a job.`: a macro may move the head or
+heat), and while one runs. Like the controls on a sheet, the list takes
+no tap for 500 ms after its page appears, and a touch that began before
+it never runs one; the view checks both again on the loop, under the
+drawn state.
+
+The settings file's `home { macro }` buttons are on Home's machine panel
+on the medium layout only, under the same rules: a name the daemon does
+not list as a macro, or one that needs a parameter, is shown disabled,
+with the first reason on the line above the buttons; none runs before
+the daemon listed its macros (Home asks for the list) or for 500 ms
+after Home appeared. A button with `ask=#true`, or every one with
+`confirm macros=#true`, asks: the question takes the line above the
+buttons, kept for it, and `Keep` the asking button's place.
+
+**More.** Pages `Macros`, `Machine`, `Events` and `This display`: tabs on
+the medium layout, a menu on the small ones (with Files first).
+Machine: the state, the daemon's version, the config file and whether
+it loaded, each device with its board and its link (`connected`, or the
+reason it failed; on a short display only a count), and Reconnect
+(`session.reconnect`) and Reload config (`config.reload`), both asking
+by default (`confirm reconnect= reload=`) and disabled during a job.
+While halted Reconnect always asks, whatever the file says: the daemon
+brings the machine up anew, which clears a halt from a fault but not
+the halt of a STOP (it is latched), and the question says so (`Reconnect?
+It may clear the halt (not a STOP's).`). Reload's question says the
+heaters and motors go off when the config changed. Events: the daemon's
+last 30 events, newest first (`log.get` when the page is entered,
+following its pages while it says there are more). This display: `ks-gui` and its version, and the
+settings file's problems. Recover stays on the halt banner only.
+
+**Requests.** As slice 2: one outcome each through its token; new slots
+files, macro, machine, and one for each read (the files, the macros,
+the events), so one read waiting never keeps another from being asked; a refusal is the
+amber line with the daemon's reason (`Reload the config: not done.`).
+A list that comes back unchanged redraws nothing.
+
+**The stop.** Nothing of it changed. The new screens, pages and
+questions leave it uncovered at every size tested, 160 x 160 and
+1920 x 360 included; a list reaching into the guard zone takes no tap
+while the guard is on, as a button there.
+
+**Questions on small displays.** Every question, its answer and `Keep`
+are shown whole at every size tested (the texts measure themselves and
+the tests check none is cut): a question too long for its line uses a
+short form (`Print it?`, `Heaters may go off.`), and under 220 px of
+width the question takes the page's title row while its answer takes
+the whole line.
+
+**Starting.** Nothing in the settings file keeps `ks-gui`, and so its
+stop, from starting: every key given a bad value starts, says its
+problems on This display and stops the printer at two taps (tested for
+each key).
+
+**Redraw.** At 800 x 480: a scroll step of the file list redraws the
+list's box, about 124,000 pixels (a third of the screen), in about 6 ms
+in a debug build on the development machine, with 100, 2,000 or 10,000
+files alike; a new list with one more file the same box; an equal list
+nothing.
+
+**Not built.** Thumbnails and times of files, the parameters of macros,
+`display { rotate scale diagonal-in }`, `home { panel }`, `layout` and
+`performance` (slice 5), changing the theme or brightness while running.

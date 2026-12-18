@@ -7,7 +7,7 @@
 //! message ([`crate::view`]).
 #![forbid(unsafe_code)]
 
-use kiseki_api::{EstopResult, StateDoc};
+use kiseki_api::{EstopResult, Event, FileInfo, MacroInfo, StateDoc};
 
 /// A message for the screens.
 #[derive(Debug, Clone, PartialEq)]
@@ -110,6 +110,15 @@ pub enum SessionUi {
         /// The daemon's answer, or why it was not sent.
         why: String,
     },
+    /// The daemon's macros (`macros.list`).
+    Macros(Vec<MacroInfo>),
+    /// The daemon's last events (`log.get`), oldest first.
+    Events {
+        /// Oldest first.
+        events: Vec<Event>,
+        /// More kept events follow the last one.
+        more: bool,
+    },
 }
 
 /// What the screens read from the objects beyond the state document.
@@ -124,6 +133,15 @@ pub struct Extra {
     pub part_fan: Option<PartFan>,
     /// The active toolhead's heater (its config name).
     pub hotend: Option<String>,
+    /// The print files, by name, as the daemon last listed them (`None`:
+    /// not listed yet).
+    pub files: Option<Vec<FileInfo>>,
+    /// The daemon's version.
+    pub daemon: Option<String>,
+    /// The printer config: its file and whether it loaded.
+    pub config: Option<(String, bool)>,
+    /// The devices: name, board, why its link failed (`None`: up).
+    pub devices: Vec<(String, String, Option<String>)>,
 }
 
 impl Extra {
@@ -195,10 +213,23 @@ pub enum Slot {
     Factors,
     /// The part fan.
     Fan,
-    /// Pause, resume, cancel.
+    /// Pause, resume, cancel, print a file.
     Job,
     /// Recover.
     Recover,
+    /// Delete a file.
+    Files,
+    /// A macro.
+    Macro,
+    /// Reconnect, reload the config.
+    Machine,
+    /// The file list read (each list read has its own slot: one
+    /// waiting never keeps another from being asked).
+    ReadFiles,
+    /// The macro list read.
+    ReadMacros,
+    /// The events read.
+    ReadEvents,
 }
 
 /// What the screens ask the session to send.
@@ -248,6 +279,23 @@ pub enum Request {
         /// Duty, 0..1.
         duty: f64,
     },
+    /// `job.start` of a file.
+    Print(String),
+    /// `files.delete`.
+    Delete(String),
+    /// `gcode.run` of a macro, by name, without parameters.
+    Macro(String),
+    /// `session.reconnect`.
+    Reconnect,
+    /// `config.reload`.
+    Reload,
+    /// `files.list` (the daemon's `files` object follows).
+    ListFiles,
+    /// `macros.list` (answered with [`SessionUi::Macros`]).
+    ListMacros,
+    /// `log.get` from the oldest kept event, or after `seq` (answered
+    /// with [`SessionUi::Events`]).
+    Events(Option<u64>),
 }
 
 impl Request {
@@ -269,6 +317,14 @@ impl Request {
             Request::Factors { speed: Some(s), .. } => format!("Speed {s:.0}%"),
             Request::Factors { flow, .. } => format!("Flow {:.0}%", flow.unwrap_or(0.0)),
             Request::Fan { duty, .. } => format!("Fan {:.0}%", duty * 100.0),
+            Request::Print(f) => format!("Print {f}"),
+            Request::Delete(f) => format!("Delete {f}"),
+            Request::Macro(m) => m.clone(),
+            Request::Reconnect => "Reconnect".into(),
+            Request::Reload => "Reload the config".into(),
+            Request::ListFiles => "The file list".into(),
+            Request::ListMacros => "The macro list".into(),
+            Request::Events(_) => "The events".into(),
         }
     }
 
@@ -282,6 +338,13 @@ impl Request {
             Request::ZAdjust(_) => Slot::Offset,
             Request::Factors { .. } => Slot::Factors,
             Request::Fan { .. } => Slot::Fan,
+            Request::Print(_) => Slot::Job,
+            Request::Delete(_) => Slot::Files,
+            Request::Macro(_) => Slot::Macro,
+            Request::Reconnect | Request::Reload => Slot::Machine,
+            Request::ListFiles => Slot::ReadFiles,
+            Request::ListMacros => Slot::ReadMacros,
+            Request::Events(_) => Slot::ReadEvents,
         }
     }
 
@@ -336,6 +399,22 @@ impl Request {
             Request::Fan { fan, duty } => Call::FanSet(kiseki_api::FanSetParams {
                 fan: fan.clone(),
                 duty: *duty,
+            }),
+            Request::Print(f) => Call::JobStart(kiseki_api::JobStartParams {
+                file: f.clone(),
+                run: None,
+            }),
+            Request::Delete(f) => {
+                Call::FilesDelete(kiseki_api::FilesDeleteParams { name: f.clone() })
+            }
+            Request::Macro(m) => Call::GcodeRun(kiseki_api::GcodeRunParams { line: m.clone() }),
+            Request::Reconnect => Call::SessionReconnect,
+            Request::Reload => Call::ConfigReload,
+            Request::ListFiles => Call::FilesList,
+            Request::ListMacros => Call::MacrosList,
+            Request::Events(after) => Call::LogGet(kiseki_api::LogGetParams {
+                after: *after,
+                limit: Some(kiseki_api::LOG_PAGE_MAX),
             }),
         }
     }

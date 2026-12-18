@@ -105,8 +105,57 @@ fn overlays(g: &Gui, n: usize) {
     app.global::<ui::Ink>().set_stale(n & 8 != 0);
 }
 
-/// The sheets and questions: 0 none, then one each.
-const SHEETS: usize = 9;
+/// The sheets and questions: 0 none, then one each: the pads, the
+/// tune, the presets, the three questions of slice 2, the filament page;
+/// a file chosen with More's machine page, the file and machine
+/// questions with More's other pages, and More's menu.
+const SHEETS: usize = 15;
+
+/// What the lists show (the file list and its choice are the view's).
+fn lists(g: &mut Gui) {
+    use kiseki_gui::msg::{Extra, SessionUi, UiMsg};
+    let files = [
+        "a.gcode", "b.gcode", "c.gcode", "d.gcode", "e.gcode", "f.gcode",
+    ]
+    .into_iter()
+    .map(|n| kiseki_api::FileInfo {
+        name: n.into(),
+        size: 4321,
+    })
+    .collect();
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(Extra {
+        files: Some(files),
+        ..Default::default()
+    }))));
+    let row = |n: &str| ui::RowView {
+        name: n.into(),
+        detail: "a line".into(),
+        enabled: true,
+    };
+    let rows = slint::ModelRc::new(slint::VecModel::from(
+        (0..12)
+            .map(|i| row(&format!("ROW_{i}")))
+            .collect::<Vec<_>>(),
+    ));
+    let l = g.app().global::<ui::Lists>();
+    l.set_macros(rows.clone());
+    l.set_events(rows.clone());
+    l.set_problems(rows);
+}
+
+/// Choose the first file (the view's state, as a tap does), or show one
+/// chosen when the view has no files.
+fn choose(g: &Gui) {
+    let l = g.app().global::<ui::Lists>();
+    l.invoke_pointer(0, 0, 20.0, 5.0, 200.0, 40.0, false);
+    l.invoke_pointer(0, 2, 20.0, 5.0, 200.0, 40.0, false);
+    let c = g.app().global::<ui::Chosen>();
+    if !c.get_shown() {
+        c.set_shown(true);
+        c.set_name("a.gcode".into());
+        c.set_size("4.3 kB".into());
+    }
+}
 
 fn sheet(g: &Gui, k: usize) {
     let app = g.app();
@@ -117,8 +166,14 @@ fn sheet(g: &Gui, k: usize) {
     );
     pad.invoke_close();
     ask.invoke_no();
+    app.global::<ui::Chosen>().invoke_close();
     sh.set_home(0);
     sh.set_filament(false);
+    let more = app.global::<ui::More>();
+    more.set_page(0);
+    if k >= 9 && k != 14 {
+        choose(g);
+    }
     match k {
         1 => pad.invoke_open_heater("hotend".into()),
         2 => pad.invoke_open_tune(0),
@@ -128,15 +183,36 @@ fn sheet(g: &Gui, k: usize) {
         6 => ask.invoke_arm("all-off".into()),
         7 => ask.invoke_arm("recover".into()),
         8 => sh.set_filament(true),
+        9 => more.set_page(2),
+        10 => {
+            more.set_page(1);
+            ask.invoke_arm("print".into());
+        }
+        11 => {
+            more.set_page(3);
+            ask.invoke_arm("delete".into());
+        }
+        12 => {
+            more.set_page(2);
+            ask.invoke_arm("reconnect".into());
+        }
+        13 => {
+            more.set_page(4);
+            ask.invoke_arm("reload".into());
+        }
         _ => {}
     }
     // A question the view does not ask in this state (Recover while
     // printing, Cancel without a job) is drawn as it would be: every
     // question over every screen.
-    if (5..=7).contains(&k) && ask.get_key().is_empty() {
+    if ((5..=7).contains(&k) || (10..=13).contains(&k)) && ask.get_key().is_empty() {
         let (key, text) = match k {
             5 => ("cancel", "Cancel cube.gcode?"),
             6 => ("all-off", "Turn every heater off?"),
+            10 => ("print", "Print a.gcode?"),
+            11 => ("delete", "Delete a.gcode?"),
+            12 => ("reconnect", "Reconnect the devices?"),
+            13 => ("reload", "Reload the config from its file?"),
             _ => ("recover", "Clear the halt? Home again after."),
         };
         ask.set_key(key.into());
@@ -199,6 +275,7 @@ fn red_box(g: &Gui, a: Area) -> (u32, u32, u32, u32, u32, u32) {
 fn never_covered(w: u32, h: u32) {
     let mut g = gui(w, h);
     let a = handed(&mut g);
+    lists(&mut g);
     assert_eq!(a, area(&g), "the touch thread's rectangle is the window's");
     assert!(a.w >= 80.0 && a.h >= 40.0, "{a:?}");
     assert!(a.x + a.w <= w as f32 && a.y >= 0.0, "{a:?}");
@@ -227,9 +304,12 @@ fn never_covered(w: u32, h: u32) {
             assert_ne!(f.rgb(a.x as u32 - 1, (a.y + a.h / 2.0) as u32), ESTOP);
             assert_ne!(f.rgb(a.x as u32 + 4, (a.y + a.h) as u32), ESTOP);
         }
+        // The sheets of slice 3 with a part of the overlays (each
+        // banner and line, alone and together): the run stays short.
         for (screen, n, k) in (0..6)
             .flat_map(|s| (0..16).map(move |n| (s, n)))
             .flat_map(|(s, n)| (0..SHEETS).map(move |k| (s, n, k)))
+            .filter(|&(_, n, k)| k < 9 || [0, 1, 2, 4, 7, 8, 15].contains(&n))
         {
             {
                 g.app().set_screen(screen);
@@ -355,6 +435,16 @@ fn never_covered_320x480() {
     never_covered(320, 480);
 }
 
+#[test]
+fn never_covered_160x160() {
+    never_covered(160, 160);
+}
+
+#[test]
+fn never_covered_1920x360() {
+    never_covered(1920, 360);
+}
+
 /// Two taps stop before the screens have drawn anything: the touch
 /// thread is handed the stop's place when the screens are made, from the
 /// layout alone.
@@ -447,6 +537,16 @@ fn near_misses(w: u32, h: u32) {
             rule: None,
         }),
         hotend: Some("hotend".into()),
+        files: Some(
+            ["a.gcode", "b.gcode"]
+                .into_iter()
+                .map(|n| kiseki_api::FileInfo {
+                    name: n.into(),
+                    size: 10,
+                })
+                .collect(),
+        ),
+        ..Default::default()
     };
     g.message(UiMsg::Session(SessionUi::Link(Link::Up {
         printer: "p".into(),
@@ -474,8 +574,10 @@ fn near_misses(w: u32, h: u32) {
             let cases: &[(i32, &[usize])] = if guard {
                 &[
                     (0, &[0, 2, 3, 4, 5, 7]),
+                    (1, &[0, 9, 10, 11]),
                     (2, &[0, 7, 8]),
                     (3, &[0, 1, 6, 7]),
+                    (5, &[0, 9, 10, 12, 13, 14]),
                 ]
             } else if doc == "halted" {
                 &[(0, &[7])]
@@ -490,6 +592,9 @@ fn near_misses(w: u32, h: u32) {
                     // sheets' controls count from 500 ms.
                     clock.sleep(std::time::Duration::from_millis(600));
                     g.render().unwrap();
+                    // What a screen asks for when it appears (the file
+                    // list) is no tap's.
+                    reads(&mut g, &requests);
                     let want = now(&g);
                     let mut y = a.y + a.h + 1.0;
                     while y < zy {
@@ -527,6 +632,7 @@ fn near_misses(w: u32, h: u32) {
                                 sheet(&g, k);
                                 clock.sleep(std::time::Duration::from_millis(600));
                                 g.render().unwrap();
+                                reads(&mut g, &requests);
                             }
                             x += 12.0;
                         }
@@ -543,8 +649,29 @@ fn near_misses(w: u32, h: u32) {
     eprintln!("{w}x{h}: {acted_unguarded} taps in the zone acted without the guard");
 }
 
+/// Answer the lists a screen asked for when it appeared.
+fn reads(g: &mut Gui, requests: &kiseki_gui::session::Requests) {
+    use kiseki_gui::msg::{SessionUi, UiMsg};
+    for (token, r) in requests.drain() {
+        assert!(
+            matches!(
+                r,
+                kiseki_gui::msg::Request::ListFiles
+                    | kiseki_gui::msg::Request::ListMacros
+                    | kiseki_gui::msg::Request::Events(_)
+            ),
+            "{r:?} asked by no tap"
+        );
+        g.message(UiMsg::Session(SessionUi::Answered {
+            slot: r.slot(),
+            token,
+            ok: true,
+        }));
+    }
+}
+
 /// What a tap can change of the screens' state.
-fn now(g: &Gui) -> (i32, String, bool, i32, bool) {
+fn now(g: &Gui) -> (i32, String, bool, i32, bool, String, i32) {
     let app = g.app();
     (
         app.get_screen(),
@@ -552,6 +679,8 @@ fn now(g: &Gui) -> (i32, String, bool, i32, bool) {
         app.global::<ui::Pad>().get_open(),
         app.global::<ui::Sheet>().get_home(),
         app.global::<ui::Sheet>().get_filament(),
+        app.global::<ui::Chosen>().get_name().to_string(),
+        app.global::<ui::More>().get_page(),
     )
 }
 
@@ -573,4 +702,9 @@ fn near_misses_320x240() {
 #[test]
 fn near_misses_240x320() {
     near_misses(240, 320);
+}
+
+#[test]
+fn near_misses_160x160() {
+    near_misses(160, 160);
 }
