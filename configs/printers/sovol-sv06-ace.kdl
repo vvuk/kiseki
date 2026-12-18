@@ -233,8 +233,8 @@ heater "bed" output="main:BED" sensor="main:TB" {
     control "bang-bang" { hysteresis 1; }
 }
 
-fan "part" output="toolhead:PART-FAN"
-fan "hotend-fan" output="toolhead:HOTEND-FAN" {   // a dead one heat-soaks the heatbreak
+fan "part" output="toolhead:FAN3"
+fan "hotend-fan" output="toolhead:FAN2" {   // a dead one heat-soaks the heatbreak
     heater "hotend"
     on-above 45                     // stock
 }

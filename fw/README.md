@@ -3424,9 +3424,9 @@ cargo fw build --board sovol-sv06-ace-toolhead
   opt-level s (`release-small`), logging off by default. Not read on the
   board yet: F_SIZE, DEV_ID (hwtest 442).
 * **Size.** The printer config's toolhead image (USB, the extruder's
-  driver bus, heater, thermistor, two fans, the probe input, logging
-  off): 97 472 bytes of flash (95.2 KiB of the 120 KiB behind the
-  bootloader) and 11 692 bytes of statics, of the 20 KiB of SRAM.
+  driver bus, heater, thermistor, three fan outputs, the probe input,
+  logging off): 97 592 bytes of flash (95.3 KiB of the 120 KiB behind
+  the bootloader) and 11 708 bytes of statics, of the 20 KiB of SRAM.
 * **USB link.** The F103 USB device on PA12/PA11 ("USB link (ksk-pirk)"
   above): 48 MHz from the 72 MHz PLL / 1.5, the 10 ms SE0 at start for a
   fixed D+ pull-up, so a reset, a watchdog reset or a power cycle each
@@ -3449,7 +3449,13 @@ cargo fw build --board sovol-sv06-ace-toolhead
   that, so the owner rebuilds Katapult with a `FLASH_SIZE` of 128 KiB
   (0x20000), the part's whole flash, before flashing it. The 128 KiB
   build is not verified on hardware. Katapult drives PB0 and PA7 (the
-  two fans) low at start.
+  FAN3 and FAN2 outputs) low at start.
+* **Fans.** Three fan connectors, FAN1 (PA6), FAN2 (PA7), FAN3 (PB0),
+  each with a tachometer pin (PA1, PA2, PB3; not read: no board-file node
+  for one). All three are held low from boot whether the printer config
+  uses them or not; the stock setup uses FAN3 for the part fan and FAN2
+  for the hotend fan, and its firmware drives the unused FAN1 low at
+  boot too.
 * **The extruder's driver bus.** The soldered TMC2209 (address 3) sits on
   PB10, USART3_TX without a remap: a single-wire UART bus
   (`uart-bus ... mode "single-wire"`), run by the USART in half-duplex

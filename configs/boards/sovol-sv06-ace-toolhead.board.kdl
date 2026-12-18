@@ -12,13 +12,14 @@
 //   [DS]  DS5319 Rev 20 (STM32F103x8/xB datasheet), Table 5 "Medium-density STM32F103xx
 //         pin definitions", pp. 28-31, LQFP48 column: every pin used below exists on it.
 //   [RM]  RM0008 Rev 21 (STM32F10x reference manual).
+//   [LABEL] The owner's reading of the board's connector labels, 2026-12-17.
 // No pinout, photo or schematic of the toolhead has been read: connector labels, external
 // pulls, the sense resistor and what an undriven pin does are UNVERIFIED, and every resource
 // name below is ours.
 //
 // The firmware builds for it (`cargo fw build --board sovol-sv06-ace-toolhead`, or the
 // printer config's `toolhead` device): USB link, the extruder's driver on its single wire,
-// heater, thermistor, fans and the probe input. Nothing has run on the board yet.
+// heater, thermistor, the three fan outputs and the probe input. Nothing has run on the board yet.
 
 format-version 1
 
@@ -96,10 +97,20 @@ stepper "E" connector="extruder motor" {
 // does.
 heater "HE" pin="PB14" active-low=#false
 
-// Fans, high = on [STOCK, not inverted], software PWM. The tachometers are not modelled (no
-// board-file node for one): the part fan's on PA3, the hotend fan's on PA2 [STOCK].
-pwm-output "PART-FAN" pin="PB0" active-low=#false
-pwm-output "HOTEND-FAN" pin="PA7" active-low=#false
+// Three fan connectors, each "PWM, tach, 24V, GND" [LABEL]: FAN1 PWM PA6, tach PA1; FAN2 PWM
+// PA7, tach PA2; FAN3 PWM PB0, tach PB3. High = on [STOCK, not inverted, for FAN2 and FAN3;
+// FAN1 taken as the same], software PWM. [STOCK] runs the part fan on PB0 (FAN3) and the
+// hotend fan on PA7 (FAN2) and leaves FAN1 unused; its firmware drives PA6 low at boot, and
+// the owner's Katapult drives PB0 and PA7 low. Which physical fan is on which connector is not
+// known. Every output here is held low from boot whether a config uses it or not, so FAN1 is
+// declared to keep PA6 at that level. UNVERIFIED: FAN1's polarity, what an undriven pin does.
+// The tachometers are not modelled (no board-file node for one): PA1, PA2, PB3 by the labels.
+// [STOCK] names PA3 for the part fan's tachometer, which no label shows: UNVERIFIED which is
+// right. All on the LQFP48 ([DS] Table 5: PA1 pin 11, PA2 12, PA3 13, PA6 16 on p. 29; PB3
+// 39, JTDO, on p. 32; the image releases JTAG, so PB3 is a GPIO).
+pwm-output "FAN1" pin="PA6" active-low=#false connector="FAN1"
+pwm-output "FAN2" pin="PA7" active-low=#false connector="FAN2"
+pwm-output "FAN3" pin="PB0" active-low=#false connector="FAN3"
 
 // ---------------------------------------------------------------- Analog inputs
 

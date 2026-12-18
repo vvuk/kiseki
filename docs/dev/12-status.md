@@ -54,8 +54,9 @@ The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. The main board's image builds from that config: its
 GD32F425 as part of the STM32F4 family, with the UART host link and its
 four drivers on single-wire lines; the toolhead's as the STM32F103CB, on
-USB, with its extruder's driver on a half-duplex USART. Its bootloader is
-not known, so its board file builds for a debug probe. The SKR Pico has a
+USB, with its extruder's driver on a half-duplex USART. It boots behind
+Katapult at 8 KiB over USB, which needs a 128 KiB flash window for the
+image. The SKR Pico has a
 board file, its
 RP2040 build options and a simulated printer
 (`configs/sim/cartesian-skr-pico.kdl`); its image drives the four motors
