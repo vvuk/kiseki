@@ -275,3 +275,14 @@ A healthy report shows `tick (whole body)` well below `period`, zero
 `motion ticks lost` and `enqueue replies lost`, `guard tripped` false,
 and ends `fault: none; final positions bit-exact`. The other options are
 in `ks-device tick-bench --help` and [`fw/README.md`](../../fw/README.md).
+
+`halt-test` reads the self-test that the RP2040 bench image with
+`step-output "precise-pio"` runs once at boot, and judges it: one line
+per check, `PASS` or `FAIL`, and an error exit unless every check
+passes. Other bench images report that the test did not run; any other
+image refuses ([`docs/rp2040.md`](../rp2040.md), "Tick statistics and
+the bench image").
+
+```sh
+ks-device --serial $DEV halt-test
+```

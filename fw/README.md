@@ -3539,12 +3539,11 @@ data there before anything else runs, and the stack sits at the bottom of
 the SRAM below them (`docs/rp2040.md` "Image in SRAM"). RAM budget: the
 link fails when the stack would be smaller than 16 KiB, i.e. above
 240 KiB of static RAM (code, read-only data, the vector table copy and the
-statics). Eddy USB, `--board btt-eddy-usb`: 107 288 bytes of code and
-read-only data, 252 of `.data`, 9 356 of `.bss`, 144 640 bytes of stack;
-the flash image ends at 0x1001_a800 (`--test-config
-fw/test-configs/eddy-usb.kdl`, two cores, log on: 109 076 bytes of code,
-18 704 of `.bss` with core 1's stack and its pad, 133 632 bytes of core
-0's stack). The boot copy takes about a second
+statics). Eddy USB, `--board btt-eddy-usb` and `--test-config
+fw/test-configs/eddy-usb.kdl` alike (two cores, log on): 109 508 bytes of
+code and read-only data, 252 of `.data`, 18 704 of `.bss` with core 1's
+stack and its pad, 133 376 bytes of core 0's stack; the flash image ends
+at 0x1001_b000. The boot copy takes about a second
 on the ring oscillator, before USB enumerates. `fw/check-rp-ram.sh` (run by
 the firmware check) fails an image that leaves anything but the boot path
 in flash (self-test `fw/check-rp-ram-test.sh`, run with the fixed steps; a
@@ -3564,7 +3563,7 @@ from SysTick and `core1_main` in every executable section and fails on
 a `cpsid`, the spinlock 31 address, the critical-section acquire, the
 logger or an indirect transfer there (the compiler's jump tables
 excepted). It also bounds core 1's worst-case stack use from the image
-and fails above half the stack (the SKR Pico image: 1 040 bytes).
+and fails above half the stack (the SKR Pico image: 1 056 bytes).
 
 **SKR Pico V1.0** (`docs/rp2040.md` "A main board"): the image drives
 the four motors (burst output, cycle-counted pulse waits from SRAM), the

@@ -30,6 +30,7 @@ enough to build.
 12. Open points
 13. Decisions
 14. As built (D1)
+15. As built (D2, part 1)
 
 ## 1. What it is and is not
 
@@ -466,7 +467,7 @@ trusts itself, and then counted.
 | ordinary stop (halt, triggered stop, host loss, `StopMotion`) | nothing: the queued samples play, at most the lead plus the current window (300 us) | exact: every counted step plays |
 | lock-out or `Shutdown` (core 1) | exact halt (below), drop the queued samples | exact: played counted, the rest dropped and counted |
 | stall of the stream (`FDEBUG.TXSTALL`) | re-anchor, section 13 decision 4 | exact either way |
-| stall layer 2 (core 0: core 1 stopped) | recoverable force: STEP and DIR to SIO, STEP low. The FIFOs have already drained (6.6) | position no longer trusted: `MotionStalled` needs a reset, as now |
+| stall layer 2 (core 0: core 1 stopped) | recoverable force: STEP and DIR to SIO, STEP low. The FIFOs have already drained (6.6) | position no longer trusted. On `burst` today a cleared `MotionStalled` lets motion resume (when core 1 recovered within the watchdog's 500 ms, or always with `watchdog "off"`); precise-pio as built locks out at the next move (section 15). Which one precise-pio keeps is open for part 2 |
 | panic, HardFault, bootloader (either core) | terminal force: OUTOVER on STEP | as now |
 
 **Exact halt** (core 1, no lock):
@@ -596,7 +597,7 @@ mirrors.
 | slice | what | crates | size |
 |---|---|---|---|
 | D1 measure | program words, encoder, interpreter tests (7.1 rows 1 to 4), arm, FIFO writes, TXSTALL to a lock-out without exact counts; option allowed only in `bench-stream` images; bench statistics; one test config | fw/kiseki-fw-support, fw/kiseki-fw-rp, fw/test-configs, kiseki-config (accept the value), kiseki-fwbuild (pinned), scripts/check-fw-config.sh | about 1 000 lines |
-| D2 stops and faults | exact halt, forces, re-anchor, ordinary stops, the rest of 7.1, `RP2040_PIO_COST`, mirrors on PIO1, the option for printer configs, docs, hwtests rewritten. Safety-critical: opus build, review and delta review | fw-support, fw-rp, kiseki-config, docs | about 900 |
+| D2 stops and faults | exact halt, forces, re-anchor, ordinary stops, the rest of 7.1, `RP2040_PIO_COST`, mirrors on PIO1, the option for printer configs, docs, hwtests rewritten. Safety-critical: opus build, review and delta review | fw-support, fw-rp, kiseki-fw-core (one read-only accessor, section 15), kiseki-config, kiseki-device (the halt's self-test report), docs | about 900 |
 | D3 simulator | 7.2 | kiseki-sim, kiseki-machine, kiseki-gcode (test) | about 400 |
 
 D1 is measured on the bench (7.3) before D2 starts. Its whole value is
@@ -693,6 +694,9 @@ Taken by the user on 2026-12-17, after reading the design.
    the analyser mirror pins in a precise-pio image.
 
 ## 14. As built (D1)
+
+Section 15 replaces this section's halt, forces, fill horizon of a
+running stream and the `StepDma` meanings of `dropped` and `desyncs`.
 
 Slice D1 is built: `kiseki_fw_support::pio_run` (program, word format,
 encoder, host tests on a PIO interpreter) and `kiseki-fw-rp`'s
@@ -884,3 +888,340 @@ replies and reports over a session, against 0 to 19 with `burst`. On
 reversing moves the count of steps moved by a pulse rule was twice, per
 N, what the build without the straight path and the grid showed.
 
+
+## 15. As built (D2, part 1)
+
+Part 1 of D2 is built: the exact halt, the gate that decides when the
+output runs, the forces, the fill horizon of a running stream, lost
+steps latched as a fault, and the dead-man bound enforced by the
+encoder. The option is still refused outside the `bench-stream` image.
+Part 2 (the list at the end of this section) opens it.
+
+**Exact halt** (`Encoder::unplayed`, `Steps::halt`). It replaces 6.7's
+SysTick bracket: no time enters the count, so the arm offset and a
+re-anchor's estimate cannot make it wrong.
+
+1. One `CTRL` write stops every machine in the same cycle. A disabled
+   machine executes nothing further (3.7, Table 377, printed p. 356).
+2. It waits `HALT_SETTLE` (at least 8 cycles, 27 in the image) before
+   any read: there is a register stage between a state machine and the
+   pins (3.5.6.1, printed p. 330), and on the part a PIO register read
+   by the very next load after a store shows the value from before the
+   store (below). The settle is what makes the halt's reads valid. Then
+   it reads `FLEVEL` once, and `DBG_PADOUT` (the levels PIO0 drives, a
+   register of 3.7) once.
+3. Per machine it reads `SMx_ADDR`, then clears `FJOIN_TX`, which gives
+   the RX FIFO its four words back (3.5.3, printed p. 323; Table 392,
+   printed p. 362). It then executes `mov isr, y` and `push noblock`
+   through `SMx_INSTR` with the side-set bit at the STEP level read, so
+   no edge, and reads Y from `RXF` only if the RX FIFO then holds exactly
+   one word (`FLEVEL`, Table 380, printed p. 358): empty means the `push`
+   did not land, more means a word was there before it. This read has no
+   settle before it, only a literal load between the `push` store and
+   the `FLEVEL` load in the image. A stale read gives level 0, which
+   counts the run unknown and locks out, never a wrong count; the
+   self-test's 22 731 halts per boot read 1 every time. Otherwise the
+   run in progress is counted unknown (`Unplayed::unknown`, nothing of
+   it guessed; the FIFO's words are still exact), the RX FIFO is read
+   away, a counter records it, and `InternalError`
+   `INTERNAL_STEPS_LOST` with the count 0xFFFF ("not known") is latched:
+   a lock-out until reset, drivers released. That is the conservative
+   choice for the position: it is not trusted, and a reset and homing are
+   needed, rather than a guess of which half of the run played. An
+   unknown count in a halt that a guard trip caused is not latched as
+   that value: the guard's `TickOverrun` lock-out is latched already,
+   with the same consequence.
+4. The encoder keeps a tag per word written (R: steps and DIR level; P),
+   16 per motor. The FIFO level says which words the machine had not
+   taken: their steps are unplayed. The run in progress is the last word
+   taken (addresses 1 to 7) or the one before it (8 to 16); at 0 the last
+   run has ended. Within the run, nothing is out before address 10. At 11
+   to 16, step `n - Y` has risen. At 10, it has risen exactly when STEP
+   is high.
+5. A pulse left high is held `HALT_HOLD` (72) cycles more, at least the
+   64 of `HIGH` (512 ns); the firmware waits it with
+   `cortex_m::asm::delay`, which waits at least the cycles it is given
+   (73 iterations of a 3-cycle loop: 219 cycles). Then `jmp 0 side 0`
+   drives STEP low, `FJOIN_TX` is set again and `SM_RESTART` clears the
+   machines' internal state (Table 377). Nothing relies on the change of
+   `FJOIN_TX` emptying the FIFOs, though on the part it does (below).
+   The next arm empties every TX FIFO with eight
+   forced `pull noblock` (3.4.7, printed p. 317) and arms only when every
+   FIFO reads back empty (`FSTAT`); the host model runs a part whose join
+   change flushes nothing.
+
+The rising edge is the step a driver sees, and the PIO's own STEP level
+shows whether it left the machine. A step is therefore counted emitted
+if and only if its edge is out, and every counted step is a whole
+pulse. Whether `SMx_ADDR` shows an instruction or its successor during
+its delay cycles is not in the datasheet. The count is the same either
+way: the host tests run both readings. No rising edge follows the `CTRL`
+write. The last edge is the fall of a held pulse, at the closing `jmp 0
+side 0` of its machine, after every machine's reads, the hold and the
+closing stores before it. Counted from the bench image's disassembly of
+`Steps::halt`, the longest path from the `CTRL` store to the return is
+2 492 cycles (every load and store 2 cycles, every taken branch 3, the
+FIFO's eight tags each walked, every machine on its longest branch; the
+bus fabric adds no wait state to PIO0, 2.1, printed p. 15), plus the
+settle's 27, the bench image's second settle 27 and the hold's 219: at
+most 2 765 cycles, about 22 us, without bus contention (USB and DMA
+traffic can add a few us). The part measured 11 us at the longest in
+22 731 halts. A pulse caught at the stop is therefore longer,
+never shorter. DIR keeps its level, and the next arm latches it from the pad. The
+dropped steps are counted (`StepDma` `dropped`; per motor signed in
+`Steps::dropped_motor`, readable over SWD). fw-core's position keeps
+them, as on every timed output: played plus dropped is what was handed
+over.
+
+**Ordinary and triggered stops** are unchanged: the steps placed play
+out (at most the lead plus the current window, 300 us). The position at
+a triggered stop is the evaluator's, which the host mirrors bit-exactly.
+The pins reach it within 300 us of the trigger tick, as on the other
+timed outputs (`docs/triggered-stops.md` "Precisely timed step output").
+
+**When the output runs** (`kiseki_fw_support::pio_gate`). A small state
+machine, core 1's, decides; `pio_step` does the register work it names.
+Its states: `Idle` (machines stopped, armable: after boot, and after a
+halt without a force), `Armed`, `Off` (until reset). A tick's start arms
+from `Idle` (drain, words, wait, the force note read again, enable),
+reads the FIFO levels when `Armed`, and halts exactly and goes `Off` when
+a force is noted; fw-core's discard halts an armed output and returns it
+to `Idle` (or `Off` once a force is noted). Samples are written only
+while `Armed`. The host tests run boot then a first move; a move, a
+lock-out and the next move; both forces before and during moves; and a
+force from the other core at every interleaving of its stores with the
+arm.
+
+The boot's safe levels (`safe::after_init`) are not a force. The first
+build of this part had them call the recoverable force, which noted it:
+the output never armed, and the first sample after every boot locked
+out (found on the part). No test reached the boot sequence then;
+the gate's tests and the self-test's boot check now do.
+
+**Forces.** Both forces note it (`ForceNote`, one byte store, either
+core).
+
+- Core 1's next tick halts exactly if the output is armed, and never
+  arms again. The arm reads the note again right before its `CTRL`
+  enable.
+- A step handed over afterwards is not written. It is counted lost and
+  latches `InternalError` (`INTERNAL_STEPS_LOST`), as on the STM32 timed
+  outputs, so on precise-pio the next move after any force locks out
+  until reset. On `burst` a cleared `MotionStalled` lets motion resume;
+  whether precise-pio should do the same is part 2's (a choice for the
+  user).
+- The recoverable force leaves STEP and DIR on PIO0. When stall layer 2
+  forces, at least 100 ms without a tick have passed, so the dead-man
+  has already stalled every machine with STEP low (700 us for encoder
+  words, below; 85 ms for any). Core 1's own forces (guard trip, refused tick)
+  are followed by its exact halt. ENABLE is on SIO and forced inactive
+  as before.
+- The terminal force's pad overrides drive STEP low whatever PIO0
+  drives (2.19.6.1). It then stops the machines with one `CTRL` store.
+- The panic, HardFault and unhandled-exception paths on core 0 force a
+  second time once core 1 is held in reset. Core 1 writes no IO_BANK0
+  register after boot, so the only write it can make while the first
+  force runs is an arm's PIO0 `CTRL` enable, which the pad overrides
+  already make harmless; the second force stops those machines again.
+  It closes nothing else today and applies to every RP2040 image (16
+  bytes more stack in the handlers: core 1's bound is 1 056 bytes in the
+  SKR Pico image). The bootloader entry forces once, before core 1 is
+  stopped; the ROM's reset follows.
+- 6.8's "core 0 never writes PIO0" no longer holds: the terminal force
+  writes PIO0 `CTRL` = 0 from either core. Both cores write `CTRL` with a
+  plain full store, never a read-modify-write, so the later store wins.
+  The race is with core 1's arm, between its second read of the note
+  and its enable store: in the bench image a byte load, a compare and
+  branch, four loads and the store, about a dozen cycles. A terminal
+  force landing there is held by the pad overrides (STEP low) and ended
+  by core 1's next tick start, which halts and goes `Off`; after a core 0
+  panic, by the reset hold and the second `CTRL` = 0. A recoverable
+  force landing there leaves STEP on PIO0. The samples written in that
+  tick start at the newest window's start, 200 us after the tick's
+  scheduled time, and the next tick start, 100 us after it, halts them,
+  so a step plays only if that tick is more than about 100 us late. If
+  core 1 stops instead, the dead-man bound (about 700 us, below) ends
+  them. The same force has already driven ENABLE inactive. A compiler
+  fence keeps the note's second read after the arm's spin; it emits no
+  instruction.
+- Neither force writes `GPIOn_CTRL` other than the terminal overrides,
+  so no read-modify-write of those registers runs on two cores at once.
+
+**Lost steps.** A sample without FIFO room, a run past the late limit
+(below), a step after a force, a `TXOVER` flag (a word the hardware
+dropped) and a halt whose count is unknown latch `InternalError` with
+`INTERNAL_STEPS_LOST` and the count (0xFFFF for the last two: not
+known; `pio_gate::LostWatch`). After a `TXOVER` the tags name a
+word the hardware dropped, so that halt's `dropped` is off; the fault is
+latched already. `desyncs` on the `StepDma` page now counts `TXSTALL`
+and `TXOVER` flags together (the host still labels it for precise-dma).
+
+A sample is lost more readily than the first build of this section
+said. The review's event model (this branch's fill, 4 motors, 20 000
+ticks, one tick in three late) lost none up to 200 us late without
+short-lead streams, and every run lost samples at 300 us. With streams
+arriving within the lead and stores up to 3.6 us late, samples were
+lost with ticks only 100 us late (31 steps, 2 seeds of 4) and 150 us
+late (48 steps). Each is a lock-out on this branch; part 2's software
+queue must make it a counted loss before the option opens.
+
+**Fill horizon** (open input (a) of section 9). fw-core has a
+read-only accessor, `MotionCtx::next_sample`: the instant of a motor's
+next sample, `Some` from the moment its stream's start is taken in, so
+also for a stream queued for later, for which it is the stream's start
+however far ahead. Samples without steps are not handed over. The tick's
+end fills each machine with runs without steps up to its horizon
+(`Encoder::horizon`): for a motor with a stream, that instant less one
+DIR setup, so a step due at the window's very start keeps its time even
+on a reversal; never past the newest window's end, which is also where a
+motor without a stream is filled to. A slow motor's machine then holds
+work as long as an idle one's: a tick 160 us late stalls neither
+(host-tested). A stream queued for later is filled exactly as far as an
+idle motor (host-tested at every tick); the first build filled it up to
+its start less 135 cycles, about 2 ms of runs without steps ahead, which
+the accessor's contract, stated wrongly then, hid. A stream that reaches
+fw-core just as its motor was judged idle and starts within the lead can
+still find runs without steps ahead of its first steps: they come later,
+counted (`moved`, `late`), never dropped (host-tested at leads 0 to
+700 us and every phase; none later with a lead above 300 us).
+
+**Dead-man bound.** A tick's newest window ends three periods (300 us)
+after its scheduled time, which is at or before its entry. Runs without
+steps end 10 cycles before their horizon, never past it. A run with
+steps has its last rising edge within its sample's window, plus the
+rounding (13 cycles), unless a rule moved it. A stall's re-anchor, a late
+store or a stream that reached fw-core inside the lead moves a run whole,
+keeping its period, so in a dense stream the delay carries into the
+following runs until a gap: the first build's "300 us plus 1.6 us" did
+not hold (the delta review's model reached 0.58 ms after the last tick
+with ticks up to 300 us late). The FIFO's 8 words bound it structurally
+to about 5 periods; the encoder now enforces a tighter bound: it does not
+write a run whose last step would come more than `LATE_LIMIT_US` (400
+us) after its window's end (counted lost: `InternalError`). The largest
+delay on the model is 290 us, for a stream reaching fw-core at its very
+start (270 us after one tick 450 us late; at 500 us samples are lost to
+FIFO room first), so the limit locks out nothing the first build played.
+Once core 1 stops writing, every machine's last rising edge is therefore
+at most 700 us plus a few us (rounding, a DIR setup, the re-anchor's
+estimate) after the last tick's scheduled time, STEP falls 512 ns later
+and the machine stalls there; with ticks on time and streams with their
+full lead it is 300 us plus about 3 us. Both are host-tested
+(`dead_man_last_edge_bound`, with a queued stream;
+`dead_man_bound_with_late_ticks_and_streams_inside_the_lead`, ticks one
+in three up to 300 us late and streams from 0 to 290 us inside the
+lead, which also shows runs past the old bound). Malformed words, which
+the encoder never writes, are bounded at about 85 ms (6.6).
+
+**The two-sample tick** (open input (b)). A single long tick does not
+trip the overrun guard: it trips on 8 ticks in a row at 7/8 of the
+period, or a 64-tick window at 7/8 duty
+(`kiseki_fw_support::tick_guard`). A tick evaluates two samples for a
+motor only when a trigger was lost (the tick before already overran) or
+for a stream that arrived less than the lead before its start. It
+catches the motor up, so the next tick has one sample again. One
+92 to 96 us tick among ticks of about 37 us is far from either rule
+(64-tick duty about 40 %). The machines hold work until at least the
+newest window's start, 200 us after the tick's scheduled time, so the
+long body stalls nothing. The guard trips only on a sustained overload,
+which is its intended reaction. No deferral is built.
+
+**From the datasheet, and what the hardware settles.** Taken from the
+RP2040 datasheet (build 4c5ccacb2c2f) and used by the halt as facts:
+
+- a disabled machine executes nothing but what is written to
+  `SMx_INSTR` (Table 377, printed p. 356), and a forced instruction
+  executes at once, its delay ignored, the program counter moved only by
+  a jump (3.5.7, printed p. 331);
+- every instruction carries a side-set when there is no enable bit
+  (3.5.1, printed p. 321): the forced reads keep STEP at its level;
+- changing `FJOIN_TX` flushes both FIFOs (3.5.3, printed p. 323; Table
+  392, printed p. 362), and an unjoined RX FIFO has four words;
+- a disabled machine's last pin value stays latched (3.5.6.1, printed
+  p. 330), and `DBG_PADOUT` reads what PIO drives (Table 386, printed
+  p. 360);
+- the input is always connected, so PIO1 sees a pin PIO0 drives (2.19.2,
+  Table 281, printed p. 232), through the two-flip-flop synchroniser
+  (3.5.6.3, printed p. 330).
+
+Not in the datasheet: which instruction `SMx_ADDR` shows during a delay
+(the count holds under both readings, host-tested), whether a forced
+instruction executes while the machine's own delay counter runs, how
+soon a forced `push`'s word is in `RXF`, and how soon a write shows in
+`DBG_PADOUT` and `FLEVEL`. The bench image's boot self-test
+(`docs/rp2040.md`, "Tick statistics and the bench image"; hwtest 463,
+K-PLAN-29) settles them on the part. Measured on the SKR Pico, the same
+on every boot:
+
+- A PIO register read by the very next load after a store still shows
+  the value from before the store. `DBG_PADOUT` read so after a forced
+  side-set showed the old level on both edges, while `GPIO_IN`, read
+  after it, already showed the new one. The RX level read so after a
+  forced `push` was 0, with the pushed word in `RXF` two loads later.
+  After the settle, and 64 cycles later, both read the new value. The
+  halt's level read agreed with a later read and with the pad at every
+  one of 22 731 halts.
+- Clearing `FJOIN_TX` flushes the TX FIFO, late: the TX level reads the
+  old value (3) at the next load and 0 after the settle.
+- `SMx_ADDR` shows the next instruction during a delay (addresses with
+  STEP high 11 to 14 and 0).
+- A forced instruction executes at once, also against a running delay:
+  no unknown count at any of the 17 addresses.
+- The count is exact: 22 731 halts per boot at every address, every
+  cycle of a pulse and every cycle around each edge, 0 mismatches
+  against the PIO1 pulse counter and 0 unknown, on four boots (one
+  flash, three ROM round trips). The longest halt was 11 us.
+
+The exact halt is therefore verified on hardware by the self-test's
+halts. It is not yet verified by a fault during real motion: no request
+or build option provokes a lock-out during motion on the bare board, and
+a host loss gives a `StopMotion` fault, whose steps play out.
+
+**Measured on the bench** (`bench-stream` image, limit 25, tick-bench
+sweep on the bare SKR Pico, against the D1 image of section 14). Every
+run bit-exact, no lost or refused run, no lock-out, no unknown halt.
+
+| figure | D2 part 1 | D1 |
+|---|---|---|
+| 4 motors x 16 steps: median / typical / longest, us | 40 / 47 / 52 | 36 / 43 / 48 |
+| idle, typical, us | 17 | 14 |
+| fast path, more than D1 | about 2 us | |
+| longest tick in the sweep | 61 to 66 us in 6 or 7 rev4 runs per sweep (segment-start ticks) | none above 60 us |
+| profile b: longest / typical / median, us; fill max | 41 / 28 / 26; 18 | 37 / 25 / 23; 16 |
+| `ahead_max` after the sweep | 7 (never 8) | not judged (counter fault) |
+| `ahead_max` at idle after boot | 2 or 3: real fill words (one word per idle tick, the machine 200 to 300 us ahead) | |
+| `desyncs` | 4 from boot, constant | 0 |
+
+The whole tick is 3 to 4 us longer at every motor count and N. Where the
+time went (the gate, the horizon, the lost-step watch, the halt's
+bookkeeping) is not yet known, nor where `desyncs`' four flags come
+from.
+
+**Left for part 2:**
+
+- the software queue in place of counting a sample without room as
+  lost: ticks 100 to 150 us late after a stream started within the lead
+  can already fill a FIFO and latch `InternalError` (above);
+- the recoverable force's behaviour after a cleared `MotionStalled`
+  (lock-out until reset on precise-pio, resume on `burst`), decided by
+  the user or documented;
+- the tick's 3 to 4 us over D1 found and, where it can be, recovered,
+  and the rev4 ticks of 61 to 66 us explained;
+- the four `desyncs` flags from boot explained (and cleared if they come
+  from the arm);
+- a bench-only way to provoke a lock-out during motion, so that the
+  exact halt by a fault is tested on hardware (hwtest 463);
+- a boot check in `pio_step::init` that refuses to arm with a message
+  when the force note is set at boot, for every precise-pio image;
+- `HALT_SETTLE` and the hold guarded in `check-rp-ram`;
+- a precise-pio row in `docs/rp2040.md`'s safe-state table (STEP low by
+  the drain or the halt, not by SIO);
+- the bench labels of `dropped` and `desyncs` for precise-pio;
+- the re-anchor from SysTick and decision 4's slip count;
+- `RP2040_PIO_COST`, from this part's numbers;
+- the PIO1 mirrors;
+- the option for printer configs, its test configs and `cargo fw plan`
+  lines;
+- the docs of the mode as a feature (`docs/rp2040.md`, `docs/motion.md`,
+  `docs/triggered-stops.md`, `fw/README.md`, the status rows);
+- hwtests 453 to 456 rewritten, and a power-on boot and the waveform on
+  the analyser.
