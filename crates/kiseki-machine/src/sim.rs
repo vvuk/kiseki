@@ -929,8 +929,8 @@ impl SimPrinter {
             // (K-132).
             let rp = kiseki_sim::firmware_rp_ticks(&resolved);
             // An RP2040 device advertises its firmware's limit: 0 for a
-            // probe-only device (it drives no motor), the capped burst
-            // model for one with motors.
+            // probe-only device (it drives no motor), the burst
+            // model's limit for one with motors.
             let max_steps_per_tick = opts.max_steps_per_tick.unwrap_or_else(|| {
                 if rp.is_some() {
                     return kiseki_sim::firmware_step_limit(

@@ -56,8 +56,8 @@ fn heated_print_on_the_skr_pico() {
     assert_eq!(caps.motion_tick_ticks, 100);
     assert_eq!(caps.motors, 4);
     assert_eq!(caps.unavailable_motors, 0);
-    // `kiseki_fw_support::step::RP2040_STEP_LIMIT_CAP`.
-    assert_eq!(caps.max_steps_per_tick, 16);
+    // `kiseki_fw_support::step::rp2040_max_steps_per_tick(4)`.
+    assert_eq!(caps.max_steps_per_tick, 25);
 
     m.enable().unwrap();
     // Driver setup on the shared UART: one chip per motor at its board
@@ -168,9 +168,9 @@ fn config_with(name: &str, extra: &str) -> PrinterConfig {
     kiseki_machine::sim::with_model_calibration(PrinterConfig::load(&p, &lo).unwrap())
 }
 
-/// X at 800 steps/mm: the limit of 16 steps per 100 us tick is 159 512
-/// steps/s (199.4 mm/s). Above it the machine refuses to start; at 199
-/// mm/s a move peaks at exactly 16 steps in one tick, and the device
+/// X at 800 steps/mm: the limit of 25 steps per 100 us tick is about
+/// 249 520 steps/s (311.9 mm/s). Above it the machine refuses to start; at
+/// 311 mm/s a move peaks at exactly 25 steps in one tick, and the device
 /// still equals the host mirror.
 #[test]
 fn the_step_limit_binds() {
@@ -181,8 +181,8 @@ fn the_step_limit_binds() {
         )
     };
 
-    // One mm/s above the limit: refused at start.
-    let cfg = config_with("above", &layer(200));
+    // Just above the limit (311.9 mm/s): refused at start.
+    let cfg = config_with("above", &layer(312));
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {
@@ -194,11 +194,11 @@ fn the_step_limit_binds() {
     let e = Machine::start(cfg, links, MachineOptions::default())
         .expect_err("a velocity above the step limit must be refused");
     let e = format!("{e:?}");
-    assert!(e.contains("StepRate") && e.contains("limit: 159512"), "{e}");
+    assert!(e.contains("StepRate") && e.contains("limit: 249519"), "{e}");
     sim.stop();
 
-    // At the limit: accepted, peaks at exactly 16, device = host.
-    let cfg = config_with("at", &layer(199));
+    // At the limit: accepted, peaks at exactly 25, device = host.
+    let cfg = config_with("at", &layer(311));
     let (sim, links) = SimPrinter::spawn(
         &cfg,
         &SimOptions {
@@ -211,13 +211,13 @@ fn the_step_limit_binds() {
     .unwrap();
     let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
     let limit = m.with_devices(|d, _| d[0].info.caps.max_steps_per_tick);
-    assert_eq!(limit, 16);
+    assert_eq!(limit, 25);
     m.enable().unwrap();
     let mut it = Interpreter::default();
     let mut out = Vec::new();
     let stats = it.run_timed(
         &m,
-        b"G28 X\nG1 X200 F11940\nG1 X5 F11940\nM400\n".as_slice(),
+        b"G28 X\nG1 X200 F18660\nG1 X5 F18660\nM400\n".as_slice(),
         |s| out.push(s.to_string()),
     );
     assert_eq!(stats.error, None, "{out:?}");

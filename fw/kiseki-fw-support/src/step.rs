@@ -344,46 +344,52 @@ pub const G0_BURST_COST: BurstCost = BurstCost {
 pub const RP2040_BURST_PERIOD: u32 = 800;
 
 /// RP2040 at 125 MHz, burst output at 10 kHz ([`RP2040_BURST_PERIOD`],
-/// 125 ns units). Every term is an ESTIMATE: the G0's terms
-/// ([`G0_BURST_COST`]; same Thumb-1 instruction set, both run from SRAM)
-/// scaled by 64/125 for the core clock, then +25 % because nothing is
-/// measured on this chip; `slot` is two 264 ns cycle-counted waits and two
-/// SIO stores, 1 us (docs/proposals/rp2040-motion-proposal.md section 4.4).
-/// Hardware test 431 measures it.
+/// 125 ns units). Terms MEASURED on the SKR Pico (tick-bench sweep of the
+/// whole-body figure, highest running mean per run, 100 steady runs: one
+/// to four motors, 1 to 25 steps per tick; docs/rp2040.md "Burst cost
+/// model") or ESTIMATED:
 ///
-/// Four motors: typical tick 320 + 8 N, catch-up 408 + 16 N, reversal
-/// catch-up 664 + 16 N (N >= 4), so [`BurstCost::advertised`] reaches
-/// [`MAX_STEPS_PER_TICK`] (the reversal tick alone would allow 33). The
-/// build advertises at most [`RP2040_STEP_LIMIT_CAP`] until the bench has
-/// measured the terms ([`rp2040_max_steps_per_tick`]).
+/// * `other` 91: MEASURED (profile a's highest running mean, 13 us, less
+///   `motor`). It includes the bench statistics' own 20 to 24 (counted:
+///   a normal image does not spend them); kept in, as the G0's includes
+///   its chore and statistics: conservative by about 3 % of the budget.
+/// * `motor` 14: MEASURED (slope over `k` of the intercepts, 19.9, less
+///   `plan`).
+/// * `emit` 23: MEASURED (intercept over `k` at k = 0, less `other`; only
+///   `other + emit` = 112 is well determined, the split rests on profile
+///   a).
+/// * `slot` 7: MEASURED (slope over N, 0.874 us in every series).
+/// * `segment` 20: DERIVED from the segment-start ticks' fast path in the
+///   reversing series (largest excess over the other moving ticks, 10 us
+///   over four motors); from maxima, no margin.
+/// * `plan` 6, `run` 18, `dir` 8: ESTIMATED, not separable in the sweep
+///   (every steady motor has one count, the DIR change comes with the
+///   segment starts); the G0's terms scaled by 64/125 plus the margin.
+/// * `margin_pct` 25 on the ESTIMATED terms.
+///
+/// Four motors: typical tick 278 + 7 N (453 at 25; measured highest
+/// running mean 368 = 46 us), catch-up 334 + 14 N, reversal catch-up
+/// 545 + 14 N. [`BurstCost::advertised`] reaches [`MAX_STEPS_PER_TICK`]
+/// for one to four motors (without that bound the model allows 64, 58, 52
+/// and 46). The catch-up ticks themselves were not measured.
 pub const RP2040_BURST_COST: BurstCost = BurstCost {
-    other: 72,
-    motor: 22,
-    emit: 52,
+    other: 91,
+    motor: 14,
+    emit: 23,
     plan: 6,
     run: 18,
     dir: 8,
-    slot: 8,
-    segment: 24,
+    slot: 7,
+    segment: 20,
     margin_pct: 25,
     period: RP2040_BURST_PERIOD,
 };
 
-/// The RP2040 burst build's step limit cap until hardware test 431 has
-/// measured [`RP2040_BURST_COST`]: 16 steps per motor per tick, 160 000
-/// steps/s at 10 kHz (user decision 3, 2026-12-16).
-pub const RP2040_STEP_LIMIT_CAP: u32 = 16;
-
 /// Step limit of an RP2040 burst build driving `motors`:
-/// [`RP2040_BURST_COST`]'s [`BurstCost::advertised`], capped at
-/// [`RP2040_STEP_LIMIT_CAP`]. 0: not one step fits.
+/// [`RP2040_BURST_COST`]'s [`BurstCost::advertised`]. 0: not one step
+/// fits.
 pub const fn rp2040_max_steps_per_tick(motors: u32) -> u32 {
-    let n = RP2040_BURST_COST.advertised(motors);
-    if n > RP2040_STEP_LIMIT_CAP {
-        RP2040_STEP_LIMIT_CAP
-    } else {
-        n
-    }
+    RP2040_BURST_COST.advertised(motors)
 }
 
 impl BurstCost {
@@ -1364,31 +1370,44 @@ mod tests {
         assert_eq!(max_step_rate(20_000, MAX_STEPS_PER_TICK), 500_000);
     }
 
-    /// The RP2040 estimate (proposal section 4.4): four motors' typical,
-    /// catch-up and reversal ticks; the model alone advertises 25, the
-    /// build at most 16 until hardware test 431.
+    /// The RP2040's fitted model: four motors' typical, catch-up and
+    /// reversal ticks; the limit is the model's maximum for one to four
+    /// motors, and the tick budget holds at it.
     #[test]
-    fn rp2040_burst_cost_model_and_cap() {
+    fn rp2040_burst_cost_model_and_limit() {
         let c = RP2040_BURST_COST;
         assert_eq!(c.period, 800);
         assert_eq!(c.advertised_budget(), 600);
         // est(4 plan + 3 run + dir) = est(86) = 108.
-        assert_eq!(c.tick_cost(4, 10), 320 + 8 * 10);
-        assert_eq!(c.catch_up_cost(4, 10), 408 + 16 * 10);
-        assert_eq!(c.reversal_cost(4, 10), 664 + 16 * 10);
-        // Idle-ish tick of four motors: other + 4 motor = 160 (20 us).
-        assert_eq!(c.other + 4 * c.motor, 160);
+        assert_eq!(c.tick_cost(4, 10), 278 + 7 * 10);
+        assert_eq!(c.catch_up_cost(4, 10), 334 + 14 * 10);
+        assert_eq!(c.reversal_cost(4, 10), 545 + 14 * 10);
+        // The fit's table (hardware test 431 part B) at 25 steps.
+        assert_eq!(c.tick_cost(1, 25), 321);
+        assert_eq!(c.tick_cost(4, 25), 453);
+        assert_eq!(c.catch_up_cost(4, 25), 684);
+        assert_eq!(c.reversal_cost(4, 25), 895);
+        assert_eq!(c.reversal_cost(1, 25), 571);
+        // Idle-ish tick of four motors: other + 4 motor = 147 (18.4 us).
+        assert_eq!(c.other + 4 * c.motor, 147);
         for m in 1..=4 {
             assert_eq!(c.advertised(m), MAX_STEPS_PER_TICK, "{m} motors");
-            assert_eq!(rp2040_max_steps_per_tick(m), RP2040_STEP_LIMIT_CAP);
+            assert_eq!(rp2040_max_steps_per_tick(m), 25);
+            // The budgets hold at the limit by the model: the typical
+            // tick within 3/4 of the period, both catch-up ticks within
+            // 3/2 of it.
+            let n = rp2040_max_steps_per_tick(m);
+            assert!(c.tick_cost(m, n) <= c.advertised_budget(), "{m}");
+            assert!(c.catch_up_cost(m, n) <= c.catch_up_budget(), "{m}");
+            assert!(c.reversal_cost(m, n) <= c.catch_up_budget(), "{m}");
         }
-        // The reversal tick alone allows 33 steps for four motors.
-        assert!(c.reversal_cost(4, 33) <= c.catch_up_budget());
-        assert!(c.reversal_cost(4, 34) > c.catch_up_budget());
-        assert_eq!(RP2040_STEP_LIMIT_CAP, 16);
-        // A cap never raises a limit the model gives below it.
+        // The model alone reaches 46 for four motors (the typical tick
+        // decides); the maximum of the wire caps it at 25.
+        assert!(c.tick_cost(4, 46) <= 600);
+        assert!(c.tick_cost(4, 47) > 600);
+        // A slower slot lowers the limit below the maximum.
         let slow = BurstCost { slot: 80, ..c };
-        assert!(slow.advertised(4) < RP2040_STEP_LIMIT_CAP);
+        assert!(slow.advertised(4) < MAX_STEPS_PER_TICK);
     }
 
     /// The RP2040's cycle-counted waits at 125 MHz: 250 ns is 31.25

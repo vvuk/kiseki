@@ -157,7 +157,7 @@ evaluator's count. The motor then raises the fault `Late`.
 | `burst` | EBB36 (one motor) | 10 kHz | 25 | 250 000 |
 | `burst` | Sovol Zero main board (three STEP ports) | 20 kHz | 17 | 340 000 |
 | `burst` | Octopus V1.1 H723 (four STEP ports) | 20 kHz | 16 | 320 000 |
-| `burst` | SKR Pico V1.0 (RP2040, four motors) | 10 kHz | 16 | 160 000 |
+| `burst` | SKR Pico V1.0 (RP2040, four motors) | 10 kHz | 25 | 250 000 |
 | `precise-interrupt` | SKR Mini E3 V3.0 | 5 kHz | 2 | 10 000 |
 | `precise-interrupt` | EBB36 | 5 kHz | 11 | 55 000 |
 | `precise-ring` | SKR Mini E3 V3.0 | 5 kHz | 5 | 25 000 |
@@ -178,11 +178,11 @@ The models and their limits:
   loop's cost per STEP port, kept within 35 µs of the 50 µs tick: 20
   steps per tick with one port, 19 with two, 17 with three, 16 with four.
   Until the loop is measured these limits may only go down.
-* **`burst` on the RP2040** (`step::RP2040_BURST_COST`) is an estimate:
-  the G0's terms scaled to 125 MHz plus 25 %. Its own limit is 25 for
-  four motors; the build advertises at most 16 until hardware test 431
-  has measured it (`step::rp2040_max_steps_per_tick`, the simulator's
-  limit too).
+* **`burst` on the RP2040** (`step::RP2040_BURST_COST`) is fitted
+  to a bench sweep on the SKR Pico, except `plan`, `run` and `dir`, which
+  stay estimates ("Burst cost model" in `docs/rp2040.md`). Its limit is
+  25 for one to four motors, the cap of every build
+  (`step::MAX_STEPS_PER_TICK`; `step::rp2040_max_steps_per_tick`, the simulator's limit too).
 * **`precise-interrupt`** (`step_interval::g0_timed`) keeps the step
   event interrupt within half the core and the whole tick within the
   overrun guard's budget, with every step costed as its own entry.

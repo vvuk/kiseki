@@ -67,8 +67,8 @@ The bench measurement image (the motion tick's statistics for `ks-device
 tick-bench`; driver enables held inactive, nothing sent to the drivers,
 so USB alone is enough): `cargo fw build --config
 configs/machines/skr-pico-bench.kdl --device main --set motors-only=1
---features bench-stream`, with `--set steps-per-tick-limit=25` for a
-sweep past the cap of 16 (`docs/rp2040.md`, "Tick statistics and the
+--features bench-stream`, with `--set steps-per-tick-limit=N` for a
+sweep at another limit (`docs/rp2040.md`, "Tick statistics and the
 bench image").
 
 ## Common setup

@@ -678,8 +678,8 @@ fn motor_tables(
         "/// Motors (the board's steppers, file order; unused ones are inert slots).\npub const MOTOR_COUNT: usize = {n};"
     );
     // Step limit (docs/proposals/rp2040-motion-proposal.md 4.4): the
-    // RP2040 cost model's value for the driven motors, capped at 16 until
-    // hardware test 431 has measured it (user decision 3).
+    // RP2040 cost model's value for the driven motors (fitted on the SKR
+    // Pico, hardware test 431 part B).
     let max_steps = if driven == 0 {
         0
     } else {
@@ -698,9 +698,7 @@ fn motor_tables(
     let (max_steps, why) = match opts.get(OptionKey::StepsPerTickLimit) {
         None => (
             max_steps,
-            format!(
-                "RP2040_BURST_COST for {driven} driven motors, capped at RP2040_STEP_LIMIT_CAP"
-            ),
+            format!("RP2040_BURST_COST for {driven} driven motors"),
         ),
         Some(v) => {
             if std::env::var_os("CARGO_FEATURE_BENCH_STREAM").is_none() {

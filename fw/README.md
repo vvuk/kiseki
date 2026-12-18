@@ -3568,8 +3568,8 @@ bytes of core 0's stack (16 384 the floor); the flash image ends at 0x1001_fd00
 of statics. Logging off: 118 000 bytes of code, 111 872 of stack. The
 budgets were not changed. `fw/check-rp-ram.sh` also checks
 the step pulse wait's instructions (`docs/rp2040.md` "Step pulse
-timing"). Step limit 16 per motor per tick (the cost model's 25, capped
-until hardware test 431).
+timing"). Step limit 25 per motor per tick (the cap of every build; the fitted
+cost model alone allows 46 to 64; `docs/rp2040.md` "Burst cost model").
 
 Probe bus: the clock and the internal pull-ups are set at run time from
 the printer config's bus, as on the STM32 images (the Eddy USB's board

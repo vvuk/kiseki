@@ -392,9 +392,10 @@ fits four motors. Modelled idle tick (four motors, no steps) 160 units =
 20 µs, 20 % of the core; four motors at 12 steps 52 µs.
 
 DECIDED (decision 3): advertise `min(model, 16)` until hwtest 431 has
-measured the terms, then the model's value. The H7 precedent ("limits
-may only go down until measured") supports a cap; 16 x 10 kHz = 160 000
-steps/s is above any printer this board will drive.
+measured the terms, then the model's value. The terms were then fitted
+to the bench sweep and the user decided on 2026-12-17 to raise the
+limit to 25, the cap of every build (`step::MAX_STEPS_PER_TICK`); the
+model alone allows 46 to 64 (`docs/rp2040.md`, "Burst cost model").
 
 **Measurement** (hwtest 431): the bench image's tick statistics and
 `ks-device tick-bench` profiles a and b (the SKR's #73 procedure) at
@@ -402,7 +403,8 @@ steps/s is above any printer this board will drive.
 logic analyser.
 
 *As built (A3b).* The motion tick is 10 kHz and the build advertises
-`step::rp2040_max_steps_per_tick(driven motors)`, 16 for four, as the
+`step::rp2040_max_steps_per_tick(driven motors)`, 25 for one to four
+motors (the fitted model's limit bounded by `MAX_STEPS_PER_TICK`), as the
 simulator does. A sample above it latches `Late` (`StopMotion`), and so
 do three overrunning ticks in a row while moving (`OverrunMonitor`), as
 on the STM32 burst images; the `TickGuard` is unchanged. Built since:
@@ -989,7 +991,7 @@ statistics value inside the image (no new `TickTiming` field).
 | what | stage (a) |
 |---|---|
 | tick rates | `kiseki_sim::firmware_rp_ticks` unchanged: 1 MHz, 100 ticks per motion tick |
-| step limit | `firmware_step_limit` gets an RP2040 arm: `RP2040_BURST_COST.advertised(driven)` (capped at 16, decision 3); `kiseki-machine` `sim.rs` stops forcing 0 for every RP2040 device (0 stays for one with no stepper, the Eddy) |
+| step limit | `firmware_step_limit` gets an RP2040 arm: `RP2040_BURST_COST.advertised(driven)` (the model's limit bounded by 25); `kiseki-machine` `sim.rs` stops forcing 0 for every RP2040 device (0 stays for one with no stepper, the Eddy) |
 | step output | `SimStepOutput::Burst`, unchanged |
 | printer config | `configs/sim/cartesian-skr-pico.kdl`: a plain cartesian, 220 x 220 x 250, X/Y/Z endstop homing, extruder E, hotend on HE/TH0, bed on HB/THB, part fan FAN1, hotend fan FAN2 bound to the heater, FAN3 a controller fan bound to the motors, the RGB LED (1 LED). Under `configs/sim/` because no such printer exists |
 | pinned by | a `kiseki-gcode` integration test in virtual time: bring-up, driver setup on all four UART addresses, home, heat both heaters, run `data/test-data/` G-code, bit-exact mirror on the 1 MHz device, the advertised limit not exceeded |
@@ -1022,7 +1024,7 @@ landing). Sizes are rough line counts including tests.
 |---|---|---|---|---|
 | A1 board, config, simulator | #637 | board file; `PWMs_X` and RP2040 neopixel rules in `kiseki-board`; RP2040 options in `firmware_options.rs` (4.8), derived as on the STM32 (the Eddy USB's hash changes once: reflash it, hwtest 438); `RP2040_BURST_COST` and the sim limit; `configs/sim/cartesian-skr-pico.kdl` and its integration test; `check-fw-config.sh` plan lines | kiseki-board, kiseki-config, kiseki-sim, kiseki-machine, kiseki-gcode (tests), fw-support (`step.rs` const), configs, scripts | ~1 000 |
 | A2 fw-support shared pieces | new step under #638 | UART transaction generic (4.7); `StepIo::wait`; `emit_sio` with `SioWords`; GPIO-number pin mapping (`bank_pin`); RP2040 UART/PWM pin tables. STM32 behaviour unchanged (tick-code counts, sizes) | fw-support, fw-stm32 (call sites) | ~400 |
-| A3 motors and drivers | #639 | RAM image (link, `__pre_init` copy, RAM budget, `RAM_CODE`); early safe levels; terminal force (OUTOVER); HardFault/DefaultHandler; motor tables and `StepOutput`; RP2040 `StepIo`; driver task on UART1; stall layer 2 and supervisor beat; PSM WDSEL read-back; XIP access statistic; `stepper-mirror` on GPIO0, GPIO1, GPIO29 (decision 5); limit capped at 16 (decision 3); `MAX_STEPS_PER_TICK`. Safety-critical: opus build, review and delta review | fw-rp | ~1 600 |
+| A3 motors and drivers | #639 | RAM image (link, `__pre_init` copy, RAM budget, `RAM_CODE`); early safe levels; terminal force (OUTOVER); HardFault/DefaultHandler; motor tables and `StepOutput`; RP2040 `StepIo`; driver task on UART1; stall layer 2 and supervisor beat; PSM WDSEL read-back; XIP access statistic; `stepper-mirror` on GPIO0, GPIO1, GPIO29 (decision 5); limit from the burst model, bounded by 25; `MAX_STEPS_PER_TICK`. Safety-critical: opus build, review and delta review | fw-rp | ~1 600 |
 | A4 heaters, thermistors, fans, inputs | #640 | heater SIO outputs; PWM slices for fans (`pwm=`), compare-0 recoverable force; thermistor channels; inputs with run-time pull; thermal doc section for the RP2040. Safety-critical: opus, delta review | fw-rp, docs | ~900 |
 | A5 LED, test configs, docs | #641 | PIO1 WS2812 driver; `fw/test-configs/skr-pico.kdl` and `full/` variants; size table; `docs/rp2040.md` (main board), `fw/README.md`, user guide hardware status and flashing, `docs/board-definition.md` RP2040 rules, status rows, `docs/hardware-test-queue.md` board note | fw-rp, fw, docs | ~500 + docs |
 
@@ -1085,8 +1087,8 @@ A pointer to this proposal is added at the top of section 9.
    nothing else (the drivers are unconfigured and STEP is low).
 3. DECIDED (decision 8): the bench machine config is
    `configs/machines/skr-pico-bench.kdl`.
-4. OPEN: the advertised limit after hwtest 431 (decision 3 caps it at
-   16 until then).
+4. DECIDED (user, 2026-12-17): the advertised limit after hwtest 431 is
+   25, the model fitted to the sweep, bounded by `MAX_STEPS_PER_TICK`.
 5. OPEN: whether `reset_to_usb_boot` resets the pads (hwtest 429; safe
    either way).
 6. Built (b): core 1's stack is 8 KiB, with a 1 KiB pad below it; its
@@ -1115,7 +1117,8 @@ A pointer to this proposal is added at the top of section 9.
 3. **Step limit before measurement.** (a) The model's value capped at
    16 steps per tick until hwtest 431; (b) the model's 25 at once; (c)
    the SKR Mini's 12. **DECIDED (a):** the terms are estimates, and
-   160 000 steps/s is more than a bench needs.
+   160 000 steps/s is more than a bench needs. Raised to 25 after the
+   sweep (open question 4).
 4. **The Eddy USB image's build hash.** (a) Unchanged: an RP2040 device
    derives new options only when not at their default; (b) the options
    enter the hash as on the STM32, and the Eddy is reflashed once. The

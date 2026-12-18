@@ -63,7 +63,7 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// (SKR with four: 5), STM32H7 `step_event_ring::h7_ring` for the driven
 /// motors and their STEP ports (the Sovol Zero: 17). RP2040: burst only,
 /// `kiseki_fw_support::step::rp2040_max_steps_per_tick` for the driven
-/// motors (16, the cap until measured), 0 with no motor. The simulator
+/// motors (25 for one to four), 0 with no motor. The simulator
 /// follows the firmware's value. `None`: a chip or
 /// output the firmware does not build (the simulator then keeps
 /// [`SIM_MAX_STEPS_PER_TICK`]).
@@ -72,9 +72,9 @@ pub fn firmware_step_limit(
     unavailable: u8,
     output: SimStepOutput,
 ) -> Option<u8> {
-    // The RP2040 firmware: burst output only, its estimated cost model
-    // capped at 16 (`step::rp2040_max_steps_per_tick`); 0 for a device
-    // with no motor (the Eddy USB).
+    // The RP2040 firmware: burst output only, its fitted cost model
+    // (`step::rp2040_max_steps_per_tick`); 0 for a device with no motor
+    // (the Eddy USB).
     if firmware_rp_ticks(device).is_some() {
         if !matches!(output, SimStepOutput::Burst) {
             return None;
@@ -3833,12 +3833,12 @@ mod tests {
             firmware_step_limit(&d, unused, SimStepOutput::PreciseDma(SimDmaSpec::H7))
         };
         assert_eq!(dma("configs/boards/sovol-zero-main.board.kdl", 0), Some(21));
-        // RP2040: burst only, the estimated model capped at 16 for the SKR
-        // Pico whatever the driven motors; the Eddy USB (no motor) 0; a
+        // RP2040: burst only, the fitted model's 25 for the SKR Pico
+        // whatever the driven motors; the Eddy USB (no motor) 0; a
         // precise output asked for runs as burst.
         let pico = "configs/boards/btt-skr-pico-v1.0.board.kdl";
-        assert_eq!(lim(pico, 0), Some(16));
-        assert_eq!(lim(pico, 0b1110), Some(16));
+        assert_eq!(lim(pico, 0), Some(25));
+        assert_eq!(lim(pico, 0b1110), Some(25));
         assert_eq!(dma(pico, 0), None);
         assert_eq!(lim("configs/boards/btt-eddy-usb.board.kdl", 0), Some(0));
         {
