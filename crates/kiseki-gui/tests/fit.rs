@@ -350,6 +350,94 @@ fn calibrate_lines_fit(w: u32, h: u32) {
     assert!(bad.is_empty(), "{w}x{h}: {bad:#?}");
 }
 
+/// Every key but Recover: the glance layout asks nothing else.
+const GLANCE_NEVER: &[&str] = &[
+    "cancel",
+    "all-off",
+    "print",
+    "delete",
+    "reconnect",
+    "reconnect-halted",
+    "reload",
+    "macro",
+    "home-macro",
+];
+
+#[test]
+fn fits_160x160() {
+    let never: Vec<&str> = GLANCE_NEVER.iter().copied().chain(cal::KEYS).collect();
+    every_question_fits(160, 160, &never);
+}
+
+/// Every text the glance layout shows is whole, in each of its states:
+/// idle, printing, halted, the presets, and each kind of notice.
+#[test]
+fn glance_texts_whole() {
+    let mut r = rig(160, 160);
+    let mut bad = Vec::new();
+    let mut look = |r: &mut Rig, what: &str| {
+        r.g.render().unwrap();
+        r.wait(600);
+        r.g.render().unwrap();
+        let mut last: Vec<(String, bool)> = Vec::new();
+        for (t, w) in r.seen.borrow().iter() {
+            last.retain(|(x, _)| x != t);
+            last.push((t.clone(), *w));
+        }
+        assert!(!last.is_empty(), "{what}: nothing told");
+        for (t, w) in last {
+            if !w {
+                bad.push(format!("{what}: {t:?} cut"));
+            }
+        }
+        r.seen.borrow_mut().clear();
+    };
+    for (name, doc) in [
+        ("idle", fixture("idle")),
+        ("printing", fixture("printing")),
+        ("halted", fixture("halted")),
+    ] {
+        r.seen.borrow_mut().clear();
+        r.show(doc, 0, 0);
+        look(&mut r, name);
+    }
+    r.show(fixture("idle"), 0, 0);
+    r.seen.borrow_mut().clear();
+    r.g.app().global::<ui::Sheet>().set_home(2);
+    r.g.app().global::<ui::Sheet>().invoke_opened();
+    look(&mut r, "presets");
+    r.g.app().global::<ui::Sheet>().set_home(0);
+    // The notices: the line down, the link lost, a refusal, a stop not
+    // sent.
+    r.show(fixture("printing"), 0, 0);
+    for (what, m) in [
+        (
+            "line down",
+            UiMsg::Stop(kiseki_gui::msg::StopUi::Line {
+                up: false,
+                why: Some("refused".into()),
+            }),
+        ),
+        (
+            "lost",
+            UiMsg::Session(SessionUi::Link(Link::Lost {
+                why: "closed".into(),
+            })),
+        ),
+        (
+            "not sent",
+            UiMsg::Stop(kiseki_gui::msg::StopUi::NotSent {
+                why: "the line is down".into(),
+            }),
+        ),
+    ] {
+        r.seen.borrow_mut().clear();
+        r.g.message(m);
+        look(&mut r, what);
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
 macro_rules! sizes {
     ($($name:ident, $cal:ident: $w:literal x $h:literal, [$($never:literal),*];)*) => {
         $(
@@ -376,5 +464,7 @@ sizes! {
     fits_240x320, calibrate_fits_240x320: 240 x 320, [];
     fits_320x480, calibrate_fits_320x480: 320 x 480, [];
     fits_1920x360, calibrate_fits_1920x360: 1920 x 360, [];
-    fits_160x160, calibrate_fits_160x160: 160 x 160, ["cancel", "all-off"];
+    fits_600x1024, calibrate_fits_600x1024: 600 x 1024, [];
+    fits_360x1920, calibrate_fits_360x1920: 360 x 1920, [];
+    fits_272x480, calibrate_fits_272x480: 272 x 480, [];
 }

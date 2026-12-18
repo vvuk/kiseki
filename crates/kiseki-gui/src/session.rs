@@ -131,6 +131,8 @@ pub struct Session {
     touches: Option<Arc<Touches>>,
     requests: Arc<Requests>,
     dimmed: Arc<AtomicBool>,
+    /// Set at the `lite` performance level.
+    slow: Arc<AtomicBool>,
     /// The daemon has answered once since start-up.
     ever: bool,
     busy: Option<bool>,
@@ -174,9 +176,18 @@ impl Session {
             touches,
             requests,
             dimmed,
+            slow: Arc::new(AtomicBool::new(false)),
             ever: false,
             busy: None,
         }
+    }
+
+    /// Follow the objects every second while `slow` is set (the `lite`
+    /// performance level, [`crate::perf`]), as while dimmed.
+    #[must_use]
+    pub fn with_slow(mut self, slow: Arc<AtomicBool>) -> Session {
+        self.slow = slow;
+        self
     }
 
     fn post(&self, s: SessionUi) {
@@ -393,7 +404,7 @@ impl Session {
     }
 
     fn interval(&self) -> f64 {
-        if self.dimmed.load(Ordering::SeqCst) {
+        if self.dimmed.load(Ordering::SeqCst) || self.slow.load(Ordering::SeqCst) {
             INTERVAL_DIMMED
         } else {
             INTERVAL
@@ -673,4 +684,37 @@ pub fn is_busy(doc: &StateDoc) -> bool {
 
 fn lost(e: Fail, up: bool) -> End {
     End::Lost { why: e.msg, up }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pace of the objects: every 250 ms, and once a second while the
+    /// backlight is dimmed or while `lite` sets `slow`; back to 250 ms
+    /// when the flag clears.
+    #[test]
+    fn slow_and_dimmed_follow_once_a_second() {
+        let clock = kiseki_time::World::new(1);
+        let (dimmed, slow) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let s = Session::new(
+            &clock,
+            Box::new(|| Ok(None)),
+            crate::platform::Inbox::new(&clock),
+            None,
+            Requests::new(&clock),
+            dimmed.clone(),
+        )
+        .with_slow(slow.clone());
+        assert_eq!(s.interval(), INTERVAL);
+        for flag in [&slow, &dimmed] {
+            flag.store(true, Ordering::SeqCst);
+            assert_eq!(s.interval(), INTERVAL_DIMMED);
+            flag.store(false, Ordering::SeqCst);
+            assert_eq!(s.interval(), INTERVAL);
+        }
+    }
 }

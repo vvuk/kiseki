@@ -68,6 +68,7 @@ Questions, test reports and discussion go on the
 | 14 | [Hardware status](14-hardware-status.md) | which boards and features have run on real printers |
 | 15 | [Compared with Klipper](15-compared-with-klipper.md) | how Kiseki's design differs |
 | 16 | [Fluidd and Mainsail](16-moonraker-shim.md) | using the Klipper web front ends with Kiseki |
+| 17 | [The touchscreen interface](17-touchscreen-interface.md) | `ks-gui`, the front end for a display on the printer |
 
 The [developer guide](../dev/README.md) explains how Kiseki works
 inside.

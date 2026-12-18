@@ -98,6 +98,24 @@ default 18781), stops it on exit, and takes about a minute and a half.
 Run it when the interface changes, and look at every picture before you
 commit it.
 
+The screenshots of the touchscreen interface are drawn by `ks-gui`
+itself, through its preview, from the terminal interface's test state
+documents:
+
+```sh
+docs/tools/gui-screenshots.sh      # -> docs/user/images/gui-*.png
+```
+
+It needs the release build of `ks-gui`, `curl` and `python3`. A small
+stand-in on a private socket answers the stop's connection, so the
+screens look as on a running printer; ports from
+`KISEKI_GUI_SHOTS_PORT` (default 18791) up. It taps through the screens
+by the preview's touch endpoint and takes about 20 seconds. A picture
+whose pixels are those of the file already there is not written
+(`same-pixels.py` compares them), so a run on an unchanged interface
+leaves the tree as it was. Nothing checks the pictures against the
+interface by itself: rerun the script when the screens change.
+
 ## Diagram colours
 
 A node may carry a class in the Markdown, `A["label"]:::host`. Mermaid in a
@@ -127,6 +145,8 @@ much wider than the text column is shown at its natural size and scrolls.
 | `site.css` | the design: type, colour, layout, print |
 | `site.js` | theme switch, diagram rendering, navigation |
 | `screenshots.sh`, `screenshots.mjs` | the user guide's screenshots: the daemon and the print, and the browser that takes them |
+| `gui-screenshots.sh` | the touchscreen interface's screenshots, from `ks-gui`'s preview |
+| `same-pixels.py` | whether two PNG files have the same pixels (the screenshot script keeps a file that has) |
 | `package.json`, `package-lock.json` | pinned dependencies |
 
 ## Type and licences

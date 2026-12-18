@@ -291,11 +291,6 @@ fn goldens_240x320() {
     goldens(240, 320);
 }
 
-#[test]
-fn goldens_160x160() {
-    goldens(160, 160);
-}
-
 /// Every start asks first, whatever the settings say; the answer counts
 /// from 500 ms and sends exactly the call it names.
 #[test]

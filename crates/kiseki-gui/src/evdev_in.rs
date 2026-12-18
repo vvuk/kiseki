@@ -38,6 +38,7 @@
 //! it inside the 3 s window, as any other.
 #![forbid(unsafe_code)]
 
+use crate::rotate::Rotation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -64,7 +65,8 @@ const ABS_MT_TRACKING_ID: u16 = 0x39;
 pub const OUTSIDE: f32 = -1.0;
 
 /// How the touch panel sits on the display (`--touch-swap-xy`,
-/// `--touch-invert-x`, `--touch-invert-y`).
+/// `--touch-invert-x`, `--touch-invert-y`), and how the picture is turned
+/// on the display (`--rotate`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Orientation {
     /// The device's X is the display's Y (and the other way).
@@ -73,6 +75,8 @@ pub struct Orientation {
     pub invert_x: bool,
     /// Mirror the display's Y (after the swap).
     pub invert_y: bool,
+    /// The picture's rotation on the display (applied last).
+    pub rotate: Rotation,
 }
 
 /// How the device's axes map onto the display.
@@ -90,15 +94,21 @@ pub struct Mapping {
     pub invert_x: bool,
     /// Mirror the display's Y.
     pub invert_y: bool,
+    /// The picture's rotation on the display.
+    pub rotate: Rotation,
     /// The device reports multi-touch slots only (no pointer axes).
     pub mt_only: bool,
 }
 
 impl Mapping {
-    /// A raw position in display pixels, inside the display: each raw
-    /// value is clamped to its range and scaled to 0..1, the two are
-    /// swapped if asked, then each display axis is mirrored if asked,
-    /// and scaled to 0..size-1.
+    /// A raw position in the picture's pixels, inside the display, in
+    /// this order: each raw value is clamped to its range and scaled to
+    /// 0..1; the two are swapped if asked (`swap-xy`); each display axis
+    /// is mirrored if asked (`invert-x`, `invert-y`); the result is scaled
+    /// to the display's pixels (0..size-1); and last the display's point
+    /// is turned into the point of the picture drawn there (`rotate`).
+    /// So the three touch flags describe the panel against the display,
+    /// whatever the rotation, and the rotation needs no change of them.
     pub fn map(&self, rx: i32, ry: i32) -> (f32, f32) {
         let unit = |v: i32, (lo, hi): (i32, i32)| {
             let span = (i64::from(hi) - i64::from(lo)).max(1) as f64;
@@ -115,7 +125,8 @@ impl Mapping {
             v = 1.0 - v;
         }
         let px = |f: f64, n: u32| (f * f64::from(n.saturating_sub(1))) as f32;
-        (px(u, self.size.0), px(v, self.size.1))
+        self.rotate
+            .to_picture(self.size, (px(u, self.size.0), px(v, self.size.1)))
     }
 }
 
@@ -509,6 +520,7 @@ pub fn open(path: &Path, size: (u32, u32), o: Orientation) -> Result<Opened, Str
             swap_xy: o.swap_xy,
             invert_x: o.invert_x,
             invert_y: o.invert_y,
+            rotate: o.rotate,
             mt_only,
         },
         slot,
@@ -652,6 +664,7 @@ mod tests {
             swap_xy: false,
             invert_x: false,
             invert_y: false,
+            rotate: Rotation::R0,
             mt_only: false,
         }
     }
@@ -672,6 +685,61 @@ mod tests {
         // A zero range does not divide by zero.
         let m = Mapping { x: (5, 5), ..map() };
         assert_eq!(m.map(5, 0).0, 0.0);
+    }
+
+    /// Rotation composes after the touch flags, for all 32 combinations:
+    /// the raw point is first placed on the display by the flags (as
+    /// without rotation), then turned into the picture's point; and a
+    /// few cases by hand (an 800 x 480 display showing a 480 x 800
+    /// picture).
+    #[test]
+    fn rotation_comes_after_the_flags() {
+        let raws = [(0, 0), (4095, 0), (0, 4095), (4095, 4095), (1000, 3000)];
+        for bits in 0..8u8 {
+            for (_, rot) in Rotation::ALL {
+                let flat = Mapping {
+                    swap_xy: bits & 1 != 0,
+                    invert_x: bits & 2 != 0,
+                    invert_y: bits & 4 != 0,
+                    ..map()
+                };
+                let m = Mapping {
+                    rotate: rot,
+                    ..flat
+                };
+                for (rx, ry) in raws {
+                    let d = flat.map(rx, ry);
+                    let want = rot.to_picture((800, 480), d);
+                    assert_eq!(m.map(rx, ry), want, "{bits} {rot:?} ({rx}, {ry})");
+                    let (px, py) = m.map(rx, ry);
+                    let (pw, ph) = rot.turn_size((800, 480));
+                    assert!(
+                        px >= 0.0 && py >= 0.0 && px <= (pw - 1) as f32 && py <= (ph - 1) as f32
+                    );
+                }
+            }
+        }
+        let r90 = Mapping {
+            rotate: Rotation::R90,
+            ..map()
+        };
+        // The display's top-left is the picture's bottom-left.
+        assert_eq!(r90.map(0, 0), (0.0, 799.0));
+        // The display's top-right is the picture's top-left.
+        assert_eq!(r90.map(4095, 0), (0.0, 0.0));
+        let r270 = Mapping {
+            rotate: Rotation::R270,
+            ..map()
+        };
+        // The display's top-left is the picture's top-right.
+        assert_eq!(r270.map(0, 0), (479.0, 0.0));
+        let r180 = Mapping {
+            rotate: Rotation::R180,
+            swap_xy: true,
+            ..map()
+        };
+        // Swapped: raw x 4095 is the display's bottom; turned: the top.
+        assert_eq!(r180.map(4095, 0), (799.0, 0.0));
     }
 
     /// Every swap and mirror, on a panel whose ranges do not start at 0
@@ -872,6 +940,7 @@ mod tests {
             swap_xy: false,
             invert_x: false,
             invert_y: false,
+            rotate: Rotation::R0,
             mt_only: true,
         };
         let mut d = Decoder::new(m);
@@ -930,6 +999,7 @@ mod tests {
             swap_xy: false,
             invert_x: false,
             invert_y: false,
+            rotate: Rotation::R0,
             mt_only: true,
         }
     }

@@ -139,6 +139,7 @@ on a real board. Do not leave a printer running Kiseki unattended.
 | `ks-tui` | not tested |
 | macros, excluding an object | not tested |
 | `ks-moonraker` with Fluidd or Mainsail | not tested |
+| `ks-gui`, the touchscreen interface: a framebuffer, a touch panel, the backlight, rotation, the service unit | not tested |
 | `ks-device` | tested on the SKR, except `home`, `sync-toggle` and CAN |
 
 Developers will find a finer breakdown in the developer guide's

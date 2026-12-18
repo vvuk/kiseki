@@ -121,6 +121,9 @@ pub struct Choices {
     /// How far a finger may move on a list and still tap, pixels
     /// ([`crate::scroll`]).
     pub drag_px: f32,
+    /// The `layout` blocks of the settings file, in order
+    /// ([`crate::layout::resolve`] picks one for the display).
+    pub layouts: Vec<crate::layout::Block>,
 }
 
 impl Default for Choices {
@@ -155,6 +158,7 @@ impl Default for Choices {
             home_macros: Vec::new(),
             bed: None,
             drag_px: crate::scroll::SLOP,
+            layouts: Vec::new(),
         }
     }
 }

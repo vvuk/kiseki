@@ -86,6 +86,12 @@ export global Fit {
     // (under 220 px): the text takes the page's title row
     // (QuestionHead) and the answer its whole line.
     in-out property <bool> bare;
+    // Every button, value, heater name and tile label tells too
+    // (tests/minima.rs measures the panels with it); else only the texts
+    // that always tell and the buttons with `report-fit`.
+    in-out property <bool> all;
+    // A panel's least size from its layout (with `all`).
+    callback panel(length, length);
 }
 
 // A text that tells Fit whether it is shown whole, from what it needs
@@ -165,7 +171,7 @@ export component Button inherits Rectangle {
                 size: root.icon-size;
             }
         }
-        if root.text != "" && !root.report-fit: Text {
+        if root.text != "" && !(root.report-fit || Fit.all): Text {
             text: root.text;
             color: root.ink;
             font-size: root.font-size;
@@ -173,7 +179,7 @@ export component Button inherits Rectangle {
             vertical-alignment: center;
             overflow: elide;
         }
-        if root.text != "" && root.report-fit: Said {
+        if root.text != "" && (root.report-fit || Fit.all): Said {
             text: root.text;
             color: root.ink;
             font-size: root.font-size;
@@ -198,6 +204,21 @@ export component Panel inherits Rectangle {
     border-width: 1px;
     border-color: Palette.border;
     border-radius: self.radius;
+    // The least size its content's layout takes (a panel sets them from
+    // its layout; told to Fit with `all`).
+    in property <length> least-w;
+    in property <length> least-h;
+    property <string> least: root.least-w / 1px + "x" + root.least-h / 1px;
+    init => {
+        if Fit.all {
+            Fit.panel(root.least-w, root.least-h);
+        }
+    }
+    changed least => {
+        if Fit.all {
+            Fit.panel(root.least-w, root.least-h);
+        }
+    }
 }
 
 // A small upper-case title of a panel.
@@ -221,6 +242,21 @@ export component Value inherits Rectangle {
     in property <length> letter-spacing: 0px;
     height: self.font-size * 1.25;
     Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.ink;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        letter-spacing: root.letter-spacing;
+        horizontal-alignment: root.align;
+        vertical-alignment: root.valign;
+        overflow: elide;
+    }
+    // Measured (`Fit.all`): the value tells whether it is whole (from an
+    // unseen copy in the same box).
+    if Fit.all: Said {
+        visible: false;
         width: parent.width;
         height: parent.height;
         text: root.text;
@@ -258,23 +294,37 @@ export component HeaterRow inherits Rectangle {
     in property <bool> detailed: false;
     in property <length> value-size: 28px;
     in property <length> name-size: 17px;
+    // The row's height, the temperature's and the target's widths, the
+    // room around and between (smaller in a compact panel).
+    in property <length> row-h: 54px;
+    in property <length> value-w: root.value-size * 4;
+    in property <length> target-w: 52px;
+    in property <length> gap: 10px;
     callback clicked();
     property <bool> near-stop: self.absolute-position.x + self.width > Stop.zone-x
         && self.absolute-position.y < Stop.zone-y;
-    height: 54px;
+    height: root.row-h;
     border-radius: 8px;
     background: root.selected ? Palette.accent-soft
         : touch.pressed && pressable ? Palette.surface-2 : transparent;
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 10px;
+        padding-left: root.gap;
+        padding-right: root.gap;
+        spacing: root.gap;
         VerticalLayout {
             alignment: center;
             Dot { tint: root.tint; }
         }
-        Text {
+        if !Fit.all: Text {
+            horizontal-stretch: 1;
+            text: root.name;
+            color: Palette.text-2;
+            font-size: root.name-size;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if Fit.all: Said {
             horizontal-stretch: 1;
             text: root.name;
             color: Palette.text-2;
@@ -284,7 +334,7 @@ export component HeaterRow inherits Rectangle {
         }
         Value {
             y: (parent.height - self.height) / 2;
-            width: root.value-size * 4;
+            width: root.value-w;
             text: root.temp;
             font-size: root.value-size;
             font-weight: 500;
@@ -292,7 +342,7 @@ export component HeaterRow inherits Rectangle {
         }
         if !root.detailed: Value {
             y: (parent.height - self.height) / 2;
-            width: 52px;
+            width: root.target-w;
             text: root.target;
             ink: Palette.text-3;
             font-size: 15px;
@@ -526,7 +576,13 @@ export component ValueTile inherits Button {
     text: "";
     VerticalLayout {
         alignment: center;
-        Text {
+        if !Fit.all: Text {
+            text: root.label;
+            color: Palette.text-3;
+            font-size: 12px;
+            horizontal-alignment: center;
+        }
+        if Fit.all: Said {
             text: root.label;
             color: Palette.text-3;
             font-size: 12px;

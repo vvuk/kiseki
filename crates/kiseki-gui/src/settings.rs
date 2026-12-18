@@ -14,8 +14,9 @@
 //! typing error never keeps the screens, and so the stop, from starting
 //! (nor does a device the file names that does not open: the default is
 //! used, [`crate::start`]).
-//! Keys of a later version (`rotate`, `scale`, `diagonal-in`, `panel`,
-//! `layout`, `performance`) are problems that say so. Flags beat the
+//! Keys of a later version (`scale`, `diagonal-in`, `panel`) are
+//! problems that say so. A `layout` block is checked here as far as the
+//! file goes; whether it fits the display is [`crate::layout::resolve`]'s. Flags beat the
 //! file ([`Settings::with_flags`]).
 //!
 //! Nothing in the file touches the emergency stop: a key or property
@@ -34,7 +35,12 @@ use crate::backlight::Levels;
 use crate::defaults::{Choices, HomeMacro, Preset, Screen};
 use crate::dim::DimTimes;
 use crate::evdev_in::Orientation;
+use crate::layout::{
+    Block, Class, GridBlock, MAX_COLUMNS, Name, Named, Place, Rail, Screen as LScreen,
+};
 use crate::palette::{Accent, Theme};
+use crate::perf::Level;
+use crate::rotate::Rotation;
 
 /// The format this version reads.
 pub const FORMAT_VERSION: i64 = 1;
@@ -83,7 +89,7 @@ pub const KEYS: [&str; 14] = [
     "performance",
     "layout",
 ];
-const TOP_LATER: [&str; 2] = ["performance", "layout"];
+const TOP_LATER: [&str; 0] = [];
 /// The children of `display` (those of a later version included).
 pub const DISPLAY_KEYS: [&str; 8] = [
     "device",
@@ -95,7 +101,9 @@ pub const DISPLAY_KEYS: [&str; 8] = [
     "scale",
     "diagonal-in",
 ];
-const DISPLAY_LATER: [&str; 3] = ["rotate", "scale", "diagonal-in"];
+const DISPLAY_LATER: [&str; 2] = ["scale", "diagonal-in"];
+/// The children of a `layout` block.
+pub const LAYOUT_KEYS: [&str; 3] = ["rail", "home", "heat"];
 /// The children of `touch`.
 pub const TOUCH_KEYS: [&str; 5] = ["device", "swap-xy", "invert-x", "invert-y", "drag-px"];
 /// The children of `home` (those of a later version included).
@@ -162,6 +170,8 @@ pub struct Display {
     pub levels: Levels,
     /// When to dim and to turn off.
     pub dim: DimTimes,
+    /// How the picture is turned on the display.
+    pub rotate: Rotation,
 }
 
 /// The touch input's part.
@@ -187,6 +197,8 @@ pub struct Settings {
     pub display: Display,
     /// Touch input.
     pub touch: Touch,
+    /// The performance level.
+    pub performance: Level,
     /// Where each value of [`ROWS`] came from (absent: the default).
     pub from: BTreeMap<&'static str, From>,
 }
@@ -202,23 +214,26 @@ impl Default for Settings {
                 backlight: "auto".into(),
                 levels: Levels::default(),
                 dim: DimTimes::default(),
+                rotate: Rotation::R0,
             },
             touch: Touch {
                 device: "auto".into(),
                 orientation: Orientation::default(),
             },
+            performance: Level::Auto,
             from: BTreeMap::new(),
         }
     }
 }
 
 /// The rows of `--check-settings`, in order.
-pub const ROWS: [&str; 30] = [
+pub const ROWS: [&str; 33] = [
     "display.device",
     "display.backlight",
     "display.brightness",
     "display.dim",
     "display.off",
+    "display.rotate",
     "touch.device",
     "touch.swap-xy",
     "touch.invert-x",
@@ -244,6 +259,8 @@ pub const ROWS: [&str; 30] = [
     "confirm.reload",
     "confirm.macros",
     "confirm.recover",
+    "performance",
+    "layout",
 ];
 
 /// The command line's part: each `Some` beats the file.
@@ -263,6 +280,10 @@ pub struct Flags {
     pub invert_y: Option<bool>,
     /// `--theme`.
     pub theme: Option<Theme>,
+    /// `--rotate`.
+    pub rotate: Option<Rotation>,
+    /// `--performance`.
+    pub performance: Option<Level>,
 }
 
 fn yes(b: bool) -> &'static str {
@@ -306,6 +327,16 @@ impl Settings {
             self.theme = v;
             self.from.insert("theme", From::Flag);
         }
+        if let Some(v) = f.rotate {
+            self.display.rotate = v;
+            self.from.insert("display.rotate", From::Flag);
+        }
+        if let Some(v) = f.performance {
+            self.performance = v;
+            self.from.insert("performance", From::Flag);
+        }
+        // The rotation reaches the touch mapping with the panel's flags.
+        self.touch.orientation.rotate = self.display.rotate;
         self
     }
 
@@ -339,6 +370,16 @@ impl Settings {
                         Some(s) => format!("after {s} s, not while printing"),
                         None => "never".into(),
                     },
+                    "display.rotate" => format!("{}", d.rotate.degrees()),
+                    "performance" => self.performance.word().into(),
+                    "layout" if self.choices.layouts.is_empty() => "none".into(),
+                    "layout" => list(
+                        self.choices
+                            .layouts
+                            .iter()
+                            .map(|b| format!("\"{}\"", b.name.text()))
+                            .collect(),
+                    ),
                     "touch.device" => self.touch.device.clone(),
                     "touch.swap-xy" => yes(o.swap_xy).into(),
                     "touch.invert-x" => yes(o.invert_x).into(),
@@ -690,13 +731,17 @@ pub fn parse(path: &Path, src: &str) -> (Settings, Vec<Diagnostic>) {
     };
     let mut seen: Vec<String> = Vec::new();
     let mut presets: Vec<Preset> = Vec::new();
+    let place = |off: usize| Place {
+        file: path.to_path_buf(),
+        at: kiseki_kdl::line_col(src, off),
+    };
     for n in doc.nodes() {
         let key = n.name().value();
         if !KEYS.contains(&key) || TOP_LATER.contains(&key) {
             unknown(&mut ctx, n, None, &KEYS, &TOP_LATER);
             continue;
         }
-        if key != "preheat" && !kiseki_kdl::once(&mut ctx, &mut seen, n) {
+        if key != "preheat" && key != "layout" && !kiseki_kdl::once(&mut ctx, &mut seen, n) {
             continue;
         }
         match key {
@@ -728,6 +773,20 @@ pub fn parse(path: &Path, src: &str) -> (Settings, Vec<Diagnostic>) {
                 }
             }
             "confirm" => confirm(&mut ctx, n, &mut s),
+            "performance" => {
+                if let Some(e) = one_arg(&mut ctx, n, "\"full\", \"normal\", \"lite\" or \"auto\"")
+                    && let Some(v) = word(&mut ctx, e, "performance", &Level::WORDS)
+                {
+                    s.performance = v;
+                    s.from.insert("performance", From::File);
+                }
+            }
+            "layout" => {
+                if let Some(b) = layout(&mut ctx, n, &place, &s.choices.layouts) {
+                    s.choices.layouts.push(b);
+                    s.from.insert("layout", From::File);
+                }
+            }
             _ => {}
         }
     }
@@ -735,6 +794,7 @@ pub fn parse(path: &Path, src: &str) -> (Settings, Vec<Diagnostic>) {
         s.choices.presets = presets;
         s.from.insert("preheat", From::File);
     }
+    s.touch.orientation.rotate = s.display.rotate;
     (s, ctx.errors)
 }
 
@@ -799,6 +859,23 @@ fn display(ctx: &mut Ctx<'_>, n: &KdlNode, s: &mut Settings) {
                 {
                     s.display.backlight = v;
                     s.from.insert("display.backlight", From::File);
+                }
+            }
+            "rotate" => {
+                if let Some(e) = one_arg(ctx, c, "0, 90, 180 or 270")
+                    && let Some(v) = kiseki_kdl::v_int::<i64>(ctx, e)
+                {
+                    match Rotation::of_degrees(v) {
+                        Some(r) => {
+                            s.display.rotate = r;
+                            s.from.insert("display.rotate", From::File);
+                        }
+                        None => ctx.err_help(
+                            e.span().offset(),
+                            format!("`rotate` {v} is not a quarter turn"),
+                            Some("one of: 0, 90, 180, 270 (degrees clockwise)".to_string()),
+                        ),
+                    }
                 }
             }
             "brightness" => {
@@ -1149,6 +1226,182 @@ fn confirm(ctx: &mut Ctx<'_>, n: &KdlNode, s: &mut Settings) {
     // User decision U14: Recover always asks; nothing here can say
     // otherwise (`recover=` is refused by `shape`, and the view asks
     // Recover's question whatever the choices say).
+}
+
+/// A `layout` block (proposal section 9.1): its problems reported, the
+/// block if its name is good and not taken by an earlier block. A
+/// screen's grid with a bad `columns=` or no panel is left out (its
+/// built-in arrangement holds); an unknown or repeated panel is left out.
+fn layout(
+    ctx: &mut Ctx<'_>,
+    n: &KdlNode,
+    place: &dyn Fn(usize) -> Place,
+    earlier: &[Block],
+) -> Option<Block> {
+    // The name is the one argument; the children are checked by `block`.
+    shape(ctx, n, 1, &[], true);
+    let mut seen = Vec::new();
+    let mut kids = Vec::new();
+    for c in kiseki_kdl::children(n) {
+        let k = c.name().value();
+        if !LAYOUT_KEYS.contains(&k) {
+            if ["files", "move", "calibrate", "more"].contains(&k) {
+                ctx.err(
+                    off(c),
+                    format!("`layout`: only home and heat can be arranged, not `{k}`; ignored"),
+                );
+            } else {
+                unknown(ctx, c, Some("layout"), &LAYOUT_KEYS, &[]);
+            }
+            continue;
+        }
+        if kiseki_kdl::once(ctx, &mut seen, c) {
+            kids.push(c);
+        }
+    }
+    let Some(e) = kiseki_kdl::args(n).next() else {
+        ctx.err_help(
+            off(n),
+            "`layout` needs a name: a size class or a size in pixels; not used",
+            Some("e.g. layout \"480x272\" { ... } or layout \"small\" { ... }".to_string()),
+        );
+        return None;
+    };
+    let w = kiseki_kdl::v_str(ctx, e)?;
+    let name = match Class::WORDS.iter().find(|(k, _)| *k == w) {
+        Some((_, c)) => Name::Class(*c),
+        None => match crate::parse_size(&w) {
+            Ok((x, y)) => Name::Size(x, y),
+            Err(_) => {
+                let words: Vec<&str> = Class::WORDS.iter().map(|(k, _)| *k).collect();
+                ctx.err_help(
+                    e.span().offset(),
+                    format!("`layout` \"{w}\" is neither a size class nor a size; not used"),
+                    Some(format!(
+                        "{}a class ({}) or WIDTHxHEIGHT in pixels, e.g. \"480x272\"",
+                        kiseki_kdl::did_you_mean(&w, words.iter().copied()),
+                        words.join(", ")
+                    )),
+                );
+                return None;
+            }
+        },
+    };
+    if earlier.iter().any(|b| b.name == name) {
+        ctx.err(
+            off(n),
+            format!(
+                "`layout` \"{}\" is given twice; the first counts",
+                name.text()
+            ),
+        );
+        return None;
+    }
+    let mut b = Block {
+        name,
+        rail: Rail::Default,
+        home: None,
+        heat: None,
+        place: place(off(n)),
+    };
+    for c in kids {
+        match c.name().value() {
+            "rail" => {
+                if let Some(e) = one_arg(ctx, c, "\"left\", \"bottom\" or \"none\"")
+                    && let Some(r) = word(ctx, e, "rail", &Rail::WORDS)
+                {
+                    b.rail = r;
+                }
+            }
+            "home" => b.home = grid(ctx, c, LScreen::Home, place),
+            _ => b.heat = grid(ctx, c, LScreen::Heat, place),
+        }
+    }
+    Some(b)
+}
+
+/// A screen's grid in a `layout` block.
+fn grid(
+    ctx: &mut Ctx<'_>,
+    n: &KdlNode,
+    screen: LScreen,
+    place: &dyn Fn(usize) -> Place,
+) -> Option<GridBlock> {
+    shape(ctx, n, 0, &["columns"], true);
+    let sw = screen.word();
+    let columns = match prop(n, "columns") {
+        None => Some(1),
+        Some(e) => match kiseki_kdl::v_int::<i64>(ctx, e) {
+            Some(v) if (1..=i64::from(MAX_COLUMNS)).contains(&v) => u32::try_from(v).ok(),
+            Some(v) => {
+                ctx.err(
+                    e.span().offset(),
+                    format!(
+                        "`{sw} columns={v}` is outside 1..={MAX_COLUMNS}; {sw} keeps its own \
+                         arrangement"
+                    ),
+                );
+                None
+            }
+            None => None,
+        },
+    };
+    let words: Vec<&str> = screen.panels().iter().map(|(w, _)| *w).collect();
+    let mut panels: Vec<Named> = Vec::new();
+    for c in kiseki_kdl::children(n) {
+        if c.name().value() != "panel" {
+            unknown(ctx, c, Some(sw), &["panel"], &[]);
+            continue;
+        }
+        shape(ctx, c, 1, &["tall"], false);
+        let Some(e) = kiseki_kdl::arg(ctx, c, 0, "a panel's name") else {
+            continue;
+        };
+        let Some(w) = kiseki_kdl::v_str(ctx, e) else {
+            continue;
+        };
+        let Some((_, p)) = screen.panels().iter().find(|(k, _)| *k == w) else {
+            ctx.err_help(
+                e.span().offset(),
+                format!("`{sw}`: unknown panel \"{w}\"; left out"),
+                Some(format!(
+                    "{}{sw}'s panels are: {}",
+                    kiseki_kdl::did_you_mean(&w, words.iter().copied()),
+                    words.join(", ")
+                )),
+            );
+            continue;
+        };
+        if panels.iter().any(|x| x.panel == *p) {
+            ctx.err(
+                e.span().offset(),
+                format!("`{sw}`: panel \"{w}\" is named twice; the second is left out"),
+            );
+            continue;
+        }
+        let tall = match prop(c, "tall") {
+            None => false,
+            Some(t) => kiseki_kdl::v_bool(ctx, t).unwrap_or(false),
+        };
+        panels.push(Named {
+            panel: *p,
+            tall,
+            place: place(c.span().offset()),
+        });
+    }
+    let columns = columns?;
+    if panels.is_empty() {
+        ctx.err(
+            off(n),
+            format!("`{sw}` names no panel; it keeps its own arrangement"),
+        );
+        return None;
+    }
+    Some(GridBlock {
+        columns,
+        panels,
+        place: place(off(n)),
+    })
 }
 
 #[cfg(test)]

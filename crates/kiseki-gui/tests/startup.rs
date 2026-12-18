@@ -101,7 +101,16 @@ fn starts_and_stops(src: &str) {
     });
     let read = Arc::new(Mutex::new(false));
     let r2 = read.clone();
-    let n = problems.len();
+    // The layout's problems are found for this display's size, when the
+    // screens are built.
+    let n = problems.len()
+        + kiseki_gui::layout::resolve(
+            &set.choices.layouts,
+            (800, 480),
+            set.choices.home_macros.len(),
+        )
+        .1
+        .len();
     let running = start::launch(
         Launch {
             clock: clock.clone(),
@@ -203,7 +212,7 @@ const CASES: &[(&str, &str)] = &[
         "display.off.while-printing",
         "display {\n off while-printing=\"yes\"\n}",
     ),
-    ("display.rotate", "display {\n rotate 90\n}"),
+    ("display.rotate", "display {\n rotate 45\n}"),
     ("display.scale", "display {\n scale 2\n}"),
     ("display.diagonal-in", "display {\n diagonal-in 7\n}"),
     ("touch", "touch \"x\""),
@@ -243,7 +252,34 @@ const CASES: &[(&str, &str)] = &[
     ("confirm.macros", "confirm macros=3"),
     ("confirm.recover", "confirm recover=#false"),
     ("performance", "performance 1"),
+    ("performance", "performance \"fast\""),
     ("layout", "layout \"x\""),
+    ("layout", "layout \"small\" \"medium\""),
+    ("layout.rail", "layout \"medium\" {\n rail \"top\"\n}"),
+    (
+        "layout.home",
+        "layout \"medium\" {\n home columns=2 {\n panel \"jobs\"\n }\n}",
+    ),
+    (
+        "layout.home",
+        "layout \"medium\" {\n home columns=2 {\n panel \"job\"\n panel \"job\"\n }\n}",
+    ),
+    (
+        "layout.home",
+        "layout \"medium\" {\n home columns=0 {\n panel \"job\"\n }\n}",
+    ),
+    (
+        "layout.home",
+        "layout \"medium\" {\n home columns=4 {\n panel \"job\"\n panel \"heaters\"\n }\n}",
+    ),
+    (
+        "layout.heat",
+        "layout \"800x480\" {\n heat columns=2 {\n panel \"target\" tall=#true\n panel \"heaters\"\n }\n}",
+    ),
+    (
+        "layout.heat",
+        "layout \"1024x600\" {\n heat {\n panel \"heaters\"\n }\n}",
+    ),
     ("estop", "estop #true"),
     (
         "all",
@@ -279,16 +315,19 @@ cases! {
     starts_45: 45; starts_46: 46; starts_47: 47; starts_48: 48; starts_49: 49;
     starts_50: 50; starts_51: 51; starts_52: 52; starts_53: 53; starts_54: 54;
     starts_55: 55; starts_56: 56; starts_57: 57; starts_58: 58; starts_59: 59;
+    starts_60: 60; starts_61: 61; starts_62: 62; starts_63: 63; starts_64: 64;
+    starts_65: 65; starts_66: 66; starts_67: 67; starts_68: 68;
 }
 
 /// The cases name every key and property the file knows, and each has
 /// its test.
 #[test]
 fn the_cases_name_every_key() {
-    assert_eq!(CASES.len(), 60, "a case without its test (cases! above)");
+    assert_eq!(CASES.len(), 69, "a case without its test (cases! above)");
     let named = |k: &str| CASES.iter().any(|(c, _)| *c == k);
     let mut missing = Vec::new();
-    let groups: [(&str, &[&str]); 9] = [
+    let groups: [(&str, &[&str]); 10] = [
+        ("layout.", &st::LAYOUT_KEYS),
         ("", &st::KEYS),
         ("display.", &st::DISPLAY_KEYS),
         ("touch.", &st::TOUCH_KEYS),
@@ -313,4 +352,40 @@ fn the_cases_name_every_key() {
         }
     }
     assert!(missing.is_empty(), "no case for {missing:?}");
+}
+
+/// A display under the smallest glance (120 x 120) starts (the stop and
+/// one line) and says so in the log.
+#[test]
+fn a_display_under_the_smallest_glance_is_logged() {
+    let clock = kiseki_time::World::new(1);
+    let said: Arc<Mutex<Vec<String>>> = Arc::default();
+    let s2 = said.clone();
+    let running = start::launch(
+        Launch {
+            clock: clock.clone(),
+            backend: Box::new(Memory::new(128, 64, PixelFormat::Rgb565)),
+            set: st::Settings::default(),
+            problems: vec![],
+            requests: None,
+            light: None,
+            light_from_file: false,
+            stop: Box::new(|| Ok(None)),
+            touch: None,
+            preview: true,
+        },
+        |_clock, _src, _size, _orient, _touches| Ok(()),
+        move |m| s2.lock().unwrap().push(m),
+    )
+    .unwrap();
+    let mut gui = running.gui;
+    gui.render().unwrap();
+    assert!(gui.app().get_glance_bare());
+    let said = said.lock().unwrap().clone();
+    assert!(
+        said.iter()
+            .any(|m| m.contains("128x64") && m.contains("under the smallest glance")),
+        "{said:?}"
+    );
+    running.touches.quit();
 }

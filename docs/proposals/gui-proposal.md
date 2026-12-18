@@ -209,18 +209,23 @@ with the number pad. Neither moves under a stray touch.
 
 ### 6.1 Size classes
 
-The layout is chosen from the display's size in units, after rotation.
+The layout is chosen from the display's size in pixels, after rotation,
+in this order:
 
-| class | size in units | examples | shell |
+| class | size in pixels | examples | shell |
 |---|---|---|---|
-| glance | under 220 on both sides | 160 x 160 | State, progress, temperatures, two buttons. The stop is the whole bottom edge. No navigation. |
-| small | short side 220 to 399 | 320 x 240, 480 x 272, 240 x 320, 480 x 320 | Top bar with the state and the stop. Four screens on a side rail in landscape, the usual way round, and on a bottom bar in portrait. One panel at a time, or two side by side from 480 units wide. |
+| glance | under 220 on both sides, from 120 x 120 | 160 x 160, 160 x 128, 128 x 128 | State, time left, progress, temperatures; while idle Preheat and Home; while printing Pause and Cancel; while halted the reason and Recover. The stop is the whole bottom edge. No navigation. What does not fit is left out in a fixed order (section 15.6). Under 120 px on a side: the stop and one line. |
+| strip | at least three times as wide as high, and at least 300 high | 1920 x 360, 1280 x 400 | Left rail; Home as one row of panels (the job and the heaters, and from 1600 px wide the live tune or the machine), the other screens as on the small layout; the notice and the halt banner in a column at the left; the printer's name and state above the stop, which is the full height at the right. |
+| large | at least 960 x 540 | 1024 x 600, 1280 x 800 | The medium shell; Home in three columns. |
 | medium | at least 640 x 400 | 800 x 480 | Top bar with the name, state, heater chips and the stop. Six screens on a left rail. Two columns. |
-| large | at least 960 x 540 | 1024 x 600, 1280 x 800 | The medium shell with three columns. |
-| strip | at least three times as wide as high | 1920 x 360, 1280 x 400 | Left rail, one row of panels, and the stop over the full height at the right. |
+| small | anything else | 320 x 240, 480 x 272, 240 x 320, 480 x 320 | Top bar with the state and the stop. Four screens on a side rail in landscape, the usual way round, and on a bottom bar in portrait. One panel at a time, or two side by side from 480 px wide. |
 
-Each class is its own shell component over the same panels. Rotation
-by 0, 90, 180 or 270 degrees is done by Slint's software renderer.
+Each class is its own shell component over the same panels. The
+picture can be turned on the display by 0, 90, 180 or 270 degrees
+(`display { rotate }`, `--rotate`): the screens draw it at its turned
+size, the back end turns each changed rectangle into the display's frame
+as it sends it, and a touch on the display is turned back into the
+picture's pixels, so the stop's hit area is where it is drawn.
 
 ### 6.2 Dimming
 
@@ -247,13 +252,17 @@ fields. Section 15 gives the binary's size and the build time.
 
 | level | what changes |
 |---|---|
-| `full` | A 120 ms slide when a sheet opens. Chart redrawn every second. |
-| `normal` | No slide. Chart every 5 s. |
-| `lite` | Values at most once a second. No chart: the heater rows only. |
+| `full` | The number pad slides in over 120 ms when it opens. |
+| `normal` | No slide. |
+| `lite` | No slide. The daemon's values come at most once a second (the rate used while dimmed). |
 
-`auto`, the default, starts at `normal`, times its own frames, and
-steps down when a full redraw takes over 50 ms. No level changes the
-stop or how fast a press on it is sent.
+`auto`, the default, starts at `normal`, times its own frames (the
+whole frame: drawing, turning and the write to the framebuffer), and
+steps down to `lite` for good when three of the last five full redraws
+(90 % of the pixels or more; not the first frame) each took over 50 ms.
+One slow frame does nothing. No level changes the stop,
+how fast a press on it is sent, what a value says, or which controls
+there are. There is no chart (section 15.6), so no level draws one.
 
 ## 7. What it does and what it leaves out
 
@@ -391,11 +400,15 @@ default:
 | `tune-steps z= speed= flow= fan=` | mm, %, %, % | 0.01, 5, 1, 10 | z 0.001 to 1; the others 1 to 100 | each property its own default |
 | `bed-heater "NAME"` | a heater's config name | the first heater with `bed` or `plate` in its name | | the default |
 | `confirm cancel= delete= all-off= print= reconnect= reload= macros=` | bool | all `#true` but `macros` (`#false`) | | each property its own default |
+| `display { rotate }` | degrees, clockwise | 0 | 0, 90, 180, 270 | the default |
+| `performance` | `full`, `normal`, `lite`, `auto` | `auto` | | the default |
+| `layout "NAME" { rail home heat }` | section 9.1 | none | | section 9.1 |
 
 An unknown key, child or property is a problem with the nearest known
-name; a repeated key is a problem and the first counts (`preheat` and
-`macro` repeat). `display { rotate scale diagonal-in }`, `home { panel }`,
-`performance` and `layout` are reported as not built yet and ignored.
+name; a repeated key is a problem and the first counts (`preheat`,
+`macro` and `layout` repeat). `display { scale diagonal-in }` and
+`home { panel }` are reported as not built yet and ignored. The flags
+`--rotate` and `--performance` beat the file's values.
 Two things cannot be set: `confirm recover=` is refused (Recover always
 asks), and every key, child or property that names the emergency stop
 (`stop`, `estop`, `e-stop`, `emergency-stop`, `emergency`, in any case,
@@ -403,10 +416,12 @@ asks), and every key, child or property that names the emergency stop
 armed 3 s and keeps its place and size.
 
 What it can change: the display and touch devices and the touch axes,
-the backlight's brightness and its dim and off times, the theme and
-accent, the screens on the rail and their order, macro buttons on Home,
-the presets and steps, the bed the presets set, and which actions ask.
-It cannot define new panels or new screens. The whole file is read once,
+the rotation, the backlight's brightness and its dim and off times, the
+theme and accent, the performance level, the screens on the rail and
+their order, the rail's place and the arrangement of Home's and Heat's
+panels for one display (section 9.1), macro buttons on Home, the
+presets and steps, the bed the presets set, and which actions ask. It
+cannot define new panels or new screens. The whole file is read once,
 at start: a change to it takes effect at the next start.
 
 The floors keep the stop easy to see and quick to reach: the screen is
@@ -416,11 +431,13 @@ wakes it, so the stop takes a third tap). `drag-px` is how far a finger
 may move and still tap: 10 px suits a capacitive panel; a resistive
 panel or a shaky hand may need 12 to 15.
 
-### 9.1 A layout for one display (PROPOSED)
+### 9.1 A layout for one display
 
-A `layout` block arranges the built-in panels for one display. Its
-name is a size class (`"small"`, `"strip"`) or an exact size in pixels
-(`"480x272"`), and the exact size wins.
+A `layout` block arranges the built-in panels of Home and Heat for one
+display. Its name is a size class (`"small"`, `"medium"`, `"large"`,
+`"strip"`) or an exact size in pixels (`"480x272"`), after rotation;
+when both match, the exact size wins. `layout` may repeat, once per
+name; a second block of one name is a problem and the first counts.
 
 ```kdl
 layout "480x272" {
@@ -436,11 +453,76 @@ layout "480x272" {
 }
 ```
 
-Each screen named in the block is a grid of the given number of
-columns, filled with its panels in order. A panel that does not fit at
-its smallest size is left out and reported on the More screen. Screens
-the block does not name keep their built-in arrangement. The top bar
-and the stop are outside every block.
+| child | values | default | what it does |
+|---|---|---|---|
+| `rail` | `left`, `bottom`, `none` | the class's own (left; bottom on a small portrait display) | Where the screens' rail is. `none`: no rail; Home, with a Home button at the top bar's left on every other screen. |
+| `home columns=N { panel … }` | 1 to 4 columns | 1 | Home as a grid of these panels. |
+| `heat columns=N { panel … }` | 1 to 4 columns | 1 | Heat as a grid of these panels. |
+| `panel "NAME" tall=` | a panel of that screen; bool | `tall=#false` | One cell; `tall=#true` also takes the cell under it. |
+
+Home's panels: `job` (the job or the idle start: Print a file and
+Preheat), `heaters`, `live-tune` (Z offset, speed, flow, fan), `machine`
+(position, Home all, Motors off, the macro buttons) and
+`tune-or-machine` (the live tune while a job runs, else the machine).
+Heat's: `heaters` (the list with All heaters off) and `target` (the
+number pad for the chosen heater; without it the pad opens as a sheet
+over the screen). Files, Move, Calibrate and More cannot be arranged.
+
+The panels fill the grid row by row, in order; a `tall` panel's lower
+cell is skipped by the panels after it. The grid lies in the content
+area with no line under the top bar and no halt banner (on the strip,
+between the rail and the stop), with 8 px around and between the
+cells. While the line or the banner shows (on the strip, the side
+column), the area is smaller: Home leaves out its last panels, refilled
+in the same columns, until the rest fit (none left: the built-in Home
+meanwhile), and Heat shows its built-in screen unless its grid still
+fits. A sheet (the number pad of a
+tile, the presets) takes the whole grid while it is open; a question
+takes its asking button's place, as on the built-in screens.
+
+Each panel has a smallest cell, measured from the panel itself
+(`tests/minima.rs`: drawn alone in a cell, in each of its states, its
+layout within the cell, its texts, labels and values whole, nothing
+drawn outside; the table is held to what is measured). The job, the
+heaters, the live tune and Heat's heaters have a compact form, taken in
+a cell smaller than their full form's:
+
+| panel | smallest cell (px) |
+|---|---|
+| `job` | 187 x 97 (full form from 358 x 306) |
+| `heaters` (Home) | 187 x 81 with two heaters, 37 more for each further one |
+| `live-tune` | 161 x 100 |
+| `machine` | 218 x 168, 346 x 253 with macro buttons |
+| `tune-or-machine` | the larger of the two |
+| `heaters` (Heat) | 255 x 164 |
+| `target` | 374 x 314 |
+
+A panel whose cell is smaller is left out (its cell stays empty) and is
+a problem that names it, its cell and its shortfall: `layout: panel
+"job" does not fit its cell at 480x272 (98 x 210 px; it needs 187 x 97,
+89 px too narrow); left out`. `ks-gui --check-settings` reports these
+for the framebuffer's size, or for `--size WxH`.
+
+What is a problem, and what is used instead:
+
+| in the block | what is used |
+|---|---|
+| no name, or a name that is neither a class nor `WxH` | the block is not used |
+| a size that is not this display's | the block is not used; the problem says the display's size, and when the size is this display's turned, that the rotation turns it |
+| any block on a glance display | not used: the glance layout has no rail or panels |
+| `rail` other than the three words | the class's own rail |
+| `columns` outside 1 to 4, or not a number | that screen keeps its own arrangement |
+| an unknown panel, or one named twice | that panel is left out |
+| a screen with no panel left | it keeps its own arrangement |
+| `files`, `move`, `calibrate`, `more`, any other child | ignored |
+| anything that names the stop | refused, as everywhere in the file |
+
+A screen the block does not name keeps its built-in arrangement. The
+top bar, the rail and the stop are outside every grid: the content area
+keeps off the stop and inside the display by construction, and the
+layout tests hold every cell of every grid to it.
+No layout block, valid or not, keeps `ks-gui` from starting or changes
+the stop's place, size or two taps.
 
 The screens themselves are compiled Slint files, so the block cannot
 hold markup. Slint's run-time interpreter could load screen files
@@ -1332,3 +1414,146 @@ step 3 (the daemon's position is not homed then), the length of a
 resonance measurement in its question (`resonance.check`), choosing the
 heater fit's temperature, the heater fit's result after a restart, a
 capability list from the daemon (which calibrations the config has).
+
+### 15.6 Slice 5
+
+**The glance layout** (under 220 px on both sides, from 120 x 120;
+tested at 120 x 120, 128 x 128, 160 x 128, 128 x 160, 160 x 160,
+200 x 120, 120 x 200, 219 x 120, 120 x 219 and 219 x 219). A status
+display: the state in its colour and the time left (or the percentage
+when the bar is left out), the job's percentage and bar, the first
+three temperatures. While idle, Preheat (a page of the presets, two by
+two, as many rows as fit, at most two) and Home (`G28`). While
+printing, Pause or Resume and, where its question fits above the row
+(from about 135 px high), Cancel, which asks: Keep takes Cancel's very
+place, the answer (Cancel print) and its text take the state line's and
+the bar's. While halted, the reason in whole lines (a tap on it, when it
+is cut, opens a page with all of it) and Recover, which asks: the answer
+(Clear) takes the row's left part where the word Halted was, Keep takes
+Recover's place, the question's text the top line. A warning of the
+line under the top bar is a row at the top in a short form (`Stop: no
+connection`, `No connection; retrying`, `No touch input`, `Settings:
+problems`, a refusal in full); a red line of the stop takes the whole
+place above it, in full, with its ×. Every control is at least 32 px
+high and wholly above the stop. Where the room runs out, what is shown
+is chosen in this order, the first kept longest: the stop, a red line,
+Recover and its question, the warning row (not while a question or the
+presets need its place), the row of buttons, the state line, the bar,
+the temperatures (`layout::GLANCE_ORDER`). Under 120 px on a side the
+display shows the stop and one line (a red line, Halted, a warning or
+the state) and logs a problem. No Files, Move, Heat, Calibrate or More;
+the macros, Abort and every calibration are not on it (the stop halts a
+calibration). The stop is the whole bottom edge, 27 % of the height and
+at least 44 px; the whole display is inside its near-miss zone, so every
+control is guarded. In every state at every size tested, every text is
+whole and every control found by taps is at least 32 px and does what
+its label says (`tests/glance.rs`).
+
+**The large layout** (at least 960 x 540; 1024 x 600 tested). The medium
+shell, with Home in three columns: the job (two fifths), the heaters,
+and the live tune while a job runs, else the machine. A sheet replaces
+the two right columns.
+
+**The strip** (at least three times as wide as high and at least 300
+high; 1920 x 360, 1280 x 400 and 1280 x 320 tested). The left rail; a
+column of 280 px at the left of the content for the line under the top
+bar and the halt banner (its answer at the top, Keep and Recover at the
+bottom, far from the stop); the printer's name and state in an 80 px
+card at the top right; the stop under it, 240 px wide and the rest of
+the height. Home is the grid job, heaters and, from 1600 px wide, the
+live tune or machine (with the macro buttons, which fit there); the job
+and the heaters are always there, one over the other where they do not
+fit side by side. The other screens are the small layout's, as wide as
+the content.
+
+**Without a rail** (`rail "none"`). Every screen but Home has a Home
+button at the left of the top bar (the strip: in the name card). From
+every screen, page, sheet, pad and question reachable by taps at every
+size class and rail setting, Home is reachable by taps (`tests/reach.rs`
+explores them).
+
+**The settings file's problems on the screen.** From the start, an amber
+line, the lowest of the line's warnings and closable, says how many
+problems the file has and gives the first (the glance's short form:
+`Settings: problems`), on every layout, so also where This display
+cannot be reached (the glance, a layout without a rail).
+
+**The layout block** (section 9.1). Parsed with the settings file, its
+problems on stderr and on More's `This display` page; resolved against
+the picture's size when the screens are built, for the content area
+with no line and with both lines (`layout::area`, `lined_area`). Large
+and strip Home are built-in arrangements of their own; a block's grid
+replaces them. The panels' least cells are measured (`tests/minima.rs`);
+the job, the heaters, the live tune and Heat's heaters have compact
+forms for a grid's small cells. Random blocks give a grid of their own
+in at least 5 % of cases at every class but the glance (about 6 % at
+240 x 320, 10 % at 480 x 272, 21 % at 800 x 480). `--check-settings`
+takes `--size WxH`, or reads the framebuffer's size from sysfs, and
+prints what does not fit.
+
+**Rotation.** `display { rotate }` and `--rotate`, quarter turns. The
+back end is wrapped: the screens draw a picture of the turned size, and
+each changed rectangle is copied, turned, into a frame of the display's
+size, which the framebuffer is sent (only those rectangles, turned). A
+touch is mapped in this order: the raw value clamped to the device's
+range and scaled, `swap-xy`, `invert-x` and `invert-y`, to the display's
+pixels, then turned into the picture's; so the touch flags describe the
+panel against the display and do not change with the rotation. The
+preview's clicks, on the turned frame, are turned back the same way.
+A display that keeps only the rectangles it is sent ends up, after a
+run of partial updates, with exactly the whole frame turned
+independently (tests at 90, 180 and 270, both pixel formats).
+
+**Performance levels** (section 6.4). `performance` and
+`--performance`. `full`: the number pad's panel and sheet slide in over
+120 ms (an ease-out of their content; the stop is drawn over it as
+always). `lite`: the session subscribes at the dimmed interval (1 s)
+while it is set. `auto` counts the frames the loop draws (their pixels
+and their time on the loop's clock, from the start of drawing to the end
+of the write, the turning included) and steps down when three of the
+last five full redraws took over 50 ms.
+
+**The release package.** For the Linux targets the package carries
+`bin/ks-gui`; `licences/` holds `GPL-3.0.txt` (Slint's licence for
+ks-gui), `Inter-OFL.txt` (the font) and `THIRD-PARTY-<program>.txt` for
+each program (the crates it is built from, with their licences, from
+`cargo tree` per binary; `scripts/third-party-notices.py`, which fails
+when a crate of a shipped program has no licence text: the texts of
+crates that ship none are kept in `scripts/licence-texts/`, taken from
+their repositories at the released version); a `NOTICE` says which
+program is under which licence, where its source is, and the line that
+built the programs.
+`docs/user/examples/ks-gui.service` is a system unit that takes the
+text console off the framebuffer and clears the screen when ks-gui
+ends; it is untried on hardware.
+
+**Redraw.** Release build on the development machine (x86), median of
+50 (`examples/measure.rs`, XRGB8888; RGB565 the same within 10 %):
+
+| size | full redraw | a heater's value | a quarter turn of a whole frame |
+|---|---|---|---|
+| 160 x 160 | 0.05 ms | 0.02 ms, 1,000 px | 0.01 ms |
+| 480 x 272 | 0.19 ms | 0.05 ms, 2,705 px | 0.04 ms |
+| 800 x 480 | 0.54 ms | 0.16 ms, 41,334 px | 0.15 ms |
+| 1024 x 600 | 0.70 ms | 0.15 ms, 25,161 px | 0.25 ms |
+| 1920 x 360 | 0.65 ms | 0.10 ms, 21,746 px | 0.27 ms |
+
+The strip costs about what 1024 x 600 does: 691,200 pixels a full
+frame, 2.6 MiB in XRGB8888. Turning adds a copy of the changed
+rectangles, under half the cost of drawing them. An idle screen, at
+every level and size, wakes the loop no more than at its start. The
+figures on a Raspberry Pi are hwtest 466's.
+
+**The stop.** At every size class and its rotations (0, 90, 180, 270),
+with every combination of the touch flags, the red the display is sent
+is exactly the hit area the touch thread holds. Random layout blocks,
+valid and not, never move, cover or resize it and never keep the
+screens from being built. The screens' class and stop rectangle are
+checked against the Rust ones over a few thousand sizes.
+
+**Not built.** The heater chart (so `full` and `normal` differ only by
+the slide), scale and the diagonal (`display { scale diagonal-in }`),
+`home { panel }` outside a layout block, the strip's own Files, Move,
+Heat, Calibrate and More, arranging any screen but Home and Heat, the
+heaters panel's least height from the daemon's heater count (the table
+assumes two).

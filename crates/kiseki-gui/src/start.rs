@@ -28,8 +28,10 @@ use crate::backend::Backend;
 use crate::backlight::{self, Found, Sysfs, Writer};
 use crate::dim::{Dimmer, LightReport};
 use crate::evdev_in::{Orientation, Source};
+use crate::layout;
 use crate::palette;
 use crate::platform::{Gui, Inbox};
+use crate::rotate::Rotated;
 use crate::session::Requests;
 use crate::settings::{From, Settings};
 use crate::touch::{self, LightOut, TouchCore, Touches};
@@ -147,6 +149,33 @@ pub fn touch_source(
     }
 }
 
+/// The size of the framebuffer `dev` (`/dev/fbN`) from sysfs under
+/// `sys` (`/sys/class/graphics`), without opening it: `None` when it is
+/// not known.
+pub fn framebuffer_size(dev: &Path, sys: &Path) -> Option<(u32, u32)> {
+    let name = dev.file_name()?;
+    let text = std::fs::read_to_string(sys.join(name).join("virtual_size")).ok()?;
+    let (w, h) = text.trim().split_once(',')?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
+
+/// What does not fit a display of `size` (before the rotation the
+/// settings give): a display under the smallest glance, a `layout`
+/// block for another display, a panel that does not fit its cell (named,
+/// with the room it has and what it is short of). One line each, as
+/// `--check-settings` prints them.
+pub fn fit_problems(set: &Settings, size: (u32, u32)) -> Vec<String> {
+    let turned = set.display.rotate.turn_size(size);
+    let mut v: Vec<String> = layout::size_problem(turned).into_iter().collect();
+    v.extend(
+        layout::resolve(&set.choices.layouts, turned, set.choices.home_macros.len())
+            .1
+            .iter()
+            .map(crate::settings::line),
+    );
+    v
+}
+
 /// What [`launch`] starts.
 pub struct Launch {
     /// The clock.
@@ -185,6 +214,9 @@ pub struct Running {
     pub dimmed: Arc<AtomicBool>,
     /// The problems shown on This display.
     pub problems: Vec<String>,
+    /// Set while the daemon's values should come at most once a second
+    /// (the `lite` performance level; for the session).
+    pub slow: Arc<AtomicBool>,
 }
 
 /// Start the screens, the backlight writer, the touch thread with the
@@ -208,7 +240,25 @@ pub fn launch(
         touch,
         preview,
     } = l;
+    // The display's own size: the touch device maps onto it, and the
+    // picture is turned on it (`rotate`), drawn at the turned size.
     let size = backend.size();
+    let rot = set.display.rotate;
+    let backend: Box<dyn Backend> = Box::new(Rotated::new(backend, rot));
+    // A display under the smallest glance shows the stop and one line.
+    if let Some(p) = layout::size_problem(rot.turn_size(size)) {
+        warn(p);
+    }
+    // The layout's problems, on stderr (the screens list them too).
+    for p in layout::resolve(
+        &set.choices.layouts,
+        rot.turn_size(size),
+        set.choices.home_macros.len(),
+    )
+    .1
+    {
+        warn(format!("settings: {}", crate::settings::line(&p)));
+    }
     let report = Arc::new(LightReport::default());
     let light: Option<Writer> = match light {
         None => None,
@@ -235,6 +285,8 @@ pub fn launch(
         set.accent,
         &gui.app().global::<crate::ui::Palette>(),
     );
+    let slow = Arc::new(AtomicBool::new(false));
+    gui.set_performance(set.performance, slow.clone());
     let inbox = gui.inbox();
     let touches = Touches::new(&clock);
     // The screens first: they hand the stop's place to the touch thread
@@ -274,6 +326,7 @@ pub fn launch(
         inbox,
         dimmed,
         problems,
+        slow,
     })
 }
 
@@ -285,6 +338,45 @@ mod tests {
 
     fn file(src: &str) -> Settings {
         parse(Path::new("/x/gui.kdl"), src).0
+    }
+
+    #[test]
+    fn the_framebuffer_size_comes_from_sysfs() {
+        let sys = std::env::temp_dir().join(format!("ks-gui-fbsize-{}", std::process::id()));
+        std::fs::create_dir_all(sys.join("fb1")).unwrap();
+        std::fs::write(sys.join("fb1/virtual_size"), "480,272\n").unwrap();
+        assert_eq!(
+            framebuffer_size(Path::new("/dev/fb1"), &sys),
+            Some((480, 272))
+        );
+        assert_eq!(framebuffer_size(Path::new("/dev/fb0"), &sys), None);
+        std::fs::write(sys.join("fb1/virtual_size"), "wide").unwrap();
+        assert_eq!(framebuffer_size(Path::new("/dev/fb1"), &sys), None);
+        let _ = std::fs::remove_dir_all(&sys);
+    }
+
+    /// `--check-settings` names the panel that does not fit this display
+    /// and by how much, after the rotation; a block that fits says
+    /// nothing; a display under the smallest glance is a problem.
+    #[test]
+    fn fit_problems_name_the_panel_and_the_shortfall() {
+        let s = file("layout \"small\" {\n home columns=4 {\n  panel \"job\"\n }\n}\n");
+        let p = fit_problems(&s, (480, 272));
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains("panel \"job\"") && p[0].contains("too narrow"),
+            "{p:?}"
+        );
+        assert!(fit_problems(&s, (800, 480)).is_empty());
+        let s = file(
+            "display {\n rotate 90\n}\nlayout \"272x480\" {\n home columns=1 {\n  \
+             panel \"job\"\n }\n}\n",
+        );
+        assert!(fit_problems(&s, (480, 272)).is_empty());
+        let p = fit_problems(&s, (272, 480));
+        assert!(p.iter().any(|l| l.contains("another display")), "{p:?}");
+        let p = fit_problems(&file(""), (128, 64));
+        assert!(p[0].contains("under the smallest glance"), "{p:?}");
     }
 
     fn only_fb0(p: &Path) -> Result<PathBuf, String> {

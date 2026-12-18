@@ -594,8 +594,8 @@ fn more_display_800x480() {
     snapshot("more-display-800x480.png", g.frame());
 }
 
-/// Files and More at the sizes whose own layouts come later: drawn for
-/// a look (one Gui per process).
+/// Files and More on the large and strip layouts (one Gui per
+/// process).
 fn odd_size(w: u32, h: u32) {
     let mut g = with_files(fixture("idle"), w, h);
     for (screen, page, key) in [(1, 0, "print"), (5, 2, "reload"), (5, 1, "")] {
@@ -610,11 +610,6 @@ fn odd_size(w: u32, h: u32) {
         settle(&mut g);
         snapshot(&format!("odd-{screen}-{page}-{w}x{h}.png"), g.frame());
     }
-}
-
-#[test]
-fn odd_size_160x160() {
-    odd_size(160, 160);
 }
 
 #[test]
@@ -736,10 +731,257 @@ fn home_macros_800x480() {
     snapshot("home-macros-800x480.png", g.frame());
 }
 
-/// The small layout (1920 x 360 is small: under 400 px high) has no
-/// macro buttons, whatever the settings name.
+/// The strip's Home has room for the macro buttons under the machine.
 #[test]
-fn home_small_has_no_macro_buttons_1920x360() {
+fn home_strip_macros_1920x360() {
     let g = home_macros(1920, 360);
-    snapshot("home-small-no-macros-1920x360.png", g.frame());
+    snapshot("home-strip-macros-1920x360.png", g.frame());
+}
+
+/// The small layout has no macro buttons, whatever the settings name.
+#[test]
+fn home_small_has_no_macro_buttons_480x272() {
+    let g = home_macros(480, 272);
+    snapshot("home-small-no-macros-480x272.png", g.frame());
+}
+
+// ------------------------------------------------- glance, large and strip
+
+/// The glance layout's states: idle, printing, halted, the presets, a
+/// warning's row and a red line.
+#[test]
+fn glance_160x160() {
+    let mut g = shown(fixture("idle"), 160, 160, PixelFormat::Rgb565);
+    settle(&mut g);
+    snapshot("glance-idle-160x160.png", g.frame());
+    g.app().global::<ui::Sheet>().set_home(2);
+    g.app().global::<ui::Sheet>().invoke_opened();
+    settle(&mut g);
+    snapshot("glance-preheat-160x160.png", g.frame());
+    g.app().global::<ui::Sheet>().set_home(0);
+    g.message(UiMsg::Session(SessionUi::State(Box::new(fixture(
+        "printing",
+    )))));
+    settle(&mut g);
+    snapshot("glance-printing-160x160.png", g.frame());
+    g.message(UiMsg::Stop(StopUi::Line {
+        up: false,
+        why: Some("refused".into()),
+    }));
+    settle(&mut g);
+    snapshot("glance-line-down-160x160.png", g.frame());
+    g.message(UiMsg::Stop(StopUi::NotSent {
+        why: "No connection to ks-printer.".into(),
+    }));
+    settle(&mut g);
+    snapshot("glance-not-sent-160x160.png", g.frame());
+    g.app().global::<ui::Notice>().invoke_close();
+    g.message(UiMsg::Stop(StopUi::Line {
+        up: true,
+        why: None,
+    }));
+    g.message(UiMsg::Session(SessionUi::State(Box::new(fixture(
+        "halted",
+    )))));
+    settle(&mut g);
+    snapshot("glance-halted-160x160.png", g.frame());
+}
+
+/// Cancel's question on the glance (160 x 160): its text and answer
+/// above the job's row, Keep in Cancel's place.
+#[test]
+fn glance_ask_cancel_160x160() {
+    let mut g = shown(fixture("printing"), 160, 160, PixelFormat::Rgb565);
+    g.app().global::<ui::Ask>().invoke_arm("cancel".into());
+    settle(&mut g);
+    snapshot("glance-ask-cancel-160x160.png", g.frame());
+}
+
+/// A low glance while printing: Pause alone in the job's row (no room
+/// for Cancel's question), the percentage on the state line.
+#[test]
+fn glance_printing_200x120() {
+    let mut g = shown(fixture("printing"), 200, 120, PixelFormat::Rgb565);
+    settle(&mut g);
+    snapshot("glance-printing-200x120.png", g.frame());
+}
+
+/// Recover's question at 160 x 128 with the stop's line down.
+#[test]
+fn glance_ask_recover_160x128() {
+    let mut g = shown(fixture("halted"), 160, 128, PixelFormat::Rgb565);
+    g.message(UiMsg::Stop(StopUi::Line {
+        up: false,
+        why: Some("refused".into()),
+    }));
+    g.app().global::<ui::Ask>().invoke_arm("recover".into());
+    settle(&mut g);
+    snapshot("glance-ask-recover-line-down-160x128.png", g.frame());
+}
+
+/// A long halt reason at 128 x 128: whole lines of it, and its page
+/// that reads it whole.
+#[test]
+fn glance_halted_long_128x128() {
+    let mut d = fixture("halted");
+    if let Some(m) = &mut d.machine {
+        m.reason = Some(
+            "heater hotend: thermal runaway, 12.3 °C below its target for 20 s while heating"
+                .into(),
+        );
+    }
+    let mut g = shown(d, 128, 128, PixelFormat::Rgb565);
+    settle(&mut g);
+    snapshot("glance-halted-long-128x128.png", g.frame());
+    g.app().global::<ui::Sheet>().set_home(3);
+    settle(&mut g);
+    snapshot("glance-reason-128x128.png", g.frame());
+}
+
+/// The large layout's Home: the job, the heaters and the live tune (the
+/// machine while idle) in three columns.
+#[test]
+fn large_1024x600() {
+    let mut g = shown(fixture("printing"), 1024, 600, PixelFormat::Xrgb8888);
+    settle(&mut g);
+    snapshot("large-printing-1024x600.png", g.frame());
+    g.message(UiMsg::Session(SessionUi::State(Box::new(homed()))));
+    settle(&mut g);
+    snapshot("large-idle-1024x600.png", g.frame());
+    g.message(UiMsg::Session(SessionUi::State(Box::new(fixture(
+        "halted",
+    )))));
+    settle(&mut g);
+    snapshot("large-halted-1024x600.png", g.frame());
+}
+
+/// The strip: Home's three panels, the halt banner in the side column,
+/// and a small screen beside it (Heat).
+#[test]
+fn strip_1920x360() {
+    let mut g = shown(fixture("printing"), 1920, 360, PixelFormat::Xrgb8888);
+    settle(&mut g);
+    snapshot("strip-printing-1920x360.png", g.frame());
+    g.message(UiMsg::Session(SessionUi::State(Box::new(fixture(
+        "halted",
+    )))));
+    settle(&mut g);
+    snapshot("strip-halted-1920x360.png", g.frame());
+    g.app().global::<ui::Ask>().invoke_arm("recover".into());
+    settle(&mut g);
+    snapshot("strip-ask-recover-1920x360.png", g.frame());
+    g.app().global::<ui::Ask>().invoke_no();
+    g.message(UiMsg::Session(SessionUi::State(Box::new(homed()))));
+    g.app().set_screen(3);
+    settle(&mut g);
+    snapshot("strip-heat-1920x360.png", g.frame());
+}
+
+/// Without a rail (`rail "none"`): Files with the way back to Home at
+/// the top bar's left.
+#[test]
+fn rail_none_files_800x480() {
+    let clock = kiseki_time::World::new(1);
+    let mut g = Gui::new(
+        clock.clone(),
+        Box::new(Memory::new(800, 480, PixelFormat::Xrgb8888)),
+        Theme::Graphite,
+    )
+    .unwrap();
+    let (set, _) = kiseki_gui::settings::parse(
+        Path::new("/x/gui.kdl"),
+        "layout \"medium\" {\n rail \"none\"\n}\n",
+    );
+    g.set_shell(Box::new(View::configured(
+        g.app(),
+        &clock,
+        None,
+        None,
+        set.choices,
+        vec![],
+    )));
+    g.message(UiMsg::Session(SessionUi::Link(Link::Up {
+        printer: "p".into(),
+    })));
+    g.message(UiMsg::Session(SessionUi::State(Box::new(fixture("idle")))));
+    g.app().set_screen(1);
+    settle(&mut g);
+    snapshot("rail-none-files-800x480.png", g.frame());
+}
+
+/// A display with the settings file `src`, showing `doc`.
+fn configured(src: &str, doc: StateDoc, w: u32, h: u32) -> Gui {
+    let clock = kiseki_time::World::new(1);
+    let mut g = Gui::new(
+        clock.clone(),
+        Box::new(Memory::new(w, h, PixelFormat::Xrgb8888)),
+        Theme::Graphite,
+    )
+    .unwrap();
+    let (set, d) = kiseki_gui::settings::parse(Path::new("/x/gui.kdl"), src);
+    assert!(d.is_empty(), "{d:?}");
+    g.set_shell(Box::new(View::configured(
+        g.app(),
+        &clock,
+        None,
+        None,
+        set.choices,
+        vec![],
+    )));
+    for m in [
+        UiMsg::Session(SessionUi::Link(Link::Up {
+            printer: "p".into(),
+        })),
+        UiMsg::Session(SessionUi::Extra(Box::new(extra()))),
+        UiMsg::Session(SessionUi::State(Box::new(doc))),
+        UiMsg::Stop(StopUi::Line {
+            up: true,
+            why: None,
+        }),
+    ] {
+        g.message(m);
+    }
+    settle(&mut g);
+    g
+}
+
+/// The proposal's `layout` example at 480 x 272: the job, the heaters
+/// and the live tune in their compact forms; with the halt banner, the
+/// job and the heaters.
+#[test]
+fn layout_example_480x272() {
+    let src = "layout \"480x272\" {\n rail \"left\"\n home columns=2 {\n  panel \"job\"\n  \
+               panel \"heaters\" tall=#false\n  panel \"live-tune\"\n }\n heat columns=1 {\n  \
+               panel \"heaters\"\n }\n}\n";
+    let mut g = configured(src, fixture("printing"), 480, 272);
+    snapshot("layout-example-printing-480x272.png", g.frame());
+    g.message(UiMsg::Session(SessionUi::State(Box::new(fixture(
+        "halted",
+    )))));
+    settle(&mut g);
+    snapshot("layout-example-halted-480x272.png", g.frame());
+}
+
+/// A two-column Home at 800 x 480: the job and the heaters, the machine
+/// under them.
+#[test]
+fn layout_two_columns_800x480() {
+    let src = "layout \"medium\" {\n home columns=2 {\n  panel \"job\"\n  panel \"heaters\"\n  \
+               panel \"machine\"\n }\n}\n";
+    let g = configured(src, homed(), 800, 480);
+    snapshot("layout-two-columns-800x480.png", g.frame());
+}
+
+/// A strip under 1600 px wide: Home is the job and the heaters.
+#[test]
+fn strip_1280x400() {
+    let g = configured("", fixture("printing"), 1280, 400);
+    snapshot("strip-printing-1280x400.png", g.frame());
+}
+
+/// A low strip: the job and the heaters.
+#[test]
+fn strip_1280x320() {
+    let g = configured("", fixture("printing"), 1280, 320);
+    snapshot("strip-printing-1280x320.png", g.frame());
 }

@@ -1,0 +1,718 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The glance layout (under 220 px on both sides): a status display. The
+// state, the job's progress and the temperatures; while printing Pause
+// and Cancel (which asks); while idle Preheat and Home; while halted the
+// reason and Recover (which asks). No navigation. The stop is the whole
+// bottom edge: the window draws it below this shell's place (`room`).
+//
+// Whatever is offered is whole: every control at least GLANCE_TOUCH
+// (32 px) high and drawn in full, every label whole (tests/fit.rs at
+// each glance size). Where the room runs out, what comes later in this
+// order is left out (src/layout.rs `GLANCE_ORDER`, the user guide):
+//   1. the stop (the window's, never left out);
+//   2. a red line (the stop not sent or not working): the whole room;
+//   3. while halted, Recover and its question;
+//   4. the warning row (the stop's line down, the connection lost, no
+//      touch, a refusal), but not while a question or the presets page
+//      needs its place;
+//   5. the job's controls: Pause or Resume and Cancel while printing
+//      (Cancel only where its question has room above the row, which
+//      depends on the display's size alone), Preheat and Home while idle;
+//   6. the state line;
+//   7. the job's progress (the state line then shows the percentage);
+//   8. the temperatures.
+// A question does not move the row it was asked from: Keep takes the
+// asking button's very place, the answer a place where no control was.
+// Below the smallest glance (120 x 120) the shell shows one line above
+// the stop (`GlanceBare`).
+
+import { Palette } from "palette.slint";
+import { Button, ButtonKind, Look, QuestionText, Said, Tone } from "components.slint";
+import { Actions, Ask, Busy, Halt, Notice, NoticeKind, Pad, Printer, Session, Sheet, Stop, Why } from "model.slint";
+
+// The glance's sizes.
+global G {
+    // A control's least height (and the row's, which grows to `row-max`).
+    out property <length> touch: 32px;
+    out property <length> row-max: 42px;
+    // Between rows.
+    out property <length> gap: 3px;
+    // Around the room.
+    out property <length> pad: 4px;
+    // The state line and the temperatures.
+    out property <length> line: 18px;
+    // The job's progress at its least and most.
+    out property <length> progress-min: 30px;
+    out property <length> progress-max: 54px;
+    // A question's text above its answer.
+    out property <length> question: 16px;
+}
+
+// A warning (the line under the top bar of the other layouts) as a row,
+// in its short form (one line, or two where one is too narrow), with its
+// × when it has one.
+component GlanceNotice inherits Rectangle {
+    in property <bool> two-lines;
+    background: Palette.surface-2;
+    property <length> x-w: Notice.closable ? G.touch : 0px;
+    Said {
+        x: 4px;
+        y: 0px;
+        width: root.width - 8px - root.x-w;
+        height: root.height;
+        text: Notice.short;
+        color: Palette.warn;
+        font-size: 12px;
+        font-weight: 600;
+        wrap: root.two-lines ? word-wrap : no-wrap;
+        vertical-alignment: center;
+    }
+    if Notice.closable: Button {
+        x: root.width - root.x-w;
+        y: 0px;
+        width: root.x-w;
+        height: root.height;
+        kind: ButtonKind.ghost;
+        min-height: 0px;
+        text: "×";
+        font-size: 18px;
+        enabled: !Stop.guard;
+        clicked => {
+            Notice.close();
+        }
+    }
+}
+
+// A red line (a stop NOT sent, refused or without an answer, the stop
+// not working) takes the whole place above the stop, in full, with its
+// × when it has one.
+component GlanceFault inherits Rectangle {
+    background: Palette.danger-bg;
+    property <length> x-w: Notice.closable ? G.touch : 0px;
+    VerticalLayout {
+        x: 6px;
+        y: 4px;
+        width: root.width - 12px - root.x-w;
+        height: root.height - 8px;
+        spacing: 2px;
+        alignment: start;
+        Said {
+            text: Notice.text;
+            color: Palette.danger-text;
+            font-size: 13px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        Text {
+            text: Notice.detail;
+            color: Palette.text-2;
+            font-size: 12px;
+            wrap: word-wrap;
+            overflow: elide;
+            vertical-stretch: 1;
+        }
+    }
+    if Notice.closable: Button {
+        x: root.width - root.x-w;
+        y: 0px;
+        width: root.x-w;
+        height: G.touch;
+        kind: ButtonKind.ghost;
+        min-height: 0px;
+        text: "×";
+        font-size: 20px;
+        enabled: !Stop.guard;
+        clicked => {
+            Notice.close();
+        }
+    }
+}
+
+// The state at the left of the line, in its tone's colour, and at the
+// right what is left of the job (`percent`: its percentage instead, when
+// the progress is not shown), left out when the state needs the room.
+component GlanceHead inherits Rectangle {
+    in property <bool> percent;
+    property <string> tail: !Printer.has-job ? "" : root.percent ? Printer.percent + "%" : Printer.remaining;
+    probe := Text {
+        visible: false;
+        text: root.tail;
+        font-size: 13px;
+    }
+    st := Text {
+        visible: false;
+        text: Printer.state-short;
+        font-size: 14px;
+        font-weight: 600;
+    }
+    property <bool> tail-shown: root.tail != ""
+        && st.preferred-width + probe.preferred-width + 8px <= root.width;
+    Said {
+        x: 0px;
+        width: root.tail-shown ? root.width - probe.preferred-width - 8px : root.width;
+        height: root.height;
+        text: Printer.state-short;
+        color: Printer.tone == Tone.busy ? Palette.accent-text
+            : Printer.tone == Tone.ok ? Palette.ok
+            : Printer.tone == Tone.warn ? Palette.warn
+            : Printer.tone == Tone.fault ? Palette.fault : Palette.text-3;
+        font-size: 14px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    if root.tail-shown: Said {
+        x: root.width - probe.preferred-width - 2px;
+        width: probe.preferred-width + 2px;
+        height: root.height;
+        text: root.tail;
+        color: Palette.text-2;
+        font-size: 13px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+// Up to three temperatures in a row, each in its heater's colour.
+component GlanceTemps inherits Rectangle {
+    for h[i] in Printer.heaters: Text {
+        visible: i < 3;
+        x: i * root.width / 3;
+        width: root.width / 3;
+        height: root.height;
+        text: h.temp-short;
+        color: Session.up ? Look.heater-color(h.role, h.index) : Palette.text-2;
+        font-size: 15px;
+        font-weight: 600;
+        horizontal-alignment: i == 0 ? left : i == 2 ? right : center;
+        vertical-alignment: center;
+    }
+}
+
+// The job's progress: the percentage and its bar.
+component GlanceJob inherits Rectangle {
+    property <length> big: min(root.height - 10px, 44px);
+    n := Text {
+        x: 0px;
+        y: 0px;
+        height: root.height - 8px;
+        text: Printer.percent;
+        color: Session.up ? Palette.text : Palette.text-2;
+        font-size: root.big;
+        font-weight: 500;
+        vertical-alignment: center;
+    }
+    Text {
+        x: n.preferred-width + 3px;
+        y: 0px;
+        height: root.height - 8px;
+        text: "%";
+        color: Palette.text-2;
+        font-size: root.big * 0.45;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        y: root.height - 6px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: Palette.surface-2;
+        Rectangle {
+            x: 0px;
+            width: parent.width * clamp(Printer.progress, 0, 1);
+            border-radius: 2.5px;
+            background: Palette.accent;
+        }
+    }
+}
+
+// A question's text over its answer, in the place above the row (where
+// no control was): Recover's and Cancel's.
+component GlanceQuestion inherits Rectangle {
+    in property <string> yes;
+    in property <ButtonKind> kind: ButtonKind.danger;
+    in property <length> font-size;
+    callback answer();
+    QuestionText {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: G.question;
+        text: Ask.text;
+        short: Ask.short;
+        text-size: 12px;
+        one-line: true;
+        ink: Palette.danger-text;
+    }
+    Button {
+        x: 0px;
+        y: G.question + G.gap;
+        width: root.width;
+        height: root.height - G.question - G.gap;
+        min-height: 0px;
+        kind: root.kind;
+        text: root.yes;
+        font-size: root.font-size;
+        font-weight: 600;
+        pad: 2px;
+        report-fit: true;
+        enabled: Ask.ready && Session.up && !Stop.guard;
+        clicked => {
+            root.answer();
+        }
+    }
+}
+
+// While halted: the reason (a tap reads it whole) above a row with
+// Recover at its right. Recover asks: Keep takes its place, the answer
+// "Clear" takes the row's left part (where no control was), and the
+// question's text the top line. The whole glance is in the stop's
+// near-miss zone, so every control takes no touch right after a touch
+// of the stop (the guard).
+component GlanceHalt inherits Rectangle {
+    in property <length> row-h;
+    in property <length> font-size;
+    property <bool> asked: Ask.key == "recover";
+    property <length> rw: max(root.width * 0.55, 64px);
+    property <length> row-y: root.height - root.row-h;
+    property <length> top: root.asked ? G.question + G.gap : 0px;
+    // The reason's place: from the top (under the question) to the row,
+    // in whole lines (what does not fit is read on its own page).
+    lh := Text {
+        visible: false;
+        text: "X";
+        font-size: 12px;
+        font-weight: 600;
+    }
+    property <length> reason-h: floor((root.row-y - G.gap - root.top) / lh.preferred-height) * lh.preferred-height;
+    if root.reason-h > 0px: Rectangle {
+        x: 0px;
+        y: root.top;
+        width: root.width;
+        height: root.row-y - G.gap - root.top;
+        clip: true;
+        // A tap reads the reason whole (not while asked: the question's
+        // answer is below it).
+        if !root.asked && parent.height >= G.touch: Button {
+            width: parent.width;
+            height: parent.height;
+            min-height: 0px;
+            kind: ButtonKind.ghost;
+            clicked => {
+                Sheet.home = 3;
+                Sheet.opened();
+            }
+        }
+        Text {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.reason-h;
+            text: Halt.title;
+            color: Palette.danger-text;
+            font-size: 12px;
+            font-weight: 600;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+    // The row's left part says the machine is halted (where the answer
+    // comes when Recover asks).
+    if !root.asked: Said {
+        x: 0px;
+        y: root.row-y;
+        width: root.width - root.rw - G.gap;
+        height: root.row-h;
+        text: "Halted";
+        color: Palette.danger-text;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    if root.asked: QuestionText {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: G.question;
+        text: Ask.text;
+        short: Ask.short;
+        text-size: 12px;
+        one-line: true;
+        ink: Palette.danger-text;
+    }
+    if root.asked: Button {
+        x: 0px;
+        y: root.row-y;
+        width: root.width - root.rw - G.gap;
+        height: root.row-h;
+        min-height: 0px;
+        kind: ButtonKind.primary;
+        text: "Clear";
+        font-size: root.font-size;
+        font-weight: 600;
+        pad: 2px;
+        report-fit: true;
+        enabled: Ask.ready && Session.up && !Stop.guard;
+        clicked => {
+            Ask.yes("recover");
+        }
+    }
+    if !root.asked: Button {
+        x: root.width - root.rw;
+        y: root.row-y;
+        width: root.rw;
+        height: root.row-h;
+        min-height: 0px;
+        kind: ButtonKind.primary;
+        text: "Recover";
+        font-size: root.font-size;
+        pad: 2px;
+        report-fit: true;
+        enabled: Session.up && !Stop.guard && !Busy.recover;
+        clicked => {
+            Ask.arm("recover");
+        }
+    }
+    if root.asked: Button {
+        x: root.width - root.rw;
+        y: root.row-y;
+        width: root.rw;
+        height: root.row-h;
+        min-height: 0px;
+        text: "Keep";
+        font-size: root.font-size;
+        pad: 2px;
+        report-fit: true;
+        clicked => {
+            Ask.no();
+        }
+    }
+}
+
+// The halt's reason, whole, in the room: a tap anywhere goes back.
+component GlanceReason inherits Rectangle {
+    Button {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        kind: ButtonKind.ghost;
+        clicked => {
+            Sheet.home = 0;
+        }
+    }
+    Said {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        text: Halt.title;
+        color: Palette.danger-text;
+        font-size: 11px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+}
+
+// A preset of the Preheat page: offered only when its name fits.
+component GlancePreset inherits Rectangle {
+    in property <string> label;
+    in property <int> index;
+    in property <length> font-size;
+    probe := Text {
+        visible: false;
+        text: root.label;
+        font-size: root.font-size;
+    }
+    out property <bool> fits: probe.preferred-width <= root.width - 8px;
+    if root.fits: Button {
+        width: root.width;
+        height: root.height;
+        min-height: 0px;
+        text: root.label;
+        font-size: root.font-size;
+        pad: 2px;
+        enabled: Why.heat == "" && !Busy.heat && Sheet.ready;
+        clicked => {
+            Actions.preheat(root.index);
+        }
+    }
+}
+
+// The presets, two by two (as many rows as have room, two at most),
+// with a way back.
+component GlancePreheat inherits Rectangle {
+    in property <length> font-size;
+    property <int> rows: min(2, floor((root.height - G.touch) / (G.touch + G.gap)));
+    property <length> cell-w: (root.width - G.gap) / 2;
+    property <length> cell-h: (root.height - G.touch - G.gap * root.rows) / max(1, root.rows);
+    Button {
+        x: 0px;
+        y: 0px;
+        width: 40px;
+        height: G.touch;
+        min-height: 0px;
+        kind: ButtonKind.ghost;
+        text: "‹";
+        font-size: 22px;
+        pad: 0px;
+        clicked => {
+            Sheet.home = 0;
+        }
+    }
+    Said {
+        x: 44px;
+        y: 0px;
+        width: root.width - 44px;
+        height: G.touch;
+        text: "Preheat";
+        color: Palette.text-2;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+    for p[i] in Printer.preheats: GlancePreset {
+        visible: i < 2 * root.rows;
+        x: mod(i, 2) * (root.cell-w + G.gap);
+        y: G.touch + G.gap + floor(i / 2) * (root.cell-h + G.gap);
+        width: root.cell-w;
+        height: root.cell-h;
+        label: p.label;
+        index: i;
+        font-size: root.font-size;
+    }
+}
+
+export component GlanceShell inherits Rectangle {
+    // The height the stop leaves above it.
+    in property <length> room;
+    background: Palette.bg;
+    property <bool> fault: Notice.kind == NoticeKind.fault;
+    property <bool> warn: Notice.kind == NoticeKind.warn;
+    property <length> inner-w: root.width - 2 * G.pad;
+    property <length> inner-h: root.room - 2 * G.pad;
+    property <length> font: root.inner-w >= 140px ? 15px : 13px;
+    // The halt's reason, whole (Sheet.home 3, a tap on it), goes with the
+    // halt.
+    property <bool> reading: Halt.shown && Sheet.home == 3;
+    property <bool> halted: Halt.shown;
+    changed halted => {
+        if Sheet.home == 3 {
+            Sheet.home = 0;
+        }
+    }
+    // The warning in one line, or two where one is too narrow.
+    nprobe := Text {
+        visible: false;
+        text: Notice.short;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    property <bool> notice-two: nprobe.preferred-width > root.inner-w - 8px - (Notice.closable ? G.touch : 0px);
+    property <length> notice-h: max(root.notice-two ? 30px : G.line, Notice.closable ? G.touch : 0px);
+    // A question open: Recover's or Cancel's.
+    property <bool> asking-recover: Halt.shown && Ask.key == "recover";
+    // Cancel is offered where its question (its text and its answer) has
+    // room above the row: the display's size alone decides.
+    property <bool> cancel-room: root.inner-h - G.touch - G.gap >= G.question + G.gap + G.touch;
+    property <bool> asking-cancel: root.cancel-room && !Halt.shown && Printer.has-job && Ask.key == "cancel";
+    // What is above the row, in order, while each fits (the row's least
+    // height first): the warning (Recover's question takes its place
+    // where both do not fit), the state line, the progress, the
+    // temperatures. Cancel's question does not move the row: Keep takes
+    // Cancel's very place, and the question takes that of the state line
+    // and the progress (Cancel is offered only where they fit).
+    property <length> above-q: root.asking-recover ? G.question + G.gap : 0px;
+    // The presets page needs a row of presets under its title.
+    property <length> page-min: Sheet.home == 2 && !Halt.shown ? G.touch + G.gap : 0px;
+    property <bool> notice-fits: root.warn && G.touch + root.page-min + root.above-q + root.notice-h + G.gap <= root.inner-h;
+    property <length> used-1: G.touch + root.above-q + (root.notice-fits ? root.notice-h + G.gap : 0px);
+    property <bool> show-head: root.used-1 + G.line + G.gap <= root.inner-h;
+    property <length> used-2: root.used-1 + (root.show-head ? G.line + G.gap : 0px);
+    property <bool> show-progress: Printer.has-job && root.used-2 + G.progress-min + G.gap <= root.inner-h;
+    property <length> used-3: root.used-2 + (root.show-progress ? G.progress-min + G.gap : 0px);
+    property <bool> show-temps: root.used-3 + G.line + G.gap <= root.inner-h;
+    property <length> used-4: root.used-3 + (root.show-temps ? G.line + G.gap : 0px);
+    // What is left grows the row, then the progress.
+    property <length> slack: max(0px, root.inner-h - root.used-4);
+    property <length> row-h: G.touch + min(G.row-max - G.touch, root.slack);
+    property <length> progress-h: G.progress-min + min(G.progress-max - G.progress-min, root.slack - (root.row-h - G.touch));
+    property <length> row-y: G.pad + root.inner-h - root.row-h - (root.show-temps ? G.line + G.gap : 0px);
+    // Cancel's question under the warning, or the warning yields.
+    property <bool> show-notice: root.notice-fits && (!root.asking-cancel || root.row-y - G.gap - (G.pad + root.notice-h + G.gap) >= G.question + G.gap + G.touch);
+    // The tops, from the top down.
+    property <length> notice-y: G.pad;
+    property <length> body-y: G.pad + (root.show-notice ? root.notice-h + G.gap : 0px);
+    property <length> progress-y: root.body-y + (root.show-head ? G.line + G.gap : 0px);
+    if root.fault: GlanceFault {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.room;
+    }
+    if !root.fault && root.show-notice: GlanceNotice {
+        x: G.pad;
+        y: root.notice-y;
+        width: root.inner-w;
+        height: root.notice-h;
+        two-lines: root.notice-two;
+    }
+    if !root.fault && Halt.shown && root.reading: GlanceReason {
+        x: G.pad;
+        y: root.body-y;
+        width: root.inner-w;
+        height: G.pad + root.inner-h - root.body-y;
+    }
+    if !root.fault && Halt.shown && !root.reading: GlanceHalt {
+        x: G.pad;
+        y: root.body-y;
+        width: root.inner-w;
+        height: G.pad + root.inner-h - root.body-y;
+        row-h: max(G.touch, min(G.row-max, (G.pad + root.inner-h - root.body-y) * 0.45));
+        font-size: root.font;
+    }
+    if !root.fault && !Halt.shown && Sheet.home == 2: GlancePreheat {
+        x: G.pad;
+        y: root.body-y;
+        width: root.inner-w;
+        height: G.pad + root.inner-h - root.body-y;
+        font-size: root.font;
+    }
+    if !root.fault && !Halt.shown && Sheet.home != 2 && !root.asking-cancel && root.show-head: GlanceHead {
+        x: G.pad;
+        y: root.body-y;
+        width: root.inner-w;
+        height: G.line;
+        percent: !root.show-progress;
+    }
+    if !root.fault && !Halt.shown && Sheet.home != 2 && !root.asking-cancel && root.show-progress: GlanceJob {
+        x: G.pad;
+        y: root.progress-y;
+        width: root.inner-w;
+        height: root.progress-h;
+    }
+    if !root.fault && !Halt.shown && Sheet.home != 2 && root.asking-cancel: GlanceQuestion {
+        x: G.pad;
+        y: root.body-y;
+        width: root.inner-w;
+        height: root.row-y - G.gap - root.body-y;
+        yes: "Cancel print";
+        font-size: root.font;
+        answer => {
+            Ask.yes("cancel");
+        }
+    }
+    // The row: Pause (or Resume) and Cancel while printing, Preheat and
+    // Home while idle. Keep takes Cancel's place while it asks.
+    property <length> half: (root.inner-w - G.gap) / 2;
+    if !root.fault && !Halt.shown && Sheet.home != 2 && Printer.has-job: Button {
+        x: G.pad;
+        y: root.row-y;
+        width: root.cancel-room ? root.half : root.inner-w;
+        height: root.row-h;
+        min-height: 0px;
+        kind: ButtonKind.primary;
+        text: Printer.paused ? "Resume" : "Pause";
+        font-size: root.font;
+        pad: 2px;
+        report-fit: true;
+        enabled: (Printer.paused ? Why.resume : Why.pause) == "" && !Busy.job;
+        clicked => {
+            if Printer.paused {
+                Actions.resume();
+            } else {
+                Actions.pause();
+            }
+        }
+    }
+    if !root.fault && !Halt.shown && Sheet.home != 2 && Printer.has-job && root.cancel-room && Ask.key != "cancel": Button {
+        x: G.pad + root.half + G.gap;
+        y: root.row-y;
+        width: root.half;
+        height: root.row-h;
+        min-height: 0px;
+        kind: ButtonKind.danger;
+        text: "Cancel";
+        font-size: root.font;
+        pad: 2px;
+        report-fit: true;
+        enabled: Why.cancel == "" && !Busy.job;
+        clicked => {
+            Ask.arm("cancel");
+        }
+    }
+    if !root.fault && !Halt.shown && Sheet.home != 2 && Printer.has-job && root.cancel-room && Ask.key == "cancel": Button {
+        x: G.pad + root.half + G.gap;
+        y: root.row-y;
+        width: root.half;
+        height: root.row-h;
+        min-height: 0px;
+        text: "Keep";
+        font-size: root.font;
+        pad: 2px;
+        report-fit: true;
+        clicked => {
+            Ask.no();
+        }
+    }
+    if !root.fault && !Halt.shown && Sheet.home != 2 && !Printer.has-job: Button {
+        x: G.pad;
+        y: root.row-y;
+        width: root.half;
+        height: root.row-h;
+        min-height: 0px;
+        text: "Preheat";
+        font-size: root.font;
+        pad: 2px;
+        report-fit: true;
+        enabled: Why.heat == "";
+        clicked => {
+            Sheet.home = 2;
+            Sheet.opened();
+        }
+    }
+    if !root.fault && !Halt.shown && Sheet.home != 2 && !Printer.has-job: Button {
+        x: G.pad + root.half + G.gap;
+        y: root.row-y;
+        width: root.half;
+        height: root.row-h;
+        min-height: 0px;
+        text: "Home";
+        font-size: root.font;
+        pad: 2px;
+        report-fit: true;
+        enabled: Why.motion == "" && !Busy.motion;
+        clicked => {
+            Actions.home(0);
+        }
+    }
+    if !root.fault && !Halt.shown && Sheet.home != 2 && root.show-temps: GlanceTemps {
+        x: G.pad;
+        y: G.pad + root.inner-h - G.line;
+        width: root.inner-w;
+        height: G.line;
+    }
+}
+
+// Below the smallest glance (120 x 120): one line above the stop (a red
+// line, the halt, a warning or the state, the first there is).
+export component GlanceBare inherits Rectangle {
+    in property <length> room;
+    background: Palette.bg;
+    if root.room >= 16px: Text {
+        x: 4px;
+        y: 0px;
+        width: root.width - 8px;
+        height: root.room;
+        // A red line first, then the halt, a warning, the state.
+        text: Notice.kind == NoticeKind.fault ? Notice.text
+            : Halt.shown ? "Halted"
+            : Notice.kind == NoticeKind.warn ? Notice.short : Printer.state-short;
+        color: Notice.kind == NoticeKind.fault || Halt.shown ? Palette.danger-text
+            : Notice.kind == NoticeKind.warn ? Palette.warn : Palette.text;
+        font-size: 13px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}

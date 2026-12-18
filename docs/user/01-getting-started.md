@@ -82,6 +82,7 @@ from the repository root.
 | `ks-fw` | Builds firmware images and flashes them to the boards. | [Building firmware](04-building-firmware.md), [Flashing](05-flashing.md) |
 | `ks-device` | A debugging tool that talks to one board, without a printer config. | [Talking to a device](13-talking-to-a-device.md) |
 | `ks-moonraker` | A Moonraker-compatible API, for the Fluidd and Mainsail web front ends. | [Fluidd and Mainsail](16-moonraker-shim.md) |
+| `ks-gui` | A touchscreen front end for a running `ks-printer`, on a display attached to the printer's computer. Linux only. | [The touchscreen interface](17-touchscreen-interface.md) |
 
 ## A first session on the simulator
 
@@ -455,8 +456,8 @@ when `PATH` does not have it yet, so a profile read twice does not grow
   so.
 
 The installer names the files it changed. Open a new shell, or run
-`. ~/.profile`, and `ks-printer`, `ks`, `ks-tui`, `ks-fw`, `ks-device`
-and `ks-moonraker` run by name.
+`. ~/.profile`, and `ks-printer`, `ks`, `ks-tui`, `ks-fw`, `ks-device`,
+`ks-moonraker` and, on Linux, `ks-gui` run by name.
 
 **The printer config.** Every program reads
 `~/.config/kiseki/printer.kdl` (under `$XDG_CONFIG_HOME` when that is
@@ -544,13 +545,16 @@ A package unpacks to a directory `kiseki/`:
 
 | path | contents |
 |---|---|
-| `bin/` | `ks-printer`, `ks`, `ks-tui`, `ks-device`, `ks-fw`, `ks-moonraker` |
+| `bin/` | `ks-printer`, `ks`, `ks-tui`, `ks-device`, `ks-fw`, `ks-moonraker`, and in a Linux package `ks-gui` |
 | `configs/` | the shipped configs. The programs search it for included files, and `configs/boards/` for board files, after every other place, so `include "printers/<name>.kdl"` works from a config anywhere. |
 | `web/dist/` | the web interface |
 | `fw/`, `crates/`, `Cargo.toml` | the firmware source, and the host crates it uses |
 | `.cargo/config.toml` | in a package with vendored sources: tells cargo to take the crates.io dependencies from `fw/vendor/` |
 | `CONFIGS.sha256` | the SHA-256 of every file under `configs/`; an upgrade tells your changes from shipped files by it |
 | `RELEASE` | the version, the target, the commit, and whether the sources are vendored |
+| `LICENSE` | the Mozilla Public License 2.0: the licence of Kiseki's source and of every program but `ks-gui` |
+| `NOTICE` | which licence covers what. `ks-gui` links the Slint toolkit, which it uses under the GNU General Public License version 3, so the `ks-gui` binary is distributed under that licence; its source is the Kiseki repository at the commit `RELEASE` names. |
+| `licences/` | `GPL-3.0.txt` (the licence of `ks-gui`) and `Inter-OFL.txt` (the licence of the font built into it), in a Linux package; `THIRD-PARTY-<program>.txt` for every program in `bin/`: the crates it is built from, their licences and licence texts |
 
 ### Building firmware on the printer's computer
 
@@ -784,4 +788,4 @@ this; see [What a package holds](#what-a-package-holds)):
 | `data/test-data/` | G-code files for trying things out |
 | `fw/` | the firmware source |
 | `web/` | the web interface |
-| `docs/user/examples/` | a systemd unit and the RP2040 udev rule |
+| `docs/user/examples/` | systemd units for `ks-printer` and `ks-gui`, the RP2040 udev rule, and a `ks-gui` settings file |

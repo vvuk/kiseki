@@ -9,7 +9,7 @@
 
 import { Ink, Palette } from "palette.slint";
 import { Button, ButtonKind, Caption, IconKind, Panel, Value } from "components.slint";
-import { Pad } from "model.slint";
+import { Pad, Perf } from "model.slint";
 
 // The value typed (or, dimmed, what is in force) with its unit, at the
 // right of a box with the accent border.
@@ -138,7 +138,25 @@ component Keys inherits VerticalLayout {
 // The pad on the medium layout, in a panel: the Heat screen's right
 // column, or a sheet over Home's right column.
 export component PadPanel inherits Panel {
-    VerticalLayout {
+    // The `full` performance level: the pad slides in from the right
+    // over 120 ms (drawn once off to the right, then moved), clipped to
+    // its own place.
+    property <bool> shown: false;
+    property <length> shift: Perf.slide && !self.shown ? self.width : 0px;
+    animate shift { duration: 120ms; easing: ease-out; }
+    clip: Perf.slide;
+    Timer {
+        interval: 1ms;
+        running: Perf.slide && !root.shown;
+        triggered => {
+            root.shown = true;
+        }
+    }
+    least-w: lay.min-width;
+    least-h: lay.min-height;
+    lay := VerticalLayout {
+        x: root.shift;
+        width: root.width;
         padding: 12px;
         spacing: 8px;
         HorizontalLayout {
@@ -177,7 +195,23 @@ export component PadPanel inherits Panel {
 export component PadSheet inherits Rectangle {
     in property <bool> wide;
     background: Palette.bg;
+    // The `full` performance level: the pad slides in from the right
+    // over 120 ms (drawn once off to the right, then moved), clipped to
+    // its own place.
+    property <bool> shown: false;
+    property <length> shift: Perf.slide && !self.shown ? self.width : 0px;
+    animate shift { duration: 120ms; easing: ease-out; }
+    clip: Perf.slide;
+    Timer {
+        interval: 1ms;
+        running: Perf.slide && !root.shown;
+        triggered => {
+            root.shown = true;
+        }
+    }
     if !root.wide: VerticalLayout {
+        x: root.shift;
+        width: root.width;
         padding: 6px;
         spacing: 5px;
         HorizontalLayout {
@@ -214,6 +248,8 @@ export component PadSheet inherits Rectangle {
         }
     }
     if root.wide: HorizontalLayout {
+        x: root.shift;
+        width: root.width;
         padding: 6px;
         spacing: 6px;
         VerticalLayout {

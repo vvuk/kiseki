@@ -130,8 +130,7 @@ impl Frame {
         &self.pixels
     }
 
-    /// The pixels, to paint a test pattern.
-    #[cfg(test)]
+    /// The pixels, to write (a test pattern, a turned copy).
     pub(crate) fn pixels_mut(&mut self) -> &mut Pixels {
         &mut self.pixels
     }

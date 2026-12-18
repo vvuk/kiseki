@@ -9,7 +9,7 @@
 
 import { Ink, Palette } from "palette.slint";
 import { Button, ButtonKind, Caption, Value, Divider, HeaterChip, HeaterRow, IconKind, Look, Panel, ProgressBar, QuestionRow, Stepper, ValueTile, WhyLine } from "components.slint";
-import { Actions, Ask, Busy, Fact, Leave, Lists, Pad, Printer, Session, Sheet, Why } from "model.slint";
+import { Actions, Arrange, Ask, Busy, Cell, Fact, Leave, Lists, Pad, Printer, Session, Sheet, Why } from "model.slint";
 import { PadPanel } from "pad.slint";
 
 // A fact line, right-aligned: lead, bold value, tail. Drawn outside a
@@ -92,165 +92,291 @@ component Percent inherits Rectangle {
 // The job panel of the medium layout.
 component JobPanel inherits Panel {
     in-out property <int> screen;
+    // In a grid's cell (`may-compact`) below its full form's least size
+    // (tests/minima.rs), the compact form: the name and the percentage
+    // (or Cancel's question) over the progress and the job's row.
+    in property <bool> may-compact;
+    property <bool> compact: root.may-compact && (root.width < 358px || root.height < 306px);
     // A quarter of the row of job buttons (Pause 2, Objects 1, Cancel 1).
     property <length> job-unit: (self.width - 32px - 16px) / 4;
-    VerticalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 14px;
-        padding-bottom: 16px;
-        spacing: 0px;
-        Caption { text: "JOB"; }
-        if Printer.has-job: VerticalLayout {
+    property <length> half: (self.width - 12px - 6px) / 2;
+    least-w: lay.min-width;
+    least-h: lay.min-height;
+
+    lay := VerticalLayout {
+        if !root.compact: VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 14px;
+            padding-bottom: 16px;
             spacing: 0px;
-            vertical-stretch: 0;
-            padding-top: 2px;
-            Text {
-                text: Printer.job-name;
-                color: Palette.text;
-                font-size: 21px;
-                font-weight: 600;
-                overflow: elide;
-            }
-            HorizontalLayout {
-                padding-top: 14px;
-                Percent {
-                    horizontal-stretch: 1;
-                    preferred-width: 0px;
+            Caption { text: "JOB"; }
+            if Printer.has-job: VerticalLayout {
+                spacing: 0px;
+                vertical-stretch: 0;
+                padding-top: 2px;
+                Text {
+                    text: Printer.job-name;
+                    color: Palette.text;
+                    font-size: 21px;
+                    font-weight: 600;
+                    overflow: elide;
                 }
-                VerticalLayout {
-                    alignment: end;
-                    padding-bottom: 8px;
-                    spacing: 0px;
-                    width: 160px;
-                    FactText { fact: Printer.fact-1; }
-                    FactText { fact: Printer.fact-2; }
+                HorizontalLayout {
+                    padding-top: 14px;
+                    Percent {
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        padding-bottom: 8px;
+                        spacing: 0px;
+                        width: 160px;
+                        FactText { fact: Printer.fact-1; }
+                        FactText { fact: Printer.fact-2; }
+                    }
                 }
-            }
-            Rectangle { height: 8px; }
-            ProgressBar { progress: Printer.progress; }
-            // Cancel's question takes the figures' room (on the smallest
-            // medium display there is no other).
-            if Ask.key != "cancel": HorizontalLayout {
-                padding-top: 16px;
-                spacing: 8px;
-                Figure {
-                    label: "Elapsed";
-                    value: Printer.elapsed;
-                }
-                Figure {
-                    label: "Remaining";
-                    value: Printer.remaining;
-                }
-                Figure {
-                    label: "Ends at";
-                    value: Printer.ends-at;
-                }
-            }
-        }
-        if !Printer.has-job: VerticalLayout {
-            spacing: 4px;
-            padding-top: 10px;
-            Text {
-                text: Printer.idle-title;
-                color: Palette.text;
-                font-size: 40px;
-                font-weight: 500;
-            }
-            Text {
-                text: Printer.idle-note;
-                color: Palette.text-2;
-                font-size: 15px;
-                overflow: elide;
-            }
-        }
-        Rectangle { vertical-stretch: 1; }
-        // Cancel's question on a row of its own, above the job row (where
-        // nothing is tapped before it appears).
-        if Printer.has-job && Ask.key == "cancel": QuestionRow {
-            height: 48px;
-            text: Ask.text;
-            short: Ask.short;
-            yes: "Cancel print";
-            ready: Ask.ready;
-            font-size: 15px;
-            button-width: 2 * root.job-unit;
-            answer => {
-                Ask.yes("cancel");
-            }
-        }
-        if Printer.has-job && Ask.key == "cancel": Rectangle { height: 10px; }
-        // The widths are fixed shares of the row (not stretched from the
-        // labels' sizes): Cancel's question puts Keep exactly in Cancel's
-        // place.
-        if Printer.has-job: HorizontalLayout {
-            spacing: 8px;
-            Button {
-                width: 2 * root.job-unit;
-                height: 60px;
-                kind: ButtonKind.primary;
-                font-size: 19px;
-                text: Printer.paused ? "Resume" : "Pause";
-                has-icon: true;
-                icon: Printer.paused ? IconKind.play : IconKind.pause;
-                enabled: (Printer.paused ? Why.resume : Why.pause) == "" && !Busy.job;
-                clicked => {
-                    if Printer.paused {
-                        Actions.resume();
-                    } else {
-                        Actions.pause();
+                Rectangle { height: 8px; }
+                ProgressBar { progress: Printer.progress; }
+                // Cancel's question takes the figures' room (on the smallest
+                // medium display there is no other). In a short cell (a
+                // grid of the settings file's `layout`) the figures are left
+                // out: the state pill says the time left.
+                if Ask.key != "cancel" && root.height >= 310px: HorizontalLayout {
+                    padding-top: 16px;
+                    spacing: 8px;
+                    Figure {
+                        label: "Elapsed";
+                        value: Printer.elapsed;
+                    }
+                    Figure {
+                        label: "Remaining";
+                        value: Printer.remaining;
+                    }
+                    Figure {
+                        label: "Ends at";
+                        value: Printer.ends-at;
                     }
                 }
             }
-            Button {
-                width: root.job-unit;
-                height: 60px;
-                text: "Objects";
-                enabled: false;
-            }
-            if Ask.key != "cancel": Button {
-                width: root.job-unit;
-                height: 60px;
-                kind: ButtonKind.danger;
-                text: "Cancel";
-                enabled: Why.cancel == "" && !Busy.job;
-                clicked => {
-                    Ask.arm("cancel");
+            if !Printer.has-job: VerticalLayout {
+                spacing: 4px;
+                padding-top: 10px;
+                Text {
+                    text: Printer.idle-title;
+                    color: Palette.text;
+                    font-size: 40px;
+                    font-weight: 500;
+                }
+                Text {
+                    text: Printer.idle-note;
+                    color: Palette.text-2;
+                    font-size: 15px;
+                    overflow: elide;
                 }
             }
-            if Ask.key == "cancel": Button {
-                width: root.job-unit;
-                height: 60px;
-                text: "Keep";
-                report-fit: true;
-                clicked => {
-                    Ask.no();
+            Rectangle { vertical-stretch: 1; }
+            // Cancel's question on a row of its own, above the job row (where
+            // nothing is tapped before it appears).
+            if Printer.has-job && Ask.key == "cancel": QuestionRow {
+                height: 48px;
+                text: Ask.text;
+                short: Ask.short;
+                yes: "Cancel print";
+                ready: Ask.ready;
+                font-size: 15px;
+                button-width: 2 * root.job-unit;
+                answer => {
+                    Ask.yes("cancel");
+                }
+            }
+            if Printer.has-job && Ask.key == "cancel": Rectangle { height: 10px; }
+            // The widths are fixed shares of the row (not stretched from the
+            // labels' sizes): Cancel's question puts Keep exactly in Cancel's
+            // place.
+            if Printer.has-job: HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    width: 2 * root.job-unit;
+                    height: 60px;
+                    kind: ButtonKind.primary;
+                    font-size: 19px;
+                    text: Printer.paused ? "Resume" : "Pause";
+                    has-icon: true;
+                    icon: Printer.paused ? IconKind.play : IconKind.pause;
+                    enabled: (Printer.paused ? Why.resume : Why.pause) == "" && !Busy.job;
+                    clicked => {
+                        if Printer.paused {
+                            Actions.resume();
+                        } else {
+                            Actions.pause();
+                        }
+                    }
+                }
+                Button {
+                    width: root.job-unit;
+                    height: 60px;
+                    text: "Objects";
+                    enabled: false;
+                }
+                if Ask.key != "cancel": Button {
+                    width: root.job-unit;
+                    height: 60px;
+                    kind: ButtonKind.danger;
+                    text: "Cancel";
+                    enabled: Why.cancel == "" && !Busy.job;
+                    clicked => {
+                        Ask.arm("cancel");
+                    }
+                }
+                if Ask.key == "cancel": Button {
+                    width: root.job-unit;
+                    height: 60px;
+                    text: "Keep";
+                    report-fit: true;
+                    clicked => {
+                        Ask.no();
+                    }
+                }
+            }
+            if !Printer.has-job: HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    horizontal-stretch: 2;
+                    height: 60px;
+                    kind: ButtonKind.primary;
+                    font-size: 19px;
+                    text: "Print a file";
+                    clicked => {
+                        root.screen = 1;
+                        Leave.all();
+                    }
+                    has-icon: true;
+                    icon: IconKind.files;
+                }
+                Button {
+                    horizontal-stretch: 1;
+                    height: 60px;
+                    text: "Preheat";
+                    enabled: Why.heat == "";
+                    clicked => {
+                        Sheet.home = 2;
+                        Sheet.opened();
+                    }
                 }
             }
         }
-        if !Printer.has-job: HorizontalLayout {
-            spacing: 8px;
-            Button {
-                horizontal-stretch: 2;
-                height: 60px;
-                kind: ButtonKind.primary;
-                font-size: 19px;
-                text: "Print a file";
-                clicked => {
-                    root.screen = 1;
-                    Leave.all();
+        if root.compact: VerticalLayout {
+            padding: 6px;
+            spacing: 3px;
+            // The top line: the name and the percentage, or the state;
+            // Cancel's question there (where nothing is tapped).
+            if !(Printer.has-job && Ask.key == "cancel"): HorizontalLayout {
+                height: 30px;
+                spacing: 6px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: Printer.has-job ? Printer.job-name : Printer.idle-title;
+                    color: Printer.has-job ? Palette.text-2 : Palette.text;
+                    font-size: Printer.has-job ? 13px : 19px;
+                    font-weight: Printer.has-job ? 400 : 500;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
-                has-icon: true;
-                icon: IconKind.files;
+                if Printer.has-job: Value {
+                    y: (parent.height - self.height) / 2;
+                    width: 64px;
+                    text: Printer.percent + " %";
+                    font-size: 19px;
+                    font-weight: 600;
+                    align: right;
+                }
             }
-            Button {
-                horizontal-stretch: 1;
-                height: 60px;
-                text: "Preheat";
-                enabled: Why.heat == "";
-                clicked => {
-                    Sheet.home = 2;
-                    Sheet.opened();
+            if Printer.has-job && Ask.key == "cancel": QuestionRow {
+                height: 30px;
+                text: Ask.text;
+                short: Ask.short;
+                yes: "Cancel print";
+                ready: Ask.ready;
+                font-size: 13px;
+                text-size: 12px;
+                button-width: root.half;
+                answer => {
+                    Ask.yes("cancel");
+                }
+            }
+            if Printer.has-job: ProgressBar {
+                progress: Printer.progress;
+                height: 6px;
+            }
+            if !Printer.has-job: Text {
+                height: 6px;
+            }
+            Rectangle { vertical-stretch: 1; }
+            // Halves of the row: Keep in Cancel's very place.
+            if Printer.has-job: HorizontalLayout {
+                spacing: 6px;
+                Button {
+                    width: root.half;
+                    height: 40px;
+                    kind: ButtonKind.primary;
+                    font-size: 14px;
+                    text: Printer.paused ? "Resume" : "Pause";
+                    enabled: (Printer.paused ? Why.resume : Why.pause) == "" && !Busy.job;
+                    clicked => {
+                        if Printer.paused {
+                            Actions.resume();
+                        } else {
+                            Actions.pause();
+                        }
+                    }
+                }
+                if Ask.key != "cancel": Button {
+                    width: root.half;
+                    height: 40px;
+                    kind: ButtonKind.danger;
+                    font-size: 14px;
+                    text: "Cancel";
+                    enabled: Why.cancel == "" && !Busy.job;
+                    clicked => {
+                        Ask.arm("cancel");
+                    }
+                }
+                if Ask.key == "cancel": Button {
+                    width: root.half;
+                    height: 40px;
+                    font-size: 14px;
+                    text: "Keep";
+                    report-fit: true;
+                    clicked => {
+                        Ask.no();
+                    }
+                }
+            }
+            if !Printer.has-job: HorizontalLayout {
+                spacing: 6px;
+                Button {
+                    width: root.half;
+                    height: 40px;
+                    kind: ButtonKind.primary;
+                    font-size: 14px;
+                    text: "Files";
+                    clicked => {
+                        root.screen = 1;
+                        Leave.all();
+                    }
+                }
+                Button {
+                    width: root.half;
+                    height: 40px;
+                    font-size: 14px;
+                    text: "Preheat";
+                    enabled: Why.heat == "";
+                    clicked => {
+                        Sheet.home = 2;
+                        Sheet.opened();
+                    }
                 }
             }
         }
@@ -259,9 +385,14 @@ component JobPanel inherits Panel {
 
 // The heaters, one row each.
 component HeatersPanel inherits Panel {
-    VerticalLayout {
-        padding-left: 6px;
-        padding-right: 6px;
+    // Lower rows with smaller figures (a grid's cell below the full
+    // form's least size: HomeGrid decides).
+    in property <bool> compact;
+    least-w: lay.min-width;
+    least-h: lay.min-height;
+    lay := VerticalLayout {
+        padding-left: root.compact ? 2px : 6px;
+        padding-right: root.compact ? 2px : 6px;
         padding-top: 4px;
         padding-bottom: 4px;
         for h[i] in Printer.heaters: VerticalLayout {
@@ -277,6 +408,12 @@ component HeatersPanel inherits Panel {
                 tint: Look.heater-color(h.role, h.index);
                 // Its target is set from a later screen: no press yet.
                 pressable: false;
+                row-h: root.compact ? 36px : 54px;
+                value-size: root.compact ? 17px : 28px;
+                name-size: root.compact ? 14px : 17px;
+                value-w: root.compact ? 60px : 112px;
+                target-w: root.compact ? 36px : 52px;
+                gap: root.compact ? 6px : 10px;
             }
         }
     }
@@ -284,50 +421,131 @@ component HeatersPanel inherits Panel {
 
 // Z offset and the factors while printing.
 component TunePanel inherits Panel {
-    VerticalLayout {
-        padding: 12px;
-        Stepper {
-            title: "Z OFFSET";
-            note: Printer.z-step;
-            value: Printer.z-offset;
-            unit: "mm";
-            enabled: Why.offset == "" && !Busy.offset;
-            down => {
-                Actions.z-adjust(-1);
+    // One row for the Z offset over lower tiles (a grid's cell below the
+    // full form's least size: HomeGrid decides).
+    in property <bool> compact;
+    least-w: lay.min-width;
+    least-h: lay.min-height;
+    lay := VerticalLayout {
+        if !root.compact: VerticalLayout {
+            padding: 12px;
+            Stepper {
+                title: "Z OFFSET";
+                note: Printer.z-step;
+                value: Printer.z-offset;
+                unit: "mm";
+                enabled: Why.offset == "" && !Busy.offset;
+                down => {
+                    Actions.z-adjust(-1);
+                }
+                up => {
+                    Actions.z-adjust(1);
+                }
             }
-            up => {
-                Actions.z-adjust(1);
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 8px;
+                ValueTile {
+                    horizontal-stretch: 1;
+                    label: "Speed";
+                    enabled: Why.factors == "";
+                    clicked => {
+                        Pad.open-tune(0);
+                    }
+                    value: Printer.speed;
+                }
+                ValueTile {
+                    horizontal-stretch: 1;
+                    label: "Flow";
+                    enabled: Why.factors == "";
+                    clicked => {
+                        Pad.open-tune(1);
+                    }
+                    value: Printer.flow;
+                }
+                ValueTile {
+                    horizontal-stretch: 1;
+                    label: "Fan";
+                    enabled: Why.fan == "";
+                    clicked => {
+                        Pad.open-tune(2);
+                    }
+                    value: Printer.fan;
+                }
             }
         }
-        Rectangle { vertical-stretch: 1; }
-        HorizontalLayout {
-            spacing: 8px;
-            ValueTile {
-                horizontal-stretch: 1;
-                label: "Speed";
-                enabled: Why.factors == "";
-                clicked => {
-                    Pad.open-tune(0);
+        if root.compact: VerticalLayout {
+            padding: 6px;
+            spacing: 3px;
+            HorizontalLayout {
+                height: 36px;
+                spacing: 4px;
+                Text {
+                    text: "Z";
+                    color: Palette.text-2;
+                    font-size: 14px;
+                    vertical-alignment: center;
                 }
-                value: Printer.speed;
+                Button {
+                    horizontal-stretch: 1;
+                    text: "−";
+                    font-size: 20px;
+                    enabled: Why.offset == "" && !Busy.offset;
+                    clicked => {
+                        Actions.z-adjust(-1);
+                    }
+                }
+                Value {
+                    y: (parent.height - self.height) / 2;
+                    width: 60px;
+                    text: Printer.z-offset;
+                    font-size: 15px;
+                    font-weight: 600;
+                    align: center;
+                }
+                Button {
+                    horizontal-stretch: 1;
+                    text: "+";
+                    font-size: 20px;
+                    enabled: Why.offset == "" && !Busy.offset;
+                    clicked => {
+                        Actions.z-adjust(1);
+                    }
+                }
             }
-            ValueTile {
-                horizontal-stretch: 1;
-                label: "Flow";
-                enabled: Why.factors == "";
-                clicked => {
-                    Pad.open-tune(1);
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 4px;
+                ValueTile {
+                    horizontal-stretch: 1;
+                    height: 46px;
+                    label: "Speed";
+                    enabled: Why.factors == "";
+                    clicked => {
+                        Pad.open-tune(0);
+                    }
+                    value: Printer.speed;
                 }
-                value: Printer.flow;
-            }
-            ValueTile {
-                horizontal-stretch: 1;
-                label: "Fan";
-                enabled: Why.fan == "";
-                clicked => {
-                    Pad.open-tune(2);
+                ValueTile {
+                    horizontal-stretch: 1;
+                    height: 46px;
+                    label: "Flow";
+                    enabled: Why.factors == "";
+                    clicked => {
+                        Pad.open-tune(1);
+                    }
+                    value: Printer.flow;
                 }
-                value: Printer.fan;
+                ValueTile {
+                    horizontal-stretch: 1;
+                    height: 46px;
+                    label: "Fan";
+                    enabled: Why.fan == "";
+                    clicked => {
+                        Pad.open-tune(2);
+                    }
+                    value: Printer.fan;
+                }
             }
         }
     }
@@ -335,7 +553,9 @@ component TunePanel inherits Panel {
 
 // The machine while idle: the position and homed marks.
 component MachinePanel inherits Panel {
-    VerticalLayout {
+    least-w: lay.min-width;
+    least-h: lay.min-height;
+    lay := VerticalLayout {
         padding: 12px;
         spacing: 8px;
         Caption { text: "POSITION"; }
@@ -820,5 +1040,94 @@ export component HomeSmall inherits Rectangle {
         padding: 6px;
         width: root.width;
         height: root.height;
+    }
+}
+
+// Home arranged as a grid of panels (src/layout.rs: the large and strip
+// layouts, or a `layout` block of the settings file). The cells share
+// the width and the height evenly, whatever their text; a sheet (the
+// number pad of a tile, the presets) replaces the whole grid.
+export component HomeGrid inherits Rectangle {
+    in-out property <int> screen;
+    // A line under the top bar or the halt banner shows (the strip's side
+    // column): the grid for the smaller area.
+    in property <bool> lined;
+    property <int> cols: max(1, root.lined ? Arrange.home-lined-cols : Arrange.home-cols);
+    property <int> rows: max(1, root.lined ? Arrange.home-lined-rows : Arrange.home-rows);
+    property <length> cw: (self.width - 16px - 8px * (self.cols - 1)) / self.cols;
+    property <length> ch: (self.height - 16px - 8px * (self.rows - 1)) / self.rows;
+    if Pad.open && Pad.sheet: PadPanel {
+        x: 8px;
+        y: 8px;
+        width: root.width - 16px;
+        height: root.height - 16px;
+    }
+    if !(Pad.open && Pad.sheet) && Sheet.home == 2: PreheatPanel {
+        x: 8px;
+        y: 8px;
+        width: root.width - 16px;
+        height: root.height - 16px;
+    }
+    if !(Pad.open && Pad.sheet) && Sheet.home != 2: Rectangle {
+        for c in root.lined ? Arrange.home-lined : Arrange.home: Rectangle {
+            x: 8px + c.col * (root.cw + 8px);
+            y: 8px + c.row * (root.ch + 8px);
+            width: c.w > 0 ? c.w : root.cw;
+            height: c.h > 0 ? c.h : root.ch * c.rows + 8px * (c.rows - 1);
+            if c.panel == 0: JobPanel {
+                width: parent.width;
+                height: parent.height;
+                may-compact: true;
+                screen <=> root.screen;
+            }
+            // Compact below the full form's least size (tests/minima.rs:
+            // 293 px wide, 55 px a heater high).
+            if c.panel == 1: HeatersPanel {
+                width: parent.width;
+                height: parent.height;
+                compact: parent.width < 293px || parent.height < 8px + Printer.heaters.length * 55px - 1px;
+            }
+            // Compact below the full form's least size (tests/minima.rs).
+            if c.panel == 2 || (c.panel == 4 && Printer.has-job): TunePanel {
+                width: parent.width;
+                height: parent.height;
+                compact: parent.width < 181px || parent.height < 166px;
+            }
+            if c.panel == 3 || (c.panel == 4 && !Printer.has-job): MachinePanel {
+                width: parent.width;
+                height: parent.height;
+            }
+        }
+    }
+}
+
+// Home on the large layout: three columns, the job (two fifths), the
+// heaters, and the live tune while a job runs or else the machine. A
+// sheet (the number pad of a tile, the presets) replaces the two right
+// columns.
+export component HomeLarge inherits HorizontalLayout {
+    in-out property <int> screen;
+    in property <length> room;
+    padding: 8px;
+    spacing: 8px;
+    property <length> share: (root.room - 32px) / 10;
+    JobPanel {
+        screen <=> root.screen;
+        width: root.share * 4;
+    }
+    if Pad.open && Pad.sheet: PadPanel {
+        horizontal-stretch: 1;
+    }
+    if !(Pad.open && Pad.sheet) && Sheet.home == 2: PreheatPanel {
+        horizontal-stretch: 1;
+    }
+    if !(Pad.open && Pad.sheet) && Sheet.home != 2: HeatersPanel {
+        width: root.share * 3;
+    }
+    if !(Pad.open && Pad.sheet) && Sheet.home != 2 && Printer.has-job: TunePanel {
+        horizontal-stretch: 1;
+    }
+    if !(Pad.open && Pad.sheet) && Sheet.home != 2 && !Printer.has-job: MachinePanel {
+        horizontal-stretch: 1;
     }
 }

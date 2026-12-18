@@ -8,7 +8,8 @@
 //! the queue).
 //!
 //! Geometry, at every size the binary lays out (the small and medium
-//! classes, and 160 x 160): the asking button's place is found by tapping
+//! classes, the large and strip layouts, sizes turned by a rotation,
+//! and 160 x 160 where it offers the button): the asking button's place is found by tapping
 //! the screen; then every point of it (a 2 px grid) is tapped twice 0.6 s
 //! apart. The first asks, the second must land on Keep (the question is
 //! withdrawn) and nothing is sent. The answer's place is found the same
@@ -593,6 +594,8 @@ sizes! {
     cancel_240x320: 240 x 320, "cancel";
     cancel_320x480: 320 x 480, "cancel";
     cancel_1920x360: 1920 x 360, "cancel";
+    cancel_600x1024: 600 x 1024, "cancel";
+    cancel_360x1920: 360 x 1920, "cancel";
     all_off_800x480: 800 x 480, "all-off";
     all_off_1024x600: 1024 x 600, "all-off";
     all_off_640x400: 640 x 400, "all-off";
@@ -602,6 +605,7 @@ sizes! {
     all_off_240x320: 240 x 320, "all-off";
     all_off_320x480: 320 x 480, "all-off";
     all_off_1920x360: 1920 x 360, "all-off";
+    all_off_600x1024: 600 x 1024, "all-off";
     recover_800x480: 800 x 480, "recover";
     recover_1024x600: 1024 x 600, "recover";
     recover_640x400: 640 x 400, "recover";
@@ -612,6 +616,18 @@ sizes! {
     recover_320x480: 320 x 480, "recover";
     recover_1920x360: 1920 x 360, "recover";
     recover_160x160: 160 x 160, "recover";
+    recover_600x1024: 600 x 1024, "recover";
+    recover_360x1920: 360 x 1920, "recover";
+    recover_272x480: 272 x 480, "recover";
+    recover_120x120: 120 x 120, "recover";
+    recover_128x128: 128 x 128, "recover";
+    recover_160x128: 160 x 128, "recover";
+    recover_200x120: 200 x 120, "recover";
+    recover_120x200: 120 x 200, "recover";
+    recover_219x219: 219 x 219, "recover";
+    cancel_160x160: 160 x 160, "cancel";
+    cancel_128x160: 128 x 160, "cancel";
+    cancel_219x219: 219 x 219, "cancel";
     print_800x480: 800 x 480, "print";
     print_1024x600: 1024 x 600, "print";
     print_640x400: 640 x 400, "print";
@@ -621,20 +637,18 @@ sizes! {
     print_240x320: 240 x 320, "print";
     print_320x480: 320 x 480, "print";
     print_1920x360: 1920 x 360, "print";
-    print_160x160: 160 x 160, "print";
+    print_600x1024: 600 x 1024, "print";
     delete_800x480: 800 x 480, "delete";
     delete_640x400: 640 x 400, "delete";
     delete_480x272: 480 x 272, "delete";
     delete_320x240: 320 x 240, "delete";
     delete_240x320: 240 x 320, "delete";
-    delete_160x160: 160 x 160, "delete";
     delete_1920x360: 1920 x 360, "delete";
     reconnect_800x480: 800 x 480, "reconnect";
     reconnect_1024x600: 1024 x 600, "reconnect";
     reconnect_480x272: 480 x 272, "reconnect";
     reconnect_320x240: 320 x 240, "reconnect";
     reconnect_240x320: 240 x 320, "reconnect";
-    reconnect_160x160: 160 x 160, "reconnect";
     reconnect_1920x360: 1920 x 360, "reconnect";
     reload_800x480: 800 x 480, "reload";
     reload_640x400: 640 x 400, "reload";
@@ -643,12 +657,10 @@ sizes! {
     reload_480x320: 480 x 320, "reload";
     reload_240x320: 240 x 320, "reload";
     reload_320x480: 320 x 480, "reload";
-    reload_160x160: 160 x 160, "reload";
     mesh_800x480: 800 x 480, "mesh";
     mesh_480x272: 480 x 272, "mesh";
     mesh_320x240: 320 x 240, "mesh";
     mesh_240x320: 240 x 320, "mesh";
-    mesh_160x160: 160 x 160, "mesh";
     mesh_1920x360: 1920 x 360, "mesh";
     clear_mesh_800x480: 800 x 480, "clear-mesh";
     clear_mesh_320x240: 320 x 240, "clear-mesh";
@@ -674,22 +686,95 @@ sizes! {
     eddy_accept_480x272: 480 x 272, "eddy-accept";
     eddy_accept_320x240: 320 x 240, "eddy-accept";
     eddy_accept_240x320: 240 x 320, "eddy-accept";
-    eddy_accept_160x160: 160 x 160, "eddy-accept";
     eddy_accept_1920x360: 1920 x 360, "eddy-accept";
     eddy_home_z_800x480: 800 x 480, "eddy-home-z";
     eddy_home_z_480x272: 480 x 272, "eddy-home-z";
 }
 
-/// 160 x 160 has no room for the job row or All heaters off (its own
-/// layout is still to come): neither question can be asked there.
-#[test]
-fn cancel_160x160_is_never_asked() {
-    never_asked(160, 160, "cancel");
+/// The glance layout (160 x 160) offers Home alone, without Files, Heat,
+/// More or Calibrate: none of their questions can be asked there (the
+/// stop halts a calibration). Cancel is offered where its question has
+/// room above the job's row (the display's size decides): not on a
+/// glance display under about 135 px high.
+macro_rules! glance_never {
+    ($($name:ident: $key:literal;)*) => {
+        $(
+            #[test]
+            fn $name() {
+                never_asked(160, 160, $key);
+            }
+        )*
+    };
 }
 
 #[test]
-fn all_off_160x160_is_never_asked() {
-    never_asked(160, 160, "all-off");
+fn cancel_160x128_is_never_asked() {
+    never_asked(160, 128, "cancel");
+}
+
+#[test]
+fn cancel_200x120_is_never_asked() {
+    never_asked(200, 120, "cancel");
+}
+
+glance_never! {
+    all_off_160x160_is_never_asked: "all-off";
+    print_160x160_is_never_asked: "print";
+    delete_160x160_is_never_asked: "delete";
+    reconnect_160x160_is_never_asked: "reconnect";
+    reload_160x160_is_never_asked: "reload";
+    mesh_160x160_is_never_asked: "mesh";
+    eddy_accept_160x160_is_never_asked: "eddy-accept";
+}
+
+/// No macro is offered at 160 x 160 (More is not there).
+#[test]
+fn macro_160x160_is_never_asked() {
+    let mut r = macro_rig(160, 160);
+    macro_show(&mut r, false);
+    let mut y = 1.0;
+    while y < 160.0 {
+        let mut x = 1.0;
+        while x < 160.0 {
+            r.tap(x, y);
+            assert_ne!(r.ask(), "macro", "a tap at ({x}, {y}) asked a macro");
+            let sent = r.sent();
+            assert!(
+                !sent.iter().any(|q| matches!(q, Request::Macro(_))),
+                "a tap at ({x}, {y}) sent {sent:?}"
+            );
+            macro_show(&mut r, false);
+            x += 5.0;
+        }
+        y += 5.0;
+    }
+}
+
+/// No Abort at 160 x 160 while a calibration runs (Calibrate is not
+/// there; the stop halts it): no tap sends Abort or ends the eddy
+/// session.
+#[test]
+fn abort_160x160_is_never_sent() {
+    let mut r = rig(160, 160);
+    r.key = "abort".into();
+    let mut running = cal::with(fixture("idle"), [true; 3], Some(cal::eddy(None, None)));
+    running.queue.running = Some("gcode.run".into());
+    calib_at(&mut r, running.clone(), 0);
+    let mut y = 1.0;
+    while y < 160.0 {
+        let mut x = 1.0;
+        while x < 160.0 {
+            r.tap(x, y);
+            let sent = r.sent();
+            assert!(
+                !sent.contains(&Request::Abort) && !sent.contains(&Request::EddyEnd),
+                "a tap at ({x}, {y}) sent {sent:?}"
+            );
+            calib_at(&mut r, running.clone(), 0);
+            x += 5.0;
+        }
+        y += 5.0;
+    }
 }
 
 /// A slip, then the tap aimed: a tap that lands on Cancel when it was
@@ -1279,7 +1364,7 @@ macro_sizes! {
     macro_240x320: 240 x 320, false;
     macro_320x480: 320 x 480, false;
     macro_1920x360: 1920 x 360, false;
-    macro_160x160: 160 x 160, false;
+    macro_600x1024: 600 x 1024, false;
     home_macro_800x480: 800 x 480, true;
     home_macro_1024x600: 1024 x 600, true;
     home_macro_640x400: 640 x 400, true;
@@ -1389,5 +1474,5 @@ abort_sizes! {
     abort_place_240x320: 240 x 320;
     abort_place_320x480: 320 x 480;
     abort_place_1920x360: 1920 x 360;
-    abort_place_160x160: 160 x 160;
+    abort_place_600x1024: 600 x 1024;
 }

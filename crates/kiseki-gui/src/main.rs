@@ -8,7 +8,8 @@
 //! ks-gui [--socket SOCK] [--fb DEVICE] [--touch DEVICE|auto|none]
 //!        [--touch-swap-xy] [--touch-invert-x] [--touch-invert-y]
 //!        [--backlight DIR|auto|none] [--theme graphite|paper]
-//!        [--settings FILE] [--check-settings]
+//!        [--rotate 0|90|180|270] [--performance full|normal|lite|auto]
+//!        [--settings FILE] [--check-settings [--size WxH]]
 //! ks-gui --preview ADDR [--size WxH] [--format rgb565|xrgb8888] ...
 //! ks-gui --fixture FILE ...
 //! ```
@@ -46,7 +47,6 @@ use kiseki_gui::session::{Requests, Session};
 use kiseki_gui::settings as st;
 use kiseki_gui::{evdev_in, fbdev, model, preview, session, start, touch};
 use kiseki_term::Message;
-use slint::ComponentHandle as _;
 
 /// The command line.
 #[derive(Debug, Parser)]
@@ -95,22 +95,35 @@ struct Args {
     /// browser; mouse presses are touches), e.g. 127.0.0.1:8090.
     #[arg(long, value_name = "ADDR")]
     preview: Option<String>,
-    /// The preview's size (the framebuffer's own size is used on a
-    /// display).
-    #[arg(long, value_name = "WxH", default_value = "800x480", value_parser = kiseki_gui::parse_size, requires = "preview")]
-    size: (u32, u32),
+    /// The preview's size (default 800x480); with --check-settings, the
+    /// display's to check the layout against (default: the
+    /// framebuffer's). The framebuffer's own size is used on a display.
+    #[arg(long, value_name = "WxH", value_parser = kiseki_gui::parse_size)]
+    size: Option<(u32, u32)>,
     /// The preview's pixel format (as a display of that format draws).
     #[arg(long, value_enum, default_value = "xrgb8888", requires = "preview")]
     format: FormatArg,
     /// The colour theme (default: the settings file's, else graphite).
     #[arg(long, value_enum)]
     theme: Option<Theme>,
+    /// Turn the picture clockwise on the display by 0, 90, 180 or 270
+    /// degrees; touches are turned with it (default: the settings
+    /// file's, else 0).
+    #[arg(long, value_name = "DEGREES", value_parser = parse_rotate)]
+    rotate: Option<kiseki_gui::rotate::Rotation>,
+    /// The performance level: full (a sheet slides in), normal, lite
+    /// (values once a second) or auto (normal, then lite if a full
+    /// redraw takes over 50 ms) (default: the settings file's, else
+    /// auto). The stop is the same at every level.
+    #[arg(long, value_name = "LEVEL", value_parser = parse_level)]
+    performance: Option<kiseki_gui::perf::Level>,
     /// The settings file (default $XDG_CONFIG_HOME/kiseki/gui.kdl, else
     /// ~/.config/kiseki/gui.kdl).
     #[arg(long, value_name = "FILE")]
     settings: Option<PathBuf>,
     /// Print the settings in force, where each comes from, and the
-    /// settings file's problems; exit 1 when it has any, else 0.
+    /// settings file's problems, with what does not fit the display
+    /// (--size, else the framebuffer's); exit 1 when there is any, else 0.
     #[arg(long)]
     check_settings: bool,
 }
@@ -126,6 +139,8 @@ impl Args {
             invert_x: self.touch_invert_x,
             invert_y: self.touch_invert_y,
             theme: self.theme,
+            rotate: self.rotate,
+            performance: self.performance,
         }
     }
 }
@@ -147,6 +162,21 @@ fn settings_path(args: &Args) -> (Option<PathBuf>, bool) {
             false,
         ),
     }
+}
+
+fn parse_rotate(s: &str) -> Result<kiseki_gui::rotate::Rotation, String> {
+    s.parse::<i64>()
+        .ok()
+        .and_then(kiseki_gui::rotate::Rotation::of_degrees)
+        .ok_or_else(|| format!("{s:?}: one of 0, 90, 180, 270"))
+}
+
+fn parse_level(s: &str) -> Result<kiseki_gui::perf::Level, String> {
+    kiseki_gui::perf::Level::WORDS
+        .iter()
+        .find(|(w, _)| *w == s)
+        .map(|(_, l)| *l)
+        .ok_or_else(|| format!("{s:?}: one of full, normal, lite, auto"))
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -181,6 +211,12 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(code);
         }
     };
+    if args.size.is_some() && args.preview.is_none() && !args.check_settings {
+        return usage(Message::error(
+            "--size is for --preview or --check-settings (a display's size is its framebuffer's)",
+        ));
+    }
+    let preview_size = args.size.unwrap_or((800, 480));
     let (spath, named) = settings_path(&args);
     let (file, diags) = match &spath {
         Some(p) => st::load(p, named),
@@ -207,7 +243,42 @@ fn main() -> std::process::ExitCode {
         for d in &diags {
             let _ = writeln!(out, "problem: {}", st::line(d));
         }
-        return if diags.is_empty() {
+        // What does not fit this display: the size given, else the
+        // framebuffer's (read from sysfs, the device is not opened).
+        let size = args.size.map(|s| (s, "--size")).or_else(|| {
+            start::framebuffer_size(
+                &set.display.device,
+                std::path::Path::new("/sys/class/graphics"),
+            )
+            .map(|s| (s, "the framebuffer"))
+        });
+        let fit = match size {
+            Some(((w, h), from)) => {
+                let (tw, th) = set.display.rotate.turn_size((w, h));
+                let _ = writeln!(
+                    out,
+                    "{:<19} {:<40} {from}",
+                    "display size",
+                    format!(
+                        "{w}x{h}, drawn {tw}x{th} ({})",
+                        kiseki_gui::layout::class(tw, th).word()
+                    )
+                );
+                start::fit_problems(&set, (w, h))
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "{:<19} {:<40} not known (give --size WxH to check the layout)",
+                    "display size", "-"
+                );
+                vec![]
+            }
+        };
+        for p in &fit {
+            let _ = writeln!(out, "problem: {p}");
+        }
+        return if diags.is_empty() && fit.is_empty() {
             std::process::ExitCode::SUCCESS
         } else {
             std::process::ExitCode::FAILURE
@@ -243,7 +314,7 @@ fn main() -> std::process::ExitCode {
                 FormatArg::Rgb565 => PixelFormat::Rgb565,
                 FormatArg::Xrgb8888 => PixelFormat::Xrgb8888,
             };
-            let (b, s) = preview::Preview::new(args.size.0, args.size.1, format);
+            let (b, s) = preview::Preview::new(preview_size.0, preview_size.1, format);
             (Box::new(b), Some(s))
         }
         None => {
@@ -275,6 +346,7 @@ fn main() -> std::process::ExitCode {
         }
     };
     let preview = args.preview.is_some();
+    let set_rotate = set.display.rotate;
     // The backlight and the touch device: nothing here keeps ks-gui from
     // starting (without a backlight it can write, the screen is not
     // dimmed and every touch acts).
@@ -329,6 +401,7 @@ fn main() -> std::process::ExitCode {
         touches,
         inbox,
         dimmed,
+        slow,
         ..
     } = running;
 
@@ -337,7 +410,8 @@ fn main() -> std::process::ExitCode {
             gui.message(UiMsg::Session(SessionUi::Link(Link::Up {
                 printer: model::printer_name(d),
             })));
-            model::apply(d, &gui.app().global::<kiseki_gui::ui::Printer>());
+            // As the session hands it over (the halt banner too).
+            gui.message(UiMsg::Session(SessionUi::State(Box::new(d.clone()))));
         }
         None => {
             let s = Session::new(
@@ -347,7 +421,8 @@ fn main() -> std::process::ExitCode {
                 Some(touches.clone()),
                 requests,
                 dimmed,
-            );
+            )
+            .with_slow(slow);
             if let Err(e) = clock.spawn_daemon("ks-gui-session", move || s.run()) {
                 return fail(Message::error(format!("session thread: {e}")));
             }
@@ -355,7 +430,13 @@ fn main() -> std::process::ExitCode {
     }
 
     if let (Some(s), Some(addr)) = (server, &args.preview) {
-        match s.serve(addr, touches.clone() as Arc<dyn TouchIn>) {
+        // Clicks land on the turned picture: turned back for the screens.
+        let input: Arc<dyn TouchIn> = Arc::new(kiseki_gui::rotate::TurnedTouch {
+            inner: touches.clone() as Arc<dyn TouchIn>,
+            rot: set_rotate,
+            display: preview_size,
+        });
+        match s.serve(addr, input) {
             Ok(at) => {
                 let _ = writeln!(kiseki_term::stderr(), "ks-gui: preview on http://{at}/");
             }

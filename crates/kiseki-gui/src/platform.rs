@@ -11,6 +11,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kiseki_time::{Clock, Monitor};
@@ -22,6 +23,7 @@ use crate::backend::Backend;
 use crate::frame::{Frame, Rect};
 use crate::msg::{SessionUi, UiMsg};
 use crate::palette::{self, Theme};
+use crate::perf::{Auto, Level};
 use crate::ui;
 
 /// A touch (or a mouse button in the preview), in display pixels.
@@ -290,6 +292,9 @@ pub struct Stats {
     pub frames: u64,
     /// Pixels drawn, summed over the frames.
     pub pixels: u64,
+    /// The last frame's time: drawing it, turning it and handing it to
+    /// the display (what `auto` judges).
+    pub last_frame: Duration,
 }
 
 /// One drawn frame: what changed.
@@ -326,6 +331,8 @@ pub struct Gui {
     clock: Clock,
     stats: Stats,
     shell: Option<Box<dyn Shell>>,
+    perf: Auto,
+    slow: Option<Arc<AtomicBool>>,
 }
 
 impl Gui {
@@ -356,7 +363,40 @@ impl Gui {
             clock,
             stats: Stats::default(),
             shell: None,
+            perf: Auto::new(Level::Normal),
+            slow: None,
         })
+    }
+
+    /// Run at the performance level `level` (proposal section 6.4,
+    /// [`crate::perf`]); `slow` is set while values should come at most
+    /// once a second (the session reads it). `auto` times the frames
+    /// drawn from now on.
+    pub fn set_performance(&mut self, level: Level, slow: Arc<AtomicBool>) {
+        self.perf = Auto::new(level);
+        self.slow = Some(slow);
+        self.apply_level(self.perf.level());
+    }
+
+    /// The performance level in force.
+    pub fn performance(&self) -> Level {
+        self.perf.level()
+    }
+
+    /// A frame of `pixels` drawn in `took`, as the loop counts it for
+    /// `auto` (the tests give made-up times; the loop gives its own).
+    pub fn frame_timed(&mut self, pixels: u64, took: Duration) {
+        let total = u64::from(self.frame.width()) * u64::from(self.frame.height());
+        if let Some(l) = self.perf.frame(pixels, total, took) {
+            self.apply_level(l);
+        }
+    }
+
+    fn apply_level(&self, l: Level) {
+        self.app.global::<ui::Perf>().set_slide(l.slides());
+        if let Some(s) = &self.slow {
+            s.store(l.slow_values(), Ordering::SeqCst);
+        }
     }
 
     /// The shell the messages go to.
@@ -427,18 +467,24 @@ impl Gui {
         slint::platform::update_timers_and_animations();
         let mut rects = None;
         let frame = &mut self.frame;
+        let t0 = self.clock.now();
         self.window
             .draw_if_needed(|r| rects = Some(frame.render(r)));
         let Some(rects) = rects else {
             return Ok(None);
         };
+        // The whole frame: drawing, the rotation's copy and the write to
+        // the display (on an SPI panel the write is the slow part).
         self.backend.present(&self.frame, &rects)?;
+        let took = self.clock.elapsed(t0);
+        self.stats.last_frame = took;
         if let Some(s) = &mut self.shell {
             s.drawn(&self.app);
         }
         let d = Drawn { rects };
         self.stats.frames += 1;
         self.stats.pixels += d.pixels();
+        self.frame_timed(d.pixels(), took);
         Ok(Some(d))
     }
 

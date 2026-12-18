@@ -740,6 +740,9 @@ comment.
   speed.
 - One expression language for config conditions and macros.
 - EtherCAT: a different abstraction (actuator level), intent undecided.
+- How the release package offers the source of the GPL-3.0 `ks-gui`
+  binary: its `NOTICE` points to the repository at the `RELEASE`
+  commit, which holds only while those commits stay public (K-1137).
 
 Related backlog in Lific: axes that drop on
 release (K-140), driver-only reset detection (K-79), precise-interrupt

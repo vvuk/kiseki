@@ -15,7 +15,9 @@ therefore distributed under GPL-3.0. No other Kiseki crate depends on
 this one or on Slint, so every other binary keeps the MPL-2.0 alone.
 
 The font is Inter (`fonts/`), under the SIL Open Font License 1.1
-(`fonts/OFL.txt`). `fonts/prepare-fonts.py` makes the three files built
+(`fonts/OFL.txt`). `LICENSE-GPL-3.0` is the licence's text; the release
+package carries it, the font's licence, the third-party notices of each
+program and a `NOTICE` (`scripts/build-release-package.sh`). `fonts/prepare-fonts.py` makes the three files built
 into the binary from the Inter 4.1 release: the Regular, Medium and
 SemiBold weights, with the tabular figures as the default digits and
 only the characters the screens show.
@@ -26,10 +28,12 @@ only the characters the screens show.
 ks-gui                                       # the daemon on its socket, on /dev/fb0
 ks-gui --socket SOCK --fb /dev/fb1 --touch /dev/input/event2 --backlight /sys/class/backlight/NAME
 ks-gui --touch-swap-xy --touch-invert-x      # a panel turned against the display
+ks-gui --rotate 90                           # the picture turned clockwise; touches with it
+ks-gui --performance lite                    # full, normal, lite or auto (the default)
 ks-gui --preview 127.0.0.1:8090 [--size 320x240] [--format rgb565]
 ks-gui --fixture FILE [--preview ...]        # a state document instead of the daemon
 ks-gui --settings FILE                       # another settings file
-ks-gui --check-settings                      # the settings in force and the file's problems
+ks-gui --check-settings [--size 480x272]     # the settings in force, the file's problems, what does not fit
 ```
 
 It connects to `ks-printer` on its Unix socket (`$XDG_RUNTIME_DIR/kiseki.sock`
@@ -49,6 +53,22 @@ this user cannot write, there is no dimming (a warning says why), and
 `ks-gui` still starts. `--fixture` draws a state document (such as
 `crates/kiseki-tui/tests/fixtures/printing.json`) instead of following
 the daemon; the stop stays live on the socket, and a warning says so.
+
+The layout follows the display's size after rotation: under 220 px on
+both sides a status display (glance) with the stop along the whole
+bottom edge (from 120 x 120; what does not fit is left out in a fixed
+order, `layout::GLANCE_ORDER`; smaller, the stop and one line); at least
+three times as wide as high (and 300 high) the strip, with the stop over
+the full height at the right; at least 960 x
+540 the large layout (Home in three columns); at least 640 x 400 the
+medium; anything else the small. `--rotate` turns the picture by a
+quarter turn or two (the back end turns each frame; touches are turned
+back after `--touch-swap-xy` and the inverts, which describe the panel
+against the display). `--performance full` slides the number pad in;
+`lite` takes the daemon's values once a second; `auto` starts `normal`
+and steps down to `lite` when three of the last five full redraws took
+over 50 ms each (the whole frame, the write included). With `rail
+"none"` every screen but Home has a Home button in the top bar.
 
 With `--preview` it serves the screen on a loopback address: open the
 address in a browser, and mouse presses on the picture are touches (sent
@@ -105,8 +125,10 @@ command is shown without one. Apply sets exactly the result shown.
 The settings file `$XDG_CONFIG_HOME/kiseki/gui.kdl` (or `--settings
 FILE`) sets the display and touch devices and axes, the backlight's
 brightness and dim and off times, the theme and accent, the screens on
-the rail, macro buttons on Home, the presets and steps, the bed heater
-and which actions ask; the commented example
+the rail, the rotation, the performance level, a `layout` block per
+display (the rail's place, Home's and Heat's panels in a grid), macro
+buttons on Home, the presets and steps, the bed heater and which
+actions ask; the commented example
 `docs/user/examples/gui.kdl` lists every key at its default. A bad key
 is a warning (on stderr and on More's `This display`), its default is
 used, and `ks-gui` still starts, with its stop: a device the file names
@@ -123,7 +145,7 @@ answered; with it off the first touch only wakes it (proposal sections
 
 | path | contents |
 |---|---|
-| `ui/` | the screens in Slint's language: `palette.slint` (colours), `components.slint` (our own components), `model.slint` (what the screens show), `home.slint`, `heat.slint`, `move.slint`, `pad.slint` (the number pad), `lists.slint` (a scrolled list), `files.slint`, `more.slint`, `calibrate.slint`, `app.slint` (the window and its shells) |
+| `ui/` | the screens in Slint's language: `palette.slint` (colours), `components.slint` (our own components), `model.slint` (what the screens show), `home.slint`, `heat.slint`, `move.slint`, `pad.slint` (the number pad), `lists.slint` (a scrolled list), `files.slint`, `more.slint`, `calibrate.slint`, `glance.slint` (the glance layout), `app.slint` (the window and its shells) |
 | `src/platform.rs` | the Slint platform: one software-rendered window, time from `kiseki-time`, the loop |
 | `src/frame.rs` | the frame in RGB565 or XRGB8888 |
 | `src/backend.rs`, `src/fbdev.rs`, `src/preview.rs` | the back ends: memory (tests), framebuffer, preview |
@@ -136,6 +158,9 @@ answered; with it off the first touch only wakes it (proposal sections
 | `src/palette.rs` | the web theme's palettes, Graphite and Paper, and its accents |
 | `src/scroll.rs` | a list's scrolling and what is a tap, pure |
 | `src/settings.rs` | the settings file `gui.kdl`, read and checked |
+| `src/layout.rs` | the size classes, the stop's place, the `layout` block resolved for a display, pure |
+| `src/rotate.rs` | rotation: the picture turned onto the display's frame, touches turned back |
+| `src/perf.rs` | the performance levels and `auto`'s step down, pure |
 | `src/start.rs` | starting from the settings: the devices (the file's falling back to the defaults), the screens, the touch thread and reader |
 | `src/pad.rs`, `src/ask.rs` | the number pad's entry and limits, the questions' timing, pure |
 | `src/controls.rs` | why each control is disabled, from the state |
@@ -151,4 +176,7 @@ answered; with it off the first touch only wakes it (proposal sections
 | `tests/settings.rs` | the settings file: every key, bad values, the stop refused, the bounded read, fuzzing |
 | `tests/calibrate.rs`, `tests/common/cal.rs` | Calibrate against fixtures: golden images, every start asked, the 500 ms after a page or step, the eddy steps, a calibration from elsewhere, the reasons, withdrawals, redraw sizes |
 | `tests/e2e.rs` | end to end against a simulated daemon (the Ender 3; the Trident for Level Z, a CoreXY with an accelerometer for the input shaper), in virtual time |
-| `examples/measure.rs` | frame times |
+| `tests/rotate.rs` | each size class at each rotation: the red sent to the display is the touch hit area, for every combination of the touch flags |
+| `tests/layout.rs` | random layout blocks never move or cover the stop; the screens and `src/layout.rs` agree on the stop at every size |
+| `tests/perf.rs` | the performance levels through the loop, `auto` with injected frame times, no idle wake-ups |
+| `examples/measure.rs` | frame times, and the cost of turning a frame |

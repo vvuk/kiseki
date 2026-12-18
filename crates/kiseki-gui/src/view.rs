@@ -17,7 +17,9 @@
 //!    device is back);
 //! 4. a request the daemon refused (amber, closable);
 //! 5. the stop's own connection down while the session is up (amber);
-//! 6. the session's connection lost (amber).
+//! 6. the session's connection lost (amber);
+//! 7. the settings file's problems, from the start (amber, closable; the
+//!    whole list is on This display and in the log).
 //!
 //! The guard next to the stop (from the touch thread) disables Recover
 //! and the line's close button while it is on, and every button that
@@ -60,6 +62,7 @@ use slint::{ComponentHandle as _, Model as _, ModelRc, SharedString, VecModel};
 use crate::ask::{ASK_FOR, Asks, IGNORE, Topic};
 use crate::controls::{self, Why};
 use crate::defaults::Choices;
+use crate::layout;
 use crate::model;
 use crate::msg::{Axis, Extra, Homing, Link, Request, SessionUi, Slot, StopUi, UiMsg};
 use crate::pad::{self, Entry, Limit};
@@ -91,6 +94,8 @@ struct Lines {
     no_touch: bool,
     /// The touch thread ended.
     ended: bool,
+    /// The settings file's problems: (text, detail), until closed.
+    settings: Option<(String, String)>,
 }
 
 /// What a number pad sets.
@@ -190,6 +195,10 @@ struct St {
     resonance: Option<kiseki_api::ResonanceLastResult>,
     /// The last heater model fit run from here.
     fit: Option<kiseki_api::HeaterCalibrateResult>,
+    /// Home is a grid of panels (its live tune is on no sheet).
+    home_grid: bool,
+    /// Heat has a place for a heater's pad.
+    heat_target: bool,
 }
 
 /// The number of events shown.
@@ -1039,7 +1048,9 @@ impl St {
     fn ask_lists(&mut self, app: &ui::App, screen: i32, page: i32) {
         let medium = app.get_medium();
         let r = match (screen, page) {
-            (0, _) if medium && !self.choices.home_macros.is_empty() => Some(Request::ListMacros),
+            (0, _) if (medium || self.home_grid) && !self.choices.home_macros.is_empty() => {
+                Some(Request::ListMacros)
+            }
             (1, _) => Some(Request::ListFiles),
             (5, 1) => Some(Request::ListMacros),
             (5, 0) if medium => Some(Request::ListMacros),
@@ -1254,7 +1265,9 @@ impl St {
         // filament are always on screen, on no sheet: they do not wait.
         let on_sheet = match a {
             Act::Preheat(_) => true,
-            Act::Tune(..) | Act::ZAdjust(_) | Act::Jog(3, ..) => !app.get_medium(),
+            // Home's grid holds the medium live tune panel, on no sheet.
+            Act::Tune(..) | Act::ZAdjust(_) => !app.get_medium() && !self.home_grid,
+            Act::Jog(3, ..) => !app.get_medium(),
             _ => false,
         };
         if on_sheet && !self.settled(self.sheet_at) {
@@ -1722,6 +1735,8 @@ impl View {
             cal_gen: Rc::default(),
             resonance: None,
             fit: None,
+            home_grid: false,
+            heat_target: true,
         }));
         let q: Backlog = Rc::default();
         let a = app.global::<ui::Actions>();
@@ -1745,7 +1760,8 @@ impl View {
 
         let p = app.global::<ui::Pad>();
         p.on_open_heater(on(app, &st, &q, |s, app, st, h: SharedString| {
-            let sheet = !app.get_medium();
+            // A heater's pad is a sheet unless Heat has a place for it.
+            let sheet = !(app.get_medium() && s.heat_target);
             s.open_pad(app, st, PadFor::Heater(h.to_string()), sheet);
         }));
         p.on_open_tune(on(app, &st, &q, |s, app, st, k| {
@@ -1786,8 +1802,10 @@ impl View {
             .on_close(on0(app, &st, &q, |s, app, _| {
                 if s.lines.stop.is_some() {
                     s.lines.stop = None;
-                } else {
+                } else if s.lines.refused.is_some() {
                     s.lines.refused = None;
+                } else {
+                    s.lines.settings = None;
                 }
                 s.show_lines(app);
             }));
@@ -1815,6 +1833,19 @@ impl View {
         c.on_opened(on0(app, &st, &q, |s, app, _| s.cal_opened(app)));
         model::waiting(&app.global::<ui::Printer>(), None);
         if let Ok(mut s) = st.try_borrow_mut() {
+            // The arrangement for this display's size (the picture's,
+            // after rotation): the built-in one, or a `layout` block's;
+            // what of a block cannot apply is a problem on This display.
+            let size = app.window().size();
+            let (arr, lp) = layout::resolve(
+                &s.choices.layouts,
+                (size.width, size.height),
+                s.choices.home_macros.len(),
+            );
+            s.problems.extend(lp.iter().map(crate::settings::line));
+            arrange(app, &arr);
+            s.home_grid = arr.home.is_some();
+            s.heat_target = arr.heat_has_target();
             let n = s.problems.len();
             let slop = s.choices.drag_px;
             for sc in &mut s.scrolls {
@@ -1831,6 +1862,20 @@ impl View {
                 }
                 .into(),
             );
+            // Said from the start on every layout (the glance and a
+            // layout without a rail have no This display), until closed.
+            if let Some(first) = s.problems.first() {
+                s.lines.settings = Some((
+                    match n {
+                        1 => "The settings file has a problem; its default is used.".to_string(),
+                        n => {
+                            format!("The settings file has {n} problems; their defaults are used.")
+                        }
+                    },
+                    first.clone(),
+                ));
+                s.show_lines(app);
+            }
             let p = app.global::<ui::Printer>();
             app.global::<ui::Lists>().set_home_ready(true);
             s.show_notes(app);
@@ -2132,9 +2177,31 @@ fn show_lines(app: &ui::App, l: &Lines) {
             why.clone(),
             false,
         )
+    } else if let Some((t, d)) = &l.settings {
+        (ui::NoticeKind::Warn, t.clone(), d.clone(), true)
     } else {
         (ui::NoticeKind::None, String::new(), String::new(), false)
     };
+    // The glance layout's row: a short form of each warning (the red
+    // lines take its whole place, in full).
+    let short = if l.no_touch && !l.ended && l.stop.is_none() {
+        "No touch input".to_string()
+    } else if kind == ui::NoticeKind::Warn && l.refused.is_some() {
+        text.clone()
+    } else if kind == ui::NoticeKind::Warn
+        && l.settings.is_some()
+        && !(up && l.line_down.is_some())
+        && !matches!(l.link, Some(Link::Lost { .. }))
+    {
+        "Settings: problems".to_string()
+    } else if kind == ui::NoticeKind::Warn && up && l.line_down.is_some() {
+        "Stop: no connection".to_string()
+    } else if kind == ui::NoticeKind::Warn {
+        "No connection; retrying".to_string()
+    } else {
+        text.clone()
+    };
+    n.set_short(short.into());
     n.set_kind(kind);
     n.set_text(text.into());
     n.set_detail(detail.into());
@@ -2158,6 +2225,56 @@ impl Shell for View {
         }
         catch_up(app, &self.st, &self.backlog);
     }
+}
+
+/// Hand the arrangement to the screens (`Arrange`).
+pub fn arrange(app: &ui::App, a: &layout::Arrangement) {
+    let g = app.global::<ui::Arrange>();
+    g.set_rail(a.rail.index());
+    let cells = |grid: &layout::Grid| {
+        ModelRc::new(VecModel::from(
+            grid.cells
+                .iter()
+                .map(|c| ui::Cell {
+                    panel: c.panel.index(),
+                    col: c.col as i32,
+                    row: c.row as i32,
+                    rows: c.rows as i32,
+                    w: 0.0,
+                    h: 0.0,
+                })
+                .collect::<Vec<_>>(),
+        ))
+    };
+    match &a.home {
+        Some(h) => {
+            g.set_home(cells(h));
+            g.set_home_cols(h.columns as i32);
+            g.set_home_rows(h.rows as i32);
+            g.set_home_grid(true);
+        }
+        None => g.set_home_grid(false),
+    }
+    match &a.home_lined {
+        Some(h) => {
+            g.set_home_lined(cells(h));
+            g.set_home_lined_cols(h.columns as i32);
+            g.set_home_lined_rows(h.rows as i32);
+            g.set_home_lined_grid(true);
+        }
+        None => g.set_home_lined_grid(false),
+    }
+    match &a.heat {
+        Some(h) => {
+            g.set_heat(cells(h));
+            g.set_heat_cols(h.columns as i32);
+            g.set_heat_rows(h.rows as i32);
+            g.set_heat_grid(true);
+        }
+        None => g.set_heat_grid(false),
+    }
+    g.set_heat_lined_grid(a.heat_lined);
+    g.set_heat_target(a.heat_has_target());
 }
 
 #[cfg(test)]

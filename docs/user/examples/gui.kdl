@@ -6,7 +6,8 @@
 // still applies. A device named here that does not open is reported too,
 // and the default is used: nothing here keeps ks-gui, or its stop, from
 // starting. The file is read once, at start. Flags (--fb, --backlight, --touch, --touch-swap-xy,
-// --touch-invert-x, --touch-invert-y, --theme) beat the file.
+// --touch-invert-x, --touch-invert-y, --theme, --rotate, --performance)
+// beat the file.
 //
 // The emergency stop cannot be changed here: it always takes two taps,
 // stays armed for 3 s, and keeps its place and size on every screen. A key
@@ -28,6 +29,10 @@ display {
                                // also while busy (the first touch then only
                                // wakes it: the stop takes a third tap);
                                // `off #false`: never off
+    rotate 0                   // turn the picture clockwise by 0, 90, 180
+                               // or 270 degrees; touches turn with it (the
+                               // touch flags below stay as the panel sits
+                               // on the display)
 }
 
 touch {
@@ -49,7 +54,8 @@ theme "graphite" accent="blue"
 screens "home" "files" "move" "heat" "calibrate" "more"
 
 // Up to 4 macro buttons on Home while idle, on displays of the medium
-// size (from about 640 x 400; the small layouts have no room for them):
+// size and larger (from 640 x 400, and the strip; the small layouts have
+// no room for them):
 // the macro's name (letters,
 // digits, `_`; upper-cased), the button's label (at most 24 characters;
 // default: the name) and whether it asks first (ask=#true; default: as
@@ -86,3 +92,38 @@ tune-steps z=0.01 speed=5 flow=1 fan=10
 // while the printer is halted (it may clear the halt). Macros run at one
 // tap unless macros=#true.
 confirm cancel=#true delete=#true all-off=#true print=#true reconnect=#true reload=#true macros=#false
+
+// "full" (the number pad slides in), "normal", "lite" (the printer's
+// values at most once a second) or "auto" (normal, then lite for good if
+// three of the last five full redraws took over 50 ms). No level
+// changes the stop.
+performance "auto"
+
+// The panels of Home and Heat for one display, named by its size class
+// ("small", "medium", "large", "strip") or its size in pixels after the
+// rotation ("480x272"; this wins over the class). None by default: each
+// size has its own arrangement. Home's panels: "job", "heaters",
+// "live-tune", "machine", "tune-or-machine"; Heat's: "heaters", "target".
+// columns: 1 to 4; tall=#true also takes the cell below. A panel that
+// does not fit its cell is left out, and said so (`ks-gui
+// --check-settings --size WxH` shows it). rail: "left", "bottom" or
+// "none" (a Home button in the top bar instead).
+// layout "480x272" {
+//     rail "left"
+//     home columns=2 {
+//         panel "job"
+//         panel "heaters"
+//         panel "live-tune"
+//     }
+// }
+// layout "1024x600" {
+//     home columns=2 {
+//         panel "job" tall=#true
+//         panel "heaters"
+//         panel "tune-or-machine"
+//     }
+//     heat columns=2 {
+//         panel "heaters"
+//         panel "target"
+//     }
+// }

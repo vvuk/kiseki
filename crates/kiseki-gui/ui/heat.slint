@@ -7,7 +7,7 @@
 
 import { Palette } from "palette.slint";
 import { Button, ButtonKind, Caption, Divider, HeaterRow, Look, Panel, QuestionRow, WhyLine } from "components.slint";
-import { Ask, Busy, Pad, Printer, Why } from "model.slint";
+import { Arrange, Ask, Busy, Cell, Pad, Printer, Why } from "model.slint";
 import { PadPanel } from "pad.slint";
 
 // The heaters and sensors, a heater's row pressable.
@@ -133,5 +133,87 @@ export component HeatSmall inherits VerticalLayout {
     }
     AllOff {
         small: true;
+    }
+}
+
+// The heaters and All heaters off, in a panel.
+component HeatListPanel inherits Panel {
+    // The small layout's rows (a grid's cell below the full form's least
+    // size: HeatGrid decides).
+    in property <bool> compact;
+    least-w: lay.min-width;
+    least-h: lay.min-height;
+    lay := VerticalLayout {
+        padding: root.compact ? 6px : 8px;
+        spacing: root.compact ? 4px : 6px;
+        HeaterList {
+            small: root.compact;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+        }
+        AllOff {
+            small: root.compact;
+        }
+    }
+}
+
+// The target column: a heater's pad, or what to do.
+component TargetPanel inherits Rectangle {
+    if Pad.open && Pad.heater != "": PadPanel {
+        width: root.width;
+        height: root.height;
+    }
+    if !(Pad.open && Pad.heater != ""): Panel {
+        width: root.width;
+        height: root.height;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 6px;
+            alignment: start;
+            Caption {
+                text: "TARGET";
+            }
+            Text {
+                text: "Tap a heater to set its target.";
+                color: Palette.text-2;
+                font-size: 15px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Heat arranged as a grid of panels (a `layout` block). Without a
+// target panel a heater's pad replaces the whole grid.
+export component HeatGrid inherits Rectangle {
+    property <int> cols: max(1, Arrange.heat-cols);
+    property <int> rows: max(1, Arrange.heat-rows);
+    property <length> cw: (self.width - 16px - 8px * (self.cols - 1)) / self.cols;
+    property <length> ch: (self.height - 16px - 8px * (self.rows - 1)) / self.rows;
+    property <bool> sheet: Pad.open && Pad.heater != "" && !Arrange.heat-target;
+    if root.sheet: PadPanel {
+        x: 8px;
+        y: 8px;
+        width: root.width - 16px;
+        height: root.height - 16px;
+    }
+    if !root.sheet: Rectangle {
+        for c in Arrange.heat: Rectangle {
+            x: 8px + c.col * (root.cw + 8px);
+            y: 8px + c.row * (root.ch + 8px);
+            width: c.w > 0 ? c.w : root.cw;
+            height: c.h > 0 ? c.h : root.ch * c.rows + 8px * (c.rows - 1);
+            // Compact below the full form's least size (tests/minima.rs).
+            if c.panel == 10: HeatListPanel {
+                width: parent.width;
+                height: parent.height;
+                compact: parent.width < 329px || parent.height < 229px;
+            }
+            if c.panel == 11: TargetPanel {
+                width: parent.width;
+                height: parent.height;
+            }
+        }
     }
 }

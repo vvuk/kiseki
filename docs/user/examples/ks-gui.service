@@ -1,0 +1,64 @@
+# Example systemd system unit for ks-gui on a framebuffer display
+# (docs/user/17-touchscreen-interface.md).
+#
+# UNTRIED ON HARDWARE: the console handling and the screen clearing
+# below have not run on a display yet.
+#
+# A system unit, not a user unit like kiseki.service: taking the text
+# console off the display writes to sysfs, which needs root. Only the
+# lines marked `+` run as root; ks-gui itself runs as User=, the user
+# that runs ks-printer. Replace USER with that user's name and UID with
+# its number (`id -u USER`), adjust the path of ks-gui (scripts/install.sh
+# puts it in ~/kiseki/bin), then as root:
+#   cp ks-gui.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now ks-gui
+#
+# The socket: a system unit has no XDG_RUNTIME_DIR, so ks-gui cannot find
+# the daemon's socket by itself. When ks-printer runs as a user unit
+# (kiseki.service, as the installer sets it up), its socket is
+# /run/user/UID/kiseki.sock, which exists while the user's manager runs:
+# `loginctl enable-linger USER` starts it at boot. A daemon started with
+# its own --socket needs the same path here. ks-gui waits for the daemon
+# and reconnects by itself, so the order of the two units does not
+# matter, and a user unit cannot be ordered against from here anyway.
+#
+# Devices: ks-gui writes /dev/fbN and reads /dev/input/eventN.
+# SupplementaryGroups= gives the process the `video` and `input` groups
+# that own them on most distributions, whether or not USER is a member.
+# The backlight (/sys/class/backlight/*/brightness) is writable by root
+# only on many systems; without a udev rule that gives the `video` group
+# write access ks-gui cannot dim the screen (or pass --backlight none).
+#
+# The settings file is $HOME/.config/kiseki/gui.kdl of USER (User= sets
+# HOME), or --settings FILE.
+[Unit]
+Description=Kiseki touchscreen interface (ks-gui)
+After=systemd-user-sessions.service
+
+[Service]
+Type=simple
+User=USER
+SupplementaryGroups=video input
+# The framebuffer, as fbN: the console handling and the clearing below use
+# it too.
+Environment=KS_GUI_FB=fb0
+# Take the text console off every framebuffer (write 0 to the `bind` of
+# the console whose name says "frame buffer device") and stop the
+# cursor blinking, so console text and the cursor do not draw over the
+# interface. As root (`+`); `-`: a failure here does not stop ks-gui.
+# The kernel command line is the other way (fbcon=map:, or
+# vt.global_cursor_default=0 for the cursor).
+ExecStartPre=-+/bin/sh -c 'for c in /sys/class/vtconsole/vtcon*; do grep -q "frame buffer device" "$$c/name" && echo 0 >"$$c/bind"; done; echo 0 >/sys/class/graphics/fbcon/cursor_blink'
+ExecStart=/home/USER/kiseki/bin/ks-gui --socket /run/user/UID/kiseki.sock --fb /dev/${KS_GUI_FB}
+# When ks-gui ends (stopped or crashed), its last frame would stay on the
+# screen: clear the framebuffer to black (dd stops at the end of the
+# device with an error, which is expected), then give the console the
+# display back.
+ExecStopPost=-+/bin/sh -c 'dd if=/dev/zero of=/dev/${KS_GUI_FB} bs=65536 2>/dev/null; for c in /sys/class/vtconsole/vtcon*; do grep -q "frame buffer device" "$$c/name" && echo 1 >"$$c/bind"; done; echo 1 >/sys/class/graphics/fbcon/cursor_blink; true'
+# The printer does not depend on the display: a crash only blanks the
+# screen until the restart.
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

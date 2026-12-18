@@ -14,16 +14,17 @@ import "../fonts/Inter-SemiBold.ttf";
 
 import { Ink, Palette } from "palette.slint";
 import { Button, ButtonKind, Caption, Fit, HeaterChip, Said, IconKind, Look, Panel, RailItem, StatePill, StopButton, Tone, HeaterRole } from "components.slint";
-import { Actions, Ask, Busy, Calib, Chosen, Fact, Halt, HeaterView, Leave, LinkState, Lists, MacroButton, MeshCell, More, Notice, NoticeKind, Pad, PresetView, Printer, RowView, Session, Sheet, Stop, Why } from "model.slint";
+import { Actions, Arrange, Ask, Busy, Calib, Cell, Chosen, Fact, Halt, HeaterView, Leave, LinkState, Lists, MacroButton, MeshCell, More, Notice, NoticeKind, Pad, Perf, PresetView, Printer, RowView, Session, Sheet, Stop, Why } from "model.slint";
 import { FilesMedium, FilesSmall } from "files.slint";
 import { MoreMedium, MoreSmall } from "more.slint";
-import { HomeMedium, HomeSmall } from "home.slint";
-import { HeatMedium, HeatSmall } from "heat.slint";
+import { HomeGrid, HomeLarge, HomeMedium, HomeSmall } from "home.slint";
+import { HeatGrid, HeatMedium, HeatSmall } from "heat.slint";
+import { GlanceBare, GlanceShell } from "glance.slint";
 import { MoveMedium, MoveSmall } from "move.slint";
 import { CalibrateMedium, CalibrateSmall } from "calibrate.slint";
 import { PadSheet } from "pad.slint";
 
-export { Palette, Ink, Printer, HeaterView, Fact, Tone, HeaterRole, Session, LinkState, Actions, Halt, Notice, NoticeKind, Stop, Why, Busy, Pad, PresetView, Ask, Sheet, Lists, RowView, Chosen, More, MacroButton, Fit, Calib, MeshCell }
+export { Arrange, Cell, Perf, Palette, Ink, Printer, HeaterView, Fact, Tone, HeaterRole, Session, LinkState, Actions, Halt, Notice, NoticeKind, Stop, Why, Busy, Pad, PresetView, Ask, Sheet, Lists, RowView, Chosen, More, MacroButton, Fit, Calib, MeshCell }
 
 // A screen's rail entry: its icon and label.
 global Rail {
@@ -218,6 +219,7 @@ component HaltQuestion inherits Rectangle {
 component Screens inherits Rectangle {
     in-out property <int> screen;
     in property <bool> small;
+    in property <bool> large;
     in property <length> room;
     // The small shell in portrait (the screens' own box is wider than
     // tall there too).
@@ -228,13 +230,30 @@ component Screens inherits Rectangle {
     min-height: 0px;
     preferred-width: 0px;
     preferred-height: 0px;
-    if root.screen == 0 && !root.small: HomeMedium {
+    // Home's grid: for the whole content area, or while a line or the
+    // halt banner shows, for what they leave (else the built-in Home).
+    property <bool> lined: Notice.kind != NoticeKind.none || Halt.shown;
+    property <bool> home-grid: Arrange.home-grid && (!root.lined || Arrange.home-lined-grid);
+    property <bool> heat-grid: Arrange.heat-grid && (!root.lined || Arrange.heat-lined-grid);
+    if root.screen == 0 && root.home-grid: HomeGrid {
+        width: root.width;
+        height: root.height;
+        lined: root.lined;
+        screen <=> root.screen;
+    }
+    if root.screen == 0 && !root.home-grid && root.large: HomeLarge {
         width: root.width;
         height: root.height;
         room: root.room;
         screen <=> root.screen;
     }
-    if root.screen == 0 && root.small: HomeSmall {
+    if root.screen == 0 && !root.home-grid && !root.small && !root.large: HomeMedium {
+        width: root.width;
+        height: root.height;
+        room: root.room;
+        screen <=> root.screen;
+    }
+    if root.screen == 0 && !root.home-grid && root.small: HomeSmall {
         width: root.width;
         height: root.height;
         screen <=> root.screen;
@@ -258,12 +277,16 @@ component Screens inherits Rectangle {
         height: root.height;
         portrait: root.portrait;
     }
-    if root.screen == 3 && !root.small: HeatMedium {
+    if root.screen == 3 && root.heat-grid: HeatGrid {
+        width: root.width;
+        height: root.height;
+    }
+    if root.screen == 3 && !root.heat-grid && !root.small: HeatMedium {
         width: root.width;
         height: root.height;
         room: root.room;
     }
-    if root.screen == 3 && root.small: HeatSmall {
+    if root.screen == 3 && !root.heat-grid && root.small: HeatSmall {
         width: root.width;
         height: root.height;
     }
@@ -286,18 +309,85 @@ component Screens inherits Rectangle {
     }
 }
 
+// The six screens on a rail of icons with labels: down the left side
+// (`bottom: false`) or along the bottom.
+component LabelledRail inherits Rectangle {
+    in-out property <int> screen;
+    in property <bool> bottom;
+    background: Palette.surface;
+    if !root.bottom: VerticalLayout {
+        padding: 4px;
+        padding-right: 5px;
+        spacing: 2px;
+        for e in Printer.rail: RailItem {
+            icon: Rail.icon(e);
+            label: Rail.label(e);
+            active: root.screen == e;
+            clicked => {
+                root.screen = e;
+                Leave.all();
+            }
+        }
+    }
+    if root.bottom: HorizontalLayout {
+        padding: 4px;
+        padding-top: 5px;
+        spacing: 2px;
+        for e in Printer.rail: RailItem {
+            icon: Rail.icon(e);
+            label: Rail.label(e);
+            active: root.screen == e;
+            clicked => {
+                root.screen = e;
+                Leave.all();
+            }
+        }
+    }
+    Rectangle {
+        x: root.bottom ? 0px : parent.width - 1px;
+        y: 0px;
+        width: root.bottom ? parent.width : 1px;
+        height: root.bottom ? 1px : parent.height;
+        background: Palette.border;
+    }
+}
+
+// Without a rail (`rail "none"`): the way back to Home from any other
+// screen, at the title row's left.
+component HomeBack inherits Button {
+    kind: ButtonKind.ghost;
+    has-icon: true;
+    icon: IconKind.home;
+    min-height: 0px;
+    pad: 4px;
+}
+
 // The medium shell: a top bar with the name, state, heater chips and the
 // stop's place; six screens on a left rail; the screen in two columns.
 component MediumShell inherits VerticalLayout {
     in-out property <int> screen;
+    in property <bool> large;
     spacing: 0px;
     Rectangle {
         height: StopPlace.medium-bar;
         background: Palette.surface;
         HorizontalLayout {
-            padding-left: 16px;
+            padding-left: Arrange.rail == 3 && root.screen != 0 ? 8px : 16px;
             padding-right: StopPlace.medium-right;
             spacing: 10px;
+            if Arrange.rail == 3 && root.screen != 0: VerticalLayout {
+                alignment: center;
+                HomeBack {
+                    width: 96px;
+                    height: 48px;
+                    text: "Home";
+                    font-size: 15px;
+                    clicked => {
+                        root.screen = 0;
+                        Leave.all();
+                    }
+                }
+            }
             Text {
                 text: Printer.name;
                 color: Palette.text;
@@ -341,46 +431,47 @@ component MediumShell inherits VerticalLayout {
     HaltBanner { }
     HorizontalLayout {
         spacing: 0px;
-        Rectangle {
+        // The rail: left unless the arrangement says bottom or none.
+        if Arrange.rail <= 1: LabelledRail {
             width: 76px;
-            background: Palette.surface;
-            VerticalLayout {
-                padding: 4px;
-                padding-right: 5px;
-                spacing: 2px;
-                for e in Printer.rail: RailItem {
-                    icon: Rail.icon(e);
-                    label: Rail.label(e);
-                    active: root.screen == e;
-                    clicked => {
-                        root.screen = e;
-                        Leave.all();
-                    }
-                }
-            }
-            Rectangle {
-                x: parent.width - 1px;
-                width: 1px;
-                background: Palette.border;
-            }
+            screen <=> root.screen;
         }
         Screens {
             horizontal-stretch: 1;
             screen <=> root.screen;
             small: false;
-            room: root.width - 76px;
+            large: root.large;
+            room: root.width - (Arrange.rail <= 1 ? 76px : 0px);
         }
+    }
+    if Arrange.rail == 2: LabelledRail {
+        height: 64px;
+        bottom: true;
+        screen <=> root.screen;
     }
 }
 
-// The small shell's top bar: the state and the stop's place.
+// The small shell's top bar: the state and the stop's place (and the
+// way back to Home where there is no rail).
 component SmallBar inherits Rectangle {
+    in-out property <int> screen;
     height: StopPlace.small-bar;
     background: Palette.surface;
     HorizontalLayout {
-        padding-left: 8px;
+        padding-left: Arrange.rail == 3 && root.screen != 0 ? 3px : 8px;
         padding-right: StopPlace.small-right;
         spacing: 6px;
+        if Arrange.rail == 3 && root.screen != 0: VerticalLayout {
+            alignment: center;
+            HomeBack {
+                width: 48px;
+                height: 40px;
+                clicked => {
+                    root.screen = 0;
+                    Leave.all();
+                }
+            }
+        }
         Text {
             horizontal-stretch: 1;
             text: Printer.state-short;
@@ -408,8 +499,11 @@ component SmallBar inherits Rectangle {
 // one panel.
 component SmallShell inherits VerticalLayout {
     in-out property <int> screen;
+    in property <bool> portrait;
     spacing: 0px;
-    SmallBar { }
+    SmallBar {
+        screen <=> root.screen;
+    }
     NoticeLine { small: true; }
     banner := HaltBanner { small: true; }
     if Pad.open: PadSheet {
@@ -418,7 +512,7 @@ component SmallShell inherits VerticalLayout {
     }
     if !Pad.open: HorizontalLayout {
         spacing: 0px;
-        Rectangle {
+        if Arrange.rail != 3: Rectangle {
             width: 48px;
             background: Palette.surface;
             VerticalLayout {
@@ -447,6 +541,7 @@ component SmallShell inherits VerticalLayout {
             horizontal-stretch: 1;
             screen <=> root.screen;
             small: true;
+            portrait: root.portrait;
         }
         if banner.narrow && Ask.key == "recover": HaltQuestion {
             horizontal-stretch: 1;
@@ -457,8 +552,11 @@ component SmallShell inherits VerticalLayout {
 // The small shell in portrait: the same four screens on a bottom bar.
 component SmallPortraitShell inherits VerticalLayout {
     in-out property <int> screen;
+    in property <bool> portrait;
     spacing: 0px;
-    SmallBar { }
+    SmallBar {
+        screen <=> root.screen;
+    }
     NoticeLine { small: true; }
     banner := HaltBanner { small: true; }
     if Pad.open: PadSheet {
@@ -472,7 +570,7 @@ component SmallPortraitShell inherits VerticalLayout {
         vertical-stretch: 1;
         screen <=> root.screen;
         small: true;
-        portrait: true;
+        portrait: root.portrait;
     }
     if !Pad.open: Rectangle {
         height: 48px;
@@ -501,17 +599,271 @@ component SmallPortraitShell inherits VerticalLayout {
     }
 }
 
+// The strip's line under the top bar, in the column at the content's
+// left: the text wrapped, its × at the right.
+component SideNotice inherits Rectangle {
+    border-radius: 10px;
+    background: Notice.kind == NoticeKind.fault ? Palette.danger-bg : Palette.surface-2;
+    property <length> x-w: Notice.closable ? 40px : 0px;
+    VerticalLayout {
+        x: 0px;
+        width: root.width - root.x-w;
+        padding: 10px;
+        spacing: 4px;
+        Said {
+            text: Notice.text;
+            color: Notice.kind == NoticeKind.fault ? Palette.danger-text : Palette.warn;
+            font-size: 15px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if Notice.detail != "": Text {
+            text: Notice.detail;
+            color: Palette.text-2;
+            font-size: 13px;
+            wrap: word-wrap;
+            overflow: elide;
+            max-height: 54px;
+        }
+    }
+    if Notice.closable: Button {
+        x: root.width - root.x-w;
+        y: 4px;
+        width: root.x-w - 4px;
+        height: 40px;
+        kind: ButtonKind.ghost;
+        min-height: 0px;
+        text: "×";
+        font-size: 22px;
+        enabled: !Stop.guard;
+        clicked => {
+            Notice.close();
+        }
+    }
+}
+
+// The strip's halt banner, in the column at the content's left: the
+// reason and Recover. Recover asks: Keep takes Recover's place, the
+// answer the place of the title (where no control was), the question's
+// text the place of the reason; all far from the stop at the right.
+component SideBanner inherits Rectangle {
+    height: 214px;
+    border-radius: 10px;
+    background: Palette.danger-bg;
+    if Ask.key != "recover": Said {
+        x: 12px;
+        y: 10px;
+        width: root.width - 24px;
+        height: 52px;
+        text: Halt.title;
+        color: Palette.danger-text;
+        font-size: 17px;
+        font-weight: 600;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    if Ask.key != "recover": Text {
+        x: 12px;
+        y: 64px;
+        width: root.width - 24px;
+        height: 82px;
+        text: Halt.detail;
+        color: Palette.text-2;
+        font-size: 14px;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    if Ask.key == "recover": Button {
+        x: 12px;
+        y: 10px;
+        width: root.width - 24px;
+        height: 56px;
+        kind: ButtonKind.primary;
+        text: "Clear the halt";
+        font-size: 17px;
+        font-weight: 600;
+        min-height: 0px;
+        report-fit: true;
+        enabled: Ask.ready && Session.up && !Stop.guard;
+        clicked => {
+            Ask.yes("recover");
+        }
+    }
+    if Ask.key == "recover": Said {
+        x: 12px;
+        y: 72px;
+        width: root.width - 24px;
+        height: 74px;
+        text: Ask.text;
+        color: Palette.danger-text;
+        font-size: 15px;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    if Ask.key != "recover": Button {
+        x: 12px;
+        y: 154px;
+        width: root.width - 24px;
+        height: 50px;
+        kind: ButtonKind.primary;
+        text: "Recover";
+        font-size: 17px;
+        min-height: 0px;
+        enabled: Session.up && !Stop.guard && !Busy.recover;
+        clicked => {
+            Ask.arm("recover");
+        }
+    }
+    if Ask.key == "recover": Button {
+        x: 12px;
+        y: 154px;
+        width: root.width - 24px;
+        height: 50px;
+        text: "Keep";
+        font-size: 17px;
+        min-height: 0px;
+        report-fit: true;
+        clicked => {
+            Ask.no();
+        }
+    }
+}
+
+// The strip (at least three times as wide as high): the rail at the
+// left, the screens, and at the right the name card over the stop's
+// place, the full height under it. The line under the top bar and the
+// halt banner take a column at the content's left while shown, so the
+// panels keep the whole height.
+component StripShell inherits Rectangle {
+    in-out property <int> screen;
+    in property <length> stop-w;
+    property <length> rail-w: Arrange.rail <= 1 ? 76px : 0px;
+    property <length> rail-h: Arrange.rail == 2 ? 64px : 0px;
+    property <bool> side: Notice.kind != NoticeKind.none || Halt.shown;
+    property <length> side-w: root.side ? 280px + 8px : 0px;
+    property <length> right: root.width - 8px - root.stop-w - 8px;
+    property <length> left: root.rail-w + root.side-w;
+    if Arrange.rail <= 1: LabelledRail {
+        x: 0px;
+        y: 0px;
+        width: 76px;
+        height: root.height;
+        screen <=> root.screen;
+    }
+    if Arrange.rail == 2: LabelledRail {
+        x: 0px;
+        y: root.height - 64px;
+        width: root.right;
+        height: 64px;
+        bottom: true;
+        screen <=> root.screen;
+    }
+    if root.side: VerticalLayout {
+        x: root.rail-w + 8px;
+        y: 8px;
+        width: 280px;
+        height: root.height - root.rail-h - 16px;
+        spacing: 8px;
+        alignment: start;
+        if Notice.kind != NoticeKind.none: SideNotice { }
+        if Halt.shown: SideBanner { }
+    }
+    if Pad.open: PadSheet {
+        x: root.left;
+        y: 0px;
+        width: root.right - root.left;
+        height: root.height - root.rail-h;
+        wide: true;
+    }
+    if !Pad.open: Screens {
+        x: root.left;
+        y: 0px;
+        width: root.right - root.left;
+        height: root.height - root.rail-h;
+        screen <=> root.screen;
+        small: true;
+        portrait: false;
+    }
+    // The name card over the stop (and the way back to Home at its
+    // right where there is no rail).
+    property <bool> back: Arrange.rail == 3 && root.screen != 0;
+    Rectangle {
+        x: root.width - 8px - root.stop-w;
+        y: 8px;
+        width: root.stop-w;
+        height: 80px;
+        border-radius: 10px;
+        background: Palette.surface;
+        border-width: 1px;
+        border-color: Palette.border;
+        if root.back: HomeBack {
+            x: parent.width - 8px - 72px;
+            y: 12px;
+            width: 72px;
+            height: 56px;
+            clicked => {
+                root.screen = 0;
+                Leave.all();
+            }
+        }
+        VerticalLayout {
+            padding-left: 14px;
+            padding-right: root.back ? 8px + 72px + 8px : 10px;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: Printer.name;
+                color: Palette.text;
+                font-size: 18px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: Printer.state-short;
+                color: Printer.tone == Tone.busy ? Palette.accent-text
+                    : Printer.tone == Tone.ok ? Palette.ok
+                    : Printer.tone == Tone.warn ? Palette.warn
+                    : Printer.tone == Tone.fault ? Palette.fault : Palette.text-3;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+        }
+    }
+}
+
 export component App inherits Window {
     in-out property <int> screen: 0;
-    // The size class (proposal section 6.1): medium from 640 x 400; else
-    // small, in landscape or portrait.
-    out property <bool> medium: self.width >= 640px && self.height >= 400px;
+    // The size class (proposal section 6.1, src/layout.rs `class`):
+    // 0 glance (under 220 px both ways), 4 strip (three times as wide as
+    // high, at least 300 high), 3 large (960 x 540), 2 medium
+    // (640 x 400), else 1 small.
+    out property <int> cls: self.width < 220px && self.height < 220px ? 0
+        : self.width >= 3 * self.height && self.height >= 300px ? 4
+        : self.width >= 960px && self.height >= 540px ? 3
+        : self.width >= 640px && self.height >= 400px ? 2 : 1;
+    // The medium screens (the medium and large shells).
+    out property <bool> medium: self.cls == 2 || self.cls == 3;
     out property <bool> portrait: self.height > self.width;
-    // Where the stop is, in the window's coordinates.
-    out property <length> stop-w: root.medium ? StopPlace.medium-w : StopPlace.small-w;
-    out property <length> stop-h: root.medium ? StopPlace.medium-h : StopPlace.small-h;
-    out property <length> stop-x: root.width - self.stop-w - (root.medium ? StopPlace.medium-right : StopPlace.small-right);
-    out property <length> stop-y: ((root.medium ? StopPlace.medium-bar : StopPlace.small-bar) - self.stop-h) / 2;
+    // Where the stop is, in the window's coordinates: the top bar's
+    // right end; the whole bottom edge on the glance; the full height
+    // under the name card at the strip's right.
+    property <length> glance-h: min(self.height, max(44px, floor(self.height * 0.27 / 1px) * 1px));
+    // Below the smallest glance (120 x 120): the state alone above the
+    // stop.
+    out property <bool> glance-bare: self.cls == 0 && (self.width < 120px || self.height < 120px);
+    out property <length> stop-w: root.cls == 0 ? root.width
+        : root.cls == 4 ? 240px
+        : root.medium ? StopPlace.medium-w : StopPlace.small-w;
+    out property <length> stop-h: root.cls == 0 ? root.glance-h
+        : root.cls == 4 ? root.height - 96px - 8px
+        : root.medium ? StopPlace.medium-h : StopPlace.small-h;
+    out property <length> stop-x: root.cls == 0 ? 0px
+        : root.cls == 4 ? root.width - 8px - 240px
+        : root.width - self.stop-w - (root.medium ? StopPlace.medium-right : StopPlace.small-right);
+    out property <length> stop-y: root.cls == 0 ? root.height - root.glance-h
+        : root.cls == 4 ? 96px
+        : ((root.medium ? StopPlace.medium-bar : StopPlace.small-bar) - self.stop-h) / 2;
     default-font-family: "Inter";
     background: Palette.bg;
     property <bool> bare: self.width < 220px;
@@ -521,19 +873,44 @@ export component App inherits Window {
     changed bare => {
         Fit.bare = self.bare;
     }
+    if root.cls == 0 && !root.glance-bare: GlanceShell {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        room: root.stop-y;
+    }
+    if root.glance-bare: GlanceBare {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        room: root.stop-y;
+    }
     if root.medium: MediumShell {
         width: root.width;
         height: root.height;
+        large: root.cls == 3;
         screen <=> root.screen;
     }
-    if !root.medium && !root.portrait: SmallShell {
+    if root.cls == 1 && (Arrange.rail == 0 ? !root.portrait : Arrange.rail != 2): SmallShell {
         width: root.width;
         height: root.height;
         screen <=> root.screen;
+        portrait: root.portrait;
     }
-    if !root.medium && root.portrait: SmallPortraitShell {
+    if root.cls == 1 && (Arrange.rail == 0 ? root.portrait : Arrange.rail == 2): SmallPortraitShell {
         width: root.width;
         height: root.height;
+        screen <=> root.screen;
+        portrait: root.portrait;
+    }
+    if root.cls == 4: StripShell {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        stop-w: root.stop-w;
         screen <=> root.screen;
     }
     // Last: above everything.
@@ -544,7 +921,7 @@ export component App inherits Window {
         height: root.stop-h;
         armed: Stop.armed;
         unavailable: Stop.unavailable;
-        font-size: root.medium ? 19px : 15px;
-        icon-size: root.medium ? 22px : 17px;
+        font-size: root.cls == 4 ? 30px : root.medium ? 19px : root.cls == 0 ? 19px : 15px;
+        icon-size: root.cls == 4 ? 36px : root.medium ? 22px : root.cls == 0 ? 22px : 17px;
     }
 }

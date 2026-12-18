@@ -267,7 +267,8 @@ export global Ask {
 
 // The sheets of Home and Move.
 export global Sheet {
-    // Home: 0 none, 1 live tune (small layout), 2 preheat.
+    // Home: 0 none, 1 live tune (small layout), 2 preheat, 3 the halt's
+    // reason whole (glance layout).
     in-out property <int> home;
     // Move on the small layout: the filament page.
     in-out property <bool> filament;
@@ -322,6 +323,8 @@ export global Notice {
     in property <NoticeKind> kind: NoticeKind.none;
     in property <string> text;
     in property <string> detail;
+    // The warning's short form for the glance layout's one row.
+    in property <string> short;
     // It has a close button (a stop NOT sent, a request refused).
     in property <bool> closable;
     callback close();
@@ -416,4 +419,52 @@ export global Calib {
     callback z(int);
     // A page appeared.
     callback opened();
+}
+
+// A panel of an arranged screen (src/layout.rs): its number (Home: 0
+// job, 1 heaters, 2 live tune, 3 machine, 4 the live tune while a job
+// runs else the machine; Heat: 10 the heaters, 11 the target pad), its
+// column and row, and the rows it takes; `w` and `h`, when above 0, a
+// fixed size instead of the grid's (tests/minima.rs measures the
+// panels' least sizes with it).
+export struct Cell {
+    panel: int,
+    col: int,
+    row: int,
+    rows: int,
+    w: length,
+    h: length,
+}
+
+// How the screens are arranged on this display (src/layout.rs): the
+// rail (1 left, 2 bottom, 3 none; 0 the class's own until set), and Home
+// and Heat as grids of panels when `*-grid`. Home's grid is for the
+// content area with no line under the top bar and no halt banner; while
+// either shows, Home is `home-lined` (its last panels left out until the
+// rest fit), or its built-in screen when not `home-lined-grid`; Heat is
+// its grid where it still fits, else its built-in screen.
+export global Arrange {
+    in property <int> rail: 0;
+    in property <bool> home-grid: false;
+    in property <[Cell]> home;
+    in property <int> home-cols: 1;
+    in property <int> home-rows: 1;
+    in property <bool> home-lined-grid: false;
+    in property <[Cell]> home-lined;
+    in property <int> home-lined-cols: 1;
+    in property <int> home-lined-rows: 1;
+    in property <bool> heat-grid: false;
+    // Heat's grid still fits while a line or the halt banner shows (else
+    // its built-in screen meanwhile).
+    in property <bool> heat-lined-grid: false;
+    in property <[Cell]> heat;
+    in property <int> heat-cols: 1;
+    in property <int> heat-rows: 1;
+    // Heat has a place for a heater's pad (else the pad is a sheet).
+    in property <bool> heat-target: true;
+}
+
+// The performance level (src/perf.rs): whether a sheet slides in.
+export global Perf {
+    in property <bool> slide: false;
 }

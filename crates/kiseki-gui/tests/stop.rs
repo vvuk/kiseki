@@ -372,9 +372,18 @@ fn never_covered(w: u32, h: u32) {
                 }
             }
             // Just outside the rectangle is not the stop's colour.
+            // (The glance layout's stop takes the whole bottom edge:
+            // only above it.)
             let f = g.frame();
-            assert_ne!(f.rgb(a.x as u32 - 1, (a.y + a.h / 2.0) as u32), ESTOP);
-            assert_ne!(f.rgb(a.x as u32 + 4, (a.y + a.h) as u32), ESTOP);
+            if a.x >= 1.0 {
+                assert_ne!(f.rgb(a.x as u32 - 1, (a.y + a.h / 2.0) as u32), ESTOP);
+            }
+            if a.y + a.h < h as f32 {
+                assert_ne!(f.rgb(a.x as u32 + 4, (a.y + a.h) as u32), ESTOP);
+            }
+            if a.y >= 1.0 {
+                assert_ne!(f.rgb((a.x + a.w / 2.0) as u32, a.y as u32 - 1), ESTOP);
+            }
         }
         // The sheets of slice 3 with a part of the overlays (each
         // banner and line, alone and together): the run stays short.
@@ -654,6 +663,10 @@ fn near_misses(w: u32, h: u32) {
                 ]
             } else if doc == "halted" {
                 &[(0, &[7])]
+            } else if doc == "printing" && w >= 3 * h {
+                // The strip's zone holds the live tune's controls, live
+                // while printing.
+                &[(0, &[0])]
             } else {
                 &[]
             };
@@ -669,9 +682,22 @@ fn near_misses(w: u32, h: u32) {
                     // list) is no tap's.
                     reads(&mut g, &requests);
                     let want = now(&g);
+                    // The zone's rows above the stop (all of it on the
+                    // glance layout, the strip's name card and panels),
+                    // then below it.
+                    let mut rows: Vec<f32> = Vec::new();
+                    let mut y = 1.0;
+                    while y < a.y.min(zy) {
+                        rows.push(y);
+                        y += 8.0;
+                    }
                     let mut y = a.y + a.h + 1.0;
                     while y < zy {
-                        let mut x = zx;
+                        rows.push(y);
+                        y += 8.0;
+                    }
+                    for y in rows {
+                        let mut x = zx.max(1.0);
                         while x < w as f32 {
                             g.dispatch(Input::Press { x, y });
                             g.dispatch(Input::Release { x, y });
@@ -709,7 +735,6 @@ fn near_misses(w: u32, h: u32) {
                             }
                             x += 12.0;
                         }
-                        y += 8.0;
                     }
                 }
             }
@@ -784,4 +809,99 @@ fn near_misses_240x320() {
 #[test]
 fn near_misses_160x160() {
     near_misses(160, 160);
+}
+
+// The sizes a rotation turns the classes into, and the large and strip
+// layouts' near misses.
+
+#[test]
+fn never_covered_600x1024() {
+    never_covered(600, 1024);
+}
+
+#[test]
+fn never_covered_360x1920() {
+    never_covered(360, 1920);
+}
+
+#[test]
+fn never_covered_272x480() {
+    never_covered(272, 480);
+}
+
+#[test]
+fn near_misses_1024x600() {
+    near_misses(1024, 600);
+}
+
+#[test]
+fn near_misses_1920x360() {
+    near_misses(1920, 360);
+}
+
+#[test]
+fn near_misses_600x1024() {
+    near_misses(600, 1024);
+}
+
+/// The strip's halt banner, in its column at the left, is far from the
+/// stop, but its Recover and the question's answer take no touch under
+/// the guard either (as the banner of every other layout): under the
+/// guard a tap on Recover asks nothing and a tap on the answer sends
+/// nothing; without it, the same taps ask and send.
+#[test]
+fn the_strip_banner_takes_no_touch_under_the_guard() {
+    use kiseki_gui::msg::{Link, Request, SessionUi, StopUi, UiMsg};
+    use kiseki_gui::session::Requests;
+    let clock = kiseki_time::World::new(1);
+    let mut g = Gui::new(
+        clock.clone(),
+        Box::new(Memory::new(1920, 360, PixelFormat::Xrgb8888)),
+        Theme::Graphite,
+    )
+    .unwrap();
+    let requests = Requests::new(&clock);
+    g.set_shell(Box::new(View::new(
+        g.app(),
+        &clock,
+        Some(requests.clone()),
+        None,
+    )));
+    g.message(UiMsg::Session(SessionUi::Link(Link::Up {
+        printer: "p".into(),
+    })));
+    let halted = model::read_doc(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../kiseki-tui/tests/fixtures/halted.json"),
+    )
+    .unwrap();
+    g.message(UiMsg::Session(SessionUi::State(Box::new(halted))));
+    g.render().unwrap();
+    let tap = |g: &mut Gui, (x, y): (f32, f32)| {
+        g.dispatch(Input::Press { x, y });
+        g.dispatch(Input::Release { x, y });
+        g.render().unwrap();
+    };
+    // The column: 8 px right of the rail (76 px), 280 px wide; the banner
+    // at its top; Recover at 154..204 in it, the answer at 10..66.
+    let (recover, answer) = ((224.0, 8.0 + 179.0), (224.0, 8.0 + 38.0));
+    let ask = |g: &Gui| g.app().global::<ui::Ask>().get_key().to_string();
+    for guard in [true, false] {
+        g.message(UiMsg::Stop(StopUi::Guard(guard)));
+        g.render().unwrap();
+        tap(&mut g, recover);
+        assert_eq!(ask(&g) == "recover", !guard, "guard {guard}: Recover");
+        // The question, asked by its button's callback, its answer ready.
+        g.app().global::<ui::Ask>().invoke_arm("recover".into());
+        clock.sleep(std::time::Duration::from_millis(600));
+        slint::platform::update_timers_and_animations();
+        g.render().unwrap();
+        tap(&mut g, answer);
+        let sent: Vec<Request> = requests.drain().into_iter().map(|(_, r)| r).collect();
+        assert_eq!(
+            sent.contains(&Request::Recover),
+            !guard,
+            "guard {guard}: the answer sent {sent:?}"
+        );
+        g.app().global::<ui::Ask>().invoke_no();
+    }
 }

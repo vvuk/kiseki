@@ -123,8 +123,10 @@ packs a whole design into one sentence.
 
 Screenshots live in `docs/user/images/`, as PNG, and show the simulated
 printer `configs/printers/ender3-skr-mini-test-fixture.kdl`.
-`docs/tools/screenshots.sh` takes all of them again; run it when the
-interface changes. Give every image alt text that says what it shows.
+`docs/tools/screenshots.sh` takes all of the web interface's again, and
+`docs/tools/gui-screenshots.sh` those of the touchscreen interface
+(`gui-*.png`, from saved state documents); run them when the interface
+changes. Give every image alt text that says what it shows.
 
 ## The status chapters
 

@@ -55,6 +55,7 @@ fn settings_every_key_with_good_values() {
             brightness 80
             dim after-s=60 to=30
             off after-s=600 while-printing=#true
+            rotate 180
         }
         touch {
             device "/dev/input/event3"
@@ -76,8 +77,40 @@ fn settings_every_key_with_good_values() {
         tune-steps z=0.005 speed=10 flow=2 fan=5
         bed-heater "plate"
         confirm cancel=#false delete=#false all-off=#false print=#false reconnect=#false reload=#false macros=#true
+        performance "lite"
+        layout "480x272" {
+            rail "bottom"
+            home columns=2 {
+                panel "heaters" tall=#true
+                panel "live-tune"
+            }
+            heat columns=1 {
+                panel "heaters"
+            }
+        }
     "#);
     assert!(d.is_empty(), "{d:#?}");
+    assert_eq!(s.display.rotate, kiseki_gui::rotate::Rotation::R180);
+    assert_eq!(
+        s.touch.orientation.rotate,
+        kiseki_gui::rotate::Rotation::R180
+    );
+    assert_eq!(s.performance, kiseki_gui::perf::Level::Lite);
+    {
+        use kiseki_gui::layout::{Name, Panel, Rail};
+        let b = &s.choices.layouts[0];
+        assert_eq!((b.name, b.rail), (Name::Size(480, 272), Rail::Bottom));
+        let h = b.home.as_ref().unwrap();
+        assert_eq!(h.columns, 2);
+        assert_eq!(
+            h.panels
+                .iter()
+                .map(|n| (n.panel, n.tall))
+                .collect::<Vec<_>>(),
+            vec![(Panel::Heaters, true), (Panel::LiveTune, false)]
+        );
+        assert_eq!(b.heat.as_ref().unwrap().panels[0].panel, Panel::HeatList);
+    }
     assert_eq!(s.display.device, PathBuf::from("/dev/fb1"));
     assert_eq!(s.display.backlight, "/sys/class/backlight/rpi_backlight");
     assert_eq!((s.display.levels.full, s.display.levels.dim), (80, 30));
@@ -529,12 +562,9 @@ fn settings_unknown_keys_properties_and_children_are_named_with_a_suggestion() {
 #[test]
 fn settings_keys_of_a_later_version_are_said_so_and_ignored() {
     for (src, key) in [
-        ("display {\n rotate 90\n}", "rotate"),
         ("display {\n scale 1.25\n}", "scale"),
         ("display {\n diagonal-in 5.0\n}", "diagonal-in"),
         ("home {\n panel \"job\"\n}", "panel"),
-        ("layout \"x\" {\n a 1\n}", "layout"),
-        ("performance \"auto\"", "performance"),
     ] {
         let s = one(
             src,
@@ -543,9 +573,9 @@ fn settings_keys_of_a_later_version_are_said_so_and_ignored() {
         assert_eq!(s, Settings::default(), "{src}");
     }
     // Outside its own block a later key is simply unknown.
-    one("rotate 90", "unknown key `rotate`");
+    one("scale 1.25", "unknown key `scale`");
     // The rest of the block applies.
-    let (s, d) = p("display {\n rotate 90\n brightness 40\n}\n");
+    let (s, d) = p("display {\n scale 2\n brightness 40\n}\n");
     assert_eq!(d.len(), 1);
     assert_eq!(s.display.levels.full, 40);
 }
@@ -687,6 +717,7 @@ fn settings_each_flag_beats_the_file() {
             invert-y #true
         }
         theme "paper"
+        performance "lite"
     "#);
     assert!(d.is_empty(), "{d:?}");
     // No flag: the file.
@@ -700,8 +731,17 @@ fn settings_each_flag_beats_the_file() {
         invert_x: Some(false),
         invert_y: Some(false),
         theme: Some(Theme::Graphite),
+        rotate: Some(kiseki_gui::rotate::Rotation::R270),
+        performance: Some(kiseki_gui::perf::Level::Full),
     };
     let s = file.clone().with_flags(&flags);
+    assert_eq!(s.display.rotate, kiseki_gui::rotate::Rotation::R270);
+    // The rotation reaches the touch mapping.
+    assert_eq!(
+        s.touch.orientation.rotate,
+        kiseki_gui::rotate::Rotation::R270
+    );
+    assert_eq!(s.performance, kiseki_gui::perf::Level::Full);
     assert_eq!(s.display.device, PathBuf::from("/dev/fb2"));
     assert_eq!(s.display.backlight, "auto");
     assert_eq!(s.touch.device, "/dev/input/event9");
@@ -716,6 +756,8 @@ fn settings_each_flag_beats_the_file() {
         "touch.invert-x",
         "touch.invert-y",
         "theme",
+        "display.rotate",
+        "performance",
     ] {
         assert_eq!(s.source(key), From::Flag, "{key}");
     }
@@ -1126,4 +1168,168 @@ fn settings_fuzz_well_formed_nodes_hold_the_limits() {
         let src: String = (0..1 + r.below(12)).map(|_| node(&mut r)).collect();
         run(&src);
     }
+}
+
+// ------------------------------------------------------- rotate, performance, layout
+
+/// Each bad value of the new keys: one problem, the default kept.
+#[test]
+fn settings_rotate_performance_and_layout_bad_values() {
+    use kiseki_gui::layout::{Name, Panel};
+    for (src, want) in [
+        ("display {\n rotate 45\n}", "not a quarter turn"),
+        ("display {\n rotate \"90\"\n}", ""),
+        ("display {\n rotate -90\n}", "not a quarter turn"),
+        ("performance \"fast\"", "unknown value \"fast\""),
+        ("performance 3", ""),
+        ("layout \"huge\" {\n}", "neither a size class nor a size"),
+        ("layout \"0x0\" {\n}", "neither a size class nor a size"),
+        ("layout {\n}", "needs a name"),
+        (
+            "layout \"small\" {\n rail \"top\"\n}",
+            "unknown value \"top\"",
+        ),
+        (
+            "layout \"small\" {\n move columns=1 {\n panel \"job\"\n }\n}",
+            "only home and heat",
+        ),
+        ("layout \"small\" {\n hom {\n}\n}", "unknown key `hom`"),
+        (
+            "layout \"small\" {\n home columns=0 {\n panel \"job\"\n }\n}",
+            "outside 1..=4",
+        ),
+        (
+            "layout \"small\" {\n home columns=5 {\n panel \"job\"\n }\n}",
+            "outside 1..=4",
+        ),
+        (
+            "layout \"small\" {\n home columns=-1 {\n panel \"job\"\n }\n}",
+            "outside 1..=4",
+        ),
+        ("layout \"small\" {\n home {\n }\n}", "names no panel"),
+        (
+            "layout \"small\" {\n stop \"big\"\n}",
+            "cannot be changed by settings",
+        ),
+    ] {
+        let (s, d) = p(src);
+        assert_eq!(d.len(), 1, "{src:?}: {d:#?}");
+        assert!(d[0].contains(want), "{src:?}: {:?} lacks {want:?}", d[0]);
+        assert_eq!(s.display.rotate, kiseki_gui::rotate::Rotation::R0, "{src}");
+        assert_eq!(s.performance, kiseki_gui::perf::Level::Auto, "{src}");
+        assert!(
+            s.choices.layouts.iter().all(|b| b.home.is_none()),
+            "{src}: {:?}",
+            s.choices.layouts
+        );
+    }
+    // A panel unknown or named twice: left out, the rest kept.
+    let (s, d) = p(
+        "layout \"small\" {\n home columns=2 {\n panel \"job\"\n panel \"jobs\"\n panel \"job\"\n panel \"heaters\" tall=1\n }\n}",
+    );
+    assert_eq!(d.len(), 3, "{d:#?}");
+    assert!(
+        d[0].contains("unknown panel \"jobs\"") && d[0].contains("did you mean"),
+        "{}",
+        d[0]
+    );
+    assert!(d[1].contains("named twice"), "{}", d[1]);
+    let h = s.choices.layouts[0].home.as_ref().unwrap();
+    assert_eq!(
+        h.panels
+            .iter()
+            .map(|n| (n.panel, n.tall))
+            .collect::<Vec<_>>(),
+        vec![(Panel::Job, false), (Panel::Heaters, false)]
+    );
+    // A Heat panel is not a Home panel.
+    one(
+        "layout \"small\" {\n heat {\n panel \"job\"\n panel \"target\"\n }\n}",
+        "unknown panel \"job\"",
+    );
+    // A second block of one name: the first counts.
+    let (s, d) = p("layout \"small\" {\n rail \"none\"\n}\nlayout \"small\" {\n rail \"left\"\n}");
+    assert_eq!(d.len(), 1, "{d:#?}");
+    assert_eq!(s.choices.layouts.len(), 1);
+    assert_eq!(
+        s.choices.layouts[0].name,
+        Name::Class(kiseki_gui::layout::Class::Small)
+    );
+    assert_eq!(s.choices.layouts[0].rail, kiseki_gui::layout::Rail::None);
+}
+
+/// The example file's commented layout blocks, uncommented: no problem,
+/// and every panel they name fits at its size (the 480 x 272 one too, in
+/// the compact forms; while a line shows, the job and the heaters).
+#[test]
+fn settings_example_layout_fits() {
+    let src: String = example()
+        .lines()
+        .skip_while(|l| !l.starts_with("// layout "))
+        .map(|l| l.strip_prefix("// ").unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(src.starts_with("layout \"480x272\""), "{src}");
+    let (s, d) = p(&src);
+    assert!(d.is_empty(), "{d:#?}");
+    let lines = |d: &[kiseki_kdl::Diagnostic]| d.iter().map(st::line).collect::<Vec<_>>();
+    let (a, d) = kiseki_gui::layout::resolve(&s.choices.layouts, (480, 272), 0);
+    let d: Vec<_> = d
+        .into_iter()
+        .filter(|d| !d.message.contains("another display"))
+        .collect();
+    assert!(d.is_empty(), "{:#?}", lines(&d));
+    assert_eq!(a.home.unwrap().cells.len(), 3);
+    assert_eq!(a.home_lined.unwrap().cells.len(), 2);
+    let (a, d) = kiseki_gui::layout::resolve(&s.choices.layouts, (1024, 600), 0);
+    let d: Vec<_> = d
+        .into_iter()
+        .filter(|d| !d.message.contains("another display"))
+        .collect();
+    assert!(d.is_empty(), "{:#?}", lines(&d));
+    assert_eq!(a.home.unwrap().cells.len(), 3);
+    assert_eq!(a.heat.unwrap().cells.len(), 2);
+}
+
+/// `ks-gui --check-settings --size WxH` reports what does not fit that
+/// display (the panel, the room it has and what it is short of) and
+/// exits 1; without a problem, 0; `--size` alone is a usage error.
+#[test]
+fn check_settings_reports_the_fit_for_a_size() {
+    let dir = std::env::temp_dir().join(format!("ks-gui-check-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("gui.kdl");
+    std::fs::write(
+        &file,
+        "layout \"small\" {\n home columns=4 {\n  panel \"job\"\n  panel \"heaters\"\n }\n}\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_ks-gui"))
+            .args(args)
+            .env("XDG_RUNTIME_DIR", &dir)
+            .output()
+            .unwrap()
+    };
+    let f = file.to_str().unwrap();
+    let o = run(&["--settings", f, "--check-settings", "--size", "480x272"]);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(o.status.code(), Some(1), "{out}");
+    assert!(out.contains("480x272, drawn 480x272 (small)"), "{out}");
+    assert!(
+        out.contains("problem: ")
+            && out.contains("panel \"job\" does not fit")
+            && out.contains("px too narrow"),
+        "{out}"
+    );
+    let o = run(&["--settings", f, "--check-settings", "--size", "800x480"]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    let o = run(&["--settings", f, "--size", "800x480"]);
+    assert_eq!(o.status.code(), Some(64));
+    let _ = std::fs::remove_dir_all(&dir);
 }

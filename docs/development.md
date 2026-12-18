@@ -670,6 +670,27 @@ it builds in `firmware-builds/<YYYYMMDD>-<id>/` of the data directory
 there), which `ks-fw flash` and `ks-fw debug-run` then use instead of
 building (`fw/README.md`, "Saved builds"; made on first use, outside the
 package, so an upgrade carries nothing but configs).
+A Linux package also carries `ks-gui` (`-p kiseki-gui` joins the build);
+its binary is GPL-3.0 because it links Slint, so the package has a
+`NOTICE` saying which licence covers which program and where the source
+of `ks-gui` is (the repository at the commit `RELEASE` names), the
+GPL-3.0 text (`crates/kiseki-gui/LICENSE-GPL-3.0`) and the font's OFL
+under `licences/`. `scripts/third-party-notices.py` writes
+`licences/THIRD-PARTY-<program>.txt` for every program: the crates.io
+crates of `cargo tree -e normal --target <triple>` under its package,
+with every packaged package selected at once (features unify as in the
+one build; `--no-dedupe`, since cargo tree otherwise lists a shared
+crate under the first root only), their licence expressions, and the
+licence files of their registry directories (`LICENSE*`, `LICENCE*`,
+`COPYING*`, `NOTICE*`, `UNLICENSE*`, `LICENSES/`), each text once per
+file. A crate that ships no licence file takes its texts from
+`scripts/licence-texts/<name>-<version>/`, copied from its repository at
+the released version (`scripts/licence-texts/README.md` says where each
+came from); a crate with neither stops the script with an error naming
+it, so no package is made with a licence text missing. A new version of
+such a crate needs its texts copied again. It reads the tree rather than `cargo metadata`'s resolve, whose
+features are those of the whole workspace with its build and dev
+dependencies, and which names about 190 more crates for `ks-gui`.
 
 **Release workflow** (`.github/workflows/release.yml`, K-771): a pushed
 tag `v*` builds the package for `x86_64-unknown-linux-gnu.2.31`,
