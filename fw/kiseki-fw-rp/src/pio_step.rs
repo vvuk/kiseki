@@ -39,7 +39,9 @@
 //!   TXOVER read and cleared (counted), FLEVEL read (the encoder's room);
 //!   each sample fw-core hands over is encoded and its words stored into
 //!   the machine's TX FIFO (plain stores: no DMA, no lock, no critical
-//!   section, no log); after fw-core's tick every machine is filled up to
+//!   section, no log), or, without room for all its words, waits in its
+//!   motor's queue in RAM (`pio_run`, "Queue") until a later tick's first
+//!   write to that motor; after fw-core's tick every machine is filled up to
 //!   its horizon (`pio_run::Encoder::horizon`): for a motor with a stream
 //!   (running, or queued: fw-core's `next_sample` gives a queued stream's
 //!   start) its next sample's instant less one DIR setup, so samples
@@ -328,6 +330,15 @@ pub(crate) fn drain() -> bool {
         }
     }
     cortex_m::asm::delay(pr::HALT_SETTLE);
+    // The forced `pull`s on an emptied FIFO set the machines' TXSTALL
+    // flags (the bench read 4 flags at the first armed tick after every
+    // boot, none since): cleared here, while the machines are stopped, so
+    // the flags an armed tick reads are the running machines' own.
+    pio.fdebug().write(|w| {
+        w.set_txstall(SM_MASK);
+        w.set_txover(SM_MASK);
+        w.set_rxunder(SM_MASK);
+    });
     let f = pio.fstat().read();
     f.txempty() & SM_MASK == SM_MASK && f.rxempty() & SM_MASK == SM_MASK
 }
@@ -682,6 +693,9 @@ impl Steps {
             sm.shiftctrl().modify(|w| w.set_fjoin_tx(false));
             exec(m, pr::with_side(pr::EXEC_MOV_ISR_Y, high));
             exec(m, pr::with_side(pr::EXEC_PUSH, high));
+            // The settle again: a read by the very next load after the
+            // `push` shows the RX level from before it (on the part: 0).
+            cortex_m::asm::delay(pr::HALT_SETTLE);
             // Y only from an RX FIFO holding exactly the `push`'s word
             // (FLEVEL, RP2040 datasheet 3.7, Table 380, printed p. 358):
             // empty, the `push` did not land; more, a word was there
@@ -768,8 +782,9 @@ impl Steps {
         self.level_bad
     }
 
-    /// Steps lost since the last call (not written: no FIFO room, or the
-    /// output stopped by a force; or a TXOVER, which loses a word, or a
+    /// Steps lost since the last call (not written: a sample finding its
+    /// motor's queue of waiting samples full, a run past the late limit,
+    /// or the output stopped by a force; or a TXOVER, which loses a word, or a
     /// halt whose count is unknown: both counted as 0xFFFF, "not known").
     /// `Some` latches `InternalError` (`motion.rs`).
     pub fn take_lost(&mut self) -> Option<u32> {
@@ -792,10 +807,10 @@ impl Steps {
     /// a pulse rule, `late` (counted per run), `dir_changes`, `lost` (not
     /// written: no FIFO room or not armed), `dropped` = steps the halts
     /// dropped (written, not emitted), `ahead_max` = most words one FIFO
-    /// held, `gate_trips` = halts, `rearms` = stalled machines restarted by
-    /// the encoder, `desyncs` = TXSTALL and TXOVER flags seen (one per
-    /// machine and tick). The host labels the page for precise-dma
-    /// ("ring desyncs", "gate trips").
+    /// held, `gate_trips` = halts, `rearms` = slips (a moving motor's
+    /// machine ran dry and was re-anchored: `pio_run::Counters::slips`),
+    /// `desyncs` = TXSTALL and TXOVER flags seen (one per machine and
+    /// tick).
     pub fn counters(&self) -> StepCounters {
         let s = self.enc.stats();
         StepCounters {
@@ -807,7 +822,7 @@ impl Steps {
             dropped: self.dropped,
             ahead_max: s.fifo_max,
             gate_trips: self.halts,
-            rearms: s.rearms,
+            rearms: s.slips,
             desyncs: self.stalls.wrapping_add(self.txover),
         }
     }

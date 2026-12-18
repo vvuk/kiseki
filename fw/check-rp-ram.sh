@@ -522,6 +522,77 @@ ssyms=$("$NM" -S -C "$ELF") || fail "$NM -S $ELF failed"
     }
 ' || fail "$ELF: core 1's code takes a critical section, logs, transfers control in a way not followed, or its stack is not bounded within the limit (docs/rp2040.md \"Two cores\")"
 
+# The precise-pio halt's waits (`kiseki_fw_rp::pio_step::Steps::halt`;
+# docs/rp2040.md "Precisely timed steps on PIO0"): its reads are valid
+# only after `pio_run::HALT_SETTLE`, after the stop and after each
+# machine's forced `push`, and a pulse it catches high is held
+# `pio_run::HALT_HOLD` more. Each is `cortex_m::asm::delay`, a wait loop
+# `subs rN, #1` with `bne` back to it. Checked by position, not by count:
+#  * the machine loop is the backward branch (not a wait loop's) whose
+#    span holds a wait loop: the settle after each forced `push`;
+#  * before it, exactly one wait loop, the settle after the stop (two in a
+#    bench image, which has the self-test, `halt_test`: the level check's
+#    settle too);
+#  * after it, the hold: a wait loop whose register a `movs rN, #0x49`
+#    (HALT_HOLD + 1) loads after the machine loop's end;
+#  * the settle's count (HALT_SETTLE + 1 = 9) loaded by a `movs` in it.
+# An image with any precise-pio code (a `pio_step` symbol) must have the
+# halt: not found (renamed, or inlined despite `#[inline(never)]`) fails.
+halt_sym=$("$NM" "$ELF" | awk '$3 ~ /pio_step.*Steps4halt$/ { print $3; exit }')
+pio_syms=$("$NM" "$ELF" | awk '$3 ~ /pio_step/ { n++ } END { print n + 0 }')
+bench_syms=$("$NM" "$ELF" | awk '$3 ~ /pio_step/ && $3 ~ /halt_test/ { n++ } END { print n + 0 }')
+if [ -z "$halt_sym" ]; then
+    [ "$pio_syms" -eq 0 ] ||
+        fail "$ELF: precise-pio code ($pio_syms pio_step symbols) without pio_step::Steps::halt: its waits cannot be checked (renamed or inlined?)"
+else
+    before_want=1
+    [ "$bench_syms" -eq 0 ] || before_want=2
+    awk -v sym="$halt_sym" -v before_want="$before_want" '
+        function hex(s,   i, v) { v = 0; s = tolower(s); sub(/^0x/, "", s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }
+        $0 ~ "^[0-9a-f]+ <" sym ">:$" { f = 1; next }
+        /^[0-9a-f]+ <.*>:$/ { f = 0 }
+        !f { next }
+        /^ *[0-9a-f]+:[ \t]/ {
+            line = $0
+            match(line, /^ *[0-9a-f]+:/); at = substr(line, 1, RLENGTH); sub(/:$/, "", at); gsub(/ /, "", at)
+            rest = substr(line, RLENGTH + 1); sub(/^[ \t]+/, "", rest)
+            split(rest, w, /[ \t,]+/)
+            n++; a[n] = hex(at); op[n] = w[1]; r1[n] = w[2]; r2[n] = w[3]; r3[n] = w[4]
+        }
+        END {
+            if (n == 0) { print "check-rp-ram: precise-pio halt: no instruction parsed" > "/dev/stderr"; exit 1 }
+            settle = 0; nw = 0; nl = 0
+            for (i = 1; i <= n; i++) {
+                if (op[i] == "movs" && r2[i] == "#0x9") settle = 1
+                if (i < n && op[i] == "subs" && r2[i] == "#0x1" && r3[i] == "" && op[i + 1] == "bne" && hex(r1[i + 1]) == a[i]) {
+                    nw++; wa[nw] = a[i]; wr[nw] = r1[i]; wi[nw] = i; iswait[i + 1] = 1
+                }
+            }
+            # Backward branches other than the wait loops: loop spans.
+            for (i = 1; i <= n; i++)
+                if (op[i] ~ /^b/ && op[i] != "bl" && r1[i] ~ /^0x[0-9a-f]+$/ && hex(r1[i]) <= a[i] && !iswait[i]) { nl++; ls[nl] = hex(r1[i]); le[nl] = a[i] }
+            # The machine loop: from the first start to the last end of
+            # the spans that hold a wait loop.
+            ms = -1; me = -1
+            for (k = 1; k <= nl; k++) for (j = 1; j <= nw; j++)
+                if (wa[j] > ls[k] && wa[j] < le[k]) {
+                    if (ms < 0 || ls[k] < ms) ms = ls[k]
+                    if (le[k] > me) me = le[k]
+                }
+            inner = 0; before = 0; hold = 0
+            for (j = 1; j <= nw; j++) {
+                if (ms >= 0 && wa[j] > ms && wa[j] < me) inner++
+                else if (ms < 0 || wa[j] < ms) before++
+                else for (i = 1; i < wi[j]; i++) if (a[i] > me && op[i] == "movs" && r1[i] == wr[j] && r2[i] == "#0x49") hold = 1
+            }
+            ok = inner >= 1 && before == before_want && hold && settle
+            msg = sprintf("precise-pio halt: %d wait loops: %d before the machine loop (want %d: the settle after the stop%s), %d in it (want at least 1: the settle after each push), the hold after it with count 73 %s; settle count 9 %s", nw, before, before_want, before_want == 2 ? " and the level check" : "", inner, hold ? "found" : "missing", settle ? "loaded" : "missing")
+            if (!ok) { printf "check-rp-ram: %s\n", msg > "/dev/stderr"; exit 1 }
+            printf "check-rp-ram: %s\n", msg
+        }
+    ' "$dis" || fail "$ELF: the precise-pio halt lacks a settle or its hold (docs/rp2040.md)"
+fi
+
 # The step pulse wait of an image with motors (`kiseki_fw_rp::stepper::
 # step_wait`; docs/rp2040.md "Step pulse timing"): the pulse-width
 # argument assumes its loop is exactly `subs rN, #1` followed by `bne` back

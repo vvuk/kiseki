@@ -107,12 +107,41 @@
 //!
 //! **FIFO room.** The encoder counts each FIFO's free words from the
 //! level read at the tick's start ([`Encoder::begin`]): the machine only
-//! takes words meanwhile, so the count is never too high. It writes a
-//! run's R and P together or not at all; a sample that does not fit is
-//! not written, counted in [`Counters::lost`] (the cursor stays, so the
-//! next run's wait covers the gap). It never writes to a full FIFO. A
-//! FIFO can hold all 8 words after a tick with two samples for a motor
-//! (catch-up); the room check is what keeps it there.
+//! takes words meanwhile, so the count is never too high. It never writes
+//! to a full FIFO. A FIFO can hold all 8 words after a tick with two
+//! samples for a motor (catch-up); the room check is what keeps it there.
+//!
+//! **Queue.** A sample is written only when its FIFO has room for every
+//! word it can need from the cursor as it stands (R and P per run of up
+//! to [`N_MAX`] steps, runs without steps before a gap longer than `W`
+//! and `S` together, one for the tail: 3 for a common sample). Otherwise
+//! it waits in its motor's queue of [`QUEUE`] samples, in core 1's RAM,
+//! and so does every later sample of that motor; nothing else is written
+//! to that machine meanwhile (no fill). The first write to the motor in a
+//! later tick (a new sample, or the tick's fill: [`Encoder::drain`])
+//! writes the waiting samples first, in order, oldest first, as far as
+//! the room read at that tick's start allows. A waiting sample is encoded when it is written, by
+//! the same paths, from the cursor and the present cycle of that moment:
+//! the pulse rules, the re-anchor and the late limit below hold for it
+//! exactly as for a sample written at once, and its words are in no FIFO
+//! until then, so they do not enter the dead-man's bound. A sample that
+//! finds the queue full is not written: its steps are counted in
+//! [`Counters::lost`] (the cursor stays), which latches `InternalError`
+//! in `kiseki-fw-rp`. The halt counts the waiting samples' steps as not
+//! emitted ([`Encoder::unplayed`]). A sample waits only while its FIFO
+//! lacks room for its words: usually because the FIFO holds earlier
+//! samples' runs (a common sample needs 3 words, so 6 or more are
+//! queued), but a FIFO of moved runs without tails can hold only a few
+//! microseconds of work per word. Why 4: a tick evaluates at most two
+//! samples per motor (fw-core's catch-up: after a lost trigger, or once
+//! for a stream that arrived less than the lead before its start), and the
+//! machine frees about one sample's words per period, so the queue grows
+//! by at most one sample per tick that catches up. It fills only while
+//! ticks keep coming late and the stream's delay keeps growing; before
+//! that the delay passes [`LATE_STOP_US`] and `kiseki-fw-rp` raises
+//! `Late`, which stops motion ("Late runs"). On the event models (ticks up
+//! to 700 us late, motion stopped at `Late`) the queue never overflowed;
+//! if it did, the sample is counted lost, an `InternalError`.
 //!
 //! **Stall.** A cursor at or before the present cycle means the machine
 //! may have reached its `pull` with nothing to take: it stalls there
@@ -132,19 +161,62 @@
 //! restarted motor's first step can therefore come up to one least period
 //! (1.5 us) later than the rule alone needs.
 //!
+//! **Slips** (decision 4 of the design). A re-anchor made for a sample
+//! with steps (a tick so late that the machine of a moving motor ran dry)
+//! is a slip, counted in [`Counters::slips`]. The machine waited at its
+//! `pull` from its cursor to the restarting store, and the stream's steps
+//! from there on come that much later: a run is moved whole, keeping its
+//! period (`moved`, and `late` past 2.5 us). So one slip delays the
+//! stream by the stall's length (how late the tick was beyond the
+//! machine's margin), plus the restart estimate's error, at most about
+//! 0.6 us, which does not accumulate: every re-anchor is taken from the
+//! device clock afresh. The delay is a time error of the motor against
+//! the planned motion, and of one motor against another that did not
+//! slip; positions are exact throughout. It is not shed at once: a moved
+//! run starts at the earliest the rules allow after the previous one, so
+//! each sample boundary takes back at most the step period less the least
+//! period (2 us), shortening one step interval to as little as 2 us; at
+//! 24 steps a tick that is about 2.2 us per window, so a 300 us delay
+//! lasts about 14 ms of dense stream (400 us about 18 ms). A gap in the stream (a run without steps
+//! longer than the delay) ends it at once. Slips that come faster than the
+//! boundaries absorb them make the delay grow; past [`LATE_STOP_US`]
+//! motion stops with `Late` ("Late runs"). An isolated slip stops nothing.
+//!
 //! **Late runs.** A run whose first step a rule holds back (a stall's
 //! re-anchor, a late store, a stream that reached fw-core less than the
 //! lead before its start, the least period) is moved whole and keeps its
 //! period, so in a dense stream the delay carries into the following runs
-//! until a gap absorbs it (counted [`Counters::moved`], and
-//! [`Counters::late`] past 2.5 us). The encoder does not write a run whose
-//! last step would come more than [`LATE_LIMIT_US`] (400 us) after its
-//! window's end: it is counted lost, which latches `InternalError`. On the
-//! model the largest carried delay is 290 us (a stream reaching fw-core
-//! at its very start) and 270 us after one tick 450 us late; a tick 500 us
-//! late already loses samples to FIFO room. So no machine holds a rising
-//! edge later than its newest window's end plus 400 us (the dead-man's
-//! bound, `kiseki-fw-rp`'s `pio_step`).
+//! ("Slips": shed at each sample boundary by up to the period less 2 us,
+//! at once by a gap; counted [`Counters::moved`], and [`Counters::late`]
+//! past 2.5 us). A run written with its last step more than
+//! [`LATE_STOP_US`] (400 us) after its own window's end is overdue
+//! ([`Counters::overdue`]): it is written, and `kiseki-fw-rp` raises
+//! `Late` (`StopMotion`) for it, so fw-core hands over no further sample
+//! and what was handed over plays (an ordinary stop: the reported position
+//! stays exact). The largest delay of a legitimate case is about 300 us
+//! (291 to 298 us on the event model: a stream reaching fw-core at its
+//! very start, whose first runs wait behind the fill already written), so
+//! the threshold leaves a period of margin for a store's latency or an
+//! ordinary catch-up tick on top; a stream reaching fw-core more than
+//! about 100 us after its start raises `Late`. So a step written without
+//! `Late` is at most about [`LATE_STOP_US`] late against its plan (a step
+//! before its run's end a little more, by its distance from that end):
+//! the time error the host is not told about. The run that raises `Late`,
+//! and waiting samples written after it, can be later against their own
+//! windows than that, even more than [`LATE_LIMIT_US`]: their windows can
+//! be older than the tick's newest by the queue's wait and fw-core's
+//! catch-up lag (unbounded when fw-core lags across a gap in the stream,
+//! where `burst` would play the same lag without a fault). What bounds
+//! every run is the deadline: the encoder does not write a run whose last
+//! step would come more than [`LATE_LIMIT_US`] (500 us) after the newest
+//! window's end of the tick ([`Encoder::deadline`]: the scheduled time
+//! plus the lead plus one period; before it is first set, each sample's
+//! own window's end, which is never later): it is counted lost, which
+//! latches `InternalError`. So no machine holds a rising edge later than
+//! the newest window's end plus 500 us, 800 us after the last tick's
+//! scheduled time (the dead-man's bound, `kiseki-fw-rp`'s `pio_step`). On
+//! the event models, with ticks up to 700 us late and motion stopped at
+//! `Late`, no run reached that limit.
 //!
 //! **Halt.** A lock-out or `Shutdown` fault drops the steps not yet
 //! emitted and counts them exactly ([`Encoder::unplayed`]); no time or
@@ -402,11 +474,11 @@ const _: () = assert!(HALT_HOLD >= HIGH);
 /// value before it (the bench self-test: `DBG_PADOUT` after a forced
 /// side-set on both edges, the RX level after a forced `push`, the TX
 /// level after `FJOIN_TX` cleared), and after this settle the new one.
-/// The datasheet gives no such latency. The per-machine RX level read
-/// after the halt's forced `push` has no settle, only a literal load
-/// between them in the image; a stale read there gives level 0, which
-/// counts the run unknown (a lock-out, never a wrong count), and none was
-/// seen in the self-test's halts.
+/// The datasheet gives no such latency. The halt waits it again after
+/// each machine's forced `push`, before that machine's RX level read, so
+/// that read is valid too; a level that is still not 1 after it (a `push`
+/// that did not land, or a word there before) counts the run unknown, a
+/// lock-out, never a wrong count.
 pub const HALT_SETTLE: u32 = 8;
 /// A stalled machine's cursor moves to the present cycle plus this: the
 /// middle of the window in which the machine really restarts. The present
@@ -443,16 +515,35 @@ pub struct Rules {
     min_period: u32,
     dir_setup: u32,
     late_slack: u32,
+    late_stop: u32,
     late_limit: u32,
     min_run: u32,
 }
 
 /// A run whose last step would come more than this many microseconds
-/// after its sample's window ends is not written (counted lost, which
-/// latches `InternalError`): the bound on how far a delay can carry
-/// ([`Encoder`], "Late runs"; the dead-man's bound in `kiseki-fw-rp`'s
-/// `pio_step`).
-pub const LATE_LIMIT_US: u32 = 400;
+/// after the newest window's end ([`Encoder::deadline`]) is not written
+/// (counted lost, which latches `InternalError`): the dead-man's bound in
+/// `kiseki-fw-rp`'s `pio_step`, which this limit enforces against the
+/// tick's newest window, not the run's own ([`Encoder`], "Late runs").
+pub const LATE_LIMIT_US: u32 = 500;
+
+/// A run written with its last step more than this many microseconds
+/// after its sample's window ends is overdue ([`Counters::overdue`]):
+/// `kiseki-fw-rp` raises `Late` (`StopMotion`) for it, so motion stops
+/// through the ordinary path. This bounds what is written without
+/// `Late`; the run that raises it can itself be later against its own
+/// window, even past [`LATE_LIMIT_US`] (which counts from the newest
+/// window). The run is written, so every step handed over is played and
+/// the reported position stays exact ([`Encoder`], "Late runs").
+pub const LATE_STOP_US: u32 = 400;
+const _: () = assert!(LATE_STOP_US < LATE_LIMIT_US);
+
+/// The `Late` fault's `detail` for overdue runs (`kiseki-fw-rp`): this
+/// bit, and in the low 16 bits how late the last overdue run's last step
+/// was past its window's end, in microseconds (saturated). The burst
+/// output's `Late` for a sample above the step limit carries the step
+/// count there instead, without this bit.
+pub const LATE_DETAIL_OVERDUE: u32 = 1 << 31;
 
 impl Rules {
     /// For `cpt` cycles per 1 us device tick (`8..=127`; `None`
@@ -466,6 +557,7 @@ impl Rules {
             min_period: cpt.wrapping_mul(2),
             dir_setup: cpt,
             late_slack: cpt.wrapping_mul(5) / 2,
+            late_stop: cpt.wrapping_mul(LATE_STOP_US),
             late_limit: cpt.wrapping_mul(LATE_LIMIT_US),
             min_run: cpt.wrapping_mul(10),
         };
@@ -492,7 +584,13 @@ impl Rules {
     }
 
     /// A run whose last step is later than its window's end plus this is
-    /// not written ([`LATE_LIMIT_US`]).
+    /// overdue ([`LATE_STOP_US`]).
+    pub const fn late_stop(&self) -> u32 {
+        self.late_stop
+    }
+
+    /// A run whose last step is later than the newest window's end plus
+    /// this is not written ([`LATE_LIMIT_US`], [`Encoder::deadline`]).
     pub const fn late_limit(&self) -> u32 {
         self.late_limit
     }
@@ -542,6 +640,80 @@ pub fn place(e: &Entry, t0: u32, off: u32, cpt: u32) -> Placed {
     }
 }
 
+/// Samples that can wait per motor for FIFO room ([`Encoder`], "Queue").
+pub const QUEUE: usize = 4;
+
+/// A sample waiting for FIFO room: its steps in cycles and DIR level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Waiting {
+    p: Placed,
+    level: bool,
+}
+
+/// One motor's waiting samples, oldest first (a ring of [`QUEUE`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Queue {
+    q: [Waiting; QUEUE],
+    head: u8,
+    len: u8,
+}
+
+impl Queue {
+    const EMPTY: Waiting = Waiting {
+        p: Placed {
+            first: 0,
+            period: 0,
+            end: 0,
+            n: 0,
+        },
+        level: false,
+    };
+
+    const fn new() -> Self {
+        Self {
+            q: [Self::EMPTY; QUEUE],
+            head: 0,
+            len: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline(always)]
+    fn at(&self, k: u8) -> Waiting {
+        let i = usize::from(self.head.wrapping_add(k)) % QUEUE;
+        self.q.get(i).copied().unwrap_or(Self::EMPTY)
+    }
+
+    #[inline(always)]
+    fn front(&self) -> Option<Waiting> {
+        (self.len != 0).then(|| self.at(0))
+    }
+
+    /// `false` when full.
+    fn push(&mut self, w: Waiting) -> bool {
+        if usize::from(self.len) >= QUEUE {
+            return false;
+        }
+        let i = usize::from(self.head.wrapping_add(self.len)) % QUEUE;
+        if let Some(s) = self.q.get_mut(i) {
+            *s = w;
+        }
+        self.len = self.len.wrapping_add(1);
+        true
+    }
+
+    fn pop(&mut self) {
+        if self.len != 0 {
+            self.head = (self.head.wrapping_add(1)) % QUEUE as u8;
+            self.len = self.len.wrapping_sub(1);
+        }
+    }
+}
+
 /// The encoder's counters since boot (wrapping).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
@@ -554,10 +726,25 @@ pub struct Counters {
     pub late: u32,
     /// DIR changes written.
     pub dir_changes: u32,
-    /// Steps not written: no FIFO room, or the output not armed.
+    /// Steps not written: the queue full, a run past the late limit
+    /// ([`Encoder::deadline`]), no room left in the general path, or the
+    /// output not armed.
     pub lost: u32,
-    /// Stalled machines started again ([`REANCHOR`]).
+    /// Stalled machines started again ([`REANCHOR`]), moving or not.
     pub rearms: u32,
+    /// Slips: re-anchors made for a sample with steps (the machine ran
+    /// dry while its motor moved, so the stream's following steps come
+    /// later by the stall; decision 4 of the design: counted, motion
+    /// goes on).
+    pub slips: u32,
+    /// Samples that waited for FIFO room ([`QUEUE`]).
+    pub waited: u32,
+    /// Most samples one motor had waiting.
+    pub queue_max: u32,
+    /// Runs written overdue: their last step more than
+    /// [`Rules::late_stop`] after their window's end ([`LATE_STOP_US`];
+    /// `kiseki-fw-rp` raises `Late` for them).
+    pub overdue: u32,
     /// Most words one FIFO held after a tick's writes (an upper bound: the
     /// level read at the tick's start plus the words written since). A
     /// catch-up tick can fill a FIFO: 8 of 8 is within the rule (the
@@ -648,6 +835,15 @@ pub struct Encoder<const M: usize, const CPT: u32> {
     /// [`Encoder::arm`] has run: before it the tracks' zero room is the
     /// stand-in that blocks writes, not a FIFO level.
     armed: bool,
+    /// Per motor, samples waiting for FIFO room ("Queue").
+    queues: [Queue; M],
+    /// The last overdue run: its motor and how many cycles its last step
+    /// came after its window's end ([`Encoder::overdue`]).
+    overdue_at: (u8, u32),
+    /// No run is written whose last step comes after this cycle: the
+    /// newest window's end plus the late limit ([`Encoder::deadline`]);
+    /// `None`: each sample's own window's end plus the limit.
+    deadline: Option<u32>,
 }
 
 impl<const M: usize, const CPT: u32> Default for Encoder<M, CPT> {
@@ -665,6 +861,7 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             min_period: 0,
             dir_setup: 0,
             late_slack: 0,
+            late_stop: 0,
             late_limit: 0,
             min_run: 0,
         },
@@ -683,9 +880,16 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
                 dir_changes: 0,
                 lost: 0,
                 rearms: 0,
+                slips: 0,
+                waited: 0,
+                queue_max: 0,
+                overdue: 0,
                 fifo_max: 0,
             },
             armed: false,
+            queues: [Queue::new(); M],
+            overdue_at: (0, 0),
+            deadline: None,
         }
     }
 
@@ -730,6 +934,11 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             t.level = l;
             t.room = FIFO;
         }
+        // A halt counted every waiting sample as unplayed (`unplayed`);
+        // the gate arms only after a halt or from boot.
+        self.queues = [Queue::new(); M];
+        // A new cycle origin: the deadline is set again for it.
+        self.deadline = None;
         self.armed = true;
     }
 
@@ -740,6 +949,37 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             Self::fold(&mut self.counted, t);
             t.room = FIFO.wrapping_sub(l.min(FIFO));
         }
+    }
+
+    /// The last overdue run ([`Counters::overdue`]): its motor and how many
+    /// cycles its last step came after its window's end.
+    pub fn overdue(&self) -> (u8, u32) {
+        self.overdue_at
+    }
+
+    /// The tick's newest window ends at cycle `newest_end` (the scheduled
+    /// time plus the lead plus one period): from now on no run is written
+    /// whose last step would come more than [`LATE_LIMIT_US`] after it
+    /// (module doc, "Late runs"). `kiseki-fw-rp` sets it at every tick's
+    /// start, before any write. Until it is first set, the limit counts
+    /// from each sample's own window's end, which is never later.
+    #[inline(always)]
+    pub fn deadline(&mut self, newest_end: u32) {
+        self.deadline = Some(newest_end.wrapping_add(Self::RULES.late_limit));
+    }
+
+    /// [`Counters::steps`] as it stands (the bench lock-out's trigger,
+    /// `pio_gate::Provoke`).
+    #[inline(always)]
+    pub fn written(&self) -> u32 {
+        self.counted.steps
+    }
+
+    /// [`Counters::lost`] and [`Counters::overdue`] as they stand, without
+    /// [`Encoder::stats`]'s fold of the FIFO levels (read every tick).
+    #[inline(always)]
+    pub fn lost_overdue(&self) -> (u32, u32) {
+        (self.counted.lost, self.counted.overdue)
     }
 
     /// Motor `m`'s cursor (cycle of its next `pull`).
@@ -772,6 +1012,18 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         };
         if !self.armed {
             return u;
+        }
+        // Samples waiting for room were never written: none of their
+        // steps has started.
+        if let Some(q) = self.queues.get(m) {
+            for k in 0..q.len {
+                let w = q.at(k);
+                if w.level {
+                    u.high = u.high.wrapping_add(w.p.n);
+                } else {
+                    u.low = u.low.wrapping_add(w.p.n);
+                }
+            }
         }
         // The FIFO holds the last `fifo` words written: none of their
         // steps has started.
@@ -824,11 +1076,13 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
     /// earlier than the end of its last run, so they hold whenever the
     /// pull really happens (module doc, "Stall").
     #[inline(always)]
-    fn reanchor(t: &mut Track, stats: &mut Counters, now: u32) {
+    fn reanchor(t: &mut Track, stats: &mut Counters, now: u32) -> bool {
         if now.wrapping_sub(t.cursor) as i32 >= 0 {
             t.cursor = now.wrapping_add(REANCHOR);
             stats.rearms = stats.rearms.wrapping_add(1);
+            return true;
         }
+        false
     }
 
     /// Runs without steps on motor `m` up to [`FIRST_EDGE`] cycles before
@@ -870,10 +1124,18 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
                     && Self::RULES.min_run >= Self::RULES.dir_setup
             )
         };
+        // Samples waiting: written first if they fit; while any waits,
+        // no run without steps goes ahead of it ("Queue").
+        if self.waiting(m) {
+            self.drain(io, m, now);
+            if self.waiting(m) {
+                return;
+            }
+        }
         let Some(t) = self.tracks.get_mut(m) else {
             return;
         };
-        Self::reanchor(t, &mut self.counted, now);
+        let _ = Self::reanchor(t, &mut self.counted, now);
         let (cursor, room) = (t.cursor, t.room);
         let gap = to.wrapping_sub(FIRST_EDGE).wrapping_sub(cursor);
         if (gap as i32) < r.min_run as i32 || room == 0 {
@@ -980,6 +1242,107 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         if p.n == 0 {
             return true;
         }
+        if self.waiting(m) {
+            self.drain(io, m, now);
+        }
+        let (Some(t), Some(q)) = (self.tracks.get_mut(m), self.queues.get_mut(m)) else {
+            return false;
+        };
+        if Self::reanchor(t, &mut self.counted, now) {
+            self.counted.slips = self.counted.slips.wrapping_add(1);
+        }
+        // Behind samples already waiting, or without room for all its
+        // words: it waits ("Queue"); with the queue full it is lost.
+        if !q.is_empty() || t.room < Self::need(t, p) {
+            if !q.push(Waiting { p: *p, level }) {
+                self.counted.lost = self.counted.lost.wrapping_add(p.n);
+                return false;
+            }
+            let c = &mut self.counted;
+            c.waited = c.waited.wrapping_add(1);
+            c.queue_max = c.queue_max.max(u32::from(q.len));
+            return true;
+        }
+        self.encode(io, m, p, level, now, fast)
+    }
+
+    /// Words a sample needs at most from the cursor as it stands: per run
+    /// of up to [`N_MAX`] steps R and P, before a gap longer than `W` and
+    /// `S` together the runs without steps that cover it, and one for the
+    /// tail.
+    #[inline(always)]
+    fn need(t: &Track, p: &Placed) -> u32 {
+        if p.n <= N_MAX {
+            let g = p.first.wrapping_sub(t.cursor).wrapping_sub(FIRST_EDGE);
+            if (g as i32) <= W_MAX.wrapping_add(S_MAX) as i32 {
+                return 3;
+            }
+        }
+        Self::need_long(t, p)
+    }
+
+    /// [`Encoder::need`] beyond one run or one word's gap.
+    #[inline(never)]
+    fn need_long(t: &Track, p: &Placed) -> u32 {
+        let mut runs = 0u32;
+        let mut left = p.n;
+        while left > 0 && runs < 1100 {
+            left = left.saturating_sub(N_MAX);
+            runs = runs.wrapping_add(1);
+        }
+        let mut g = p.first.wrapping_sub(t.cursor).wrapping_sub(FIRST_EDGE);
+        let mut gap = 0u32;
+        while (g as i32) > W_MAX.wrapping_add(S_MAX) as i32 && gap < 4 {
+            g = g.wrapping_sub(W_MAX.wrapping_add(RUN_IDLE));
+            gap = gap.wrapping_add(1);
+        }
+        runs.saturating_mul(2).saturating_add(gap).saturating_add(1)
+    }
+
+    /// Samples waiting for motor `m` (its machine's runs are written only
+    /// after theirs).
+    #[inline(always)]
+    pub fn waiting(&self, m: usize) -> bool {
+        self.queues.get(m).is_some_and(|q| !q.is_empty())
+    }
+
+    /// Motor `m`'s waiting samples written in order as far as the FIFO
+    /// has room for each one's words (`now` the present cycle); the first
+    /// that does not fit, and every one after it, waits for the next tick.
+    /// [`Encoder::sample`] and [`Encoder::fill`] call it first, so the
+    /// first write to a motor in a tick (a new sample or the tick's fill)
+    /// writes its waiting samples before anything else.
+    pub fn drain<F: TxFifo>(&mut self, io: &mut F, m: usize, now: u32) {
+        for _ in 0..QUEUE {
+            let (Some(t), Some(q)) = (self.tracks.get_mut(m), self.queues.get_mut(m)) else {
+                return;
+            };
+            let Some(w) = q.front() else {
+                return;
+            };
+            if Self::reanchor(t, &mut self.counted, now) {
+                self.counted.slips = self.counted.slips.wrapping_add(1);
+            }
+            if t.room < Self::need(t, &w.p) {
+                return;
+            }
+            q.pop();
+            self.encode(io, m, &w.p, w.level, now, true);
+        }
+    }
+
+    /// A sample's words (the queue settled): the straight path, or the
+    /// general one.
+    #[inline(always)]
+    fn encode<F: TxFifo>(
+        &mut self,
+        io: &mut F,
+        m: usize,
+        p: &Placed,
+        level: bool,
+        now: u32,
+        fast: bool,
+    ) -> bool {
         if fast && self.straight(io, m, p, level, now) {
             return true;
         }
@@ -992,9 +1355,9 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
     /// than the holds allow and within `S` of the cursor, room for R, P
     /// and a tail. Writes exactly the words [`Encoder::general`] writes
     /// for such a sample and leaves the same state (tested against it);
-    /// for any other sample it writes nothing and returns `false` (the
-    /// re-anchor, which both paths make first, may have moved the cursor:
-    /// a second one changes nothing). Out of line, as the general path:
+    /// for any other sample it writes nothing and returns `false`. Its
+    /// callers re-anchor first (the general path's own re-anchor then
+    /// changes nothing). Out of line, as the general path:
     /// each keeps its few values in registers.
     #[inline(never)]
     fn straight<F: TxFifo>(
@@ -1020,7 +1383,10 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         let Some(t) = this.tracks.get_mut(m) else {
             return false;
         };
-        Self::reanchor(t, &mut this.counted, now);
+        // No re-anchor here: both callers ([`Encoder::sample_with`],
+        // [`Encoder::drain`]) made it right before, with this `now`, so a
+        // second one would find the cursor ahead and change nothing.
+        let _ = now;
         // Locals, one store each at the end: the compiler keeps them in
         // registers.
         let (n, first) = (p.n, p.first);
@@ -1045,10 +1411,11 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         }
         let last = first.wrapping_add(n.wrapping_sub(1).wrapping_mul(period));
         let end = p.end;
-        // As the general path: a run past the late limit is not written
-        // (never so for a sample the filler made: its steps lie in its
-        // window, and this path moves none).
-        if last.wrapping_sub(end.wrapping_add(r.late_limit)) as i32 > 0 {
+        // A run past the Late threshold is the general path's, which
+        // counts it overdue or refuses it (never so for a sample the
+        // filler made: its steps lie in its window, and this path moves
+        // none).
+        if last.wrapping_sub(end.wrapping_add(r.late_stop)) as i32 > 0 {
             return false;
         }
         io.push(m, r_word(0, level, n));
@@ -1103,7 +1470,7 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             stats.lost = stats.lost.wrapping_add(p.n);
             return false;
         };
-        Self::reanchor(t, stats, now);
+        let _ = Self::reanchor(t, stats, now);
         // The period within the program's field and the least period
         // (`min_period <= I_MAX + LOOP` by construction of `Rules`).
         let mut period = p.period;
@@ -1160,9 +1527,20 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             let last = r1.wrapping_add(k.wrapping_sub(1).wrapping_mul(period));
             // A delay carried this far (module doc, "Late runs"): not
             // written, so no machine holds work past the bound.
-            if last.wrapping_sub(p.end.wrapping_add(r.late_limit)) as i32 > 0 {
+            let past = last.wrapping_sub(p.end);
+            let limit = self.deadline.unwrap_or(p.end.wrapping_add(r.late_limit));
+            if last.wrapping_sub(limit) as i32 > 0 {
                 stats.lost = stats.lost.wrapping_add(left);
                 return false;
+            }
+            // Written, and `Late` raised for it (motion stops through the
+            // ordinary path): this bounds what is written without `Late`;
+            // this run itself can be later against its own window, even
+            // past the limit, which counts from the newest window (module
+            // doc, "Late runs").
+            if past.wrapping_sub(r.late_stop) as i32 > 0 {
+                stats.overdue = stats.overdue.wrapping_add(1);
+                self.overdue_at = (m as u8, past);
             }
             Self::put(t, io, m, r_word(w, level, k), tag_r(level, k));
             Self::put(t, io, m, p_word(s, period.wrapping_sub(LOOP)), 0);

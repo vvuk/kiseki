@@ -68,7 +68,7 @@
 //!     start (100 us after it) halts them. So a step plays only if that
 //!     tick comes more than about 100 us late. If core 1 does not tick
 //!     again, the machines run for at most the dead-man bound, about
-//!     700 us ([`crate::pio_run`], "Late runs"). The same force has
+//!     800 us ([`crate::pio_run`], "Late runs"). The same force has
 //!     already driven ENABLE inactive through SIO, so a driver ignores
 //!     those steps.
 //!

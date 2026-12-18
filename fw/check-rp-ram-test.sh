@@ -29,7 +29,9 @@
 # can (back to the frame pointer), recursion, `core1_startup` or the
 # DefaultHandler symbol missing, and the stack static without its pad;
 # and the precise-pio step output, clean, reaching a 64-bit division, a
-# 64-bit multiply, a panic and an unwrap failure.
+# 64-bit multiply, a panic and an unwrap failure; and the precise-pio
+# halt's waits, as built (printer and bench image), each removed, the
+# hold's count wrong, and precise-pio code without the halt symbol.
 # Run by scripts/check-fw.sh with its fixed steps.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -412,6 +414,48 @@ dis_wait_two_movs() { wait_fn 0xb 20023708 'subs	r0, #0x1' 3 | sed 's/mov\tr8, r
 # A call past the count's movs.
 dis_wait_midcall() { dis_wait; printf ' 20023900:      \tbl\t0x20023708 <kiseki_fw_rp::stepper::step_wait+0x8>\n'; }
 
+# The precise-pio halt (`pio_step::Steps::halt`): the settle after the
+# stop, the machine loop with the settle after each push, the hold
+# (count 0x49) after it; a bench image (a `halt_test` symbol) has the
+# level check's settle before the machine loop too.
+HALT_SYM=_RNvMs_NtCs1a_12kiseki_fw_rp8pio_stepNtB4_5Steps4halt
+nm_halt() { good_nm; echo "20024000 t $HALT_SYM"; }
+nm_halt_bench() { nm_halt; echo '20024400 t _RNvNtNtCs1a_12kiseki_fw_rp8pio_step9halt_test3run'; }
+nm_pio_no_halt() { good_nm; echo '20024000 t _RNvMs_NtCs1a_12kiseki_fw_rp8pio_stepNtB4_5Steps4push'; }
+# halt_fn BENCH(0/1): the function, then the image's other code.
+halt_fn() {
+    printf '20024000 <%s>:\n' "$HALT_SYM"
+    printf ' 20024000:      \tmovs\tr2, #0x9\n'
+    printf ' 20024002:      \tmov\tr1, r2\n'
+    printf ' 20024004:      \tsubs\tr1, #0x1\n'
+    printf ' 20024006:      \tbne\t0x20024004 <%s+0x4>\n' "$HALT_SYM"
+    if [ "$1" = 1 ]; then
+        printf ' 20024008:      \tmov\tr1, r2\n'
+        printf ' 2002400a:      \tsubs\tr1, #0x1\n'
+        printf ' 2002400c:      \tbne\t0x2002400a <%s+0xa>\n' "$HALT_SYM"
+    fi
+    printf ' 20024010:      \tldr\tr0, [sp, #0x30]\n'
+    printf ' 20024012:      \tsubs\tr0, #0x1\n'
+    printf ' 20024014:      \tbne\t0x20024012 <%s+0x12>\n' "$HALT_SYM"
+    printf ' 20024016:      \tadds\tr4, #0x1\n'
+    printf ' 20024018:      \tcmp\tr4, #0x4\n'
+    printf ' 2002401a:      \tbne\t0x20024010 <%s+0x10>\n' "$HALT_SYM"
+    printf ' 2002401c:      \tmovs\tr0, #0x49\n'
+    printf ' 2002401e:      \tsubs\tr0, #0x1\n'
+    printf ' 20024020:      \tbne\t0x2002401e <%s+0x1e>\n' "$HALT_SYM"
+    printf ' 20024022:      \tpop\t{r4, pc}\n'
+    good_dis
+}
+dis_halt() { halt_fn 0; }
+dis_halt_bench() { halt_fn 1; }
+# Each wait loop removed (its `subs` made a `nop`), and the hold's count.
+dis_halt_no_stop_settle() { halt_fn 0 | sed '/20024004:/s/subs\tr1, #0x1/nop/'; }
+dis_halt_bench_no_stop_settle() { halt_fn 1 | sed '/20024004:/s/subs\tr1, #0x1/nop/'; }
+dis_halt_no_push_settle() { halt_fn 0 | sed '/20024012:/s/subs\tr0, #0x1/nop/'; }
+dis_halt_bench_no_push_settle() { halt_fn 1 | sed '/20024012:/s/subs\tr0, #0x1/nop/'; }
+dis_halt_no_hold() { halt_fn 0 | sed '/2002401e:/s/subs\tr0, #0x1/nop/'; }
+dis_halt_hold_count() { halt_fn 0 | sed 's/movs\tr0, #0x49/movs\tr0, #0x9/'; }
+
 case_ 'a clean image' 0 'branches and'
 case_ 'core 1 clean' 0 'core 1: 3 functions reachable'
 case_ 'core 1 stack clean' 0 'core 1 stack: bound 124 of 8192 bytes'
@@ -470,6 +514,15 @@ C_NM=nm_wait C_DIS=dis_wait_literal case_ 'a step wait count from a literal pool
 C_NM=nm_wait C_DIS=dis_wait_changed case_ 'a step wait count of 11 less 9' 1 'count not established: "subs'
 C_NM=nm_wait C_DIS=dis_wait_two_movs case_ 'a step wait count loaded twice' 1 'count not established: "movs'
 C_NM=nm_wait C_DIS=dis_wait_midcall case_ 'a call past the step wait count' 1 'middle of the function'
+C_NM=nm_halt C_DIS=dis_halt case_ 'the precise-pio halt' 0 'precise-pio halt: 3 wait loops: 1 before'
+C_NM=nm_halt_bench C_DIS=dis_halt_bench case_ 'the precise-pio halt of a bench image' 0 'precise-pio halt: 4 wait loops: 2 before'
+C_NM=nm_halt C_DIS=dis_halt_no_stop_settle case_ 'the halt without the settle after the stop' 1 '0 before the machine loop (want 1'
+C_NM=nm_halt_bench C_DIS=dis_halt_bench_no_stop_settle case_ 'a bench halt without the settle after the stop' 1 '1 before the machine loop (want 2'
+C_NM=nm_halt C_DIS=dis_halt_no_push_settle case_ 'the halt without the settle after the push' 1 '0 in it'
+C_NM=nm_halt_bench C_DIS=dis_halt_bench_no_push_settle case_ 'a bench halt without the settle after the push' 1 'precise-pio halt:'
+C_NM=nm_halt C_DIS=dis_halt_no_hold case_ 'the halt without the hold' 1 'count 73 missing'
+C_NM=nm_halt C_DIS=dis_halt_hold_count case_ 'the hold with a short count' 1 'count 73 missing'
+C_NM=nm_pio_no_halt case_ 'precise-pio code without the halt symbol' 1 'without pio_step::Steps::halt'
 C_NM=nm_flash_fn case_ 'a function in flash' 1 'function rogue_flash_fn at 0x10000200 runs from flash'
 C_NM=nm_flash_static case_ 'a static in flash' 1 'data symbol ROGUE_FLASH_STATIC at 10000300 in flash'
 C_NM=nm_orphan case_ 'a static in an orphan section in flash' 1 'data symbol rogue_orphan_static at 10000400 in flash'
