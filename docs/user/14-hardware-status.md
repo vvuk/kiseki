@@ -139,7 +139,7 @@ on a real board. Do not leave a printer running Kiseki unattended.
 | `ks-tui` | not tested |
 | macros, excluding an object | not tested |
 | `ks-moonraker` with Fluidd or Mainsail | not tested |
-| `ks-gui`, the touchscreen interface: a framebuffer, a touch panel, the backlight, rotation, the service unit | not tested |
+| `ks-gui`, the touchscreen interface: a framebuffer, a touch panel, the backlight, rotation, the service unit | tested on a 480 x 272 parallel RGB panel with a capacitive touch panel (a Sovol SV06 ACE's built-in computer): the picture turned 180 degrees with its touches, the two-tap stop, dimming and the backlight, a lost and regained daemon, the user unit; the system unit and its handling of the text console, a BGR panel and scrolling by finger not tested |
 | `ks-device` | tested on the SKR, except `home`, `sync-toggle` and CAN |
 
 Developers will find a finer breakdown in the developer guide's
