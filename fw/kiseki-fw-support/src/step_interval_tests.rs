@@ -1278,3 +1278,83 @@ fn the_event_interrupt_stop_follows_the_boot_order() {
     s.stop();
     assert!(s.stopped());
 }
+
+/// The slow path's first crossing without a division helper: the same
+/// value as the 64-bit division it replaces, `min(x1 2^16 / d, 2^16)`
+/// (2^16 for `d = 0`), at the edges and over random inputs of the slow
+/// range and beyond it, up to the largest `|d1|` a [`Chord`] holds
+/// (`i32::MAX`).
+#[test]
+fn first_slow_equals_the_division() {
+    let want = |x1: u32, d: u32| -> u32 {
+        if d == 0 {
+            1 << 16
+        } else {
+            ((u64::from(x1) << 16) / u64::from(d)).min(1 << 16) as u32
+        }
+    };
+    let edges = [
+        0u32,
+        1,
+        2,
+        3,
+        255,
+        256,
+        0xFFFF,
+        1 << 16,
+        (1 << 16) + 1,
+        1 << 24,
+        (1 << 24) - 1,
+        i32::MAX as u32,
+    ];
+    for &x1 in &edges {
+        for &d in &edges {
+            assert_eq!(first_slow(x1, d), want(x1, d), "x1 {x1} d {d}");
+        }
+    }
+    let mut s = 0xC0FF_EE00_1234_5678u64;
+    for k in 0..2_000_000u32 {
+        let d = match k % 3 {
+            0 => (rng(&mut s) % u64::from(SLOW_D1 + 1)) as u32,
+            1 => (rng(&mut s) % 300) as u32,
+            _ => (rng(&mut s) as u32 >> 1) >> (rng(&mut s) % 31),
+        };
+        let x1 = match k % 4 {
+            0 => (rng(&mut s) % (1 << 24)) as u32,
+            1 => d.wrapping_sub((rng(&mut s) % 4) as u32),
+            _ => (rng(&mut s) % (u64::from(d) + 1)) as u32,
+        };
+        assert_eq!(first_slow(x1, d), want(x1, d), "x1 {x1} d {d}");
+    }
+}
+
+/// [`Chord::from_q55_in_limit`] equals [`Chord::from_q55`] for every first
+/// difference within the evaluator's `D1_LIMIT` (edges and random values,
+/// any fraction).
+#[test]
+fn chord_in_limit_equals_the_clamped_one() {
+    let lim = kiseki_motion_eval::D1_LIMIT;
+    let mut s = 0x0123_4567_89AB_CDEFu64;
+    let mut d1s = std::vec![
+        0i64,
+        1,
+        -1,
+        lim,
+        -lim,
+        lim - 1,
+        -lim + 1,
+        1 << 31,
+        -(1 << 31)
+    ];
+    for _ in 0..200_000 {
+        d1s.push((rng(&mut s) as i64).rem_euclid(2 * lim + 1) - lim);
+    }
+    for d1 in d1s {
+        let frac = (rng(&mut s) & (Q55 as u64 - 1)) as i64;
+        assert_eq!(
+            Chord::from_q55_in_limit(frac, d1),
+            Chord::from_q55(frac, d1),
+            "d1 {d1}"
+        );
+    }
+}

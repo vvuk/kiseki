@@ -1,0 +1,1544 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Host tests of the run-word step output: an interpreter of one PIO block
+//! as the RP2040 datasheet (chapter 3) describes it runs [`PROGRAM`]'s
+//! words themselves (a wrong encoding, delay, side-set bit or bit order
+//! fails here, not only a wrong intent), fed by the [`Encoder`] from a
+//! simulated motion tick; the edges it produces are checked against the
+//! encoder's own placement, the ideal step times and the pulse rules.
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+
+use super::*;
+use crate::step_interval::{Chord, Filler, LEAD_TICKS, PlayTiming};
+use kiseki_motion_eval::{Evaluator, FRAC_BITS, Prepared};
+extern crate std;
+use std::collections::VecDeque;
+use std::vec::Vec;
+
+// ------------------------------------------------------------ interpreter
+
+/// One state machine's configuration (the registers that matter here).
+#[derive(Clone, Copy, Debug)]
+struct Cfg {
+    sideset_base: u8,
+    sideset_count: u8,
+    out_base: u8,
+    out_count: u8,
+    set_base: u8,
+    set_count: u8,
+    wrap_bottom: u8,
+    wrap_top: u8,
+}
+
+#[derive(Clone, Debug)]
+struct Sm {
+    cfg: Cfg,
+    pc: u8,
+    osr: u32,
+    /// Output shift count (bits shifted out since the last pull).
+    shift: u32,
+    x: u32,
+    y: u32,
+    delay: u32,
+    enabled: bool,
+    fifo: VecDeque<u32>,
+    txstall: bool,
+    txover: bool,
+    /// Cycles at which a `pull` took a word.
+    pulls: Vec<(u64, u8)>,
+}
+
+/// One PIO block: shared instruction memory, the state machines, the
+/// pins it drives (levels and directions) and a log of every pin change.
+struct Pio {
+    mem: [u16; 32],
+    sm: Vec<Sm>,
+    pins: u32,
+    dirs: u32,
+    cycle: u64,
+    /// (cycle, gpio, level) of every change of a pin's level.
+    edges: Vec<(u64, u8, bool)>,
+}
+
+enum Done {
+    Stall,
+    Next(Option<u8>),
+}
+
+impl Pio {
+    fn new(cfgs: &[Cfg]) -> Self {
+        let mut mem = [0u16; 32];
+        mem[..PROGRAM.len()].copy_from_slice(&PROGRAM);
+        Self {
+            mem,
+            sm: cfgs
+                .iter()
+                .map(|c| Sm {
+                    cfg: *c,
+                    pc: 0,
+                    osr: 0,
+                    shift: 32,
+                    x: 0,
+                    y: 0,
+                    delay: 0,
+                    enabled: false,
+                    fifo: VecDeque::new(),
+                    txstall: false,
+                    txover: false,
+                    pulls: Vec::new(),
+                })
+                .collect(),
+            pins: 0,
+            dirs: 0,
+            cycle: 0,
+            edges: Vec::new(),
+        }
+    }
+
+    fn write_pins(&mut self, base: u8, count: u8, data: u32) {
+        for i in 0..count {
+            let g = (base + i) % 32;
+            let v = data >> i & 1 != 0;
+            if (self.pins >> g & 1 != 0) != v {
+                self.pins ^= 1 << g;
+                self.edges.push((self.cycle, g, v));
+            }
+        }
+    }
+
+    fn write_dirs(&mut self, base: u8, count: u8, data: u32) {
+        for i in 0..count {
+            let g = (base + i) % 32;
+            self.dirs = (self.dirs & !(1 << g)) | (data >> i & 1) << g;
+        }
+    }
+
+    /// Execute `instr` on machine `k` (3.4). Side-set first: it takes
+    /// effect even when the instruction stalls (3.2.4).
+    fn execute(&mut self, k: usize, instr: u16, forced: bool) -> Done {
+        let c = self.sm[k].cfg;
+        assert!(c.sideset_count <= 5);
+        let field = u32::from(instr >> 8 & 31);
+        let delay_bits = 5 - u32::from(c.sideset_count);
+        if c.sideset_count > 0 {
+            let side = field >> delay_bits;
+            self.write_pins(c.sideset_base, c.sideset_count, side);
+        }
+        let delay = field & ((1 << delay_bits) - 1);
+        let op = instr >> 13;
+        let arg = u32::from(instr & 0xFF);
+        let mut jump = None;
+        match op {
+            0 => {
+                let s = &mut self.sm[k];
+                let taken = match arg >> 5 {
+                    0 => true,
+                    1 => s.x == 0,
+                    2 => {
+                        let t = s.x != 0;
+                        s.x = s.x.wrapping_sub(1);
+                        t
+                    }
+                    3 => s.y == 0,
+                    4 => {
+                        let t = s.y != 0;
+                        s.y = s.y.wrapping_sub(1);
+                        t
+                    }
+                    5 => s.x != s.y,
+                    cond => panic!("jmp condition {cond} not modelled"),
+                };
+                if taken {
+                    jump = Some((arg & 31) as u8);
+                }
+            }
+            3 => {
+                let n = match arg & 31 {
+                    0 => 32,
+                    b => b,
+                };
+                let s = &mut self.sm[k];
+                // Shift right: the least significant bits go out.
+                let data = if n == 32 {
+                    s.osr
+                } else {
+                    s.osr & ((1 << n) - 1)
+                };
+                s.osr = if n == 32 { 0 } else { s.osr >> n };
+                s.shift = (s.shift + n).min(32);
+                match arg >> 5 {
+                    0 => self.write_pins(c.out_base, c.out_count, data),
+                    1 => s.x = data,
+                    2 => s.y = data,
+                    3 => {}
+                    4 => self.write_dirs(c.out_base, c.out_count, data),
+                    5 => jump = Some(data as u8 & 31),
+                    d => panic!("out destination {d} not modelled"),
+                }
+            }
+            4 => {
+                assert!(arg & 0x80 != 0, "push not modelled");
+                assert!(arg & 0x40 == 0, "pull ifempty not modelled");
+                let block = arg & 0x20 != 0;
+                let cycle = self.cycle;
+                let s = &mut self.sm[k];
+                if let Some(w) = s.fifo.pop_front() {
+                    s.osr = w;
+                    s.shift = 0;
+                    s.pulls.push((cycle, s.pc));
+                } else if block {
+                    s.txstall = true;
+                    return Done::Stall;
+                } else {
+                    s.osr = s.x;
+                    s.shift = 0;
+                }
+            }
+            5 => {
+                assert_eq!(arg >> 3 & 3, 0, "mov operation not modelled");
+                let s = &mut self.sm[k];
+                let v = match arg & 7 {
+                    1 => s.x,
+                    2 => s.y,
+                    3 => 0,
+                    7 => s.osr,
+                    src => panic!("mov source {src} not modelled"),
+                };
+                match arg >> 5 {
+                    1 => s.x = v,
+                    2 => s.y = v,
+                    7 => {
+                        s.osr = v;
+                        s.shift = 0;
+                    }
+                    0 => self.write_pins(c.out_base, c.out_count, v),
+                    d => panic!("mov destination {d} not modelled"),
+                }
+            }
+            7 => {
+                let data = arg & 31;
+                match arg >> 5 {
+                    0 => self.write_pins(c.set_base, c.set_count, data),
+                    1 => self.sm[k].x = data,
+                    2 => self.sm[k].y = data,
+                    4 => self.write_dirs(c.set_base, c.set_count, data),
+                    d => panic!("set destination {d} not modelled"),
+                }
+            }
+            o => panic!("opcode {o} not modelled"),
+        }
+        // Delay cycles follow the instruction (a jmp's too, 3.4.2);
+        // ignored on an instruction written to SMx_INSTR (3.5.7).
+        if !forced {
+            self.sm[k].delay = delay;
+        }
+        Done::Next(jump)
+    }
+
+    /// SMx_INSTR: executed at once, also while disabled; the program
+    /// counter moves only if the instruction jumps (3.5.7).
+    fn exec(&mut self, k: usize, instr: u16) {
+        match self.execute(k, instr, true) {
+            Done::Next(Some(t)) => self.sm[k].pc = t,
+            Done::Next(None) => {}
+            Done::Stall => panic!("a forced instruction stalled"),
+        }
+    }
+
+    /// One system cycle (clock divider 1) of every enabled machine.
+    fn step(&mut self) {
+        for k in 0..self.sm.len() {
+            if !self.sm[k].enabled {
+                continue;
+            }
+            if self.sm[k].delay > 0 {
+                self.sm[k].delay -= 1;
+                continue;
+            }
+            let pc = self.sm[k].pc;
+            let instr = self.mem[usize::from(pc)];
+            match self.execute(k, instr, false) {
+                Done::Stall => {}
+                Done::Next(j) => {
+                    let s = &mut self.sm[k];
+                    s.pc = match j {
+                        Some(t) => t,
+                        None if pc == s.cfg.wrap_top => s.cfg.wrap_bottom,
+                        None => (pc + 1) & 31,
+                    };
+                }
+            }
+        }
+        self.cycle += 1;
+    }
+
+    fn run_to(&mut self, cycle: u64) {
+        while self.cycle < cycle {
+            self.step();
+        }
+    }
+
+    /// TXFn: a write to a full FIFO is dropped and sets TXOVER (3.7).
+    fn put(&mut self, k: usize, w: u32) {
+        let s = &mut self.sm[k];
+        if s.fifo.len() >= FIFO as usize {
+            s.txover = true;
+        } else {
+            s.fifo.push_back(w);
+        }
+    }
+
+    fn rises(&self, gpio: u8) -> Vec<u64> {
+        self.edges
+            .iter()
+            .filter(|e| e.1 == gpio && e.2)
+            .map(|e| e.0)
+            .collect()
+    }
+
+    fn level_at(&self, gpio: u8, cycle: u64) -> bool {
+        // The level set by the last change at or before `cycle`.
+        self.edges
+            .iter()
+            .filter(|e| e.1 == gpio && e.0 <= cycle)
+            .last()
+            .is_some_and(|e| e.2)
+    }
+}
+
+impl TxFifo for Pio {
+    fn push(&mut self, m: usize, word: u32) {
+        self.put(m, word);
+    }
+}
+
+const fn step_pin(m: usize) -> u8 {
+    (2 * m) as u8 + 2
+}
+const fn dir_pin(m: usize) -> u8 {
+    (2 * m) as u8 + 3
+}
+
+fn cfg(m: usize) -> Cfg {
+    Cfg {
+        sideset_base: step_pin(m),
+        sideset_count: SIDESET_COUNT,
+        out_base: dir_pin(m),
+        out_count: 1,
+        set_base: step_pin(m),
+        set_count: 1,
+        wrap_bottom: WRAP_BOTTOM,
+        wrap_top: WRAP_TOP,
+    }
+}
+
+// ------------------------------------------------------------ encodings
+
+/// Each program word from its fields (Table 373 and 3.4.2 to 3.4.8),
+/// independently of the hex in [`PROGRAM`].
+#[test]
+fn encodings() {
+    // (opcode, side, delay, operand byte)
+    let enc = |op: u16, side: u16, delay: u16, arg: u16| op << 13 | side << 12 | delay << 8 | arg;
+    let jmp = |cond: u16, addr: u16| cond << 5 | addr;
+    let out = |dest: u16, n: u16| dest << 5 | (n & 31);
+    let pull_block = 1 << 7 | 1 << 5;
+    let mov = |dest: u16, src: u16| dest << 5 | src;
+    let (always, not_y, x_dec, y_dec) = (0, 3, 2, 4);
+    let (pins, x, y) = (0, 1, 2);
+    let osr = 7;
+    let want = [
+        enc(4, 0, 0, pull_block),
+        enc(3, 0, 0, out(x, 15)),
+        enc(0, 0, 0, jmp(x_dec, 2)),
+        enc(3, 0, 0, out(pins, 1)),
+        enc(3, 0, 0, out(y, 5)),
+        enc(0, 0, 0, jmp(not_y, 0)),
+        enc(0, 0, 0, jmp(y_dec, 7)),
+        enc(4, 0, 0, pull_block),
+        enc(3, 0, 0, out(x, 16)),
+        enc(0, 0, 0, jmp(x_dec, 9)),
+        enc(5, 1, 15, mov(y, y)),
+        enc(5, 1, 15, mov(y, y)),
+        enc(5, 1, 15, mov(y, y)),
+        enc(0, 1, 15, jmp(not_y, 0)),
+        enc(5, 0, 0, mov(x, osr)),
+        enc(0, 0, 0, jmp(x_dec, 15)),
+        enc(0, 0, 0, jmp(y_dec, 10)),
+    ];
+    assert_eq!(PROGRAM, want);
+    let _ = always;
+    assert_eq!(usize::from(WRAP_TOP) + 1, PROGRAM.len());
+    assert_eq!(EXEC_JMP_TOP, enc(0, 0, 0, jmp(0, 0)));
+    let set = |dest: u16, d: u16| enc(7, 0, 0, dest << 5 | d);
+    assert_eq!(EXEC_SET_PINDIRS_1, set(4, 1));
+    assert_eq!(EXEC_SET_PINS_0, set(0, 0));
+    assert_eq!(EXEC_SET_PINS_1, set(0, 1));
+    // Only the high phase sets STEP; it has no stalling instruction.
+    for (i, w) in PROGRAM.iter().enumerate() {
+        let high = w >> 12 & 1 == 1;
+        assert_eq!(high, HIGH_PHASE.contains(&(i as u8)), "word {i}");
+        if high {
+            assert_ne!(w >> 13, 4, "a pull in the high phase");
+        }
+    }
+    assert_eq!(PROGRAM[usize::from(PULL_R)] >> 13, 4);
+    assert_eq!(PROGRAM[usize::from(PULL_P)] >> 13, 4);
+}
+
+// ------------------------------------------------------------ one run
+
+/// The cycle accounting of the module doc, run by the interpreter: for
+/// each combination, the DIR write, every rising and falling edge and the
+/// next `pull` at the stated cycles.
+#[test]
+fn cycle_accounting() {
+    for &(w, s, i, n, level) in &[
+        (0u32, 0u32, 0u32, 1u32, true),
+        (5, 3, 0, 2, false),
+        (100, 200, 433, 7, true),
+        (W_MAX, S_MAX, I_MAX, 31, true),
+        (40, 0, 183, 25, false),
+        (12, 7, 1, 0, true),
+        (W_MAX, 0, 0, 0, false),
+    ] {
+        let mut p = Pio::new(&[cfg(0)]);
+        // DIR starts at the other level, so its write is an edge.
+        p.write_pins(dir_pin(0), 1, u32::from(!level));
+        p.edges.clear();
+        p.put(0, r_word(w, level, n));
+        if n > 0 {
+            p.put(0, p_word(s, i));
+        }
+        p.put(0, r_word(0, level, 0));
+        p.sm[0].enabled = true;
+        p.run_to(u64::from(W_MAX + S_MAX + 40 * (I_MAX + LOOP)));
+        let (w, s, i) = (u64::from(w), u64::from(s), u64::from(i));
+        let dir: Vec<_> = p.edges.iter().filter(|e| e.1 == dir_pin(0)).collect();
+        assert_eq!(dir.len(), 1);
+        assert_eq!(dir[0].0, w + u64::from(DIR_AT));
+        let rises = p.rises(step_pin(0));
+        let falls: Vec<u64> = p
+            .edges
+            .iter()
+            .filter(|e| e.1 == step_pin(0) && !e.2)
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(rises.len(), n as usize);
+        assert_eq!(falls.len(), n as usize);
+        for (k, (r, f)) in rises.iter().zip(&falls).enumerate() {
+            let want = w + s + u64::from(FIRST_EDGE) + k as u64 * (i + u64::from(LOOP));
+            assert_eq!(*r, want, "rise {k} of {n}");
+            assert_eq!(f - r, u64::from(HIGH));
+        }
+        // The pull of the next R.
+        let next = p.sm[0]
+            .pulls
+            .iter()
+            .filter(|q| q.1 == PULL_R)
+            .nth(1)
+            .unwrap()
+            .0;
+        let len = if n == 0 {
+            w + u64::from(RUN_IDLE)
+        } else {
+            w + s
+                + u64::from(FIRST_EDGE)
+                + (u64::from(n) - 1) * (i + u64::from(LOOP))
+                + u64::from(HIGH)
+        };
+        assert_eq!(next, len);
+        // Then stalled at `top` with STEP low.
+        assert_eq!(p.sm[0].pc, PULL_R);
+        assert!(p.sm[0].txstall);
+        assert!(p.pins >> step_pin(0) & 1 == 0);
+    }
+}
+
+// ------------------------------------------------------------ the rig
+
+const T: u32 = 100;
+const CPT: u32 = 125;
+
+fn rules() -> Rules {
+    Rules::for_cycles_per_us(CPT).unwrap()
+}
+
+/// One sample handed to the output: its window, steps and ideal times.
+#[derive(Clone, Debug)]
+struct Handed {
+    motor: usize,
+    at: u32,
+    steps: i32,
+    /// Ideal rising edges in cycles (exact, from the entry).
+    ideal: Vec<f64>,
+}
+
+/// The motion tick of `kiseki-fw-rp` in miniature: per tick, read the
+/// FIFO levels, evaluate each motor `LEAD_TICKS` ahead (at most two
+/// samples per motor, as fw-core's catch-up), encode and write; then fill
+/// every motor up to its horizon (the newest window's start for a motor
+/// with a stream, its end for one without); the interpreter runs in
+/// between. As on the device, each motor's present cycle is read from the
+/// device tick (truncated) and its words are stored some cycles later.
+struct Rig<const M: usize> {
+    pio: Pio,
+    enc: Encoder<M, 125>,
+    filler: Filler<M>,
+    evals: [Evaluator; M],
+    segs: [VecDeque<Prepared>; M],
+    next: [u32; M],
+    t0: u32,
+    handed: Vec<Handed>,
+    /// Device ticks from a tick's entry to its first motor's writes (each
+    /// further motor 3 later, the end's fills after them).
+    write_lag: u32,
+    /// Cycles from the present cycle's device tick to the store: the
+    /// phase within that device tick (drawn in `0..125`) plus `store_lag`.
+    store_lag: u32,
+    /// A further delay drawn in `0..store_jit` (the stress tests' varying
+    /// latency; 0: none).
+    store_jit: u32,
+    phase: u64,
+    /// The general path only (the straight path's reference).
+    general: bool,
+    /// (cursor, window end) after each sample.
+    ends: Vec<(u32, u32)>,
+}
+
+impl<const M: usize> Rig<M> {
+    /// Armed at device tick `t0` (the machines start at cycle 0 there),
+    /// segments starting at `start`.
+    fn new(t0: u32, start: u32, segs: [Vec<Prepared>; M]) -> Self {
+        let cfgs: Vec<Cfg> = (0..M).map(cfg).collect();
+        let mut r = Self {
+            pio: Pio::new(&cfgs),
+            enc: Encoder::new(),
+            filler: Filler::new(T, PlayTiming::for_tick(1_000_000)).unwrap(),
+            // Half a step off the grid: no first step at a window's start.
+            evals: [const { Evaluator::new(1 << (FRAC_BITS - 1)) }; M],
+            segs: segs.map(VecDeque::from),
+            next: [start; M],
+            t0,
+            handed: Vec::new(),
+            write_lag: 20,
+            store_lag: 40,
+            store_jit: 0,
+            phase: 0x5DEE_CE66_D1CE_4E5B,
+            general: false,
+            ends: Vec::new(),
+        };
+        r.arm(t0.wrapping_sub(3));
+        r
+    }
+
+    fn cyc(&self, t: u32) -> u32 {
+        t.wrapping_sub(self.t0).wrapping_mul(CPT)
+    }
+
+    /// The arm as `kiseki-fw-rp` does it, in the tick entered at `now`:
+    /// pins latched (STEP low, DIR low), the first fill up to the horizon,
+    /// all machines enabled at cycle 0 (device tick `t0`).
+    fn arm(&mut self, now: u32) {
+        for m in 0..M {
+            self.pio.exec(m, EXEC_SET_PINDIRS_1);
+            self.pio.sm[m].cfg.set_base = dir_pin(m);
+            self.pio.exec(m, EXEC_SET_PINS_0);
+            self.pio.exec(m, EXEC_SET_PINDIRS_1);
+            self.pio.exec(m, EXEC_JMP_TOP);
+        }
+        self.pio.edges.clear();
+        self.enc.arm([false; M]);
+        let due = self.cyc(now.wrapping_add(LEAD_TICKS * T));
+        let now_c = self.cyc(now);
+        for m in 0..M {
+            self.enc.fill(&mut self.pio, m, due, now_c);
+        }
+        assert_eq!(self.pio.cycle, 0);
+        for s in &mut self.pio.sm {
+            s.enabled = true;
+        }
+    }
+
+    /// The present cycle read at device tick `t` (truncated to it), the
+    /// interpreter run to the store that follows it.
+    fn read_and_store(&mut self, t: u32) -> u32 {
+        let c = self.cyc(t);
+        self.phase ^= self.phase << 13;
+        self.phase ^= self.phase >> 7;
+        self.phase ^= self.phase << 17;
+        let mut sub = (self.phase % 125) as u32 + self.store_lag;
+        if self.store_jit > 0 {
+            sub += (self.phase >> 20) as u32 % self.store_jit;
+        }
+        self.pio.run_to(u64::from(c.wrapping_add(sub)));
+        c
+    }
+
+    /// Motor `m` has a stream running or queued (fw-core's `motor_busy`).
+    fn busy(&self, m: usize) -> bool {
+        !self.evals[m].is_idle() || !self.segs[m].is_empty()
+    }
+
+    /// One motion tick entered at device tick `now` (after `t0`).
+    fn tick(&mut self, now: u32) {
+        let now_c = u64::from(self.cyc(now));
+        self.pio.run_to(now_c);
+        let levels: [u32; M] = core::array::from_fn(|m| self.pio.sm[m].fifo.len() as u32);
+        self.enc.begin(levels);
+        let due = now.wrapping_add(LEAD_TICKS * T);
+        for m in 0..M {
+            let wc = self.read_and_store(now.wrapping_add(self.write_lag + 3 * m as u32));
+            let mut n = 0;
+            while (due.wrapping_sub(self.next[m]) as i32) >= 0 && n < 2 {
+                n += 1;
+                if self.evals[m].is_idle() {
+                    let Some(p) = self.segs[m].pop_front() else {
+                        break;
+                    };
+                    self.evals[m].load_prepared(&p).unwrap();
+                }
+                let steps = self.evals[m].advance();
+                let at = self.next[m];
+                if steps != 0 {
+                    let (f, d) = self.evals[m].chord_before_last();
+                    let e = self
+                        .filler
+                        .entry(m, steps, Chord::from_q55(f, d), at)
+                        .unwrap();
+                    let first =
+                        f64::from(self.cyc(e.first)) + f64::from(e.frac) * f64::from(CPT) / 65536.0;
+                    let iv = f64::from(e.interval) * f64::from(CPT) / 65536.0;
+                    let ideal = (0..steps.unsigned_abs())
+                        .map(|i| first + f64::from(i) * iv)
+                        .collect();
+                    self.handed.push(Handed {
+                        motor: m,
+                        at,
+                        steps,
+                        ideal,
+                    });
+                    let p = place(&e, self.t0, 0, CPT);
+                    let ok =
+                        self.enc
+                            .sample_with(&mut self.pio, m, &p, steps > 0, wc, !self.general);
+                    if !ok {
+                        // Not written (no room; counted lost): one run, so
+                        // none of its steps.
+                        assert!(p.n <= N_MAX);
+                        self.handed.pop();
+                    }
+                    self.ends.push((self.enc.cursor(m).unwrap(), p.end));
+                }
+                self.next[m] = self.next[m].wrapping_add(T);
+            }
+        }
+        // The tick's end: every motor filled, its present cycle read just
+        // before.
+        for m in 0..M {
+            let wc = self.read_and_store(now.wrapping_add(self.write_lag + 3 * (M + m) as u32));
+            let to = if self.busy(m) {
+                due
+            } else {
+                due.wrapping_add(T)
+            };
+            let dc = self.cyc(to);
+            self.enc.fill(&mut self.pio, m, dc, wc);
+        }
+    }
+
+    /// Ticks every period from `from` (device tick) for `n` ticks.
+    fn run(&mut self, from: u32, n: u32) -> u32 {
+        let mut now = from;
+        for _ in 0..n {
+            self.tick(now);
+            now = now.wrapping_add(T);
+        }
+        now
+    }
+
+    /// Let the machines play out everything written.
+    fn drain(&mut self) {
+        let end = self.pio.cycle + 400 * u64::from(T * CPT);
+        self.pio.run_to(end);
+    }
+
+    /// The pulse rules on every motor's edges, the DIR level at each step
+    /// and the count of steps against what was handed over (signed).
+    fn check_rules(&self) {
+        let r = rules();
+        for m in 0..M {
+            let mut rises = Vec::new();
+            let mut falls = Vec::new();
+            let mut dirs = Vec::new();
+            for e in &self.pio.edges {
+                if e.1 == step_pin(m) {
+                    if e.2 {
+                        rises.push(e.0)
+                    } else {
+                        falls.push(e.0)
+                    }
+                } else if e.1 == dir_pin(m) {
+                    dirs.push(e.0);
+                }
+            }
+            assert_eq!(rises.len(), falls.len(), "motor {m}: STEP left high");
+            for (a, b) in rises.iter().zip(&falls) {
+                assert_eq!(b - a, u64::from(HIGH), "motor {m}: STEP high");
+            }
+            for (f, x) in falls.iter().zip(rises.iter().skip(1)) {
+                assert!(
+                    x - f >= u64::from(r.min_period() - HIGH),
+                    "motor {m}: STEP low {} at {x}",
+                    x - f
+                );
+            }
+            for w in rises.windows(2) {
+                assert!(
+                    w[1] - w[0] >= u64::from(r.min_period()),
+                    "motor {m}: period {}",
+                    w[1] - w[0]
+                );
+            }
+            for d in dirs {
+                if let Some(f) = falls.iter().rev().find(|f| **f <= d) {
+                    assert!(
+                        d - f >= u64::from(r.dir_setup()),
+                        "motor {m}: DIR hold {}",
+                        d - f
+                    );
+                }
+                if let Some(x) = rises.iter().find(|x| **x >= d) {
+                    assert!(
+                        x - d >= u64::from(r.dir_setup()),
+                        "motor {m}: DIR setup {}",
+                        x - d
+                    );
+                }
+            }
+            // Steps per direction against the samples handed over, in order.
+            let want: Vec<bool> = self
+                .handed
+                .iter()
+                .filter(|h| h.motor == m)
+                .flat_map(|h| core::iter::repeat_n(h.steps > 0, h.steps.unsigned_abs() as usize))
+                .collect();
+            assert_eq!(rises.len(), want.len(), "motor {m}: steps");
+            for (x, fwd) in rises.iter().zip(&want) {
+                assert_eq!(
+                    self.pio.level_at(dir_pin(m), *x),
+                    *fwd,
+                    "motor {m}: DIR at {x}"
+                );
+            }
+        }
+        for s in &self.pio.sm {
+            assert!(!s.txover, "a write to a full FIFO");
+        }
+    }
+
+    /// Each rising edge within half a cycle per step (and half for the
+    /// first) of its ideal time.
+    fn check_ideal(&self) -> f64 {
+        let mut worst = 0f64;
+        for m in 0..M {
+            let rises = self.pio.rises(step_pin(m));
+            let ideal: Vec<(usize, f64)> = self
+                .handed
+                .iter()
+                .filter(|h| h.motor == m)
+                .flat_map(|h| h.ideal.iter().copied().enumerate())
+                .collect();
+            assert_eq!(rises.len(), ideal.len());
+            for (x, (i, t)) in rises.iter().zip(ideal) {
+                let err = (*x as f64 - t).abs();
+                let tol = 0.5 * (i as f64 + 1.0) + 0.01;
+                assert!(err <= tol, "motor {m}: step {i} at {x}, ideal {t}");
+                worst = worst.max(err);
+            }
+        }
+        worst
+    }
+
+    /// Each rising edge within rounding of its ideal time or later by at
+    /// most `push` cycles (a rule only delays a step); returns how many
+    /// were later than rounding.
+    fn check_ideal_or_later(&self, push: u32) -> u32 {
+        let mut later = 0;
+        for m in 0..M {
+            let rises = self.pio.rises(step_pin(m));
+            let ideal: Vec<(usize, f64)> = self
+                .handed
+                .iter()
+                .filter(|h| h.motor == m)
+                .flat_map(|h| h.ideal.iter().copied().enumerate())
+                .collect();
+            assert_eq!(rises.len(), ideal.len());
+            for (x, (i, t)) in rises.iter().zip(ideal) {
+                let err = *x as f64 - t;
+                let tol = 0.5 * (i as f64 + 1.0) + 0.01;
+                assert!(err >= -tol, "motor {m}: step {i} early at {x}, ideal {t}");
+                assert!(
+                    err <= tol + f64::from(push),
+                    "motor {m}: step {i} at {x}, ideal {t}"
+                );
+                if err > tol {
+                    later += 1;
+                }
+            }
+        }
+        later
+    }
+}
+
+/// A segment of `ticks` samples: start speed `v` steps per tick, change
+/// `a` per tick (Q.55 terms).
+fn seg(v: f64, a: f64, ticks: u32) -> Prepared {
+    let one = (1i64 << FRAC_BITS) as f64;
+    Prepared {
+        d1: (v * one) as i64,
+        d2: (a * one) as i64,
+        d3: 0,
+        duration: ticks,
+    }
+}
+
+/// For every step count from 0 to 25 per sample and both directions: the
+/// steps of every window land within the rounding of their ideal times
+/// (which lie in the window), so each window has the evaluator's count;
+/// and every window is exactly 12 500 cycles on the machine: after each
+/// sample the cursor is at the window's end, or short of it by less than
+/// a tail (the next run's wait takes the rest).
+#[test]
+fn steady_counts_0_to_25_both_directions() {
+    for n in 0..=25i32 {
+        for sign in [1i32, -1] {
+            // A fraction off the integer speed so the phase moves.
+            let v = match n {
+                0 => 0.0,
+                25 => f64::from(sign) * 24.99,
+                _ => f64::from(sign) * (f64::from(n) - 0.37),
+            };
+            let mut r: Rig<1> = Rig::new(1_000, 1_500, [vec![seg(v, 0.0, 60)]]);
+            r.run(1_000, 80);
+            assert!(!r.pio.sm[0].txstall, "n {n}: stalled while ticking");
+            r.drain();
+            r.check_rules();
+            let st = r.enc.stats();
+            assert_eq!(
+                (st.lost, st.late, st.moved, st.rearms),
+                (0, 0, 0, 0),
+                "n {n} sign {sign}"
+            );
+            r.check_ideal();
+            for h in &r.handed {
+                let (a, b) = (f64::from(r.cyc(h.at)), f64::from(r.cyc(h.at + T)));
+                // The entry's reciprocal (2^-12) may carry the last step a
+                // few cycles past the window's end.
+                assert!(
+                    h.ideal.iter().all(|t| *t >= a && *t <= b + 4.0),
+                    "n {n}: ideal outside its window: {:?} {a} {b}",
+                    h.ideal
+                );
+            }
+            for (c, e) in &r.ends {
+                // Short of the end by less than a tail, or past it by at
+                // most the last step's rounding and high phase.
+                let short = e.wrapping_sub(*c) as i32;
+                assert!(
+                    short < (rules().min_run() + FIRST_EDGE) as i32 && short >= -(13 + HIGH as i32),
+                    "n {n}: cursor {c} window end {e}"
+                );
+            }
+            let total: u32 = r.handed.iter().map(|h| h.steps.unsigned_abs()).sum();
+            assert_eq!(r.pio.rises(step_pin(0)).len() as u32, total);
+            assert_eq!(st.steps, total);
+            assert!(f64::from(total) >= 60.0 * v.abs() - 1.0);
+            if n > 0 && sign > 0 {
+                assert_eq!(st.dir_changes, 1);
+            }
+        }
+    }
+}
+
+/// Rounding: at 25 steps a sample, the 25th step is at most 12.5 cycles
+/// (100 ns) from its ideal time; the bound is half a cycle per step.
+#[test]
+fn rounding_at_25_steps() {
+    let mut r: Rig<1> = Rig::new(1_000, 1_500, [vec![seg(24.97, 0.0, 200)]]);
+    r.run(1_000, 220);
+    r.drain();
+    r.check_rules();
+    let worst = r.check_ideal();
+    assert!(worst <= 12.5 + 0.01, "worst {worst} cycles");
+}
+
+/// Accelerating, constant and reversing moves on four motors together
+/// (as an evaluator plays them): every step played once, in its
+/// direction, within the rules; reversals move steps only by the DIR
+/// rules; no stall, no lost step, no write to a full FIFO.
+#[test]
+fn moves_accelerating_constant_reversing() {
+    let segs = [
+        vec![
+            seg(0.0, 0.05, 400),
+            seg(20.0, 0.0, 300),
+            seg(20.0, -0.05, 400),
+        ],
+        vec![
+            seg(3.0, 0.0, 500),
+            seg(3.0, -0.02, 300),
+            seg(-3.0, 0.0, 300),
+        ],
+        vec![seg(24.5, -0.1, 490)],
+        vec![seg(-0.5, 0.0, 200), seg(1.0, -0.004, 600)],
+    ];
+    let mut r: Rig<4> = Rig::new(10_000, 10_300, segs);
+    r.run(10_000, 1_300);
+    for sm in &r.pio.sm {
+        assert!(!sm.txstall, "a machine stalled while ticks came on time");
+    }
+    r.drain();
+    r.check_rules();
+    r.check_ideal_or_later(4 * CPT);
+    let s = r.enc.stats();
+    assert_eq!(s.lost, 0);
+    assert_eq!(s.rearms, 0);
+    assert!(s.dir_changes >= 3);
+    assert!(s.fifo_max <= FIFO);
+    let total: u32 = r.handed.iter().map(|h| h.steps.unsigned_abs()).sum();
+    assert_eq!(s.steps, total);
+}
+
+/// Random entries over 10 000 samples (speed, direction and phase drawn
+/// per segment, ticks with up to 60 us of entry lateness and catch-up):
+/// every rising edge where the rules put it, each within rounding of its
+/// ideal time unless a rule moved it (counted), every count exact.
+#[test]
+fn random_samples() {
+    let mut s = 0x2545_F491_4F6C_DD1Du64;
+    let mut rnd = |n: u64| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s % n
+    };
+    let mut segs: [Vec<Prepared>; 2] = [Vec::new(), Vec::new()];
+    for m in 0..2 {
+        let mut ticks = 0;
+        while ticks < 5_000 {
+            let len = 1 + rnd(80) as u32;
+            let v = (rnd(5_000) as f64 / 100.0) - 25.0;
+            let v = v.clamp(-24.9, 24.9);
+            segs[m].push(seg(v, 0.0, len));
+            ticks += len;
+        }
+    }
+    let mut r: Rig<2> = Rig::new(5_000, 5_300, segs);
+    let mut now = 5_000u32;
+    for _ in 0..5_200 {
+        let late = if rnd(50) == 0 { rnd(60) as u32 } else { 0 };
+        r.tick(now + late);
+        now += T;
+    }
+    r.drain();
+    r.check_rules();
+    let st = r.enc.stats();
+    assert_eq!(st.lost, 0);
+    assert_eq!(st.rearms, 0);
+    let total: u32 = r.handed.iter().map(|h| h.steps.unsigned_abs()).sum();
+    assert!(r.handed.len() >= 9_000, "{} samples", r.handed.len());
+    assert_eq!(st.steps, total);
+    // Against the ideal: within rounding, or later by a rule (counted).
+    let pushed = r.check_ideal_or_later(4 * CPT);
+    assert!(
+        pushed <= st.moved,
+        "{pushed} steps moved, {} counted",
+        st.moved
+    );
+}
+
+/// The FIFO never holds more than its 8 words, also with catch-up (a tick
+/// late by up to 99 us, so the next evaluates two samples per motor) and
+/// reversals at 25 steps a sample: no write is ever dropped.
+#[test]
+fn fifo_room_with_catch_up_and_reversals() {
+    let segs = [
+        vec![
+            seg(24.6, 0.0, 30),
+            seg(-24.6, 0.0, 30),
+            seg(24.6, 0.0, 30),
+            seg(-24.6, 0.0, 30),
+        ],
+        vec![seg(1.2, 0.0, 120)],
+    ];
+    let mut r: Rig<2> = Rig::new(2_000, 2_300, segs);
+    let mut now = 2_000u32;
+    for k in 0..200u32 {
+        let late = if k % 7 == 3 { 99 } else { 0 };
+        r.tick(now + late);
+        now += T;
+    }
+    r.drain();
+    r.check_rules();
+    assert!(r.enc.stats().fifo_max <= FIFO);
+    assert_eq!(r.enc.stats().lost, 0);
+    let total: u32 = r.handed.iter().map(|h| h.steps.unsigned_abs()).sum();
+    assert_eq!(r.enc.stats().steps, total);
+}
+
+/// The dead-man: ticks stop at a random point while moving; every machine
+/// plays what it holds and stalls at `top` with STEP low, its last edge at
+/// most three periods after the last tick's entry (plus the DIR setup a
+/// reversal can add).
+#[test]
+fn dead_man_last_edge_bound() {
+    for stop in [3u32, 17, 40, 41, 77, 150] {
+        let segs = [
+            vec![seg(12.3, 0.0, 300)],
+            vec![seg(0.0, 0.01, 300)],
+            vec![seg(24.9, 0.0, 300)],
+        ];
+        let mut r: Rig<3> = Rig::new(3_000, 3_200, segs);
+        let last = r.run(3_000, stop) - T;
+        r.drain();
+        // The last window ends 3 periods after the last entry; its last
+        // step is within it (plus rounding, plus a DIR setup if a rule
+        // moved it), STEP falls 64 cycles later.
+        let bound = u64::from(r.cyc(last + 3 * T)) + 13 + u64::from(rules().dir_setup() + HIGH);
+        for m in 0..3 {
+            if let Some(x) = r.pio.edges.iter().filter(|e| e.1 == step_pin(m)).last() {
+                assert!(
+                    x.0 <= bound,
+                    "stop {stop} motor {m}: edge at {} > {bound}",
+                    x.0
+                );
+            }
+            assert_eq!(r.pio.sm[m].pc, PULL_R);
+            assert!(r.pio.sm[m].txstall);
+            assert!(r.pio.pins >> step_pin(m) & 1 == 0);
+        }
+        r.check_rules();
+    }
+}
+
+/// Any words at all: STEP is high exactly 64 cycles per rising edge, and
+/// one R and P pair lasts at most `W + S + 31 (I + 67) + 75` cycles
+/// (2 132 039 for 16-bit `S` and `I`): the bound of the dead-man for
+/// malformed words.
+#[test]
+fn arbitrary_words_keep_the_pulse_and_the_bound() {
+    let mut s = 0x9E37_79B9_7F4A_7C15u64;
+    let mut rnd = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s as u32
+    };
+    for _ in 0..12 {
+        let mut p = Pio::new(&[cfg(0)]);
+        // Small fields mostly, so the run is short enough to interpret.
+        let r = rnd() & !0x7FF8;
+        let pw = rnd() & 0x00FF_00FF;
+        p.put(0, r);
+        if r >> 16 & 31 != 0 {
+            p.put(0, pw);
+        }
+        p.sm[0].enabled = true;
+        let bound =
+            u64::from(r & 0x7FFF) + u64::from(pw & 0xFFFF) + 31 * (u64::from(pw >> 16) + 67) + 75;
+        p.run_to(bound + 10);
+        assert_eq!(p.sm[0].pc, PULL_R, "words {r:#x} {pw:#x}");
+        let rises = p.rises(step_pin(0));
+        let falls: Vec<u64> = p
+            .edges
+            .iter()
+            .filter(|e| e.1 == step_pin(0) && !e.2)
+            .map(|e| e.0)
+            .collect();
+        assert_eq!(rises.len(), falls.len());
+        for (a, b) in rises.iter().zip(&falls) {
+            assert_eq!(b - a, 64);
+        }
+    }
+    // The widest pair, by arithmetic (too long to interpret cycle by
+    // cycle in a test): 32 767 + 65 535 + 31 x 65 602 + 75.
+    assert_eq!(32_767u64 + 65_535 + 31 * (65_535 + 67) + 75, 2_132_039);
+}
+
+/// A late tick (the machine runs dry): it stalls at `top`, no step is lost
+/// or doubled, the encoder starts it again (`rearms`) and the steps due
+/// meanwhile come late, still within the rules.
+#[test]
+fn underrun_stalls_and_restarts_without_losing_steps() {
+    for gap in [150u32, 250, 400] {
+        let segs = [vec![seg(10.4, 0.0, 200)], vec![seg(0.0, 0.0, 200)]];
+        let mut r: Rig<2> = Rig::new(4_000, 4_300, segs);
+        let now = r.run(4_000, 50);
+        // One tick `gap` us late; the following ones on the grid after it.
+        r.run(now + gap, 150);
+        r.drain();
+        r.check_rules();
+        assert!(r.pio.sm.iter().any(|s| s.txstall), "gap {gap}: no stall");
+        assert!(r.enc.stats().rearms >= 1, "gap {gap}");
+        assert_eq!(r.enc.stats().lost, 0);
+        let total: u32 = r.handed.iter().map(|h| h.steps.unsigned_abs()).sum();
+        assert_eq!(r.pio.rises(step_pin(0)).len() as u32, total);
+    }
+}
+
+/// The halt of the bench image: machines disabled at any cycle, then
+/// `jmp 0 side 0` executed: STEP is low afterwards and no rising edge
+/// follows the halt.
+#[test]
+fn halt_leaves_step_low() {
+    for at in (0..6_000u64).step_by(37) {
+        let mut r: Rig<1> = Rig::new(6_000, 6_100, [vec![seg(20.6, 0.0, 100)]]);
+        r.run(6_000, 3);
+        let c = r.pio.cycle + at;
+        r.pio.run_to(c);
+        r.pio.sm[0].enabled = false;
+        r.pio.exec(0, EXEC_JMP_TOP);
+        let n = r.pio.rises(step_pin(0)).len();
+        r.pio.run_to(c + 50_000);
+        assert!(r.pio.pins >> step_pin(0) & 1 == 0);
+        assert_eq!(r.pio.rises(step_pin(0)).len(), n);
+        assert_eq!(r.pio.sm[0].pc, 0);
+    }
+}
+
+/// No room: a sample that does not fit is not written and its steps are
+/// counted lost; the FIFO is never overfilled and the machine's timeline
+/// continues from the cursor.
+#[test]
+fn no_room_counts_lost() {
+    let mut p = Pio::new(&[cfg(0)]);
+    let mut e: Encoder<1, 125> = Encoder::new();
+    e.arm([false]);
+    e.begin([7]);
+    // Before the machines start (the arm's own writes come at negative
+    // cycles too): not stalled.
+    let now = 0u32.wrapping_sub(1);
+    let pl = Placed {
+        first: 10_000,
+        period: 500,
+        end: 12_500,
+        n: 5,
+    };
+    assert!(!e.sample(&mut p, 0, &pl, true, now));
+    assert_eq!(e.stats().lost, 5);
+    assert!(p.sm[0].fifo.is_empty());
+    assert_eq!(e.cursor(0), Some(0));
+    e.begin([6]);
+    assert!(e.sample(&mut p, 0, &pl, true, now));
+    assert_eq!(p.sm[0].fifo.len(), 2);
+    assert_eq!(e.stats().fifo_max, 8);
+    // The P word never sets bits 14, 15, 30, 31.
+    let pw = p.sm[0].fifo[1];
+    assert_eq!(pw & 0xC000_C000, 0);
+}
+
+/// `fifo_max` is a level a FIFO really held: nothing from the zero room of
+/// an encoder that was never armed, and the words written after that.
+#[test]
+fn fifo_max_counts_only_real_levels() {
+    let mut p = Pio::new(&[cfg(0)]);
+    let mut e: Encoder<1, 125> = Encoder::new();
+    assert_eq!(e.stats().fifo_max, 0);
+    e.arm([false]);
+    assert_eq!(e.stats().fifo_max, 0);
+    let now = 0u32.wrapping_sub(1);
+    let pl = Placed {
+        first: 10_000,
+        period: 500,
+        end: 12_500,
+        n: 5,
+    };
+    assert!(e.sample(&mut p, 0, &pl, true, now));
+    let words = p.sm[0].fifo.len() as u32;
+    assert!(words > 0 && words < FIFO);
+    assert_eq!(e.stats().fifo_max, words);
+    // A new arm (after a halt, the FIFOs emptied) keeps the maximum.
+    e.arm([false]);
+    assert_eq!(e.stats().fifo_max, words);
+    e.begin([words + 1]);
+    assert_eq!(e.stats().fifo_max, words + 1);
+}
+
+/// [`place`] converts with rounding to the nearest cycle.
+#[test]
+fn place_rounds() {
+    let e = Entry {
+        first: 1_050,
+        interval: 4 << 16 | 0x8000,
+        end: 1_100,
+        steps: -3,
+        frac: 0x4000,
+    };
+    let p = place(&e, 1_000, 6, 125);
+    assert_eq!(p.first, 50 * 125 - 6 + 31); // 0.25 * 125 = 31.25
+    assert_eq!(p.period, 563); // 4.5 * 125 = 562.5, rounded up
+    assert_eq!(p.end, 100 * 125 - 6);
+    assert_eq!(p.n, 3);
+    assert!(Rules::for_cycles_per_us(128).is_none());
+    assert_eq!(rules().min_period(), 250);
+}
+
+// ------------------------------------------------------------ fix round
+
+/// Random segments for `motors` motors over `ticks` ticks (speeds up to
+/// 24.9 steps a tick both ways, some ramps).
+fn random_segs<const M: usize>(seed: u64, ticks: u32, ramps: bool) -> [Vec<Prepared>; M] {
+    let mut s = seed;
+    let mut rnd = |n: u64| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s % n
+    };
+    core::array::from_fn(|_| {
+        let mut v = Vec::new();
+        let mut t = 0;
+        let mut speed = 0.0f64;
+        while t < ticks {
+            let len = 1 + rnd(200) as u32;
+            let target = (rnd(5_000) as f64 / 100.0 - 25.0).clamp(-24.9, 24.9);
+            let p = if ramps && rnd(2) == 0 {
+                let a = (target - speed) / f64::from(len);
+                seg(speed, a, len)
+            } else {
+                seg(target, 0.0, len)
+            };
+            speed = target;
+            v.push(p);
+            t += len;
+        }
+        v
+    })
+}
+
+/// Ticks from `from` for `n` ticks, one in `every` late by up to
+/// `late_max` us; a tick never enters before the previous one's body
+/// ended (30 us after its entry): a late tick delays the next.
+fn run_late<const M: usize>(
+    r: &mut Rig<M>,
+    seed: u64,
+    from: u32,
+    n: u32,
+    every: u64,
+    late_max: u64,
+) {
+    let mut s = seed;
+    let mut rnd = |k: u64| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s % k
+    };
+    let mut prev: Option<u32> = None;
+    for k in 0..n {
+        let nominal = from + k * T;
+        let late = if rnd(every) == 0 {
+            rnd(late_max) as u32
+        } else {
+            0
+        };
+        let mut at = nominal + late;
+        if let Some(p) = prev {
+            at = at.max(p + 30);
+        }
+        r.tick(at);
+        prev = Some(at);
+    }
+}
+
+/// Finding 1 of the review (the reviewer's case, seed 0xabcd0006: late
+/// ticks one in five up to 200 us, the store's delay varying): re-anchors
+/// close together, on a timeline the encoder only estimates, never bring a
+/// period, a STEP low time, a DIR hold or a DIR setup below the rules, and
+/// every step handed over is played once. Also with one late tick in ten
+/// and in three.
+#[test]
+fn reanchors_keep_the_pulse_rules() {
+    for (i, (every, late_max)) in [(5u64, 200u64), (10, 200), (3, 150)].iter().enumerate() {
+        let seed = 0xABCD_0006 + i as u64;
+        let segs = random_segs::<4>(seed, 1_600, false);
+        let mut r: Rig<4> = Rig::new(20_000, 20_300, segs);
+        r.write_lag = 2;
+        r.store_lag = 30;
+        r.store_jit = 300;
+        r.phase = seed;
+        run_late(&mut r, seed ^ 0x55, 20_000, 1_700, *every, *late_max);
+        r.drain();
+        assert!(r.enc.stats().rearms > 0, "seed {seed:#x}: no re-anchor");
+        r.check_rules();
+        let total: u32 = r.handed.iter().map(|h| h.steps.unsigned_abs()).sum();
+        assert_eq!(r.enc.stats().steps, total);
+    }
+}
+
+/// Two re-anchors close together, the mechanism of finding 1: the first
+/// restart's words stored late in their device tick (the machine's
+/// timeline then runs behind the encoder's estimate), the second tick
+/// late again by every lateness from 100 to 400 us, its words stored at
+/// once, so that in some of them the encoder sees a stall while the
+/// machine still plays its last run. The rules hold in every one.
+#[test]
+fn two_close_reanchors_keep_the_pulse_rules() {
+    let mut second = 0;
+    for l2 in 100..400u32 {
+        let segs = [vec![seg(24.6, 0.0, 400)]];
+        let mut r: Rig<1> = Rig::new(30_000, 30_200, segs);
+        r.write_lag = 1;
+        let now = r.run(30_000, 20) + 260;
+        r.store_lag = 290;
+        r.tick(now);
+        let first = r.enc.stats().rearms;
+        r.store_lag = 0;
+        r.tick(now + l2);
+        if r.enc.stats().rearms > first {
+            second += 1;
+        }
+        r.store_lag = 40;
+        r.run(now + l2 + T, 30);
+        r.drain();
+        r.check_rules();
+    }
+    assert!(second > 50, "{second} second re-anchors");
+}
+
+/// The re-anchor's estimate ([`REANCHOR`]): a motor whose machine
+/// stalled while it had no steps (its stream not started yet) restarts
+/// when its words are stored, between the present cycle plus `store_lag`
+/// and plus `store_lag + 124`; the steps that follow keep the restarted
+/// timeline, so they land within about 70 cycles of their ideal times on
+/// either side (plus rounding), not the whole store delay late.
+#[test]
+fn reanchor_places_the_restarted_timeline() {
+    let mut worst = 0f64;
+    for seed in 0..24u64 {
+        // Motor 0's stream starts 3 000 ticks after the arm: busy, so
+        // filled only to the newest window's start; a late tick stalls it.
+        let segs = [vec![seg(0.0, 0.0, 3_000), seg(7.3, 0.0, 200)]];
+        let mut r: Rig<1> = Rig::new(40_000, 40_100, segs);
+        r.write_lag = 1;
+        r.store_lag = 40;
+        r.phase = 0x1234_5678 + seed;
+        let now = r.run(40_000, 30);
+        r.tick(now + 160);
+        r.run(now + T, 3_300);
+        r.drain();
+        assert!(r.enc.stats().rearms >= 1);
+        r.check_rules();
+        assert_eq!(r.enc.stats().moved, 0);
+        let rises = r.pio.rises(step_pin(0));
+        let ideal: Vec<(usize, f64)> = r
+            .handed
+            .iter()
+            .flat_map(|h| h.ideal.iter().copied().enumerate())
+            .collect();
+        assert_eq!(rises.len(), ideal.len());
+        for (x, (i, t)) in rises.iter().zip(ideal) {
+            let err = *x as f64 - t;
+            let tol = 0.5 * (i as f64 + 1.0) + 72.0;
+            assert!(err.abs() <= tol, "seed {seed}: step {i} off by {err}");
+            worst = worst.max(err.abs());
+        }
+    }
+    assert!(worst > 20.0, "the store delay not seen: {worst}");
+}
+
+/// Finding 2: an idle motor (no stream running or queued) is filled to the
+/// newest window's end, as far as a moving motor's last window reaches:
+/// one tick 150 us late (its writes 20 us after its entry) stalls neither
+/// an idle motor nor a moving one whose windows are on the tick grid. An
+/// idle motor stalls only when a tick's fill comes more than about 190 us
+/// after the previous tick's (two periods less the 10 us shortest run).
+#[test]
+fn idle_motor_tolerates_a_late_tick() {
+    let tolerance = |late: u32, moving: bool| {
+        let segs = if moving {
+            [vec![seg(12.3, 0.0, 400)], Vec::new()]
+        } else {
+            [Vec::new(), Vec::new()]
+        };
+        // The stream on the tick grid: its windows end a tick after the
+        // newest window's start, the best case for a moving motor.
+        let mut r: Rig<2> = Rig::new(50_000, 50_000 + 3 * T, segs);
+        r.write_lag = 20;
+        let now = r.run(50_000, 30);
+        r.tick(now + late);
+        r.run(now + T + late, 30);
+        let stalled = (r.pio.sm[0].txstall, r.pio.sm[1].txstall);
+        r.drain();
+        r.check_rules();
+        stalled
+    };
+    let (a, b) = tolerance(150, true);
+    assert!(
+        !a && !b,
+        "150 us late: moving stalled {a}, idle stalled {b}"
+    );
+    let (_, b) = tolerance(160, false);
+    assert!(!b, "idle stalled at 160 us");
+    let (_, b) = tolerance(185, false);
+    assert!(b, "the idle horizon is not where it is stated");
+}
+
+/// The straight path writes exactly what the general path writes and
+/// leaves the same state, for every sample it takes (and the straight
+/// `fill` what the general loop writes), over random states
+/// and samples (directions, step counts 0 to 40, periods around the
+/// rules and the field's end, first steps around the holds and `S`,
+/// FIFO levels, re-anchors); and it takes most of the realistic ones.
+#[test]
+fn straight_path_matches_the_general_path() {
+    #[derive(Default)]
+    struct Rec(Vec<(usize, u32)>);
+    impl TxFifo for Rec {
+        fn push(&mut self, m: usize, word: u32) {
+            self.0.push((m, word));
+        }
+    }
+    let mut s = 0x0DDB_1A5E_5BAD_5EEDu64;
+    let mut rnd = |n: u64| {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s % n
+    };
+    let r = rules();
+    let mut a: Encoder<2, 125> = Encoder::new();
+    a.arm([false, true]);
+    let mut b = a;
+    let (mut ra, mut rb) = (Rec::default(), Rec::default());
+    let mut straight = 0u32;
+    let mut samples = 0u32;
+    for k in 0..300_000u32 {
+        if k % 3 == 0 {
+            let lv = [rnd(9) as u32, rnd(9) as u32];
+            a.begin(lv);
+            b.begin(lv);
+        }
+        let m = rnd(2) as usize;
+        let cur = a.cursor(m).unwrap();
+        let first = match rnd(6) {
+            0 => cur.wrapping_add(rnd(260) as u32),
+            1 => cur.wrapping_add(S_MAX + FIRST_EDGE - 2 + rnd(5) as u32),
+            2 => cur.wrapping_sub(rnd(3_000) as u32),
+            3 => cur.wrapping_add(rnd(60_000) as u32),
+            _ => cur.wrapping_add(rnd(12_500) as u32),
+        };
+        let n = match rnd(4) {
+            0 => rnd(41) as u32,
+            _ => 1 + rnd(25) as u32,
+        };
+        let period = match rnd(5) {
+            0 => r.min_period() - 2 + rnd(5) as u32,
+            1 => I_MAX + LOOP - 2 + rnd(5) as u32,
+            2 => rnd(40_000) as u32,
+            _ => r.min_period() + rnd(12_000) as u32,
+        };
+        let end = first.wrapping_add(rnd(14_000) as u32);
+        let level = if rnd(8) == 0 { rnd(2) == 1 } else { m == 1 };
+        let now = match rnd(10) {
+            0 => cur.wrapping_add(rnd(100) as u32),
+            _ => cur.wrapping_sub(1 + rnd(30_000) as u32),
+        };
+        if k % 7 == 0 {
+            // `fill` against its reference: the re-anchor, then the
+            // general loop of runs without steps.
+            let to = cur.wrapping_add(rnd(40_000) as u32);
+            a.fill(&mut ra, m, to, now);
+            let t = &mut b.tracks[m];
+            Encoder::<2, 125>::reanchor(t, &mut b.counted, now);
+            Encoder::<2, 125>::idle_to(t, r, &mut rb, m, to);
+        } else {
+            let p = Placed {
+                first,
+                period,
+                end,
+                n,
+            };
+            // Would the straight path take it (on a copy)?
+            let mut c = a;
+            let mut rc = Rec::default();
+            if n > 0 && c.straight(&mut rc, m, &p, level, now) {
+                straight += 1;
+            }
+            samples += 1;
+            let oa = a.sample_with(&mut ra, m, &p, level, now, true);
+            let ob = b.sample_with(&mut rb, m, &p, level, now, false);
+            assert_eq!(oa, ob, "sample {k}: result");
+        }
+        assert_eq!(ra.0, rb.0, "sample {k}: words");
+        assert_eq!(a.tracks, b.tracks, "sample {k}: state");
+        assert_eq!(a.stats(), b.stats(), "sample {k}: counters");
+    }
+    assert!(straight > samples / 10, "{straight} of {samples} straight");
+    assert!(straight < samples, "every sample straight");
+}
+
+/// The rig's runs through both paths give the same edges: random
+/// segments with ramps and late ticks, straight path and general path.
+#[test]
+fn straight_path_same_edges_as_the_general_path() {
+    let run = |general: bool| {
+        let segs = random_segs::<2>(0xFEED_F00D, 1_500, true);
+        let mut r: Rig<2> = Rig::new(60_000, 60_300, segs);
+        r.general = general;
+        run_late(&mut r, 77, 60_000, 1_600, 40, 120);
+        r.drain();
+        r.check_rules();
+        (r.pio.edges, r.enc.stats())
+    };
+    let (ea, sa) = run(false);
+    let (eb, sb) = run(true);
+    assert!(sa.steps > 10_000);
+    assert_eq!(sa, sb);
+    assert!(ea == eb, "the paths' edges differ");
+}
+
+/// Finding 3: slow motors (below 2^-8 step per tick, the filler's slow
+/// path, no 64-bit division on the device any more): each step lands where
+/// the evaluator's own Q.55 position crosses its microstep, within a
+/// cycle and the rounding.
+#[test]
+fn slow_motors_step_at_the_evaluator_crossings() {
+    for v in [0.003_9f64, 0.002, 0.000_7, -0.001_3] {
+        let segs = [vec![seg(v, 0.0, 6_000)]];
+        let mut r: Rig<1> = Rig::new(70_000, 70_300, segs);
+        r.run(70_000, 6_100);
+        r.drain();
+        r.check_rules();
+        let rises = r.pio.rises(step_pin(0));
+        assert!(rises.len() >= 4, "{v}: {} steps", rises.len());
+        assert_eq!(rises.len(), r.handed.len());
+        // The crossing from the evaluator alone: position(t) = 0.5 + v t
+        // (half a step off the grid, `Rig::new`), steps where it crosses
+        // an integer (forward) or leaves one (backward).
+        for (k, x) in rises.iter().enumerate() {
+            let i = k as f64 + 1.0;
+            let ticks = if v > 0.0 {
+                (i - 0.5) / v
+            } else {
+                (i - 1.0 + 0.5) / -v
+            };
+            let ideal = f64::from(r.cyc(70_300)) + ticks * f64::from(T * CPT);
+            let err = *x as f64 - ideal;
+            // Q.24 chord: |d1| truncated to 2^-24, so the crossing within
+            // its tick moves by up to x1 / d1^2 2^-24 ticks (< 0.4 cycle
+            // here), plus the Q.16 fraction and rounding.
+            assert!(err.abs() <= 2.0, "{v}: step {k} at {x}, ideal {ideal:.1}");
+        }
+    }
+}

@@ -64,6 +64,8 @@
 //! * [`ldc1612`] (no_std): eddy probe chip registers, STATUS decisions.
 //! * [`neopixel`] (no_std): addressable LED (WS2812B/SK6812) bit timing
 //!   for a timer clock, the compare-word encoder, a datasheet-window decoder.
+//! * [`pio_run`] (no_std): the RP2040's run-word step output: its PIO
+//!   program, word format and encoder (bench images only so far).
 //! * [`spin_poll`] (no_std): polling a future in thread mode until it is
 //!   ready or a bound runs out, so its end is seen within interrupt
 //!   latency (the F103 single-wire driver bus's pin release).
@@ -137,6 +139,7 @@ pub mod mailbox;
 pub mod motor_group;
 pub mod neopixel;
 pub mod otg_in_abort;
+pub mod pio_run;
 pub mod pwm;
 pub mod rcc_reset;
 pub mod sensor_dma;

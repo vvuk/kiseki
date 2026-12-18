@@ -165,8 +165,83 @@ pub mod word {
     /// Motor ticks still behind after the catch-up cap since boot
     /// (fw-core's count).
     pub const CATCH_UP: usize = OVERRUNS + 1;
+    /// A timed step output's statistics ([`super::put_step`]): the
+    /// counters of [`super::StepCounters`] in its field order, then the
+    /// output's own work per tick (maximum, running mean). Left 0 by an
+    /// image without one.
+    pub const STEP: usize = CATCH_UP + 1;
+    /// Counter words of [`STEP`].
+    pub const STEP_COUNTERS: usize = 10;
+    /// The step output's own work per tick: maximum, running mean.
+    pub const STEP_FILL: usize = STEP + STEP_COUNTERS;
+    /// 1 when [`STEP`] holds a step output's statistics.
+    pub const STEP_ON: usize = STEP_FILL + 2;
     /// Words in all.
-    pub const WORDS: usize = CATCH_UP + 1;
+    pub const WORDS: usize = STEP_ON + 1;
+}
+
+/// A timed step output's counters since boot, in a snapshot
+/// ([`word::STEP`]) and on the host's `StepDma` page (the fields of
+/// `kiseki_proto::DmaTiming` of the same names). The page was made for
+/// precise-dma; another output puts its own counters in the fields and
+/// says which where it fills them (precise-pio: `kiseki-fw-rp`
+/// `pio_step::Steps::counters`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StepCounters {
+    /// Steps placed.
+    pub steps: u32,
+    /// Steps a pulse rule moved.
+    pub moved: u32,
+    /// Steps placed late.
+    pub late: u32,
+    /// DIR changes written.
+    pub dir_changes: u32,
+    /// Steps not placed.
+    pub lost: u32,
+    /// Steps dropped by a stop.
+    pub dropped: u32,
+    /// Furthest write ahead (high-water, in the output's unit).
+    pub ahead_max: u32,
+    /// Stops of the playback with motion in flight.
+    pub gate_trips: u32,
+    /// Playback restarted.
+    pub rearms: u32,
+    /// Playback out of step or stalled.
+    pub desyncs: u32,
+}
+
+impl StepCounters {
+    fn words(&self) -> [u32; word::STEP_COUNTERS] {
+        [
+            self.steps,
+            self.moved,
+            self.late,
+            self.dir_changes,
+            self.lost,
+            self.dropped,
+            self.ahead_max,
+            self.gate_trips,
+            self.rearms,
+            self.desyncs,
+        ]
+    }
+}
+
+/// A snapshot's step output words (after [`TickStats::fill`], when the
+/// image has a timed step output): `c` and the maximum (reset) and mean of
+/// `fill`, the cost in cycles of the output's own work per tick.
+pub fn put_step(w: &mut [u32; word::WORDS], c: &StepCounters, fill: &mut CostStats) {
+    for (x, v) in w.iter_mut().skip(word::STEP).zip(c.words()) {
+        *x = v;
+    }
+    let mut put = |i: usize, v: u32| {
+        if let Some(x) = w.get_mut(i) {
+            *x = v;
+        }
+    };
+    put(word::STEP_FILL, fill.take_max());
+    put(word::STEP_FILL + 1, fill.mean());
+    put(word::STEP_ON, 1);
 }
 
 /// The tick's statistics (one writer: the tick).
@@ -329,7 +404,13 @@ impl Default for HostWindow {
 fn is_max(i: usize) -> bool {
     matches!(
         i,
-        word::TICK | word::FAST | word::START | word::PLAIN | word::LATE | word::LATE_OWN
+        word::TICK
+            | word::FAST
+            | word::START
+            | word::PLAIN
+            | word::LATE
+            | word::LATE_OWN
+            | word::STEP_FILL
     ) || (word::CHORES..word::CHORES + TIMING_CHORES).contains(&i)
 }
 
@@ -413,8 +494,9 @@ impl HostWindow {
     /// The window as `kiseki/system/timing` reports it, in device ticks
     /// (maxima rounded up, means to nearest): `period` device ticks per
     /// motion tick, `ticks` the motion tick count now, `tripped` the
-    /// overrun guard's state. What this measure does not have (sites,
-    /// lock holds, receive counters, step output pages) stays 0.
+    /// overrun guard's state. A timed step output's words ([`put_step`])
+    /// go to the `StepDma` page (`dma`). What this measure does not have
+    /// (sites, lock holds, receive counters, the event pages) stays 0.
     pub fn timing(&self, c: Cycles, period: u32, ticks: u32, tripped: bool) -> TickTiming {
         let mx = |i: usize| c.ticks_up(self.max.get(i).copied().unwrap_or(0));
         let mean = |i: usize| c.ticks_near(self.last.get(i).copied().unwrap_or(0));
@@ -442,6 +524,25 @@ impl HostWindow {
             plain_fast_typical: mean(word::PLAIN + 1),
             start_ticks: self.start_ticks,
             catch_up: raw(word::CATCH_UP),
+            dma: if raw(word::STEP_ON) != 0 {
+                let r = |i: usize| raw(word::STEP.saturating_add(i));
+                kiseki_proto::DmaTiming {
+                    on: true,
+                    steps: r(0),
+                    moved: r(1),
+                    late: r(2),
+                    dir_changes: r(3),
+                    lost: r(4),
+                    dropped: r(5),
+                    ahead_max: r(6),
+                    gate_trips: r(7),
+                    rearms: r(8),
+                    desyncs: r(9),
+                    fill: [mx(word::STEP_FILL), mean(word::STEP_FILL + 1)],
+                }
+            } else {
+                kiseki_proto::DmaTiming::default()
+            },
             ..TickTiming::default()
         }
     }
@@ -747,6 +848,63 @@ mod tests {
         assert_eq!((t.tick_max, t.start_ticks, t.ticks), (0, 0, 77));
         assert_eq!((t.tick_typical, t.lost), (51, 5));
         assert!(t.tripped);
+    }
+
+    #[test]
+    fn step_output_words_go_to_the_dma_page() {
+        let c = StepCounters {
+            steps: 1,
+            moved: 2,
+            late: 3,
+            dir_changes: 4,
+            lost: 5,
+            dropped: 6,
+            ahead_max: 7,
+            gate_trips: 8,
+            rearms: 9,
+            desyncs: 10,
+        };
+        let mut fill = CostStats::new();
+        fill.note(2_000); // 16 us
+        let mut h = HostWindow::new();
+        let mut s = TickStats::new();
+        let mut a = [0u32; word::WORDS];
+        s.fill(&mut a, 0, 0);
+        put_step(&mut a, &c, &mut fill);
+        // Taken: the next snapshot's maximum starts from zero.
+        assert_eq!(fill.take_max(), 0);
+        h.fold(&a, true);
+        let mut b = [0u32; word::WORDS];
+        fill.note(1_001); // 8.008 us -> 9 (up)
+        put_step(&mut b, &StepCounters { steps: 11, ..c }, &mut fill);
+        h.fold(&b, true);
+        let d = h.timing(C, 100, 0, false).dma;
+        assert!(d.on);
+        // Counters: the latest snapshot's; the fill maximum merged over
+        // the window, its mean the latest.
+        assert_eq!(
+            [
+                d.steps,
+                d.moved,
+                d.late,
+                d.dir_changes,
+                d.lost,
+                d.dropped,
+                d.ahead_max,
+                d.gate_trips,
+                d.rearms,
+                d.desyncs
+            ],
+            [11, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        );
+        assert_eq!(d.fill[0], 16);
+        assert_eq!(d.fill[1], C.ticks_near(b[word::STEP_FILL + 1]));
+        // The other words are untouched by `put_step`.
+        assert_eq!(b[word::TICK], 0);
+        // Without the step words the page is off.
+        let mut h = HostWindow::new();
+        h.fold(&[0; word::WORDS], true);
+        assert!(!h.timing(C, 100, 0, false).dma.on);
     }
 
     #[test]

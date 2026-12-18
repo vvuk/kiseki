@@ -14,7 +14,7 @@
 //! The grid is anchored once, on the first tick, at the trigger time
 //! itself: the entry time minus the time SysTick has counted since its
 //! reload (`first_trigger`, read by the firmware from the SysTick counter;
-//! SysTick and the device-tick timer run from the same core clock, so the
+//! SysTick and the device-tick timer run from the same clock source, so the
 //! grid never drifts). After that every scheduled time is the previous
 //! one plus a period, or plus k + 1 periods when the entry came k whole
 //! periods late (SysTick keeps one pending bit: the k triggers in between

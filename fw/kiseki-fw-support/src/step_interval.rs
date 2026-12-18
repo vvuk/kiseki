@@ -168,6 +168,20 @@ impl Chord {
         };
         Self { frac: f, d1: d }
     }
+
+    /// [`Chord::from_q55`] for a first difference within the evaluator's
+    /// `D1_LIMIT` (`|d1| <= 127 * 2^55`, which `kiseki_motion_eval`
+    /// enforces on every segment it loads): the same chord without the
+    /// clamp's 64-bit compares (tested against it over that range). The
+    /// evaluator checks the bound for the whole segment, not only at load;
+    /// outside it the casts would wrap.
+    #[inline(always)]
+    pub const fn from_q55_in_limit(frac: i64, d1: i64) -> Self {
+        Self {
+            frac: ((frac as u64) >> 31) as u32 & (ONE - 1),
+            d1: (d1 >> 31) as i32,
+        }
+    }
 }
 
 /// `a * b` as 64 bits from 16-bit halves: four 32-bit multiplies, no
@@ -185,8 +199,9 @@ pub const fn wide_mul(a: u32, b: u32) -> u64 {
         .wrapping_add(hh << 32)
 }
 
-/// Below this `|d1|` (Q.24, 2^-8 step per tick) the slow path: one
-/// division per sample (at most one step per sample there).
+/// Below this `|d1|` (Q.24, 2^-8 step per tick) the slow path: a 16-step
+/// shift-and-subtract quotient per sample (at most one step per sample
+/// there).
 pub const SLOW_D1: u32 = 1 << 16;
 /// Largest reciprocal kept (2^17 is `2^32 / 2^15`; the margin lets an
 /// octave shift or a Newton step overshoot): every product below stays in
@@ -381,18 +396,30 @@ fn seed_div(md: u32) -> u32 {
     (u32::MAX.checked_div(md).unwrap_or(0)).wrapping_add(1)
 }
 
-/// The slow path's first crossing (Q.16 fraction of the tick): one 64/32
-/// division, below [`SLOW_D1`] (at most one step per sample there).
+/// The slow path's first crossing (Q.16 fraction of the tick), below
+/// [`SLOW_D1`] (at most one step per sample there): `min(x1 2^16 / d,
+/// 2^16)`, the quotient truncated as a division would, without a division
+/// helper (on the Cortex-M0+ that would be the 64-bit `__aeabi_uldivmod`).
+/// At or past the tick's end (`x1 >= d`, also `d = 0`) it is 2^16;
+/// otherwise the quotient is below 2^16 and 16 steps of shift and subtract
+/// give it exactly (the remainder stays below `2 d`, below 2^32 for any
+/// `|d1|` of a [`Chord`]). Bounded: 16 passes, a few cycles each.
 #[cold]
 #[inline(never)]
 fn first_slow(x1: u32, d: u32) -> u32 {
-    if d == 0 {
+    if x1 >= d {
         return 1 << 16;
     }
-    (u64::from(x1) << 16)
-        .checked_div(u64::from(d))
-        .unwrap_or(0)
-        .min(1 << 16) as u32
+    let (mut rem, mut q) = (x1, 0u32);
+    for _ in 0..16 {
+        rem <<= 1;
+        q <<= 1;
+        if rem >= d {
+            rem = rem.wrapping_sub(d);
+            q |= 1;
+        }
+    }
+    q
 }
 
 // ------------------------------------------------------------ entries
