@@ -182,12 +182,18 @@ trap 'rm -f "$dis"' EXIT
 # `bx`, `mov pc`, `udf`) unless something branches there; data words.
 # An indirect transfer (`blx rN`, `bx rN` other than `bx lr`, `mov pc`
 # or `add pc` with a register) fails the check, except:
-#  * a jump table: `mov pc, rN` or `add pc, rN` with, among the eight
-#    instructions before it in the same function and with no branch
-#    between, a PC-relative base (`adr rT`, `add rT, pc`) and a load
-#    through it (`ldr`, `ldrh`, `ldrb rX, [rT, ...]`). The compiler's switch
+#  * a jump table: `mov pc, rN` or `add pc, rN` whose rN, followed back
+#    through the sixteen instructions before it in the same function with
+#    no branch between, comes from a load through a PC-relative base: rN
+#    is last written by `ldr`, `ldrh` or `ldrb rN, [rT, ...]` (possibly
+#    scaled after it by `lsls rN, rN, #i`, moved by `mov rN, rM`, or
+#    spilled to a stack slot by `str rM, [sp, ...]` and reloaded from the
+#    same slot), and rT is last written before that load by `adr rT` or
+#    `add rT, pc`. Any other write on the way fails. The compiler's switch
 #    lowering, whose targets are its own function's code: every
-#    instruction of that function is then walked;
+#    instruction of that function is then walked. Not checked: that the
+#    table's entries land in the function (the disassembly does not show
+#    where a table ends: a literal pool follows it directly);
 #  * the transfers in CORE1_INDIRECT below, one per line as
 #    `function~instruction~target~reason`, followed to the target once the
 #    nearest instruction before it (within eight, same function) that
@@ -291,16 +297,36 @@ ssyms=$("$NM" -S -C "$ELF") || fail "$NM -S $ELF failed"
     function isret(a) { return (op[a] == "bx" && a1[a] == "lr") || (op[a] == "pop" && txt[a] ~ /pc\}/) || (op[a] == "mov" && a1[a] == "pc" && a2[a] == "lr") }
     # The function named R or a monomorphisation of it ("R::<...>").
     function named(f, r) { return f == r || index(f, r "::<") == 1 }
-    # A jump table at A: the idiom in the header.
-    function jumptable(a,   p, i, base, ld) {
-        p = pv[a]; base = 0; ld = 0
-        for (i = 0; i < 8 && p != "" && fn[p] == fn[a]; i++) {
-            if (isbr(op[p]) || isret(p) || op[p] ~ /^\./) break
-            if (op[p] ~ /^ldr[hb]?$/ && txt[p] ~ /\[r[0-7], /) ld = 1
-            if (op[p] == "adr" || (op[p] == "add" && a2[p] == "pc")) base = 1
+    # A jump table at A: the register flow in the header. The value in R
+    # is followed back from the transfer: through moves, in-place shifts
+    # and a stack spill to the table load, then from the load to its base.
+    function writes(p, r) {
+        if (op[p] ~ /^(str|strh|strb|cmp|cmn|tst|push|nop)$/) return 0
+        if (op[p] ~ /^(pop|ldm|ldmia)$/) return index(txt[p], r) > 0
+        return a1[p] == r
+    }
+    function jumptable(a,   p, i, r, phase, m, mem, slot, t) {
+        r = a2[a]; phase = "value"
+        p = pv[a]
+        for (i = 0; i < 16 && p != "" && fn[p] == fn[a]; i++) {
+            if (isbr(op[p]) || isret(p) || op[p] ~ /^\./) return 0
+            mem = ""
+            if (match(txt[p], /\[[^]]*\]/)) mem = substr(txt[p], RSTART, RLENGTH)
+            if (phase == "spill") {
+                # The nearest store to the slot gives the spilled register.
+                if (op[p] == "str" && mem == slot) { r = a1[p]; phase = "value" }
+                else if (writes(p, "sp")) return 0
+            } else if (writes(p, r)) {
+                if (phase == "base") return op[p] == "adr" || (op[p] == "add" && a2[p] == "pc" && a3[p] == "")
+                if (op[p] ~ /^ldr[hb]?$/ && match(mem, /^\[r[0-7]/)) { t = substr(mem, 2, 2); if (!match(mem, /^\[r[0-7], (r[0-7]|#)/) && mem != "[" t "]") return 0; r = t; phase = "base" }
+                else if (op[p] == "ldr" && mem ~ /^\[sp(, #[0-9a-fx]+)?\]$/) { slot = mem; phase = "spill" }
+                else if (op[p] == "lsls" && a2[p] == r && a3[p] ~ /^#/) { }
+                else if (op[p] == "mov" && a2[p] ~ /^r[0-7]$/ && a3[p] == "") r = a2[p]
+                else return 0
+            }
             p = pv[p]
         }
-        return base && ld
+        return 0
     }
     # The nearest instruction before A (within eight, same function) that
     # names register R first is an ldr from a literal word V.

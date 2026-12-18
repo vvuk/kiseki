@@ -147,13 +147,26 @@ sensor wired to a mainboard input so the stop is local.
   trigger tick being the run's first sample; an error or stale sample
   while armed stops the group (`StopCause::EddyProbeFault`) and latches a
   `StopMotion` fault ([eddy-probe.md](eddy-probe.md)).
+- `TriggerCondition::LoadCell { load_cell, tare, direction, threshold,
+  limit, count }`: the sampled-sensor threshold on a load cell. The
+  filtered value (median of the last three readings) minus `tare`, signed
+  by `direction` (positive, negative or either), at or past `threshold`
+  for `count` consecutive samples; the trigger tick is the run's first
+  sample. While armed, a filtered value `limit` or more from the tare
+  either way, a failed reading or a stale sample stops the group
+  (`StopCause::LoadCellFault`) and latches a `StopMotion` fault
+  (`LoadCellForceLimit`, `LoadCellError`, `LoadCellStale`;
+  [load-cell.md](load-cell.md)). As for the eddy probe, the trigger tick
+  is a sample's tick, so the host's late-steps rule counts the sensor's
+  own device.
 - `StopCause`: `LocalTrigger`, `StopMessage`, `KeepaliveLost`, `Disarm`,
-  `EddyProbeFault`.
+  `EddyProbeFault`, `LoadCellFault`.
 - `GroupError`: `NoSuchMotor`, `NoSuchInput`, `MotorInOtherGroup`,
   `NoSlot`, `AlreadyTriggered`, `GroupBusy`, `AlreadyJoined`,
   `AlreadyArmed`, `MotorBusy`, `BadParameter`, `Faulted`,
   `InputNotConfigured`, `NotConfigured`, `Unavailable`,
-  `EddyProbeNotReady`, `Grouped` (a joined motor group's non-leader). Also
+  `EddyProbeNotReady`, `Grouped` (a joined motor group's non-leader),
+  `LoadCellNotReady`. Also
   `EnqueueError::{GroupStopped, GroupNotArmed}`, `FaultSource::Group(g)`,
   `FaultCode::KeepaliveLost`, `Capabilities::{inputs, groups}`.
 

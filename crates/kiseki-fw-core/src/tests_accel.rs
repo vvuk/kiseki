@@ -66,6 +66,7 @@ impl<const A: bool, const S: bool> EddyProbes for Mock<A, S> {
 }
 impl<const A: bool, const S: bool> Thermal for Mock<A, S> {}
 impl<const A: bool, const S: bool> Leds for Mock<A, S> {}
+impl<const A: bool, const S: bool> crate::LoadCells for Mock<A, S> {}
 impl<const A: bool, const S: bool> Accelerometers for Mock<A, S> {
     const ACCEL: bool = A;
     fn accel_count(&self) -> u8 {

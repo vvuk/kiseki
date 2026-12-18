@@ -118,6 +118,7 @@ impl StepOutput for Mock {
 }
 impl DeviceIdentity for Mock {}
 impl crate::EddyProbes for Mock {}
+impl crate::LoadCells for Mock {}
 impl crate::Leds for Mock {}
 impl crate::Accelerometers for Mock {}
 impl Thermal for Mock {}
@@ -151,6 +152,7 @@ impl StepOutput for Plain {
 }
 impl DeviceIdentity for Plain {}
 impl crate::EddyProbes for Plain {}
+impl crate::LoadCells for Plain {}
 impl crate::Leds for Plain {}
 impl crate::Accelerometers for Plain {}
 impl Thermal for Plain {}

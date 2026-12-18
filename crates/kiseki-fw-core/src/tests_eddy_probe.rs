@@ -44,6 +44,7 @@ impl EddyProbes for Mock {
 impl Thermal for Mock {}
 impl crate::Leds for Mock {}
 impl crate::Accelerometers for Mock {}
+impl crate::LoadCells for Mock {}
 impl Sensors for Mock {
     fn sensor_count(&self) -> u8 {
         0

@@ -18,7 +18,9 @@
 # the walk's blind spots: a branch into the middle of another function,
 # the bytes after a return and after a call that never returns (not code),
 # the instruction after a call that returns, `bx rN`, `mov pc`, `add pc`,
-# jump tables (allowed, and walked whole), code in another section, a
+# jump tables (allowed, and walked whole; through a stack spill; refused
+# when the transfer does not come from a load through the PC-relative
+# base: four ways), code in another section, a
 # branch to nothing disassembled, HardFault's listed branch to its
 # handler, the same through another literal, and another one; and core
 # 1's stack bound: clean, over the limit (by a literal, in the HardFault
@@ -190,6 +192,36 @@ dis_c1_jt_cpsid() { jt 'cpsid	i' | c1; }
 dis_c1_jt_add() {
     jt nop | sed 's/adr\tr1, #4 <[^>]*>/add\tr1, pc/; s/ldr\tr0, \[r1, r0\]/ldrh\tr0, [r1, r0]/; s/mov\tpc, r0/add\tpc, r0/' | c1
 }
+# The table entry spilled to the stack and reloaded before the transfer
+# (as the compiler does in SysTick): followed through the slot. SLOT is
+# the slot reloaded (0xd8: the entry's).
+jt_spill() {
+    printf ' 200236a4:      \tadr\tr1, #8 <kiseki_fw_rp::core1::core1_main+0xd>\n'
+    printf ' 200236a6:      \tldr\tr1, [r1, r0]\n'
+    printf ' 200236a8:      \tstr\tr1, [sp, #0xd8]\n'
+    printf ' 200236aa:      \tstr\tr2, [sp, #0xdc]\n'
+    printf ' 200236ac:      \tldr\tr0, [sp, #%s]\n' "$1"
+    printf ' 200236ae:      \tmov\tpc, r0\n'
+    printf ' 200236b0: b5 36 02 20  \t.word\t0x200236b5\n'
+    printf ' 200236b4:      \tb.n\t0x200236f0 <kiseki_fw_rp::core1::core1_main+0x50>\n'
+}
+dis_c1_jt_spill() { jt_spill 0xd8 | c1; }
+# Not a table: the reloaded slot is not the entry's, the load goes through
+# another register than the base, the transferred register is not the
+# loaded one, or the base is overwritten before the load.
+dis_c1_jt_other_slot() { jt_spill 0xdc | c1; }
+dis_c1_jt_other_base() { jt nop | sed 's/ldr\tr0, \[r1, r0\]/ldr\tr0, [r2, r0]/' | c1; }
+dis_c1_jt_not_loaded() { jt nop | sed 's/ldr\tr0, \[r1, r0\]/ldr\tr2, [r1, r0]/' | c1; }
+dis_c1_jt_base_written_lines() {
+    printf ' 200236a4:      \tadr\tr1, #8 <kiseki_fw_rp::core1::core1_main+0xd>\n'
+    printf ' 200236a6:      \tmovs\tr1, #0x40\n'
+    printf ' 200236a8:      \tldr\tr0, [r1, r0]\n'
+    printf ' 200236aa:      \tmov\tpc, r0\n'
+    printf ' 200236ac: b1 36 02 20  \t.word\t0x200236b1\n'
+    printf ' 200236b0:      \tnop\n'
+    printf ' 200236b2:      \tb.n\t0x200236f0 <kiseki_fw_rp::core1::core1_main+0x50>\n'
+}
+dis_c1_jt_base_written() { dis_c1_jt_base_written_lines | c1; }
 # A function only in another executable section (.data: embassy-rp's
 # RAM functions), reached from core 1: walked like the rest.
 f_data() {
@@ -481,6 +513,11 @@ C_DIS=dis_c1_addpc case_ 'core 1 writes PC by add' 1 'indirect transfer at 0x200
 C_DIS=dis_c1_jt case_ 'a jump table on core 1' 0 'core 1 stack: bound'
 C_DIS=dis_c1_jt_add case_ 'a halfword jump table on core 1' 0 'core 1 stack: bound'
 C_DIS=dis_c1_jt_cpsid case_ 'a cpsid behind a jump table' 1 'cpsid at 0x200236b0'
+C_DIS=dis_c1_jt_spill case_ 'a jump table entry spilled to the stack' 0 'core 1 stack: bound'
+C_DIS=dis_c1_jt_other_slot case_ 'a transfer reloaded from another stack slot' 1 'indirect transfer at 0x200236ae'
+C_DIS=dis_c1_jt_other_base case_ 'a table load not through the base' 1 'indirect transfer at 0x200236aa'
+C_DIS=dis_c1_jt_not_loaded case_ 'a transfer not of the loaded register' 1 'indirect transfer at 0x200236aa'
+C_DIS=dis_c1_jt_base_written case_ 'a table base overwritten before the load' 1 'indirect transfer at 0x200236aa'
 C_DIS=dis_c1_data case_ 'a cpsid in .data reached from core 1' 1 'cpsid at 0x20038200 in embassy_rp::flash::in_ram'
 C_DIS=dis_c1_rom case_ 'a branch to where nothing is disassembled' 1 'reaches 0x00002400, where no instruction is disassembled'
 C_DIS=dis_hf case_ 'HardFault'"'"'s branch to its handler (allowed)' 0 'HardFault from the top 40'

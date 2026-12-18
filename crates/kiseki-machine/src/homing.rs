@@ -1034,7 +1034,7 @@ impl Inner {
                     min_ticks: (min_us * 1e-6 * rate).round() as u32,
                 }
             }
-            c @ TriggerCondition::EddyProbe { .. } => c,
+            c @ (TriggerCondition::EddyProbe { .. } | TriggerCondition::LoadCell { .. }) => c,
         };
         self.seq = self.seq.wrapping_add(1);
         let mv = TriggeredMove::new(

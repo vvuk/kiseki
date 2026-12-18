@@ -790,7 +790,12 @@ where
     };
     let reference = outcome != Outcome::AlreadyTriggered;
     let late_steps = trigger_tick.filter(|_| reference).and_then(|_| {
-        let eddy = matches!(mv.trigger.condition, TriggerCondition::EddyProbe { .. });
+        // A sampled sensor's trigger tick is a sample's tick, shifted by
+        // the lag at the motion tick that saw it.
+        let eddy = matches!(
+            mv.trigger.condition,
+            TriggerCondition::EddyProbe { .. } | TriggerCondition::LoadCell { .. }
+        );
         // The sensor's own device counts too when other devices carry
         // motors: its stamp is shifted by its own lag, and the on-time
         // devices' positions are read at that shifted tick.

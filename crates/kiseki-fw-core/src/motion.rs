@@ -14,6 +14,9 @@
 
 use crate::Queued;
 use crate::groups::{Group, Trigger, Watch};
+use crate::load_cell::{
+    self, LoadCellCheck, LoadCellSnap, LoadCellTrigger, LoadCells, MAX_LOAD_CELLS,
+};
 use crate::shared::{
     ACTIVE, ENABLED, EddyProbeSnap, G_IN_USE, G_PINS, MotionPort, STOP_HALT, STOP_HEAT,
     STOP_MOTION, STOP_RELEASE, StopSeen,
@@ -29,8 +32,8 @@ use kiseki_proto::*;
 use serde::Serialize;
 
 /// What M needs of the board.
-pub trait MotionHal: Clock + Pins + StepOutput + Thermal + EddyProbes {}
-impl<T: Clock + Pins + StepOutput + Thermal + EddyProbes> MotionHal for T {}
+pub trait MotionHal: Clock + Pins + StepOutput + Thermal + EddyProbes + LoadCells {}
+impl<T: Clock + Pins + StepOutput + Thermal + EddyProbes + LoadCells> MotionHal for T {}
 
 /// Commands from L to M. Requests carry their header: M answers them.
 #[derive(Debug, Clone, Copy)]
@@ -195,6 +198,8 @@ pub struct MotionCore<const M: usize, const Q: usize, const P: usize> {
     seen_l: StopSeen,
     /// Last consistent copy of each eddy probe cell.
     eddy_probes: [EddyProbeSnap; MAX_EDDY_PROBES],
+    /// Last consistent copy of each load-cell cell.
+    load_cells: [LoadCellSnap; MAX_LOAD_CELLS],
     /// Segments started (wrapping; statistics only).
     starts: u32,
     /// Segment starts that found nothing staged and popped the ring in the
@@ -241,6 +246,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             seen_h: StopSeen::ZERO,
             seen_l: StopSeen::ZERO,
             eddy_probes: const { [EddyProbeSnap::EMPTY; MAX_EDDY_PROBES] },
+            load_cells: const { [LoadCellSnap::EMPTY; MAX_LOAD_CELLS] },
             starts: 0,
             start_pops: 0,
             catch_up_capped: 0,
@@ -392,7 +398,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
     /// Publish every summary word from the state (after a change).
     fn publish_summary(&self, p: &MotionPort<'_, M, Q>) {
         let (mut member, mut stopped, mut armed) = (0u32, 0u32, 0u32);
-        let (mut inputs, mut eddy_probes) = (0u32, 0u8);
+        let (mut inputs, mut eddy_probes, mut load_cells) = (0u32, 0u8, 0u8);
         let mut in_use = false;
         for g in self.groups.iter().flatten() {
             in_use = true;
@@ -417,6 +423,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                     Watch::EddyProbe { eddy_probe, .. } if eddy_probe < 8 => {
                         eddy_probes |= 1 << eddy_probe
                     }
+                    Watch::LoadCell { load_cell, .. } if load_cell < 8 => {
+                        load_cells |= 1 << load_cell
+                    }
                     _ => {}
                 }
             }
@@ -428,7 +437,8 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         if self.pins.iter().any(Option::is_some) {
             w |= G_PINS;
         }
-        p.mw().set_groups(p.tok(), w, inputs, eddy_probes);
+        p.mw()
+            .set_groups(p.tok(), w, inputs, eddy_probes, load_cells);
         for (i, m) in self.motors.iter().enumerate() {
             p.mw().set_status(p.tok(), i, m.status());
         }
@@ -1164,6 +1174,17 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         Some(*slot)
     }
 
+    /// Load cell `load_cell` as L last published it (the last consistent
+    /// copy on a collision with L's write).
+    fn load_cell_snap(&mut self, p: &MotionPort<'_, M, Q>, load_cell: u8) -> Option<LoadCellSnap> {
+        let i = usize::from(load_cell);
+        let slot = self.load_cells.get_mut(i)?;
+        if let Some(s) = p.lw().load_cell(i) {
+            *slot = s;
+        }
+        Some(*slot)
+    }
+
     fn trigger_arm<H: MotionHal>(
         &mut self,
         hal: &mut H,
@@ -1234,6 +1255,60 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                     eddy_probe,
                     above,
                     threshold,
+                    count,
+                    run: 0,
+                    seen: st.seq,
+                }
+            }
+            TriggerCondition::LoadCell {
+                load_cell,
+                tare,
+                direction,
+                threshold,
+                limit,
+                count,
+            } => {
+                // No reader in the image: nothing below is compiled in.
+                if !H::LOAD_CELL || load_cell >= hal.load_cell_count().min(MAX_LOAD_CELLS as u8) {
+                    return Err(GroupError::NoSuchInput);
+                }
+                if count == 0
+                    || count > LOAD_CELL_MAX_COUNT
+                    || threshold == 0
+                    || threshold >= 1 << 24
+                    || limit <= threshold
+                    || limit >= 1 << 25
+                {
+                    return Err(GroupError::BadParameter);
+                }
+                let trigger = LoadCellTrigger {
+                    tare,
+                    direction,
+                    threshold,
+                    limit,
+                };
+                let st = self
+                    .load_cell_snap(p, load_cell)
+                    .ok_or(GroupError::NoSuchInput)?;
+                let stale = st.stale_ticks.ok_or(GroupError::LoadCellNotReady)?;
+                let s = st.latest.ok_or(GroupError::LoadCellNotReady)?;
+                let age = tick_diff(now, s.tick);
+                if age < 0 || age as u32 > stale {
+                    return Err(GroupError::LoadCellNotReady);
+                }
+                let LoadCellReading::Raw(v) = s.reading else {
+                    return Err(GroupError::LoadCellNotReady);
+                };
+                let (signed, size) = load_cell::force(v, tare, direction);
+                if size >= u64::from(limit) {
+                    return Err(GroupError::LoadCellNotReady);
+                }
+                if signed >= i64::from(threshold) {
+                    return Err(GroupError::AlreadyTriggered);
+                }
+                Watch::LoadCell {
+                    load_cell,
+                    trigger,
                     count,
                     run: 0,
                     seen: st.seq,
@@ -1570,6 +1645,64 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
         None
     }
 
+    /// One look at an armed load-cell trigger (`run_groups`): the stop it
+    /// asks for and the fault to raise.
+    fn load_cell_watch(
+        &mut self,
+        p: &MotionPort<'_, M, Q>,
+        t: &mut Trigger,
+        lag: u32,
+        now: Tick,
+    ) -> (Option<StopCause>, Option<(FaultSource, FaultCode, u32)>) {
+        let Watch::LoadCell {
+            load_cell,
+            trigger,
+            count,
+            run,
+            seen,
+        } = &mut t.watch
+        else {
+            return (None, None);
+        };
+        let k = usize::from(*load_cell);
+        let snap = match self.load_cells.get_mut(k) {
+            Some(slot) => {
+                if let Some(s) = p.lw().load_cell(k) {
+                    *slot = s;
+                }
+                Some(*slot)
+            }
+            None => None,
+        };
+        match load_cell::check_sample(snap.as_ref(), now, trigger, seen) {
+            LoadCellCheck::Nothing => (None, None),
+            LoadCellCheck::Below => {
+                *run = 0;
+                t.since = None;
+                (None, None)
+            }
+            LoadCellCheck::Past(tick) => {
+                // As for the eddy probe: the lag now stands for the lag at
+                // the sample.
+                if t.since.is_none() {
+                    t.since_lag = lag;
+                }
+                let since = *t.since.get_or_insert(tick);
+                *run = run.saturating_add(1);
+                if *run >= *count {
+                    t.fired = Some(since.wrapping_sub(t.since_lag));
+                    (Some(StopCause::LocalTrigger), None)
+                } else {
+                    (None, None)
+                }
+            }
+            LoadCellCheck::Fault(code, detail) => (
+                Some(StopCause::LoadCellFault),
+                Some((FaultSource::LoadCell(*load_cell), code, detail)),
+            ),
+        }
+    }
+
     fn run_groups<H: MotionHal>(&mut self, hal: &mut H, p: &mut MotionPort<'_, M, Q>, now: Tick) {
         self.hint_groups = self.groups.iter().any(Option::is_some);
         self.sync_busy();
@@ -1595,7 +1728,9 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             g.max_lag = g.max_lag.max(lag_at(behind, tick_time));
             let mut stop = None;
             let mut eddy_probe_fault = None;
+            let mut sensor_fault = None;
             if let Some(t) = g.trigger.as_mut() {
+                let mut load_cell = false;
                 if t.fired.is_none() {
                     match &mut t.watch {
                         Watch::Digital {
@@ -1668,7 +1803,22 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                                 }
                             }
                         }
+                        // Handled after the match (`load_cell_watch`): the
+                        // match keeps two live arms, so the motion tick gets
+                        // no jump table (`fw/check-rp-ram.sh`).
+                        Watch::LoadCell { .. } => load_cell = true,
                     }
+                }
+                // Never armed without a reader (`trigger_arm`).
+                if H::LOAD_CELL && load_cell {
+                    let (s, f) = self.load_cell_watch(p, t, lag, now);
+                    if s == Some(StopCause::LocalTrigger) {
+                        g.report_triggered = true;
+                    }
+                    if s.is_some() {
+                        stop = s;
+                    }
+                    sensor_fault = f;
                 }
                 if t.alive_ticks > 0 && tick_diff(now, t.next_alive) >= 0 {
                     if t.fired.is_some() {
@@ -1698,7 +1848,10 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                 self.stop_group::<H>(p, g.id, cause, now);
                 changed = true;
             }
-            if let Some((eddy_probe, code, detail)) = eddy_probe_fault {
+            let sensor_fault = eddy_probe_fault
+                .map(|(e, code, detail)| (FaultSource::EddyProbe(e), code, detail))
+                .or(sensor_fault);
+            if let Some((source, code, detail)) = sensor_fault {
                 if let Some(Some(slot)) = self.groups.get_mut(i)
                     && let Some(t) = slot.trigger.as_mut()
                 {
@@ -1709,7 +1862,7 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
                     hal,
                     p,
                     Fault {
-                        source: FaultSource::EddyProbe(eddy_probe),
+                        source,
                         code,
                         severity: Severity::StopMotion,
                         tick: now,

@@ -58,6 +58,7 @@ impl Sensors for Tm {
 }
 impl DeviceIdentity for Tm {}
 impl crate::EddyProbes for Tm {}
+impl crate::LoadCells for Tm {}
 impl crate::Leds for Tm {}
 impl crate::Accelerometers for Tm {}
 impl Thermal for Tm {

@@ -245,6 +245,8 @@ in "Host liveness" below.
 | 30 | `kiseki/eddy-probe/cfg` | `EddyProbeConfig` | `Result<EddyProbeChipId, EddyProbeError>` |
 | 31 | `kiseki/eddy-probe/stream` | `EddyProbeStream { probe, decimate }` | `Result<(), EddyProbeError>` |
 | 32 | `kiseki/eddy-probe/stats` | `u8` | `Result<EddyProbeStats, EddyProbeError>` |
+| 34 | `kiseki/load-cell/cfg` | `LoadCellConfig { load_cell, gain, sample_offset_ticks, ready_timeout_us, stale_ticks }` | `Result<(), LoadCellError>` |
+| 35 | `kiseki/load-cell/stream` | `LoadCellStream { load_cell, decimate }` | `Result<(), LoadCellError>` |
 | 38 | `kiseki/led/info` | `()` | `LedInfo { chains, max_bytes, frames, refused }` |
 | 3c | `kiseki/accel/cfg` | `AccelConfig { accel, kind, rate, range }` | `Result<AccelChipId, AccelError>` |
 | 3d | `kiseki/accel/stream` | `AccelStream { accel, on, seconds, stream }` | `Result<(), AccelError>` |
@@ -262,6 +264,7 @@ Topics (no reply; an undecodable topic body only counts in
 | 45 | `kiseki/group/stopped` | `GroupStopped { group, tick, cause }` | device -> host |
 | 48 | `kiseki/thermal/report` | `ThermalReport` | device -> host |
 | 4c | `kiseki/eddy-probe/batch` | `EddyProbeBatch` (4 samples) | device -> host |
+| 4d | `kiseki/load-cell/batch` | `LoadCellBatch` (4 samples) | device -> host |
 | 50 | `kiseki/accel/batch` | `AccelBatch` | device -> host |
 | 60 | `kiseki/group/stop` | `GroupRef` (relayed stop) | host -> device |
 | 61 | `kiseki/group/alive` | `GroupRef` (relayed keepalive) | host -> device |
@@ -345,6 +348,19 @@ The stop-group relay uses topics so it is fire-and-forget; semantics,
 - `kiseki/input/levels`: bit i of `levels` = input i reads high (0 when
   not configured), bit i of `configured` = configured. For endstop
   polarity checks.
+
+### Load cell
+
+`LoadCellConfig` takes effect at once: the device core stores it under a
+new generation, forgets every reading and drops readings of an older
+generation; it is refused (`Armed`) while a load-cell trigger is armed.
+No firmware image has a load-cell reader yet: they do not know these
+endpoints (`UnknownKey`, which the host reports like `NoSuchLoadCell`);
+the simulator has one. Batches carry raw readings
+(`LoadCellReading::Raw(i32)` or `Failed(LoadCellFailure)`): 4 samples, at
+most one per 15 ms. `TriggerCondition::LoadCell { load_cell, tare,
+direction, threshold, limit, count }` arms a force threshold on the
+filtered value with a force limit ([load-cell.md](load-cell.md)).
 
 ### Eddy probe
 
@@ -578,7 +594,7 @@ fw-core applies it at the end of dispatch.
 
 | class | messages |
 |---|---|
-| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `eddy-probe/cfg`, `eddy-probe/stream`, `accel/cfg`, `accel/stream`, `motor-group/set`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
+| counts | `host/alive`, `pin/toggle`, `sensor/cfg`, `motion/start`, `motion/enq`, `motion/end`, `halt`, `fault/clear`, `group/join`, `trigger/arm`, `group/disarm`, `motor/enable`, `driver/configured`, `bootloader/enter`, `input/cfg`, `heater/cfg`, `pwm/cfg`, `eddy-probe/cfg`, `eddy-probe/stream`, `load-cell/cfg`, `load-cell/stream`, `accel/cfg`, `accel/stream`, `motor-group/set`; topics `group/stop`, `group/alive`, `heater/set`, `pwm/set`, `led/write` |
 | never (reads) | `identify`, `describe`, `chip-id`, `clock`, `motion/pos`, `group/list`, `input/levels`, `driver/info`, `system/info`, `system/timing`, `thermal/info`, `eddy-probe/stats`, `led/info`, `motor-group/get` |
 | on write | `driver/reg` (a write counts), `host/timeout` (a set counts) |
 

@@ -26,6 +26,7 @@ pub mod can_discovery;
 pub mod clock;
 pub mod dynamic;
 pub mod inflight;
+pub mod load_cell;
 pub mod motion;
 pub mod relay;
 pub mod tmc2209;
@@ -244,6 +245,8 @@ pub const MAX_THERMAL_REPORTS: usize = 64;
 
 /// Eddy-probe batches a [`Client`] keeps until taken (at most 50/s: 2 s).
 pub const MAX_EDDY_PROBE_BATCHES: usize = 100;
+/// Load-cell batches kept until taken (oldest dropped): 5 s at 80 SPS.
+pub const MAX_LOAD_CELL_BATCHES: usize = 100;
 
 /// Accelerometer batches a [`Client`] keeps until taken (at most about
 /// 400/s at 3200 Hz: 5 s).
@@ -314,6 +317,9 @@ pub struct Client<L> {
     /// batches dropped because nobody took them.
     eddy_probe: VecDeque<EddyProbeBatch>,
     eddy_probe_dropped: u64,
+    /// Load-cell batches, kept apart like `eddy_probe`.
+    load_cell: VecDeque<LoadCellBatch>,
+    load_cell_dropped: u64,
     /// Accelerometer batches, kept apart like `thermal` (oldest dropped
     /// and counted past [`MAX_ACCEL_BATCHES`]).
     accel: VecDeque<AccelBatch>,
@@ -352,6 +358,8 @@ where
             session: false,
             thermal: VecDeque::new(),
             eddy_probe: VecDeque::new(),
+            load_cell: VecDeque::new(),
+            load_cell_dropped: 0,
             eddy_probe_dropped: 0,
             accel: VecDeque::new(),
             accel_dropped: 0,
@@ -497,6 +505,16 @@ where
                 self.eddy_probe_dropped += 1;
             }
             self.eddy_probe.push_back(b);
+        } else if hdr.key == LoadCellTopic::TOPIC_ID {
+            let mut b: LoadCellBatch =
+                decode(body).map_err(|_| HostError::Decode("LoadCellBatch"))?;
+            // `count` indexes `samples`: never more than there are.
+            b.count = b.count.min(LOAD_CELL_BATCH_LEN as u8);
+            if self.load_cell.len() >= MAX_LOAD_CELL_BATCHES {
+                self.load_cell.pop_front();
+                self.load_cell_dropped += 1;
+            }
+            self.load_cell.push_back(b);
         } else if hdr.key == AccelTopic::TOPIC_ID {
             let b = decode(body).map_err(|_| HostError::Decode("AccelBatch"))?;
             if self.accel.len() >= MAX_ACCEL_BATCHES {
@@ -926,6 +944,45 @@ where
         self.eddy_probe_dropped
     }
 
+    /// Configure a load cell (the device resets the chip and starts
+    /// reading; readings arrive after the chip's settling time).
+    pub fn configure_load_cell(&mut self, c: &LoadCellConfig) -> Result<(), HostError> {
+        self.request::<LoadCellConfigEp>(c)
+            .map_err(|e| no_load_cell_reader(e, c.load_cell))?
+            .map_err(|e| {
+                HostError::Invalid(format!(
+                    "load cell {}: configuration refused: {}",
+                    c.load_cell,
+                    load_cell_error_text(e)
+                ))
+            })
+    }
+
+    /// Stream every `decimate`-th sample of load cell `load_cell` (0 = off).
+    pub fn load_cell_stream(&mut self, load_cell: u8, decimate: u16) -> Result<(), HostError> {
+        self.request::<LoadCellStreamEp>(&LoadCellStream {
+            load_cell,
+            decimate,
+        })
+        .map_err(|e| no_load_cell_reader(e, load_cell))?
+        .map_err(|e| {
+            HostError::Invalid(format!(
+                "load cell {load_cell}: stream refused: {}",
+                load_cell_error_text(e)
+            ))
+        })
+    }
+
+    /// Take the load-cell batches received so far (oldest first).
+    pub fn take_load_cell(&mut self) -> Vec<LoadCellBatch> {
+        self.load_cell.drain(..).collect()
+    }
+
+    /// Load-cell batches dropped because they were not taken in time.
+    pub fn load_cell_batches_dropped(&self) -> u64 {
+        self.load_cell_dropped
+    }
+
     /// Configure an accelerometer (the chip id is checked, rate and range
     /// set); the reply comes once the device's bus job finished.
     pub fn configure_accel(&mut self, c: &AccelConfig) -> Result<AccelChipId, HostError> {
@@ -1157,4 +1214,50 @@ pub fn load_schema(dir: &std::path::Path, hash: u64) -> Result<schema_file::Sche
         )));
     }
     Ok(f)
+}
+
+/// An image without a load-cell reader does not know the load-cell
+/// endpoints (`UnknownKey`): say so the way [`LoadCellError::NoSuchLoadCell`]
+/// does. Other errors pass unchanged.
+fn no_load_cell_reader(e: HostError, load_cell: u8) -> HostError {
+    match e {
+        HostError::Wire(WireError::UnknownKey) => HostError::Invalid(format!(
+            "load cell {load_cell}: {}",
+            load_cell_error_text(LoadCellError::NoSuchLoadCell)
+        )),
+        e => e,
+    }
+}
+
+/// A load-cell refusal in words.
+fn load_cell_error_text(e: LoadCellError) -> &'static str {
+    match e {
+        LoadCellError::NoSuchLoadCell => {
+            "this firmware image has no load cell: rebuild with `cargo fw build --config <printer config> --device <name>`"
+        }
+        LoadCellError::BadParameter => "a timing parameter is out of range",
+        LoadCellError::Armed => "a load-cell trigger is armed",
+        LoadCellError::Faulted => "the device is faulted",
+    }
+}
+
+#[cfg(test)]
+mod load_cell_error_tests {
+    use super::*;
+
+    #[test]
+    fn an_image_without_the_endpoint_names_the_rebuild() {
+        let e = no_load_cell_reader(HostError::Wire(WireError::UnknownKey), 0);
+        let HostError::Invalid(text) = e else {
+            panic!("{e:?}");
+        };
+        assert!(
+            text.contains("no load cell") && text.contains("cargo fw build"),
+            "{text}"
+        );
+        assert!(matches!(
+            no_load_cell_reader(HostError::Decode("x"), 0),
+            HostError::Decode("x")
+        ));
+    }
 }

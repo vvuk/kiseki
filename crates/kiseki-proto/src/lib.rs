@@ -1494,6 +1494,30 @@ pub enum TriggerCondition {
         /// Consecutive samples needed (1..=16).
         count: u8,
     },
+    /// Load-cell force threshold (`docs/load-cell.md`): `count` consecutive
+    /// fresh samples of load cell `load_cell` whose filtered value (the
+    /// median of the last three readings) differs from `tare` by at least
+    /// `threshold` counts in `direction`. The trigger tick is the tick of
+    /// the first sample of that run. While armed, a filtered value at least
+    /// `limit` counts from `tare` in either direction, a failed reading or
+    /// no fresh sample within the load cell's `stale_ticks` stops the group
+    /// and latches a `StopMotion` fault ([`FaultCode::LoadCellForceLimit`],
+    /// [`FaultCode::LoadCellError`], [`FaultCode::LoadCellStale`]).
+    LoadCell {
+        /// Load cell index.
+        load_cell: u8,
+        /// Raw reading with no force (the host's mean of samples at rest).
+        tare: i32,
+        /// Sign of the force that counts.
+        direction: LoadCellDirection,
+        /// Counts from `tare` (1..2^24).
+        threshold: u32,
+        /// Force limit, counts from `tare` either way (above `threshold`,
+        /// below 2^25).
+        limit: u32,
+        /// Consecutive samples needed (1..=16).
+        count: u8,
+    },
 }
 
 /// Watch a trigger source for a stop group ([`TriggerArmEp`]).
@@ -1559,6 +1583,10 @@ pub enum GroupError {
     /// ([`MotorGroupSetEp`]): a stop group names a joined group by its
     /// leader.
     Grouped,
+    /// The load cell of a [`TriggerCondition::LoadCell`] is not configured,
+    /// its latest sample is older than its `stale_ticks` or failed, or its
+    /// filtered value is already at the force limit: nothing was armed.
+    LoadCellNotReady,
 }
 
 /// Why a group's motors stopped.
@@ -1576,6 +1604,9 @@ pub enum StopCause {
     /// The eddy probe of the armed [`TriggerCondition::EddyProbe`] failed or went
     /// stale (a fault is raised too).
     EddyProbeFault,
+    /// The load cell of the armed [`TriggerCondition::LoadCell`] failed,
+    /// went stale or reached its force limit (a fault is raised too).
+    LoadCellFault,
 }
 
 /// Trigger fired (device -> host, [`TriggeredTopic`]).
@@ -2003,6 +2034,200 @@ pub struct EddyProbeBatch {
     pub count: u8,
     /// Samples, oldest first.
     pub samples: [EddyProbeSample; EDDY_PROBE_BATCH_LEN],
+}
+
+// ---------------------------------------------------------------- load cell
+
+/// Samples per [`LoadCellBatch`] (the batch fits [`MIN_LINK_MESSAGE`]).
+pub const LOAD_CELL_BATCH_LEN: usize = 4;
+/// Shortest interval between two [`LoadCellBatch`]es of one load cell, ms
+/// (device-enforced, as [`EDDY_PROBE_BATCH_MIN_MS`]): at most 266 samples
+/// per second, above an HX711's 80 conversions/s.
+pub const LOAD_CELL_BATCH_MIN_MS: u32 = 15;
+/// Largest `count` of a [`TriggerCondition::LoadCell`].
+pub const LOAD_CELL_MAX_COUNT: u8 = 16;
+/// Largest raw reading of an HX711 (24-bit two's complement, `0x7FFFFF`;
+/// HX711 datasheet 2009-06, p. 3 "Output data coding"). The chip reads this
+/// while the input is above full scale (p. 4).
+pub const LOAD_CELL_RAW_MAX: i32 = 0x7F_FFFF;
+/// Smallest raw reading of an HX711 (`0x800000` sign-extended); the chip
+/// reads this while the input is below full scale (p. 4).
+pub const LOAD_CELL_RAW_MIN: i32 = -0x80_0000;
+/// Readings in a row with the same raw value that the device takes as a
+/// stuck sensor ([`LoadCellFailure::Stuck`]). The chip's own input noise
+/// at gain 128 (50 nV rms at 10 SPS, 90 nV at 80 SPS; HX711 datasheet
+/// 2009-06, p. 3) is 21 to 38 counts rms (2.4 nV per count at 5 V), so
+/// two readings agree by chance about once in 75 to 135; six in a row, if
+/// the noise is independent from reading to reading, about once in 10^9
+/// readings or rarer (`docs/load-cell.md`). Six periods are 75 ms at
+/// 80 SPS.
+pub const LOAD_CELL_STUCK_SAMPLES: u8 = 6;
+
+/// Input channel and gain of an HX711, chosen by the number of clock pulses
+/// after each reading for the next conversion (HX711 datasheet 2009-06,
+/// p. 4, Table 3). After a power-down reset the chip is at
+/// [`LoadCellGain::A128`] (p. 5).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadCellGain {
+    /// Channel A, gain 128 (25 pulses).
+    A128,
+    /// Channel B, gain 32 (26 pulses).
+    B32,
+    /// Channel A, gain 64 (27 pulses).
+    A64,
+}
+
+impl LoadCellGain {
+    /// Clock pulses per reading that select this gain for the next
+    /// conversion.
+    pub const fn pulses(self) -> u8 {
+        match self {
+            LoadCellGain::A128 => 25,
+            LoadCellGain::B32 => 26,
+            LoadCellGain::A64 => 27,
+        }
+    }
+}
+
+/// Request of [`LoadCellConfigEp`]: (re)configure load cell `load_cell`, an
+/// HX711 on two GPIOs fixed by the image (`docs/load-cell.md`). The device
+/// resets the chip (clock high for a power-down, then low) and starts
+/// reading; until then, and after a reset, the trigger refuses to arm. All
+/// timing is host-computed from the chip's conversion rate.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadCellConfig {
+    /// Load cell index.
+    pub load_cell: u8,
+    /// Channel and gain.
+    pub gain: LoadCellGain,
+    /// Subtracted from the tick a conversion was read at, so a sample's
+    /// tick is when the force it stands for acted: the host's sample
+    /// delay (the chip's filter delay plus the reader's; measured, not a
+    /// datasheet fact).
+    pub sample_offset_ticks: u32,
+    /// The reader reports [`LoadCellFailure::NoDataReady`] when the chip
+    /// signals no conversion for this long (µs; at least 1 ms).
+    pub ready_timeout_us: u32,
+    /// An armed trigger stops and faults when no fresh sample arrived for
+    /// this long (device ticks; 1 ms to 2^31).
+    pub stale_ticks: u32,
+}
+
+/// Errors of the load-cell requests.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadCellError {
+    /// The image has no such load cell.
+    NoSuchLoadCell,
+    /// A parameter is out of range.
+    BadParameter,
+    /// A load-cell trigger is armed; disarm first.
+    Armed,
+    /// The device is faulted.
+    Faulted,
+}
+
+/// Response of [`LoadCellConfigEp`].
+pub type LoadCellConfigResult = Result<(), LoadCellError>;
+
+/// Request of [`LoadCellStreamEp`]: publish every `decimate`-th sample of
+/// load cell `load_cell` in [`LoadCellBatch`]es (0 = off; boots off).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadCellStream {
+    /// Load cell index.
+    pub load_cell: u8,
+    /// Every n-th sample; 0 = off.
+    pub decimate: u16,
+}
+
+/// Response of [`LoadCellStreamEp`].
+pub type LoadCellStreamResult = Result<(), LoadCellError>;
+
+/// Why the reader has no value ([`LoadCellReading::Failed`]).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadCellFailure {
+    /// The chip signalled no conversion within
+    /// [`LoadCellConfig::ready_timeout_us`] (missing, unpowered or powered
+    /// down).
+    NoDataReady,
+    /// DOUT still read low after the last clock pulse of a reading, which
+    /// the chip always pulls high (p. 4): no chip drives the line (a
+    /// pull-down on an open input reads "ready" and all zeros).
+    DoutStuckLow,
+    /// The reading is at the top of the range (input above full scale or a
+    /// line stuck high).
+    SaturatedHigh,
+    /// The reading is at the bottom of the range.
+    SaturatedLow,
+    /// [`LOAD_CELL_STUCK_SAMPLES`] readings in a row had the same value.
+    Stuck,
+}
+
+impl LoadCellFailure {
+    /// The code in a fault's `detail` ([`FaultCode::LoadCellError`]).
+    pub const fn code(self) -> u32 {
+        match self {
+            LoadCellFailure::NoDataReady => 1,
+            LoadCellFailure::DoutStuckLow => 2,
+            LoadCellFailure::SaturatedHigh => 3,
+            LoadCellFailure::SaturatedLow => 4,
+            LoadCellFailure::Stuck => 5,
+        }
+    }
+    /// Inverse of [`LoadCellFailure::code`].
+    pub const fn from_code(c: u32) -> Option<Self> {
+        Some(match c {
+            1 => LoadCellFailure::NoDataReady,
+            2 => LoadCellFailure::DoutStuckLow,
+            3 => LoadCellFailure::SaturatedHigh,
+            4 => LoadCellFailure::SaturatedLow,
+            5 => LoadCellFailure::Stuck,
+            _ => return None,
+        })
+    }
+}
+
+/// One load-cell reading.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadCellReading {
+    /// A conversion, sign-extended from 24 bits (raw counts, unfiltered).
+    Raw(i32),
+    /// No usable value.
+    Failed(LoadCellFailure),
+}
+
+/// One load-cell sample.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadCellSample {
+    /// Device tick (read tick minus [`LoadCellConfig::sample_offset_ticks`]).
+    pub tick: Tick,
+    /// What was read.
+    pub reading: LoadCellReading,
+}
+
+/// Load-cell samples (device -> host, [`LoadCellTopic`]).
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadCellBatch {
+    /// Load cell index.
+    pub load_cell: u8,
+    /// Samples dropped since the previous batch (rate bound, full outbox).
+    pub dropped: u16,
+    /// Valid entries of `samples`.
+    pub count: u8,
+    /// Samples, oldest first.
+    pub samples: [LoadCellSample; LOAD_CELL_BATCH_LEN],
+}
+
+/// Which force counts towards a [`TriggerCondition::LoadCell`] threshold:
+/// the sign of `filtered - tare` that pressing the nozzle gives on this
+/// machine.
+#[derive(Serialize, Deserialize, Schema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadCellDirection {
+    /// `filtered - tare >= threshold`.
+    Positive,
+    /// `tare - filtered >= threshold`.
+    Negative,
+    /// `|filtered - tare| >= threshold`.
+    Either,
 }
 
 // ---------------------------------------------------------------- accelerometer
@@ -2807,6 +3032,8 @@ pub enum FaultSource {
     Heater(u8),
     /// An eddy-current probe (eddy probe index, `kiseki/eddy probe/cfg`).
     EddyProbe(u8),
+    /// A load cell (load cell index, `kiseki/load-cell/cfg`).
+    LoadCell(u8),
 }
 
 /// What happened.
@@ -2931,6 +3158,18 @@ pub enum FaultCode {
     /// carry the evaluator's count. `System`, `Shutdown`, `detail` = steps
     /// not placed (saturating). Latched like [`FaultCode::InternalError`].
     StepRingOverflow,
+    /// The load cell of an armed [`TriggerCondition::LoadCell`] gave no
+    /// usable reading: the group stopped, `StopMotion`. `detail` =
+    /// [`LoadCellFailure::code`].
+    LoadCellError,
+    /// The load cell of an armed [`TriggerCondition::LoadCell`] delivered no
+    /// fresh sample within its `stale_ticks`: the group stopped,
+    /// `StopMotion`. `detail` = age of the latest sample in device ticks.
+    LoadCellStale,
+    /// The filtered force of an armed [`TriggerCondition::LoadCell`]
+    /// reached its `limit` (either direction): the group stopped,
+    /// `StopMotion`. `detail` = `|filtered - tare|` in counts.
+    LoadCellForceLimit,
 }
 
 /// [`FaultCode::InternalError`] cause (bits 31..16 of `detail`): a motion
@@ -3226,6 +3465,9 @@ kiseki_endpoints! {
     0x30 EddyProbeConfigEp: EddyProbeConfig => EddyProbeConfigResult, "kiseki/eddy-probe/cfg", Counts;
     0x31 EddyProbeStreamEp: EddyProbeStream => EddyProbeStreamResult, "kiseki/eddy-probe/stream", Counts;
     0x32 EddyProbeStatsEp: u8 => EddyProbeStatsResult, "kiseki/eddy-probe/stats", Never;
+    // Load cell (0x34..).
+    0x34 LoadCellConfigEp: LoadCellConfig => LoadCellConfigResult, "kiseki/load-cell/cfg", Counts;
+    0x35 LoadCellStreamEp: LoadCellStream => LoadCellStreamResult, "kiseki/load-cell/stream", Counts;
     // Addressable LEDs (0x38..).
     0x38 LedInfoEp: () => LedInfo, "kiseki/led/info", Never;
     // Accelerometer (0x3c..; resonance measurement, ksk-qrcv).
@@ -3246,6 +3488,7 @@ kiseki_topics! {
     0x45 GroupStoppedTopic: GroupStopped, "kiseki/group/stopped", Never;
     0x48 ThermalTopic: ThermalReport, "kiseki/thermal/report", Never;
     0x4c EddyProbeTopic: EddyProbeBatch, "kiseki/eddy-probe/batch", Never;
+    0x4d LoadCellTopic: LoadCellBatch, "kiseki/load-cell/batch", Never;
     0x50 AccelTopic: AccelBatch, "kiseki/accel/batch", Never;
 }
 
@@ -3551,6 +3794,8 @@ mod tests {
             ("kiseki/heater/set", Counts),
             ("kiseki/pwm/set", Counts),
             ("kiseki/led/write", Counts),
+            ("kiseki/load-cell/cfg", Counts),
+            ("kiseki/load-cell/stream", Counts),
         ];
         let mut got: Vec<(&str, Liveness)> = ENDPOINTS
             .iter()
@@ -4190,6 +4435,62 @@ mod tests {
         );
         assert_eq!(EddyProbeReading::Data(0x1123_4567).value(), None);
         assert_eq!(EddyProbeReading::Bus.value(), None);
+    }
+
+    #[test]
+    fn load_cell_messages_fit() {
+        let mut buf = [0u8; 256];
+        let worst = LoadCellSample {
+            tick: u32::MAX,
+            reading: LoadCellReading::Raw(i32::MIN),
+        };
+        let b = LoadCellBatch {
+            load_cell: 255,
+            dropped: u16::MAX,
+            count: 255,
+            samples: [worst; LOAD_CELL_BATCH_LEN],
+        };
+        let n = encode(&mut buf, LoadCellTopic::TOPIC_ID, 255, &b).unwrap();
+        assert!(n <= MIN_LINK_MESSAGE, "{n}");
+        let c = LoadCellConfig {
+            load_cell: 255,
+            gain: LoadCellGain::A64,
+            sample_offset_ticks: u32::MAX,
+            ready_timeout_us: u32::MAX,
+            stale_ticks: u32::MAX,
+        };
+        let n = encode(&mut buf, LoadCellConfigEp::REQ_ID, 255, &c).unwrap();
+        assert!(n <= MIN_LINK_MESSAGE, "{n}");
+        let a = TriggerArm {
+            group: GroupRef {
+                group: 255,
+                seq: 255,
+            },
+            condition: TriggerCondition::LoadCell {
+                load_cell: 255,
+                tare: i32::MIN,
+                direction: LoadCellDirection::Either,
+                threshold: u32::MAX,
+                limit: u32::MAX,
+                count: 255,
+            },
+            alive_ticks: u32::MAX,
+        };
+        // Header 3 + group 2 + condition 1 + 1 + 5 + 1 + 5 + 5 + 1 + alive 5.
+        assert!(encode(&mut buf, TriggerArmEp::REQ_ID, 0, &a).unwrap() <= 29);
+        for f in [
+            LoadCellFailure::NoDataReady,
+            LoadCellFailure::DoutStuckLow,
+            LoadCellFailure::SaturatedHigh,
+            LoadCellFailure::SaturatedLow,
+            LoadCellFailure::Stuck,
+        ] {
+            assert_eq!(LoadCellFailure::from_code(f.code()), Some(f));
+        }
+        assert_eq!(LoadCellFailure::from_code(0), None);
+        assert_eq!(LoadCellGain::A128.pulses(), 25);
+        assert_eq!(LoadCellGain::B32.pulses(), 26);
+        assert_eq!(LoadCellGain::A64.pulses(), 27);
     }
 
     #[test]

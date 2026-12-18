@@ -93,6 +93,7 @@ open questions) and `docs/dev/README.md` (how the internals work; chapter
 | `docs/thermal.md` | heaters, fans, sensors, LEDs, the safety argument |
 | `docs/triggered-stops.md` | homing and probing stops, keepalive, host relay |
 | `docs/eddy-probe.md`, `docs/rp2040.md` | eddy probe (LDC1612); the RP2040 port and Eddy USB |
+| `docs/load-cell.md` | load cell (HX711): device trigger, tare, contact fit |
 | `docs/tmc2209.md`, `docs/tmc5160.md` | stepper drivers (UART, socket lines; SPI) |
 | `docs/board-definition.md`, `docs/config.md` | board file and printer config formats |
 | `docs/monitor.md` | telemetry tap, monitor feed, `ks monitor`, replay |

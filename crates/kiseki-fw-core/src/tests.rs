@@ -58,6 +58,7 @@ impl DeviceIdentity for Mock {
 /// The image id the mock board reports (K-475).
 const MOCK_IMAGE_ID: u32 = 0x0a0b_0c0d;
 impl crate::EddyProbes for Mock {}
+impl crate::LoadCells for Mock {}
 impl crate::Leds for Mock {}
 impl crate::Accelerometers for Mock {}
 impl Thermal for Mock {}

@@ -25,6 +25,7 @@
 
 use crate::Queued;
 use crate::eddy_probe::MAX_EDDY_PROBES;
+use crate::load_cell::{LoadCellSnap, MAX_LOAD_CELLS};
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering, fence};
 use kiseki_fw_support::spsc::{self, Consumers, Observers, RingSet};
@@ -350,6 +351,8 @@ pub(crate) struct MotionWords<const M: usize> {
     armed_inputs: AtomicU32,
     /// EddyProbes watched by an unfired eddy probe trigger.
     armed_eddy_probes: AtomicU8,
+    /// Load cells watched by an unfired load-cell trigger.
+    armed_load_cells: AtomicU8,
     /// M's fault latch is set.
     latched: AtomicBool,
     /// The tick-overrun lockout (until reset).
@@ -389,6 +392,7 @@ impl<const M: usize> MotionWords<M> {
             groups: AtomicU32::new(0),
             armed_inputs: AtomicU32::new(0),
             armed_eddy_probes: AtomicU8::new(0),
+            armed_load_cells: AtomicU8::new(0),
             latched: AtomicBool::new(false),
             locked_out: AtomicBool::new(false),
             kicks: AtomicU32::new(0),
@@ -445,6 +449,9 @@ impl<const M: usize> MotionWords<M> {
     }
     pub(crate) fn armed_eddy_probes(&self) -> u8 {
         self.armed_eddy_probes.load(Ordering::Acquire)
+    }
+    pub(crate) fn armed_load_cells(&self) -> u8 {
+        self.armed_load_cells.load(Ordering::Acquire)
     }
     pub(crate) fn latched(&self) -> bool {
         self.latched.load(Ordering::Acquire)
@@ -513,10 +520,18 @@ impl<const M: usize> MotionWords<M> {
     fn fault_pushed(&self, _: MW<'_>) {
         bump_news(&self.news);
     }
-    pub(crate) fn set_groups(&self, _: MW<'_>, groups: u32, inputs: u32, eddy_probes: u8) {
+    pub(crate) fn set_groups(
+        &self,
+        _: MW<'_>,
+        groups: u32,
+        inputs: u32,
+        eddy_probes: u8,
+        load_cells: u8,
+    ) {
         self.groups.store(groups, Ordering::Release);
         self.armed_inputs.store(inputs, Ordering::Release);
         self.armed_eddy_probes.store(eddy_probes, Ordering::Release);
+        self.armed_load_cells.store(load_cells, Ordering::Release);
     }
     pub(crate) fn set_pins(&self, _: MW<'_>, pending: bool) {
         let g = self.groups.load(Ordering::Relaxed);
@@ -666,6 +681,7 @@ pub(crate) struct LinkWords<const M: usize> {
     /// Per motor bit (< 8): a register bus and not configured.
     gated: AtomicU8,
     eddy_probes: [SeqCell<6>; MAX_EDDY_PROBES],
+    load_cells: [SeqCell<6>; MAX_LOAD_CELLS],
     /// Wrapping counts bumped after every L write M's (`news_m`: stop
     /// requests, segment pushes, motion commands) and H's (`news_h`: stop
     /// requests, host heard, acknowledgements, lost Credits, house
@@ -691,6 +707,7 @@ impl<const M: usize> LinkWords<M> {
             inputs_configured: AtomicU32::new(0),
             gated: AtomicU8::new(0),
             eddy_probes: [const { SeqCell::new() }; MAX_EDDY_PROBES],
+            load_cells: [const { SeqCell::new() }; MAX_LOAD_CELLS],
             news_m: AtomicU32::new(0),
             news_h: AtomicU32::new(0),
             stop: StopWord::new(),
@@ -772,6 +789,10 @@ impl<const M: usize> LinkWords<M> {
     pub(crate) fn eddy_probe(&self, p: usize) -> Option<EddyProbeSnap> {
         self.eddy_probes.get(p)?.read().map(EddyProbeSnap::decode)
     }
+    /// Load cell `c` as last written, `None` on a collision with the writer.
+    pub(crate) fn load_cell(&self, c: usize) -> Option<LoadCellSnap> {
+        self.load_cells.get(c)?.read().map(LoadCellSnap::decode)
+    }
     pub(crate) fn set_latched(&self, _: LW<'_>, v: bool) {
         self.latched.store(v, Ordering::Release);
     }
@@ -802,6 +823,11 @@ impl<const M: usize> LinkWords<M> {
     }
     pub(crate) fn set_eddy_probe(&self, _: LW<'_>, p: usize, s: &EddyProbeSnap) {
         if let Some(c) = self.eddy_probes.get(p) {
+            c.write(s.encode());
+        }
+    }
+    pub(crate) fn set_load_cell(&self, _: LW<'_>, i: usize, s: &LoadCellSnap) {
+        if let Some(c) = self.load_cells.get(i) {
             c.write(s.encode());
         }
     }

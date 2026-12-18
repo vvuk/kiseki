@@ -349,6 +349,8 @@ impl LinkHal {
 }
 
 impl<const LINK: bool> kiseki_fw_core::Accelerometers for Hal<LINK> {}
+/// No load-cell reader in the RP2040 images.
+impl<const LINK: bool> kiseki_fw_core::LoadCells for Hal<LINK> {}
 
 impl<const LINK: bool> EddyProbes for Hal<LINK> {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);

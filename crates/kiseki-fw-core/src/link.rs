@@ -20,6 +20,7 @@ use crate::accel::{
 };
 use crate::eddy_probe::{self, EddyProbeState, PendingEddyProbe};
 use crate::house::HouseCmd;
+use crate::load_cell::{self, LoadCellSnap, LoadCellState, LoadCells, MAX_LOAD_CELLS};
 use crate::motion::{MotionCmd, heaters_safe};
 use crate::ring::Ring;
 use crate::shared::{
@@ -55,7 +56,16 @@ pub(crate) const fn plain_motor_group_state(limit: u8) -> [u8; 8] {
 
 /// What L needs of the board.
 pub trait LinkHal:
-    Clock + Pins + StepOutput + Sensors + DeviceIdentity + Thermal + EddyProbes + Leds + Accelerometers
+    Clock
+    + Pins
+    + StepOutput
+    + Sensors
+    + DeviceIdentity
+    + Thermal
+    + EddyProbes
+    + LoadCells
+    + Leds
+    + Accelerometers
 {
 }
 impl<
@@ -66,6 +76,7 @@ impl<
         + DeviceIdentity
         + Thermal
         + EddyProbes
+        + LoadCells
         + Leds
         + Accelerometers,
 > LinkHal for T
@@ -250,6 +261,7 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     eddy_ended_for_expiry: bool,
     eddy_probe_job: Option<PendingEddyProbe>,
     eddy_probe_batch_min: u32,
+    load_cells: [LoadCellState; MAX_LOAD_CELLS],
     bootloader_pending: bool,
     host_seen: bool,
     inputs_configured: u32,
@@ -278,7 +290,9 @@ pub struct LinkCore<const M: usize, const Q: usize, const P: usize> {
     pub(crate) work_hits: u32,
 }
 
-/// [`EDDY_PROBE_BATCH_MIN_MS`] in device ticks.
+/// [`EDDY_PROBE_BATCH_MIN_MS`] in device ticks (also the load cell's,
+/// [`LOAD_CELL_BATCH_MIN_MS`]).
+const _: () = assert!(LOAD_CELL_BATCH_MIN_MS == EDDY_PROBE_BATCH_MIN_MS);
 fn eddy_probe_batch_min(tick_rate_hz: u32) -> u32 {
     let min = u64::from(tick_rate_hz).saturating_mul(u64::from(EDDY_PROBE_BATCH_MIN_MS)) / 1000;
     u32::try_from(min).unwrap_or(u32::MAX)
@@ -297,6 +311,7 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             eddy_ended_for_expiry: false,
             eddy_probe_job: None,
             eddy_probe_batch_min: eddy_probe_batch_min(cfg.tick_rate_hz),
+            load_cells: const { [const { LoadCellState::new() }; MAX_LOAD_CELLS] },
             bootloader_pending: false,
             host_seen: false,
             inputs_configured: 0,
@@ -1107,6 +1122,16 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             req!(EddyProbeStream, |r| {
                 let res = self.eddy_probe_stream(hal, p, r);
                 self.reply(out, &hdr, EddyProbeStreamEp::RESP_ID, &res);
+            });
+        } else if H::LOAD_CELL && *k == LoadCellConfigEp::REQ_ID {
+            req!(LoadCellConfig, |r| {
+                let res = self.load_cell_request(hal, p, r);
+                self.reply(out, &hdr, LoadCellConfigEp::RESP_ID, &res);
+            });
+        } else if H::LOAD_CELL && *k == LoadCellStreamEp::REQ_ID {
+            req!(LoadCellStream, |r| {
+                let res = self.load_cell_stream(hal, p, r);
+                self.reply(out, &hdr, LoadCellStreamEp::RESP_ID, &res);
             });
         } else if H::ACCEL && *k == AccelConfigEp::REQ_ID {
             req!(AccelConfig, |r| {
@@ -1945,6 +1970,146 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCore<M, Q, P> {
             };
             if self.publish(ts, out, EddyProbeTopic::TOPIC_ID, &b)
                 && let Some(st) = self.eddy_probes.get_mut(i)
+            {
+                st.fill = 0;
+                st.dropped = 0;
+                st.last_batch = Some(now);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ load cell
+
+    fn load_cell_count<H: LinkHal>(hal: &H) -> u8 {
+        hal.load_cell_count().min(MAX_LOAD_CELLS as u8)
+    }
+
+    fn publish_load_cell(&self, p: &LinkPort<'_, M, Q>, i: usize) {
+        if let Some(st) = self.load_cells.get(i) {
+            let s = LoadCellSnap {
+                stale_ticks: st.cfg.map(|c| c.stale_ticks),
+                latest: st.latest,
+                seq: st.seq,
+            };
+            p.lw().set_load_cell(p.tok(), i, &s);
+        }
+    }
+
+    fn load_cell_request<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        p: &LinkPort<'_, M, Q>,
+        r: LoadCellConfig,
+    ) -> LoadCellConfigResult {
+        if p.mw().locked_out() {
+            return Err(LoadCellError::Faulted);
+        }
+        if r.load_cell >= Self::load_cell_count(hal) {
+            return Err(LoadCellError::NoSuchLoadCell);
+        }
+        load_cell::check(&r, (self.cfg.tick_rate_hz / 1000).max(1))?;
+        if r.load_cell < 8 && p.mw().armed_load_cells() & (1 << r.load_cell) != 0 {
+            return Err(LoadCellError::Armed);
+        }
+        let st = self
+            .load_cells
+            .get_mut(usize::from(r.load_cell))
+            .ok_or(LoadCellError::NoSuchLoadCell)?;
+        st.configure(r);
+        self.publish_load_cell(p, usize::from(r.load_cell));
+        Ok(())
+    }
+
+    /// The configuration of load cell `load_cell` and its generation (the
+    /// reader resets the chip when the generation changes), if configured.
+    pub(crate) fn load_cell_config(&self, load_cell: u8) -> Option<(LoadCellConfig, u32)> {
+        let st = self.load_cells.get(usize::from(load_cell))?;
+        st.cfg.map(|c| (c, st.generation))
+    }
+
+    /// A reading of load cell `load_cell` read at `read_tick` for the
+    /// configuration of `generation` (a reading for an older one is
+    /// dropped: it came from before the chip's reset).
+    pub(crate) fn load_cell_sample(
+        &mut self,
+        p: &LinkPort<'_, M, Q>,
+        load_cell: u8,
+        generation: u32,
+        read_tick: Tick,
+        reading: LoadCellReading,
+    ) {
+        let Some(st) = self.load_cells.get_mut(usize::from(load_cell)) else {
+            return;
+        };
+        let Some(cfg) = st.cfg else {
+            return;
+        };
+        if st.generation != generation {
+            return;
+        }
+        st.push(LoadCellSample {
+            tick: read_tick.wrapping_sub(cfg.sample_offset_ticks),
+            reading,
+        });
+        self.publish_load_cell(p, usize::from(load_cell));
+    }
+
+    fn load_cell_stream<H: LinkHal>(
+        &mut self,
+        hal: &mut H,
+        p: &LinkPort<'_, M, Q>,
+        r: LoadCellStream,
+    ) -> LoadCellStreamResult {
+        if p.mw().locked_out() {
+            return Err(LoadCellError::Faulted);
+        }
+        if r.load_cell >= Self::load_cell_count(hal) {
+            return Err(LoadCellError::NoSuchLoadCell);
+        }
+        let st = self
+            .load_cells
+            .get_mut(usize::from(r.load_cell))
+            .ok_or(LoadCellError::NoSuchLoadCell)?;
+        st.decimate = r.decimate;
+        st.dec_count = 0;
+        st.fill = 0;
+        st.dropped = 0;
+        Ok(())
+    }
+
+    /// Load-cell sample batches (board code calls it in the eddy probe's
+    /// flush slot, [`crate::Chore::EddyProbeFlush`], only in an image with
+    /// a load-cell reader, so the others carry no batch encoder; L's
+    /// because L owns the samples).
+    pub(crate) fn flush_load_cell_batches(
+        &mut self,
+        ts: &TopicSeq,
+        now: Tick,
+        out: &mut impl Outbox,
+    ) {
+        // The same bound as the eddy probe's.
+        let min = self.eddy_probe_batch_min;
+        for i in 0..MAX_LOAD_CELLS {
+            let Some(st) = self.load_cells.get(i).copied() else {
+                continue;
+            };
+            if usize::from(st.fill) < LOAD_CELL_BATCH_LEN {
+                continue;
+            }
+            if let Some(last) = st.last_batch
+                && tick_diff(now, last) >= 0
+                && (tick_diff(now, last) as u32) < min
+            {
+                continue;
+            }
+            let b = LoadCellBatch {
+                load_cell: i as u8,
+                dropped: st.dropped,
+                count: st.fill,
+                samples: st.buf,
+            };
+            if self.publish(ts, out, LoadCellTopic::TOPIC_ID, &b)
+                && let Some(st) = self.load_cells.get_mut(i)
             {
                 st.fill = 0;
                 st.dropped = 0;

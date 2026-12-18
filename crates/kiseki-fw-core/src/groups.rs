@@ -31,6 +31,15 @@ pub(crate) enum Watch {
         run: u8,
         seen: u32,
     },
+    /// Load-cell samples past the threshold, `count` in a row; `run` and
+    /// `seen` as for the eddy probe.
+    LoadCell {
+        load_cell: u8,
+        trigger: crate::load_cell::LoadCellTrigger,
+        count: u8,
+        run: u8,
+        seen: u32,
+    },
 }
 
 /// An armed trigger.

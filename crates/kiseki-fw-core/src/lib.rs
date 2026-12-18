@@ -83,6 +83,7 @@ mod groups;
 mod house;
 pub mod led;
 mod link;
+pub mod load_cell;
 mod motion;
 mod ring;
 pub mod shared;
@@ -99,6 +100,7 @@ pub use groups::MAX_GROUPS;
 pub use house::{HouseCore, HouseHal};
 pub use led::{LedDriver, LedPort, Leds, MAX_LED_BYTES, MAX_LED_CHAINS};
 pub use link::{EnqueuePrep, LinkCore, LinkHal, SegmentWork};
+pub use load_cell::{LoadCells, MAX_LOAD_CELLS};
 pub use motion::{MotionCore, MotionHal};
 pub use ring::Ring;
 pub use shared::{HousePort, LinkPort, MotionPort, Ports, Shared};
@@ -128,6 +130,8 @@ mod tests_groups;
 mod tests_host;
 #[cfg(test)]
 mod tests_led;
+#[cfg(test)]
+mod tests_load_cell;
 #[cfg(test)]
 mod tests_motor_groups;
 #[cfg(test)]
@@ -1058,6 +1062,28 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             .eddy_probe_sample(&lp, eddy_probe, read_tick, reading);
     }
 
+    /// The configuration of load cell `load_cell` and its generation, if
+    /// configured: the reader resets the chip when the generation changes
+    /// and passes it back with every reading.
+    pub fn load_cell_config(&self, load_cell: u8) -> Option<(LoadCellConfig, u32)> {
+        self.l.load_cell_config(load_cell)
+    }
+
+    /// A reading of load cell `load_cell` for configuration `generation`,
+    /// read at device tick `read_tick` (published to M through the load
+    /// cell's cell).
+    pub fn load_cell_sample(
+        &mut self,
+        load_cell: u8,
+        generation: u32,
+        read_tick: Tick,
+        reading: LoadCellReading,
+    ) {
+        let lp = self.sh.link();
+        self.l
+            .load_cell_sample(&lp, load_cell, generation, read_tick, reading);
+    }
+
     /// The sampling task's timing of a poll of eddy probe `eddy probe` that read
     /// DATA: its duration and the longest interval between poll starts
     /// since the previous report, µs (`kiseki/eddy-probe/stats`, ksk-yr89).
@@ -1233,6 +1259,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
             Chore::EddyProbeFlush => {
                 self.l
                     .flush_eddy_probe_batches(self.sh.topic_seq(), now, out);
+                if H::LOAD_CELL {
+                    self.l
+                        .flush_load_cell_batches(self.sh.topic_seq(), now, out);
+                }
                 return false;
             }
             Chore::Board => return false,

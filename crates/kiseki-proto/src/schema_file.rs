@@ -109,6 +109,8 @@ impl SchemaFile {
                 ep::<EddyProbeConfigEp>(),
                 ep::<EddyProbeStreamEp>(),
                 ep::<EddyProbeStatsEp>(),
+                ep::<LoadCellConfigEp>(),
+                ep::<LoadCellStreamEp>(),
                 ep::<LedInfoEp>(),
                 ep::<AccelConfigEp>(),
                 ep::<AccelStreamEp>(),
@@ -124,6 +126,7 @@ impl SchemaFile {
                 tp::<GroupStoppedTopic>(),
                 tp::<ThermalTopic>(),
                 tp::<EddyProbeTopic>(),
+                tp::<LoadCellTopic>(),
                 tp::<AccelTopic>(),
             ],
             topics_in: vec![

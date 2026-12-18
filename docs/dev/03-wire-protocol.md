@@ -112,6 +112,7 @@ The endpoints by area, as declared in `ENDPOINTS`:
 | pins and sensors | `kiseki/pin/toggle`, `kiseki/sensor/cfg` |
 | thermal | `kiseki/thermal/info`, `kiseki/heater/cfg`, `kiseki/pwm/cfg` |
 | eddy probe | `kiseki/eddy-probe/cfg`, `kiseki/eddy-probe/stream`, `kiseki/eddy-probe/stats` |
+| load cell | `kiseki/load-cell/cfg`, `kiseki/load-cell/stream` |
 | accelerometer | `kiseki/accel/cfg`, `kiseki/accel/stream` |
 | LEDs | `kiseki/led/info` |
 

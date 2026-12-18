@@ -63,6 +63,10 @@ impl<H: Hal, const M: usize, const Q: usize, const P: usize> Device<H, M, Q, P> 
     pub fn run_l_eddy_probe(&mut self, now: Tick, out: &mut impl Outbox) {
         self.l
             .flush_eddy_probe_batches(self.sh.topic_seq(), now, out);
+        if H::LOAD_CELL {
+            self.l
+                .flush_load_cell_batches(self.sh.topic_seq(), now, out);
+        }
     }
 
     /// Settle every core (the wrappers' step-2 order), sending H's

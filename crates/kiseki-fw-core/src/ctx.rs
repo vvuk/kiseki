@@ -496,6 +496,12 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
         self.l.flush_eddy_probe_batches(self.p.topic(), now, out);
     }
 
+    /// L's load-cell batch flush: board code with a load-cell reader calls
+    /// it beside [`Self::flush_eddy_probe_batches`].
+    pub fn flush_load_cell_batches(&mut self, now: Tick, out: &mut impl Outbox) {
+        self.l.flush_load_cell_batches(self.p.topic(), now, out);
+    }
+
     /// Accelerometer batches ([`crate::accel`]): board code calls this from
     /// the L chore slot ([`Chore::EddyProbeFlush`]). Nothing in an image
     /// without an accelerometer ([`crate::Accelerometers::ACCEL`]). The
@@ -667,6 +673,21 @@ impl<const M: usize, const Q: usize, const P: usize> LinkCtx<'_, M, Q, P> {
     ) {
         self.l
             .eddy_probe_sample(&self.p, eddy_probe, read_tick, reading);
+    }
+    /// See `load_cell_config`.
+    pub fn load_cell_config(&self, load_cell: u8) -> Option<(LoadCellConfig, u32)> {
+        self.l.load_cell_config(load_cell)
+    }
+    /// See `load_cell_sample`.
+    pub fn load_cell_sample(
+        &mut self,
+        load_cell: u8,
+        generation: u32,
+        read_tick: Tick,
+        reading: LoadCellReading,
+    ) {
+        self.l
+            .load_cell_sample(&self.p, load_cell, generation, read_tick, reading);
     }
     /// See `eddy_probe_poll_time`.
     pub fn eddy_probe_poll_time(&mut self, eddy_probe: u8, dur_us: u32, interval_us: u32) {

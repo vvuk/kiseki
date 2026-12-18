@@ -1919,6 +1919,8 @@ impl StepOutput for BoardHal {
 /// The motion half has no part in the LED chain.
 impl kiseki_fw_core::Leds for BoardHal {}
 impl kiseki_fw_core::Accelerometers for BoardHal {}
+/// No load-cell reader in the STM32 images yet (`docs/load-cell.md`).
+impl kiseki_fw_core::LoadCells for BoardHal {}
 
 impl kiseki_fw_core::EddyProbes for BoardHal {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);
@@ -2331,6 +2333,10 @@ impl kiseki_fw_core::Accelerometers for BoardLink {
 /// answer like any unknown key).
 #[cfg(not(accelerometer))]
 impl kiseki_fw_core::Accelerometers for BoardLink {}
+
+/// No load-cell reader in the STM32 images yet: the load-cell requests
+/// are compiled out (`docs/load-cell.md`).
+impl kiseki_fw_core::LoadCells for BoardLink {}
 
 impl kiseki_fw_core::EddyProbes for BoardLink {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);

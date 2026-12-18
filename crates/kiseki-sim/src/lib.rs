@@ -10,6 +10,7 @@
 pub mod accel;
 pub mod can;
 pub mod eddy_probe;
+pub mod load_cell;
 pub mod precise_dma;
 pub mod thermal;
 pub mod timed;
@@ -18,6 +19,7 @@ pub mod tmc5160;
 pub use accel::{AccelSource, AccelTruth, SimAccel, SimAccelFault, SimAccelSpec};
 pub use eddy_probe::{HeightFn, SimEddyProbe, SimEddyProbeFault, SimEddyProbeSpec};
 pub use kiseki_fw_support::step_event_ring::MergeStats;
+pub use load_cell::{GapFn, SimLoadCell, SimLoadCellFault, SimLoadCellSpec};
 pub use precise_dma::{DmaStats, DmaSwitches, SimDmaSpec, SimMotorPins};
 pub use thermal::{ChannelFault, SimChannelSpec, SimThermal, SimThermalSpec};
 pub use timed::{SimStepOutput, SimTimedSpec, TimedStats};
@@ -808,6 +810,8 @@ pub struct SimConfig {
     pub heat_without_watchdog: bool,
     /// A simulated LDC1612 eddy-current probe (eddy probe 0), or none.
     pub eddy_probe: Option<SimEddyProbeSpec>,
+    /// A simulated HX711 load cell (load cell 0, [`load_cell`]), or none.
+    pub load_cell: Option<SimLoadCellSpec>,
     /// A simulated accelerometer (accelerometer 0, [`accel`]), or none: the
     /// device then reports no accelerometer and holds no stream state.
     pub accel: Option<SimAccelSpec>,
@@ -1012,6 +1016,7 @@ impl Default for SimConfig {
             watchdog: true,
             heat_without_watchdog: false,
             eddy_probe: None,
+            load_cell: None,
             accel: None,
             shared_sensor_dma: false,
             boot_lock_out: Vec::new(),
@@ -1294,6 +1299,7 @@ pub struct SimHal {
     thermal: Arc<Mutex<SimThermal>>,
     heat_without_watchdog: bool,
     eddy_probes: u8,
+    load_cells: u8,
     accels: u8,
     /// [`SimConfig::shared_sensor_dma`].
     shared_sensor_dma: bool,
@@ -1573,6 +1579,13 @@ impl kiseki_fw_core::EddyProbes for SimHal {
     }
     fn shares_dma_with_accel(&self) -> bool {
         self.shared_sensor_dma
+    }
+}
+
+impl kiseki_fw_core::LoadCells for SimHal {
+    const LOAD_CELL: bool = true;
+    fn load_cell_count(&self) -> u8 {
+        self.load_cells
     }
 }
 
@@ -1995,6 +2008,7 @@ pub struct SimHandle {
     tmc: Arc<Mutex<SimTmcBus>>,
     thermal: Arc<Mutex<SimThermal>>,
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
+    load_cell: Option<Arc<Mutex<SimLoadCell>>>,
     accel: Option<Arc<Mutex<SimAccel>>>,
     dma: Arc<DmaSwitches>,
     starve: Arc<AtomicU64>,
@@ -2105,6 +2119,12 @@ impl SimHandle {
     /// The simulated eddy-current probe (fault injection, height source).
     pub fn eddy_probe(&self) -> Arc<Mutex<SimEddyProbe>> {
         self.eddy_probe.clone()
+    }
+
+    /// The simulated load cell (fault injection, gap source), if the
+    /// device has one ([`SimConfig::load_cell`]).
+    pub fn load_cell(&self) -> Option<Arc<Mutex<SimLoadCell>>> {
+        self.load_cell.clone()
     }
 
     /// Test hook: the chip resets (a watchdog reset, a brown-out) and boots
@@ -2282,6 +2302,7 @@ where
         identity: Arc::default(),
         thermal: Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone()))),
         eddy_probe: new_eddy_probe(&cfg),
+        load_cell: new_load_cell(&cfg),
         accel: new_accel(&cfg),
         dma: Arc::default(),
         starve: Arc::default(),
@@ -2311,6 +2332,7 @@ struct Hooks {
     identity: Arc<Mutex<Vec<u8>>>,
     thermal: Arc<Mutex<SimThermal>>,
     eddy_probe: Arc<Mutex<SimEddyProbe>>,
+    load_cell: Option<Arc<Mutex<SimLoadCell>>>,
     accel: Option<Arc<Mutex<SimAccel>>>,
     /// [`SimHandle::dma`].
     dma: Arc<DmaSwitches>,
@@ -2321,6 +2343,11 @@ struct Hooks {
 
 fn new_accel(cfg: &SimConfig) -> Option<Arc<Mutex<SimAccel>>> {
     cfg.accel.map(|s| Arc::new(Mutex::new(SimAccel::new(s))))
+}
+
+fn new_load_cell(cfg: &SimConfig) -> Option<Arc<Mutex<SimLoadCell>>> {
+    cfg.load_cell
+        .map(|s| Arc::new(Mutex::new(SimLoadCell::new(s))))
 }
 
 fn new_eddy_probe(cfg: &SimConfig) -> Arc<Mutex<SimEddyProbe>> {
@@ -2390,6 +2417,10 @@ struct CoreN<const M: usize> {
     cfg: SimConfig,
     eddy_probe_last: Tick,
     eddy_probe_secs: f64,
+    /// The load cell's device time base (tick wraps so far, s) and the
+    /// last device time seen.
+    load_cell_secs_base: f64,
+    load_cell_secs_base_last: f64,
     /// The accelerometer task: the stream run it serves and the device
     /// tick of its next poll.
     accel_run: Option<u32>,
@@ -2562,6 +2593,7 @@ impl<const M: usize> CoreN<M> {
             thermal: hooks.thermal.clone(),
             heat_without_watchdog: cfg.heat_without_watchdog,
             eddy_probes: u8::from(cfg.eddy_probe.is_some()),
+            load_cells: u8::from(cfg.load_cell.is_some()),
             accels: u8::from(cfg.accel.is_some()),
             shared_sensor_dma: cfg.shared_sensor_dma,
             accel_port: cfg.accel.map(|_| kiseki_fw_core::AccelPort::new()),
@@ -2687,6 +2719,8 @@ impl<const M: usize> CoreN<M> {
             hooks,
             eddy_probe_last,
             eddy_probe_secs: 0.0,
+            load_cell_secs_base: 0.0,
+            load_cell_secs_base_last: 0.0,
             accel_run: None,
             accel_poll: 0,
             inter: match cfg.schedule {
@@ -2821,6 +2855,7 @@ impl<const M: usize> Core for CoreN<M> {
                     let done = m.tick(hal);
                     if done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
                         l.flush_eddy_probe_batches(done.now, out);
+                        l.flush_load_cell_batches(done.now, out);
                         if hal.accels > 0 {
                             l.flush_accel_batches(hal, done.now, out);
                         }
@@ -2963,6 +2998,24 @@ impl<const M: usize> Core for CoreN<M> {
                         l.eddy_probe_sample(0, now, reading);
                     }
                 }
+            }
+        }
+        // The load cell's reader task (thread mode, outside `handle`).
+        if let Some(c) = &hooks.load_cell
+            && let Ok(mut c) = c.lock()
+        {
+            let now = hal.clock.now();
+            let secs = f64::from(now) / f64::from(self.cfg.tick_rate_hz.max(1));
+            // Device seconds unwrapped across tick wrap.
+            if secs < self.load_cell_secs_base_last {
+                self.load_cell_secs_base +=
+                    4_294_967_296.0 / f64::from(self.cfg.tick_rate_hz.max(1));
+            }
+            self.load_cell_secs_base_last = secs;
+            let cfg = l.load_cell_config(0);
+            let generation = cfg.map_or(0, |c| c.1);
+            for (_, reading) in c.advance(self.load_cell_secs_base + secs, cfg) {
+                l.load_cell_sample(0, generation, now, reading);
             }
         }
         // The accelerometer task (thread mode, outside `handle`).
@@ -3210,6 +3263,7 @@ fn interleaved_tick<const M: usize>(
             m.chore(hal, c, t);
             if c == kiseki_fw_core::Chore::EddyProbeFlush {
                 l.flush_eddy_probe_batches(t, out);
+                l.flush_load_cell_batches(t, out);
                 if hal.accels > 0 {
                     l.flush_accel_batches(hal, t, out);
                 }
@@ -3346,6 +3400,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
     let tmc = new_tmc(&cfg.resources);
     let thermal = Arc::new(Mutex::new(SimThermal::new(cfg.thermal.clone())));
     let eddy_probe = new_eddy_probe(cfg);
+    let load_cell = new_load_cell(cfg);
     let accel = new_accel(cfg);
     let dma: Arc<DmaSwitches> = Arc::default();
     let starve: Arc<AtomicU64> = Arc::default();
@@ -3364,6 +3419,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
         identity: Arc::default(),
         thermal: thermal.clone(),
         eddy_probe: eddy_probe.clone(),
+        load_cell: load_cell.clone(),
         accel: accel.clone(),
         dma: dma.clone(),
         starve: starve.clone(),
@@ -3384,6 +3440,7 @@ fn parts(cfg: &SimConfig, time: &kiseki_time::Clock) -> Parts {
             tmc,
             thermal,
             eddy_probe,
+            load_cell,
             accel,
             dma,
             starve,
