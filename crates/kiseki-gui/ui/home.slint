@@ -2,12 +2,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Home: the job and the heaters. The controls without an action on this
-// display yet are drawn disabled.
+// Home: the job and the heaters, the live tune while printing, the
+// machine while idle. Cancel asks first. The controls without an action
+// on this display yet (Objects, Print a file, Files) are drawn disabled.
 
 import { Ink, Palette } from "palette.slint";
-import { Button, ButtonKind, Caption, Value, Divider, HeaterChip, HeaterRow, IconKind, Look, Panel, ProgressBar, Stepper, ValueTile } from "components.slint";
-import { Actions, Fact, Printer, Session } from "model.slint";
+import { Button, ButtonKind, Caption, Value, Divider, HeaterChip, HeaterRow, IconKind, Look, Panel, ProgressBar, QuestionRow, Stepper, ValueTile, WhyLine } from "components.slint";
+import { Actions, Ask, Busy, Fact, Pad, Printer, Session, Sheet, Why } from "model.slint";
+import { PadPanel } from "pad.slint";
 
 // A fact line, right-aligned: lead, bold value, tail. Drawn outside a
 // layout in the box it is given.
@@ -88,6 +90,8 @@ component Percent inherits Rectangle {
 
 // The job panel of the medium layout.
 component JobPanel inherits Panel {
+    // A quarter of the row of job buttons (Pause 2, Objects 1, Cancel 1).
+    property <length> job-unit: (self.width - 32px - 16px) / 4;
     VerticalLayout {
         padding-left: 16px;
         padding-right: 16px;
@@ -123,7 +127,9 @@ component JobPanel inherits Panel {
             }
             Rectangle { height: 8px; }
             ProgressBar { progress: Printer.progress; }
-            HorizontalLayout {
+            // Cancel's question takes the figures' room (on the smallest
+            // medium display there is no other).
+            if Ask.key != "cancel": HorizontalLayout {
                 padding-top: 16px;
                 spacing: 8px;
                 Figure {
@@ -157,17 +163,34 @@ component JobPanel inherits Panel {
             }
         }
         Rectangle { vertical-stretch: 1; }
+        // Cancel's question on a row of its own, above the job row (where
+        // nothing is tapped before it appears).
+        if Printer.has-job && Ask.key == "cancel": QuestionRow {
+            height: 48px;
+            text: Ask.text;
+            yes: "Cancel print";
+            ready: Ask.ready;
+            font-size: 15px;
+            button-width: 2 * root.job-unit;
+            answer => {
+                Ask.yes("cancel");
+            }
+        }
+        if Printer.has-job && Ask.key == "cancel": Rectangle { height: 10px; }
+        // The widths are fixed shares of the row (not stretched from the
+        // labels' sizes): Cancel's question puts Keep exactly in Cancel's
+        // place.
         if Printer.has-job: HorizontalLayout {
             spacing: 8px;
             Button {
-                horizontal-stretch: 2;
+                width: 2 * root.job-unit;
                 height: 60px;
                 kind: ButtonKind.primary;
                 font-size: 19px;
                 text: Printer.paused ? "Resume" : "Pause";
                 has-icon: true;
                 icon: Printer.paused ? IconKind.play : IconKind.pause;
-                enabled: Session.up;
+                enabled: (Printer.paused ? Why.resume : Why.pause) == "" && !Busy.job;
                 clicked => {
                     if Printer.paused {
                         Actions.resume();
@@ -177,17 +200,28 @@ component JobPanel inherits Panel {
                 }
             }
             Button {
-                horizontal-stretch: 1;
+                width: root.job-unit;
                 height: 60px;
                 text: "Objects";
                 enabled: false;
             }
-            Button {
-                horizontal-stretch: 1;
+            if Ask.key != "cancel": Button {
+                width: root.job-unit;
                 height: 60px;
                 kind: ButtonKind.danger;
                 text: "Cancel";
-                enabled: false;
+                enabled: Why.cancel == "" && !Busy.job;
+                clicked => {
+                    Ask.arm("cancel");
+                }
+            }
+            if Ask.key == "cancel": Button {
+                width: root.job-unit;
+                height: 60px;
+                text: "Keep";
+                clicked => {
+                    Ask.no();
+                }
             }
         }
         if !Printer.has-job: HorizontalLayout {
@@ -206,7 +240,11 @@ component JobPanel inherits Panel {
                 horizontal-stretch: 1;
                 height: 60px;
                 text: "Preheat";
-                enabled: false;
+                enabled: Why.heat == "";
+                clicked => {
+                    Sheet.home = 2;
+                    Sheet.opened();
+                }
             }
         }
     }
@@ -243,10 +281,16 @@ component TunePanel inherits Panel {
         padding: 12px;
         Stepper {
             title: "Z OFFSET";
-            note: "step 0.01 mm";
+            note: Printer.z-step;
             value: Printer.z-offset;
             unit: "mm";
-            enabled: false;
+            enabled: Why.offset == "" && !Busy.offset;
+            down => {
+                Actions.z-adjust(-1);
+            }
+            up => {
+                Actions.z-adjust(1);
+            }
         }
         Rectangle { vertical-stretch: 1; }
         HorizontalLayout {
@@ -254,19 +298,28 @@ component TunePanel inherits Panel {
             ValueTile {
                 horizontal-stretch: 1;
                 label: "Speed";
-                enabled: false;
+                enabled: Why.factors == "";
+                clicked => {
+                    Pad.open-tune(0);
+                }
                 value: Printer.speed;
             }
             ValueTile {
                 horizontal-stretch: 1;
                 label: "Flow";
-                enabled: false;
+                enabled: Why.factors == "";
+                clicked => {
+                    Pad.open-tune(1);
+                }
                 value: Printer.flow;
             }
             ValueTile {
                 horizontal-stretch: 1;
                 label: "Fan";
-                enabled: false;
+                enabled: Why.fan == "";
+                clicked => {
+                    Pad.open-tune(2);
+                }
                 value: Printer.fan;
             }
         }
@@ -293,15 +346,187 @@ component MachinePanel inherits Panel {
                 horizontal-stretch: 1;
                 height: 58px;
                 text: "Home all";
-                enabled: false;
+                enabled: Why.motion == "" && !Busy.motion;
+                clicked => {
+                    Actions.home(0);
+                }
             }
             Button {
                 horizontal-stretch: 1;
                 height: 58px;
                 text: "Motors off";
-                enabled: false;
+                enabled: Why.motion == "" && !Busy.motion;
+                clicked => {
+                    Actions.motors-off();
+                }
             }
         }
+    }
+}
+
+// The presets: each sets the hotend's and the bed's targets.
+component Preheats inherits VerticalLayout {
+    in property <bool> small;
+    spacing: root.small ? 5px : 8px;
+    HorizontalLayout {
+        height: root.small ? 30px : 36px;
+        spacing: 4px;
+        Button {
+            width: root.small ? 30px : 40px;
+            kind: ButtonKind.ghost;
+            text: "‹";
+            font-size: 26px;
+            clicked => {
+                Sheet.home = 0;
+            }
+        }
+        Caption {
+            vertical-alignment: center;
+            text: "PREHEAT";
+        }
+    }
+    WhyLine {
+        text: Why.heat;
+        font-size: 12px;
+    }
+    for p[i] in Printer.preheats: Button {
+        height: root.small ? 38px : 52px;
+        text: p.label + "   " + p.detail;
+        font-size: root.small ? 15px : 18px;
+        enabled: Why.heat == "" && !Busy.heat && Sheet.ready;
+        clicked => {
+            Actions.preheat(i);
+        }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+    }
+}
+
+component PreheatPanel inherits Panel {
+    Preheats {
+        padding: 12px;
+    }
+}
+
+// One factor of the small live tune: its name, minus, value, plus.
+component TuneRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> enabled;
+    callback down();
+    callback up();
+    spacing: 6px;
+    Text {
+        width: 26%;
+        text: root.label;
+        color: Palette.text-2;
+        font-size: 14px;
+        vertical-alignment: center;
+    }
+    Button {
+        horizontal-stretch: 1;
+        text: "−";
+        font-size: 22px;
+        enabled: root.enabled;
+        clicked => {
+            root.down();
+        }
+    }
+    Value {
+        y: (parent.height - self.height) / 2;
+        horizontal-stretch: 1;
+        text: root.value;
+        font-size: 17px;
+        font-weight: 600;
+        align: center;
+    }
+    Button {
+        horizontal-stretch: 1;
+        text: "+";
+        font-size: 22px;
+        enabled: root.enabled;
+        clicked => {
+            root.up();
+        }
+    }
+}
+
+// The live tune of the small layout (from Home's Tune): the Z offset by
+// a step, the speed, the flow and the part fan.
+component SmallTune inherits VerticalLayout {
+    padding: 8px;
+    padding-top: 4px;
+    spacing: 5px;
+    HorizontalLayout {
+        height: 16px;
+        Text {
+            horizontal-stretch: 1;
+            text: "Z offset, mm";
+            color: Palette.text-2;
+            font-size: 13px;
+        }
+        Value {
+            width: 110px;
+            text: Printer.z-step;
+            ink: Palette.text-3;
+            font-size: 12px;
+            align: right;
+        }
+    }
+    TuneRow {
+        vertical-stretch: 1;
+        label: "";
+        value: Printer.z-offset;
+        enabled: Why.offset == "" && !Busy.offset && Sheet.ready;
+        down => {
+            Actions.z-adjust(-1);
+        }
+        up => {
+            Actions.z-adjust(1);
+        }
+    }
+    Divider { }
+    TuneRow {
+        vertical-stretch: 1;
+        label: "Speed";
+        value: Printer.speed;
+        enabled: Why.factors == "" && !Busy.factors && Sheet.ready;
+        down => {
+            Actions.tune(0, -1);
+        }
+        up => {
+            Actions.tune(0, 1);
+        }
+    }
+    TuneRow {
+        vertical-stretch: 1;
+        label: "Flow";
+        value: Printer.flow;
+        enabled: Why.factors == "" && !Busy.factors && Sheet.ready;
+        down => {
+            Actions.tune(1, -1);
+        }
+        up => {
+            Actions.tune(1, 1);
+        }
+    }
+    TuneRow {
+        vertical-stretch: 1;
+        label: "Fan";
+        value: Printer.fan;
+        enabled: Why.fan == "" && !Busy.fan && Sheet.ready;
+        down => {
+            Actions.tune(2, -1);
+        }
+        up => {
+            Actions.tune(2, 1);
+        }
+    }
+    WhyLine {
+        height: 15px;
+        font-size: 12px;
+        text: Why.offset != "" ? Why.offset : Why.factors != "" ? Why.factors : Why.fan;
     }
 }
 
@@ -317,7 +542,15 @@ export component HomeMedium inherits HorizontalLayout {
     JobPanel {
         width: (root.room - 24px) * 392 / 700;
     }
-    VerticalLayout {
+    // A sheet (the number pad of a tile, the presets) replaces the
+    // right column.
+    if Pad.open && Pad.sheet: PadPanel {
+        horizontal-stretch: 1;
+    }
+    if !(Pad.open && Pad.sheet) && Sheet.home == 2: PreheatPanel {
+        horizontal-stretch: 1;
+    }
+    if !(Pad.open && Pad.sheet) && Sheet.home != 2: VerticalLayout {
         horizontal-stretch: 1;
         spacing: 8px;
         HeatersPanel { }
@@ -330,8 +563,9 @@ export component HomeMedium inherits HorizontalLayout {
     }
 }
 
-// Home on the small layout: one panel.
-export component HomeSmall inherits VerticalLayout {
+component HomeSmallMain inherits VerticalLayout {
+    // A third of the row of job buttons (Pause, Tune, Cancel).
+    property <length> job-unit: (self.width - 16px - 12px) / 3;
     padding-left: 8px;
     padding-right: 8px;
     padding-top: 6px;
@@ -391,7 +625,9 @@ export component HomeSmall inherits VerticalLayout {
             overflow: elide;
         }
     }
-    HorizontalLayout {
+    // Cancel's question takes the heater chips' row (nothing there is
+    // tapped), above the job row.
+    if !(Printer.has-job && Ask.key == "cancel"): HorizontalLayout {
         padding-top: 6px;
         spacing: 6px;
         for c in Printer.chips: HeaterChip {
@@ -407,16 +643,32 @@ export component HomeSmall inherits VerticalLayout {
             gap: 5px;
         }
     }
+    if Printer.has-job && Ask.key == "cancel": QuestionRow {
+        padding-top: 6px;
+        height: 46px;
+        text: Ask.text;
+        yes: "Cancel print";
+        ready: Ask.ready;
+        font-size: 14px;
+        text-size: 13px;
+        button-width: max(root.job-unit, 100px);
+        answer => {
+            Ask.yes("cancel");
+        }
+    }
     Rectangle { vertical-stretch: 1; }
+    // Fixed thirds of the row (not stretched from the labels' sizes):
+    // Cancel's question puts Keep exactly in Cancel's place, and Pause
+    // and Tune stay.
     if Printer.has-job: HorizontalLayout {
         spacing: 6px;
         Button {
-            horizontal-stretch: 1;
+            width: root.job-unit;
             height: 42px;
             kind: ButtonKind.primary;
             font-size: 14px;
             text: Printer.paused ? "Resume" : "Pause";
-            enabled: Session.up;
+            enabled: (Printer.paused ? Why.resume : Why.pause) == "" && !Busy.job;
             clicked => {
                 if Printer.paused {
                     Actions.resume();
@@ -426,19 +678,36 @@ export component HomeSmall inherits VerticalLayout {
             }
         }
         Button {
-            horizontal-stretch: 1;
+            width: root.job-unit;
             height: 42px;
             font-size: 14px;
             text: "Tune";
-            enabled: false;
+            clicked => {
+                // The sheet takes the screen: the question goes.
+                Ask.no();
+                Sheet.home = 1;
+                Sheet.opened();
+            }
         }
-        Button {
-            horizontal-stretch: 1;
+        if Ask.key != "cancel": Button {
+            width: root.job-unit;
             height: 42px;
             kind: ButtonKind.danger;
             font-size: 14px;
             text: "Cancel";
-            enabled: false;
+            enabled: Why.cancel == "" && !Busy.job;
+            clicked => {
+                Ask.arm("cancel");
+            }
+        }
+        if Ask.key == "cancel": Button {
+            width: root.job-unit;
+            height: 42px;
+            font-size: 14px;
+            text: "Keep";
+            clicked => {
+                Ask.no();
+            }
         }
     }
     if !Printer.has-job: HorizontalLayout {
@@ -456,7 +725,29 @@ export component HomeSmall inherits VerticalLayout {
             height: 42px;
             font-size: 14px;
             text: "Preheat";
-            enabled: false;
+            enabled: Why.heat == "";
+            clicked => {
+                Sheet.home = 2;
+                Sheet.opened();
+            }
         }
+    }
+}
+
+// Home on the small layout: one panel, or a sheet in its place.
+export component HomeSmall inherits Rectangle {
+    if Sheet.home == 0: HomeSmallMain {
+        width: root.width;
+        height: root.height;
+    }
+    if Sheet.home == 1: SmallTune {
+        width: root.width;
+        height: root.height;
+    }
+    if Sheet.home == 2: Preheats {
+        small: true;
+        padding: 6px;
+        width: root.width;
+        height: root.height;
     }
 }

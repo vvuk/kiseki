@@ -1,0 +1,149 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Heat: each heater and sensor with its temperature, target and power;
+// a heater's row opens its number pad; all heaters off asks first.
+
+import { Palette } from "palette.slint";
+import { Button, ButtonKind, Caption, Divider, HeaterRow, Look, Panel, WhyLine } from "components.slint";
+import { Ask, Busy, Pad, Printer, Why } from "model.slint";
+import { PadPanel } from "pad.slint";
+
+// The heaters and sensors, a heater's row pressable.
+component HeaterList inherits VerticalLayout {
+    in property <bool> small;
+    for h[i] in Printer.heaters: VerticalLayout {
+        if i > 0: HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            Divider { }
+        }
+        HeaterRow {
+            height: root.small ? 42px : 64px;
+            name: h.name;
+            temp: h.temp;
+            target: h.target;
+            power: h.power;
+            detailed: !root.small;
+            value-size: root.small ? 21px : 30px;
+            name-size: root.small ? 14px : 17px;
+            tint: Look.heater-color(h.role, h.index);
+            pressable: h.key != "";
+            selected: h.key != "" && Pad.open && !Pad.sheet && Pad.heater == h.key;
+            clicked => {
+                Pad.open-heater(h.key);
+            }
+        }
+    }
+}
+
+// All heaters off, or its question. The button spans the panel, so the
+// question keeps its whole place for Keep and puts the answer on a row
+// above: a second tap where the button was never answers.
+component AllOff inherits VerticalLayout {
+    in property <bool> small;
+    spacing: 4px;
+    if Ask.key != "all-off": WhyLine {
+        text: Why.all-off;
+        font-size: root.small ? 12px : 13px;
+    }
+    if Ask.key != "all-off": Button {
+        height: root.small ? 40px : 52px;
+        text: "All heaters off";
+        font-size: root.small ? 14px : 17px;
+        enabled: Why.all-off == "" && !Busy.heat;
+        clicked => {
+            Ask.arm("all-off");
+        }
+    }
+    if Ask.key == "all-off": HorizontalLayout {
+        height: root.small ? 36px : 52px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: Ask.text;
+            color: Palette.text;
+            font-size: root.small ? 13px : 16px;
+            font-weight: 600;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        Button {
+            width: root.small ? 96px : 140px;
+            kind: ButtonKind.danger;
+            text: "Turn all off";
+            font-size: root.small ? 14px : 16px;
+            font-weight: 600;
+            pad: 4px;
+            enabled: Ask.ready;
+            clicked => {
+                Ask.yes("all-off");
+            }
+        }
+    }
+    if Ask.key == "all-off": Button {
+        height: root.small ? 40px : 52px;
+        text: "Keep";
+        font-size: root.small ? 14px : 17px;
+        clicked => {
+            Ask.no();
+        }
+    }
+}
+
+// Heat on the medium layout: the list at the left, the pad at the right.
+export component HeatMedium inherits HorizontalLayout {
+    in property <length> room;
+    padding: 8px;
+    spacing: 8px;
+    Panel {
+        width: (root.room - 24px) * 392 / 700;
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            HeaterList { }
+            Rectangle {
+                vertical-stretch: 1;
+            }
+            AllOff { }
+        }
+    }
+    if Pad.open && Pad.heater != "": PadPanel {
+        horizontal-stretch: 1;
+    }
+    if !(Pad.open && Pad.heater != ""): Panel {
+        horizontal-stretch: 1;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 6px;
+            alignment: start;
+            Caption {
+                text: "TARGET";
+            }
+            Text {
+                text: "Tap a heater to set its target.";
+                color: Palette.text-2;
+                font-size: 15px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Heat on the small layout: the list; a heater's pad replaces the
+// screen (the shell draws it).
+export component HeatSmall inherits VerticalLayout {
+    padding: 6px;
+    spacing: 4px;
+    HeaterList {
+        small: true;
+    }
+    Rectangle {
+        vertical-stretch: 1;
+    }
+    AllOff {
+        small: true;
+    }
+}

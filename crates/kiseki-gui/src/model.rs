@@ -9,6 +9,8 @@
 use kiseki_api::{HeaterState, StateDoc, Summary};
 use slint::{Model as _, ModelRc, SharedString, VecModel};
 
+use crate::defaults::Choices;
+use crate::msg::Extra;
 use crate::ui;
 
 /// Read a state document (a JSON file, as `ks-tui`'s fixtures).
@@ -95,6 +97,8 @@ fn heater_view(h: &HeaterState, i: usize) -> ui::HeaterView {
         },
         role: heater_role(&h.name),
         index: i as i32,
+        key: h.name.as_str().into(),
+        power: format!("{:.0}%", (h.duty * 100.0).clamp(0.0, 100.0)).into(),
     }
 }
 
@@ -143,6 +147,8 @@ pub fn apply(doc: &StateDoc, p: &ui::Printer<'_>) {
         target_short: "".into(),
         role: heater_role(&s.name),
         index: (n + i) as i32,
+        key: SharedString::new(),
+        power: SharedString::new(),
     }));
     if let Some(m) = update(p.get_heaters(), heaters) {
         p.set_heaters(m);
@@ -231,17 +237,60 @@ pub fn apply(doc: &StateDoc, p: &ui::Printer<'_>) {
 
     let z = doc.gcode_offset.z;
     p.set_z_offset(format!("{}{:.3}", if z < 0.0 { "−" } else { "" }, z.abs()).into());
-    // Speed and flow factors are not in the state document.
-    p.set_speed("–".into());
-    p.set_flow("–".into());
-    p.set_fan(
-        doc.fans
-            .iter()
-            .find(|f| f.name == "part" || f.name.contains("part"))
-            .map_or("–".into(), |f| format!("{:.0}%", f.set_duty * 100.0))
-            .into(),
-    );
     p.set_position(position(doc).into());
+    let m = doc.machine.as_ref();
+    let pos = |i: usize| {
+        m.and_then(|m| m.position[i])
+            .map_or("–".to_string(), |v| format!("{v:.2}"))
+    };
+    let homed = |i: usize| m.is_some_and(|m| m.homed[i]);
+    p.set_pos_x(pos(0).into());
+    p.set_pos_y(pos(1).into());
+    p.set_pos_z(pos(2).into());
+    p.set_homed_x(homed(0));
+    p.set_homed_y(homed(1));
+    p.set_homed_z(homed(2));
+}
+
+/// The part fan's set duty, percent, from the state.
+pub fn fan_percent(doc: &StateDoc, extra: &Extra) -> Option<f64> {
+    let name = &extra.part_fan.as_ref()?.name;
+    doc.fans
+        .iter()
+        .find(|f| &f.name == name)
+        .map(|f| (f.set_duty * 100.0).round())
+}
+
+/// What the objects add to the state: the factors and the part fan.
+pub fn apply_extra(doc: Option<&StateDoc>, extra: &Extra, p: &ui::Printer<'_>) {
+    let pct = |v: Option<f64>| v.map_or("–".to_string(), |v| format!("{v:.0}%"));
+    p.set_speed(pct(extra.factors.map(|f| f.0)).into());
+    p.set_flow(pct(extra.factors.map(|f| f.1)).into());
+    p.set_fan(pct(doc.and_then(|d| fan_percent(d, extra))).into());
+}
+
+/// The settings' values the screens show: presets, steps.
+pub fn choices(c: &Choices, p: &ui::Printer<'_>) {
+    let presets: Vec<ui::PresetView> = c
+        .presets
+        .iter()
+        .map(|x| ui::PresetView {
+            label: x.name.as_str().into(),
+            detail: format!("{:.0}° / {:.0}°", x.hotend, x.bed).into(),
+        })
+        .collect();
+    p.set_preheats(ModelRc::new(VecModel::from(presets)));
+    let steps = |v: &[f64]| {
+        ModelRc::new(VecModel::from(
+            v.iter()
+                .map(|x| SharedString::from(format!("{x}")))
+                .collect::<Vec<_>>(),
+        ))
+    };
+    p.set_jog_steps(steps(&c.jog_steps));
+    p.set_e_steps(steps(&c.e_steps));
+    p.set_e_speed(format!("{} mm/s", kiseki_api::JOG_E_SPEED).into());
+    p.set_z_step(format!("step {} mm", c.z_step).into());
 }
 
 /// Before the daemon has ever answered: the state says so, and Home

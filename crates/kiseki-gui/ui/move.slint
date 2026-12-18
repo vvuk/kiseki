@@ -1,0 +1,461 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// Move: jog by the step chosen (one move per tap, one at a time), home
+// all, X and Y, or Z, motors off, extrude and retract. A control the
+// daemon would refuse is disabled and the panel's line says why.
+
+import { Ink, Palette } from "palette.slint";
+import { Button, ButtonKind, Caption, IconKind, Panel, Value, WhyLine } from "components.slint";
+import { Actions, Busy, Printer, Sheet, Why } from "model.slint";
+
+// Why the jog pad is disabled, or a part of it.
+global MoveWhy {
+    out property <string> jog: Why.motion != "" ? Why.motion
+        : Busy.motion ? "Moving: waiting for ks-printer's answer."
+        : Why.jog-x != "" ? Why.jog-x
+        : Why.jog-y != "" ? Why.jog-y
+        : Why.jog-z;
+    out property <bool> move: Why.motion == "" && !Busy.motion;
+}
+
+component Arrow inherits Button {
+    in property <int> axis;
+    in property <int> dir;
+    font-size: 24px;
+    pad: 2px;
+    clicked => {
+        Actions.jog(self.axis, self.dir, Sheet.step);
+    }
+}
+
+// The X/Y cross with home X and Y in the middle, and the Z column.
+component JogPad inherits HorizontalLayout {
+    in property <length> font-size: 24px;
+    in property <length> gap: 8px;
+    in property <length> z-width: 80px;
+    spacing: root.gap;
+    GridLayout {
+        horizontal-stretch: 3;
+        spacing: root.gap;
+        Row {
+            Rectangle { }
+            Arrow {
+                axis: 1;
+                dir: 1;
+                text: "↑";
+                font-size: root.font-size;
+                enabled: Why.jog-y == "" && !Busy.motion;
+            }
+            Rectangle { }
+        }
+        Row {
+            Arrow {
+                axis: 0;
+                dir: -1;
+                text: "←";
+                font-size: root.font-size;
+                enabled: Why.jog-x == "" && !Busy.motion;
+            }
+            Button {
+                has-icon: true;
+                icon: IconKind.home;
+                icon-size: root.font-size;
+                selected: true;
+                enabled: MoveWhy.move;
+                clicked => {
+                    Actions.home(1);
+                }
+            }
+            Arrow {
+                axis: 0;
+                dir: 1;
+                text: "→";
+                font-size: root.font-size;
+                enabled: Why.jog-x == "" && !Busy.motion;
+            }
+        }
+        Row {
+            Rectangle { }
+            Arrow {
+                axis: 1;
+                dir: -1;
+                text: "↓";
+                font-size: root.font-size;
+                enabled: Why.jog-y == "" && !Busy.motion;
+            }
+            Rectangle { }
+        }
+    }
+    VerticalLayout {
+        width: root.z-width;
+        spacing: root.gap;
+        Arrow {
+            vertical-stretch: 1;
+            axis: 2;
+            dir: 1;
+            text: "↑ Z";
+            font-size: root.font-size * 0.8;
+            enabled: Why.jog-z == "" && !Busy.motion;
+        }
+        Button {
+            vertical-stretch: 1;
+            has-icon: true;
+            icon: IconKind.home;
+            icon-size: root.font-size;
+            text: "Z";
+            font-size: root.font-size * 0.8;
+            selected: true;
+            enabled: MoveWhy.move;
+            clicked => {
+                Actions.home(2);
+            }
+        }
+        Arrow {
+            vertical-stretch: 1;
+            axis: 2;
+            dir: -1;
+            text: "↓ Z";
+            font-size: root.font-size * 0.8;
+            enabled: Why.jog-z == "" && !Busy.motion;
+        }
+    }
+}
+
+// The jog steps.
+component Steps inherits HorizontalLayout {
+    in property <length> font-size: 19px;
+    spacing: 6px;
+    for s[i] in Printer.jog-steps: Button {
+        horizontal-stretch: 1;
+        text: s;
+        font-size: root.font-size;
+        selected: Sheet.step == i;
+        clicked => {
+            Sheet.step = i;
+        }
+    }
+}
+
+// Extrude and retract by the step chosen.
+component Filament inherits VerticalLayout {
+    // On a page of its own (the small layout): retract and extrude wait
+    // the page's 500 ms (`Sheet.ready`).
+    in property <bool> page;
+    in property <length> font-size: 17px;
+    in property <length> row-h: 48px;
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 6px;
+        height: root.row-h * 0.8;
+        for s[i] in Printer.e-steps: Button {
+            horizontal-stretch: 1;
+            text: s + " mm";
+            font-size: root.font-size;
+            selected: Sheet.e-step == i;
+            clicked => {
+                Sheet.e-step = i;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        height: root.row-h;
+        Button {
+            horizontal-stretch: 1;
+            text: "Retract";
+            font-size: root.font-size;
+            enabled: MoveWhy.move && (!root.page || Sheet.ready);
+            clicked => {
+                Actions.jog(3, -1, Sheet.e-step);
+            }
+        }
+        Button {
+            horizontal-stretch: 1;
+            text: "Extrude";
+            font-size: root.font-size;
+            enabled: MoveWhy.move && (!root.page || Sheet.ready);
+            clicked => {
+                Actions.jog(3, 1, Sheet.e-step);
+            }
+        }
+    }
+}
+
+// One axis: its letter, its position (in a fixed box), homed or not.
+// The small layout has no room for the words: the letter is green when
+// the axis is homed and amber when not (its position is then "–").
+component AxisLine inherits HorizontalLayout {
+    in property <string> axis;
+    in property <string> value;
+    in property <bool> homed;
+    in property <length> font-size: 30px;
+    in property <bool> small;
+    spacing: root.small ? 4px : 8px;
+    height: root.font-size * 1.3;
+    Text {
+        width: max(10px, root.font-size * 0.8);
+        text: root.axis;
+        color: !root.small ? Palette.text-2 : root.homed ? Palette.ok : Palette.warn;
+        font-size: max(12px, root.font-size * 0.6);
+        font-weight: root.small ? 600 : 400;
+        vertical-alignment: center;
+    }
+    Value {
+        y: (parent.height - self.height) / 2;
+        horizontal-stretch: 1;
+        text: root.value;
+        font-size: root.font-size;
+        font-weight: 500;
+        align: right;
+    }
+    if !root.small: Value {
+        y: (parent.height - self.height) / 2;
+        width: 84px;
+        text: root.homed ? "homed" : "not homed";
+        ink: root.homed ? Palette.ok : Palette.warn;
+        font-size: 14px;
+    }
+}
+
+component HomeAndOff inherits HorizontalLayout {
+    in property <length> font-size: 19px;
+    spacing: 8px;
+    Button {
+        horizontal-stretch: 1;
+        kind: ButtonKind.primary;
+        text: "Home all";
+        font-size: root.font-size;
+        enabled: MoveWhy.move;
+        clicked => {
+            Actions.home(0);
+        }
+    }
+    Button {
+        horizontal-stretch: 1;
+        text: "Motors off";
+        font-size: root.font-size;
+        enabled: MoveWhy.move;
+        clicked => {
+            Actions.motors-off();
+        }
+    }
+}
+
+// Move on the medium layout.
+export component MoveMedium inherits HorizontalLayout {
+    in property <length> room;
+    padding: 8px;
+    spacing: 8px;
+    Panel {
+        width: (root.room - 24px) * 392 / 700;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            HorizontalLayout {
+                height: 18px;
+                Caption {
+                    text: "JOG";
+                    width: 48px;
+                }
+                WhyLine {
+                    horizontal-stretch: 1;
+                    text: MoveWhy.jog;
+                    align: right;
+                }
+            }
+            JogPad {
+                vertical-stretch: 1;
+            }
+            Text {
+                text: "Step, mm";
+                color: Palette.text-3;
+                font-size: 13px;
+            }
+            Steps {
+                height: 52px;
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 8px;
+        Panel {
+            VerticalLayout {
+                padding: 14px;
+                spacing: 4px;
+                Caption {
+                    text: "POSITION, MM";
+                }
+                AxisLine {
+                    axis: "X";
+                    value: Printer.pos-x;
+                    homed: Printer.homed-x;
+                }
+                AxisLine {
+                    axis: "Y";
+                    value: Printer.pos-y;
+                    homed: Printer.homed-y;
+                }
+                AxisLine {
+                    axis: "Z";
+                    value: Printer.pos-z;
+                    homed: Printer.homed-z;
+                }
+                Rectangle {
+                    height: 4px;
+                }
+                HomeAndOff {
+                    height: 52px;
+                }
+            }
+        }
+        Panel {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+                HorizontalLayout {
+                    Caption {
+                        horizontal-stretch: 1;
+                        text: "FILAMENT";
+                    }
+                    Caption {
+                        text: Printer.e-speed;
+                        letter-spacing: 0px;
+                    }
+                }
+                Filament { }
+            }
+        }
+    }
+}
+
+// Move on the small layout: the jog pad and its steps, with the
+// position, home all and motors off beside it (landscape) or under it
+// (portrait); the filament on a page of its own.
+export component MoveSmall inherits VerticalLayout {
+    in property <bool> portrait;
+    padding: 6px;
+    spacing: 5px;
+    WhyLine {
+        text: MoveWhy.jog;
+        font-size: 12px;
+        height: 15px;
+    }
+    if !Sheet.filament: HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 6px;
+        JogPad {
+            horizontal-stretch: 3;
+            font-size: 17px;
+            gap: 4px;
+            z-width: 44px;
+        }
+        if !root.portrait: VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 3px;
+            min-width: 64px;
+            AxisLine {
+                axis: "X";
+                value: Printer.pos-x;
+                homed: Printer.homed-x;
+                font-size: 12px;
+                small: true;
+            }
+            AxisLine {
+                axis: "Y";
+                value: Printer.pos-y;
+                homed: Printer.homed-y;
+                font-size: 12px;
+                small: true;
+            }
+            AxisLine {
+                axis: "Z";
+                value: Printer.pos-z;
+                homed: Printer.homed-z;
+                font-size: 12px;
+                small: true;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+            }
+            Button {
+                height: 30px;
+                pad: 2px;
+                kind: ButtonKind.primary;
+                text: "Home all";
+                font-size: 13px;
+                enabled: MoveWhy.move;
+                clicked => {
+                    Actions.home(0);
+                }
+            }
+            Button {
+                height: 30px;
+                pad: 2px;
+                text: "Motors off";
+                font-size: 12px;
+                enabled: MoveWhy.move;
+                clicked => {
+                    Actions.motors-off();
+                }
+            }
+        }
+    }
+    if Sheet.filament: Filament {
+        page: true;
+        vertical-stretch: 1;
+        font-size: 15px;
+        row-h: 44px;
+    }
+    HorizontalLayout {
+        height: 34px;
+        spacing: 5px;
+        if !Sheet.filament: Steps {
+            horizontal-stretch: 1;
+            font-size: 14px;
+        }
+        if Sheet.filament: Rectangle {
+            horizontal-stretch: 1;
+        }
+        Button {
+            width: 64px;
+            text: Sheet.filament ? "Jog" : "Filament";
+            font-size: 12px;
+            clicked => {
+                Sheet.filament = !Sheet.filament;
+                Sheet.opened();
+            }
+        }
+    }
+    // Each axis green when homed, amber when not (as the landscape
+    // column's letters).
+    if root.portrait && !Sheet.filament: HorizontalLayout {
+        height: 16px;
+        spacing: 4px;
+        Value {
+            horizontal-stretch: 1;
+            text: "X " + Printer.pos-x;
+            ink: Printer.homed-x ? Palette.ok : Palette.warn;
+            font-size: 12px;
+        }
+        Value {
+            horizontal-stretch: 1;
+            text: "Y " + Printer.pos-y;
+            ink: Printer.homed-y ? Palette.ok : Palette.warn;
+            font-size: 12px;
+        }
+        Value {
+            horizontal-stretch: 1;
+            text: "Z " + Printer.pos-z;
+            ink: Printer.homed-z ? Palette.ok : Palette.warn;
+            font-size: 12px;
+        }
+    }
+    if root.portrait && !Sheet.filament: HomeAndOff {
+        height: 36px;
+        font-size: 13px;
+    }
+}

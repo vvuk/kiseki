@@ -1,7 +1,7 @@
 # Touchscreen front end: `ks-gui`
 
 Status: **design; direction accepted by the user (2026-12-17); slices 0
-and 1 built (section 15).** Section 2 lists what the user decided. Everything
+to 2 built (section 15).** Section 2 lists what the user decided. Everything
 else is this document's choice (PROPOSED) or unsettled (OPEN). No
 decision is waiting for the user (section 14).
 
@@ -51,6 +51,7 @@ this design (section 10).
 | U11 | `ks-gui` ships in the same release package as the other binaries, with the GPL-3.0 text beside the MPL-2.0 one. |
 | U12 | The font is compiled into the binary. |
 | U13 | The golden images need not be identical on every machine: they are compared with a small tolerance. |
+| U14 | Recover asks first, a question as in the terminal interface, and keeps the 2 s guard as well (2026-12-17). |
 
 ## 3. Structure
 
@@ -192,7 +193,8 @@ Sizes are given in *units*. One unit is one pixel at scale 1. The
 settings file gives either a scale or the display's diagonal, from which
 the scale is chosen so that a control is at least 8 mm high. Controls
 are 56 units high on the medium and larger layouts and 44 on the small
-ones. Text is never smaller than 12 units.
+ones. Text is never smaller than 12 units. As built the small layouts
+fall short of 44 where the screens are full (section 15.3 lists where).
 
 The design uses flat fills, one-pixel borders and rounded corners. It
 has no gradients, shadows or translucent layers, though Slint can draw
@@ -830,3 +832,218 @@ of the new states (the stop not working, no touch input, the guard);
 the latency on a real socket. The device's own reading (`open`, the
 ioctls) and the sysfs backlight on real hardware are untested here.
 
+### 15.3 Slice 2
+
+Heat, Move, the live tune and the questions. Home's controls that slice 2
+makes possible are live: Cancel (with a question), Preheat, the Z
+offset, the speed, flow and fan tiles, Home all and Motors off. Objects,
+Print a file and Files stay disabled until their slices.
+
+**Commands.** Every control sends one request through the session and
+shows only what the daemon's state then says: nothing is drawn as done
+before the daemon's state says so. A refusal is the amber line,
+`<what>: not done.` and the daemon's reason. Requests fall into slots
+(motion, heat, offset, factors, fan, job, recover); while one of a slot
+waits for its answer, that slot's controls are drawn disabled and a tap
+on them does nothing. So a jog is one move per tap with no repeat and
+no queue of taps, and a second tap on Set cannot send a heater target
+twice. A connection lost before an answer is shown as `it may have been
+done`. Each request has exactly one outcome, and its slot is free again
+after it: the answer, the daemon's refusal, a refusal on the screen
+when it could not be sent (with the rest of its batch, `not sent`), or
+`it may have been done` when the connection was lost before the answer.
+A lost connection frees every slot on the screen at once, nothing is
+asked while it is down, and a late answer to a request of an earlier
+connection frees nothing. There is no time limit on a slot: a homing
+may take minutes, and every way an answer can be lost ends it (choice
+of the fix round of slice 2). The amber line stays until it is closed
+or replaced, across a lost and regained connection. The daemon's calls: `heater.set_target`, `heater.off_all`,
+`machine.jog`, `machine.home`, `machine.disable`,
+`gcode_offset.adjust`, `factors.set`, `fan.set`, `job.cancel`,
+`job.pause`, `job.resume`, `machine.recover`.
+
+**Why a control is disabled.** The same rules as the web interface's
+controls, from the state document and the objects: not connected; halted
+(Recover first); moves, homing and motors off only while idle (`Not
+during a job.`), a jog only on a homed axis; all heaters off only while
+idle with nothing running (during a job the stop is the safety stop);
+the part fan not settable when a rule sets it or there is none; speed
+and flow only when the daemon serves them. The reason is shown in a
+fixed amber line on the screen that has the control.
+
+**The number pad (U3).** Whole numbers, at most four digits, the delete
+key and Set. Limits come from the daemon, never invented: a heater's
+`max_target` from its object (`no limit served` when it has none, and
+the daemon checks), 1 to 1000 % for speed and flow (`factors.set`'s
+range), 0 to 100 % for the fan. A value outside them is refused on the
+display, `300°: above max 260°`, and not sent; a limit that is not whole
+is shown cut to one decimal (`max 259.6°`), never rounded up. A preset
+sends at once: on a heater the hotend or bed value of each preset (and
+Off), on a factor 100, on the fan 100 and Off. A preset of more than
+four digits is not put in the entry.
+
+The pad's presets, Off and Set take no touch for 500 ms after the pad
+appears or changes to another value, and a touch that began before
+that never acts on them (it is checked on the loop against the clock,
+as the questions' answers): a double tap on a heater row opens the pad
+and the second tap lands on nothing. The same holds for the controls
+that send on a sheet or page (the presets, and on the small layouts the
+Tune sheet and the filament page), from when it appears. The medium
+layout's Z offset, factors and filament are on no sheet and never wait. The digits and the delete key act at once: they send
+nothing. After a value is set the entry is empty, on
+the small layouts the pad closes; a refusal keeps the entry.
+
+On the medium layout the pad is Heat's right column once a heater is
+tapped, and on Home it replaces the heaters and Z offset column when a
+tile is tapped (`‹` goes back). On the small layouts it is a sheet over
+the screen and its rail or bottom bar, the stop staying where it is.
+
+**Heat.** The heaters with temperature, target and power; tapping one
+opens its pad; `All heaters off` asks first. The temperature chart is
+not built.
+
+**Move.** The X/Y cross with home X and Y in its middle, the Z column
+with home Z, step sizes, the position and homing of each axis, Home all
+and Motors off, and the filament part (retract, extrude, lengths, at
+`JOG_E_SPEED`). The small layouts show the filament part on a page of
+its own (`Filament` / `Jog`), and the homing of each axis as the colour
+of its letter (green homed, amber not; the position is `–` until
+homed). The step sizes go back to the first when the screen is left.
+
+**Live tune.** On Home while printing: the Z offset stepper (0.01 mm
+per tap) and the speed, flow and fan tiles, each opening the pad. On the
+small layouts `Tune` opens a sheet of steppers: Z offset ±0.01 mm,
+speed ±5 %, flow ±1 %, fan ±10 %, from the value the daemon serves. The
+sheet has no `‹`: a tap on the rail's Home (or any entry) leaves it; its
+rows are already at the 30 px floor and a back key would push them
+lower.
+
+**Preheat.** Each preset sets the toolhead's heater (else the first
+hotend) and the first bed, both checked against their limits first. The
+bed is a guess until the settings file names it: the first heater whose
+name has `bed` or `plate` in it. A bed named otherwise is not set, and
+nothing says so (the hotend's target is).
+
+**Defaults** until the settings file (slice 3), in `defaults.rs` in the
+shape `gui.kdl` will have: presets PLA 215/60, PETG 240/80, ABS 245/100;
+jog steps 0.1, 1, 10, 50 mm; extrude 1, 5, 10 mm; Z offset 0.01 mm;
+speed 5 %, flow 1 %, fan 10 %; Cancel, All heaters off and Recover ask.
+
+**Questions (section 7.4).** A question shows what will happen, the
+answer, and `Keep`. `Keep` covers the whole of the asking button's old
+place, so a second tap there (a double tap) withdraws the question. The
+answer shares no pixel with any control that was live on the screen
+just before the question appeared, so a tap aimed at another control
+never answers it either. Both hold at every size the binary lays out,
+160 x 160 included:
+
+- Cancel: the question and the answer (`Cancel print`) on a row of
+  their own above the job row, in place of the elapsed, remaining and
+  end figures (medium) or of the heater chips (small). The job row
+  stays: Pause and Tune work as before, and `Keep` is in Cancel's
+  place. Tune withdraws the question (its sheet takes the screen).
+- All heaters off: the question and the answer (`Turn all off`) on a
+  row of their own, and `Keep` the full width in the old button's place.
+- Recover: the answer at the banner's left end, where only the halt's
+  reason was, the question beside it (`Clear the halt?` on the small
+  layouts), `Keep` in Recover's place under the stop. Under 220 px of
+  width there is no room for the three side by side: Recover is
+  narrower (64 px), the answer (`Clear halt`) takes the reason's whole
+  place, and the question's text takes the screen's place under the
+  banner, with nothing to tap there; the rail stays.
+
+At 160 x 160 the job row and All heaters off are not on screen (that
+size's own layout is still to come), so neither can be asked there.
+
+The answer takes no touch for 500 ms after the question appears
+(checked again on the loop against the clock, not only by the drawn
+state). The question is withdrawn after 10 s, when its subject changes,
+when the connection is lost, when a stop is sent or not sent, and when
+the screen changes. The subject is compared on every state the daemon
+sends: Cancel is about one job by its id (another job of the same name
+withdraws it); All heaters off is withdrawn when it is no longer
+possible; Recover is about the halt by its reason, since the daemon
+serves no identity of a halt (K-1116): a new halt with the same reason,
+seen without a state in between, keeps the question. A question is not
+asked without its subject (Cancel with no job). A touch elsewhere leaves
+it. Recover asks (U14, K-1105): `Clear the halt? Home again after.`.
+
+Recover's answer lies outside the stop's guard zone and left of the
+stop's column at every size from 220 px wide (the tests check it at nine
+sizes, 240 x 320 to 1920 x 360). Under 220 px the stop's zone takes the
+banner's whole width, and the answer is in it: at 160 x 160 it is
+guarded like every control there (no touch while the guard is on), and
+two taps on Recover still never answer, as at every size. The rail's
+first entry is a few pixels below the answer on the small layouts;
+they share no pixel.
+
+**The guard, widened.** Slice 1 guarded Recover and the line's ×. Now
+every control near the stop is guarded: a zone from a quarter of the
+stop's width left of it to the display's right edge, and from the
+stop's bottom down one more stop height. While the guard is on, every
+button and heater row reaching into that zone takes no touch and is
+drawn disabled, the question's answers included; the zone follows the
+stop's place on each layout. What lies in the zone: at 800 x 480 only
+Recover's `Keep` and the line's ×; on the small layouts also the heater
+rows of Heat, Move's Z keys and position column and the Tune sheet's
+top row, as far as each reaches under the stop at that size. Under the guard a
+tap anywhere in the zone sends nothing and changes nothing on every
+screen, sheet and question; without it the same taps act (the test
+proves the zone holds a control at every size it checks, 800 x 480
+included, where it is `Keep`).
+
+**Touch sizes.** Section 5's 56 and 44 px are not met everywhere,
+measured on the golden images. Medium: the pad's keys about 52 px and
+its presets 42 px. Small: the pad's keys about 42 px, its presets 34 to
+36 px, the jog keys about 37 px at 320 x 240, the step keys 34 px, and
+30 px in the short side for the Tune sheet's stepper rows and the
+portrait jog keys at 240 x 320, Home all and Motors off on landscape
+Move, and the line's ×; the landscape pad's `‹` is 26 x 40. The
+smallest is 30 px except that `‹`. Text is at least 12 px (the small
+Move's axis letters included).
+
+**Messages to the screens.** A message from the session or the stop
+that arrives while a control's callback runs waits in order and is
+applied right after it (or with the next message): none is dropped.
+The inbox keeps every answer and the connection's latest state of each
+kind past its cap.
+
+**Redraw.** At 800 x 480: a key of the pad pressed, 4,784 pixels (the
+key); released, with the value and Set enabled, 24,196 pixels in three
+rectangles; a new temperature on Heat with a heater picked, 46,045
+pixels (the heater's row and the top bar chip, merged); a new position
+on Move, 5,928 pixels (the value).
+
+**Tests.** Pure units for the pad's entry and limits, the questions'
+timing (0, 499, 500, 9,999 and 10,000 ms, a second ask, every
+withdrawal) and the disabled reasons against fixtures. End to end on
+the simulated Ender 3 in virtual time: a heater target through the pad,
+refused on the display above the limit and set below it, a second Set
+sending nothing, a preset, All heaters off with an answer before
+500 ms not taken; a jog before homing refused by the daemon and shown,
+Home all, one jog per tap with taps while in flight not taken, Motors
+off; the live tune while printing (Z offset, speed by the pad, flow by
+its stepper, the fan, a factor out of range); Cancel asked, left alone
+and withdrawn after 10 s, then answered; the stop withdrawing an open
+question; Recover sending nothing until answered, a near miss on its
+answer under the guard not answering it. The stop drawn the same and
+uncovered at seven sizes on every screen with every banner and line
+and every sheet and question; taps over the whole near-miss zone under
+the guard send nothing and change nothing on Home, Move and Heat with
+every sheet and question, halted, printing and idle; golden images of
+Heat, the pad, Move, the tune, Preheat and the three questions at
+800 x 480, 480 x 272, 320 x 240 and 240 x 320.
+
+From the fix round: for each question at seven sizes, two taps 0.6 s
+apart on every 2 px of the asking button's edges and every 8 px inside
+it answer nothing, and Recover's answer is outside the zone; end to end,
+two taps on Recover leave the machine halted and two on All heaters off
+leave the bed on; a double tap on a 10 px grid of Heat, Home and Move at
+three small sizes sends nothing on its second tap; a press begun before
+the pad opened sends nothing; every withdrawal on its own (a stop sent
+or not, the screen changed, another job id, the job gone, another halt
+reason, the halt cleared); every slot freed after a refused batch, an
+answer during a change of pace, a connection lost before the answer, a
+lost connection with a late answer, and a random sequence of 40
+operations over three seeds; a message during a callback applied after
+it.

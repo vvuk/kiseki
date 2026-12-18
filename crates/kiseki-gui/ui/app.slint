@@ -14,10 +14,27 @@ import "../fonts/Inter-SemiBold.ttf";
 
 import { Ink, Palette } from "palette.slint";
 import { Button, ButtonKind, Caption, HeaterChip, IconKind, Look, Panel, RailItem, StatePill, StopButton, Tone, HeaterRole } from "components.slint";
-import { Actions, Fact, Halt, HeaterView, LinkState, Notice, NoticeKind, Printer, Session, Stop } from "model.slint";
+import { Actions, Ask, Busy, Fact, Halt, HeaterView, LinkState, Notice, NoticeKind, Pad, PresetView, Printer, Session, Sheet, Stop, Why } from "model.slint";
 import { HomeMedium, HomeSmall } from "home.slint";
+import { HeatMedium, HeatSmall } from "heat.slint";
+import { MoveMedium, MoveSmall } from "move.slint";
+import { PadSheet } from "pad.slint";
 
-export { Palette, Ink, Printer, HeaterView, Fact, Tone, HeaterRole, Session, LinkState, Actions, Halt, Notice, NoticeKind, Stop }
+export { Palette, Ink, Printer, HeaterView, Fact, Tone, HeaterRole, Session, LinkState, Actions, Halt, Notice, NoticeKind, Stop, Why, Busy, Pad, PresetView, Ask, Sheet }
+
+// Leave a screen: its sheet, pad and question go with it, and the
+// steps chosen go back to their defaults (a 50 mm step is not still
+// chosen on the next visit).
+global Leave {
+    public function all() {
+        Pad.close();
+        Ask.no();
+        Sheet.home = 0;
+        Sheet.filament = false;
+        Sheet.step = 1;
+        Sheet.e-step = 1;
+    }
+}
 
 // The stop's place in each top bar.
 global StopPlace {
@@ -83,6 +100,12 @@ component NoticeLine inherits Rectangle {
 // The red banner while the machine is halted: the reason and Recover.
 component HaltBanner inherits Rectangle {
     in property <bool> small;
+    // Too narrow for the answer, the question and Keep side by side
+    // (under about 220 px): Recover is narrower, the answer takes the
+    // reason's place alone, and the question's text is on a view of its
+    // own under the banner (the shell draws it).
+    out property <bool> narrow: root.small && root.width < 220px;
+    property <length> recover-w: root.narrow ? 64px : root.small ? 88px : 150px;
     height: Halt.shown ? (small ? 48px : 72px) : 0px;
     visible: Halt.shown;
     background: Palette.danger-bg;
@@ -92,34 +115,64 @@ component HaltBanner inherits Rectangle {
         padding-top: small ? 4px : 10px;
         padding-bottom: small ? 4px : 10px;
         spacing: 8px;
-        VerticalLayout {
+        // Recover asks first (U14). The question keeps Recover's place
+        // for Keep, the same size, so a second tap there never answers;
+        // the answer is at the banner's other end, where only the reason
+        // was, away from the stop and its near-miss zone. Recover and the
+        // answer take no touch right after a touch of the stop (the
+        // guard).
+        if Ask.key == "recover": Button {
+            width: root.narrow ? root.width - 8px - 4px - 8px - root.recover-w : root.small ? 72px : 130px;
+            kind: ButtonKind.primary;
+            text: root.narrow ? "Clear halt" : "Recover";
+            font-size: root.narrow ? 13px : root.small ? 14px : 19px;
+            font-weight: 600;
+            pad: small ? 2px : 8px;
+            min-height: 0px;
+            enabled: Ask.ready && Session.up && !Stop.guard;
+            clicked => {
+                Ask.yes("recover");
+            }
+        }
+        if !(root.narrow && Ask.key == "recover"): VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
+            // The small banner's question in its short form: two lines
+            // at most between the answer and Keep.
             Text {
-                text: Halt.title;
+                text: small && Ask.key == "recover" ? "Clear the halt?" : Halt.title;
                 color: Palette.danger-text;
-                font-size: small ? 14px : 19px;
+                font-size: small ? (Ask.key == "recover" ? 13px : 14px) : 19px;
                 font-weight: 600;
+                wrap: small && Ask.key == "recover" ? word-wrap : no-wrap;
                 overflow: elide;
             }
             if !small: Text {
-                text: Halt.detail;
+                text: Ask.key == "recover" ? Ask.text : Halt.detail;
                 color: Palette.text-2;
                 font-size: 15px;
                 overflow: elide;
             }
         }
-        Button {
-            width: small ? 88px : 150px;
+        if Ask.key != "recover": Button {
+            width: root.recover-w;
             kind: ButtonKind.primary;
             text: "Recover";
-            font-size: small ? 14px : 19px;
+            font-size: root.narrow ? 13px : small ? 14px : 19px;
+            pad: root.narrow ? 2px : 8px;
             min-height: 0px;
-            // Not right after a touch of the stop above it: a slightly
-            // low further tap must not clear the halt.
-            enabled: Session.up && !Stop.guard;
+            enabled: Session.up && !Stop.guard && !Busy.recover;
             clicked => {
-                Actions.recover();
+                Ask.arm("recover");
+            }
+        }
+        if Ask.key == "recover": Button {
+            width: root.recover-w;
+            text: "Keep";
+            font-size: root.narrow ? 13px : small ? 14px : 19px;
+            min-height: 0px;
+            clicked => {
+                Ask.no();
             }
         }
     }
@@ -127,6 +180,24 @@ component HaltBanner inherits Rectangle {
         y: parent.height - 1px;
         height: 1px;
         background: Palette.danger-border;
+    }
+}
+
+// Recover's question on a narrow display: its text in the screen's
+// place, with nothing to tap (the answer and Keep are on the banner).
+component HaltQuestion inherits Rectangle {
+    background: Palette.bg;
+    VerticalLayout {
+        padding: 8px;
+        spacing: 4px;
+        alignment: start;
+        Text {
+            text: Ask.text;
+            color: Palette.danger-text;
+            font-size: 15px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
     }
 }
 
@@ -159,6 +230,15 @@ component Screens inherits Rectangle {
     in property <int> screen;
     in property <bool> small;
     in property <length> room;
+    // The small shell in portrait (the screens' own box is wider than
+    // tall there too).
+    in property <bool> portrait;
+    // The screen's own sizes never reach the shell's layout: changing
+    // the screen leaves the top bar and the rail as they are.
+    min-width: 0px;
+    min-height: 0px;
+    preferred-width: 0px;
+    preferred-height: 0px;
     if root.screen == 0 && !root.small: HomeMedium {
         width: root.width;
         height: root.height;
@@ -172,13 +252,24 @@ component Screens inherits Rectangle {
         title: "FILES";
         small: root.small;
     }
-    if root.screen == 2: Placeholder {
-        title: "MOVE";
-        small: root.small;
+    if root.screen == 2 && !root.small: MoveMedium {
+        width: root.width;
+        height: root.height;
+        room: root.room;
     }
-    if root.screen == 3: Placeholder {
-        title: "HEAT";
-        small: root.small;
+    if root.screen == 2 && root.small: MoveSmall {
+        width: root.width;
+        height: root.height;
+        portrait: root.portrait;
+    }
+    if root.screen == 3 && !root.small: HeatMedium {
+        width: root.width;
+        height: root.height;
+        room: root.room;
+    }
+    if root.screen == 3 && root.small: HeatSmall {
+        width: root.width;
+        height: root.height;
     }
     if root.screen == 4: Placeholder {
         title: "CALIBRATE";
@@ -256,37 +347,55 @@ component MediumShell inherits VerticalLayout {
                     icon: IconKind.home;
                     label: "Home";
                     active: root.screen == 0;
-                    clicked => { root.screen = 0; }
+                    clicked => {
+                        root.screen = 0;
+                        Leave.all();
+                    }
                 }
                 RailItem {
                     icon: IconKind.files;
                     label: "Files";
                     active: root.screen == 1;
-                    clicked => { root.screen = 1; }
+                    clicked => {
+                        root.screen = 1;
+                        Leave.all();
+                    }
                 }
                 RailItem {
                     icon: IconKind.move;
                     label: "Move";
                     active: root.screen == 2;
-                    clicked => { root.screen = 2; }
+                    clicked => {
+                        root.screen = 2;
+                        Leave.all();
+                    }
                 }
                 RailItem {
                     icon: IconKind.heat;
                     label: "Heat";
                     active: root.screen == 3;
-                    clicked => { root.screen = 3; }
+                    clicked => {
+                        root.screen = 3;
+                        Leave.all();
+                    }
                 }
                 RailItem {
                     icon: IconKind.calibrate;
                     label: "Calibrate";
                     active: root.screen == 4;
-                    clicked => { root.screen = 4; }
+                    clicked => {
+                        root.screen = 4;
+                        Leave.all();
+                    }
                 }
                 RailItem {
                     icon: IconKind.more;
                     label: "More";
                     active: root.screen == 5;
-                    clicked => { root.screen = 5; }
+                    clicked => {
+                        root.screen = 5;
+                        Leave.all();
+                    }
                 }
             }
             Rectangle {
@@ -342,8 +451,12 @@ component SmallShell inherits VerticalLayout {
     spacing: 0px;
     SmallBar { }
     NoticeLine { small: true; }
-    HaltBanner { small: true; }
-    HorizontalLayout {
+    banner := HaltBanner { small: true; }
+    if Pad.open: PadSheet {
+        vertical-stretch: 1;
+        wide: true;
+    }
+    if !Pad.open: HorizontalLayout {
         spacing: 0px;
         Rectangle {
             width: 48px;
@@ -357,28 +470,40 @@ component SmallShell inherits VerticalLayout {
                     show-label: false;
                     radius: 6px;
                     active: root.screen == 0;
-                    clicked => { root.screen = 0; }
+                    clicked => {
+                        root.screen = 0;
+                        Leave.all();
+                    }
                 }
                 RailItem {
                     icon: IconKind.move;
                     show-label: false;
                     radius: 6px;
                     active: root.screen == 2;
-                    clicked => { root.screen = 2; }
+                    clicked => {
+                        root.screen = 2;
+                        Leave.all();
+                    }
                 }
                 RailItem {
                     icon: IconKind.heat;
                     show-label: false;
                     radius: 6px;
                     active: root.screen == 3;
-                    clicked => { root.screen = 3; }
+                    clicked => {
+                        root.screen = 3;
+                        Leave.all();
+                    }
                 }
                 RailItem {
                     icon: IconKind.more;
                     show-label: false;
                     radius: 6px;
                     active: root.screen == 5;
-                    clicked => { root.screen = 5; }
+                    clicked => {
+                        root.screen = 5;
+                        Leave.all();
+                    }
                 }
             }
             Rectangle {
@@ -387,10 +512,13 @@ component SmallShell inherits VerticalLayout {
                 background: Palette.border;
             }
         }
-        Screens {
+        if !(banner.narrow && Ask.key == "recover"): Screens {
             horizontal-stretch: 1;
             screen: root.screen;
             small: true;
+        }
+        if banner.narrow && Ask.key == "recover": HaltQuestion {
+            horizontal-stretch: 1;
         }
     }
 }
@@ -401,13 +529,21 @@ component SmallPortraitShell inherits VerticalLayout {
     spacing: 0px;
     SmallBar { }
     NoticeLine { small: true; }
-    HaltBanner { small: true; }
-    Screens {
+    banner := HaltBanner { small: true; }
+    if Pad.open: PadSheet {
+        vertical-stretch: 1;
+        wide: false;
+    }
+    if !Pad.open && banner.narrow && Ask.key == "recover": HaltQuestion {
+        vertical-stretch: 1;
+    }
+    if !Pad.open && !(banner.narrow && Ask.key == "recover"): Screens {
         vertical-stretch: 1;
         screen: root.screen;
         small: true;
+        portrait: true;
     }
-    Rectangle {
+    if !Pad.open: Rectangle {
         height: 48px;
         background: Palette.surface;
         Rectangle {
@@ -424,28 +560,40 @@ component SmallPortraitShell inherits VerticalLayout {
                 show-label: false;
                 radius: 6px;
                 active: root.screen == 0;
-                clicked => { root.screen = 0; }
+                clicked => {
+                        root.screen = 0;
+                        Leave.all();
+                    }
             }
             RailItem {
                 icon: IconKind.move;
                 show-label: false;
                 radius: 6px;
                 active: root.screen == 2;
-                clicked => { root.screen = 2; }
+                clicked => {
+                        root.screen = 2;
+                        Leave.all();
+                    }
             }
             RailItem {
                 icon: IconKind.heat;
                 show-label: false;
                 radius: 6px;
                 active: root.screen == 3;
-                clicked => { root.screen = 3; }
+                clicked => {
+                        root.screen = 3;
+                        Leave.all();
+                    }
             }
             RailItem {
                 icon: IconKind.more;
                 show-label: false;
                 radius: 6px;
                 active: root.screen == 5;
-                clicked => { root.screen = 5; }
+                clicked => {
+                        root.screen = 5;
+                        Leave.all();
+                    }
             }
         }
     }

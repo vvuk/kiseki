@@ -1,0 +1,269 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The number pad (proposal U3: numbers only): what it sets and its
+// limit, the value typed, the presets, the keys. The digits live in
+// src/pad.rs; every key goes there. The value and the line over it are
+// drawn in fixed boxes: a key press redraws the key and the value only.
+
+import { Ink, Palette } from "palette.slint";
+import { Button, ButtonKind, Caption, IconKind, Panel, Value } from "components.slint";
+import { Pad } from "model.slint";
+
+// The value typed (or, dimmed, what is in force) with its unit, at the
+// right of a box with the accent border.
+component ValueBox inherits Rectangle {
+    in property <length> font-size: 34px;
+    border-width: 2px;
+    border-radius: 8px;
+    border-color: Palette.accent-text;
+    background: Palette.bg;
+    unit := Text {
+        x: parent.width - self.width - 12px;
+        y: (parent.height - self.height) / 2 + root.font-size * 0.12;
+        text: Pad.unit;
+        color: Palette.text-2;
+        font-size: root.font-size * 0.55;
+    }
+    Text {
+        x: 8px;
+        width: unit.x - 4px - 8px;
+        height: parent.height;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        text: Pad.text != "" ? Pad.text : Pad.placeholder;
+        color: Pad.text != "" ? Ink.value : Palette.text-3;
+        font-size: root.font-size;
+        font-weight: 500;
+    }
+}
+
+// The limit, or why the value is refused or cannot be set.
+component Note inherits Value {
+    text: Pad.note;
+    ink: Pad.note-warn ? Palette.warn : Palette.text-3;
+}
+
+// Back to the screen the pad replaced.
+component Back inherits Button {
+    kind: ButtonKind.ghost;
+    text: "‹";
+    font-size: 26px;
+    clicked => {
+        Pad.close();
+    }
+}
+
+// The presets and Off.
+component Presets inherits HorizontalLayout {
+    in property <length> font-size: 15px;
+    in property <bool> with-off: true;
+    spacing: 6px;
+    for p[i] in Pad.presets: Button {
+        horizontal-stretch: 1;
+        text: p.label;
+        pad: 2px;
+        font-size: root.font-size;
+        enabled: Pad.enabled && Pad.ready;
+        clicked => {
+            Pad.preset(i);
+        }
+    }
+    if root.with-off && Pad.off: Button {
+        horizontal-stretch: 1;
+        kind: ButtonKind.danger;
+        text: "Off";
+        pad: 2px;
+        font-size: root.font-size;
+        enabled: Pad.enabled && Pad.ready;
+        clicked => {
+            Pad.zero();
+        }
+    }
+}
+
+// The twelve keys: 1 to 9, delete, 0, Set.
+component Keys inherits VerticalLayout {
+    in property <length> font-size: 22px;
+    in property <length> gap: 6px;
+    spacing: root.gap;
+    for row in [[1, 2, 3], [4, 5, 6], [7, 8, 9]]: HorizontalLayout {
+        spacing: root.gap;
+        vertical-stretch: 1;
+        for k in row: Button {
+            horizontal-stretch: 1;
+            text: "\{k}";
+            font-size: root.font-size;
+            clicked => {
+                Pad.key(k);
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: root.gap;
+        vertical-stretch: 1;
+        Button {
+            horizontal-stretch: 1;
+            has-icon: true;
+            icon: IconKind.backspace;
+            icon-size: root.font-size;
+            text: "";
+            clicked => {
+                Pad.back();
+            }
+        }
+        Button {
+            horizontal-stretch: 1;
+            text: "0";
+            font-size: root.font-size;
+            clicked => {
+                Pad.key(0);
+            }
+        }
+        Button {
+            horizontal-stretch: 1;
+            kind: ButtonKind.primary;
+            text: "Set";
+            font-size: root.font-size;
+            font-weight: 600;
+            enabled: Pad.enabled && Pad.ready && Pad.text != "";
+            clicked => {
+                Pad.set();
+            }
+        }
+    }
+}
+
+// The pad on the medium layout, in a panel: the Heat screen's right
+// column, or a sheet over Home's right column.
+export component PadPanel inherits Panel {
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 30px;
+            spacing: 4px;
+            if Pad.sheet: Back {
+                width: 36px;
+            }
+            Caption {
+                text: Pad.title;
+                vertical-alignment: center;
+            }
+            Note {
+                y: (parent.height - self.height) / 2;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                align: right;
+                font-size: 13px;
+            }
+        }
+        ValueBox {
+            height: 56px;
+        }
+        Presets {
+            height: 42px;
+        }
+        Keys {
+            vertical-stretch: 1;
+        }
+    }
+}
+
+// The pad on the small layout: it replaces the content and the rail,
+// under the top bar. In portrait the header is over the keys; in
+// landscape it is a column at their left.
+export component PadSheet inherits Rectangle {
+    in property <bool> wide;
+    background: Palette.bg;
+    if !root.wide: VerticalLayout {
+        padding: 6px;
+        spacing: 5px;
+        HorizontalLayout {
+            height: 44px;
+            spacing: 4px;
+            Back {
+                width: 30px;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Value {
+                    text: Pad.title;
+                    ink: Palette.text-2;
+                    font-size: 13px;
+                }
+                Note {
+                    font-size: 12px;
+                }
+            }
+            ValueBox {
+                width: 46%;
+                font-size: 26px;
+            }
+        }
+        Presets {
+            height: 36px;
+            font-size: 14px;
+        }
+        Keys {
+            vertical-stretch: 1;
+            font-size: 19px;
+            gap: 5px;
+        }
+    }
+    if root.wide: HorizontalLayout {
+        padding: 6px;
+        spacing: 6px;
+        VerticalLayout {
+            width: 36%;
+            spacing: 5px;
+            HorizontalLayout {
+                height: 40px;
+                spacing: 2px;
+                Back {
+                    width: 26px;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Value {
+                        text: Pad.title;
+                        ink: Palette.text-2;
+                        font-size: 13px;
+                    }
+                    Note {
+                        font-size: 12px;
+                    }
+                }
+            }
+            ValueBox {
+                height: 44px;
+                font-size: 26px;
+            }
+            Presets {
+                with-off: false;
+                height: 34px;
+                font-size: 13px;
+            }
+            if Pad.off: Button {
+                height: 34px;
+                kind: ButtonKind.danger;
+                text: "Off";
+                font-size: 13px;
+                enabled: Pad.enabled && Pad.ready;
+                clicked => {
+                    Pad.zero();
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+            }
+        }
+        Keys {
+            horizontal-stretch: 1;
+            font-size: 19px;
+            gap: 5px;
+        }
+    }
+}

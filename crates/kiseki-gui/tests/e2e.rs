@@ -44,14 +44,21 @@ fn ms(n: u64) -> Duration {
 }
 
 /// An in-process connection that fails (as a lost socket) while `cut`
-/// is set.
+/// is set; its next send fails alone (reads still work, as a socket
+/// with no room to write) when `send_cut` is set.
 struct Cuttable {
     t: Local,
     cut: Arc<AtomicBool>,
+    send_cut: Arc<AtomicBool>,
 }
 
 impl Transport for Cuttable {
     fn send(&mut self, call: &Call) -> Res<u64> {
+        if self.send_cut.swap(false, Ordering::SeqCst) {
+            return Err(Fail::no_daemon(
+                "the daemon is not reading its connection (no room to write)",
+            ));
+        }
         if self.cut.load(Ordering::SeqCst) {
             return Err(Fail::no_daemon(
                 "the connection to the daemon was lost: reset",
@@ -81,6 +88,11 @@ struct Wires {
     stop_cut: Arc<AtomicBool>,
     /// When each session connect was attempted.
     attempts: Arc<Mutex<Vec<Instant>>>,
+    /// The session's next send fails (its reads still work).
+    send_cut: Arc<AtomicBool>,
+    /// The touch thread's flag that the backlight is dimmed (the
+    /// session follows the objects more slowly while it is set).
+    dimmed: Arc<AtomicBool>,
 }
 
 struct Rig {
@@ -154,12 +166,15 @@ impl Rig {
                 Ok(Some(Box::new(Cuttable {
                     t: Local::with_hello(h.client()),
                     cut: cut.clone(),
+                    send_cut: Arc::default(),
                 }) as Box<dyn Transport + Send>))
             }),
             clock.now(),
         );
         let core = TouchCore::new(line, None);
         let dimmed = core.dimmed();
+        let mut wires = wires;
+        wires.dimmed = dimmed.clone();
         let (c, t, i) = (clock.clone(), touches.clone(), inbox.clone());
         clock
             .spawn_daemon("touch", move || touch::run(&c, core, &t, &i, None))
@@ -167,10 +182,11 @@ impl Rig {
 
         // The session.
         let h = daemon.handle().clone();
-        let (cut, attempts, c2) = (
+        let (cut, attempts, c2, send_cut) = (
             wires.session_cut.clone(),
             wires.attempts.clone(),
             clock.clone(),
+            wires.send_cut.clone(),
         );
         let connect: session::Connect = Box::new(move || {
             attempts.lock().unwrap().push(c2.now());
@@ -180,6 +196,7 @@ impl Rig {
             Ok(Some(Box::new(Cuttable {
                 t: Local::with_hello(h.client()),
                 cut: cut.clone(),
+                send_cut: send_cut.clone(),
             }) as Box<dyn Transport>))
         });
         let s = Session::new(
@@ -193,6 +210,7 @@ impl Rig {
         clock.spawn_daemon("session", move || s.run()).unwrap();
         gui.set_shell(Box::new(View::new(
             gui.app(),
+            &clock,
             Some(requests),
             Some(touches.clone()),
         )));
@@ -251,7 +269,20 @@ struct Seen {
     stale: bool,
     heaters: Vec<String>,
     guard: bool,
+    ask: String,
+    ask_ready: bool,
+    pad_note: String,
+    pad_open: bool,
+    busy_motion: bool,
+    /// Every slot's busy flag: motion, heat, offset, factors, fan, job,
+    /// recover.
+    busy: [bool; 7],
+    targets: Vec<String>,
 }
+
+/// The answer of the Recover question on the medium banner: at the
+/// banner's left end (Keep takes Recover's place under the stop).
+const RECOVER_YES: (f32, f32) = (80.0, 100.0);
 
 struct Driver {
     clock: Clock,
@@ -284,6 +315,28 @@ impl Driver {
                 stale: app.global::<ui::Ink>().get_stale(),
                 heaters: p.get_heaters().iter().map(|h| h.name.to_string()).collect(),
                 guard: app.global::<ui::Stop>().get_guard(),
+                ask: app.global::<ui::Ask>().get_key().to_string(),
+                ask_ready: app.global::<ui::Ask>().get_ready(),
+                pad_note: app.global::<ui::Pad>().get_note().to_string(),
+                pad_open: app.global::<ui::Pad>().get_open(),
+                busy_motion: app.global::<ui::Busy>().get_motion(),
+                busy: {
+                    let b = app.global::<ui::Busy>();
+                    [
+                        b.get_motion(),
+                        b.get_heat(),
+                        b.get_offset(),
+                        b.get_factors(),
+                        b.get_fan(),
+                        b.get_job(),
+                        b.get_recover(),
+                    ]
+                },
+                targets: p
+                    .get_heaters()
+                    .iter()
+                    .map(|h| h.target.to_string())
+                    .collect(),
             };
             *s2.lock() = Some(seen);
             s2.notify_all();
@@ -316,6 +369,66 @@ impl Driver {
         self.clock.sleep(ms(60));
         self.touches.input(Input::Release { x, y });
         self.clock.sleep(ms(40));
+    }
+
+    /// Run `f` on the screens' loop (a press on a control, read through
+    /// its callback) and wait until it has run.
+    fn ui(&self, f: impl FnOnce(&ui::App) + Send + 'static) {
+        let done: Arc<Monitor<bool>> = Arc::new(Monitor::new(&self.clock, false));
+        let d2 = done.clone();
+        let weak = self.weak.clone();
+        self.inbox.task(move || {
+            f(&weak.upgrade().unwrap());
+            *d2.lock() = true;
+            d2.notify_all();
+        });
+        done.wait_until(Some(self.clock.now() + Duration::from_secs(30)), |d| {
+            d.then_some(())
+        })
+        .expect("the screens' loop ran it");
+    }
+
+    /// The daemon's state document now.
+    fn doc(&self) -> kiseki_api::StateDoc {
+        self.local.state().unwrap()
+    }
+
+    fn target(&self, heater: &str) -> f64 {
+        self.doc()
+            .heaters
+            .iter()
+            .find(|h| h.name == heater)
+            .map(|h| h.target)
+            .unwrap()
+    }
+
+    /// Wait (virtual time) until the daemon's state is as `f` wants.
+    fn until_doc(&self, what: &str, max: Duration, f: impl Fn(&kiseki_api::StateDoc) -> bool) {
+        let end = self.clock.now() + max;
+        loop {
+            let d = self.doc();
+            if f(&d) {
+                return;
+            }
+            assert!(self.clock.now() < end, "{what}: not within {max:?}: {d:#?}");
+            self.clock.sleep(ms(50));
+        }
+    }
+
+    /// Wait for the session's first state.
+    fn connected(&self) {
+        self.until("connected", Duration::from_secs(10), |s| {
+            s.link == "Up" && !s.heaters.is_empty()
+        });
+    }
+
+    /// Type `keys` on the number pad.
+    fn keys(&self, keys: &'static [i32]) {
+        self.ui(move |app| {
+            for &k in keys {
+                app.global::<ui::Pad>().invoke_key(k);
+            }
+        });
     }
 
     /// Two taps on the stop (medium layout: 660..792 x 6..58).
@@ -370,8 +483,12 @@ fn home_follows_the_daemon_and_two_taps_stop_it_then_recover() {
         // The guard ends 2 s after that touch.
         d.until("the guard ends", Duration::from_secs(2), |s| !s.guard);
         // Recover, on the banner (800 x 480: right end of the banner under
-        // the top bar).
+        // the top bar), asks first; the answer left of Keep recovers.
         d.touch(720.0, 100.0);
+        d.until("asked", Duration::from_secs(1), |s| s.ask == "recover");
+        d.clock.sleep(ms(600));
+        assert_eq!(d.summary(), Summary::Faulted, "asking sends nothing");
+        d.touch(RECOVER_YES.0, RECOVER_YES.1);
         d.until("recovered", Duration::from_secs(10), |s| !s.halted);
         assert_ne!(d.summary(), Summary::Faulted);
     });
@@ -558,6 +675,7 @@ fn a_lost_session_is_taken_as_busy() {
             Ok(Some(Box::new(Cuttable {
                 t: Local::with_hello(h.client()),
                 cut: c2.clone(),
+                send_cut: Arc::default(),
             }) as Box<dyn Transport>))
         });
         let s = Session::new(
@@ -639,5 +757,579 @@ fn a_lost_session_is_taken_as_busy() {
         }
         two_hours(&mut c, &mut at, &mut lights);
         assert_eq!(lights, vec![Out::Light(Light::Dim)], "dimmed, never off");
+    });
+}
+
+/// The number pad on Heat: a value above the heater's limit is refused on
+/// the display with the limit, and nothing is sent; a value in range is
+/// set by ks-printer and shown once its state says so; after it the
+/// entry is empty, so a second tap on Set sends nothing. A preset sends
+/// at once. All heaters off asks first: an answer before 500 ms is not
+/// taken, one after is.
+#[test]
+fn heat_sets_a_target_through_the_pad_and_turns_all_off_on_a_question() {
+    let mut rig = Rig::up(21);
+    rig.run(|d| {
+        d.connected();
+        d.ui(|app| {
+            app.set_screen(3);
+            app.global::<ui::Pad>().invoke_open_heater("hotend".into());
+        });
+        d.until("the limit", Duration::from_secs(2), |s| {
+            s.pad_note == "max 260°"
+        });
+        // Set and the presets take no touch for 500 ms after the pad
+        // appears.
+        d.clock.sleep(ms(600));
+        d.keys(&[3, 0, 0]);
+        d.ui(|app| app.global::<ui::Pad>().invoke_set());
+        let s = d.seen();
+        assert_eq!(s.pad_note, "300°: above max 260°", "{s:#?}");
+        d.clock.sleep(ms(500));
+        assert_eq!(d.target("hotend"), 0.0, "refused on the display: not sent");
+        // 200: set, shown from the daemon's state.
+        d.ui(|app| {
+            for _ in 0..3 {
+                app.global::<ui::Pad>().invoke_back();
+            }
+        });
+        d.keys(&[2, 0, 0]);
+        d.ui(|app| app.global::<ui::Pad>().invoke_set());
+        d.until("shown", Duration::from_secs(5), |s| {
+            s.targets.first().is_some_and(|t| t == "200")
+        });
+        assert_eq!(d.target("hotend"), 200.0);
+        let text = Arc::new(Mutex::new(String::new()));
+        let t2 = text.clone();
+        d.ui(move |app| {
+            *t2.lock().unwrap() = app.global::<ui::Pad>().get_text().to_string();
+            // A second Set: the entry is empty, nothing to send.
+            app.global::<ui::Pad>().invoke_set();
+        });
+        assert_eq!(*text.lock().unwrap(), "");
+        d.clock.sleep(ms(300));
+        assert_eq!(d.target("hotend"), 200.0);
+        // The bed's first preset (PLA, 60) sends at once, from 500 ms
+        // after the pad changed to the bed: not before.
+        d.ui(|app| {
+            app.global::<ui::Pad>().invoke_open_heater("bed".into());
+            app.global::<ui::Pad>().invoke_preset(0);
+        });
+        d.clock.sleep(ms(300));
+        assert_eq!(d.target("bed"), 0.0, "a preset right after the pad opened");
+        d.clock.sleep(ms(300));
+        d.ui(|app| app.global::<ui::Pad>().invoke_preset(0));
+        d.until_doc("the bed preset", Duration::from_secs(5), |doc| {
+            doc.heaters
+                .iter()
+                .any(|h| h.name == "bed" && h.target == 60.0)
+        });
+        // All heaters off: asked; an early answer is not taken.
+        d.ui(|app| {
+            let a = app.global::<ui::Ask>();
+            a.invoke_arm("all-off".into());
+            a.invoke_yes("all-off".into());
+        });
+        let s = d.seen();
+        assert_eq!(
+            s.ask, "all-off",
+            "an answer before 500 ms is not taken: {s:#?}"
+        );
+        assert!(!s.ask_ready);
+        d.clock.sleep(ms(300));
+        assert_eq!(d.target("hotend"), 200.0);
+        d.until("ready", Duration::from_secs(1), |s| s.ask_ready);
+        d.ui(|app| app.global::<ui::Ask>().invoke_yes("all-off".into()));
+        d.until_doc("all off", Duration::from_secs(5), |doc| {
+            doc.heaters.iter().all(|h| h.target == 0.0)
+        });
+        d.until("the question closed", Duration::from_secs(1), |s| {
+            s.ask.is_empty()
+        });
+    });
+}
+
+/// Move: a jog before homing is refused by ks-printer (sent from a stale
+/// screen, as the button is disabled there) and the refusal is shown;
+/// Home all homes; each jog tap moves once by the step; motors off
+/// clears the homing.
+#[test]
+fn move_homes_jogs_once_per_tap_and_shows_refusals() {
+    let mut rig = Rig::up(22);
+    rig.run(|d| {
+        d.connected();
+        d.ui(|app| app.set_screen(2));
+        let doc = d.doc();
+        assert!(!doc.machine.as_ref().unwrap().homed[0]);
+        let s = d.seen();
+        assert_eq!(s.notice, "", "{s:#?}");
+        // X+ 10 mm while not homed: the screen disables it; the callback
+        // is what a press would call.
+        d.ui(|app| app.global::<ui::Actions>().invoke_jog(0, 1, 2));
+        let s = d.until("refused", Duration::from_secs(5), |s| !s.notice.is_empty());
+        assert_eq!(s.notice, "Jog X +10: not done.", "{s:#?}");
+        assert!(!s.notice_detail.is_empty(), "{s:#?}");
+        // Home all.
+        d.ui(|app| app.global::<ui::Actions>().invoke_home(0));
+        d.until_doc("homed", Duration::from_secs(60), |doc| {
+            doc.machine.as_ref().is_some_and(|m| m.homed == [true; 3])
+        });
+        d.until("idle again", Duration::from_secs(10), |s| !s.busy_motion);
+        let x0 = d.doc().machine.unwrap().position[0].unwrap();
+        // One tap of X+ at 10 mm: one move of 10 mm.
+        d.ui(|app| app.global::<ui::Actions>().invoke_jog(0, 1, 2));
+        d.until("sent", Duration::from_secs(1), |s| s.busy_motion);
+        // Taps while it is in flight are not taken.
+        d.ui(|app| {
+            for _ in 0..3 {
+                app.global::<ui::Actions>().invoke_jog(0, 1, 2);
+            }
+        });
+        d.until("answered", Duration::from_secs(30), |s| !s.busy_motion);
+        d.clock.sleep(Duration::from_secs(3));
+        let x1 = d.doc().machine.unwrap().position[0].unwrap();
+        assert!(
+            (x1 - x0 - 10.0).abs() < 0.01,
+            "one move of 10 mm: {x0} -> {x1}"
+        );
+        // Motors off.
+        d.ui(|app| app.global::<ui::Actions>().invoke_motors_off());
+        d.until_doc("motors off", Duration::from_secs(5), |doc| {
+            doc.machine.as_ref().is_some_and(|m| m.homed == [false; 3])
+        });
+    });
+}
+
+/// Home's live tune as shown: Z offset, speed, flow, fan.
+type Tune = (String, String, String, String);
+
+/// A G-code file the simulated Ender 3 prints for a long while.
+fn long_job(d: &Driver, dir: &Path) {
+    let mut g = String::from("G28\nG90\n");
+    for i in 0..400 {
+        let x = if i % 2 == 0 { 20 } else { 200 };
+        g.push_str(&format!("G1 X{x} Y{x} Z5 F600\n"));
+    }
+    let path = dir.join("long.gcode");
+    std::fs::write(&path, g).unwrap();
+    let id = d.local.start_job_path(&path);
+    assert!(d.local.wait(Some(id), Duration::from_secs(5)).is_some());
+    d.until("printing", Duration::from_secs(60), |s| {
+        s.state.starts_with("Printing")
+    });
+}
+
+/// The live tune while printing: Z offset, speed, flow and the part fan
+/// set through ks-printer and shown from what it serves; then Cancel
+/// asks, the stop withdraws the question, and a confirmed Cancel ends
+/// the job.
+#[test]
+fn live_tune_and_cancel_with_a_question_while_printing() {
+    let mut rig = Rig::up(23);
+    let dir = rig.dir.clone();
+    rig.run(move |d| {
+        d.connected();
+        long_job(&d, &dir);
+        let read = |d: &Driver| {
+            let out = Arc::new(Mutex::new((
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            )));
+            let o2 = out.clone();
+            d.ui(move |app| {
+                let p = app.global::<ui::Printer>();
+                *o2.lock().unwrap() = (
+                    p.get_z_offset().to_string(),
+                    p.get_speed().to_string(),
+                    p.get_flow().to_string(),
+                    p.get_fan().to_string(),
+                );
+            });
+            out.lock().unwrap().clone()
+        };
+        let until = |what: &str, f: &dyn Fn(&Tune) -> bool| {
+            for _ in 0..400 {
+                let v = read(&d);
+                if f(&v) {
+                    return;
+                }
+                d.clock.sleep(ms(50));
+            }
+            panic!("{what}: {:?} {:#?}", read(&d), d.seen());
+        };
+        until("served", &|v| v.1 == "100%" && v.2 == "100%" && v.3 == "0%");
+        // Z offset +0.01 twice (one step in flight at a time).
+        d.ui(|app| app.global::<ui::Actions>().invoke_z_adjust(1));
+        d.until_doc("z +0.01", Duration::from_secs(5), |doc| {
+            (doc.gcode_offset.z - 0.01).abs() < 1e-6
+        });
+        d.clock.sleep(ms(200));
+        d.ui(|app| app.global::<ui::Actions>().invoke_z_adjust(1));
+        d.until_doc("z +0.02", Duration::from_secs(5), |doc| {
+            (doc.gcode_offset.z - 0.02).abs() < 1e-6
+        });
+        until("z shown", &|v| v.0 == "0.020");
+        // Speed 110 % on the pad; flow +1 on its stepper; fan 50 %.
+        d.ui(|app| app.global::<ui::Pad>().invoke_open_tune(0));
+        d.clock.sleep(ms(600));
+        d.keys(&[1, 1, 0]);
+        d.ui(|app| app.global::<ui::Pad>().invoke_set());
+        until("speed", &|v| v.1 == "110%");
+        d.ui(|app| app.global::<ui::Actions>().invoke_tune(1, 1));
+        until("flow", &|v| v.2 == "101%");
+        d.ui(|app| app.global::<ui::Pad>().invoke_open_tune(2));
+        d.clock.sleep(ms(600));
+        d.keys(&[5, 0]);
+        d.ui(|app| app.global::<ui::Pad>().invoke_set());
+        // Up to 20 s: in the simulator, fan.set's answer came 11.5 s
+        // after it was sent during these 18 s moves.
+        until("fan", &|v| v.3 == "50%");
+        // A factor out of range: refused on the display.
+        d.ui(|app| app.global::<ui::Pad>().invoke_open_tune(0));
+        d.clock.sleep(ms(600));
+        d.keys(&[2, 0, 0, 0]);
+        d.ui(|app| app.global::<ui::Pad>().invoke_set());
+        let s = d.seen();
+        assert_eq!(s.pad_note, "2000%: above max 1000%", "{s:#?}");
+        d.ui(|app| app.global::<ui::Pad>().invoke_close());
+        // Cancel asks; the stop (sent) withdraws the question.
+        d.ui(|app| app.global::<ui::Ask>().invoke_arm("cancel".into()));
+        d.until("asked", Duration::from_secs(1), |s| s.ask == "cancel");
+        d.clock.sleep(ms(600));
+        // One tap on the stop arms it; the question stays.
+        d.touch(726.0, 32.0);
+        let s = d.until("armed", Duration::from_secs(1), |s| s.armed);
+        assert_eq!(s.ask, "cancel", "{s:#?}");
+        // The stop disarms after 3 s untouched; the question is withdrawn
+        // after 10 s from asking.
+        d.until("withdrawn", Duration::from_secs(11), |s| s.ask.is_empty());
+        assert!(d.seen().state.starts_with("Printing"));
+        // Asked again and answered: cancelled.
+        d.ui(|app| app.global::<ui::Ask>().invoke_arm("cancel".into()));
+        d.until("ready", Duration::from_secs(1), |s| s.ask_ready);
+        d.ui(|app| app.global::<ui::Ask>().invoke_yes("cancel".into()));
+        d.until_doc("cancelled", Duration::from_secs(30), |doc| {
+            doc.job.as_ref().is_none_or(|j| j.state != "running")
+        });
+    });
+}
+
+/// A question is withdrawn when the stop is sent, by the stop alone:
+/// Recover asked while halted, then two taps on the stop. The machine
+/// stays halted with the same reason (its state gives no cause to
+/// withdraw), and the question is gone; a tap where its answer was then
+/// does nothing.
+#[test]
+fn the_stop_withdraws_an_open_question() {
+    let mut rig = Rig::up(24);
+    rig.run(move |d| {
+        d.connected();
+        d.stop_twice();
+        let before = d.until("halted", Duration::from_secs(2), |s| s.halted);
+        d.until("the guard ends", Duration::from_secs(4), |s| !s.guard);
+        d.touch(720.0, 100.0);
+        d.until("asked", Duration::from_secs(1), |s| s.ask == "recover");
+        d.until("ready", Duration::from_secs(1), |s| s.ask_ready);
+        d.stop_twice();
+        let s = d.until("withdrawn", Duration::from_secs(1), |s| s.ask.is_empty());
+        assert!(s.halted, "{s:#?}");
+        assert_eq!(s.halt_title, before.halt_title, "the same halt");
+        assert_eq!(d.summary(), Summary::Faulted);
+        d.until("the guard ends", Duration::from_secs(4), |s| !s.guard);
+        d.touch(RECOVER_YES.0, RECOVER_YES.1);
+        d.clock.sleep(ms(1000));
+        assert_eq!(d.summary(), Summary::Faulted, "no question: nothing sent");
+    });
+}
+
+/// Recover asks first (U14): the banner's Recover sends nothing; a tap
+/// that misses the stop and lands on the question's answer while the
+/// guard is on does not answer it; after the guard the answer recovers.
+#[test]
+fn recover_sends_nothing_until_answered_and_a_near_miss_cannot_answer() {
+    let mut rig = Rig::up(25);
+    rig.run(|d| {
+        d.connected();
+        d.stop_twice();
+        d.until("halted", Duration::from_secs(2), |s| s.halted);
+        d.until("the guard ends", Duration::from_secs(3), |s| !s.guard);
+        // Recover: asks, sends nothing.
+        d.touch(720.0, 100.0);
+        d.until("asked", Duration::from_secs(1), |s| s.ask == "recover");
+        d.until("ready", Duration::from_secs(1), |s| s.ask_ready);
+        d.clock.sleep(ms(500));
+        assert_eq!(d.summary(), Summary::Faulted, "asking sends nothing");
+        // A tap on the stop (arms it, the guard starts), then a near miss
+        // on the answer.
+        d.touch(726.0, 32.0);
+        d.until("armed", Duration::from_secs(1), |s| s.armed && s.guard);
+        d.touch(RECOVER_YES.0, RECOVER_YES.1);
+        let s = d.until("disarmed", Duration::from_secs(1), |s| !s.armed);
+        assert_eq!(s.ask, "recover", "the question stays: {s:#?}");
+        d.clock.sleep(ms(500));
+        assert_eq!(
+            d.summary(),
+            Summary::Faulted,
+            "the near miss did not answer"
+        );
+        // After the guard, the answer recovers.
+        d.until("the guard ends", Duration::from_secs(3), |s| !s.guard);
+        d.touch(RECOVER_YES.0, RECOVER_YES.1);
+        d.until("recovered", Duration::from_secs(10), |s| !s.halted);
+        assert_ne!(d.summary(), Summary::Faulted);
+    });
+}
+
+/// Two "to be sure" taps on Recover, 0.6 s apart, after the guard: the
+/// first asks, the second lands on Keep, which takes Recover's whole
+/// place: the machine stays halted (U14). Across Recover's width.
+#[test]
+fn two_taps_on_recover_leave_the_machine_halted() {
+    let mut rig = Rig::up(34);
+    rig.run(|d| {
+        d.connected();
+        d.stop_twice();
+        d.until("halted", Duration::from_secs(2), |s| s.halted);
+        d.until("the guard ends", Duration::from_secs(4), |s| !s.guard);
+        // Recover: 638..788 x 74..126 at 800 x 480.
+        for (x, y) in [
+            (640.0, 100.0),
+            (660.0, 80.0),
+            (675.0, 120.0),
+            (786.0, 100.0),
+        ] {
+            d.touch(x, y);
+            let s = d.until("asked", Duration::from_secs(1), |s| s.ask == "recover");
+            assert!(!s.ask_ready);
+            d.clock.sleep(ms(600));
+            d.touch(x, y);
+            d.clock.sleep(ms(1500));
+            assert_eq!(d.summary(), Summary::Faulted, "({x}, {y}): recovered");
+            let s = d.seen();
+            assert_eq!(s.ask, "", "({x}, {y}): Keep withdrew it: {s:#?}");
+        }
+    });
+}
+
+/// Two taps on All heaters off, 0.6 s apart: the first asks, the second
+/// lands on Keep, which takes the button's whole place: the bed stays on.
+/// Across the button's width.
+#[test]
+fn two_taps_on_all_heaters_off_leave_the_bed_on() {
+    let mut rig = Rig::up(35);
+    rig.run(|d| {
+        d.connected();
+        d.ui(|app| app.set_screen(3));
+        let id = d
+            .local
+            .send(Call::HeaterSetTarget(kiseki_api::HeaterSetTargetParams {
+                heater: "bed".into(),
+                target: 50.0,
+            }));
+        assert!(d.local.wait(Some(id), Duration::from_secs(5)).is_some());
+        d.until("bed shown", Duration::from_secs(3), |s| {
+            s.targets.iter().any(|t| t == "50")
+        });
+        // The button: 92..468 x 412..464 at 800 x 480.
+        for x in [94.0, 200.0, 280.0, 380.0, 466.0] {
+            d.touch(x, 438.0);
+            d.until("asked", Duration::from_secs(1), |s| s.ask == "all-off");
+            d.clock.sleep(ms(600));
+            d.touch(x, 438.0);
+            d.clock.sleep(ms(1500));
+            assert_eq!(d.target("bed"), 50.0, "x {x}: turned off");
+            assert_eq!(d.seen().ask, "", "x {x}: Keep withdrew it");
+        }
+    });
+}
+
+/// A send that fails (the socket has no room to write; reads still
+/// work) is refused with the rest of its batch: both targets of Preheat
+/// are said not sent, the connection is made again, every slot is free,
+/// and a target set afterwards on the pad is sent.
+#[test]
+fn a_failed_send_refuses_its_whole_batch_and_frees_the_slot() {
+    let mut rig = Rig::up(31);
+    rig.run(|d| {
+        d.connected();
+        d.wires.send_cut.store(true, Ordering::SeqCst);
+        d.ui(|app| app.global::<ui::Actions>().invoke_preheat(0));
+        d.until("lost", Duration::from_secs(2), |s| s.link != "Up");
+        let s = d.until("back", Duration::from_secs(10), |s| s.link == "Up");
+        assert_eq!(
+            s.notice, "hotend target 215°, bed target 60°: not done.",
+            "{s:#?}"
+        );
+        assert!(s.notice_detail.starts_with("not sent ("), "{s:#?}");
+        assert_eq!(s.busy, [false; 7], "{s:#?}");
+        assert_eq!(d.target("hotend"), 0.0);
+        d.ui(|app| {
+            app.set_screen(3);
+            app.global::<ui::Pad>().invoke_open_heater("hotend".into());
+        });
+        d.clock.sleep(ms(600));
+        d.keys(&[5, 0]);
+        d.ui(|app| app.global::<ui::Pad>().invoke_set());
+        d.until_doc("the target after", Duration::from_secs(5), |doc| {
+            doc.heaters
+                .iter()
+                .any(|h| h.name == "hotend" && h.target == 50.0)
+        });
+    });
+}
+
+/// An answer that arrives while the session takes a new pace of the
+/// objects (the backlight dims, then lights) frees its slot: a Z offset
+/// step asked in the same turn as each change, then another.
+#[test]
+fn an_answer_during_a_new_pace_frees_its_slot() {
+    let mut rig = Rig::up(32);
+    rig.run(|d| {
+        d.connected();
+        let mut z = 0.0;
+        for dim in [true, false] {
+            let flag = d.wires.dimmed.clone();
+            d.ui(move |app| {
+                flag.store(dim, Ordering::SeqCst);
+                app.global::<ui::Actions>().invoke_z_adjust(1);
+            });
+            z += 0.01;
+            d.until_doc("the step", Duration::from_secs(5), |doc| {
+                (doc.gcode_offset.z - z).abs() < 1e-6
+            });
+            d.until("the slot free", Duration::from_secs(3), |s| !s.busy[2]);
+            d.ui(|app| app.global::<ui::Actions>().invoke_z_adjust(1));
+            z += 0.01;
+            d.until_doc("another step", Duration::from_secs(5), |doc| {
+                (doc.gcode_offset.z - z).abs() < 1e-6
+            });
+            d.until("the slot free again", Duration::from_secs(3), |s| {
+                !s.busy[2]
+            });
+        }
+    });
+}
+
+/// The connection lost with a request sent and not answered (Home all
+/// running): the line says it may have been done, the slot is free, and
+/// once the connection is back the line is still there and the same
+/// slot sends again.
+#[test]
+fn a_request_lost_before_its_answer_is_said_and_frees_its_slot() {
+    let mut rig = Rig::up(36);
+    rig.run(|d| {
+        d.connected();
+        d.ui(|app| app.global::<ui::Actions>().invoke_home(0));
+        d.until("sent", Duration::from_secs(1), |s| s.busy_motion);
+        d.clock.sleep(ms(200));
+        d.wires.session_cut.store(true, Ordering::SeqCst);
+        let s = d.until("lost", Duration::from_secs(2), |s| s.link == "Lost");
+        assert_eq!(s.notice, "Home all: not done.", "{s:#?}");
+        assert!(
+            s.notice_detail.contains("lost before the answer")
+                && s.notice_detail.contains("it may have been done"),
+            "{s:#?}"
+        );
+        assert_eq!(s.busy, [false; 7], "{s:#?}");
+        d.wires.session_cut.store(false, Ordering::SeqCst);
+        let s = d.until("back", Duration::from_secs(10), |s| s.link == "Up");
+        assert_eq!(s.notice, "Home all: not done.", "still said: {s:#?}");
+        d.until_doc("homed", Duration::from_secs(60), |doc| {
+            doc.machine.as_ref().is_some_and(|m| m.homed == [true; 3])
+        });
+        d.ui(|app| app.global::<ui::Actions>().invoke_motors_off());
+        d.until_doc("motors off", Duration::from_secs(5), |doc| {
+            doc.machine.as_ref().is_some_and(|m| m.homed == [false; 3])
+        });
+    });
+}
+
+/// Whatever happens to the requests in flight (a send failing, the
+/// connection lost and made again, the backlight dimming and lighting,
+/// answers and refusals), no slot stays busy: after seeded random runs of
+/// them, once the connection is back and quiet, every slot is free and
+/// a request of each kind used is sent and done.
+#[test]
+fn no_slot_stays_busy_whatever_happens() {
+    let mut rig = Rig::up(37);
+    rig.run(|d| {
+        d.connected();
+        for seed in [1_u64, 2, 3] {
+            let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut next = |n: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x % n
+            };
+            let mut log = Vec::new();
+            for _ in 0..40 {
+                let op = next(8);
+                log.push(op);
+                match op {
+                    0 => {
+                        let dir = if next(2) == 0 { 1 } else { -1 };
+                        d.ui(move |app| app.global::<ui::Actions>().invoke_z_adjust(dir));
+                    }
+                    1 => {
+                        let i = next(3) as i32;
+                        d.ui(move |app| app.global::<ui::Actions>().invoke_preheat(i));
+                    }
+                    // Refused by the daemon: not homed.
+                    2 => d.ui(|app| app.global::<ui::Actions>().invoke_jog(2, 1, 0)),
+                    3 => d.wires.send_cut.store(true, Ordering::SeqCst),
+                    4 => {
+                        d.wires.session_cut.store(true, Ordering::SeqCst);
+                        d.clock.sleep(ms(100 + 100 * next(10)));
+                        d.wires.session_cut.store(false, Ordering::SeqCst);
+                    }
+                    5 => {
+                        let flag = d.wires.dimmed.clone();
+                        let dim = next(2) == 0;
+                        d.ui(move |app| {
+                            flag.store(dim, Ordering::SeqCst);
+                            app.global::<ui::Actions>().invoke_z_adjust(1);
+                        });
+                    }
+                    6 => {
+                        let dir = if next(2) == 0 { 1 } else { -1 };
+                        d.ui(move |app| app.global::<ui::Actions>().invoke_tune(2, dir));
+                    }
+                    _ => d.clock.sleep(ms(50 * next(8))),
+                }
+            }
+            d.wires.send_cut.store(false, Ordering::SeqCst);
+            d.wires.session_cut.store(false, Ordering::SeqCst);
+            d.wires.dimmed.store(false, Ordering::SeqCst);
+            d.until("back", Duration::from_secs(20), |s| s.link == "Up");
+            let s = d.until("quiet", Duration::from_secs(5), |s| s.busy == [false; 7]);
+            assert_eq!(s.busy, [false; 7], "seed {seed}: {log:?}");
+            // Each slot used sends again.
+            let z = d.doc().gcode_offset.z;
+            d.ui(|app| app.global::<ui::Actions>().invoke_z_adjust(1));
+            d.until_doc("z", Duration::from_secs(5), |doc| {
+                (doc.gcode_offset.z - z - 0.01).abs() < 1e-6
+            });
+            d.ui(|app| app.global::<ui::Actions>().invoke_preheat(1));
+            d.until_doc("preheat", Duration::from_secs(5), |doc| {
+                doc.heaters
+                    .iter()
+                    .any(|h| h.name == "bed" && h.target == 80.0)
+            });
+            d.until("quiet again", Duration::from_secs(5), |s| {
+                s.busy == [false; 7]
+            });
+            d.ui(|app| app.global::<ui::Actions>().invoke_preheat(0));
+            d.until_doc("preheat back", Duration::from_secs(5), |doc| {
+                doc.heaters
+                    .iter()
+                    .any(|h| h.name == "bed" && h.target == 60.0)
+            });
+            d.until("quiet at the end", Duration::from_secs(5), |s| {
+                s.busy == [false; 7]
+            });
+        }
     });
 }

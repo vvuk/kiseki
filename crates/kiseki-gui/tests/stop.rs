@@ -10,7 +10,12 @@
 //! pixels: the stop's colour fills it to its edges and stops there, and
 //! a touch at the corners of the red found in the frame arms the stop
 //! while one just outside that red is handed on. Also: what arming
-//! redraws. One size per test (one Slint platform per process).
+//! redraws. Every sheet and question (the number pad of a heater and of
+//! a factor, the live tune, the presets, the filament page, each
+//! question) is drawn over every screen with every banner and line.
+//! Under the guard, a tap anywhere in the stop's near-miss zone sends
+//! nothing, on every screen, sheet and question, with each question's
+//! answer ready. One size per test (one Slint platform per process).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
 use std::path::Path;
@@ -71,6 +76,17 @@ fn pixels(g: &mut Gui, a: Area) -> Vec<(u8, u8, u8)> {
 
 const ESTOP: (u8, u8, u8) = (0xd1, 0x34, 0x38);
 
+/// A pixel of the stop's own anti-aliased edges: a blend of its red and
+/// white (the icon, the label, the armed outline). Slint's partial
+/// redraw can blend such an edge twice when the boxes of a redrawn
+/// region overlap the stop (a new screen's items dirty the top bar), so
+/// it may differ between two frames; a pixel of anything drawn over the
+/// stop is no such blend.
+fn edge(p: (u8, u8, u8)) -> bool {
+    let (r, g, b) = p;
+    p != ESTOP && p != (255, 255, 255) && r >= 0xd0 && g.abs_diff(b) <= 6 && g >= 0x30
+}
+
 fn overlays(g: &Gui, n: usize) {
     let app = g.app();
     let h = app.global::<ui::Halt>();
@@ -89,11 +105,56 @@ fn overlays(g: &Gui, n: usize) {
     app.global::<ui::Ink>().set_stale(n & 8 != 0);
 }
 
+/// The sheets and questions: 0 none, then one each.
+const SHEETS: usize = 9;
+
+fn sheet(g: &Gui, k: usize) {
+    let app = g.app();
+    let (pad, sh, ask) = (
+        app.global::<ui::Pad>(),
+        app.global::<ui::Sheet>(),
+        app.global::<ui::Ask>(),
+    );
+    pad.invoke_close();
+    ask.invoke_no();
+    sh.set_home(0);
+    sh.set_filament(false);
+    match k {
+        1 => pad.invoke_open_heater("hotend".into()),
+        2 => pad.invoke_open_tune(0),
+        3 => sh.set_home(1),
+        4 => sh.set_home(2),
+        5 => ask.invoke_arm("cancel".into()),
+        6 => ask.invoke_arm("all-off".into()),
+        7 => ask.invoke_arm("recover".into()),
+        8 => sh.set_filament(true),
+        _ => {}
+    }
+    // A question the view does not ask in this state (Recover while
+    // printing, Cancel without a job) is drawn as it would be: every
+    // question over every screen.
+    if (5..=7).contains(&k) && ask.get_key().is_empty() {
+        let (key, text) = match k {
+            5 => ("cancel", "Cancel cube.gcode?"),
+            6 => ("all-off", "Turn every heater off?"),
+            _ => ("recover", "Clear the halt? Home again after."),
+        };
+        ask.set_key(key.into());
+        ask.set_text(text.into());
+        ask.set_ready(true);
+    }
+}
+
 /// The rectangle the touch thread is handed by the screens: at once
 /// when they are made, before any frame is drawn.
 fn handed(g: &mut Gui) -> Area {
     let touches = Touches::new(&kiseki_time::World::new(3));
-    g.set_shell(Box::new(View::new(g.app(), None, Some(touches.clone()))));
+    g.set_shell(Box::new(View::new(
+        g.app(),
+        &kiseki_time::World::new(1),
+        None,
+        Some(touches.clone()),
+    )));
     let areas: Vec<Area> = touches
         .drain()
         .into_iter()
@@ -166,21 +227,51 @@ fn never_covered(w: u32, h: u32) {
             assert_ne!(f.rgb(a.x as u32 - 1, (a.y + a.h / 2.0) as u32), ESTOP);
             assert_ne!(f.rgb(a.x as u32 + 4, (a.y + a.h) as u32), ESTOP);
         }
-        for screen in 0..6 {
-            for n in 0..16 {
+        for (screen, n, k) in (0..6)
+            .flat_map(|s| (0..16).map(move |n| (s, n)))
+            .flat_map(|(s, n)| (0..SHEETS).map(move |k| (s, n, k)))
+        {
+            {
                 g.app().set_screen(screen);
                 overlays(&g, n);
+                sheet(&g, k);
                 assert_eq!(area(&g), a, "the stop moved");
                 let got = pixels(&mut g, a);
-                let differ = got.iter().zip(&want).filter(|(x, y)| x != y).count();
+                let differ = got
+                    .iter()
+                    .zip(&want)
+                    .filter(|(x, y)| x != y && !(edge(**x) && edge(**y)))
+                    .count();
+                if differ != 0 {
+                    let f = g.frame();
+                    let out = Path::new(env!("CARGO_TARGET_TMPDIR"))
+                        .join(format!("stop-{w}x{h}-{screen}-{n}-{k}-{armed}.png"));
+                    std::fs::write(
+                        &out,
+                        kiseki_gui::png::encode(f.width(), f.height(), &f.to_rgb8(), true),
+                    )
+                    .unwrap();
+                    eprintln!("the frame: {}", out.display());
+                    let aw = a.w as usize;
+                    let at: Vec<_> = got
+                        .iter()
+                        .zip(&want)
+                        .enumerate()
+                        .filter(|(_, (x, y))| x != y)
+                        .take(6)
+                        .map(|(i, (x, y))| (i % aw, i / aw, *x, *y))
+                        .collect();
+                    eprintln!("differ at (x, y, got, want): {at:?}");
+                }
                 assert_eq!(
                     differ, 0,
-                    "{w}x{h}: screen {screen}, overlays {n}, armed {armed}: \
+                    "{w}x{h}: screen {screen}, overlays {n}, sheet {k}, armed {armed}: \
                      {differ} pixels of the stop differ"
                 );
             }
         }
     }
+    sheet(&g, 0);
     // The touch thread's rectangle against the red drawn: a touch at
     // each corner of the red (the middle row and column, outside the
     // rounded corners) is the stop's; one a pixel outside the red is not.
@@ -308,4 +399,178 @@ fn arming_redraws_only_the_stop() {
             d.rects.len()
         );
     }
+}
+
+/// Under the guard, taps all over the stop's near-miss zone (from a
+/// quarter of the stop's width left of it to the right edge, from the
+/// stop's bottom down one stop's height) send nothing and change
+/// nothing (no question asked or withdrawn, no sheet or pad opened or
+/// closed): on every screen, with every sheet and question open and
+/// each answer ready, halted or printing. The same taps without the
+/// guard do act (the zone holds controls that would), Keep of the
+/// Recover question at every size: on the medium layouts that is the
+/// only control in the zone, and only the guard of every button keeps
+/// it from taking a near miss.
+fn near_misses(w: u32, h: u32) {
+    use kiseki_gui::msg::{Extra, Link, PartFan, SessionUi, StopUi, UiMsg};
+    use kiseki_gui::session::Requests;
+    let clock = kiseki_time::World::new(1);
+    let mut g = Gui::new(
+        clock.clone(),
+        Box::new(Memory::new(w, h, PixelFormat::Xrgb8888)),
+        Theme::Graphite,
+    )
+    .unwrap();
+    let requests = Requests::new(&clock);
+    g.set_shell(Box::new(View::new(
+        g.app(),
+        &clock,
+        Some(requests.clone()),
+        None,
+    )));
+    let a = area(&g);
+    let stop = g.app().global::<ui::Stop>();
+    let (zx, zy) = (stop.get_zone_x(), stop.get_zone_y());
+    assert!((zx - (a.x - a.w / 4.0)).abs() < 0.01 && (zy - (a.y + 2.0 * a.h)).abs() < 0.01);
+    let fixture = |name: &str| {
+        model::read_doc(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../kiseki-tui/tests/fixtures/{name}.json")),
+        )
+        .unwrap()
+    };
+    let extra = Extra {
+        limits: vec![("hotend".into(), Some(260.0)), ("bed".into(), Some(110.0))],
+        factors: Some((100.0, 100.0)),
+        part_fan: Some(PartFan {
+            name: "part".into(),
+            rule: None,
+        }),
+        hotend: Some("hotend".into()),
+    };
+    g.message(UiMsg::Session(SessionUi::Link(Link::Up {
+        printer: "p".into(),
+    })));
+    g.message(UiMsg::Session(SessionUi::Extra(Box::new(extra))));
+    let mut acted_unguarded = 0;
+    for doc in ["halted", "printing", "idle"] {
+        let mut d = fixture(doc);
+        if doc == "idle" {
+            // Homed, with a heater on: every control of Move and Heat live.
+            if let Some(m) = &mut d.machine {
+                m.homed = [true; 3];
+                m.position = [Some(100.0); 3];
+            }
+            d.heaters[0].target = 200.0;
+        }
+        g.message(UiMsg::Session(SessionUi::State(Box::new(d))));
+        for guard in [true, false] {
+            g.message(UiMsg::Stop(StopUi::Guard(guard)));
+            // Files, Calibrate and More have no control yet; each screen
+            // with the sheets and questions it can show (the halt
+            // banner's question on all). Without the guard only the
+            // halted banner's Recover question, to show the zone holds a
+            // control that acts (its Keep).
+            let cases: &[(i32, &[usize])] = if guard {
+                &[
+                    (0, &[0, 2, 3, 4, 5, 7]),
+                    (2, &[0, 7, 8]),
+                    (3, &[0, 1, 6, 7]),
+                ]
+            } else if doc == "halted" {
+                &[(0, &[7])]
+            } else {
+                &[]
+            };
+            for &(screen, ks) in cases {
+                for &k in ks {
+                    g.app().set_screen(screen);
+                    sheet(&g, k);
+                    // The question's answer, the pad's presets and the
+                    // sheets' controls count from 500 ms.
+                    clock.sleep(std::time::Duration::from_millis(600));
+                    g.render().unwrap();
+                    let want = now(&g);
+                    let mut y = a.y + a.h + 1.0;
+                    while y < zy {
+                        let mut x = zx;
+                        while x < w as f32 {
+                            g.dispatch(Input::Press { x, y });
+                            g.dispatch(Input::Release { x, y });
+                            g.render().unwrap();
+                            let sent = requests.drain();
+                            let changed = now(&g) != want;
+                            if guard {
+                                assert!(
+                                    sent.is_empty() && !changed,
+                                    "{w}x{h} {doc}: screen {screen}, sheet {k}: a tap at \
+                                     ({x}, {y}) under the guard sent {sent:?}, changed \
+                                     {want:?} to {:?}",
+                                    now(&g)
+                                );
+                            } else if !sent.is_empty() || changed {
+                                acted_unguarded += 1;
+                            }
+                            // A busy slot would hide the next tap.
+                            let acted = !sent.is_empty();
+                            for (token, r) in sent {
+                                g.message(UiMsg::Session(SessionUi::Answered {
+                                    slot: r.slot(),
+                                    token,
+                                    ok: false,
+                                }));
+                            }
+                            // The tap may have closed the sheet or opened
+                            // a question: put the state back.
+                            if acted || changed {
+                                g.app().set_screen(screen);
+                                sheet(&g, k);
+                                clock.sleep(std::time::Duration::from_millis(600));
+                                g.render().unwrap();
+                            }
+                            x += 12.0;
+                        }
+                        y += 8.0;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        acted_unguarded > 0,
+        "the zone holds no control that acts: the test proves nothing"
+    );
+    eprintln!("{w}x{h}: {acted_unguarded} taps in the zone acted without the guard");
+}
+
+/// What a tap can change of the screens' state.
+fn now(g: &Gui) -> (i32, String, bool, i32, bool) {
+    let app = g.app();
+    (
+        app.get_screen(),
+        app.global::<ui::Ask>().get_key().to_string(),
+        app.global::<ui::Pad>().get_open(),
+        app.global::<ui::Sheet>().get_home(),
+        app.global::<ui::Sheet>().get_filament(),
+    )
+}
+
+#[test]
+fn near_misses_800x480() {
+    near_misses(800, 480);
+}
+
+#[test]
+fn near_misses_480x272() {
+    near_misses(480, 272);
+}
+
+#[test]
+fn near_misses_320x240() {
+    near_misses(320, 240);
+}
+
+#[test]
+fn near_misses_240x320() {
+    near_misses(240, 320);
 }

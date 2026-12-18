@@ -63,9 +63,27 @@ The emergency stop is the red button at the right of the top bar: one
 tap arms it (`TAP AGAIN`), a second that goes down and lifts within 3 s
 stops the printer; a finger held on it past the 3 s does nothing. It
 has its own thread and connection to the daemon. Right after a touch of
-the stop, and while it is armed, Recover and the close button of the
-line under the top bar take no touch for 2 s (drawn disabled), so a
-slightly low further tap cannot clear a halt. The screen dims after
+the stop, and while it is armed, every control near it (Recover and its
+question's Keep, the close button of the line under the top bar, and on
+the small layouts the heater rows, Move's Z keys and the Tune sheet's
+top row reaching that corner) takes no touch for 2 s (drawn disabled), so a
+slightly low further tap cannot clear a halt or start anything.
+
+Heat sets a heater's target on a number pad (whole numbers; a value
+above the heater's limit is refused on the screen with the limit), or
+from a preset; Move jogs one step per tap, homes and turns the motors
+off; while printing, Home's Z offset, speed, flow and fan tiles tune the
+print (`Tune` on the small layouts). Cancel, All heaters off and Recover
+ask first: `Keep` takes the asking button's place and the answer is
+where no control was, so neither a double tap nor a tap aimed at a
+neighbouring button answers; the answer takes no touch for
+half a second and the question goes away after 10 s. The pad's presets
+and Set, and the controls that send on a sheet, take no touch for half a
+second after it opens. Each control shows only what the daemon then
+reports, and a refusal is the amber line with the daemon's reason;
+controls the daemon would refuse are disabled with the reason above
+them. Presets and steps are fixed defaults until the settings file
+(proposal section 15.3). The screen dims after
 2 minutes and goes off after 30, never while a job runs or a heater has
 a target, nor while the connection to the daemon is lost after it had
 answered; with it off the first touch only wakes it (proposal sections
@@ -75,7 +93,7 @@ answered; with it off the first touch only wakes it (proposal sections
 
 | path | contents |
 |---|---|
-| `ui/` | the screens in Slint's language: `palette.slint` (colours), `components.slint` (our own components), `model.slint` (what the screens show), `home.slint`, `app.slint` (the window and its shells) |
+| `ui/` | the screens in Slint's language: `palette.slint` (colours), `components.slint` (our own components), `model.slint` (what the screens show), `home.slint`, `heat.slint`, `move.slint`, `pad.slint` (the number pad), `app.slint` (the window and its shells) |
 | `src/platform.rs` | the Slint platform: one software-rendered window, time from `kiseki-time`, the loop |
 | `src/frame.rs` | the frame in RGB565 or XRGB8888 |
 | `src/backend.rs`, `src/fbdev.rs`, `src/preview.rs` | the back ends: memory (tests), framebuffer, preview |
@@ -86,7 +104,10 @@ answered; with it off the first touch only wakes it (proposal sections
 | `src/evdev_in.rs`, `src/backlight.rs` | the touch device (`evdev`) and the backlight (sysfs) |
 | `src/msg.rs`, `src/view.rs` | what the threads tell the screens, applied on the loop's thread |
 | `src/palette.rs` | the web theme's palettes, Graphite and Paper |
-| `tests/home.rs` | golden images (`KISEKI_UPDATE_SNAPSHOTS=1` rewrites them) |
-| `tests/stop.rs` | the stop never covered, at every size and screen; the touch thread's rectangle against the red drawn |
+| `src/pad.rs`, `src/ask.rs` | the number pad's entry and limits, the questions' timing, pure |
+| `src/controls.rs` | why each control is disabled, from the state |
+| `src/defaults.rs` | presets and steps until the settings file |
+| `tests/home.rs`, `tests/screens.rs` | golden images (`KISEKI_UPDATE_SNAPSHOTS=1` rewrites them), redraw sizes |
+| `tests/stop.rs` | the stop never covered, at every size, screen, sheet and question; the touch thread's rectangle against the red drawn; the guard over the near-miss zone |
 | `tests/e2e.rs` | end to end against a simulated daemon, in virtual time |
 | `examples/measure.rs` | frame times |

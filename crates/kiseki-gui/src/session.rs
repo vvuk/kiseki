@@ -14,7 +14,12 @@
 //! and the machine is taken as busy (the backlight does not go off)
 //! until a state from the daemon says otherwise.
 //! A request made while there is no connection is refused at once and
-//! never sent later. The emergency stop does not go through here: it
+//! never sent later. Every request has exactly one outcome
+//! ([`SessionUi::Answered`] with its token): its answer, the daemon's
+//! refusal, `not sent` when it (or an earlier request of its batch) could
+//! not be written, or `it may have been done` when the connection was
+//! lost before its answer. A change of the subscription's pace is sent
+//! like a request, so answers that come meanwhile are not dropped. The emergency stop does not go through here: it
 //! has its own connection on the touch thread.
 #![forbid(unsafe_code)]
 
@@ -30,7 +35,7 @@ use kiseki_cli::client::{self, Conn, Fail, Res, SocketTransport, TICK, Transport
 use kiseki_time::{Clock, Monitor};
 use kiseki_tui::bg::Background;
 
-use crate::msg::{Link, Request, SessionUi, UiMsg};
+use crate::msg::{Extra, Link, PartFan, Request, SessionUi, UiMsg};
 use crate::platform::Inbox;
 use crate::touch::Touches;
 
@@ -60,7 +65,10 @@ pub fn socket_connect(clock: &Clock, path: PathBuf) -> Connect {
 
 #[derive(Debug, Default)]
 struct Queue {
-    asked: VecDeque<Request>,
+    /// Each request with its token.
+    asked: VecDeque<(u64, Request)>,
+    /// The next token.
+    next: u64,
     quit: bool,
 }
 
@@ -75,10 +83,18 @@ impl Requests {
     }
 
     /// Ask for `r` (sent at the session's next turn, or refused when
-    /// there is no connection).
-    pub fn ask(&self, r: Request) {
-        self.0.lock().asked.push_back(r);
+    /// there is no connection): its token, which its one
+    /// [`SessionUi::Answered`] carries.
+    pub fn ask(&self, r: Request) -> u64 {
+        let t = {
+            let mut q = self.0.lock();
+            q.next += 1;
+            let t = q.next;
+            q.asked.push_back((t, r));
+            t
+        };
         self.0.notify_all();
+        t
     }
 
     /// End the session's thread.
@@ -87,7 +103,13 @@ impl Requests {
         self.0.notify_all();
     }
 
-    fn take(&self) -> (Vec<Request>, bool) {
+    /// Take the requests asked and not yet sent, with their tokens (a
+    /// test without a session reads what the screens asked for).
+    pub fn drain(&self) -> Vec<(u64, Request)> {
+        self.0.lock().asked.drain(..).collect()
+    }
+
+    fn take(&self) -> (Vec<(u64, Request)>, bool) {
         let mut q = self.0.lock();
         (q.asked.drain(..).collect(), q.quit)
     }
@@ -150,11 +172,27 @@ impl Session {
         self.ui.post(UiMsg::Session(s));
     }
 
-    fn refuse(&self, r: Request, why: &str) {
+    /// `rs` were not done: one line names them and says why, and each
+    /// one's slot is free.
+    fn refuse(&self, rs: &[(u64, Request)], why: &str) {
+        if rs.is_empty() {
+            return;
+        }
         self.post(SessionUi::Refused {
-            what: r.label().into(),
+            what: rs
+                .iter()
+                .map(|(_, r)| r.label())
+                .collect::<Vec<_>>()
+                .join(", "),
             why: why.into(),
         });
+        for (token, r) in rs {
+            self.post(SessionUi::Answered {
+                slot: r.slot(),
+                token: *token,
+                ok: false,
+            });
+        }
     }
 
     fn busy(&mut self, b: bool) {
@@ -170,9 +208,7 @@ impl Session {
     /// `true`: ended.
     fn refuse_waiting(&self) -> bool {
         let (asked, quit) = self.requests.take();
-        for r in asked {
-            self.refuse(r, "no connection to ks-printer: not sent");
-        }
+        self.refuse(&asked, "no connection to ks-printer: not sent");
         quit
     }
 
@@ -253,18 +289,20 @@ impl Session {
         }
     }
 
+    fn subscription(interval: f64) -> Call {
+        Call::ObjectsSubscribe(ObjectsSubscribeParams {
+            select: client::every_object(),
+            min_interval_s: Some(interval),
+        })
+    }
+
+    /// The first subscription, before any request is sent.
     fn subscribe(&self, c: &mut Conn, m: &mut Mirror, interval: f64) -> Res {
-        let r: ObjectsGetResult = c.call(
-            &Call::ObjectsSubscribe(ObjectsSubscribeParams {
-                select: client::every_object(),
-                min_interval_s: Some(interval),
-            }),
-            |n| {
-                if let Notification::Objects(d) = n {
-                    m.apply(&d);
-                }
-            },
-        )?;
+        let r: ObjectsGetResult = c.call(&Self::subscription(interval), |n| {
+            if let Notification::Objects(d) = n {
+                m.apply(&d);
+            }
+        })?;
         m.snapshot(r);
         Ok(())
     }
@@ -283,10 +321,16 @@ impl Session {
             printer: c.hello.printer.clone(),
         }));
         let mut said_bad: Option<String> = None;
+        let mut extra: Option<Extra> = None;
         let mut show = |me: &mut Session, m: &Mirror| match m.model() {
             Ok(model) => {
                 said_bad = None;
                 let now_s = t_at.0 + me.clock.elapsed(t_at.1).as_secs_f64();
+                let e = extra_of(&model);
+                if extra.as_ref() != Some(&e) {
+                    me.post(SessionUi::Extra(Box::new(e.clone())));
+                    extra = Some(e);
+                }
                 let doc = model.state_doc(now_s);
                 me.busy(is_busy(&doc));
                 me.post(SessionUi::State(Box::new(doc)));
@@ -303,37 +347,89 @@ impl Session {
             }
         };
         show(self, &m);
-        let mut pending: HashMap<u64, Request> = HashMap::new();
+        let mut pending: HashMap<u64, (u64, Request)> = HashMap::new();
+        let r = self.serve(c, &mut m, &mut interval, &mut pending, &mut show);
+        // Asked and not answered when the connection went: the daemon
+        // may or may not have done it; the slot is free again.
+        if let Err(e) = &r {
+            let mut lost: Vec<(u64, Request)> = pending.drain().map(|(_, x)| x).collect();
+            lost.sort_by_key(|(t, _)| *t);
+            self.refuse(
+                &lost,
+                &format!(
+                    "the connection was lost before the answer ({}): it may have been done",
+                    e.msg
+                ),
+            );
+        }
+        r
+    }
+
+    /// Send the screens' requests and route every answer until the
+    /// connection fails (`Err`, with `pending` the requests sent and not
+    /// answered) or the session is ended (`Ok`). Every request taken gets
+    /// one outcome: its answer, a refusal, or (on `Err`) the caller's
+    /// refusal of what is left in `pending`. A new pace of the objects
+    /// (the backlight dimmed or lit) is a subscription sent like any
+    /// request; its answer comes back through the same loop, so no other
+    /// answer is passed over while it is waited for.
+    fn serve(
+        &mut self,
+        c: &mut Conn,
+        m: &mut Mirror,
+        interval: &mut f64,
+        pending: &mut HashMap<u64, (u64, Request)>,
+        show: &mut impl FnMut(&mut Session, &Mirror),
+    ) -> Res {
+        // The subscriptions sent and not answered yet.
+        let mut subs: Vec<u64> = Vec::new();
         loop {
             let (asked, quit) = self.requests.take();
             if quit {
                 return Ok(());
             }
-            for r in asked {
+            let mut asked = asked.into_iter();
+            while let Some((token, r)) = asked.next() {
                 match c.send(&r.call()) {
                     Ok(id) => {
-                        pending.insert(id, r);
+                        pending.insert(id, (token, r));
                     }
                     Err(e) => {
-                        self.refuse(r, &e.msg);
+                        // This one and the rest of the batch: not sent.
+                        let rest: Vec<(u64, Request)> =
+                            std::iter::once((token, r)).chain(asked).collect();
+                        self.refuse(&rest, &format!("not sent ({})", e.msg));
                         return Err(e);
                     }
                 }
             }
             let want = self.interval();
-            if want != interval {
-                interval = want;
-                self.subscribe(c, &mut m, interval)?;
-                show(self, &m);
+            if want != *interval {
+                *interval = want;
+                subs.push(c.send(&Self::subscription(want))?);
             }
             let mut changed = false;
             let mut notes = Vec::new();
             if let Some(r) = c.pump(&mut |n| notes.push(n))?
                 && let Some(id) = r.id
-                && let Some(req) = pending.remove(&id)
-                && let Err(e) = r.into_result()
             {
-                self.refuse(req, &e.to_string());
+                if let Some((token, req)) = pending.remove(&id) {
+                    match r.into_result() {
+                        Ok(_) => self.post(SessionUi::Answered {
+                            slot: req.slot(),
+                            token,
+                            ok: true,
+                        }),
+                        Err(e) => self.refuse(&[(token, req)], &e.to_string()),
+                    }
+                } else if let Some(i) = subs.iter().position(|s| *s == id) {
+                    subs.remove(i);
+                    let v = r
+                        .into_result()
+                        .map_err(|e| Fail::no_daemon(format!("objects.subscribe refused: {e}")))?;
+                    m.snapshot(serde_json::from_value::<ObjectsGetResult>(v)?);
+                    changed = true;
+                }
             }
             for n in notes {
                 if let Notification::Objects(d) = n {
@@ -341,9 +437,47 @@ impl Session {
                 }
             }
             if changed {
-                show(self, &m);
+                show(self, m);
             }
         }
+    }
+}
+
+/// What the screens need beyond the state document.
+pub fn extra_of(model: &kiseki_api::objects::Model) -> Extra {
+    use kiseki_api::objects::Object;
+    let name = |id: &str, kind: &str| id.strip_prefix(kind).map(str::to_string);
+    let mut limits = Vec::new();
+    let mut fans = Vec::new();
+    let mut th = None;
+    for (id, o) in &model.objects {
+        match o {
+            Object::Heater(h) => {
+                if let Some(n) = name(id, "heaters.") {
+                    limits.push((n, h.max_target));
+                }
+            }
+            Object::Fan(f) => fans.push((id.clone(), f.rule.clone())),
+            Object::Toolhead(t) if id == "toolhead" => th = Some(t),
+            _ => {}
+        }
+    }
+    let part_fan = th
+        .and_then(|t| t.part_fan.as_deref())
+        .and_then(|id| fans.iter().find(|(f, _)| f == id))
+        .and_then(|(id, rule)| {
+            Some(PartFan {
+                name: name(id, "fans.")?,
+                rule: rule.clone(),
+            })
+        });
+    Extra {
+        limits,
+        factors: model.factors().map(|f| (f.speed, f.flow)),
+        part_fan,
+        hotend: th
+            .and_then(|t| t.heater.as_deref())
+            .and_then(|h| name(h, "heaters.")),
     }
 }
 

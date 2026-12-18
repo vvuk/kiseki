@@ -21,14 +21,18 @@
 //! module of `src/` forbids it again; the crate root, `build.rs`, the
 //! tests and the example are `deny`. None of them has any.
 
+pub mod ask;
 pub mod backend;
 pub mod backlight;
+pub mod controls;
+pub mod defaults;
 pub mod dim;
 pub mod evdev_in;
 pub mod fbdev;
 pub mod frame;
 pub mod model;
 pub mod msg;
+pub mod pad;
 pub mod palette;
 pub mod platform;
 pub mod png;

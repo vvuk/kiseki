@@ -31,7 +31,7 @@ export global Look {
 }
 
 // Line icons on a 24-unit grid, as in the mock-ups.
-export enum IconKind { home, files, move, heat, calibrate, more, pause, play, stop }
+export enum IconKind { home, files, move, heat, calibrate, more, pause, play, stop, backspace }
 
 export component Icon inherits Path {
     in property <IconKind> kind;
@@ -55,48 +55,78 @@ export component Icon inherits Path {
         : kind == IconKind.more ? "M7 12a2 2 0 1 1-4 0a2 2 0 1 1 4 0z M14 12a2 2 0 1 1-4 0a2 2 0 1 1 4 0z M21 12a2 2 0 1 1-4 0a2 2 0 1 1 4 0z"
         : kind == IconKind.pause ? "M6 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M15 4h3a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"
         : kind == IconKind.play ? "M7 4l13 8l-13 8z"
+        : kind == IconKind.backspace ? "M9 5h11a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-6-7z M11 9l6 6M17 9l-6 6"
         : "M8 2h8l6 6v8l-6 6H8l-6-6V8z";
+}
+
+// The stop: armed shows TAP AGAIN; unavailable when the touch thread
+// has ended (the stop cannot work). While the guard is on (the stop is
+// armed, or was just touched), the controls that clear a halt or close
+// the stop's red line take no touch.
+export global Stop {
+    in property <bool> armed;
+    in property <bool> guard;
+    in property <bool> unavailable;
+    // Where a near miss of the stop lands: right of zone-x and above
+    // zone-y (src/view.rs sets them from the stop's place). While the
+    // guard is on, every button that reaches into it takes no touch.
+    in property <length> zone-x: 100000px;
+    in property <length> zone-y: -1px;
 }
 
 export enum ButtonKind { primary, secondary, danger, ghost }
 
 // A button: a press shows at once; `clicked` fires when the finger lifts
-// inside it. It never repeats while held.
+// inside it. It never repeats while held. While the stop's guard is on,
+// a button that reaches into the stop's near-miss zone takes no touch
+// and is drawn disabled (`guardable: false` only for one the guard
+// must never block).
 export component Button inherits Rectangle {
     in property <string> text;
     in property <ButtonKind> kind: ButtonKind.secondary;
     in property <length> font-size: 17px;
     in property <int> font-weight: kind == ButtonKind.primary ? 600 : 400;
     in property <bool> enabled: true;
+    in property <bool> guardable: true;
+    // Drawn as chosen (a step size, a selected heater).
+    in property <bool> selected: false;
     in property <bool> has-icon: false;
     in property <IconKind> icon;
     in property <length> icon-size: 20px;
+    // The room left and right of the label.
+    in property <length> pad: 8px;
     callback clicked();
-    out property <bool> pressed: touch.pressed && self.enabled;
+    property <bool> near-stop: self.absolute-position.x + self.width > Stop.zone-x
+        && self.absolute-position.y < Stop.zone-y;
+    out property <bool> live: root.enabled && !(root.guardable && Stop.guard && root.near-stop);
+    out property <bool> pressed: touch.pressed && self.live;
 
     // Disabled: no fill, a thin outline and dim text, whatever the kind,
     // so it is plainly not live.
-    property <color> fill: !enabled ? transparent
+    property <color> fill: !live ? transparent
+        : selected ? Palette.accent-soft
         : kind == ButtonKind.primary ? Palette.accent
         : kind == ButtonKind.danger ? Palette.danger-bg
         : kind == ButtonKind.ghost ? transparent : Palette.surface-2;
-    property <color> ink: !enabled ? Palette.text-3
+    property <color> ink: !live ? Palette.text-3
+        : selected ? Palette.accent-text
         : kind == ButtonKind.primary ? Palette.accent-fg
         : kind == ButtonKind.danger ? Palette.danger-text : Palette.text;
 
     border-radius: 8px;
     background: pressed ? (kind == ButtonKind.primary ? Palette.accent-text : Palette.border) : fill;
     border-width: kind == ButtonKind.ghost ? 0px
-        : !enabled || kind == ButtonKind.secondary || kind == ButtonKind.danger ? 1px : 0px;
-    border-color: !enabled ? Palette.border
+        : selected || !live || kind == ButtonKind.secondary || kind == ButtonKind.danger ? 1px : 0px;
+    border-color: !live ? Palette.border
+        : selected ? Palette.accent-text
         : kind == ButtonKind.danger ? Palette.danger-border : Palette.border;
-    min-height: 40px;
+    min-height: 30px;
 
     HorizontalLayout {
         alignment: center;
         spacing: 8px;
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: root.pad;
+        padding-right: root.pad;
         if has-icon: VerticalLayout {
             alignment: center;
             Icon {
@@ -105,7 +135,7 @@ export component Button inherits Rectangle {
                 size: root.icon-size;
             }
         }
-        Text {
+        if root.text != "": Text {
             text: root.text;
             color: root.ink;
             font-size: root.font-size;
@@ -116,7 +146,7 @@ export component Button inherits Rectangle {
     }
 
     touch := TouchArea {
-        enabled: root.enabled;
+        enabled: root.live;
         clicked => {
             root.clicked();
         }
@@ -176,18 +206,27 @@ export component Dot inherits Rectangle {
     background: self.tint;
 }
 
-// One heater or sensor: dot, name, temperature, target. Pressing it is
-// the way to its target (a later slice); here it only shows the press.
+// One heater or sensor: dot, name, temperature, target. Pressing a
+// heater's row opens its number pad (on Heat).
 export component HeaterRow inherits Rectangle {
     in property <string> name;
     in property <string> temp;
     in property <string> target;
+    in property <string> power;
     in property <color> tint;
     in property <bool> pressable: true;
+    in property <bool> selected: false;
+    // The target as "target 215" with the power under it (Heat).
+    in property <bool> detailed: false;
     in property <length> value-size: 28px;
+    in property <length> name-size: 17px;
+    callback clicked();
+    property <bool> near-stop: self.absolute-position.x + self.width > Stop.zone-x
+        && self.absolute-position.y < Stop.zone-y;
     height: 54px;
     border-radius: 8px;
-    background: touch.pressed && pressable ? Palette.surface-2 : transparent;
+    background: root.selected ? Palette.accent-soft
+        : touch.pressed && pressable ? Palette.surface-2 : transparent;
 
     HorizontalLayout {
         padding-left: 10px;
@@ -201,7 +240,7 @@ export component HeaterRow inherits Rectangle {
             horizontal-stretch: 1;
             text: root.name;
             color: Palette.text-2;
-            font-size: 17px;
+            font-size: root.name-size;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -213,7 +252,7 @@ export component HeaterRow inherits Rectangle {
             font-weight: 500;
             align: right;
         }
-        Value {
+        if !root.detailed: Value {
             y: (parent.height - self.height) / 2;
             width: 52px;
             text: root.target;
@@ -221,10 +260,79 @@ export component HeaterRow inherits Rectangle {
             font-size: 15px;
             align: right;
         }
+        if root.detailed: VerticalLayout {
+            alignment: center;
+            width: 76px;
+            Value {
+                text: root.target == "sensor" ? "sensor" : "target " + root.target;
+                ink: Palette.text-3;
+                font-size: 14px;
+                align: right;
+            }
+            Value {
+                text: root.power;
+                ink: Palette.text-3;
+                font-size: 14px;
+                align: right;
+            }
+        }
     }
 
     touch := TouchArea {
-        enabled: root.pressable;
+        // Like a button's: no touch under the stop's guard when it
+        // reaches into the near-miss zone.
+        enabled: root.pressable && !(Stop.guard && root.near-stop);
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Why the controls of a panel are disabled, in one line (amber), in a
+// fixed box: a new reason redraws only the line.
+export component WhyLine inherits Value {
+    ink: Palette.warn;
+    font-size: 13px;
+}
+
+// Cancel's question (proposal section 7.4): what will happen and the
+// answer button, on a row of its own above the job row, where no control
+// was. The job row stays: Pause and Tune keep working, and Keep takes
+// exactly Cancel's place, so a second tap there withdraws the question
+// and a tap aimed at Pause or Tune never answers it
+// (tests/questions.rs). All heaters off and Recover have their own rows
+// too (heat.slint, app.slint). The answer takes no touch for its first
+// 500 ms (`ready`); src/view.rs checks the time again.
+export component QuestionRow inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> yes;
+    in property <bool> ready;
+    in property <length> font-size: 17px;
+    in property <length> text-size: root.font-size;
+    in property <length> button-width: 140px;
+    callback answer();
+    spacing: 8px;
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        color: Palette.text;
+        font-size: root.text-size;
+        font-weight: 600;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+    Button {
+        width: root.button-width;
+        kind: ButtonKind.danger;
+        text: root.yes;
+        font-size: root.font-size;
+        font-weight: 600;
+        pad: 4px;
+        enabled: root.ready;
+        clicked => {
+            root.answer();
+        }
     }
 }
 

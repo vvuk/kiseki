@@ -100,8 +100,10 @@ pub const MAX_INPUTS: usize = 64;
 
 /// At most this many of the session's messages wait for the loop. A state
 /// document replaces the one waiting (only the latest counts); past the
-/// cap the oldest other session message is dropped. The stop's messages
-/// are never dropped (they come at the pace of taps).
+/// cap the oldest other session message is dropped (the extra, too,
+/// replaces the one waiting). An answer is never dropped, nor the
+/// connection's state (the latest of each kind waits). The stop's
+/// messages are never dropped (they come at the pace of taps).
 pub const MAX_SESSION_MSGS: usize = 64;
 
 impl std::fmt::Debug for Queue {
@@ -181,12 +183,37 @@ impl Inbox {
             if let UiMsg::Stop(_) = m {
                 q.ordered.push_back(Ordered::Stop(m));
             } else {
-                if matches!(m, UiMsg::Session(SessionUi::State(_))) {
-                    q.session
-                        .retain(|x| !matches!(x, UiMsg::Session(SessionUi::State(_))));
+                // Only the latest state document and the latest extra.
+                let latest = |x: &UiMsg| match x {
+                    UiMsg::Session(SessionUi::State(_)) => 1,
+                    UiMsg::Session(SessionUi::Extra(_)) => 2,
+                    _ => 0,
+                };
+                let k = latest(&m);
+                if k != 0 {
+                    q.session.retain(|x| latest(x) != k);
                 }
-                if q.session.len() >= MAX_SESSION_MSGS {
-                    q.session.pop_front();
+                // The connection's state is never dropped (a lost one
+                // frees every slot): one of each kind waits, the latest,
+                // so the last one waiting is the connection's state now.
+                if let UiMsg::Session(SessionUi::Link(l)) = &m {
+                    let kind = std::mem::discriminant(l);
+                    q.session.retain(|x| {
+                        !matches!(x, UiMsg::Session(SessionUi::Link(o))
+                            if std::mem::discriminant(o) == kind)
+                    });
+                }
+                // An answer is never dropped: it frees its slot (there is
+                // exactly one per request the screens made).
+                if q.session.len() >= MAX_SESSION_MSGS
+                    && let Some(i) = q.session.iter().position(|x| {
+                        !matches!(
+                            x,
+                            UiMsg::Session(SessionUi::Answered { .. } | SessionUi::Link(_))
+                        )
+                    })
+                {
+                    q.session.remove(i);
                 }
                 q.session.push_back(m);
             }
@@ -344,6 +371,11 @@ impl Gui {
     /// The screens.
     pub fn app(&self) -> &ui::App {
         &self.app
+    }
+
+    /// The clock the loop and Slint's timers run on.
+    pub fn clock(&self) -> &Clock {
+        &self.clock
     }
 
     /// The inbox other threads hand touches and tasks to.
@@ -520,6 +552,50 @@ mod tests {
             session.last(),
             Some(UiMsg::Session(SessionUi::State(_)))
         ));
+    }
+
+    /// The connection's state is never dropped past the cap: a lost
+    /// connection reaches the screens (it frees every slot) however many
+    /// refusals came around it, and the last one waiting is the latest.
+    #[test]
+    fn the_connections_state_is_never_dropped() {
+        let clock = kiseki_time::World::new(1);
+        let inbox = Inbox::new(&clock);
+        let refused = || {
+            UiMsg::Session(SessionUi::Refused {
+                what: "x".into(),
+                why: "y".into(),
+            })
+        };
+        inbox.post(UiMsg::Session(SessionUi::Link(Link::Up {
+            printer: "p".into(),
+        })));
+        for _ in 0..500 {
+            inbox.post(refused());
+        }
+        inbox.post(UiMsg::Session(SessionUi::Link(Link::Lost {
+            why: "reset".into(),
+        })));
+        for _ in 0..500 {
+            inbox.post(refused());
+        }
+        let links: Vec<UiMsg> = inbox
+            .pending_msgs()
+            .into_iter()
+            .filter(|m| matches!(m, UiMsg::Session(SessionUi::Link(_))))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                UiMsg::Session(SessionUi::Link(Link::Up {
+                    printer: "p".into()
+                })),
+                UiMsg::Session(SessionUi::Link(Link::Lost {
+                    why: "reset".into()
+                })),
+            ]
+        );
+        assert!(inbox.pending_msgs().len() <= MAX_SESSION_MSGS + 2);
     }
 
     /// The touches and the stop's messages keep the order they were

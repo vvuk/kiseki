@@ -19,6 +19,16 @@ export struct HeaterView {
     target-short: string,
     role: HeaterRole,
     index: int,
+    // The heater's config name ("" for a sensor: no target to set).
+    key: string,
+    // The power as a whole percent ("62%"), "" for a sensor.
+    power: string,
+}
+
+// A preset or a choice on a number pad: its label and what it says.
+export struct PresetView {
+    label: string,
+    detail: string,
 }
 
 // A line of the job panel: a lead-in, a value drawn bold, a tail
@@ -62,6 +72,119 @@ export global Printer {
     in property <string> fan;
     // X, Y and Z with their homed marks, when idle.
     in property <string> position;
+    // Each axis's position ("150.00", "–") and whether it is homed.
+    in property <string> pos-x;
+    in property <string> pos-y;
+    in property <string> pos-z;
+    in property <bool> homed-x;
+    in property <bool> homed-y;
+    in property <bool> homed-z;
+    // The preheat presets ("PLA", "215° / 60°").
+    in property <[PresetView]> preheats;
+    // The jog steps ("0.1") and the extruder steps ("5"), mm.
+    in property <[string]> jog-steps;
+    in property <[string]> e-steps;
+    // The extruder's jog speed ("2 mm/s").
+    in property <string> e-speed;
+    // The live tune steps as shown ("step 0.01 mm").
+    in property <string> z-step;
+}
+
+// Why each control is disabled ("" : enabled), from the daemon's state
+// (src/controls.rs). The screens disable the control and show the
+// reason in the panel's line.
+export global Why {
+    in property <string> motion;
+    in property <string> jog-x;
+    in property <string> jog-y;
+    in property <string> jog-z;
+    in property <string> heat;
+    in property <string> all-off;
+    in property <string> factors;
+    in property <string> offset;
+    in property <string> fan;
+    in property <string> pause;
+    in property <string> resume;
+    in property <string> cancel;
+}
+
+// A request of this kind waits for its answer: its controls send
+// nothing meanwhile (one at a time; no pile of jogs).
+export global Busy {
+    in property <bool> motion;
+    in property <bool> heat;
+    in property <bool> offset;
+    in property <bool> factors;
+    in property <bool> fan;
+    in property <bool> job;
+    in property <bool> recover;
+}
+
+// The number pad (src/pad.rs holds the digits; src/view.rs the rest).
+export global Pad {
+    in property <bool> open;
+    // Opened over a screen it replaces (closes when done); else it is
+    // the Heat screen's own panel on the medium layout.
+    in property <bool> sheet;
+    // The heater it sets ("" : a factor or the fan).
+    in property <string> heater;
+    // "HOTEND TARGET", "SPEED".
+    in property <string> title;
+    // The limit ("max 260°"), or why the value is refused, or why the
+    // pad cannot set now.
+    in property <string> note;
+    in property <bool> note-warn;
+    // The digits typed, and what is in force when nothing is.
+    in property <string> text;
+    in property <string> placeholder;
+    in property <string> unit;
+    in property <[PresetView]> presets;
+    // An Off key (sends 0).
+    in property <bool> off;
+    // The value can be set now (connected, allowed, not waiting).
+    in property <bool> enabled;
+    // 500 ms after the pad appeared or changed what it sets: before,
+    // the presets, Off and Set take no touch (the second tap of a double
+    // tap that opened it); src/view.rs checks the time again.
+    in property <bool> ready;
+    callback open-heater(string);
+    // 0 speed, 1 flow, 2 part fan.
+    callback open-tune(int);
+    callback key(int);
+    callback back();
+    callback set();
+    callback preset(int);
+    callback zero();
+    callback close();
+}
+
+// The question open (src/ask.rs): its key ("cancel", "all-off",
+// "recover"; "" : none), and whether its answer counts yet (500 ms after
+// it appeared).
+export global Ask {
+    in property <string> key;
+    in property <bool> ready;
+    // What it asks, in words.
+    in property <string> text;
+    callback arm(string);
+    callback yes(string);
+    callback no();
+}
+
+// The sheets of Home and Move.
+export global Sheet {
+    // Home: 0 none, 1 live tune (small layout), 2 preheat.
+    in-out property <int> home;
+    // Move on the small layout: the filament page.
+    in-out property <bool> filament;
+    // 500 ms after a sheet or page appeared: before, its controls that
+    // send take no touch (as the pad's); src/view.rs checks the time
+    // again. `opened` is called by whatever shows one.
+    in property <bool> ready: true;
+    callback opened();
+    // The jog step and the extruder step chosen (indexes).
+    in-out property <int> step: 1;
+    in-out property <int> e-step: 1;
 }
 
 // The session's connection (src/session.rs).
@@ -78,6 +201,16 @@ export global Actions {
     callback recover();
     callback pause();
     callback resume();
+    // Axis 0 X, 1 Y, 2 Z, 3 E; dir -1 or 1; step the index of the step.
+    callback jog(int, int, int);
+    // 0 all, 1 X and Y, 2 Z.
+    callback home(int);
+    callback motors-off();
+    // dir -1 (closer to the bed) or 1.
+    callback z-adjust(int);
+    // 0 speed, 1 flow, 2 part fan; dir -1 or 1.
+    callback tune(int, int);
+    callback preheat(int);
 }
 
 // The halt banner: the machine is faulted or stopped.
@@ -100,12 +233,4 @@ export global Notice {
     callback close();
 }
 
-// The stop: armed shows TAP AGAIN; unavailable when the touch thread
-// has ended (the stop cannot work). While the guard is on (the stop is
-// armed, or was just touched), the controls that clear a halt or close
-// the stop's red line take no touch.
-export global Stop {
-    in property <bool> armed;
-    in property <bool> guard;
-    in property <bool> unavailable;
-}
+export { Stop } from "components.slint";

@@ -53,7 +53,12 @@ fn gui(w: u32, h: u32, format: PixelFormat) -> (Gui, kiseki_time::Clock) {
 fn draw(name: &str, w: u32, h: u32, format: PixelFormat) -> Gui {
     let (mut g, _) = gui(w, h, format);
     let doc = model::read_doc(&fixture(name)).unwrap();
-    model::apply(&doc, &g.app().global::<ui::Printer>());
+    let p = g.app().global::<ui::Printer>();
+    model::apply(&doc, &p);
+    // The fixed defaults, and nothing from the objects (no factors, no
+    // part fan: the tiles show "–").
+    model::choices(&kiseki_gui::defaults::Choices::default(), &p);
+    model::apply_extra(Some(&doc), &kiseki_gui::msg::Extra::default(), &p);
     let d = g.render().unwrap().expect("a first frame");
     assert_eq!(
         d.pixels(),
@@ -190,8 +195,8 @@ fn only_what_changed_is_drawn() {
 #[test]
 fn a_press_shows() {
     let mut g = draw("printing", 800, 480, PixelFormat::Xrgb8888);
-    // Inside the Pause button.
-    let (x, y) = (180.0, 425.0);
+    // Inside the Pause button, left of its label.
+    let (x, y) = (110.0, 425.0);
     let before = g.frame().rgb(x as u32, y as u32);
     g.dispatch(Input::Press { x, y });
     let d = g.render().unwrap().expect("the pressed state is drawn");
@@ -276,7 +281,12 @@ fn the_idle_title_is_words_for_every_summary() {
 /// document through the view, then `more` messages.
 fn shown(name: &str, w: u32, h: u32, format: PixelFormat, more: Vec<UiMsg>) -> Gui {
     let (mut g, _) = gui(w, h, format);
-    g.set_shell(Box::new(View::new(g.app(), None, None)));
+    g.set_shell(Box::new(View::new(
+        g.app(),
+        &kiseki_time::World::new(1),
+        None,
+        None,
+    )));
     let doc = model::read_doc(&fixture(name)).unwrap();
     g.message(UiMsg::Session(SessionUi::Link(Link::Up {
         printer: "p".into(),
@@ -355,7 +365,12 @@ fn home_printing_240x320() {
 #[test]
 fn waiting_800x480() {
     let (mut g, _) = gui(800, 480, PixelFormat::Xrgb8888);
-    g.set_shell(Box::new(View::new(g.app(), None, None)));
+    g.set_shell(Box::new(View::new(
+        g.app(),
+        &kiseki_time::World::new(1),
+        None,
+        None,
+    )));
     g.message(UiMsg::Session(SessionUi::Link(Link::Waiting {
         why: Some("/run/user/1000/kiseki.sock: No such file or directory".into()),
     })));
@@ -363,7 +378,8 @@ fn waiting_800x480() {
     snapshot("waiting-800x480.png", g.frame());
 }
 
-/// The rail changes the screen; the others are placeholders here.
+/// The rail changes the screen: Heat while printing, no heater picked
+/// (the pad's place says to tap one).
 #[test]
 fn the_rail_changes_the_screen() {
     let mut g = shown("printing", 800, 480, PixelFormat::Xrgb8888, vec![]);
@@ -372,7 +388,7 @@ fn the_rail_changes_the_screen() {
     g.dispatch(Input::Release { x: 38.0, y: 330.0 });
     g.render().unwrap();
     assert_eq!(g.app().get_screen(), 3);
-    snapshot("heat-placeholder-800x480.png", g.frame());
+    snapshot("heat-800x480.png", g.frame());
 }
 
 /// The touch thread has ended: the stop is drawn as not working, and the
@@ -434,17 +450,12 @@ fn halted_guarded_800x480() {
 /// guard, however late the screens' loop takes it: the guard on, a
 /// near miss on Recover, and the guard's end 2 s later all wait for a
 /// loop that was stuck meanwhile, then go through the real loop in one
-/// batch. Recover does not act; once the guard is off it does.
+/// batch. Recover does not act (its question does not open); once the
+/// guard is off it does.
 #[test]
 fn a_touch_forwarded_under_the_guard_meets_it_however_late_the_loop() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let mut g = shown("halted", 800, 480, PixelFormat::Xrgb8888, vec![]);
-    let n = Arc::new(AtomicUsize::new(0));
-    let n2 = n.clone();
-    g.app().global::<ui::Actions>().on_recover(move || {
-        n2.fetch_add(1, Ordering::SeqCst);
-    });
+    let asked = |g: &Gui| g.app().global::<ui::Ask>().get_key().to_string();
     // Recover's place on the halted banner (medium layout).
     let (x, y) = (720.0, 100.0);
     let inbox = g.inbox();
@@ -456,11 +467,11 @@ fn a_touch_forwarded_under_the_guard_meets_it_however_late_the_loop() {
     inbox.task(move || i2.quit());
     g.run().unwrap();
     assert!(!g.app().global::<ui::Stop>().get_guard());
-    assert_eq!(n.load(Ordering::SeqCst), 0, "Recover acted under the guard");
-    // The same touch with the guard off: Recover acts (the touch is on
+    assert_eq!(asked(&g), "", "Recover acted under the guard");
+    // The same touch with the guard off: Recover asks (the touch is on
     // it).
     g.render().unwrap();
     g.dispatch(Input::Press { x, y });
     g.dispatch(Input::Release { x, y });
-    assert_eq!(n.load(Ordering::SeqCst), 1);
+    assert_eq!(asked(&g), "recover");
 }

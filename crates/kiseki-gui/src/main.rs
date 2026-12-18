@@ -203,6 +203,7 @@ fn main() -> std::process::ExitCode {
     // now, before any touch can reach it.
     gui.set_shell(Box::new(View::new(
         gui.app(),
+        &clock,
         doc.is_none().then(|| requests.clone()),
         Some(touches.clone()),
     )));
