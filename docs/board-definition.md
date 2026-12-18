@@ -345,10 +345,10 @@ firmware) reads the file in `build.rs` and generates the following:
      with TX/RX swapped, STM32 CR2.SWAP), open drain with the internal
      pull-up, reading its own bytes back (EBB36: `rx="PA15"`). On the
      STM32F103 a `tx=` pin only, the default TX pin of USART1, USART2 or
-     USART3 (PA9, PA2, PB10): its outputs have no pull-up, so the pin is
-     an input with pull-up between datagrams and a push-pull output while
-     one goes out; that the receiver reads the pin while it is an input
-     is UNVERIFIED (hwtest 443) (Sovol SV06 ACE toolhead: `tx="PB10"`;
+     USART3 (PA9, PA2, PB10): the USART sends in its normal mode (a
+     push-pull high between bytes) and takes the pin in half duplex only
+     to hear a reply, so there is no echo; between datagrams the pin is an
+     input with pull-up (Sovol SV06 ACE toolhead: `tx="PB10"`;
      [tmc2209.md](tmc2209.md) "Single wire on the STM32F103").
      A single-wire bus may say `idle "driven"`: the line is driven high
      by the MCU between datagrams and released only for a read's reply,

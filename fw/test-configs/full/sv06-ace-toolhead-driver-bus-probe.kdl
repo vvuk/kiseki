@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// The Sovol SV06 ACE toolhead from its printer config with the driver bus
+// probe (`driver-bus-probe`, fw/README.md): reads of 0x78..0x7C answer the
+// single-wire bus pin's levels and the last transaction. Bench image only.
+test-build config="../../../configs/printers/sovol-sv06-ace.kdl" device="toolhead" {
+    clippy
+    features "driver-bus-probe"
+}

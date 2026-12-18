@@ -54,7 +54,7 @@ The two SV06 ACE boards have board files and a printer config that runs
 on the simulator. The main board's image builds from that config: its
 GD32F425 as part of the STM32F4 family, with the UART host link and its
 four drivers on single-wire lines; the toolhead's as the STM32F103CB, on
-USB, with its extruder's driver on a half-duplex USART. It boots behind
+USB, with its extruder's driver on a USART single wire. It boots behind
 Katapult at 8 KiB over USB, which needs a 128 KiB flash window for the
 image. The SKR Pico has a
 board file, its
@@ -88,7 +88,7 @@ Image sizes and their budgets are in "Size" in
 | `precise-ring` step output (STM32G0 and H7, experimental) | built; tick cost measured on the H750 | `docs/proposals/h7-precise-ring-proposal.md` |
 | motor groups: the steppers of one axis on one step schedule (`precise-ring` only) | built | `docs/proposals/motor-groups-proposal.md` |
 | TMC2209 on a shared UART | tested | `docs/tmc2209.md` |
-| TMC2209 on a half-duplex USART (STM32F103) | built | `docs/tmc2209.md` "Single wire on the STM32F103" |
+| TMC2209 on a USART single wire (STM32F103) | tested | `docs/tmc2209.md` "Single wire on the STM32F103" |
 | TMC2209 on a line of its own (H750, F103) | tested | `docs/tmc2209.md` "Socket lines" |
 | TMC2209 on a line of its own (STM32F4, GD32F425) | built | `docs/tmc2209.md` "Socket lines" |
 | TMC2209 socket modules on the H723 | built | `docs/tmc2209.md` "Socket lines" |

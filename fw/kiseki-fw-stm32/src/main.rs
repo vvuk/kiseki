@@ -713,9 +713,10 @@ async fn main(_spawner: Spawner) {
                     embassy_stm32::usart::HalfDuplexReadback::Readback,
                 )
             };
-            // The F103's single wire: half duplex on the USART's TX pin, the
-            // pin switched between input with pull-up and push-pull output
-            // around each datagram (driver_bus.rs, `F1HalfDuplex`).
+            // The F103's single wire on the USART's TX pin: built half
+            // duplex, then sent in normal mode and switched to half duplex
+            // only for a reply, the pin switched by `F1HalfDuplex`
+            // (driver_bus.rs), which also sends the bytes itself.
             #[cfg(all(chip_family = "f1", driver_bus_wiring = "half_duplex_tx"))]
             let uart = {
                 let (periph, pin) = board::driver_uart!(p);

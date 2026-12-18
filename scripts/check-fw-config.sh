@@ -80,6 +80,8 @@ bfw --test-config fw/test-configs/full/octopus-f446-lines.kdl
 # pin is tested in kiseki-fw-support, `tables::tests`.)
 bfw --board sovol-sv06-ace-toolhead
 bfw --test-config fw/test-configs/sv06-ace-toolhead.kdl
+# Its bench image with the driver bus probe.
+bfw --test-config fw/test-configs/full/sv06-ace-toolhead-driver-bus-probe.kdl
 # The high-density STM32F103RE (no board uses it; a fixture).
 bfw --test-config fw/test-configs/full/f1-xe-usb-katapult.kdl
 

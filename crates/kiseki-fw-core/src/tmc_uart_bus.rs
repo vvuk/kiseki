@@ -23,6 +23,13 @@
 //! the next. The reply comes SENDDELAY after the request (8 to 120 bit
 //! times); [`tmc_uart::read_timeout_us`] covers the longest.
 //!
+//! **Without an echo** ([`transact_no_echo`]): a bus whose receiver is
+//! off while it sends (the STM32F103 single wire, which transmits in the
+//! USART's normal mode and listens on the line only for a reply) hears
+//! none of its own bytes. Its writes are checked only by the host's IFCNT
+//! read-back, and a missing or broken line shows as `NoReply` on the next
+//! read.
+//!
 //! The UART must buffer received bytes (the 32-byte ring of the STM32
 //! `BufferedUart`): the transaction reads only after it has written. The
 //! stale-byte flush before a datagram is four reads of 16 bytes, which
@@ -43,6 +50,26 @@ pub async fn transact<U: Read + ReadReady + Write, const BAUD: u32>(
     address: u8,
     op: tmc_uart::Op,
 ) -> Result<u32, DriverError> {
+    exchange::<U, BAUD, true>(uart, address, op).await
+}
+
+/// One datagram and (for a read) the reply, on a bus that does not hear
+/// its own bytes: nothing is read for a write, and a read expects only
+/// the reply (module docs, "Without an echo").
+pub async fn transact_no_echo<U: Read + ReadReady + Write, const BAUD: u32>(
+    uart: &mut U,
+    address: u8,
+    op: tmc_uart::Op,
+) -> Result<u32, DriverError> {
+    exchange::<U, BAUD, false>(uart, address, op).await
+}
+
+/// The exchange, with (`ECHO`) or without our own bytes read back first.
+async fn exchange<U: Read + ReadReady + Write, const BAUD: u32, const ECHO: bool>(
+    uart: &mut U,
+    address: u8,
+    op: tmc_uart::Op,
+) -> Result<u32, DriverError> {
     let d = tmc_uart::build(address, op)?;
     let sent = d.bytes();
     // Idle line for the recovery time, then discard whatever arrived
@@ -53,7 +80,8 @@ pub async fn transact<U: Read + ReadReady + Write, const BAUD: u32>(
     )))
     .await;
     // Bounded: the RX buffer is 32 bytes, so 4 reads of 16 empty it; a
-    // line that keeps chattering fails the echo check below instead.
+    // line that keeps chattering fails the echo check below instead (no
+    // echo: the reply's CRC or address check).
     let mut junk = [0u8; 16];
     for _ in 0..4 {
         if !uart.read_ready().unwrap_or(false) || uart.read(&mut junk).await.is_err() {
@@ -67,7 +95,8 @@ pub async fn transact<U: Read + ReadReady + Write, const BAUD: u32>(
     let deadline = Instant::now() + Duration::from_micros(u64::from(timeout_us));
     uart.write_all(sent).await.map_err(|_| DriverError::Bus)?;
     let mut buf = [0u8; tmc_uart::WRITE_LEN + tmc_uart::REPLY_LEN];
-    let want = sent.len().saturating_add(reply_len).min(buf.len());
+    let echo_len = if ECHO { sent.len() } else { 0 };
+    let want = echo_len.saturating_add(reply_len).min(buf.len());
     let mut got = 0usize;
     while got < want {
         let Some(dst) = buf.get_mut(got..want) else {
@@ -79,8 +108,10 @@ pub async fn transact<U: Read + ReadReady + Write, const BAUD: u32>(
             Err(_) => break,
         }
     }
-    let echo = buf.get(..got.min(sent.len())).unwrap_or(&[]);
-    tmc_uart::check_echo(sent, echo)?;
+    if ECHO {
+        let echo = buf.get(..got.min(sent.len())).unwrap_or(&[]);
+        tmc_uart::check_echo(sent, echo)?;
+    }
     match op {
         tmc_uart::Op::Write { value, .. } => Ok(value),
         tmc_uart::Op::Read { reg } => {
@@ -88,7 +119,7 @@ pub async fn transact<U: Read + ReadReady + Write, const BAUD: u32>(
                 return Err(DriverError::NoReply);
             }
             let reply: [u8; tmc_uart::REPLY_LEN] = buf
-                .get(sent.len()..want)
+                .get(echo_len..want)
                 .and_then(|r| r.try_into().ok())
                 .ok_or(DriverError::NoReply)?;
             tmc_uart::parse_reply(reg, &reply)
@@ -127,6 +158,8 @@ mod tests {
         WriteFails,
         /// Reading fails.
         ReadFails,
+        /// The receiver is off while we send: only `reply` comes back.
+        Silent,
     }
 
     struct Bus {
@@ -215,10 +248,11 @@ mod tests {
             match self.echo {
                 Echo::Wrong => echoed[0] ^= 0xFF,
                 Echo::Short(n) => echoed.truncate(n),
+                Echo::Silent => echoed.clear(),
                 _ => {}
             }
             self.rx.extend(echoed);
-            if self.echo == Echo::Normal {
+            if matches!(self.echo, Echo::Normal | Echo::Silent) {
                 self.rx.extend(self.reply.iter().copied());
             }
             Ok(buf.len())
@@ -246,6 +280,15 @@ mod tests {
             bus.rx.push_back(0xA5);
         }
         run(transact::<_, BAUD>(bus, address, op), 1_000_000)
+    }
+
+    fn go_no_echo(bus: &mut Bus, address: u8, op: tmc_uart::Op) -> Result<u32, DriverError> {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        MockDriver::get().reset();
+        for _ in 0..bus.junk {
+            bus.rx.push_back(0xA5);
+        }
+        run(transact_no_echo::<_, BAUD>(bus, address, op), 1_000_000)
     }
 
     const READ: tmc_uart::Op = tmc_uart::Op::Read { reg: 0x06 };
@@ -361,6 +404,78 @@ mod tests {
         assert_eq!(go(&mut bus, 4, op), Err(DriverError::NoBus));
         let bad = tmc_uart::Op::Read { reg: 0x80 };
         assert_eq!(go(&mut bus, 0, bad), Err(DriverError::BadRegister));
+        assert!(bus.written.is_empty());
+    }
+
+    #[test]
+    fn no_echo_a_write_returns_its_value_without_reading() {
+        let mut bus = Bus::new(Echo::Silent, &[]);
+        let op = tmc_uart::Op::Write {
+            reg: 0x10,
+            value: 0x0001_0F04,
+        };
+        assert_eq!(go_no_echo(&mut bus, 3, op), Ok(0x0001_0F04));
+        let d = tmc_uart::build(3, op).unwrap();
+        assert_eq!(bus.written, [Vec::from(d.bytes())]);
+        // Done at once after the write: no wait for an echo.
+        let idle = u64::from(tmc_uart::bits_to_us(tmc_uart::RECOVERY_BITS, BAUD));
+        assert!(Instant::now().as_micros() < idle + 100);
+    }
+
+    #[test]
+    fn no_echo_a_read_returns_the_register() {
+        let reply = tmc_uart::build_reply(0x06, 0xDEAD_BEEF);
+        let mut bus = Bus::new(Echo::Silent, &reply);
+        assert_eq!(go_no_echo(&mut bus, 3, READ), Ok(0xDEAD_BEEF));
+        assert_eq!(
+            bus.written,
+            [Vec::from(tmc_uart::build(3, READ).unwrap().bytes())]
+        );
+    }
+
+    #[test]
+    fn no_echo_a_silent_line_is_no_reply_after_the_timeout() {
+        let mut bus = Bus::new(Echo::Silent, &[]);
+        assert_eq!(go_no_echo(&mut bus, 3, READ), Err(DriverError::NoReply));
+        assert!(Instant::now().as_micros() >= u64::from(tmc_uart::read_timeout_us(BAUD)));
+        let reply = tmc_uart::build_reply(0x06, 7);
+        let mut bus = Bus::new(Echo::Silent, &reply[..5]);
+        assert_eq!(go_no_echo(&mut bus, 3, READ), Err(DriverError::NoReply));
+    }
+
+    /// Bytes that are not the reply (our own request heard after all,
+    /// chatter beyond the flush) fail the read, never return a value.
+    #[test]
+    fn no_echo_foreign_bytes_in_front_of_the_reply_fail_the_read() {
+        let reply = tmc_uart::build_reply(0x06, 7);
+        let mut bus = Bus::new(Echo::Normal, &reply);
+        let r = go_no_echo(&mut bus, 3, READ);
+        assert!(
+            matches!(r, Err(DriverError::BadCrc | DriverError::BadReply)),
+            "{r:?}"
+        );
+        let mut bus = Bus::new(Echo::Silent, &reply);
+        bus.junk = 70;
+        let r = go_no_echo(&mut bus, 3, READ);
+        assert!(
+            matches!(r, Err(DriverError::BadCrc | DriverError::BadReply)),
+            "{r:?}"
+        );
+        // Chatter the flush empties is harmless.
+        let mut bus = Bus::new(Echo::Silent, &reply);
+        bus.junk = 20;
+        assert_eq!(go_no_echo(&mut bus, 3, READ), Ok(7));
+    }
+
+    #[test]
+    fn no_echo_bus_errors_and_bad_requests() {
+        let op = tmc_uart::Op::Write { reg: 0, value: 1 };
+        let mut bus = Bus::new(Echo::WriteFails, &[]);
+        assert_eq!(go_no_echo(&mut bus, 0, op), Err(DriverError::Bus));
+        let mut bus = Bus::new(Echo::ReadFails, &[]);
+        assert_eq!(go_no_echo(&mut bus, 0, READ), Err(DriverError::Bus));
+        let mut bus = Bus::new(Echo::Silent, &[]);
+        assert_eq!(go_no_echo(&mut bus, 4, op), Err(DriverError::NoBus));
         assert!(bus.written.is_empty());
     }
 }

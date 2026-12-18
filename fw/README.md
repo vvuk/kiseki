@@ -25,7 +25,7 @@ fw/
     src/entropy.rs       per-boot CAN twin-check nonce (ADC noise, LSI jitter)
     src/hal.rs           fw-core traits in two halves: BoardHal (motion interrupt), BoardLink (thread mode)
     src/drivers.rs       the one driver task: every driver job dispatched by the driver table's route (UART bus, line, SPI); the drivers' pins at boot
-    src/driver_bus.rs    TMC2209 UART transaction (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36), outside the link lock; the exchange itself is `kiseki_fw_core::tmc_uart_bus::transact`
+    src/driver_bus.rs    TMC2209 UART transaction (USART4 + resistor on the SKR; USART2 half duplex on PA15 on the EBB36; the F103 single wire, sent in normal mode, no echo), outside the link lock; the exchange itself is `kiseki_fw_core::tmc_uart_bus`
     src/boot.rs          reboot into Katapult (1200-baud touch, kiseki/bootloader/enter)
     src/adc.rs           thermistor sampling task (ADC1), latest values for fw-core
     src/ldc1612.rs       LDC1612 driver seam: fw-support's shared task (ldc1612_task) with the fw-core hand-off (i2c-bus)
@@ -591,7 +591,7 @@ bench option that changes the image (`test-pwm-outputs`, `test-neopixel`,
 `BuildOptions::image_build_hash`, the function `cargo fw` computes the
 hash it expects with). A printer config's bring-up accepts only the hash
 `cargo fw build --config <config> --device D` gives (no features, no `--set`), so
-`--features watchdog-test|panic-test|stack-overflow-test|bench-stream|tick-profile` images (any feature) and
+`--features watchdog-test|panic-test|stack-overflow-test|bench-stream|tick-profile|driver-bus-probe` images (any feature) and
 every image built with one of those bench options are refused by a config. To run a config against such an image on purpose, use
 `ks-printer ... --allow-firmware-mismatch` (a WARNING with both hashes). `cargo fw build --config <config> --board-dir DIR` / `--include-dir DIR` add search
 directories for boards and includes as `ks-printer` does. An image
@@ -3400,7 +3400,7 @@ cargo fw build --board sovol-zero-toolhead
   sizing first, then boot and clocks, CAN at 1 Mbit/s with Katapult
   flashing, ADC/thermistor, IWDG and reset cause, safe pins).
 
-## Sovol SV06 ACE toolhead (STM32F103CB) -- not run on hardware
+## Sovol SV06 ACE toolhead (STM32F103CB) -- runs its printer config, idle; motion and heaters not run
 
 Board file `configs/boards/sovol-sv06-ace-toolhead.board.kdl`; the same
 chip module and the same part as the Sovol Zero toolhead (`src/chip/f1.rs`,
@@ -3425,8 +3425,8 @@ cargo fw build --board sovol-sv06-ace-toolhead
   board yet: F_SIZE, DEV_ID (hwtest 442).
 * **Size.** The printer config's toolhead image (USB, the extruder's
   driver bus, heater, thermistor, three fan outputs, the probe input,
-  logging off): 97 592 bytes of flash (95.3 KiB of the 120 KiB behind
-  the bootloader) and 11 708 bytes of statics, of the 20 KiB of SRAM.
+  logging off): 97 068 bytes of flash (94.8 KiB of the 120 KiB behind
+  the bootloader) and 11 732 bytes of statics, of the 20 KiB of SRAM.
 * **USB link.** The F103 USB device on PA12/PA11 ("USB link (ksk-pirk)"
   above): 48 MHz from the 72 MHz PLL / 1.5, the 10 ms SE0 at start for a
   fixed D+ pull-up, so a reset, a watchdog reset or a power cycle each
@@ -3458,30 +3458,58 @@ cargo fw build --board sovol-sv06-ace-toolhead
   boot too.
 * **The extruder's driver bus.** The soldered TMC2209 (address 3) sits on
   PB10, USART3_TX without a remap: a single-wire UART bus
-  (`uart-bus ... mode "single-wire"`), run by the USART in half-duplex
-  mode (`src/driver_bus.rs`, `F1HalfDuplex`), not a socket line (the F1
-  line needs PA12 as TIM1_ETR). The line reads low when nothing drives
-  it (a pull-down is assumed, UNVERIFIED), so the board file says
-  `idle "driven"`: the pin is a push-pull output, high, between
+  (`uart-bus ... mode "single-wire"`, `src/driver_bus.rs`,
+  `F1HalfDuplex`), not a socket line (the F1 line needs PA12 as
+  TIM1_ETR). The USART sends in its normal mode, where its transmitter
+  holds the pin high between bytes; in half-duplex mode the F103 releases
+  the pin outside frames, so the line would fall onto the board before
+  the first start bit. Its receiver is off while it sends (in normal mode
+  it would listen on PB11, the extruder's enable), and half duplex is
+  switched on only to hear a read's reply, so the bus has no echo: writes
+  are confirmed by the host's IFCNT read-back. The line reads low when
+  nothing drives it (a pull-down is assumed, UNVERIFIED), so the board
+  file says `idle "driven"`: the pin is a push-pull output, high, between
   datagrams, alternate-function push-pull while one goes out, and a
-  floating input only for a read's reply, with the USART's receiver off
-  over the release and on again on the fallen line, so the first start
-  bit it takes follows the module's own high; after the read the line is
-  driven again (`docs/tmc2209.md` "Single wire on the STM32F103",
-  "Driven bus"). Without `idle` the pin is an input with pull-up between
-  datagrams. The driver task does not yield between
-  queueing a datagram and the release: thread mode polls the
-  transmission until it is complete (TC), with interrupts enabled, so
-  only interrupts delay the release (a motion tick, at most 87.5 us;
-  the driver's reply comes 69 us after our stop bit at the reset
-  SENDDELAY, 208 us at the 2 the host writes first; figures in
-  `docs/tmc2209.md` "Single wire on the STM32F103"). The USART's
-  receiver reads the pin while it is an input or the USART's
-  (UNVERIFIED, hwtest 443), so
-  the datagram's own bytes come back as the echo. The single wire on the
-  F103 is built on the default TX pins of USART1 (PA9), USART2 (PA2) and
-  USART3 (PB10) only (`kiseki_fw_support::tables::stm32f103_usart_tx`);
-  a two-pin bus, a remapped pin or UART4/5 is refused.
+  floating input only for a read's reply, with the receiver started on
+  the fallen line, so the first start bit it takes follows the module's
+  own high; after the read the line is driven again (`docs/tmc2209.md`
+  "Single wire on the STM32F103", "Driven bus"). Without `idle` the pin
+  is an input with pull-up between datagrams. The bytes go out by
+  registers from thread mode, which polls TXE and TC with interrupts
+  enabled and does not yield before the switch at TC, so only interrupts
+  delay it (a motion tick, at most 87.5 us; the driver's reply comes
+  69 us after our stop bit at the reset SENDDELAY, 208 us at the 2 the
+  host writes first). The single wire on the F103 is built on the
+  default TX pins of USART1 (PA9), USART2 (PA2) and USART3 (PB10) only
+  (`kiseki_fw_support::tables::stm32f103_usart_tx`); a two-pin bus, a
+  remapped pin or UART4/5 is refused.
+* **Driver bus probe (`--features driver-bus-probe`, bench only).** An
+  image for finding out what the bus pin and the USART do, without a log
+  or a debug probe: reads of register numbers the TMC2209 does not have
+  are answered by the firmware (`kiseki_fw_support::driver_bus_probe`),
+  through the ordinary driver read, with no wire change:
+
+  ```sh
+  cargo fw build --config configs/machines/clawcar.kdl --device toolhead --features driver-bus-probe
+  ks-device driver read 0 ifcnt    # a real transaction first
+  ks-device driver read 0 0x78     # its summary
+  ks-device driver read 0 0x79     # its received bytes 0..3 (0x7A: 4..7, 0x7B: 8..11)
+  ks-device driver read 0 0x7C     # the line probe
+  ```
+
+  | register | answer |
+  |---|---|
+  | `0x78` | the last transaction: bits 0..7 bytes received, 8..15 datagram length, 16 pin level before the pin went to the USART, 17 after it (before the first byte), 18 at TC, 19 when the receiver started, 20 the receiver started too late, 21 a receiver was started (a read), 24..31 when, in us after the earliest end of the request's stop bit |
+  | `0x79`..`0x7B` | the first 12 bytes received (the reply; there is no echo), four per register, the first in bits 0..7 |
+  | `0x7C` | the pin's level 20 us into each state, bit `i` for state `i`: 0 floating input, 1 input pull-up, 2 input pull-down, 3 push-pull output high, 4 alternate function with the USART in normal mode, 5 alternate function in half duplex; bits 8..15 the number of states (6) |
+
+  The line probe drops the line low in some states (the module sees
+  noise; the next transaction's recovery wait covers it) and ends with
+  the pin in its idle state. Expected on a line whose pull-down beats
+  the MCU pull-up: `0x0618`, high only where the MCU drives it (a 0 in
+  bit 4 would mean the normal mode does not drive the pin either). The
+  feature is in no normal image; a printer config refuses its image as
+  any feature image (`--allow-firmware-mismatch`).
 * **Not built.** The LIS2DW on its bit-banged SPI bus and the HX711 load
   cell front end have no reader (the probe trigger PB6 is an ordinary
   input); hardware PWM is not built for the F1.

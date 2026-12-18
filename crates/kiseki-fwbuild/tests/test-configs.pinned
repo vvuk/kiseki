@@ -380,6 +380,13 @@
     neopixel "off"
     log "off"
 
+[sv06-ace-toolhead-driver-bus-probe] kiseki-fw-stm32 thumbv7m-none-eabi release-small features=stm32f103cb,driver-bus-probe hash=0x026004843bac738f
+    board "sovol-sv06-ace-toolhead"
+    link "usb"
+    device-id "sv06-toolhead"
+    neopixel "off"
+    log "off"
+
 [trident-tool] kiseki-fw-stm32 thumbv6m-none-eabi release-small features=stm32g0b1re hash=0x00780885cecca3da
     board "btt-ebb36-v1.2"
     link "can"

@@ -129,6 +129,12 @@ bench-precise-interrupt = ["bench-stream"]
 # to SRAM (`tick-in-ram` builds): the device must come up on its link
 # locked out (BootCheck RAM_CODE) with no motion tick.
 boot-ramtext-test = []
+# Bench diagnostic (STM32F103 single-wire driver bus only; fw/README.md
+# "Bench features"): reads of register numbers the TMC2209 does not have
+# answer the bus pin's level in each pin state (0x7C) and the last
+# transaction's received bytes and pin levels (0x78..0x7B), through
+# `ks-device driver read`. No wire change; nothing of it is built when off.
+driver-bus-probe = []
 
 [dependencies]
 # Optional, switched on by the chip feature: without one (a bare `cargo
