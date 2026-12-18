@@ -1196,27 +1196,47 @@ time went (the gate, the horizon, the lost-step watch, the halt's
 bookkeeping) is not yet known, nor where `desyncs`' four flags come
 from.
 
+**Part 2, built so far** (the option is still refused outside the
+`bench-stream` image):
+
+- **Queue.** A sample whose FIFO lacks room for all its words (3 for a
+  common sample) waits in its motor's queue of four samples in core 1's
+  RAM, and so does every later sample of that motor; no fill goes ahead
+  of it. The motor's first write in a later tick (a sample or the fill)
+  writes the waiting samples first, in order, encoded then from the
+  cursor and the present cycle, so the pulse rules, the re-anchor and the
+  late limit hold for them as for any sample, and their words enter no
+  FIFO before that (the dead-man bound is unchanged). A full queue is a
+  counted loss (`InternalError`). The halt counts waiting samples as not
+  emitted. The review's case of ticks 100 to 300 us late with a stream
+  inside the lead loses nothing on the model.
+- **Slips.** A re-anchor made for a sample with steps is a slip,
+  counted (the bench page's `rearms` field). One slip delays the stream
+  by the stall, carried whole until a gap, plus at most about 0.6 us of
+  restart estimate (from the device tick, not accumulating); the late
+  limit bounds it. Repeated slips need repeated overrunning ticks, which
+  raise `Late` after three in a row and the guard's `TickOverrun` later.
+- **The halt's RX-level read** waits the settle after each forced
+  `push`; the host model reads the level from before the `push` without
+  it (as the part does), which counts unknown, never wrong.
+  `fw/check-rp-ram.sh` requires the halt's settle and hold loops.
+- **`desyncs` from boot.** The arm's drain clears the TXSTALL flags its
+  own forced `pull`s set, while the machines are stopped.
+
 **Left for part 2:**
 
-- the software queue in place of counting a sample without room as
-  lost: ticks 100 to 150 us late after a stream started within the lead
-  can already fill a FIFO and latch `InternalError` (above);
 - the recoverable force's behaviour after a cleared `MotionStalled`
   (lock-out until reset on precise-pio, resume on `burst`), decided by
   the user or documented;
 - the tick's 3 to 4 us over D1 found and, where it can be, recovered,
   and the rev4 ticks of 61 to 66 us explained;
-- the four `desyncs` flags from boot explained (and cleared if they come
-  from the arm);
 - a bench-only way to provoke a lock-out during motion, so that the
   exact halt by a fault is tested on hardware (hwtest 463);
 - a boot check in `pio_step::init` that refuses to arm with a message
   when the force note is set at boot, for every precise-pio image;
-- `HALT_SETTLE` and the hold guarded in `check-rp-ram`;
 - a precise-pio row in `docs/rp2040.md`'s safe-state table (STEP low by
   the drain or the halt, not by SIO);
 - the bench labels of `dropped` and `desyncs` for precise-pio;
-- the re-anchor from SysTick and decision 4's slip count;
 - `RP2040_PIO_COST`, from this part's numbers;
 - the PIO1 mirrors;
 - the option for printer configs, its test configs and `cargo fw plan`
