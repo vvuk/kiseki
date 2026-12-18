@@ -411,6 +411,7 @@ fn target() -> Target {
         build_hash: HASH,
         can_interface: None,
         can_bitrate: None,
+        uart_baud: None,
         prebuilt: false,
         app_start: BASE,
         flash_end: BASE + FLASH as u32,

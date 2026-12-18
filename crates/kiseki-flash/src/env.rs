@@ -284,6 +284,29 @@ pub trait Env: kiseki_term::Term {
     ) -> Result<Box<dyn crate::katapult::client::Port>, String> {
         Err(format!("{}: cannot open", node.display()))
     }
+    /// Claim the serial node `path` for the caller (the lock a daemon takes
+    /// for a device on it), held while the handles live; the opens below
+    /// share it within this process.
+    fn claim_port(
+        &mut self,
+        _path: &str,
+    ) -> Result<Vec<kiseki_link::owner::Ownership>, kiseki_link::owner::OwnershipError> {
+        Ok(Vec::new())
+    }
+    /// Open a session to the device on the UART `path` at `baud` (claiming
+    /// its serial node, as [`Env::open`]).
+    fn open_uart(&mut self, path: &str, _baud: u32) -> Result<Box<dyn Session>, String> {
+        Err(format!("{path}: a UART cannot be opened here"))
+    }
+    /// Open the UART `path` at `baud` as a raw byte port to Katapult,
+    /// holding its node lock while open (as [`Env::open_katapult`]).
+    fn open_katapult_uart(
+        &mut self,
+        path: &str,
+        _baud: u32,
+    ) -> Result<Box<dyn crate::katapult::client::Port>, String> {
+        Err(format!("{path}: a UART cannot be opened here"))
+    }
     /// Every RP2040 ROM boot device present (sysfs; nothing opened).
     fn rp_boot_devices(&self) -> Vec<crate::picoboot::usb::BootDevice> {
         Vec::new()
@@ -762,17 +785,30 @@ impl Env for SystemEnv {
         &mut self,
         node: &Path,
     ) -> Result<Box<dyn crate::katapult::client::Port>, String> {
-        let shown = node.display().to_string();
-        let own =
-            kiseki_link::owner::claim_all(&[kiseki_link::owner::Claim::Serial(shown.clone())])
-                .map_err(|e| format!("{shown}: {e}"))?;
         // USB CDC-ACM ignores the rate; 250000 is what a UART build would use.
-        let port = serialport::new(&shown, 250_000)
-            .timeout(Duration::from_millis(10))
-            .open_native()
-            .map_err(|e| format!("{shown}: {e}"))?;
-        set_nonblocking(&port).map_err(|e| format!("{shown}: {e}"))?;
-        Ok(Box::new(RawPort { port, _own: own }))
+        open_raw(&node.display().to_string(), 250_000)
+    }
+
+    fn claim_port(
+        &mut self,
+        path: &str,
+    ) -> Result<Vec<kiseki_link::owner::Ownership>, kiseki_link::owner::OwnershipError> {
+        kiseki_link::owner::claim_all(&[kiseki_link::owner::Claim::Serial(path.into())])
+    }
+
+    fn open_uart(&mut self, path: &str, baud: u32) -> Result<Box<dyn Session>, String> {
+        let link = SerialLink::open_at(path, baud).map_err(|e| format!("{path}: {e}"))?;
+        let mut client = Client::new(link);
+        client.timeout = Duration::from_millis(500);
+        Ok(Box::new(SerialSession { client }))
+    }
+
+    fn open_katapult_uart(
+        &mut self,
+        path: &str,
+        baud: u32,
+    ) -> Result<Box<dyn crate::katapult::client::Port>, String> {
+        open_raw(path, baud)
     }
 
     fn can_port(
@@ -806,6 +842,23 @@ impl Env for SystemEnv {
             }
         }
     }
+}
+
+/// Claim the serial node `shown` and open it at `baud`, 8N1 without flow
+/// control, non-blocking: the raw byte port to Katapult.
+fn open_raw(shown: &str, baud: u32) -> Result<Box<dyn crate::katapult::client::Port>, String> {
+    let own = kiseki_link::owner::claim_all(&[kiseki_link::owner::Claim::Serial(shown.into())])
+        .map_err(|e| format!("{shown}: {e}"))?;
+    let port = serialport::new(shown, baud)
+        .data_bits(serialport::DataBits::Eight)
+        .parity(serialport::Parity::None)
+        .stop_bits(serialport::StopBits::One)
+        .flow_control(serialport::FlowControl::None)
+        .timeout(Duration::from_millis(10))
+        .open_native()
+        .map_err(|e| format!("{shown}: {e}"))?;
+    set_nonblocking(&port).map_err(|e| format!("{shown}: {e}"))?;
+    Ok(Box::new(RawPort { port, _own: own }))
 }
 
 /// A raw serial port to Katapult, with its node lock.

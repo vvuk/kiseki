@@ -1,0 +1,633 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The `katapult` method on a UART link (a board wired to its host's
+//! serial port, such as the Sovol SV06 ACE main board on the printer's
+//! `/dev/ttyS1`).
+//!
+//! Katapult speaks the same flash protocol over a UART as over USB serial
+//! (`docs/katapult-interface.md`); its UART runs at the rate Katapult was
+//! built for. The port is the config's `link "uart" path=` (or `--port`),
+//! opened at the link's `baud=` for everything: the running image, Katapult
+//! and the come-back check. A UART neither re-enumerates nor has a
+//! 1200-baud touch, so:
+//!
+//! - the port is held (its serial lock, with the identity locks) for the
+//!   whole run: a daemon that uses it refuses the run;
+//! - Katapult is looked for first, by its own protocol: a CONNECT with a
+//!   short wait. A board waiting in Katapult (after an interrupted flash, a
+//!   double reset, an empty application) answers it and is written directly,
+//!   its identity unchecked (the shared rule, `confirm.rs`);
+//! - otherwise the running Kiseki image is Identified, its state read and
+//!   checked as on USB, and asked into Katapult with the frozen
+//!   `kiseki/bootloader/enter`; the same port is then reopened as a raw
+//!   byte port and CONNECT is sent until Katapult answers (bounded);
+//! - a port that answers neither (another firmware, or another baud rate)
+//!   is refused with nothing sent but the two requests: there is no touch
+//!   to reset it.
+//!
+//! The write is slice 2's session (`katflow::write_session`); the come-back
+//! check Identifies the board on the same port until it answers with this
+//! run's id and build hash.
+//!
+//! A UART has no session signal (K-994): a host that just stopped leaves
+//! its session on the device until the device's host-loss timeout. The
+//! reads before the flash never restart that timer, so drivers the old
+//! host left enabled are refused as on USB, and released by that timeout.
+
+use crate::env::{EnterError, Env, Session};
+use crate::flow::{
+    Known, came_back_as, check_known, held_by_another, identity_claims, owned, port_held,
+    prechecked, stop_if_interrupted,
+};
+use crate::katapult::client::{Client, KError, Port, Retry};
+use crate::katflow::{confirm_reset, in_bootloader, layout_note, unconfirmable, write_session};
+use crate::{Failure, Finding, FlashPlan, Method, Request, Target};
+use kiseki_link::owner::{self, Claim};
+use kiseki_proto::SCHEMA_HASH;
+use kiseki_term::Message;
+use std::time::Duration;
+
+/// The baud rate of a UART link without `baud=`.
+pub const DEFAULT_BAUD: u32 = kiseki_board::build_options::UART_BAUD_DEFAULT;
+
+/// The Katapult probe before anything Kiseki is sent: CONNECT, one resend,
+/// about 1 s in all. Katapult answers within milliseconds; a running Kiseki
+/// image drops the bytes as malformed frames of its own framing (three per
+/// probe in its dropped-frame count).
+const PROBE: Retry = Retry {
+    reply_timeout: Duration::from_millis(300),
+    attempts: 2,
+    busy_pause: Duration::from_millis(50),
+    stall_bound: Duration::from_secs(1),
+};
+
+/// The first wait of the CONNECTs sent after the bootloader request, until
+/// Katapult answers (resends spaced up to 4 times this, within
+/// `timeouts.bootloader`).
+const AFTER_RESET_WAIT: Duration = Duration::from_millis(250);
+
+/// The plan for Katapult on a UART (called by [`crate::plan`]).
+pub(crate) fn plan(
+    target: Target,
+    request: Request,
+    method: Method,
+    why: String,
+) -> Result<FlashPlan, Failure> {
+    let who = target
+        .device
+        .clone()
+        .unwrap_or_else(|| target.board.clone());
+    if request.dead_board || request.probe.is_some() {
+        return Err(Failure::refused(
+            "--dead-board and --probe are for the probe-rs method: Katapult on a UART is reached through the \
+             running image, or found waiting on the port",
+        ));
+    }
+    if request.usb_path.is_some() || request.uf2_dir.is_some() {
+        return Err(Failure::refused(
+            "--usb-path and --uf2-dir are for the rp2040-rom method (an RP2040 in its ROM bootloader)",
+        ));
+    }
+    let Some(path) = request.port.clone().or_else(|| target.config_path.clone()) else {
+        return Err(Failure::refused(
+            Message::error(format!("{who}: no serial port for its UART link")).help(
+                "name it in the config (`link \"uart\" path=\"/dev/ttyS1\"`) or with --port TTY",
+            ),
+        ));
+    };
+    let new_id = target.id.clone();
+    Ok(FlashPlan {
+        target,
+        request,
+        method,
+        why,
+        finding: Finding::Port(path),
+        new_id,
+        timeouts: crate::Timeouts::default(),
+        image_id: None,
+    })
+}
+
+/// The baud rate the port is opened at.
+fn baud(p: &FlashPlan) -> u32 {
+    p.target.uart_baud.unwrap_or(DEFAULT_BAUD)
+}
+
+/// The port of a UART plan.
+fn port_of(p: &FlashPlan) -> &str {
+    match &p.finding {
+        Finding::Port(path) => path,
+        _ => "?",
+    }
+}
+
+/// `--dry-run` for Katapult on a UART.
+pub(crate) fn describe(p: &FlashPlan) -> String {
+    let t = &p.target;
+    let path = port_of(p);
+    let baud = baud(p);
+    let mut s = String::new();
+    let mut line = |l: String| {
+        s.push_str(&l);
+        s.push('\n');
+    };
+    line(format!("flash plan for {}:", p.name()));
+    line(format!("  method        katapult over UART ({})", p.why));
+    line(format!(
+        "  port          {path} at {baud} baud (the link's baud=; Katapult's UART must be built for the same rate)"
+    ));
+    line(format!(
+        "  image         {} (build hash {:#018x}) as raw bytes from {:#010x} (must start there and end before {:#010x})",
+        t.elf.display(),
+        t.build_hash,
+        t.app_start,
+        t.flash_end
+    ));
+    let mut locks = vec![format!("serial port {path}")];
+    locks.extend(identity_claims(p).iter().map(|c| match c {
+        Claim::UsbId(i) => format!("device id `{i}`"),
+        c => format!("{c:?}"),
+    }));
+    line(format!(
+        "  lock          {} for the whole run (refused while a daemon or another session owns them: stop the daemon first)",
+        locks.join(", ")
+    ));
+    line(format!(
+        "  find          CONNECT on {path}: a Katapult that answers is written directly (identity not checked: \
+         --port with --yes, else a terminal question, else refused); otherwise Identify of the Kiseki image{}",
+        p.new_id
+            .as_ref()
+            .map(|i| format!(
+                " (`{i}`{})",
+                t.previous_id
+                    .as_ref()
+                    .map(|pr| format!(" or `{pr}`"))
+                    .unwrap_or_default()
+            ))
+            .unwrap_or_default()
+    ));
+    line(
+        "                neither answers: refused (a UART has no 1200-baud touch; enter Katapult by hand and run again)"
+            .into(),
+    );
+    line(crate::firmware_change_line(&p.request));
+    line("  check         Identify; on a matching schema (reads only, none restarts the board's host-loss timer): motors' enable and stream state".into());
+    line("                moving: refused".into());
+    line(format!(
+        "                driver enabled: {}",
+        if p.request.force_release {
+            "proceed after the warning (--force-release)"
+        } else {
+            "refused (--force-release proceeds after the warning); a host that crashed or was killed leaves them enabled until the host-loss timeout (a clean stop releases them)"
+        }
+    ));
+    line(format!(
+        "                state unknown: {}",
+        if p.request.accept_unknown_state {
+            "proceed after the warning (--accept-unknown-state)"
+        } else {
+            "asks on a terminal, else refused (--accept-unknown-state)"
+        }
+    ));
+    line("  enter         kiseki/bootloader/enter over the UART link (frozen across schemas); an image that does not know it: refused".into());
+    line(format!(
+        "  wait          CONNECT on {path} at {baud} baud until Katapult answers, up to {} s",
+        p.timeouts.bootloader.as_secs()
+    ));
+    let also = crate::katflow::same_die(&t.chip);
+    line(format!(
+        "  connect       CONNECT: application start must be {:#010x}, MCU must name {}{}, block size a multiple of 4 up to {}; else COMPLETE (old image starts) and refused",
+        t.app_start,
+        t.chip,
+        if also.is_empty() {
+            String::new()
+        } else {
+            format!(" (or {})", also.join(", "))
+        },
+        crate::katflow::MAX_BLOCK
+    ));
+    line("  write         SEND_BLOCK per block (Katapult erases each page just before writing it), EOF".into());
+    line(
+        "  verify        REQUEST_BLOCK of every block, compared with the image; then COMPLETE"
+            .into(),
+    );
+    line(format!(
+        "  come back     Identify on {path} at {baud} baud until it answers as `{}` within {} s, build hash {:#018x}",
+        p.new_id
+            .clone()
+            .unwrap_or_else(|| "<the id it answered with before>".into()),
+        p.timeouts.come_back.as_secs(),
+        t.build_hash
+    ));
+    line("  interrupt     Ctrl-C/SIGTERM/SIGHUP stop between blocks; the board is left waiting in Katapult (run again: it is found on the port)".into());
+    line("  nothing is touched by --dry-run".into());
+    s
+}
+
+/// Recovery for a board left waiting in Katapult on the UART: a line of its
+/// own at the end of a failure.
+fn recover(path: &str) -> String {
+    format!(
+        "recover: run the same command again (a Katapult waiting on {path} is found and written; --port {path} --yes \
+         answers its question), or write it through a debug probe (`ks-fw debug-run --dead-board`)"
+    )
+}
+
+/// The run (called by [`crate::flash`] once the image is loaded); `check`:
+/// [`crate::precheck`], which stops before the confirmation.
+pub(crate) fn flash(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    img: &[u8],
+    check: bool,
+) -> Result<String, Failure> {
+    let name = p.name();
+    let path = port_of(p).to_string();
+    let baud = baud(p);
+    // The identity locks and the serial port's, for the whole run: the
+    // daemon holds the port's lock while it runs the device, so a running
+    // daemon refuses the run and a daemon started meanwhile waits.
+    let _locks = owner::claim_all(&identity_claims(p)).map_err(|e| owned(&name, &e))?;
+    let _port = env.claim_port(&path).map_err(|e| match e {
+        e @ owner::OwnershipError::InUse { .. } => owned(&name, &e),
+        e => Failure::refused(
+            Message::error(format!("{name}: {e}: nothing was sent"))
+                .help("check the config's `link \"uart\" path=` (or --port)"),
+        ),
+    })?;
+    env.heading(&name, &format!("{path} at {baud} baud"));
+    if let Some(client) = probe(env, &name, &path, baud)? {
+        if check {
+            return Err(Failure::refused(format!(
+                "{name} waits in Katapult on {path}: a board already in its bootloader is flashed alone (--device)"
+            )));
+        }
+        return already_in(p, env, &name, &path, baud, client, img);
+    }
+    running(p, env, &name, &path, baud, img, check)
+}
+
+/// Open the port as a raw byte port to Katapult; a refusal names why.
+fn open_raw(
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    baud: u32,
+) -> Result<Box<dyn Port>, Failure> {
+    env.open_katapult_uart(path, baud)
+        .map_err(|e| open_failure(name, &e))
+}
+
+/// The refusal of a port that cannot be opened before anything was sent.
+fn open_failure(name: &str, e: &str) -> Failure {
+    if held_by_another(e) {
+        return port_held(name, e);
+    }
+    Failure::refused(
+        Message::error(format!("{name}: {e}: nothing was sent")).help(
+            "`Permission denied`: check the `dialout` group (docs/user/05-flashing.md); a login console on the port \
+             (serial-getty) must be disabled",
+        ),
+    )
+}
+
+/// The CONNECT probe: `Some` with the session when Katapult answers on the
+/// port (the port stays open in it), `None` when nothing answers (the port
+/// is closed again).
+fn probe(
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    baud: u32,
+) -> Result<Option<Client<Box<dyn Port>>>, Failure> {
+    let port = open_raw(env, name, path, baud)?;
+    let mut c = Client::new(port, env.clock());
+    c.retry = PROBE;
+    match c.connect() {
+        Ok(_) => {
+            c.retry = Retry::default();
+            Ok(Some(c))
+        }
+        Err(e @ KError::Layout { assumption, .. }) => Err(in_bootloader(
+            Message::error(format!(
+                "Katapult on {path} does not answer CONNECT as expected ({e})"
+            ))
+            .detail(format!("nothing was written; {name} waits in Katapult"))
+            .detail_opt(layout_note(Some(assumption)))
+            .detail(recover(path)),
+        )),
+        Err(KError::Link(e)) => Err(Failure::refused(format!(
+            "{name}: {path}: {e}: nothing was sent but Katapult's CONNECT"
+        ))),
+        Err(_) => Ok(None),
+    }
+}
+
+/// A board found waiting in Katapult on the port.
+fn already_in(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    baud: u32,
+    client: Client<Box<dyn Port>>,
+    img: &[u8],
+) -> Result<String, Failure> {
+    let Some(new_id) = p.new_id.clone() else {
+        return Err(Failure::refused(format!(
+            "{name}: a Katapult bootloader waits on {path} and the image has no device id: nothing could be checked after the flash"
+        )));
+    };
+    env.notice(&format!("Found a waiting Katapult bootloader on {path}"));
+    if p.target.chip_suffix {
+        env.notice(&format!(
+            "Chip suffix not checked: whether it gives `{new_id}` is seen only when it comes back"
+        ));
+    }
+    env.gap();
+    env.notice("Writing image directly");
+    // The identity is not checked: the shared rule (confirm.rs), --port
+    // being the naming flag.
+    crate::confirm::ask(
+        env,
+        p.request.yes,
+        p.request.port.is_some(),
+        &format!("--port {path}"),
+        name,
+        "only the chip family and the application start are checked, after CONNECT",
+    )?;
+    env.hold_interrupts(true);
+    let r = write_session(
+        p,
+        env,
+        name,
+        client,
+        img,
+        &format!("{path} at {baud} baud"),
+        &recover(path),
+    )
+    .and_then(|()| come_back(p, env, name, path, baud, &new_id));
+    env.hold_interrupts(false);
+    r
+}
+
+/// A board that does not answer as Katapult: the Kiseki image on it is
+/// checked, then asked into Katapult.
+fn running(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    baud: u32,
+    img: &[u8],
+    check: bool,
+) -> Result<String, Failure> {
+    let t = &p.target;
+    let req = &p.request;
+    let mut s = env
+        .open_uart(path, baud)
+        .map_err(|e| open_failure(name, &e))?;
+    let ident = s.identify().map_err(|e| {
+        Failure::refused(
+            Message::error(format!(
+                "{name}: {path} answers neither Katapult's CONNECT nor Kiseki's Identify at {baud} baud ({e})"
+            ))
+            .detail(
+                "a UART has no 1200-baud touch: a board that runs other firmware cannot be reset into Katapult from here",
+            )
+            .help(format!(
+                "enter Katapult by hand (a double reset, or its button, if its build has them) and run this again: a waiting \
+                 Katapult is found on the port; check that the image and Katapult run the UART at {baud} baud; \
+                 or write it through a debug probe (`ks-fw debug-run --dead-board`)"
+            )),
+        )
+    })?;
+    let got = ident.device_id.to_string();
+    if let Some(id) = &t.id
+        && got != *id
+        && t.previous_id.as_deref() != Some(got.as_str())
+    {
+        return Err(Failure::refused(format!(
+            "the device on {path} is `{got}`, not {name} (`{id}`{})",
+            t.previous_id
+                .as_ref()
+                .map(|pr| format!(" or `{pr}`"))
+                .unwrap_or_default()
+        )));
+    }
+    let l = format!(
+        "Found Kiseki image `{got}`, build hash {}",
+        kiseki_term::bold(format!("{:#018x}", ident.build_hash))
+    );
+    env.line(&l);
+    match crate::firmware_change(
+        t.build_hash,
+        "the image is for",
+        &t.board,
+        ident.build_hash,
+        "the board runs",
+        req,
+    ) {
+        Ok(Some(n)) => env.notice(&n),
+        Ok(None) => {}
+        Err(why) => return Err(Failure::refused((*why).prefixed(name))),
+    }
+    let known = if ident.schema_hash == SCHEMA_HASH {
+        match s.read_state() {
+            Ok(st) => Known::State(st),
+            Err(e) => Known::Unknown(format!("its state could not be read ({e})")),
+        }
+    } else {
+        Known::Unknown(format!(
+            "its image has another schema ({:#018x}, this host {SCHEMA_HASH:#018x}): its state cannot be read",
+            ident.schema_hash
+        ))
+    };
+    let new_id = p.new_id.clone().unwrap_or_else(|| got.clone());
+    let (reasons, _) = check_known(p, env, name, &known)?;
+    if check {
+        unconfirmable(env, name, &reasons)?;
+        return Ok(prechecked(name));
+    }
+    // Before the notice that says the reset is about to happen (K-776).
+    stop_if_interrupted(env, name)?;
+    env.gap();
+    env.notice(&format!(
+        "Resetting into Katapult to write {} bytes",
+        img.len()
+    ));
+    confirm_reset(p, env, name, &reasons)?;
+    env.hold_interrupts(true);
+    let r = reset_and_write(p, env, name, path, baud, s, img, &new_id);
+    env.hold_interrupts(false);
+    r
+}
+
+/// The bootloader request over the UART link, the wait for Katapult on the
+/// same port, the write and the come-back check.
+#[allow(clippy::too_many_arguments)]
+fn reset_and_write(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    baud: u32,
+    mut s: Box<dyn Session>,
+    img: &[u8],
+    new_id: &str,
+) -> Result<String, Failure> {
+    match s.enter_bootloader() {
+        Ok(kiseki_proto::BootloaderKind::Katapult | kiseki_proto::BootloaderKind::Simulated) => {
+            env.gap();
+            env.line("Entering Katapult");
+        }
+        Ok(k) => {
+            return Err(Failure::refused_written(
+                Message::error(format!(
+                    "{name} runs an image built for bootloader {k:?}, not Katapult: it would not reset into Katapult"
+                ))
+                .help("flash it by the method its image was built for"),
+            ));
+        }
+        Err(e @ EnterError::Refused(_)) => {
+            return Err(Failure::refused_written(format!(
+                "{name} refused to enter its bootloader ({e})"
+            )));
+        }
+        Err(EnterError::NotUnderstood(e)) => {
+            return Err(Failure::refused_written(
+                Message::error(format!(
+                    "{name} does not know the bootloader request ({e}): its image is older than the request (2026-12-03)"
+                ))
+                .detail("a UART has no 1200-baud touch to reset it instead")
+                .help("enter Katapult by hand (a double reset, or its button) and run this again, or write it through a debug probe (`ks-fw debug-run --dead-board`)"),
+            ));
+        }
+        Err(EnterError::NoReply(e)) => {
+            // The board resets right after its reply, so the reply can be
+            // cut; whether it reset is what the wait for Katapult shows.
+            env.gap();
+            env.notice(&format!(
+                "No reply to the bootloader request ({e}); it may be resetting"
+            ));
+        }
+    }
+    // The session's port is closed before the raw one opens (an exclusive
+    // open each).
+    drop(s);
+    let c = wait_for_katapult(p, env, name, path, baud)?;
+    write_session(
+        p,
+        env,
+        name,
+        c,
+        img,
+        &format!("{path} at {baud} baud"),
+        &recover(path),
+    )?;
+    come_back(p, env, name, path, baud, new_id)
+}
+
+/// CONNECT on the port until Katapult answers, at most
+/// `timeouts.bootloader`.
+fn wait_for_katapult(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    baud: u32,
+) -> Result<Client<Box<dyn Port>>, Failure> {
+    let port = env.open_katapult_uart(path, baud).map_err(|e| {
+        Failure::failed(
+            Message::error(format!(
+                "{name} was asked into Katapult, but {path} cannot be opened again ({e}): nothing was written"
+            ))
+            .detail(format!(
+                "{name} waits in Katapult or runs its old image; its old image is intact"
+            ))
+            .detail(recover(path)),
+        )
+    })?;
+    let mut c = Client::new(port, env.clock());
+    c.retry = Retry {
+        reply_timeout: AFTER_RESET_WAIT,
+        attempts: u32::MAX,
+        busy_pause: Retry::default().busy_pause,
+        stall_bound: p.timeouts.bootloader,
+    };
+    match c.connect() {
+        Ok(_) => {
+            env.line(&format!("Katapult on {path}"));
+            c.retry = Retry::default();
+            Ok(c)
+        }
+        Err(e @ KError::Layout { assumption, .. }) => Err(in_bootloader(
+            Message::error(format!(
+                "Katapult on {path} does not answer CONNECT as expected ({e})"
+            ))
+            .detail(format!(
+                "nothing was written, {name}'s old image is intact (power-cycle to start it)"
+            ))
+            .detail_opt(layout_note(Some(assumption)))
+            .detail(recover(path)),
+        )),
+        Err(e) => Err(Failure::failed(
+            Message::error(format!(
+                "Katapult did not answer on {path} at {baud} baud within {} s ({e}): nothing was written",
+                p.timeouts.bootloader.as_secs()
+            ))
+            .detail(format!(
+                "{name} probably runs its old image again (the reset did not reach Katapult), or Katapult's UART runs at \
+                 another rate than the link's {baud} baud (a build option of Katapult, which must match `baud=`)"
+            ))
+            .help(format!(
+                "power-cycle it (nothing was written: the old image starts) and check that its Katapult was built for {baud} baud, \
+                 the link's `baud=`"
+            )),
+        )),
+    }
+}
+
+/// 4.4 on a UART: Identify on the same port until the board answers (it
+/// starts 100 ms after COMPLETE), at most `timeouts.come_back`.
+fn come_back(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    baud: u32,
+    new_id: &str,
+) -> Result<String, Failure> {
+    let clock = env.clock();
+    let end = clock.now() + p.timeouts.come_back;
+    let last = loop {
+        let e = match env.open_uart(path, baud).and_then(|mut s| s.identify()) {
+            Ok(ident) => return came_back_as(p, env, name, new_id, &ident),
+            Err(e) => e,
+        };
+        if clock.now() >= end {
+            break e;
+        }
+        if env.interrupted() {
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "interrupted while waiting for {name}: the image was written and the board started, but was not checked"
+                ))
+                .help("check it by starting the daemon"),
+            ));
+        }
+        clock.sleep(p.timeouts.poll);
+    };
+    Err(Failure::failed(
+        Message::error(format!(
+            "{name} did not answer Identify on {path} at {baud} baud within {} s ({last})",
+            p.timeouts.come_back.as_secs()
+        ))
+        .detail("the image was written and read back through Katapult, then started; the board may wait in Katapult again")
+        .help(format!(
+            "power-cycle it and start the daemon; if it waits in Katapult, run this again (a waiting Katapult is found on {path})"
+        )),
+    ))
+}

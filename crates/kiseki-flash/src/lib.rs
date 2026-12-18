@@ -42,6 +42,7 @@ pub mod picoboot;
 mod private;
 pub mod probe;
 mod rpflow;
+mod uartflow;
 pub mod usb;
 
 pub use env::{BoardState, Env, ExtCommand, Session, SystemEnv};
@@ -125,7 +126,7 @@ impl std::fmt::Display for Failure {
 pub enum Method {
     /// A debug probe through the `probe-rs` program.
     ProbeRs,
-    /// Katapult over the USB serial device or CAN (slices 2 and 4).
+    /// Katapult over the USB serial device, CAN or a UART.
     Katapult,
     /// The RP2040 ROM bootloader (PICOBOOT, slice 3).
     Rp2040Rom,
@@ -206,6 +207,10 @@ pub struct Target {
     pub can_interface: Option<String>,
     /// The config's CAN bit rate (`bitrate=`), for discovery timeouts.
     pub can_bitrate: Option<u32>,
+    /// The UART link's baud rate the image runs (`link "uart" baud=`, the
+    /// `uart-baud` build option), for a UART device: the port is opened at
+    /// it, for the running image and for Katapult alike.
+    pub uart_baud: Option<u32>,
     /// The image was not built by this run (`ks-fw flash --elf`):
     /// [`flash`] first reads its build identity and checks it against
     /// `build_hash` ([`check_prebuilt`]), before anything is touched.
@@ -530,6 +535,33 @@ pub fn check_prebuilt(
             "build the image for {who} from the same config and flags"
         )))
     })?;
+    // On a UART link the port is opened at the config's rate, and the
+    // image's rate (`uart-baud`) is part of its config hash, which the ELF
+    // does not spell out: an image built from another config may run
+    // another rate, and once written would answer at a rate no later flash
+    // opens the port at.
+    let note = match note {
+        Some(n) if t.link == LinkClass::Uart && hash != t.build_hash => {
+            let baud = t.uart_baud.unwrap_or(uartflow::DEFAULT_BAUD);
+            if !req.force_firmware_change {
+                return Err(Failure::refused(
+                    Message::error(format!(
+                        "{path} was built from another config than {who} resolves to (its config hash differs): on a UART \
+                         link its rate cannot be checked, and an image that runs another rate than {baud} baud would come \
+                         back where neither this config nor a later flash reaches it"
+                    ))
+                    .help(format!(
+                        "build the image from this config, or give --force-firmware-change if its link runs at {baud} baud"
+                    )),
+                ));
+            }
+            Some(format!(
+                "{n}\nwarning: on this UART link the image's rate is not checked: it must run at {baud} baud, the rate the \
+                 port is opened at (--force-firmware-change)"
+            ))
+        }
+        n => n,
+    };
     image::flat_binary(elf, t.app_start, t.flash_end)
         .map_err(|e| Failure::refused(format!("{path}: {e}")))?;
     Ok((hash, note))
@@ -615,6 +647,9 @@ impl FlashPlan {
     fn describe_method(&self) -> String {
         if self.method == Method::Katapult && self.target.link == LinkClass::Can {
             return canflow::describe(self);
+        }
+        if self.method == Method::Katapult && self.target.link == LinkClass::Uart {
+            return uartflow::describe(self);
         }
         if self.method == Method::Katapult {
             return self.describe_katapult();
@@ -973,7 +1008,7 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     }
     let built = match method {
         Method::ProbeRs => true,
-        Method::Katapult => matches!(target.link, LinkClass::Usb | LinkClass::Can),
+        Method::Katapult => true,
         Method::Rp2040Rom => target.link == LinkClass::Usb && target.rp2040,
     };
     if !built {
@@ -988,6 +1023,9 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
     }
     if method == Method::Katapult && target.link == LinkClass::Can {
         return canflow::plan(target, request, method, method_why);
+    }
+    if method == Method::Katapult && target.link == LinkClass::Uart {
+        return uartflow::plan(target, request, method, method_why);
     }
     if method == Method::Katapult && request.dead_board {
         return Err(Failure::refused(
@@ -1147,12 +1185,7 @@ pub fn choose_method(t: &Target, over: Option<Method>) -> Result<(Method, String
     let auto = match (bl, t.link) {
         ("katapult", LinkClass::Usb) => (Method::Katapult, "bootloader katapult, USB link"),
         ("katapult", LinkClass::Can) => (Method::Katapult, "bootloader katapult, CAN link"),
-        ("katapult", LinkClass::Uart) => {
-            return Err(Failure::refused(format!(
-                "board {}: Katapult on a UART link is not supported; use --flash-method probe-rs with a debug probe on this board",
-                t.board
-            )));
-        }
+        ("katapult", LinkClass::Uart) => (Method::Katapult, "bootloader katapult, UART link"),
         ("none", LinkClass::Usb) if t.rp2040 => {
             (Method::Rp2040Rom, "bootloader none, RP2040 on USB")
         }
@@ -1196,3 +1229,5 @@ mod tests_can;
 mod tests_katapult;
 #[cfg(test)]
 mod tests_rp2040;
+#[cfg(test)]
+mod tests_uart;

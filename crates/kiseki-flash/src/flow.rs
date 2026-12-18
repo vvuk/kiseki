@@ -158,7 +158,7 @@ pub(crate) fn prechecked(name: &str) -> String {
 }
 
 /// [`precheck`] of a board named in its bootloader: refused.
-fn not_prechecked(name: &str, how: &str) -> Failure {
+pub(crate) fn not_prechecked(name: &str, how: &str) -> Failure {
     Failure::refused(format!(
         "{name} is named by {how}: a board already in its bootloader is flashed alone (--device)"
     ))
@@ -268,6 +268,9 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
     };
     if let (Method::Katapult, crate::LinkClass::Can, Some(img)) = (p.method, t.link, &image) {
         return crate::canflow::flash(p, env, img, check);
+    }
+    if let (Method::Katapult, crate::LinkClass::Uart, Some(img)) = (p.method, t.link, &image) {
+        return crate::uartflow::flash(p, env, img, check);
     }
     if let Some(sel) = &req.probe
         && !probe::valid_selector(sel)
@@ -1073,6 +1076,60 @@ fn image_id_mismatch(p: &FlashPlan, name: &str, got: kiseki_proto::ImageId) -> R
     ))
 }
 
+/// The come-back check's verdict on the identity `ident` the board
+/// answered with after the flash: the id `new_id`, this host's schema, this
+/// run's build hash and the image id of the image written ([`image_id_check`];
+/// a schema-only difference by [`schema_only_differs`]). `Ok` is the
+/// success line.
+pub(crate) fn came_back_as(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    new_id: &str,
+    ident: &kiseki_proto::Identity,
+) -> Result<String, Failure> {
+    let got = ident.device_id.to_string();
+    if got == new_id
+        && let Some(r) = schema_only_differs(p, name, new_id, ident)
+    {
+        env.notice(&r?);
+        return Ok(format!("Device is ready as '{new_id}'"));
+    }
+    if got != new_id || ident.schema_hash != SCHEMA_HASH || ident.build_hash != p.target.build_hash
+    {
+        return Err(Failure::failed(
+            Message::error(format!(
+                "{name} came back as `{got}` with build hash {:#018x}{}, not `{new_id}` with {:#018x}",
+                ident.build_hash,
+                if ident.schema_hash == SCHEMA_HASH {
+                    String::new()
+                } else {
+                    format!(
+                        " (schema {:#018x}, this host {SCHEMA_HASH:#018x})",
+                        ident.schema_hash
+                    )
+                },
+                p.target.build_hash,
+            ))
+            .detail(kiseki_board::build_word::explain(
+                p.target.build_hash,
+                "the image is for",
+                Some(&p.target.board),
+                ident.build_hash,
+                "the board runs",
+                &[],
+            ))
+            .help(if enters_bootloader(p.method) {
+                "the bootloader started an image other than the one written: run this again"
+            } else {
+                "the write did not take, or the probe is wired to another board: check the wiring and run this again"
+            }),
+        ));
+    }
+    image_id_check(p, env, name, ident.image_id)?;
+    Ok(format!("Device is ready as '{new_id}'"))
+}
+
 pub(crate) fn come_back(
     p: &FlashPlan,
     env: &mut dyn Env,
@@ -1118,50 +1175,7 @@ pub(crate) fn come_back(
                 ));
             }
             match try_identify(env, path) {
-                Ok(ident) => {
-                    let got = ident.device_id.to_string();
-                    if got == new_id
-                        && let Some(r) = schema_only_differs(p, name, new_id, &ident)
-                    {
-                        env.notice(&r?);
-                        return Ok(format!("Device is ready as '{new_id}'"));
-                    }
-                    if got != new_id
-                        || ident.schema_hash != SCHEMA_HASH
-                        || ident.build_hash != p.target.build_hash
-                    {
-                        return Err(Failure::failed(
-                            Message::error(format!(
-                                "{name} came back as `{got}` with build hash {:#018x}{}, not `{new_id}` with {:#018x}",
-                                ident.build_hash,
-                                if ident.schema_hash == SCHEMA_HASH {
-                                    String::new()
-                                } else {
-                                    format!(
-                                        " (schema {:#018x}, this host {SCHEMA_HASH:#018x})",
-                                        ident.schema_hash
-                                    )
-                                },
-                                p.target.build_hash,
-                            ))
-                            .detail(kiseki_board::build_word::explain(
-                                p.target.build_hash,
-                                "the image is for",
-                                Some(&p.target.board),
-                                ident.build_hash,
-                                "the board runs",
-                                &[],
-                            ))
-                            .help(if enters_bootloader(p.method) {
-                                "the bootloader started an image other than the one written: run this again"
-                            } else {
-                                "the write did not take, or the probe is wired to another board: check the wiring and run this again"
-                            }),
-                        ));
-                    }
-                    image_id_check(p, env, name, ident.image_id)?;
-                    return Ok(format!("Device is ready as '{new_id}'"));
-                }
+                Ok(ident) => return came_back_as(p, env, name, new_id, &ident),
                 Err(e) => last = e,
             }
         }

@@ -80,11 +80,12 @@ you named the target with `--port`, `--usb-path`, `--katapult-uuid`,
 | Sovol Zero main board | Katapult over USB | none |
 | EBB36 | Katapult over CAN | none |
 | Sovol Zero toolhead | Katapult over CAN | none |
+| Sovol SV06 ACE main board | Katapult over a UART | none |
 | Eddy USB | the RP2040 ROM bootloader | copying a UF2 file |
 | SKR Pico V1.0 | the RP2040 ROM bootloader | copying a UF2 file |
 
-A probe flash works for boards on USB. The tool cannot find a CAN board
-for a probe flash, so the CAN boards have no alternative; `debug-run`
+A probe flash works for boards on USB. The tool cannot find a CAN or
+UART board for a probe flash, so those boards have no alternative; `debug-run`
 can still run an image on one through a probe ([Debug probe](#debug-probe)).
 The Sovol Zero main board has a debug header, but its image lies beyond
 the flash that the probe software knows for its chip, so a probe flash is
@@ -330,6 +331,79 @@ checked only when it comes back. If it was the wrong board, the run fails
 with `WRONG BOARD FLASHED`: that board now runs the image, and the board
 you meant was not flashed.
 
+## Katapult over a UART
+
+Used for the Sovol SV06 ACE main board, which is wired to the printer's
+built-in computer on `/dev/ttyS1`.
+
+**What you need.** Katapult installed on the board and built for its
+UART at the rate the config's link runs (`link "uart" baud=`, 250 000 by
+default). Katapult's rate is one of its build options and nothing checks
+it beforehand: with two different rates Katapult is not found after the
+reset (below). The SV06 ACE's Katapult runs at 250 000 baud. The daemon
+must be stopped, since it holds the port while it runs the board:
+
+```sh
+sudo systemctl stop kiseki
+```
+
+**The command.**
+
+```sh
+ks-fw flash --config configs/printers/sovol-sv06-ace.kdl --device main
+```
+
+The port is the config's `link "uart" path=`; `--port TTY` names
+another.
+
+**What happens.** The tool opens the port at the link's rate and first
+asks whether Katapult is waiting there. If not, it identifies the running
+Kiseki image, checks its state as on USB, and asks it to enter Katapult.
+The port stays the same: a UART neither disappears nor reappears like a
+USB device. The tool asks on the same port until Katapult answers, writes
+and verifies the image, and waits until the board answers on the port
+with the image just written.
+
+**A board already waiting in Katapult**, after an interrupted flash, a
+double press of reset or because it has no application, is found on the
+port. Its identity cannot be checked, so the tool asks on a terminal;
+`--port /dev/ttyS1 --yes` answers that question.
+
+**What can go wrong.**
+
+* "is owned by ks-printer": the daemon still runs. Stop it, then run
+  again.
+* "answers neither Katapult's CONNECT nor Kiseki's Identify": the board
+  runs other firmware, or its image or its Katapult runs at another rate
+  than the config says. A UART has no 1200-baud touch, so the tool cannot
+  reset such a board. Enter Katapult by hand (a double press of reset or
+  its button, if its Katapult was built with them) and run the command
+  again, or write it with a debug probe (`debug-run --dead-board`,
+  [Debug probe](#debug-probe)).
+* `--elf` with an image built from another config (its config hash
+  differs) is refused: the image's UART rate is part of that hash and
+  cannot be read from the file, and an image at another rate would come
+  back where no later flash reaches it. Build it from this config, or
+  give `--force-firmware-change` if it runs at the link's rate.
+* "Katapult did not answer ... within 10 s": the board did not reach
+  Katapult and probably runs its old image again, or its Katapult runs at
+  another rate than the link. Nothing was written. Power-cycle the board
+  (its old image starts) and check that its Katapult was built for the
+  link's `baud=` before running again.
+* "motor ... is enabled and holding" right after the daemon crashed or was
+  killed: a UART carries no sign that the host has gone, so the board
+  keeps the daemon's session, motors enabled, until its host-loss timeout
+  (5 s by default). Wait that long and run again. A daemon stopped
+  normally releases the motors first.
+* If a flash fails part way, the board stays in Katapult with a partial
+  image. Run the same command again: the waiting Katapult is found
+  (`--port /dev/ttyS1 --yes` answers its question). Do not power-cycle it
+  first: Katapult would start the partial image, and a UART board cannot
+  be reset into Katapult from there (see the partial-image paragraph in
+  [Flashing from the Setup page](#flashing-from-the-setup-page)). If
+  Katapult itself no longer answers, write it with a debug probe
+  (`debug-run --dead-board`).
+
 ## Debug probe
 
 A debug probe writes the flash through the chip's debug port (SWD),
@@ -372,7 +446,7 @@ check; `flash` does.
 mode or from a test config has no device id, so the tool cannot find the
 board by itself. Name its serial device with `--port /dev/ttyACM0`, or,
 for a board that does not answer, add `--dead-board`. `debug-run` does
-not search a CAN link, so a CAN board also needs `--dead-board`. With
+not search a CAN or UART link, so such a board also needs `--dead-board`. With
 `--dead-board` the board's state and identity are unknown, and the tool
 asks on the terminal. Without a terminal, give
 `--accept-unknown-state --probe VID:PID:SERIAL --yes`, after supporting
@@ -576,6 +650,9 @@ alone, naming the waiting board:
    ks-fw flash --device main --port /dev/serial/by-id/usb-katapult_<...> --yes
    # CAN, waiting in Katapult: its UUID from python3 flashtool.py -i can0 -q
    ks-fw flash --device toolhead --katapult-uuid <uuid> --yes
+   # UART (the SV06 ACE main board on the host's /dev/ttyS1), waiting in
+   # Katapult at the link's baud=; the stock services hold the port: stop them
+   ks-fw flash --device main --port /dev/ttyS1 --yes
    # RP2040 in BOOTSEL: its USB port path, as in the RP2040 section
    ks-fw flash --device eddy --usb-path 1-1.3 --yes
    ```
@@ -1068,7 +1145,9 @@ The daemon drives only the methods `ks-fw` can run with no one at the
 board: [Katapult over USB](#katapult-over-usb),
 [Katapult over CAN](#katapult-over-can) and the
 [RP2040 ROM bootloader](#rp2040-rom-bootloader), each as
-the method `ks-fw` chooses for the board and link. A debug probe needs
+the method `ks-fw` chooses for the board and link.
+[Katapult over a UART](#katapult-over-a-uart) is not driven: the daemon
+holds the board's port while it runs it. A debug probe needs
 wiring and leaves the heater outputs as they are, copying a UF2 file
 needs the board's drive mounted, and a board with no method needs a
 first flash by hand. For those the row's **Flash…** button is disabled

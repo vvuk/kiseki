@@ -32,6 +32,7 @@ pub fn target(p: &Plan) -> Target {
         build_hash: p.build_hash,
         can_interface: f.can_interface.clone(),
         can_bitrate: f.can_bitrate,
+        uart_baud: f.uart_baud,
         prebuilt: p.prebuilt,
     }
 }

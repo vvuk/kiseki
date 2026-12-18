@@ -249,6 +249,7 @@ impl Bench {
             build_hash: NEW,
             can_interface: None,
             can_bitrate: None,
+            uart_baud: None,
             prebuilt: false,
             app_start: START,
             flash_end: 0x0808_0000,

@@ -4232,9 +4232,14 @@ identify (`Uart`).
   starts; it then discards what the old session left. With the timeout
   `off` the old session never ends and the new host meets it. The status
   LED shows a host session while the host-loss timer runs.
-* **Flashing**: `ks-fw flash` refuses Katapult on a UART link; the SV06
-  ACE main board is flashed with a debug probe (`--flash-method
-  probe-rs`) until Katapult over UART is built.
+* **Flashing**: `ks-fw flash` writes through Katapult over the same
+  UART, opened at the link's `baud=`, which Katapult's UART must be built
+  for (its rate is a Katapult build option). The tool asks for Katapult
+  on the port first (a CONNECT), then asks the running image into it
+  with `kiseki/bootloader/enter`; the port stays the same, so the
+  come-back check identifies the board on it again. There is no
+  1200-baud touch: a board that answers neither is refused
+  (`docs/user/05-flashing.md`, "Katapult over a UART").
 
 ## CAN bridge (`can-bridge`, H723 and H750) -- not run on hardware
 

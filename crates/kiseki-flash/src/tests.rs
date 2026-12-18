@@ -45,6 +45,7 @@ fn target(id: &str) -> Target {
         build_hash: HASH,
         can_interface: None,
         can_bitrate: None,
+        uart_baud: None,
         prebuilt: false,
         app_start: 0x0800_2000,
         flash_end: 0x0808_0000,

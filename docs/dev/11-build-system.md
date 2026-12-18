@@ -600,10 +600,11 @@ them off in the firmware; `probe-rs` leaves them as they are.
 | `probe-rs` | `bootloader "none"` on an STM32, or `--flash-method probe-rs` | Requires exactly one debug probe. Reads the chip UID through the probe and compares it with the `uid_hash` the board reported, so that the probe is wired to the right board. Then `download --verify` and `reset`. |
 | `katapult` on USB | `bootloader "katapult"`, USB link | Asks the running image to enter Katapult and accepts only the Katapult device that appears on the same USB port path. Kiseki's own Katapult client (`katapult/`) writes each block and reads it back. A board that answers neither Identify nor as Katapult, on its own USB serial port (`cdc_acm`, checked by `usb::tty_driver`), is reset with the 1200-baud touch instead, after the unknown-state and unchecked-identity confirmations. |
 | `katapult` on CAN | `bootloader "katapult"`, CAN link | Finds the board by Kiseki discovery and reads its `uid_hash`, whose low 6 bytes are the Katapult CAN UUID. After the bootloader request it waits for that UUID and runs the same Katapult session over CAN (`canflow.rs`, `katapult/can.rs`). |
+| `katapult` on a UART | `bootloader "katapult"`, UART link | Holds the port's serial lock for the whole run and opens the port at the link's `baud=` for every step. Sends CONNECT first with a short wait: a waiting Katapult is written directly (identity unchecked). Otherwise Identifies the running image, asks it into Katapult and resends CONNECT on the same port until Katapult answers; then the same Katapult session, and the come-back check by Identify on the port (`uartflow.rs`). No 1200-baud touch: a port that answers neither is refused. |
 | `rp2040-rom` | `bootloader "none"` on an RP2040 on USB | Sends the firmware's reboot request and accepts only the ROM boot device on the same USB port path. Speaks PICOBOOT (`picoboot/`): erase and write per sector, every page read back, then reboot. |
 
 A board built for its SD-card bootloader is refused with the advice to
-copy the image to the card. Katapult on a UART link is refused.
+copy the image to the card.
 
 A board whose identity cannot be checked first, such as one already
 waiting in its bootloader, or a blank one reached only through a debug

@@ -1775,6 +1775,10 @@ fn the_daemons_flash_method_is_ks_fws_choice() {
     let ks_fw = |p: &Plan| -> Option<String> {
         let t = kiseki_fwbuild::flash::target(p);
         match kiseki_flash::choose_method(&t, None) {
+            // The daemon holds a UART device's port while it runs it: the
+            // Setup page names no method, `ks-fw flash` runs with the
+            // daemon stopped.
+            Ok((Method::Katapult, _)) if t.link == FlashLink::Uart => None,
             Ok((Method::Katapult, _)) => Some(
                 match t.link {
                     FlashLink::Can => "katapult-can",

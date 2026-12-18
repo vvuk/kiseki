@@ -193,6 +193,7 @@ Image sizes and their budgets are in "Size" in
 | flashing through Katapult over USB | tested | user guide, [Flashing](../user/05-flashing.md) |
 | flashing through Katapult over CAN, a board already waiting in Katapult | tested | user guide, [Flashing](../user/05-flashing.md) |
 | flashing through Katapult over CAN, the reset into Katapult from a running Kiseki image | built | user guide, [Flashing](../user/05-flashing.md) |
+| flashing through Katapult over a UART | built | user guide, [Flashing](../user/05-flashing.md) |
 | moving a board from Klipper to Kiseki in one run, over CAN or USB | built | user guide, [Flashing](../user/05-flashing.md) |
 | flashing through the RP2040 ROM bootloader | tested | user guide, [Flashing](../user/05-flashing.md) |
 | flashing with a debug probe; `--uf2-dir` | built | user guide, [Flashing](../user/05-flashing.md) |
@@ -249,7 +250,7 @@ the complete list under the label `bug`.
 | K-514 | A Manta reset into Katapult sometimes does not enumerate on USB. |
 | K-597 | On the H750 the clock recovery system never locks to USB start-of-frame. |
 | K-953 | The STM32F4 has no CAN link (bxCAN); the Octopus V1.1 F4 runs on USB only. |
-| K-991, K-992 | The UART host link is built for the STM32F4 only, and `ks-fw flash` cannot flash through Katapult over it (a debug probe only). |
+| K-991 | The UART host link is built for the STM32F4 only. |
 | K-994 | A UART has no session signal: each start, reload or reconnect of `ks-printer` waits the UART board's host-loss timeout plus 2 s (7 s by default) before bring-up, and with `host-loss-timeout "off"` a new host meets the old session. |
 | K-954 | The STM32F4 does not measure its crystal; a wrong `hse-hz` shows only as a wrong tick rate. |
 | K-74, K-76, K-120 | The H723 has no CAN device link, no eddy probe bus and no addressable-LED driver. |

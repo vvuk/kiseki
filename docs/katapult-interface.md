@@ -2,8 +2,8 @@
 
 Kiseki firmware hands a board back to the Katapult bootloader (a RAM
 request word and a reset), and `ks-fw flash` writes images with its own
-client of Katapult's documented flash protocol over USB serial or CAN
-(`crates/kiseki-flash`, `katapult/`). Kiseki speaks no Klipper protocol
+client of Katapult's documented flash protocol over USB serial, CAN or a
+UART (`crates/kiseki-flash`, `katapult/`). Kiseki speaks no Klipper protocol
 beyond one CAN admin message: the request that makes a CAN board running
 Klipper reboot into Katapult, known only from a user-provided excerpt of
 Katapult's flashtool (see "Another firmware's reboot request" below); it
@@ -244,6 +244,33 @@ Kiseki enters Katapult on CAN with its own `kiseki/bootloader/enter`
 request over the node link (heaters and drivers off, reply, RAM request,
 reset), as on USB; it does not use Katapult's CAN messages. The user's
 Katapult must be built for the bus's bit rate (Kiseki default 1 Mbit/s).
+
+## UART
+
+Read 2026-12-17 from the README (`master`, commit not shown).
+Documentation only.
+
+| fact | source | basis |
+|---|---|---|
+| Katapult's communication interface is CAN, USB or UART, chosen at build time | README (menuconfig "Communication interface") | doc |
+| On a serial (USART) build the baud rate is a build option ("Baud rate for serial port"); nothing mentions autobaud, so Katapult runs at the rate it was built for | README (menuconfig) | doc |
+| Katapult's flash tool talks to a USB or a UART device the same way (`-d <device> -b <baud>`, `-b` defaulting to 250000 and only needed for UART): the framed protocol of "Flash protocol" below runs over the UART byte stream unchanged | README ("Uploading Klipper", "Serial Programming") | doc (the identical framing is inferred from the one tool and one protocol description) |
+| UART devices cannot be auto-detected; a device running something other than Klipper must request the bootloader its own way | README ("Uploading Klipper", step 3) | doc |
+| A Katapult for a GigaDevice part is built for the STM32 it clones (no GigaDevice target besides the F103 note) | README (processor models) | doc |
+| The Katapult on the Sovol SV06 ACE main board (GD32F425) carries the MCU string `stm32f407xx` and the version `v0.0.1-115-g3b973a4`, and its application starts at `0x0800_4000` | its flash read through the debug probe, 2026-12-17 (bench results, SV06 bring-up phase A) | observed; that CONNECT reports this string is inferred, shown by the hardware test |
+
+How `ks-fw flash` uses it (`crates/kiseki-flash/src/uartflow.rs`): the
+port is opened at the link's `baud=` for the running image, Katapult and
+the come-back check alike, so Katapult must be built for that rate. A
+CONNECT with a short wait is sent first; a board waiting in Katapult
+answers it, a running Kiseki image drops the bytes: they are no valid
+frame of its framing (each probe adds three malformed frames to its
+dropped-frame count and log, which is harmless). Otherwise the image is asked into
+Katapult with `kiseki/bootloader/enter` and CONNECT is resent on the same
+port until Katapult answers. There is no touch on a UART: a board that
+answers neither is refused. The GD32F425 board chip accepts a Katapult
+that reports `stm32f407` (`katflow::SAME_DIE`), the string found on that
+board's Katapult.
 
 ## Flashtool
 

@@ -130,6 +130,9 @@ pub struct FlashFacts {
     pub can_interface: Option<String>,
     /// The config's CAN bit rate (`link "can" bitrate=`).
     pub can_bitrate: Option<u32>,
+    /// The UART link.s baud rate (the `uart-baud` option, else its
+    /// default), for a UART link.
+    pub uart_baud: Option<u32>,
     /// Absolute address the image starts at (flash start + bootloader
     /// offset, the `bootloader` option's `@offset` when given).
     pub app_start: u32,
@@ -741,6 +744,14 @@ pub fn assemble(
             kiseki_board::model::LinkKind::Can { .. } => "can",
             kiseki_board::model::LinkKind::Uart(_) => "uart",
         },
+        // The rate the image runs its UART at: the flash step opens the
+        // port at it (a value the option check refuses does not get here).
+        uart_baud: matches!(device.link.kind, kiseki_board::model::LinkKind::Uart(_)).then(|| {
+            options
+                .get(OptionKey::UartBaud)
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(kiseki_board::build_options::UART_BAUD_DEFAULT)
+        }),
         // Both modes set the config's `link id=` afterwards.
         id: None,
         ..Default::default()

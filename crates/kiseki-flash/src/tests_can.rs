@@ -406,6 +406,7 @@ fn target(iface: &str) -> Target {
         build_hash: NEW,
         can_interface: Some(iface.into()),
         can_bitrate: None,
+        uart_baud: None,
         prebuilt: false,
         app_start: START,
         flash_end: 0x0802_0000,

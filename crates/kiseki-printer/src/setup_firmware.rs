@@ -285,7 +285,13 @@ pub fn methods(
         ("katapult", LinkClass::Usb) => out.push(m("katapult-usb", true)),
         ("katapult", LinkClass::Can) => out.push(m("katapult-can", true)),
         ("katapult", LinkClass::Uart) => {
-            none = Some("Katapult on a UART link is not supported".to_string());
+            // The daemon holds the device's UART while it runs it, so the
+            // flash is `ks-fw flash` with the daemon stopped.
+            none = Some(
+                "Katapult on a UART link: stop the daemon and flash with `ks-fw flash` on the printer's host \
+                 (the daemon holds the port)"
+                    .to_string(),
+            );
         }
         ("none", LinkClass::Usb) if rp2040 => {
             out.push(m("rp2040-rom", true));

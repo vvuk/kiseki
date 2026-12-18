@@ -334,6 +334,13 @@ expect_out 'method        katapult (bootloader katapult, USB link)' \
     cargo fw flash --config configs/printers/sovol-zero.kdl --device main --dry-run
 expect_out 'method        katapult over CAN' \
     cargo fw flash --config configs/printers/sovol-zero.kdl --device toolhead --dry-run
+# Katapult over the SV06 ACE main board's UART (K-992): the config's port at
+# the link's rate; a board-mode image at another rate, named by --port.
+expect_out 'method        katapult over UART (bootloader katapult, UART link)' \
+    cargo fw flash --config configs/printers/sovol-sv06-ace.kdl --device main --dry-run
+expect_out 'port          /dev/ttyAMA0 at 1000000 baud' \
+    cargo fw flash --board sovol-sv06-ace-main --config-node 'link "uart" path="/dev/ttyAMA0" baud=1000000 id="sv06-main"' \
+    --port /dev/ttyAMA0 --dry-run
 # The H750's image lies past the flash probe-rs knows for the part (K-646).
 expect_refusal 'outside the flash map probe-rs has' \
     cargo fw flash --config configs/printers/sovol-zero.kdl --device main --flash-method probe-rs --dry-run

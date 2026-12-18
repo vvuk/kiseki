@@ -75,7 +75,7 @@ Six notes on these boards:
 | CAN through a mainboard's CAN bridge | tested on the Sovol Zero |
 | CAN through another adapter | not tested |
 | UART to the printer's own Linux host (STM32F4 only) | not tested |
-| flashing through Katapult over UART | not built: use a debug probe |
+| flashing through Katapult over UART | not tested |
 | flashing through Katapult over USB | tested |
 | flashing through Katapult over CAN, a board already waiting in Katapult | tested |
 | flashing through Katapult over CAN, the reset into Katapult from a running Kiseki image | not tested |

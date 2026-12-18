@@ -67,15 +67,13 @@ pub fn mcu_matches(chip: &str, reported: &str) -> bool {
     if want.is_empty() {
         return false;
     }
-    let also = SAME_DIE
-        .iter()
-        .find(|(board, _)| *board == want)
-        .map_or(&[][..], |(_, others)| *others);
+    let also = same_die(chip);
     got.contains(&want) || also.iter().any(|o| got.contains(o))
 }
 
-/// Board chip (family and line, lower case) -> the Katapult MCU strings of
-/// the same die it also accepts.
+/// Board chip (the start of its family and line, lower case) -> the
+/// Katapult MCU strings of the same die (or the part it clones) it also
+/// accepts.
 ///
 /// STM32H750: the H742/H743/H753 die (RM0433 Rev 9 covers all four).
 /// Katapult offers its 128 KiB application offset only for H7 parts other
@@ -83,7 +81,24 @@ pub fn mcu_matches(chip: &str, reported: &str) -> bool {
 /// layout uses that offset, so its Katapult was most likely built as an
 /// H743 or H753 (user decision 2026-12-08: accept those; hardware test
 /// 323 records the string). Unrelated chips (H723, G0B1, ...) stay refused.
-const SAME_DIE: &[(&str, &[&str])] = &[("stm32h750", &["stm32h743", "stm32h753"])];
+///
+/// GD32F425 (Sovol SV06 ACE main board): Katapult has no GigaDevice target;
+/// the board runs a Katapult built for the STM32F407 it clones. Its flash,
+/// read through the debug probe (2026-12-17), holds the MCU string
+/// `stm32f407xx` (docs/katapult-interface.md "UART").
+const SAME_DIE: &[(&str, &[&str])] = &[
+    ("stm32h750", &["stm32h743", "stm32h753"]),
+    ("gd32f425", &["stm32f407"]),
+];
+
+/// The Katapult MCU strings `chip` accepts besides its own ([`SAME_DIE`]).
+pub(crate) fn same_die(chip: &str) -> &'static [&'static str] {
+    let c = chip.to_ascii_lowercase();
+    SAME_DIE
+        .iter()
+        .find(|(board, _)| c.starts_with(board))
+        .map_or(&[][..], |(_, others)| *others)
+}
 
 /// What a CONNECT reply must say for this target; `Err` names the mismatch.
 pub fn check_connect(p: &FlashPlan, info: &ConnectInfo) -> Result<(), String> {
@@ -103,7 +118,7 @@ pub fn check_connect(p: &FlashPlan, info: &ConnectInfo) -> Result<(), String> {
     }
     if !mcu_matches(&t.chip, &info.mcu) {
         return Err(format!(
-            "Katapult reports MCU `{}`, the board file says {}: another board on this USB port?",
+            "Katapult reports MCU `{}`, the board file says {}: another board on this port?",
             info.mcu, t.chip
         ));
     }
@@ -795,5 +810,11 @@ mod tests {
         assert!(mcu_matches("RP2040", "rp2040"));
         // Every F103 Katapult build is named stm32f103xe (USB or CAN).
         assert!(mcu_matches("STM32F103CB", "stm32f103xe"));
+        // GD32F425 (SV06 ACE main board): a Katapult built for the STM32F407
+        // it clones; no other F4.
+        assert!(mcu_matches("GD32F425RE", "stm32f407xx"));
+        assert!(mcu_matches("GD32F425VG", "STM32F407"));
+        assert!(!mcu_matches("GD32F425RE", "stm32f446xx"));
+        assert!(!mcu_matches("STM32F407VE", "gd32f425"));
     }
 }
