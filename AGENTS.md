@@ -292,6 +292,20 @@ Roles are in `.claude/agents/`.
   the code it will touch. Start a fresh agent once a builder's context
   passes about 200k tokens, with a short handoff note and the review file.
 - Pass the check durations from reports on to the user.
+- **Physical bench work that the user watches is never a sub-agent's.**
+  Anything where the user must be at the machine (enabling a driver,
+  moving a motor, fans, heaters, homing, the first bring-up of a printer)
+  runs in a primary session that talks to the user directly. Do not
+  dispatch it: tell the user to start a new session with the `bench`
+  agent, and give them the brief to paste. A `bench` sub-agent is only for
+  unattended work (builds, flashing, register reads, analyser captures,
+  idle runs).
+- **Bring-up validation goes one move at a time.** Before each move,
+  heater or fan output, the agent says exactly what it will do (axis,
+  direction in machine terms, distance, speed) and waits for the user's
+  go-ahead; after it, the user says what they saw (which way it moved, how
+  far, which fan spun) before the next one. A config check never relies on
+  the user remembering a sequence afterwards.
 
 **Sub-agents** (every role)
 
@@ -299,7 +313,8 @@ Roles are in `.claude/agents/`.
   (`../kiseki-ws-*`). Never move `main` except by the landing gate's
   `land` or `docs-land` when your brief says so.
 - Only the `bench` agent touches the physical board (no `probe-rs`, no
-  flashing, no serial device).
+  flashing, no serial device), and as a sub-agent only for unattended
+  work (see "Coordinator").
 - Validate with a gate run ("Checks"), not with `cargo test-quick` or the
   check scripts. It is one call, never under `timeout`, that may first wait
   for the lock and may be backgrounded; wait for its result.
