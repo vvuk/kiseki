@@ -281,6 +281,7 @@ node "comm-pin" parent="stepper/driver" {
     arg "pin" type="pin" required=#true help="MCU pin of the line"
     prop "address" type="u32" range="0..3" help="UART address: required on a tmc2209, refused on a socket"
     prop "pull-up-ohm" type="u32" unit="ohm" help="A pull-up resistor the board puts on the line on the MCU side"
+    prop "idle" type="enum" enum="pull-up driven" default="pull-up" help="Between transfers: input with the MCU pull-up, or driven high by the MCU (a board whose lines the MCU pull-up cannot hold high; a soldered tmc2209 only, STM32F4 firmware only)"
     example #"""
         comm-pin "PC4"
         """#

@@ -9,6 +9,7 @@
 //   [STOCK] The owner's stock printer configuration, read for printer facts only (pins,
 //         polarities, pulls, driver lines; read 2026-12-16, not committed).
 //   [UM]  GD32F4xx User Manual Rev 2.8 (GigaDevice).
+//   [BENCH] Register reads over SWD on the owner's board, 2026-12-17 (K-1079).
 //   [DS]  GD32F425xx datasheet Rev 1.7 (GigaDevice): Table 2-6 "GD32F425Rx LQFP64 pin
 //         definitions" pp. 40-45, Table 2-7..2-9 "Port A/B/C alternate functions summary"
 //         pp. 46-48, Table 6-1 "Part ordering code" p. 105.
@@ -85,12 +86,23 @@ link "uart" {
 // read them with the MCU pull-up; the TMC2209's DIAG is a push-pull output, so no pull is
 // needed. PC13..PC15 can only source a few mA as outputs ([DS] Table 4-26 note 3, p. 82); as
 // inputs they are normal. UNVERIFIED: every driver answering, the DIAG wiring (hardware tests).
+// The four lines read low at rest with any MCU pull (up, none, down), high while the MCU
+// drives them, and fall within 0.54 us when released, motor supply on [BENCH]. A pull-down on
+// each line is assumed from that: UNVERIFIED (not measured; the reads cannot tell a resistor
+// from a clamp into an unpowered driver rail). What argues for it: [STOCK] has no pin that
+// powers, resets or selects the drivers, so their supplies do not depend on the firmware, and
+// it runs the lines without an MCU pull-up and without a separate TX pin, so it keeps them
+// driven between transfers; and the ENABLE pins are driven high and read high: through the
+// same input diodes they would lift a dead VCC_IO, and the line could then not sit at 0 V
+// against the MCU pull-up without something to GND. So the lines are `idle="driven"`: held high by the
+// MCU, released only for a read's reply. Hardware test 440 step 0 measures the line to GND and
+// 3.3 V, VCC_IO and the driven level before this image runs unattended.
 stepper "X" connector="X motor" {
     step "PC2"
     dir "PC1"
     enable "PC3" active-low=#true
     driver "tmc2209" {
-        comm-pin "PB7" address=0
+        comm-pin "PB7" address=0 idle="driven"
         sense-ohm 0.110
         diag "PC14"
     }
@@ -101,7 +113,7 @@ stepper "Y" connector="Y motor" {
     dir "PB3"
     enable "PB6" active-low=#true
     driver "tmc2209" {
-        comm-pin "PB5" address=0
+        comm-pin "PB5" address=0 idle="driven"
         sense-ohm 0.110
         diag "PC13"
     }
@@ -113,7 +125,7 @@ stepper "Z" connector="Z motor" {
     dir "PA15"
     enable "PD2" active-low=#true
     driver "tmc2209" {
-        comm-pin "PC11" address=0
+        comm-pin "PC11" address=0 idle="driven"
         sense-ohm 0.110
     }
 }
@@ -123,7 +135,7 @@ stepper "Z1" connector="Z1 motor" {
     dir "PB15"
     enable "PB10" active-low=#true
     driver "tmc2209" {
-        comm-pin "PB13" address=0
+        comm-pin "PB13" address=0 idle="driven"
         sense-ohm 0.110
     }
 }

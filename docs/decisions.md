@@ -260,6 +260,11 @@ representative and machine configs, `PROTOCOL_VERSION`).
 - Driver current and chopper may be changed on an enabled motor at
   standstill (no release); driver register writes are refused while the
   motor moves (user, 2026-12-06).
+- Driver lines held low by the board (the Sovol SV06 ACE main board):
+  the line is driven high between transfers and released only for a
+  read's reply, on that board only, as a board-file fact (`comm-pin ...
+  idle="driven"`); no general driven idle, and no H7 or F103 path (user,
+  2026-12-17). `docs/tmc2209.md`, the STM32F4 lines.
 - Sensorless homing on Z is accepted like on X and Y (user, 2026-12-06).
   A driver change on a Z motor that fails after its first register write
   releases that motor and faults the machine, as any driver fault; a Z

@@ -434,6 +434,13 @@ pub struct Driver {
     /// idle-state checks read, so boards keep their hashes.
     #[serde(skip)]
     pub comm_pull_up_ohm: Option<u32>,
+    /// How the comm line is held between transfers (`comm-pin "<pin>"
+    /// idle=`): the MCU pull-up (the default), or driven high by the MCU
+    /// and released only for a reply, on a board whose lines the MCU
+    /// pull-up cannot hold high (a pull-down on the line).
+    /// In the board hash only when driven, so other boards keep theirs.
+    #[serde(skip_serializing_if = "LineIdle::is_pull_up")]
+    pub comm_idle: LineIdle,
     /// SPI bus (`spi-bus "<bus>" cs=`): a soldered SPI driver's bus and
     /// chip select, or a socket's SPI bus for SPI modules (no `cs=`: the
     /// socket's `comm-pin` is the module's chip select). Left out of the
@@ -451,6 +458,26 @@ pub struct DriverSpi {
     /// `comm-pin`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cs: Option<Pin>,
+}
+
+/// How a driver's own line is held between transfers (`comm-pin "<pin>"
+/// idle=`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum LineIdle {
+    /// `idle="pull-up"` (the default): an input with the MCU pull-up.
+    #[default]
+    PullUp,
+    /// `idle="driven"`: driven high (push-pull) by the MCU, released only
+    /// for the reply window of a read. For a board whose lines the MCU
+    /// pull-up cannot hold high (a pull-down on the line).
+    Driven,
+}
+
+impl LineIdle {
+    /// The default (left out of the board hash).
+    pub fn is_pull_up(&self) -> bool {
+        *self == LineIdle::PullUp
+    }
 }
 
 /// Driver chip or socket.

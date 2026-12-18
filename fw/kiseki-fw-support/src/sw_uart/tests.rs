@@ -82,6 +82,13 @@ struct Model {
     /// at SENDDELAY 0..1): what the line reads while both drive it. `None`:
     /// the model refuses such a run.
     overlap: Option<Overlap>,
+    /// A driven line on a board that pulls it down: the MCU holds it high
+    /// [`HOLD_BITS`] past the trailing level (a read; a write never
+    /// releases), the line reads low whenever nobody drives it, and the
+    /// module drives it high `chip_lead` ticks before its start bit until
+    /// four of its bit times after its last stop bit.
+    driven: bool,
+    chip_lead: f64,
 }
 
 /// The line level while the MCU's push-pull high and the module's reply
@@ -122,6 +129,8 @@ impl Model {
             base: 1_000,
             samples: None,
             overlap: None,
+            driven: false,
+            chip_lead: 0.0,
         }
     }
 
@@ -140,9 +149,17 @@ impl Model {
         m
     }
 
+    fn is_read(&self) -> bool {
+        self.tx.len() == tmc_uart::READ_REQUEST_LEN
+    }
+
     fn levels(&self) -> Vec<bool> {
         let mut v = Vec::new();
-        let n = tx_levels(&self.tx, |l| v.push(l));
+        let n = if self.driven && self.is_read() {
+            tx_levels_held(&self.tx, HOLD_BITS, |l| v.push(l))
+        } else {
+            tx_levels(&self.tx, |l| v.push(l))
+        };
         assert_eq!(n, v.len());
         v
     }
@@ -164,6 +181,9 @@ impl Model {
     }
 
     fn release(&self) -> f64 {
+        if self.driven && !self.is_read() {
+            return f64::INFINITY;
+        }
         self.tx_end() + self.release_delay
     }
 
@@ -234,6 +254,13 @@ impl Model {
                 _ => self.ours(x),
             };
         }
+        if self.driven {
+            // Released: the board's pull-down, unless the module drives.
+            let reply_end = reply_start + (reply.len() as f64 * 10.0 + 4.0) * cb;
+            if reply.is_empty() || x < reply_start - self.chip_lead || x >= reply_end {
+                return false;
+            }
+        }
         self.reply_level(x, reply, reply_start, cb)
     }
 
@@ -272,7 +299,7 @@ impl Model {
                 "the chip replied while the MCU still drove the line"
             );
         }
-        let rx_n = if self.tx.len() == tmc_uart::READ_REQUEST_LEN {
+        let rx_n = if self.is_read() {
             tmc_uart::REPLY_LEN
         } else {
             0
@@ -299,7 +326,19 @@ impl Model {
             high: e.high,
         });
         let mut rx = vec![0u8; rx_n];
-        let r = decode(&t, base, end, first, edges, &self.tx, &mut rx);
+        let r = if self.driven {
+            // The last sample taken while the MCU drove the line (sample
+            // k at (k + 1) sample, strictly before the release).
+            let rel = self.release();
+            let released_at = if rel.is_finite() {
+                ((rel / t.sample as f64).ceil() as u32 - 1) * t.sample
+            } else {
+                end
+            };
+            decode_released(&t, base, end, first, edges, &self.tx, &mut rx, released_at)
+        } else {
+            decode(&t, base, end, first, edges, &self.tx, &mut rx)
+        };
         (r, rx)
     }
 
@@ -876,4 +915,167 @@ fn decode_never_panics_on_garbage() {
         let _ = capture_bits(usize::MAX, usize::MAX);
         let _ = rx_samples_bound(usize::MAX, usize::MAX);
     }
+}
+
+// ------------------------------------------------------------ driven lines
+
+/// A driven line's timing constants: the release comes after our stop bit
+/// and well before the earliest reply (8 bit times, SENDDELAY 0..1), and
+/// the re-drive after the latest end of the module's drive.
+#[test]
+fn driven_line_constants() {
+    const { assert!(HOLD_BITS >= 1 && HOLD_BITS < RELEASE_LIMIT_BITS && RELEASE_LIMIT_BITS < 8) };
+    const { assert!(REDRIVE_BITS >= 15 * 8 + 8 * 10 + 4) };
+    let t = timing();
+    let n = tmc_uart::READ_REQUEST_LEN;
+    // The held levels: the plain ones, then HOLD_BITS highs.
+    let (mut plain, mut held) = (Vec::new(), Vec::new());
+    tx_levels(&[0x55, 0x0F], |l| plain.push(l));
+    let k = tx_levels_held(&[0x55, 0x0F], HOLD_BITS, |l| held.push(l));
+    assert_eq!(k, tx_len_held(2, HOLD_BITS));
+    assert_eq!(held.len(), plain.len() + HOLD_BITS as usize);
+    assert_eq!(&held[..plain.len()], &plain[..]);
+    assert!(held[plain.len()..].iter().all(|&l| l));
+    // The write fits the transmit buffer the firmware sizes for a write.
+    assert!(tx_len_held(n, HOLD_BITS) <= tx_len(tmc_uart::WRITE_LEN));
+    // Late: past RELEASE_LIMIT_BITS after the nominal stop-bit end.
+    let stop_end = tx_ticks(&t, n);
+    assert!(!release_late(&t, n, stop_end + t.bits(HOLD_BITS)));
+    assert!(!release_late(&t, n, stop_end + t.bits(RELEASE_LIMIT_BITS)));
+    assert!(release_late(
+        &t,
+        n,
+        stop_end + t.bits(RELEASE_LIMIT_BITS) + 1
+    ));
+    assert_eq!(redrive_ticks(&t, n), stop_end + t.bits(REDRIVE_BITS));
+    // The capture covers the release window.
+    assert!(
+        rx_samples(&t, n, tmc_uart::REPLY_LEN) as u32 * t.sample
+            > stop_end + t.bits(RELEASE_LIMIT_BITS)
+    );
+}
+
+fn driven_read() -> Model {
+    let mut m = Model::read(0x06);
+    m.driven = true;
+    m.release_delay = 200.0;
+    m.chip_lead = 2.0 * m.t.bit as f64;
+    m
+}
+
+/// A driven read on a pulled-down line: the reply is found after the line
+/// goes high again, at both SENDDELAYs, across release delays up to the
+/// limit and the module driving high from one sample before its start bit,
+/// at the H7's and the F4's timer clocks.
+#[test]
+fn driven_read_decodes_after_the_release() {
+    let mut ran = 0;
+    // The H7's and the F4's timer clocks (driven lines are built on the F4).
+    for clock in [timing(), f4()] {
+        let bit = clock.bit as f64;
+        let sample = clock.sample as f64;
+        for senddelay in [8.0, 24.0] {
+            for delay in [0.0, 200.0, 2.0 * bit, 4.5 * bit] {
+                for lead in [sample, 0.5 * bit, 2.0 * bit, 6.0 * bit] {
+                    let mut m = driven_read();
+                    m.t = clock;
+                    m.senddelay = senddelay;
+                    m.release_delay = delay;
+                    m.chip_lead = lead;
+                    if m.release() >= m.tx_end() - HOLD_BITS as f64 * bit + senddelay * bit - lead {
+                        // The module would drive before our release.
+                        continue;
+                    }
+                    assert_eq!(
+                        m.read_value(),
+                        Ok(0x1234_5678),
+                        "sd {senddelay} delay {delay} lead {lead}"
+                    );
+                    ran += 1;
+                }
+            }
+        }
+    }
+    assert!(ran >= 40, "{ran}");
+    // The plain decoder takes the fall at the release for a start bit.
+    let m = driven_read();
+    let mut plain = m.clone();
+    plain.driven = false;
+    let (r, _) = {
+        // Same line, plain decode: emulate with the driven model's line.
+        let t = m.t;
+        let reply = m.reply_bytes();
+        let (_, stop_end, cb) = m.chip_decoded();
+        let reply_start = stop_end + m.senddelay * cb;
+        let n = rx_samples(&t, m.tx.len(), tmc_uart::REPLY_LEN);
+        let samples: Vec<bool> = (0..n)
+            .map(|k| m.line(((k + 1) as f64) * t.sample as f64, &reply, reply_start, cb))
+            .collect();
+        let (first, edges) = sample_edges(samples, t.sample);
+        let mut rx = vec![0u8; tmc_uart::REPLY_LEN];
+        let r = decode(&t, 0, n as u32 * t.sample, first, edges, &m.tx, &mut rx);
+        (r, rx)
+    };
+    assert!(r.is_err(), "{r:?}");
+}
+
+/// A driven write never releases; its echo and the stop bit after it read
+/// back high.
+#[test]
+fn driven_write_holds_the_line() {
+    let mut m = Model::write();
+    m.driven = true;
+    assert_eq!(m.run().0, Ok(()));
+}
+
+/// The line falling before the release (after the last stop bit's centre,
+/// while the MCU still drives it high) is `BadEcho`, for a read and for a
+/// write.
+#[test]
+fn driven_line_pulled_low_before_the_release_is_bad_echo() {
+    let bit = timing().bit as f64;
+    let mut m = driven_read();
+    let end = m.tx_end() - HOLD_BITS as f64 * bit;
+    // The second half of the last stop bit.
+    m.force = vec![(end - 0.3 * bit, end, false)];
+    assert_eq!(m.run().0, Err(DriverError::BadEcho));
+    // During the hold bit.
+    let mut m = driven_read();
+    m.force = vec![(end + 0.2 * bit, end + 0.6 * bit, false)];
+    assert_eq!(m.run().0, Err(DriverError::BadEcho));
+    // A write: one bit after the stop bit.
+    let mut w = Model::write();
+    w.driven = true;
+    let end = w.tx_end();
+    w.force = vec![(end - 0.5 * bit, end + 0.5 * bit, false)];
+    assert_eq!(w.run().0, Err(DriverError::BadEcho));
+    // The plain write decoder samples only the stop bit's centre.
+    w.driven = false;
+    w.force = vec![(end - 0.3 * bit, end, false)];
+    assert_eq!(w.run().0, Ok(()));
+}
+
+/// A release later than RELEASE_LIMIT_BITS after the stop bit fails the
+/// read (`Bus`), even when the reply would decode.
+#[test]
+fn driven_late_release_fails() {
+    let bit = timing().bit as f64;
+    let mut m = driven_read();
+    m.senddelay = 24.0;
+    m.release_delay = (RELEASE_LIMIT_BITS - HOLD_BITS) as f64 * bit + 300.0;
+    assert_eq!(m.run().0, Err(DriverError::Bus));
+}
+
+/// A module that never drives the line high before its start bit (or does
+/// not answer): an error, never data.
+#[test]
+fn driven_read_without_a_high_lead_is_an_error() {
+    for lead in [0.0, 10.0] {
+        let mut m = driven_read();
+        m.chip_lead = lead;
+        assert!(m.read_value().is_err(), "lead {lead}");
+    }
+    let mut m = driven_read();
+    m.present = false;
+    assert_eq!(m.run().0, Err(DriverError::NoReply));
 }

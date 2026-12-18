@@ -52,7 +52,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 | `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
 | `uart-bus`/`spi-bus`/`i2c-bus` | name (`<X>-BUS` by convention, "One namespace per board" below), `peripheral=` R (the chip's peripheral instance; on an `spi-bus` `"none"` means plain pins the firmware bit-bangs, driver buses only), the pins: `uart-bus` `tx= rx=` (each O, at least one), `spi-bus` `sck= miso= mosi=` R, `i2c-bus` `scl= sda=` R | `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O; an `spi-bus` takes none | only buses that the board wiring dedicates to something; "Buses" and "I2C bus settings" below |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
-| `driver` (in `stepper`) | `"tmc2209"`\|`"tmc5160"`\|`"socket"` | `uart-bus "<bus>" address=` O, `spi-bus "<bus>" cs=` O (`tmc5160`: required, with its chip select; `socket`: without `cs=`, the socket's SPI bus, its `comm-pin` being an SPI module's chip select), `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`; `address=` required on a `tmc2209`, refused on a `socket`), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); a soldered `tmc2209` on its own line is `comm-pin "<pin>" address=<0..3>` (see "Socketed drivers"); more kinds are added as boards need them |
+| `driver` (in `stepper`) | `"tmc2209"`\|`"tmc5160"`\|`"socket"` | `uart-bus "<bus>" address=` O, `spi-bus "<bus>" cs=` O (`tmc5160`: required, with its chip select; `socket`: without `cs=`, the socket's SPI bus, its `comm-pin` being an SPI module's chip select), `comm-pin "<pin>"` O (dedicated single-wire UART line; not with `uart-bus`; `address=` required on a `tmc2209`, refused on a `socket`; `idle="pull-up"`\|`"driven"` O, `driven` on a `tmc2209` only), `sense-ohm` O, `diag "<pin>" jumper=` O | `"socket"` = a module slot: no `sense-ohm` and no `uart-bus` (module facts; the printer config names the module, see below); a soldered `tmc2209` on its own line is `comm-pin "<pin>" address=<0..3>` (see "Socketed drivers"); more kinds are added as boards need them |
 | `heater`, `pwm-output` | name, `pin=`, `connector=` O, `active-low=` R (polarity from the schematic, no default); `pwm-output` only: `pwm="TIMx_CHy"` (RP2040: `pwm="PWM<s>_<A\|B>"`) O, `pwm-hz=` O | | PWM-capable switched power output; a `pwm-output` is generic (a fan or a light is a printer-config role placed on one; the old keyword `fan` is an error); "Hardware PWM" below |
 | `thermistor` | name, `pin=`, `pullup-ohm=` (integer ohms), `series-ohm=` O | `jumper "<name>" pullup-ohm=` O (repeatable; declares that jumper) | the sensor type belongs to the printer config; "Thermistors" below |
 | `input` | name, `pin=`, `external-pull=` R (`none`\|`up`\|`down`: resistor fitted on the board), `pull=` O (default MCU pull, `none`\|`up`\|`down`, default `none`), `filter=` O (`"rc"`), `connector=` O | | endstops, detect lines |
@@ -502,6 +502,15 @@ may carry `pull-up-ohm=<ohms>`: a pull-up resistor the board puts on the
 line on the MCU side (the Manta M8P: 470). It is read by the `comm-pin-idle`
 checks (config.md "Idle comm pins": `low` and `pull-down` are refused on
 such a line) and is not in the board hash.
+It may also carry `idle=`, how the line is held between transfers:
+`"pull-up"` (the default) is an input with the MCU pull-up; `"driven"`
+is driven high by the MCU from boot and released only for a read's reply,
+for a board whose lines the MCU pull-up cannot hold high (the Sovol SV06
+ACE main board, where a pull-down on each line is assumed, UNVERIFIED). `driven` is accepted on a soldered
+`tmc2209`'s line only (a socket's line stays a pull-up line), the firmware
+builds it for the STM32F4 only (the H7 and the F103 refuse it), and it
+changes the board hash (the default leaves it as it was)
+([tmc2209.md](tmc2209.md) "Socket lines", the STM32F4 lines).
 `comm-pin` is a claimed MCU pin (`MOTOR0.comm` in references). The
 printer config says which module is plugged in, on the stepper:
 `driver "tmc2209" sense-ohm=0.11` ([config.md](config.md)). The socket's

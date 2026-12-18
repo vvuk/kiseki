@@ -1227,6 +1227,63 @@ fn soldered_tmc2209_line_rules() {
     );
 }
 
+/// `comm-pin "<pin>" idle=`: the default pull-up, `driven` on a soldered
+/// TMC2209's line (in the hash only when driven), refused on a socket and
+/// for an unknown value.
+#[test]
+fn comm_pin_idle_driven() {
+    let drv = |body: &str| {
+        MINI.replace(
+            "driver \"tmc2209\" {\n        uart-bus \"TMC\" address=0\n        sense-ohm 0.11\n",
+            &format!("driver {body}\n"),
+        )
+    };
+    let idle = |b: &Board| {
+        let ResourceKind::Stepper(s) = &b.resources.iter().find(|r| r.name == "X").unwrap().kind
+        else {
+            panic!()
+        };
+        s.driver.as_ref().unwrap().comm_idle
+    };
+    let plain = load_text(&drv("\"tmc2209\" {\ncomm-pin \"PA3\" address=0")).unwrap();
+    let up = load_text(&drv(
+        "\"tmc2209\" {\ncomm-pin \"PA3\" address=0 idle=\"pull-up\"",
+    ))
+    .unwrap();
+    let driven = load_text(&drv(
+        "\"tmc2209\" {\ncomm-pin \"PA3\" address=0 idle=\"driven\"",
+    ))
+    .unwrap();
+    assert_eq!(idle(&plain), LineIdle::PullUp);
+    assert_eq!(idle(&up), LineIdle::PullUp);
+    assert_eq!(idle(&driven), LineIdle::Driven);
+    // The default is the same board; driven changes the hash.
+    assert_eq!(plain.hash(), up.hash());
+    assert_ne!(plain.hash(), driven.hash());
+    assert!(!serde_json::to_string(&plain).unwrap().contains("comm_idle"));
+    for (body, msg) in [
+        (
+            "\"socket\" {\ncomm-pin \"PA3\" idle=\"driven\"",
+            "not a socket's",
+        ),
+        (
+            "\"tmc2209\" {\ncomm-pin \"PA3\" address=0 idle=\"high\"",
+            "high",
+        ),
+    ] {
+        let e = errors(&drv(body));
+        assert!(has(&e, msg), "{body}: {e:?}");
+    }
+    // The SV06 ACE main board's four lines are driven.
+    let sv06 = Board::load(boards_dir().join("sovol-sv06-ace-main.board.kdl")).unwrap();
+    let lines: Vec<_> = sv06
+        .steppers()
+        .filter_map(|(_, s)| s.driver.as_ref())
+        .map(|d| d.comm_idle)
+        .collect();
+    assert_eq!(lines, vec![LineIdle::Driven; 4]);
+}
+
 /// SPI drivers (ksk-fu66, ksk-4jik): a bit-banged spi-bus, a
 /// soldered TMC5160 with its chip select, a socket's SPI bus, and the
 /// refusals.

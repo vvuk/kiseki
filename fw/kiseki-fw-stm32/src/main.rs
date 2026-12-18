@@ -288,9 +288,10 @@ async fn main(_spawner: Spawner) {
         let hiz = board::hiz_outputs!(p);
         // The stepper drivers' pins (drivers.rs), before any driver traffic and
         // held for the life of the image: SPI chip selects push-pull high (a
-        // socket module's comm pin included), lines and comm pins without a
-        // driver entry inputs with pull-up, unused soldered SPI drivers' chip
-        // selects high.
+        // socket module's comm pin included), lines inputs with pull-up or
+        // driven high (`idle="driven"`), comm pins without a driver entry
+        // inputs with pull-up, unused soldered SPI drivers' chip selects
+        // high.
         #[cfg(driver_spi)]
         let driver_cs = board::driver_cs!(p);
         #[cfg(driver_lines)]

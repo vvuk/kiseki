@@ -89,10 +89,25 @@
 //! the module's start bit: the read then fails, never with wrong data
 //! (`sw_uart` tests at 144 MHz). The lines are taken at boot as inputs
 //! with pull-up (`board::driver_lines!`).
+//!
+//! **Driven lines** (board `comm-pin ... idle="driven"`, a board that pulls
+//! the line down; `docs/tmc2209.md`, the STM32F4 lines): taken at boot as
+//! push-pull outputs, high (`drivers::line_driven`), and driven through
+//! every transmission. A write is never released (thread mode waits for the
+//! trailing level). A read's request carries [`sw_uart::HOLD_BITS`] more
+//! high levels and is released once the stream has written them, the
+//! capture's count read in the same masked cycles as the switch to input
+//! (the release time for [`sw_uart::decode_released`], which fails a
+//! release later than [`sw_uart::RELEASE_LIMIT_BITS`]). After the capture,
+//! whatever its outcome, the line is driven high again no earlier than
+//! [`sw_uart::REDRIVE_BITS`] after the request's stop bit (`redrive`). A
+//! stalled transmit stream of a write leaves the line driven and sets it
+//! high; of a read, it releases the line at once (the request may be out)
+//! and drives it again [`sw_uart::REDRIVE_BITS`] later.
 
 use crate::hal::{TICK_HZ, TickTimer};
 use core::sync::atomic::{AtomicU32, Ordering, fence};
-use defmt::{debug, error, info};
+use defmt::{debug, error, info, warn};
 use embassy_stm32::Peri;
 use embassy_stm32::gpio::{Flex, Pull, Speed};
 use embassy_stm32::pac;
@@ -313,11 +328,14 @@ fn stop_all() {
     }
 }
 
-/// One datagram and, for a read, the reply.
+/// One datagram and, for a read, the reply. `driven`: the line is held
+/// high between transfers and released only for a read's reply (module
+/// docs, "Driven lines").
 pub async fn transact(
     hw: &Hw,
     line: &mut Flex<'static>,
     (port, n): (u8, u8),
+    driven: bool,
     address: u8,
     op: tmc_uart::Op,
 ) -> Result<u32, DriverError> {
@@ -327,13 +345,20 @@ pub async fn transact(
         tmc_uart::Op::Read { .. } => tmc_uart::REPLY_LEN,
         tmc_uart::Op::Write { .. } => 0,
     };
+    let read = rx_n != 0;
+    // A driven read holds the line HOLD_BITS past its last stop bit.
+    let hold = if driven && read {
+        sw_uart::HOLD_BITS
+    } else {
+        0
+    };
     let g = crate::chip::gpio_block(port).ok_or(DriverError::NoBus)?;
     if n > 15 {
         return Err(DriverError::NoBus);
     }
     let (set, reset) = (1u32 << n, 1u32 << (n + 16));
     let mut k = 0usize;
-    let tx_len = sw_uart::tx_levels(tx, |high| {
+    let tx_len = sw_uart::tx_levels_held(tx, hold, |high| {
         if let Some(w) = TX_BUF.get(k) {
             w.store(if high { set } else { reset }, Ordering::Relaxed);
         }
@@ -345,7 +370,8 @@ pub async fn transact(
         return Err(DriverError::Bus);
     }
     hw.arm(g, tx_len, samples);
-    // Line driven high: level first, then the mode (no glitch).
+    // Line driven high: level first, then the mode (no glitch). A driven
+    // line already is.
     line.set_high();
     line.set_as_output(Speed::Low);
     hw.start();
@@ -353,31 +379,89 @@ pub async fn transact(
     // Transmit: wait (interrupts enabled) until the last stop bit is on the
     // line (one word left: the trailing level), then release at once: the
     // line is high and the pull-up holds it, a bit time earlier than the
-    // trailing level would end it (module docs). Bounded at twice the
-    // nominal time.
+    // trailing level would end it (module docs). A driven line waits for
+    // every word (the trailing level and the hold included) and is
+    // released only for a read. Bounded at twice the nominal time.
     let tx_limit = hw
         .device_ticks(sw_uart::tx_ticks(&t, tx.len()))
         .saturating_mul(2);
+    let last = if driven { 0 } else { 1 };
     let mut sent = true;
-    while left(TX_STREAM) > 1 {
+    while left(TX_STREAM) > last {
         if TickTimer::now_raw().wrapping_sub(t0) > tx_limit {
             sent = false;
             break;
         }
     }
+    // A preemption between the count and the time read can end the loop
+    // on a stream that has finished meanwhile.
+    if !sent && left(TX_STREAM) <= last {
+        sent = true;
+    }
     if !sent {
         // A stalled stream must not write BSRR after the release.
         stop_all();
     }
-    line.set_as_input(Pull::Up);
+    // A driven read: the time of the last sample taken while the line was
+    // still ours (`sw_uart::decode_released`), read in the same few
+    // masked cycles as the release.
+    let mut released_at = None;
+    // A driven read whose stream stalled: released at once (whether the
+    // request is out cannot be told, and a complete one gets a reply), and
+    // driven again REDRIVE_BITS from now.
+    let mut stalled_release = None;
+    if !driven {
+        line.set_as_input(Pull::Up);
+    } else if read && !sent {
+        line.set_as_input(Pull::Up);
+        stalled_release = Some(TickTimer::now_raw());
+    } else if read {
+        let left_rx = cortex_m::interrupt::free(|_| {
+            let l = left(RX_STREAM);
+            line.set_as_input(Pull::Up);
+            l
+        });
+        let taken = samples.saturating_sub(usize::from(left_rx));
+        released_at = Some(
+            t.sample
+                .saturating_mul(u32::try_from(taken).unwrap_or(u32::MAX)),
+        );
+    } else {
+        // A write (stalled or not): stays driven, high. A write datagram
+        // gets no reply.
+        line.set_high();
+    }
     // The trailing word (if TIM1 still reaches it) only sets ODR of an
     // input pin; `stop_all` below or before the next transaction ends it.
     TX_TIM.cr1().write(|_| {});
     let tx_fault = stream_error(TX_STREAM);
     if !sent || tx_fault {
         stop_all();
+        if released_at.is_some() {
+            redrive(
+                line,
+                t0,
+                hw.device_ticks(sw_uart::redrive_ticks(&t, tx.len())),
+            )
+            .await;
+        }
+        if let Some(from) = stalled_release {
+            redrive(line, from, hw.device_ticks(t.bits(sw_uart::REDRIVE_BITS))).await;
+        }
         debug!("driver line: transmit sent {} DMA error {}", sent, tx_fault);
         return Err(DriverError::Bus);
+    }
+    if let Some(at) = released_at
+        && sw_uart::release_late(&t, tx.len(), at)
+    {
+        // The decoder fails the read too (`Bus`).
+        warn!(
+            "driver line P{=char}{=u8}: released {=u32} timer ticks after the request (limit {=u32}): the reply may have met the line still driven",
+            char::from(b'A'.saturating_add(port)),
+            n,
+            at,
+            sw_uart::tx_ticks(&t, tx.len()).saturating_add(t.bits(sw_uart::RELEASE_LIMIT_BITS))
+        );
     }
     // Receive: the capture runs on; wait for it without blocking the
     // executor, bounded at twice the nominal time.
@@ -399,6 +483,14 @@ pub async fn transact(
     };
     let dma_fault = stream_error(RX_STREAM);
     stop_all();
+    if released_at.is_some() {
+        redrive(
+            line,
+            t0,
+            hw.device_ticks(sw_uart::redrive_ticks(&t, tx.len())),
+        )
+        .await;
+    }
     if !done || dma_fault {
         debug!("driver line: capture done {} DMA error {}", done, dma_fault);
         return Err(DriverError::Bus);
@@ -419,9 +511,35 @@ pub async fn transact(
         tmc_uart::Op::Read { .. } => &mut reply,
         tmc_uart::Op::Write { .. } => &mut [],
     };
-    sw_uart::decode(&t, 0, end, first, edges, tx, rx)?;
+    match (driven, released_at) {
+        (false, _) => sw_uart::decode(&t, 0, end, first, edges, tx, rx)?,
+        // A driven write: never released.
+        (true, None) => sw_uart::decode_released(&t, 0, end, first, edges, tx, rx, end)?,
+        (true, Some(at)) => sw_uart::decode_released(&t, 0, end, first, edges, tx, rx, at)?,
+    }
     match op {
         tmc_uart::Op::Write { value, .. } => Ok(value),
         tmc_uart::Op::Read { reg } => tmc_uart::parse_reply(reg, &reply),
     }
+}
+
+/// Drive a released line high again `at` device ticks after `t0`: no
+/// earlier than [`sw_uart::REDRIVE_BITS`] after the request's last stop
+/// bit (the module may still drive it until then, whatever the read's
+/// outcome), or after a stalled stream's release.
+async fn redrive(line: &mut Flex<'static>, t0: u32, at: u32) {
+    let elapsed = TickTimer::now_raw().wrapping_sub(t0);
+    if elapsed < at {
+        let rest_us = u64::from(at - elapsed) * 1_000_000 / u64::from(TICK_HZ);
+        Timer::after(Duration::from_micros(rest_us.saturating_add(1))).await;
+    }
+    // Bounded: the timer above already waited the rest.
+    for _ in 0..10_000 {
+        if TickTimer::now_raw().wrapping_sub(t0) >= at {
+            break;
+        }
+        embassy_futures::yield_now().await;
+    }
+    line.set_high();
+    line.set_as_output(Speed::Low);
 }

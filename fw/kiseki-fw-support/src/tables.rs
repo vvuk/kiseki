@@ -78,6 +78,10 @@ pub struct Motor {
     /// comm-pin address= }`), if any: the line or chip select of the
     /// motor's table entry, else idle (input with pull-up).
     pub comm_pin: Option<String>,
+    /// The board drives the line high between transfers (`comm-pin
+    /// idle="driven"` on a soldered TMC2209): its line entry is taken
+    /// driven (`crate::drivers::line_driven`), STM32F4 only.
+    pub line_driven: bool,
     /// A soldered SPI driver's chip select (board `driver "tmc5160" {
     /// spi-bus cs= }`): the motor reports `DriverInfo { Tmc5160, 0 }`.
     pub spi_cs: Option<String>,
@@ -985,6 +989,11 @@ pub fn resources(
                         .filter(|d| matches!(d.kind, DriverKind::Socket | DriverKind::Tmc2209))
                         .and_then(|d| d.comm_pin.as_ref())
                         .map(|p| p.as_str().to_string()),
+                    line_driven: s.driver.as_ref().is_some_and(|d| {
+                        d.kind == DriverKind::Tmc2209
+                            && d.comm_pin.is_some()
+                            && d.comm_idle == kiseki_board::model::LineIdle::Driven
+                    }),
                     spi_cs,
                     socket_spi,
                     unused: false,
@@ -2873,6 +2882,10 @@ pub fn driver_table(
             (Route::Line, Family::G0) => Some(
                 "a driver on its own line (`comm-pin`) is built for the STM32H7, the STM32F4 and the STM32F103 only (its line is moved by timer-paced DMA to and from the GPIO port, which the STM32G0's DMA cannot reach)",
             ),
+            // Released only for the reply window: socket_bus_f4.rs.
+            (Route::Line, Family::H7 | Family::F1) if motor.line_driven => Some(
+                "a line driven between transfers (`comm-pin ... idle=\"driven\"`) is built for the STM32F4 only",
+            ),
             // One timer re-synchronised on TIM1_ETR (socket_bus_f1.rs).
             (Route::Line, Family::F1) if motor.comm_pin.as_deref() != Some("PA12") => Some(
                 "a driver on its own line (`comm-pin`) is built on the STM32F103 on PA12 only (TIM1_ETR: the line's receiver re-synchronises on it)",
@@ -3044,7 +3057,8 @@ pub fn comm_pin_idle(
 ///   chip select), for the log;
 /// * the pin macros, every pin taken at boot and held for the life of the
 ///   image: `driver_lines!` (per [`Route::Line`] entry its line, idle as
-///   input with pull-up, with its (port, pin) for the line's DMA),
+///   input with pull-up, or driven high for a [`Motor::line_driven`]
+///   line, with its (port, pin) for the line's DMA),
 ///   `driver_cs!` (per [`Route::Spi`] entry its chip select: the soldered
 ///   `cs=` or the socket's comm pin, push-pull high, user decision
 ///   2026-12-08), `parked_cs!` (the chip selects of soldered SPI drivers
@@ -3125,13 +3139,20 @@ pub fn driver_table_render(r: &Resources) -> String {
             .collect();
         v.iter().any(|x| x != "None").then(|| v.join(", "))
     };
+    // A line's pin is one motor's, so its idle state is found by pin.
+    let driven = |p: &str| {
+        r.motors
+            .iter()
+            .any(|m| m.line_driven && m.comm_pin.as_deref() == Some(p))
+    };
     if let Some(v) = per_motor(Route::Line, &|p| {
         let (port, n) = port_pin(p).unwrap_or((u8::MAX, u8::MAX));
-        format!("crate::drivers::line($p.{p}, ({port}, {n}))")
+        let f = if driven(p) { "line_driven" } else { "line" };
+        format!("crate::drivers::{f}($p.{p}, ({port}, {n}))")
     }) {
         let _ = writeln!(
             s,
-            "/// Takes the drivers' lines (idle: input with pull-up).\nmacro_rules! driver_lines {{ ($p:ident) => {{ [{v}] }}; }}\npub(crate) use driver_lines;"
+            "/// Takes the drivers' lines (idle: input with pull-up, or driven high).\nmacro_rules! driver_lines {{ ($p:ident) => {{ [{v}] }}; }}\npub(crate) use driver_lines;"
         );
     }
     if let Some(v) = per_motor(Route::Spi, &|p| format!("crate::drivers::cs($p.{p})")) {
@@ -7198,9 +7219,22 @@ mod tests {
         assert!(socket_lines(&r_i, F4).is_ok());
         let s = driver_table_render(&r);
         assert!(
-            s.contains("macro_rules! driver_lines { ($p:ident) => { [Some(crate::drivers::line($p.PB7, (1, 7))), Some(crate::drivers::line($p.PB5, (1, 5))), Some(crate::drivers::line($p.PC11, (2, 11))), Some(crate::drivers::line($p.PB13, (1, 13)))] }; }"),
+            s.contains("macro_rules! driver_lines { ($p:ident) => { [Some(crate::drivers::line_driven($p.PB7, (1, 7))), Some(crate::drivers::line_driven($p.PB5, (1, 5))), Some(crate::drivers::line_driven($p.PC11, (2, 11))), Some(crate::drivers::line_driven($p.PB13, (1, 13)))] }; }"),
             "{s}"
         );
+        assert!(r.motors.iter().all(|m| m.line_driven));
+        // A line driven at rest is the F4's only: the H7 and the F103
+        // refuse it.
+        for fam in [H7, F1] {
+            let e = table(&b, &[], None, "", fam).unwrap_err();
+            assert!(e.contains("built for the STM32F4 only"), "{e}");
+        }
+        // Without the fact the lines render as pull-up lines.
+        let mut r_up = r.clone();
+        for m in &mut r_up.motors {
+            m.line_driven = false;
+        }
+        assert!(driver_table_render(&r_up).contains("Some(crate::drivers::line($p.PB7, (1, 7)))"));
         // The G0 still refuses a line.
         let e = table(&b, &[], None, "", G0).unwrap_err();
         assert!(e.contains("STM32G0's DMA cannot reach"), "{e}");

@@ -4060,7 +4060,9 @@ without a document for those variants, and nothing measures it (below).
   TIM1 and TIM8 pace DMA2 streams 5 and 1 to the line's BSRR and from its
   IDR (`src/socket_bus_f4.rs`, `docs/tmc2209.md` "Socket lines"). TIM1
   and TIM8 are reserved in every F4 image; the capture buffer takes
-  13.9 KiB of RAM in an image with lines.
+  13.9 KiB of RAM in an image with lines. A board's `comm-pin ...
+  idle="driven"` lines (the SV06 ACE main board) are driven high between
+  transfers and released only for a read's reply (F4 only).
 * **Clock tree**: 144 MHz from the crystal (/ M to 2 MHz, x 144, / 2),
   USB's 48 MHz from PLLQ (/ 6), APB1 36 MHz, TIM2 72 MHz (the 8 MHz device
   tick exact), APB2 72 MHz. Not 168 or 180 MHz: neither gives TIM2 a

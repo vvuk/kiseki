@@ -956,6 +956,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
     let mut comm_pin = Some(None);
     let mut comm_address = Some(None);
     let mut comm_pull_up = Some(None);
+    let mut comm_idle = Some(LineIdle::PullUp);
     let mut spi = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
@@ -995,7 +996,15 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
                 diag = pin.zip(j).map(|(pin, jumper)| Some(Diag { pin, jumper }));
             }
             "comm-pin" => {
-                shape(ctx, c, 1, &["address", "pull-up-ohm"], false);
+                shape(ctx, c, 1, &["address", "pull-up-ohm", "idle"], false);
+                comm_idle = match prop(c, "idle") {
+                    Some(e) => v_enum(
+                        ctx,
+                        e,
+                        &[("pull-up", LineIdle::PullUp), ("driven", LineIdle::Driven)],
+                    ),
+                    None => Some(LineIdle::PullUp),
+                };
                 comm_pull_up = match prop(c, "pull-up-ohm") {
                     Some(e) => v_int::<u32>(ctx, e).map(Some),
                     None => Some(None),
@@ -1075,6 +1084,10 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
             "a socket's `comm-pin` takes no `address=`: the address belongs to the module",
             "state it in the printer config: `stepper ... { driver \"tmc2209\" address=1 }`",
         )),
+        Some(DriverKind::Socket) if comm_idle == Some(LineIdle::Driven) => Some((
+            "`idle=\"driven\"` is for a soldered TMC2209's own line, not a socket's",
+            "a socket's line stays an input with the MCU pull-up between transfers",
+        )),
         Some(DriverKind::Socket) if has("spi-bus") && !has("comm-pin") => Some((
             "a socket's `spi-bus` needs its `comm-pin` (the module's chip select)",
             "add `comm-pin \"<pin>\"`",
@@ -1101,6 +1114,7 @@ fn drv(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Driver> {
         comm_pin: comm_pin?,
         comm_address: comm_address?,
         comm_pull_up_ohm: comm_pull_up?,
+        comm_idle: comm_idle?,
         spi: spi?,
     })
 }

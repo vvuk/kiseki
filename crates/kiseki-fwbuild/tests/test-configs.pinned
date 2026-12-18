@@ -110,7 +110,7 @@
     neopixel "off"
     log "on"
 
-[gd32f425-uart-1m] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000a82dfabf8
+[gd32f425-uart-1m] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000a55790f71
     board "sovol-sv06-ace-main"
     link "uart"
     uart-baud "1000000"
@@ -356,7 +356,7 @@
     neopixel "board"
     log "on"
 
-[sv06-ace-main] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000acfbff329
+[sv06-ace-main] kiseki-fw-stm32 thumbv7em-none-eabihf release features=gd32f425re hash=0x0100000aae26e943
     board "sovol-sv06-ace-main"
     link "uart"
     device-id "sv06-main"
