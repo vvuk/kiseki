@@ -273,10 +273,14 @@ the steps put out trail the device clock. The input is read at the tick's
 
 ### Precisely timed step output
 
-With precise-interrupt or precise-ring steps a triggered stop lets the
-steps already placed play out, as every ordinary stop does: the motor
-travels up to the two-tick lead past the trigger sample compared with the
-burst output. The reported position stays the pins' position; the host's
+With precise-interrupt, precise-ring, precise-dma or precise-pio steps a
+triggered stop lets the steps already placed play out, as every ordinary
+stop does: the motor travels up to the two-tick lead past the trigger
+sample compared with the burst output. On the RP2040's precise-pio
+output the last step comes up to about 200 us later than with `burst`
+(the lead plus the current window, 300 us after the trigger tick), more
+if the stream carried a delay from late ticks (at most its dead-man
+bound, [rp2040.md](rp2040.md) "Precise step output"). The reported position stays the pins' position; the host's
 trigger-position convention is still the burst staircase (a correction
 would need the output's lead as a capability, a wire change).
 

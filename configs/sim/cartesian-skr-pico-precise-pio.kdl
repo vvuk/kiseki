@@ -1,0 +1,15 @@
+// SIMULATOR printer: the simulated cartesian SKR Pico
+// (`cartesian-skr-pico.kdl`) with the RP2040's precise step output
+// (`step-output "precise-pio"`, docs/rp2040.md "Precise step output").
+// Under the simulator the device runs it as the burst output: the same
+// positions and step limit, none of the PIO output's step timing (not
+// modelled yet). `cargo fw build --config
+// configs/sim/cartesian-skr-pico-precise-pio.kdl --device main` builds
+// its image.
+format-version 1
+
+include "cartesian-skr-pico.kdl"
+
+device "main" {
+    firmware { step-output "precise-pio"; }
+}

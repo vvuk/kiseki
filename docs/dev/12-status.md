@@ -85,6 +85,7 @@ Image sizes and their budgets are in "Size" in
 | `burst` step output | tested | [chapter 6](06-step-output-and-drivers.md) |
 | `precise-dma` step output (STM32H7) | tested on the H750; built on the H723 | [chapter 6a](06a-dma-step-output.md) |
 | `precise-interrupt` step output (STM32G0, experimental) | built; timing measured on a bench with the drivers off | [chapter 6](06-step-output-and-drivers.md) |
+| `precise-pio` step output (RP2040) | built; tested on the bare SKR Pico (the exact halt, a lock-out during motion, the arm, step sweeps), not with drivers or motors, not on an analyser; the simulator runs it as `burst` | [rp2040.md](../rp2040.md) |
 | `precise-ring` step output (STM32G0 and H7, experimental) | built; tick cost measured on the H750 | `docs/proposals/h7-precise-ring-proposal.md` |
 | motor groups: the steppers of one axis on one step schedule (`precise-ring` only) | built | `docs/proposals/motor-groups-proposal.md` |
 | TMC2209 on a shared UART | tested | `docs/tmc2209.md` |
@@ -212,7 +213,7 @@ Image sizes and their budgets are in "Size" in
 | extension hosts, streams and motion stages for plugins | `docs/proposals/plugin-interface-proposal.md`, `docs/proposals/plugin-proposal-phase-correction.md` |
 | a stop broadcast on CAN | `docs/triggered-stops.md` |
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
-| an RP2040 main board (BTT SKR Pico V1.0; the `burst` step output with the motion tick on core 1 is built): a PIO step output (one state machine per motor fed run words; built with its exact halt, faults, cost model and mirrors, in the bench images only, and measured on the bare board, not on a printer; a printer config cannot select it yet; the simulator runs it `burst`-shaped, its own timing is designed, not built) | `docs/proposals/rp2040-motion-proposal.md`, `docs/proposals/rp2040-pio-step-redesign.md` |
+| an RP2040 main board (BTT SKR Pico V1.0; the `burst` and `precise-pio` step outputs with the motion tick on core 1 are built): the simulator's model of the PIO step output's timing (it runs `burst`-shaped) is designed, not built | `docs/proposals/rp2040-motion-proposal.md`, `docs/proposals/rp2040-pio-step-redesign.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 

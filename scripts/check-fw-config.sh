@@ -45,28 +45,30 @@ expect_out 'neopixel "board"' \
     cargo fw plan --config configs/sim/cartesian-skr-pico.kdl --device main
 expect_refusal 'built for the STM32 only' \
     cargo fw plan --board btt-skr-pico-v1.0 --config-node 'firmware { step-output "precise-ring"; }'
-# The PIO step output's bench slice (RP2040 only): its bench image from
-# the test config and from the board (the form the bench uses for other
-# limits); refused for any other image, and on an STM32.
+# The PIO step output (RP2040 only, at most four motors): the printer
+# image from its test config, from the board and from a printer config
+# (the simulated SKR Pico with the option); its bench images (the halt's
+# self-test, the PIO1 analyser mirrors) and the full set's variations;
+# refused on a device without motors (the Eddy USB) and on an STM32.
+expect_out 'step-output "precise-pio"' \
+    cargo fw plan --test-config fw/test-configs/skr-pico-precise-pio.kdl
+bfw --board btt-skr-pico-v1.0 --config-node 'firmware { step-output "precise-pio"; }'
+expect_out 'step-output "precise-pio"' \
+    cargo fw plan --config configs/sim/cartesian-skr-pico-precise-pio.kdl --device main
 expect_out 'step-output "precise-pio"' \
     cargo fw plan --test-config fw/test-configs/skr-pico-precise-pio-bench.kdl
 bfw --board btt-skr-pico-v1.0 --set motors-only=1 --features bench-stream \
     --set steps-per-tick-limit=8 --config-node 'firmware { step-output "precise-pio"; }'
-expect_refusal 'is not built yet for a printer' \
-    cargo fw plan --board btt-skr-pico-v1.0 --config-node 'firmware { step-output "precise-pio"; }'
-# Its printer image, built for the checks only: from its test config's
-# switch, never from `--features`; and its bench image with the PIO1
-# analyser mirrors.
-expect_out 'step-output "precise-pio"' \
-    cargo fw plan --test-config fw/test-configs/skr-pico-precise-pio.kdl
-expect_refusal "a test config's switch" \
-    cargo fw plan --board btt-skr-pico-v1.0 --features precise-pio-preview \
-    --config-node 'firmware { step-output "precise-pio"; }'
 expect_out 'step-mirror "GPIO29,GPIO0/GPIO1"' \
     cargo fw plan --test-config fw/test-configs/full/skr-pico-precise-pio-bench-mirror.kdl
-expect_refusal 'is not built yet for a printer' \
-    cargo fw plan --board btt-skr-pico-v1.0 --set motors-only=1 \
-    --config-node 'firmware { step-output "precise-pio"; }'
+expect_out 'step-mirror "GPIO29,GPIO0/GPIO1"' \
+    cargo fw plan --test-config fw/test-configs/full/skr-pico-precise-pio-mirror.kdl
+expect_out 'log "off"' \
+    cargo fw plan --test-config fw/test-configs/full/skr-pico-precise-pio-log-off.kdl
+expect_out 'hardware-pwm "off"' \
+    cargo fw plan --test-config fw/test-configs/full/skr-pico-precise-pio-software-pwm.kdl
+expect_refusal 'drives no motor' \
+    cargo fw plan --board btt-eddy-usb --config-node 'firmware { step-output "precise-pio"; }'
 expect_refusal 'built for the RP2040 only' \
     cargo fw plan --board btt-skr-mini-e3-v3.0 --config-node 'firmware { step-output "precise-pio"; }'
 bfw --board sovol-zero-main

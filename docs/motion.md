@@ -464,6 +464,42 @@ player, cost model; host-tested, run by the simulator), firmware glue
 The H7's DMA playback (`step-output "precise-dma"`) is in
 [dev/06a-dma-step-output.md](dev/06a-dma-step-output.md).
 
+## Precise-pio step output (RP2040)
+
+On an RP2040 (the SKR Pico), behind `firmware { step-output
+"precise-pio"; }`; `burst` is the default. Each of the board's steppers
+(at most four) has a PIO0 state machine that plays its STEP and DIR pins from run words:
+core 1's motion tick encodes each sample handed over into a few words
+(`kiseki_fw_support::pio_run`) and writes them into the machine's FIFO
+about two ticks ahead, so each step comes at its own time within the
+sample (8 ns resolution, at most 100 ns rounding at 25 steps per sample)
+with no per-step CPU work. STEP is high 512 ns; rising edges at least
+2 us apart; DIR changes at least 1 us after the last falling edge and
+before the next rising edge. The tick costs about the same at any step
+count (about 41 us median at four moving motors); the limit is the cap,
+25 steps per tick.
+
+- **Late ticks.** A machine that runs out of words stops at its `pull`
+  with STEP low (no runt, no extra step). The next write restarts it
+  from the device clock (a slip, counted): the steps after it come late
+  by the stall, and the delay is shed at sample boundaries or at once by
+  a gap. A carried delay past 400 us raises `Late` from the motor (an
+  ordinary stop: every step handed over plays, the position stays exact).
+- **Dead-man.** No run is written whose last step would come more than
+  500 us after the tick's newest window's end, so once core 1 stops the
+  last step comes at most 800 us after the last tick's scheduled time.
+- **Stops.** Ordinary and triggered stops let the placed steps play (the
+  lead plus the current window, more with a carried delay). Lock-outs
+  and `Shutdown` faults halt the machines exactly: every handed-over
+  step is counted as played or dropped, and the position stays exact.
+  After a real force (a stalled motion tick) the output stays off until
+  reset, where `burst` resumes after a cleared `MotionStalled`.
+- **Simulator.** A `precise-pio` device runs as `burst` under
+  `kiseki-sim` (same positions and limit); its step timing is not
+  modelled.
+
+Details, faults and costs: [rp2040.md](rp2040.md) "Precise step output".
+
 ## Validation at enqueue
 
 `kiseki-motion-eval` (`prepare`, `prepared_end_state`,

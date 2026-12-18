@@ -420,16 +420,6 @@ fn every_test_config_is_its_same_as_command() {
         let p = plan_file(f, "").unwrap_or_else(|e| panic!("{name}: {e}"));
         let c = plan_file(f, "clippy").unwrap();
         assert_eq!(c.cargo_args[0], "clippy", "{name}");
-        // The precise-pio printer image's switch is a test config's only:
-        // `cargo fw` refuses it as `--features`, so that config's `same
-        // as:` line is refused, by design, while the option is closed for
-        // printer configs.
-        let t = p.test.as_ref().expect("a test config plan");
-        if t.same_as.contains("--features precise-pio-preview") {
-            let e = plan_argv(&shell_split(&t.same_as)[2..]).unwrap_err();
-            assert!(e.contains("a test config's switch"), "{name}: {e}");
-            continue;
-        }
         let q = same_as(&p);
         assert_eq!(p.options_text, q.options_text, "{name}");
         assert_eq!(p.build_hash, q.build_hash, "{name}");

@@ -1728,11 +1728,11 @@ fn precise_ring_is_a_g0_and_h7_option() {
     );
 }
 
-/// `step-output "precise-pio"` exists only as its bench slice: an image
-/// with it is refused (it is not built for a printer yet) unless it is the
-/// bench image (`bench-stream`, `motors-only`).
+/// `step-output "precise-pio"` on the SKR Pico: planned for a printer's
+/// image as for a bench image; refused on a device without motors (the
+/// Eddy USB) and on an STM32 board.
 #[test]
-fn precise_pio_only_in_a_bench_image() {
+fn precise_pio_for_printers_and_bench_images() {
     let run = |extra: &[&str]| {
         let mut v: Vec<String> = [
             "plan",
@@ -1747,12 +1747,79 @@ fn precise_pio_only_in_a_bench_image() {
         v.extend(extra.iter().map(|s| s.to_string()));
         plan::plan(&parse(&v)?, &at())
     };
-    let e = run(&[]).unwrap_err();
-    assert!(e.contains("is not built yet for a printer"), "{e}");
-    let e = run(&["--set", "motors-only=1"]).unwrap_err();
-    assert!(e.contains("is not built yet for a printer"), "{e}");
-    let p = run(&["--set", "motors-only=1", "--features", "bench-stream"]).unwrap();
-    assert_eq!(opt(&p, OptionKey::StepOutput), Some("precise-pio"));
+    for extra in [
+        &[][..],
+        &["--set", "motors-only=1"],
+        &["--set", "motors-only=1", "--features", "bench-stream"],
+    ] {
+        let p = run(extra).unwrap();
+        assert_eq!(
+            opt(&p, OptionKey::StepOutput),
+            Some("precise-pio"),
+            "{extra:?}"
+        );
+    }
+    let refused = |board: &str| {
+        let v: Vec<String> = [
+            "plan",
+            "--board",
+            board,
+            "--config-node",
+            "firmware { step-output \"precise-pio\"; }",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        plan::plan(&parse(&v).unwrap(), &at()).unwrap_err()
+    };
+    let e = refused("btt-eddy-usb");
+    assert!(e.contains("drives no motor"), "{e}");
+    let e = refused("btt-skr-mini-e3-v3.0");
+    assert!(e.contains("built for the RP2040 only"), "{e}");
+    // A board the PIO program cannot drive is refused by the plan, as by
+    // the config check and the firmware build: an active-low STEP pin, a
+    // fifth stepper (counted on the board, used or not).
+    let real =
+        std::fs::read_to_string(repo().join("configs/boards/btt-skr-pico-v1.0.board.kdl")).unwrap();
+    let low = real.replacen("step \"GPIO11\" ", "step \"GPIO11\" active-low=#true ", 1);
+    assert_ne!(low, real);
+    let mut five: String = real
+        .lines()
+        .filter(|l| !l.starts_with("pwm-output \"FAN"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    five.push_str(
+        "\nstepper \"E1\" connector=\"E1\" {\n    step \"GPIO17\"\n    dir \"GPIO18\"\n    enable \"GPIO20\" active-low=#true\n}\n",
+    );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fwbuild-precise-pio-boards");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, text, want) in [
+        (
+            "skr-pico-al",
+            &low,
+            "board skr-pico-al has an active-low STEP pin (stepper `X`), which the PIO program \
+             does not drive",
+        ),
+        (
+            "skr-pico-5",
+            &five,
+            "board skr-pico-5 has 5 steppers, more than 4 (one PIO0 state machine each, used \
+             or not)",
+        ),
+    ] {
+        let f = dir.join(format!("{id}.board.kdl"));
+        std::fs::write(&f, text).unwrap();
+        let f = f.to_string_lossy().into_owned();
+        let e = refused(&f);
+        assert!(e.contains(want), "{id}: {e}");
+        // `burst` on the same board plans.
+        let v: Vec<String> = ["plan", "--board", f.as_str()]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        plan::plan(&parse(&v).unwrap(), &at()).unwrap_or_else(|e| panic!("{id} burst: {e}"));
+    }
 }
 
 /// ksk-pirk: an STM32F103 USB image (the build-check fixture board, no

@@ -573,17 +573,6 @@ fn plan_board(args: &Args, at: &Where) -> Result<Plan, String> {
     crate::board::plan_board_config(args, at, &board, &board_file)
 }
 
-/// The cargo feature that builds a printer's (not a bench) image with
-/// `step-output "precise-pio"` while the option is still refused for
-/// printers: set only by a test config's `features` (`--features` refuses
-/// it), so the checks (`fw/check-rp-ram.sh`, the size budget) run on that
-/// image before it is offered.
-pub const PRECISE_PIO_PREVIEW: &str = "precise-pio-preview";
-
-/// The refusal of `step-output "precise-pio"` outside a bench image (the
-/// same words as `fw/kiseki-fw-rp/build.rs`).
-pub const PRECISE_PIO_NOT_BUILT: &str = "step-output \"precise-pio\" is not built yet for a printer: only its bench measurement exists (a `bench-stream` image, `--features bench-stream --set motors-only=1`); it is not offered to printers until its hardware tests have run (docs/proposals/rp2040-pio-step-redesign.md)";
-
 /// The rest of a plan once the board and the options are settled: chip row,
 /// profile, options file, cargo command, paths. The board is resolved with
 /// the choices the options state (`link`, `bootloader`, `flash-kib`:
@@ -611,19 +600,6 @@ pub fn assemble(
              the grouping in force (its build-time table); build the bench image without groups"
                 .to_string(),
         );
-    }
-    // precise-pio is not offered to printers until its hardware tests have
-    // run: refused for any image but a `bench-stream` one, as by the
-    // firmware build script.
-    if options
-        .get(OptionKey::StepOutput)
-        .is_some_and(|v| v.trim() == "precise-pio")
-        && !args
-            .features
-            .iter()
-            .any(|f| f == "bench-stream" || f == PRECISE_PIO_PREVIEW)
-    {
-        return Err(PRECISE_PIO_NOT_BUILT.to_string());
     }
     let choices = kiseki_board::build_options::device_choices(&options)?;
     let device = board

@@ -151,6 +151,75 @@ fn precise_pio_rp2040_only() {
     assert!(e.contains("is built for the RP2040 only"), "{e}");
 }
 
+/// `step-output "precise-pio"` on a board the PIO program cannot drive:
+/// an active-low STEP pin on any of the board's steppers, or more than
+/// four steppers on the board (one PIO0 state machine per board stepper,
+/// used or not, so a fifth is refused even when no stepper of the config
+/// uses it). Refused by the config, so `ks-printer check`, `cargo fw plan`
+/// and the build agree; `burst` on the same boards is taken.
+#[test]
+fn precise_pio_refuses_a_board_it_cannot_drive() {
+    let real =
+        std::fs::read_to_string(root().join("configs/boards/btt-skr-pico-v1.0.board.kdl")).unwrap();
+    // Active-low STEP on stepper X.
+    let low = real.replacen("step \"GPIO11\" ", "step \"GPIO11\" active-low=#true ", 1);
+    assert_ne!(low, real);
+    // A fifth stepper on the fans' pins (the config's fans removed).
+    let mut five: String = real
+        .lines()
+        .filter(|l| !l.starts_with("pwm-output \"FAN"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    five.push_str(
+        "\nstepper \"E1\" connector=\"E1\" {\n    step \"GPIO17\"\n    dir \"GPIO18\"\n    enable \"GPIO20\" active-low=#true\n}\n",
+    );
+    let no_fans = "remove fan \"part\"\nremove fan \"hotend-fan\"\nremove fan \"controller\"\n";
+    for (test, board, extra, want) in [
+        (
+            "pio-active-low",
+            &low,
+            "",
+            "board btt-skr-pico-v1.0 has an active-low STEP pin (stepper `X`), which the PIO \
+             program does not drive",
+        ),
+        (
+            "pio-five",
+            &five,
+            no_fans,
+            "board btt-skr-pico-v1.0 has 5 steppers, more than 4 (one PIO0 state machine each, \
+             used or not)",
+        ),
+    ] {
+        // The changed board shadows the real one (board directories are
+        // searched in order).
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("rp2040-{test}-board"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("btt-skr-pico-v1.0.board.kdl"), board).unwrap();
+        let mut o = opts();
+        o.board_dirs.insert(0, dir);
+        for (out, fw) in [("precise-pio", true), ("burst", false)] {
+            let p = pico(
+                &format!("{test}-{out}"),
+                &format!("{extra}device \"main\" {{ firmware {{ step-output \"{out}\"; }} }}"),
+            );
+            let view = PrinterConfig::load_firmware(&p, &o).unwrap();
+            let r = derive(&view, 0);
+            if fw {
+                let e = r.unwrap_err();
+                assert!(
+                    e.contains(want) && e.contains("device `main`: `step-output \"precise-pio\"`"),
+                    "{test}: {e}"
+                );
+                let b = expected_build(&view, 0);
+                assert!(!b.derived && b.error.is_some(), "{test}: {b:?}");
+            } else {
+                assert!(r.is_ok(), "{test} with burst: {r:?}");
+            }
+        }
+    }
+}
+
 /// The options an RP2040 image cannot have: refused with the reason.
 #[test]
 fn rp2040_options_refused() {

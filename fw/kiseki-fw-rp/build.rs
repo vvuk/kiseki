@@ -43,10 +43,6 @@ const BOOT2_BYTES: u32 = 256;
 /// (user decision 2026-12-01; the Eddy USB has 2 MiB of flash).
 const SIZE_BUDGET: u32 = 512 * 1024;
 
-/// The refusal of `step-output "precise-pio"` outside a bench image (the
-/// same words as `kiseki-fwbuild`'s plan).
-const PRECISE_PIO_NOT_BUILT: &str = "step-output \"precise-pio\" is not built yet for a printer: only its bench measurement exists (a `bench-stream` image, `--features bench-stream --set motors-only=1`); it is not offered to printers until its hardware tests have run (docs/proposals/rp2040-pio-step-redesign.md)";
-
 fn fail(msg: impl AsRef<str>) -> ! {
     let msg = msg.as_ref();
     // A file diagnostic (`<file>[:l:c]: error: ...`) says "error" itself.
@@ -254,39 +250,44 @@ fn main() {
             ));
         }
     }
-    // Step output: burst, or precise-pio in a bench image (`cargo fw`
-    // and the config refuse the others for an RP2040 already; checked
-    // again so an options file written by hand cannot claim one).
+    // Step output: burst or precise-pio (`cargo fw` and the config refuse
+    // the others for an RP2040 already; checked again so an options file
+    // written by hand cannot claim one).
     println!("cargo::rustc-check-cfg=cfg(step_precise_pio)");
     let precise_pio = match opt(OptionKey::StepOutput).map(|v| v.trim().to_string()) {
         None => false,
         Some(v) if v == "burst" => false,
         Some(v) if v == "precise-pio" => true,
         Some(v) => fail(format!(
-            "step-output \"{v}\": the RP2040 image has the burst step output (and precise-pio in a bench image) only"
+            "step-output \"{v}\": the RP2040 image has the burst and precise-pio step outputs only"
         )),
     };
     if precise_pio {
-        // Not offered to printers until its hardware tests have run, so
-        // nothing but the bench image may have it
-        // (docs/proposals/rp2040-pio-step-redesign.md, section 15).
-        // A printer's image only from a test config's switch, so the
-        // checks run on it before the option is offered.
-        if !bench_stream && std::env::var_os("CARGO_FEATURE_PRECISE_PIO_PREVIEW").is_none() {
-            fail(PRECISE_PIO_NOT_BUILT);
+        // One PIO0 state machine per board stepper, used or not: at least
+        // one motor (the config refuses it on a device that drives none,
+        // as the Eddy USB), at most four steppers on the board, each STEP
+        // active high. The config refuses the same cases first
+        // (`kiseki-config` `firmware_options`); this is the backstop for an
+        // options file made by hand.
+        if board.steppers().count() == 0 {
+            fail(format!(
+                "step-output \"precise-pio\": board {} has no stepper, so the step output has nothing to drive: remove it",
+                board.id
+            ));
         }
         for (r, m) in board.steppers() {
             if m.step.active_low {
                 fail(format!(
-                    "step-output \"precise-pio\": board {} has an active-low STEP pin (stepper `{}`), which the PIO program does not drive",
+                    "step-output \"precise-pio\": board {} has an active-low STEP pin (stepper `{}`), which the PIO program does not drive; use step-output \"burst\"",
                     board.id, r.name
                 ));
             }
         }
         if board.steppers().count() > kiseki_fw_support::pio_run::MAX_MOTORS {
             fail(format!(
-                "step-output \"precise-pio\": board {} has more than {} steppers (one PIO0 state machine each)",
+                "step-output \"precise-pio\": board {} has {} steppers, more than {} (one PIO0 state machine each, used or not); use step-output \"burst\"",
                 board.id,
+                board.steppers().count(),
                 kiseki_fw_support::pio_run::MAX_MOTORS
             ));
         }

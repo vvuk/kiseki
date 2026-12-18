@@ -15,6 +15,11 @@ use kiseki_board::build_target::{ChipFamily, build_target};
 use kiseki_board::model::Bootloader;
 use kiseki_kdl::Origin;
 
+/// Board steppers a `precise-pio` image can drive: PIO0's four state
+/// machines (`kiseki_fw_support::pio_run::MAX_MOTORS` in the firmware
+/// workspace, which this crate cannot depend on).
+pub const PRECISE_PIO_MAX_STEPPERS: usize = 4;
+
 /// An origin as `file:line`.
 pub fn at(o: &Origin) -> String {
     format!("{}:{}", o.file.display(), o.line)
@@ -316,8 +321,9 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
     if let Some(Setting { value, origin }) = &fw.watchdog {
         set_fw(&mut out, OptionKey::Watchdog, on_off(*value).into(), origin);
     }
-    // An RP2040 image runs wholly from SRAM and has the burst step output
-    // only (docs/rp2040.md); the other options apply as on the STM32.
+    // An RP2040 image runs wholly from SRAM and has the burst or the
+    // precise-pio step output (docs/rp2040.md); the other options apply as
+    // on the STM32.
     if rp {
         if let Some(s) = &fw.tick_in_ram {
             return Err(format!(
@@ -450,6 +456,37 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
             s.value,
             at(&s.origin)
         ));
+    }
+    // precise-pio runs one PIO0 state machine per board stepper, indexed
+    // by the stepper's place on the board whether a config uses it or not
+    // (`kiseki-fw-rp` `pio_step`), so it takes a board of at most four
+    // steppers; its program drives STEP high for a step, so every STEP pin
+    // of the board is active high. `kiseki-fw-rp`'s build.rs refuses the
+    // same two cases with the same words (the backstop for an options file
+    // made by hand).
+    if let Some(s) = fw.step_output.as_ref().filter(|s| s.value == "precise-pio") {
+        if let Some((r, _)) = d.board.steppers().find(|(_, m)| m.step.active_low) {
+            return Err(format!(
+                "device `{}`: `step-output \"precise-pio\"` ({}): board {} has an active-low STEP \
+                 pin (stepper `{}`), which the PIO program does not drive; use `step-output \
+                 \"burst\"`",
+                d.name,
+                at(&s.origin),
+                d.board.id,
+                r.name
+            ));
+        }
+        let n = d.board.steppers().count();
+        if n > PRECISE_PIO_MAX_STEPPERS {
+            return Err(format!(
+                "device `{}`: `step-output \"precise-pio\"` ({}): board {} has {n} steppers, more \
+                 than {PRECISE_PIO_MAX_STEPPERS} (one PIO0 state machine each, used or not); use \
+                 `step-output \"burst\"`",
+                d.name,
+                at(&s.origin),
+                d.board.id
+            ));
+        }
     }
     // Motor groups (`docs/proposals/motor-groups-proposal.md` section 3,
     // user decision 7): only on a device whose step output carries them

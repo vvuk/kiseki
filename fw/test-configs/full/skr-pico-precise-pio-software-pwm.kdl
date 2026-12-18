@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// skr-pico-precise-pio.kdl with the fans on software PWM, no watchdog,
+// and the motion tick marker on GPIO29: core 1's tick with the software
+// PWM edges beside the PIO step output.
+test-build board="btt-skr-pico-v1.0" {
+    set "step-mirror" "GPIO29"
+}
+firmware { step-output "precise-pio"; hardware-pwm #false; watchdog #false; }

@@ -317,7 +317,7 @@
     step-mirror "GPIO29,GPIO0/GPIO1"
     motors-only "1"
 
-[skr-pico-precise-pio] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040,precise-pio-preview hash=0x010014404cf28812
+[skr-pico-precise-pio] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x010014405973cd26
     board "btt-skr-pico-v1.0"
     link "usb"
     step-output "precise-pio"
@@ -342,6 +342,33 @@
     step-mirror "GPIO29,GPIO0/GPIO1"
     steps-per-tick-limit "25"
     motors-only "1"
+
+[skr-pico-precise-pio-log-off] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x010014406ae24ffc
+    board "btt-skr-pico-v1.0"
+    link "usb"
+    step-output "precise-pio"
+    neopixel "board"
+    log "off"
+
+[skr-pico-precise-pio-mirror] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x01001440fc14622b
+    board "btt-skr-pico-v1.0"
+    link "usb"
+    step-output "precise-pio"
+    unused-motors "E"
+    neopixel "off"
+    log "on"
+    step-mirror "GPIO29,GPIO0/GPIO1"
+    motors-only "1"
+
+[skr-pico-precise-pio-software-pwm] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x010014403b42b656
+    board "btt-skr-pico-v1.0"
+    link "usb"
+    watchdog "off"
+    step-output "precise-pio"
+    hardware-pwm "off"
+    neopixel "off"
+    log "on"
+    step-mirror "GPIO29"
 
 [skr-pico-software-pwm] kiseki-fw-rp thumbv6m-none-eabi release features=rp2040 hash=0x0100144043345431
     board "btt-skr-pico-v1.0"

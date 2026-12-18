@@ -192,7 +192,7 @@ async fn main(_spawner: Spawner) {
     {
         board::motor_pins!(p);
         stepper::init();
-        // precise-pio (bench images): STEP and DIR move to PIO0 at their
+        // precise-pio: STEP and DIR move to PIO0 at their
         // levels; the first motion tick starts the state machines.
         #[cfg(step_precise_pio)]
         {

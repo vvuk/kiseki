@@ -1,0 +1,11 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// An options file (not a test config) for scripts/check-fw.sh full: the
+// Eddy USB (no stepper) with `step-output "precise-pio"`. The config and
+// `cargo fw plan` refuse it already (a device whose image drives no
+// motor); build.rs refuses it too, so an options file written by hand
+// cannot build a PIO step output with nothing to drive.
+board "btt-eddy-usb"
+step-output "precise-pio"

@@ -26,7 +26,7 @@ use kiseki_fw_support::step::StepTiming;
 use kiseki_fw_support::step::{self, BankIo, OverrunMonitor, StepBuffer, StepIo, StepPin};
 use kiseki_proto::{DriverInfo, DriverKind};
 
-/// `step-output "precise-pio"` (bench images only): the run-word output
+/// `step-output "precise-pio"`: the run-word output
 /// on PIO0 instead of the burst output below.
 #[cfg(step_precise_pio)]
 pub use crate::pio_step::Steps;

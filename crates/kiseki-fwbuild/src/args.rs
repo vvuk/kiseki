@@ -1001,12 +1001,6 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             );
         }
         check_feature(f, "--features")?;
-        if f == crate::plan::PRECISE_PIO_PREVIEW {
-            return Err(format!(
-                "--features {f}: a test config's switch (fw/test-configs/), not a build flag: \
-                 the precise-pio printer image is built for the checks only so far"
-            ));
-        }
         a.features.push(f.clone());
     }
     for v in &input.set {
@@ -1282,14 +1276,6 @@ mod tests {
         }
         let e = a("--features bench-stream").err().unwrap_or_default();
         assert!(!e.contains("is empty"), "{e}");
-        // The precise-pio printer image's switch: a test config's only.
-        for f in [
-            "--features precise-pio-preview",
-            "--features bench-stream,precise-pio-preview",
-        ] {
-            let e = a(f).err().unwrap_or_default();
-            assert!(e.contains("a test config's switch"), "{f}: {e}");
-        }
     }
 
     #[test]

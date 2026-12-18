@@ -1,0 +1,14 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// SKR Pico motors-only image with the PIO step output and the analyser
+// mirrors on header pins (GPIO0, GPIO1, GPIO29 only; nothing but the
+// analyser on P5 and P11 while it runs): X STEP on GPIO0 and X DIR on
+// GPIO1 copied by PIO1 state machines, the motion tick marker on GPIO29
+// by SIO; motor E left unused.
+test-build board="btt-skr-pico-v1.0" {
+    set "motors-only" 1
+    set "step-mirror" "GPIO29,GPIO0/GPIO1"
+}
+firmware { step-output "precise-pio"; unused-motors "E"; }

@@ -905,9 +905,11 @@ the forces, the fill horizon of a running stream, lost steps latched as
 a fault, the dead-man bound enforced by the encoder (part 1); the
 software queue, slips, `Late` at a carried delay, the boot check, the
 mirrors, the cost model and the bench lock-out during motion (part 2).
-The option is still refused for printer configs: it builds only in the
-bench images and in the printer-shaped test image. Opening it is the
-last step ("Before the option opens", at the end of this section).
+A printer config on an RP2040 board selects it with `firmware {
+step-output "precise-pio"; }` (at most four motors, one PIO0 state
+machine each; refused on a device without motors and on an STM32);
+`burst` stays the default. The simulator runs it `burst`-shaped until
+D3.
 
 **Exact halt** (`Encoder::unplayed`, `Steps::halt`). It replaces 6.7's
 SysTick bracket: no time enters the count, so the arm offset and a
@@ -1216,7 +1218,7 @@ time went (the gate, the horizon, the lost-step watch, the halt's
 bookkeeping) is not yet known, nor where `desyncs`' four flags come
 from.
 
-**Part 2** (the option is still refused for printer configs):
+**Part 2:**
 
 - **Queue.** A sample whose FIFO lacks room for all its words (3 for a
   common sample) waits in its motor's queue of four samples in core 1's
@@ -1422,10 +1424,13 @@ from.
   the GPIO in the detail, named by the host), the gate is `Off` before
   core 1 starts (`Gate::refuse`), and a bench image skips its self-test:
   the machines never run.
-- **The printer image for the checks**: a test config with the switch
-  `precise-pio-preview` (refused as `--features`) builds a printer image
-  with the output, so `fw/check-rp-ram.sh` and the size budget run on it
-  while the option is refused for printer configs. On the SKR Pico:
+- **The printer image**: `fw/test-configs/skr-pico-precise-pio.kdl` is
+  its most complete image (the LED chain, log on); `full/` adds the
+  mirrors, log off and software PWM. Before the opening a test-config
+  switch built it, so `fw/check-rp-ram.sh` and the size budget ran on it
+  first; the opening removed the switch (one way in: the option). Its
+  code is the same either way (function names and sizes). On the SKR
+  Pico:
   145 688 bytes of code in SRAM (burst 130 840), 252 of `.data`, 36 652 of
   `.bss`, core 0's stack 79 104 bytes (floor 16 384), core 1's bound 1 056
   of 8 192, flash about 146 500 bytes (`fw/check-rp-ram.sh` prints the
@@ -1521,10 +1526,18 @@ tests' interpreter is the start) so a simulated printer has the sub-tick
 step times, the queue, slips, `Late` at a carried delay, the exact halt
 and the dead-man, in virtual time.
 
-**Before the option opens.** The printer-shaped image's first move on
-the bare board with driver power and no motor (hwtest 463 step 6: the
-image a printer would run has never armed on silicon). Then the opening
-itself: printer configs on RP2040 boards with at most four motors on
-PIO0 accepted, a simulated printer config that selects the mode, and the
-user documentation. The analyser hwtests (453 to 456) and a power-on
-boot are open hardware tests that do not hold it up.
+**The opening.** The option is accepted for printer configs on RP2040
+boards of at most four steppers. The config refuses it on a device whose
+image drives no motor (the Eddy USB), on an STM32, and on a board with
+an active-low STEP pin or more than four steppers: the state machines
+are indexed by the board's stepper, used or not (`pio_step`'s set-up),
+so the count is of the board's steppers, not of the motors a config
+uses. `fw/kiseki-fw-rp/build.rs` refuses the same cases again, the
+backstop for an options file made by hand. It enters the build hash as
+any option: configs without it keep their hashes.
+`configs/sim/cartesian-skr-pico-precise-pio.kdl` selects it under the
+simulator (`burst`-shaped; a test pins that it loads, hashes differently
+and runs a homed move with device, mirror and targets equal). The
+printer-shaped image's first move on the bare board with driver power
+(hwtest 463 step 6), the analyser hwtests (453 to 456), a motor and a
+power-on boot remain open hardware tests.

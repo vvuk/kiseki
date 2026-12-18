@@ -276,3 +276,59 @@ fn open_thermistors_fault_the_bring_up() {
     drop(m);
     sim.stop();
 }
+
+/// The same printer with the RP2040's precise step output
+/// (`configs/sim/cartesian-skr-pico-precise-pio.kdl`): the config loads,
+/// the option enters the build hash, and the simulator runs the device
+/// burst-shaped. It does not model the PIO output's step timing: the
+/// device advertises burst's limit (25, equal to the precise output's for
+/// one to four motors), and a homed move ends with the simulated motors,
+/// the host's bit-exact mirror and the kinematic targets equal, exactly
+/// as for the burst printer. Nothing here measures when a step comes.
+#[test]
+fn precise_pio_printer_runs_burst_shaped_in_the_simulator() {
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            root().join("configs/sim/cartesian-skr-pico-precise-pio.kdl"),
+            &LoadOptions::default(),
+        )
+        .unwrap(),
+    );
+    assert_ne!(
+        cfg.expected_build(0).hash,
+        config().expected_build(0).hash,
+        "the step output enters the build hash"
+    );
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(47)),
+            start: Some([110.0, 110.0, 20.0]),
+            record_steps: true,
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    let caps = m.with_devices(|d, _| d[0].info.caps);
+    assert_eq!(caps.max_steps_per_tick, 25);
+    m.enable().unwrap();
+    let mut it = Interpreter::default();
+    let mut out = Vec::new();
+    let stats = it.run_timed(
+        &m,
+        b"G28\nG1 Z5 F600\nG1 X50 Y60 F6000\nG1 X150 Y120 F12000\nG1 X20 Y30 F9000\nM400\n"
+            .as_slice(),
+        |s| out.push(s.to_string()),
+    );
+    assert_eq!(stats.error, None, "{out:?}");
+    assert_eq!(m.motion_stats().last_fault, None);
+    let host: Vec<i64> = m.position().motors.iter().map(|x| x.usteps).collect();
+    assert_eq!(sim.motor_steps(), host);
+    let q = m.queued_pose().unwrap();
+    let want = m.motor_targets([q[0], q[1], q[2]]).unwrap();
+    assert_eq!(host[..3], want[..3]);
+    m.shutdown().unwrap();
+    drop(m);
+    sim.stop();
+}

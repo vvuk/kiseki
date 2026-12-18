@@ -2,11 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The run-word step output on PIO0 (`step-output "precise-pio"`): built
-//! into `bench-stream` images and the printer-shaped image of the checks
-//! (`fw/test-configs/skr-pico-precise-pio.kdl`); `build.rs` refuses it for
-//! a printer until its hardware tests have run
-//! (`docs/proposals/rp2040-pio-step-redesign.md`).
+//! The run-word step output on PIO0 (`step-output "precise-pio"`, at most
+//! four motors; `docs/rp2040.md` "Precise step output",
+//! `docs/proposals/rp2040-pio-step-redesign.md`).
 //!
 //! Motor `m` is PIO0 state machine `m`, all four running
 //! `kiseki_fw_support::pio_run::PROGRAM`: STEP is its side-set pin, DIR

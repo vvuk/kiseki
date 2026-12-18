@@ -68,7 +68,7 @@
 //!   machine (boot, arm, halt, forces) and the force note shared by the
 //!   two cores.
 //! * [`pio_run`] (no_std): the RP2040's run-word step output: its PIO
-//!   program, word format and encoder (bench images only so far).
+//!   program, word format and encoder.
 //! * [`polled_tx`] (no_std): sending a few bytes through a USART by
 //!   polling TXE and TC from thread mode (the F103 single-wire driver
 //!   bus), with the last byte's TC told from a stale one.

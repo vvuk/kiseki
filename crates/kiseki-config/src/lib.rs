@@ -578,8 +578,8 @@ pub struct FirmwareConfig {
     /// (precise-interrupt and precise-ring are EXPERIMENTAL:
     /// precise-interrupt STM32G0 only, precise-ring STM32G0 and STM32H7,
     /// not run on hardware; precise-dma STM32H7 only, not run on
-    /// hardware; precise-pio RP2040 only, built into bench images only
-    /// so far: `kiseki-fwbuild` refuses it elsewhere).
+    /// hardware; precise-pio RP2040 only, a board of at most four
+    /// steppers with active-high STEP pins, not run with motors).
     pub step_output: Option<Setting<String>>,
     /// `status-pin "<pin>"`: the status LED pin.
     pub status_pin: Option<Setting<String>>,

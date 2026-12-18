@@ -1,0 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// skr-pico-precise-pio.kdl with logging off: the `cfg(not(log))` paths
+// of the PIO step output build and core 1's bound holds without them.
+test-build board="btt-skr-pico-v1.0"
+neopixel "led" output="main:RGB" { count 1; }
+firmware { step-output "precise-pio"; log #false; }

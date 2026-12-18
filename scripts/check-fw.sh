@@ -187,6 +187,12 @@ if [ "$full" = 1 ] && [ ${#names[@]} -eq 0 ]; then
         env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/skr-pico-status-pin.options.kdl" DEFMT_LOG=info \
         cargo build --profile release -p kiseki-fw-rp --target thumbv6m-none-eabi \
         --features rp2040
+    # The PIO step output on a board without steppers (the Eddy USB): the
+    # config refuses it already; build.rs refuses an options file too.
+    expect_refusal 'has no stepper, so the step output has nothing to drive' \
+        env "KISEKI_FW_BUILD_OPTIONS=$TC/refusals/eddy-usb-precise-pio.options.kdl" DEFMT_LOG=info \
+        cargo build --profile release -p kiseki-fw-rp --target thumbv6m-none-eabi \
+        --features rp2040
 fi
 
 if [ ${#names[@]} -gt 0 ]; then

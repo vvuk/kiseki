@@ -3592,7 +3592,21 @@ cargo fw build --test-config fw/test-configs/full/skr-pico-log-off.kdl  # the mo
 cargo fw build --test-config fw/test-configs/full/skr-pico-mirror.kdl   # motors-only, analyser mirrors on GPIO29 (marker), GPIO0 (X STEP), GPIO1 (X DIR)
 cargo fw build --test-config fw/test-configs/full/skr-pico-software-pwm.kdl  # fans on software PWM, no watchdog, marker on GPIO29
 cargo fw build --test-config fw/test-configs/skr-pico-bench.kdl         # bench-stream on motors-only, steps-per-tick-limit 25 (the tick-bench sweep image), with clippy
+cargo fw build --test-config fw/test-configs/skr-pico-precise-pio.kdl   # step-output "precise-pio", the most complete image of it (the LED chain, log on), with clippy
+cargo fw build --test-config fw/test-configs/skr-pico-precise-pio-bench.kdl  # its bench image (the halt's self-test, `ks-device halt-test`), with clippy
+cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-bench-mirror.kdl  # its bench image with the PIO1 analyser mirrors
+cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-mirror.kdl  # precise-pio motors-only, PIO1 mirrors of X STEP (GPIO0) and X DIR (GPIO1), marker GPIO29
+cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-log-off.kdl  # precise-pio with logging off
+cargo fw build --test-config fw/test-configs/full/skr-pico-precise-pio-software-pwm.kdl  # precise-pio, fans on software PWM
 ```
+
+`step-output "precise-pio"` (`docs/rp2040.md` "Precise step output")
+replaces the burst output with one PIO0 state machine per board stepper
+(a board with more than four steppers, used or not, or with an
+active-low STEP pin, and a device without motors, are refused by the
+config check and again by the build). It enters the build hash as any option. Every RP2040
+image is checked by `fw/check-rp-ram.sh` (core 1's code and stack, and
+in a precise-pio image the exact halt's settles and hold).
 
 Sizes (`skr-pico.kdl`, log on, the LED chain): 129 016 bytes of code and
 read-only data in SRAM, 252 of `.data`, 32 836 of `.bss` with core 1's

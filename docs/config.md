@@ -63,7 +63,7 @@ device "main" board="btt-skr-mini-e3-v3.0" {
     firmware {                         // optional: the image `cargo fw` builds for this device
         watchdog #true                 // the independent watchdog (default: on in every image)
         tick-in-ram #true              // motion tick code in RAM (default: board file, then G0 on, H7 off)
-        step-output "burst"            // "burst" | "precise-interrupt" (EXPERIMENTAL, STM32G0 only) | "precise-ring" (EXPERIMENTAL, STM32G0 and STM32H7, not run on hardware) | "precise-dma" (STM32H7 only; run on the Sovol Zero's H750 only)
+        step-output "burst"            // "burst" | "precise-interrupt" (EXPERIMENTAL, STM32G0 only) | "precise-ring" (EXPERIMENTAL, STM32G0 and STM32H7, not run on hardware) | "precise-dma" (STM32H7 only; run on the Sovol Zero's H750 only) | "precise-pio" (RP2040 only, a board of at most four steppers; not run with motors)
         status-pin "PB9"               // status LED pin (optional: a board without `led` has no status LED; or to free SWD)
         spare-pins "IO.1" "EXP1.3"     // header pins as host toggle pins 0, 1, ...
         unused-motors "MOTOR7"         // steppers kept inert (besides those no stepper uses, always inert)
@@ -754,11 +754,12 @@ until reflashed). On an RP2040 a bootloader offset is refused.
 **An RP2040 device** derives its options as an STM32 one does (the
 `neopixel` option included, so a device without one has `neopixel
 "off"` in its hash). Its firmware node takes `watchdog`, `log`,
-`step-output "burst"`, `unused-motors` and `hardware-pwm`; `tick-in-ram`
-is refused (the image always runs from SRAM), and so are the precise
-step outputs, `spare-pins` and `status-pin` (not built for an RP2040 yet). `cargo fw build` builds no
-image yet for an RP2040 board with motors, heaters, fans, inputs or an
-LED chain, nor one with `stepper-mirror`:
+`step-output "burst"` or `"precise-pio"` (the PIO step output: refused
+for a board with more than four steppers or an active-low STEP pin,
+[rp2040.md](rp2040.md) "Precise step output"),
+`unused-motors` and `hardware-pwm`; `tick-in-ram` is refused (the image
+always runs from SRAM), and so are the STM32's precise step outputs,
+`spare-pins` and `status-pin` (not built for an RP2040 yet):
 [rp2040.md](rp2040.md).
 
 **Options from the steppers** (in the build hash: a change of used motors
