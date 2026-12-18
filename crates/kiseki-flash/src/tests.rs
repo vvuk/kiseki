@@ -368,6 +368,56 @@ fn method_table() {
 }
 
 #[test]
+fn gd32_probe_chip_and_bootloader_reset_catch() {
+    let mut t = target("a");
+    t.chip = "GD32F425RE".into();
+    t.link = LinkClass::Usb;
+    let run = |t: &Target| {
+        plan(
+            t.clone(),
+            Request {
+                run: true,
+                probe: Some("1366:0101".into()),
+                ..probe_req()
+            },
+        )
+        .unwrap()
+        .describe()
+    };
+    let d = run(&t);
+    assert!(d.contains("--chip STM32F407VE"), "{d}");
+    assert!(!d.contains("GD32F425RE --probe"), "{d}");
+    assert!(d.contains("--no-catch-reset"), "{d}");
+    t.bootloader = "none".into();
+    assert!(!run(&t).contains("--no-catch-reset"));
+}
+
+#[test]
+fn gd32_other_flash_sizes_and_sd_card_loader() {
+    let mut t = target("a");
+    t.chip = "GD32F425RG".into();
+    let e = plan(t.clone(), probe_req()).unwrap_err();
+    let m = e.message.to_string();
+    assert!(m.contains("no probe-rs target is known"), "{m}");
+    // the Katapult-only flag
+    t.chip = "STM32G0B1RE".into();
+    t.bootloader = "sd-card".into();
+    assert!(!t.behind_bootloader());
+    t.bootloader = "katapult".into();
+    assert!(t.behind_bootloader());
+}
+
+#[test]
+fn probe_flash_on_uart_says_why() {
+    let mut t = target("a");
+    t.link = LinkClass::Uart;
+    let e = plan(t, probe_req()).unwrap_err();
+    let m = e.message.to_string();
+    assert!(m.contains("UART link is not built yet"), "{m}");
+    assert!(m.contains("debug-run --dead-board"), "{m}");
+}
+
+#[test]
 fn plan_refusals_and_finding() {
     let mut t = target("a");
     t.link = LinkClass::Can;
@@ -1721,7 +1771,7 @@ fn run_shares_the_probe_preflight_then_runs_instead_of_download() {
             )
             && i("run probe-rs download")
                 < i(
-                    "run probe-rs run --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive --preverify /fw/kiseki-fw-stm32"
+                    "run probe-rs run --chip STM32G0B1RE --probe 1366:0101:000801 --non-interactive --no-catch-reset --preverify /fw/kiseki-fw-stm32"
                 ),
         "{log:?}"
     );

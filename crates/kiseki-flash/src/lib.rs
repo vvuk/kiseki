@@ -217,6 +217,20 @@ pub struct Target {
     pub prebuilt: bool,
 }
 
+impl Target {
+    /// The chip name every probe-rs call names (`build_target::probe_rs_chip`).
+    pub fn probe_chip(&self) -> String {
+        kiseki_board::build_target::probe_rs_chip(&self.chip).unwrap_or_else(|| self.chip.clone())
+    }
+
+    /// `probe-rs run` is told not to halt at the reset vector: the board
+    /// has Katapult, which hands over to the application with a second
+    /// reset. (The cost: early defmt lines may be lost.)
+    pub fn behind_bootloader(&self) -> bool {
+        self.bootloader == "katapult"
+    }
+}
+
 /// What the user asked for (the flags of the flash step).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
@@ -609,12 +623,12 @@ impl FlashPlan {
     /// The `probe-rs download` command through the probe `probe` (the full
     /// selector of the one chosen from `list`).
     pub fn download_command(&self, probe: &str) -> ExtCommand {
-        probe::download_command(&self.target.chip, probe, &self.target.elf)
+        probe::download_command(&self.target.probe_chip(), probe, &self.target.elf)
     }
 
     /// The `probe-rs reset` command through `probe`.
     pub fn reset_command(&self, probe: &str) -> ExtCommand {
-        probe::reset_command(&self.target.chip, probe)
+        probe::reset_command(&self.target.probe_chip(), probe)
     }
 
     /// The address of the chip's unique ID for the identity check, if the
@@ -766,7 +780,7 @@ impl FlashPlan {
                 .map(|p| format!(", the one matching {p}"))
                 .unwrap_or_default(),
             self.list_command().render(),
-            t.chip
+            t.probe_chip()
         ));
         match self.uid_address() {
             _ if probe_only => line(
@@ -774,7 +788,7 @@ impl FlashPlan {
             ),
             Some(a) => line(format!(
                 "  identity      {}: the UID through the probe must equal the one the board reported; a mismatch refuses",
-                probe::read_uid_command(&t.chip, &sel, a).render()
+                probe::read_uid_command(&t.probe_chip(), &sel, a).render()
             )),
             None => line(format!(
                 "  identity      {} has no memory-mapped UID: not checked; a confirmation naming probe and chip is required",
@@ -794,7 +808,7 @@ impl FlashPlan {
         if self.request.run {
             line(format!(
                 "  run           {} (reads the image back, no second write; resets; the defmt log until stopped)",
-                probe::run_command(&t.chip, &sel, &t.elf).render()
+                probe::run_command(&t.probe_chip(), &sel, &t.elf, t.behind_bootloader()).render()
             ));
             line("  interrupt     during the write as `flash`'s: the first Ctrl-C is held until the write ends, then nothing more is done (the board is NOT reset); a second stops the write".into());
             line("                during the run: Ctrl-C is passed on to probe-rs as SIGINT and ends the run normally (exit 0); a second stops it at once".into());
@@ -1002,6 +1016,18 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
         method_why = "`debug-run`: through a debug probe".into();
     }
     if method == Method::ProbeRs
+        && kiseki_board::build_target::probe_rs_chip(&target.chip).is_none()
+    {
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{}: no probe-rs target is known for the {} (only the 512 KiB GD32F425 parts are driven as the STM32F407VE)",
+                target.device.as_deref().unwrap_or(&target.board),
+                target.chip
+            ))
+            .help("flash it with Katapult, or by hand (fw/README.md)"),
+        ));
+    }
+    if method == Method::ProbeRs
         && let Some(e) = beyond_probe_rs_map(&target, request.run)
     {
         return Err(Failure::refused(e));
@@ -1129,7 +1155,13 @@ pub fn plan(target: Target, request: Request) -> Result<FlashPlan, Failure> {
                     _ => "UART",
                 }
             ))
-            .help("flash it by probe with the board on USB, or by hand (fw/README.md)"),
+            .help(if method == Method::ProbeRs {
+                "`flash` by probe has no come-back check over this link yet: \
+                 `debug-run --dead-board` writes and runs it through the probe, \
+                 or flash with Katapult (fw/README.md)"
+            } else {
+                "flash it by probe with the board on USB, or by hand (fw/README.md)"
+            }),
         ));
     }
     let finding = match (&request.port, &target.config_path, &target.id) {

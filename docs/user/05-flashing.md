@@ -440,7 +440,11 @@ flags: `--probe`, `--port`, `--force-release`, `--accept-unknown-state`,
 prints the firmware's log until you stop it with Ctrl-C; the board keeps
 running the new image. A Ctrl-C during the write is held until the write
 ends, and the board is then not reset. `debug-run` makes no come-back
-check; `flash` does.
+check; `flash` does. On a board with Katapult it passes
+`--no-catch-reset` to `probe-rs run`, because Katapult hands over to the
+application with a second reset that a reset catch would halt at. The
+first log lines, written before probe-rs finds the log buffer, may then
+be missing. Boards with the SD-card loader are run without the flag.
 
 **A board the tool cannot reach on its link.** An image built in board
 mode or from a test config has no device id, so the tool cannot find the
@@ -461,6 +465,11 @@ the axes.
 * A probe session that was killed can leave the chip halted: the LED is
   dark and the board does not appear on USB. Run
   `probe-rs write b32 0xE000EDFC 0`, or power-cycle the board.
+* The Sovol SV06 ACE main board's GD32F425 is not in probe-rs's chip list:
+  the tool names the 512 KiB parts to probe-rs as the STM32F407VE, which has
+  the same core and flash layout (other flash sizes are refused). A probe flash of that board is refused, because
+  its link is UART and `flash` has no come-back check over it;
+  `debug-run --dead-board` writes and runs it through the probe.
 * `debug-run` and a probe flash are refused on the Sovol Zero main board;
   see [Choosing a method](#choosing-a-method).
 

@@ -344,6 +344,21 @@ pub fn build_target(chip: &str) -> Option<&'static BuildTarget> {
         .find(|t| t.chip.eq_ignore_ascii_case(chip))
 }
 
+/// The chip name probe-rs knows the part by, `None` where it knows none.
+/// The GigaDevice GD32F425 has no probe-rs target; its 512 KiB parts (`E`
+/// as the flash letter: GD32F425RE, VE, ZE) are an STM32F407 clone and are
+/// driven as the STM32F407VE, which reads, writes flash and runs RTT on
+/// them. The 1 MiB and 3 MiB parts (`G`, `K`) have no known target. Any
+/// other chip is its own probe-rs name.
+pub fn probe_rs_chip(chip: &str) -> Option<String> {
+    let c = chip.to_ascii_uppercase();
+    match c.strip_prefix("GD32F425") {
+        Some(rest) if rest.ends_with('E') && rest.len() == 2 => Some("STM32F407VE".into()),
+        Some(_) => None,
+        None => Some(chip.into()),
+    }
+}
+
 /// The chip features of one firmware crate, in table order.
 pub fn chip_features(crate_name: &str) -> impl Iterator<Item = &'static str> + '_ {
     BUILD_TARGETS
@@ -360,4 +375,18 @@ pub fn chip_features(crate_name: &str) -> impl Iterator<Item = &'static str> + '
 pub fn feature_fits(feature: &str, chip: &str) -> bool {
     let (feature, chip) = (feature.to_ascii_lowercase(), chip.to_ascii_lowercase());
     feature == chip || (feature == "stm32g0b1re" && chip.starts_with("stm32g0b1"))
+}
+
+#[cfg(test)]
+mod probe_rs_chip_tests {
+    use super::probe_rs_chip;
+
+    #[test]
+    fn gd32_is_driven_as_the_stm32f407() {
+        assert_eq!(probe_rs_chip("GD32F425RE").as_deref(), Some("STM32F407VE"));
+        assert_eq!(probe_rs_chip("gd32f425ve").as_deref(), Some("STM32F407VE"));
+        assert_eq!(probe_rs_chip("GD32F425RG"), None);
+        assert_eq!(probe_rs_chip("GD32F425VK"), None);
+        assert_eq!(probe_rs_chip("STM32G0B1RE").as_deref(), Some("STM32G0B1RE"));
+    }
 }

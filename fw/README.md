@@ -3622,8 +3622,11 @@ available). Power the board (USB or 12/24 V). Then:
 cargo fw debug-run --board btt-skr-mini-e3-v3.0 --port /dev/ttyACM0           # or --dead-board
 # runs, after the pre-flight checks:
 probe-rs download --chip STM32G0B1RE --probe <probe> --non-interactive --verify fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
-probe-rs run --chip STM32G0B1RE --probe <probe> --non-interactive --preverify fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
+probe-rs run --chip STM32G0B1RE --probe <probe> --non-interactive --no-catch-reset --preverify fw/target/thumbv6m-none-eabi/release/kiseki-fw-stm32
 ```
+
+`--no-catch-reset` is passed because Katapult hands over with a second
+reset; the first defmt lines may be lost.
 
 This writes only the sectors from `0x0800_2000` up, so the bootloader at
 `0x0800_0000` (Katapult, the board file's assumption since 2026-11-27, or
@@ -4121,7 +4124,13 @@ The SV06 ACE main board's image builds from its printer config
 (`fw/test-configs/sv06-ace-main.kdl`: the UART link and the four driver
 lines; 110 552 bytes of flash, 52 604 of statics, not run on hardware).
 `fw/test-configs/gd32f425-usb.kdl` builds the GD32F425 code on a
-build-check board with a USB link (never flash it). The Octopus F4
+build-check board with a USB link (never flash it). A debug probe
+(`--flash-method probe-rs`, `debug-run`) is given the chip name
+`STM32F407VE` for the GD32F425, which probe-rs has no target for
+(`kiseki_board::build_target::probe_rs_chip`); `debug-run` adds
+`--no-catch-reset` to `probe-rs run` on any board with a bootloader. `flash`
+by probe on the SV06's UART link is refused (no come-back check over it);
+`debug-run --dead-board` writes and runs it. The Octopus F4
 variants build with `link "usb"` (`fw/test-configs/octopus-f446.kdl`, the
 F407 and F429 and an F446 with two TMC2209 modules on lines in `full/`).
 

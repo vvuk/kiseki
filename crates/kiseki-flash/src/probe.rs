@@ -47,9 +47,14 @@ pub fn download_command(chip: &str, probe: &str, elf: &Path) -> ExtCommand {
 /// `probe-rs run --chip C --probe P --non-interactive --preverify ELF`
 /// (`debug-run`, after [`download_command`] wrote the image): read it back
 /// (no second write when it matches), reset and stream the defmt log until
-/// stopped.
-pub fn run_command(chip: &str, probe: &str, elf: &Path) -> ExtCommand {
+/// stopped. `no_catch_reset`: a board behind a bootloader hands over to the
+/// application with a second reset, which probe-rs's reset vector catch
+/// would halt at; `--no-catch-reset` lets it through.
+pub fn run_command(chip: &str, probe: &str, elf: &Path, no_catch_reset: bool) -> ExtCommand {
     let mut args = target_args("run", chip, probe);
+    if no_catch_reset {
+        args.push("--no-catch-reset".into());
+    }
     // after `download --verify` wrote it: read back, no second write
     args.push("--preverify".into());
     args.push(elf.display().to_string());
@@ -197,6 +202,19 @@ mod tests {
         assert!(!matches("1366:0101:1", &p[0]));
         assert!(!matches("0483:3748", &p[0]));
         assert!(parse_list("No debug probes were found.\n").is_empty());
+    }
+
+    #[test]
+    fn run_command_catch_reset_flag() {
+        let elf = Path::new("/x/fw.elf");
+        assert_eq!(
+            run_command("STM32F407VE", "1366:0101:12", elf, false).render(),
+            "probe-rs run --chip STM32F407VE --probe 1366:0101:12 --non-interactive --preverify /x/fw.elf"
+        );
+        assert_eq!(
+            run_command("STM32F407VE", "1366:0101:12", elf, true).render(),
+            "probe-rs run --chip STM32F407VE --probe 1366:0101:12 --non-interactive --no-catch-reset --preverify /x/fw.elf"
+        );
     }
 
     #[test]

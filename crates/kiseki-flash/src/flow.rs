@@ -815,7 +815,7 @@ fn probe_rest(
     let l = format!(
         "Debug probe: {} ({})",
         kiseki_term::bold(&entry.line),
-        t.chip
+        t.probe_chip()
     );
     env.line(&l);
     match &identity {
@@ -887,7 +887,7 @@ fn probe_rest(
             ))
         })?;
     let dl = match &copy {
-        Some(c) => probe::download_command(&p.target.chip, &sel, c.path()),
+        Some(c) => probe::download_command(&p.target.probe_chip(), &sel, c.path()),
         None => p.download_command(&sel),
     };
     env.gap();
@@ -936,7 +936,12 @@ fn probe_rest(
         // start until the user stops it (env passes the interrupt on as
         // SIGINT). No come-back check.
         let elf = copy.as_ref().map_or(p.target.elf.as_path(), |c| c.path());
-        let run = probe::run_command(&p.target.chip, &sel, elf);
+        let run = probe::run_command(
+            &p.target.probe_chip(),
+            &sel,
+            elf,
+            p.target.behind_bootloader(),
+        );
         env.line(&format!("running: {}", run.render()));
         let r = env.run(&run, crate::RUN_TIMEOUT);
         drop(copy);
@@ -1277,7 +1282,7 @@ fn read_probe_uid(
     sel: &str,
     addr: u32,
 ) -> Result<[u8; 12], String> {
-    let rd = probe::read_uid_command(&p.target.chip, sel, addr);
+    let rd = probe::read_uid_command(&p.target.probe_chip(), sel, addr);
     env.line(&format!("running: {}", rd.render()));
     match env.capture(&rd, p.timeouts.short_tool) {
         Ok((Some(0), out)) => probe::parse_uid_words(&out)

@@ -341,6 +341,13 @@ expect_out 'method        katapult over UART (bootloader katapult, UART link)' \
 expect_out 'port          /dev/ttyAMA0 at 1000000 baud' \
     cargo fw flash --board sovol-sv06-ace-main --config-node 'link "uart" path="/dev/ttyAMA0" baud=1000000 id="sv06-main"' \
     --port /dev/ttyAMA0 --dry-run
+# The GD32F425 is named to probe-rs as the STM32F407VE; behind Katapult the
+# run does not catch the reset (K-1080); a probe flash over UART is refused.
+expect_out '--chip STM32F407VE --probe 1366:0101:12 --non-interactive --no-catch-reset' \
+    cargo fw debug-run --config configs/printers/sovol-sv06-ace.kdl --device main --dead-board \
+    --probe 1366:0101:12 --dry-run
+expect_refusal 'debug-run --dead-board' \
+    cargo fw flash --config configs/printers/sovol-sv06-ace.kdl --device main --flash-method probe-rs --dry-run
 # The H750's image lies past the flash probe-rs knows for the part (K-646).
 expect_refusal 'outside the flash map probe-rs has' \
     cargo fw flash --config configs/printers/sovol-zero.kdl --device main --flash-method probe-rs --dry-run
