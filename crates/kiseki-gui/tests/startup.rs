@@ -282,6 +282,10 @@ const CASES: &[(&str, &str)] = &[
     ),
     ("estop", "estop #true"),
     (
+        "display.channel-order",
+        "display {\n channel-order \"gbr\"\n}",
+    ),
+    (
         "all",
         "format-version 1\ndisplay {\n device \"/dev/fb3\"\n backlight \"/nope\"\n \
          brightness 1\n dim after-s=0 to=0\n off after-s=0 while-printing=#true\n}\n\
@@ -316,14 +320,14 @@ cases! {
     starts_50: 50; starts_51: 51; starts_52: 52; starts_53: 53; starts_54: 54;
     starts_55: 55; starts_56: 56; starts_57: 57; starts_58: 58; starts_59: 59;
     starts_60: 60; starts_61: 61; starts_62: 62; starts_63: 63; starts_64: 64;
-    starts_65: 65; starts_66: 66; starts_67: 67; starts_68: 68;
+    starts_65: 65; starts_66: 66; starts_67: 67; starts_68: 68; starts_69: 69;
 }
 
 /// The cases name every key and property the file knows, and each has
 /// its test.
 #[test]
 fn the_cases_name_every_key() {
-    assert_eq!(CASES.len(), 69, "a case without its test (cases! above)");
+    assert_eq!(CASES.len(), 70, "a case without its test (cases! above)");
     let named = |k: &str| CASES.iter().any(|(c, _)| *c == k);
     let mut missing = Vec::new();
     let groups: [(&str, &[&str]); 10] = [

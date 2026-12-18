@@ -30,6 +30,41 @@ impl PixelFormat {
     }
 }
 
+/// The order of the colour channels a panel is wired for. Nothing in
+/// sysfs tells a panel wired BGR from an RGB one, so it is a setting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChannelOrder {
+    /// As the pixel format says.
+    #[default]
+    Rgb,
+    /// Red and blue swapped.
+    Bgr,
+}
+
+impl ChannelOrder {
+    /// The words of the settings file and `--fb-order`.
+    pub const WORDS: [(&'static str, ChannelOrder); 2] =
+        [("rgb", ChannelOrder::Rgb), ("bgr", ChannelOrder::Bgr)];
+
+    /// The word.
+    pub fn word(self) -> &'static str {
+        match self {
+            ChannelOrder::Rgb => "rgb",
+            ChannelOrder::Bgr => "bgr",
+        }
+    }
+}
+
+/// An RGB565 value with red and blue swapped.
+fn swap565(v: u16) -> u16 {
+    (v & 0x07e0) | (v >> 11) | (v << 11)
+}
+
+/// An XRGB8888 value with red and blue swapped.
+fn swap8888(v: u32) -> u32 {
+    (v & 0xff00_ff00) | ((v >> 16) & 0xff) | ((v & 0xff) << 16)
+}
+
 /// An XRGB8888 pixel (`0x00RRGGBB`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(transparent)]
@@ -169,19 +204,23 @@ impl Frame {
     }
 
     /// The bytes of `w` pixels of row `y` from `x`, in the display's own
-    /// little-endian layout, appended to `out`.
-    pub fn row_bytes(&self, x: u32, y: u32, w: u32, out: &mut Vec<u8>) {
+    /// little-endian layout with the channels in `order`, appended to
+    /// `out`.
+    pub fn row_bytes(&self, x: u32, y: u32, w: u32, order: ChannelOrder, out: &mut Vec<u8>) {
+        let bgr = order == ChannelOrder::Bgr;
         let start = y as usize * self.width as usize + x as usize;
         let end = start + w as usize;
         match &self.pixels {
             Pixels::Rgb565(p) => {
                 for px in &p[start..end] {
-                    out.extend_from_slice(&px.0.to_le_bytes());
+                    let v = if bgr { swap565(px.0) } else { px.0 };
+                    out.extend_from_slice(&v.to_le_bytes());
                 }
             }
             Pixels::Xrgb8888(p) => {
                 for px in &p[start..end] {
-                    out.extend_from_slice(&px.0.to_le_bytes());
+                    let v = if bgr { swap8888(px.0) } else { px.0 };
+                    out.extend_from_slice(&v.to_le_bytes());
                 }
             }
         }
@@ -257,14 +296,40 @@ mod tests {
             p[1] = Xrgb8888(0x00112233);
         }
         let mut out = Vec::new();
-        f.row_bytes(1, 0, 1, &mut out);
+        f.row_bytes(1, 0, 1, ChannelOrder::Rgb, &mut out);
         assert_eq!(out, vec![0x33, 0x22, 0x11, 0x00]);
         let mut g = Frame::new(1, 1, PixelFormat::Rgb565);
         if let Pixels::Rgb565(p) = &mut g.pixels {
             p[0] = Rgb565Pixel(0xf800);
         }
         out.clear();
-        g.row_bytes(0, 0, 1, &mut out);
+        g.row_bytes(0, 0, 1, ChannelOrder::Rgb, &mut out);
         assert_eq!(out, vec![0x00, 0xf8]);
+    }
+
+    /// BGR swaps red and blue and leaves green (and X) alone.
+    #[test]
+    fn bgr_swaps_red_and_blue() {
+        let mut f = Frame::new(1, 1, PixelFormat::Xrgb8888);
+        if let Pixels::Xrgb8888(p) = &mut f.pixels {
+            p[0] = Xrgb8888(0x44112233);
+        }
+        let mut out = Vec::new();
+        f.row_bytes(0, 0, 1, ChannelOrder::Bgr, &mut out);
+        assert_eq!(out, vec![0x11, 0x22, 0x33, 0x44]);
+        let mut g = Frame::new(1, 1, PixelFormat::Rgb565);
+        for (v, want) in [
+            (0xf800, 0x001f),
+            (0x001f, 0xf800),
+            (0x07e0, 0x07e0),
+            (0x1234, 0xa222),
+        ] {
+            if let Pixels::Rgb565(p) = &mut g.pixels {
+                p[0] = Rgb565Pixel(v);
+            }
+            out.clear();
+            g.row_bytes(0, 0, 1, ChannelOrder::Bgr, &mut out);
+            assert_eq!(out, u16::to_le_bytes(want), "{v:#06x}");
+        }
     }
 }

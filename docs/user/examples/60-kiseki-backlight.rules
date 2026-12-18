@@ -1,0 +1,8 @@
+# Lets the `video` group dim and turn off a backlight, for ks-gui run by a
+# user in that group (ks-gui.service gives it). Many systems let only root
+# write /sys/class/backlight/*/brightness, and ks-gui then does not dim.
+# Install, as root:
+#   cp 60-kiseki-backlight.rules /etc/udev/rules.d/
+#   udevadm control --reload
+#   udevadm trigger --subsystem-match=backlight --action=change
+ACTION=="add|change", SUBSYSTEM=="backlight", RUN+="/bin/chgrp video /sys%p/brightness /sys%p/bl_power", RUN+="/bin/chmod g+w /sys%p/brightness /sys%p/bl_power"

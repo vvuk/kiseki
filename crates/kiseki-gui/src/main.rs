@@ -8,7 +8,8 @@
 //! ks-gui [--socket SOCK] [--fb DEVICE] [--touch DEVICE|auto|none]
 //!        [--touch-swap-xy] [--touch-invert-x] [--touch-invert-y]
 //!        [--backlight DIR|auto|none] [--theme graphite|paper]
-//!        [--rotate 0|90|180|270] [--performance full|normal|lite|auto]
+//!        [--fb-order rgb|bgr] [--rotate 0|90|180|270]
+//!        [--performance full|normal|lite|auto]
 //!        [--settings FILE] [--check-settings [--size WxH]]
 //! ks-gui --preview ADDR [--size WxH] [--format rgb565|xrgb8888] ...
 //! ks-gui --fixture FILE ...
@@ -39,7 +40,7 @@ use std::sync::Arc;
 use clap::Parser;
 use kiseki_gui::backend::Backend;
 use kiseki_gui::backlight;
-use kiseki_gui::frame::PixelFormat;
+use kiseki_gui::frame::{ChannelOrder, PixelFormat};
 use kiseki_gui::msg::{Link, SessionUi, UiMsg};
 use kiseki_gui::palette::Theme;
 use kiseki_gui::platform::TouchIn;
@@ -67,6 +68,12 @@ struct Args {
     /// /dev/fb0).
     #[arg(long, value_name = "DEVICE", conflicts_with = "preview")]
     fb: Option<PathBuf>,
+    /// The colour order the panel is wired for: `rgb`, or `bgr` for one
+    /// that shows red as blue (default: the settings file's, else rgb).
+    /// In the preview, `bgr` shows the swapped picture the framebuffer
+    /// would be sent.
+    #[arg(long, value_name = "ORDER", value_parser = parse_order)]
+    fb_order: Option<ChannelOrder>,
     /// The touch screen: an input event device, `auto` (a device that
     /// says it is a touch screen, else one that is no touchpad; looked
     /// for again while there is none) or `none` (default: the settings
@@ -133,6 +140,7 @@ impl Args {
     fn flags(&self) -> st::Flags {
         st::Flags {
             fb: self.fb.clone(),
+            fb_order: self.fb_order,
             backlight: self.backlight.clone(),
             touch: self.touch.clone(),
             swap_xy: self.touch_swap_xy,
@@ -169,6 +177,14 @@ fn parse_rotate(s: &str) -> Result<kiseki_gui::rotate::Rotation, String> {
         .ok()
         .and_then(kiseki_gui::rotate::Rotation::of_degrees)
         .ok_or_else(|| format!("{s:?}: one of 0, 90, 180, 270"))
+}
+
+fn parse_order(s: &str) -> Result<ChannelOrder, String> {
+    ChannelOrder::WORDS
+        .iter()
+        .find(|(w, _)| *w == s)
+        .map(|(_, o)| *o)
+        .ok_or_else(|| format!("{s:?}: one of rgb, bgr"))
 }
 
 fn parse_level(s: &str) -> Result<kiseki_gui::perf::Level, String> {
@@ -235,7 +251,7 @@ fn main() -> std::process::ExitCode {
         for (k, v, from) in set.table() {
             let _ = writeln!(
                 out,
-                "{k:<19} {:<40} {}",
+                "{k:<21} {:<40} {}",
                 kiseki_api::text::escape_controls(&v),
                 from.word()
             );
@@ -257,7 +273,7 @@ fn main() -> std::process::ExitCode {
                 let (tw, th) = set.display.rotate.turn_size((w, h));
                 let _ = writeln!(
                     out,
-                    "{:<19} {:<40} {from}",
+                    "{:<21} {:<40} {from}",
                     "display size",
                     format!(
                         "{w}x{h}, drawn {tw}x{th} ({})",
@@ -269,7 +285,7 @@ fn main() -> std::process::ExitCode {
             None => {
                 let _ = writeln!(
                     out,
-                    "{:<19} {:<40} not known (give --size WxH to check the layout)",
+                    "{:<21} {:<40} not known (give --size WxH to check the layout)",
                     "display size", "-"
                 );
                 vec![]
@@ -306,6 +322,7 @@ fn main() -> std::process::ExitCode {
             )));
         }
     };
+    let order = set.display.channel_order;
     let clock = kiseki_time::Clock::real();
     let mut problems = problems;
     let (backend, server): (Box<dyn Backend>, _) = match &args.preview {
@@ -315,10 +332,14 @@ fn main() -> std::process::ExitCode {
                 FormatArg::Xrgb8888 => PixelFormat::Xrgb8888,
             };
             let (b, s) = preview::Preview::new(preview_size.0, preview_size.1, format);
-            (Box::new(b), Some(s))
+            (Box::new(b.with_order(order)), Some(s))
         }
         None => {
-            match start::framebuffer(&set, |p| fbdev::Fbdev::open(p).map_err(|e| e.to_string())) {
+            match start::framebuffer(&set, |p| {
+                fbdev::Fbdev::open(p)
+                    .map(|f| f.with_order(order))
+                    .map_err(|e| e.to_string())
+            }) {
                 Ok((b, dev, problem)) => {
                     if let Some(p) = problem {
                         say(Message::warning(format!("settings: {p}")));

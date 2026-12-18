@@ -17,7 +17,8 @@
 //!
 //! sysfs gives no channel order: 16 bits per pixel is taken as RGB565
 //! and 32 as XRGB8888, the kernel's usual layouts; other depths are
-//! refused.
+//! refused. A panel wired BGR is told by the setting
+//! ([`Fbdev::with_order`]), which swaps red and blue in what is written.
 #![forbid(unsafe_code)]
 
 use std::fs::{File, OpenOptions};
@@ -26,7 +27,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use crate::backend::Backend;
-use crate::frame::{Frame, PixelFormat, Rect};
+use crate::frame::{ChannelOrder, Frame, PixelFormat, Rect};
 
 /// What sysfs says about a framebuffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +174,7 @@ pub fn sysfs_dir(device: &Path) -> io::Result<PathBuf> {
 pub struct Fbdev {
     file: File,
     info: FbInfo,
+    order: ChannelOrder,
     buf: Vec<u8>,
 }
 
@@ -192,8 +194,16 @@ impl Fbdev {
         Ok(Fbdev {
             file,
             info,
+            order: ChannelOrder::Rgb,
             buf: Vec::new(),
         })
+    }
+
+    /// Write with the channels in `order` (RGB unless said).
+    #[must_use]
+    pub fn with_order(mut self, order: ChannelOrder) -> Fbdev {
+        self.order = order;
+        self
     }
 
     /// What sysfs said.
@@ -220,14 +230,14 @@ impl Backend for Fbdev {
             if packed && r.x == 0 && r.w == frame.width() {
                 self.buf.clear();
                 for y in r.y..r.y + r.h {
-                    frame.row_bytes(0, y, r.w, &mut self.buf);
+                    frame.row_bytes(0, y, r.w, self.order, &mut self.buf);
                 }
                 self.file.write_all_at(&self.buf, r.y as u64 * stride)?;
                 continue;
             }
             for y in r.y..r.y + r.h {
                 self.buf.clear();
-                frame.row_bytes(r.x, y, r.w, &mut self.buf);
+                frame.row_bytes(r.x, y, r.w, self.order, &mut self.buf);
                 self.file
                     .write_all_at(&self.buf, y as u64 * stride + r.x as u64 * bpp)?;
             }
@@ -522,6 +532,46 @@ mod tests {
         let dev = std::fs::read(f.dev()).unwrap();
         let want: Vec<u8> = (1..=256u16).flat_map(|v| v.to_le_bytes()).collect();
         assert_eq!(dev, want);
+    }
+
+    /// The channel order reaches the device, row by row and whole rows.
+    #[test]
+    fn bgr_reaches_the_device() {
+        let f = Fake::new(
+            "bgr",
+            &[
+                ("virtual_size", "16,16"),
+                ("bits_per_pixel", "16"),
+                ("stride", "32"),
+            ],
+            512,
+        );
+        let mut fb = Fbdev::open_with(&f.dev(), &f.sys())
+            .unwrap()
+            .with_order(ChannelOrder::Bgr);
+        let mut fr = Frame::new(16, 16, PixelFormat::Rgb565);
+        if let Pixels::Rgb565(p) = frame_pixels(&mut fr) {
+            p.iter_mut().for_each(|px| px.0 = 0xf800);
+        }
+        for r in [
+            Rect {
+                x: 0,
+                y: 0,
+                w: 16,
+                h: 8,
+            },
+            Rect {
+                x: 0,
+                y: 8,
+                w: 15,
+                h: 8,
+            },
+        ] {
+            fb.present(&fr, &[r]).unwrap();
+        }
+        let dev = std::fs::read(f.dev()).unwrap();
+        assert_eq!(dev[..2], 0x001f_u16.to_le_bytes());
+        assert_eq!(dev[16 * 8 * 2..16 * 8 * 2 + 2], 0x001f_u16.to_le_bytes());
     }
 
     /// `--fb` may be a symlink to the device: the sysfs name comes from

@@ -29,6 +29,7 @@ ks-gui                                       # the daemon on its socket, on /dev
 ks-gui --socket SOCK --fb /dev/fb1 --touch /dev/input/event2 --backlight /sys/class/backlight/NAME
 ks-gui --touch-swap-xy --touch-invert-x      # a panel turned against the display
 ks-gui --rotate 90                           # the picture turned clockwise; touches with it
+ks-gui --fb-order bgr                        # a panel wired BGR (red shows blue)
 ks-gui --performance lite                    # full, normal, lite or auto (the default)
 ks-gui --preview 127.0.0.1:8090 [--size 320x240] [--format rgb565]
 ks-gui --fixture FILE [--preview ...]        # a state document instead of the daemon
@@ -75,6 +76,10 @@ address in a browser, and mouse presses on the picture are touches (sent
 as `POST /touch` with the header `X-Ks-Touch: 1`; a request with another
 `Host` or `Origin` is refused, so no web page can press or read the
 screen). The preview has no touch device and no backlight unless named.
+
+`--fb-order bgr` (or `display { channel-order "bgr" }`) swaps red and
+blue as the rows are converted for the framebuffer; the preview shows the
+swapped picture.
 
 `--fb` reads the size from `/sys/class/graphics/fbN/`. A display left
 panned (`pan` not `0,0`) is refused; if sysfs names no visible size the

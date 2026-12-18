@@ -51,6 +51,7 @@ fn settings_every_key_with_good_values() {
         format-version 1
         display {
             device "/dev/fb1"
+            channel-order "bgr"
             backlight "/sys/class/backlight/rpi_backlight"
             brightness 80
             dim after-s=60 to=30
@@ -112,6 +113,10 @@ fn settings_every_key_with_good_values() {
         assert_eq!(b.heat.as_ref().unwrap().panels[0].panel, Panel::HeatList);
     }
     assert_eq!(s.display.device, PathBuf::from("/dev/fb1"));
+    assert_eq!(
+        s.display.channel_order,
+        kiseki_gui::frame::ChannelOrder::Bgr
+    );
     assert_eq!(s.display.backlight, "/sys/class/backlight/rpi_backlight");
     assert_eq!((s.display.levels.full, s.display.levels.dim), (80, 30));
     assert_eq!(s.display.dim.dim_after, Some(Duration::from_secs(60)));
@@ -725,6 +730,7 @@ fn settings_each_flag_beats_the_file() {
     assert_eq!(s, file);
     let flags = st::Flags {
         fb: Some("/dev/fb2".into()),
+        fb_order: Some(kiseki_gui::frame::ChannelOrder::Bgr),
         backlight: Some("auto".into()),
         touch: Some("/dev/input/event9".into()),
         swap_xy: Some(false),
@@ -743,6 +749,10 @@ fn settings_each_flag_beats_the_file() {
     );
     assert_eq!(s.performance, kiseki_gui::perf::Level::Full);
     assert_eq!(s.display.device, PathBuf::from("/dev/fb2"));
+    assert_eq!(
+        s.display.channel_order,
+        kiseki_gui::frame::ChannelOrder::Bgr
+    );
     assert_eq!(s.display.backlight, "auto");
     assert_eq!(s.touch.device, "/dev/input/event9");
     let o = s.touch.orientation;
@@ -750,6 +760,7 @@ fn settings_each_flag_beats_the_file() {
     assert_eq!(s.theme, Theme::Graphite);
     for key in [
         "display.device",
+        "display.channel-order",
         "display.backlight",
         "touch.device",
         "touch.swap-xy",
@@ -879,6 +890,7 @@ const TOKENS: &[&str] = &[
     "layout",
     "performance",
     "rotate",
+    "channel-order",
     "device",
     "brightness",
     "dim",
@@ -1178,6 +1190,10 @@ fn settings_rotate_performance_and_layout_bad_values() {
     use kiseki_gui::layout::{Name, Panel};
     for (src, want) in [
         ("display {\n rotate 45\n}", "not a quarter turn"),
+        (
+            "display {\n channel-order \"gbr\"\n}",
+            "unknown value \"gbr\"",
+        ),
         ("display {\n rotate \"90\"\n}", ""),
         ("display {\n rotate -90\n}", "not a quarter turn"),
         ("performance \"fast\"", "unknown value \"fast\""),

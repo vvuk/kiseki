@@ -384,6 +384,7 @@ default:
 |---|---|---|---|---|
 | `format-version` | integer | 1 | 1 | a problem; read as 1 |
 | `display { device }` | path | `/dev/fb0` | not empty | the default |
+| `display { channel-order }` | `rgb`, `bgr` | `rgb` | | the default |
 | `display { backlight }` | `auto`, `none`, a directory | `auto` | not empty | the default |
 | `display { brightness }` | whole % | 100 | 10 to 100 | the default |
 | `display { dim after-s= to= }`, `dim #false` | s, whole % | 120 s, 20 % | 10 to 86400 s; 5 to 100 %, at most the brightness | each property its own default; `to=` above the brightness: the brightness |
@@ -408,7 +409,10 @@ An unknown key, child or property is a problem with the nearest known
 name; a repeated key is a problem and the first counts (`preheat`,
 `macro` and `layout` repeat). `display { scale diagonal-in }` and
 `home { panel }` are reported as not built yet and ignored. The flags
-`--rotate` and `--performance` beat the file's values.
+`--fb-order`, `--rotate` and `--performance` beat the file's values.
+`channel-order "bgr"` swaps red and blue in the bytes written to the
+framebuffer (and in the preview's picture), for a panel wired BGR:
+neither sysfs nor the kernel's pixel format says so.
 Two things cannot be set: `confirm recover=` is refused (Recover always
 asks), and every key, child or property that names the emergency stop
 (`stop`, `estop`, `e-stop`, `emergency-stop`, `emergency`, in any case,

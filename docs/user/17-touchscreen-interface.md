@@ -41,11 +41,32 @@ Wait three seconds and it goes back. Touch each edge of the button: if a
 touch at an edge does not arm it, the panel is turned or mirrored against
 the display (see [Touch and rotation](#touch-and-rotation)).
 
+Look at the colours too. STOP is red: if it shows blue, the panel is
+wired blue-green-red (BGR), which nothing in the system reports; set
+`display { channel-order "bgr" }` in the settings file, or pass
+`--fb-order bgr`. Colours swapped together with smearing or fading
+point at the display's kernel driver (the pixel clock edge), not at
+the channel order.
+
+On some displays (DRM panels with a device-tree `rotation`) only the
+text console is turned, not the framebuffer: if the picture is turned,
+set `rotate`.
+
+To dim the screen `ks-gui` must be able to write the backlight, which
+many systems let only root do. The example udev rule
+[`examples/60-kiseki-backlight.rules`](examples/60-kiseki-backlight.rules)
+gives the `video` group that right; its comment says how to install it.
+
 To start it at boot, use the example unit
 [`examples/ks-gui.service`](examples/ks-gui.service). Its comments say
 what to put in for the user and the socket. It takes the text console
 off the display while `ks-gui` runs, so console messages and the
 cursor do not draw over it, and clears the screen when `ks-gui` ends.
+Where `ks-gui` is updated often, use the user unit
+[`examples/ks-gui-user.service`](examples/ks-gui-user.service)
+instead: an update is `systemctl --user restart ks-gui` with no sudo,
+but it cannot take the text console off the display (its comments say
+what to do about that).
 The unit has not yet run on a display.
 
 To try it without a display, `ks-gui --preview 127.0.0.1:8090` serves
@@ -58,6 +79,7 @@ picture are touches. Only that computer can open it.
 |---|---|
 | `--socket SOCK` | the daemon's socket (default: the daemon's own default) |
 | `--fb DEVICE` | the framebuffer (default `/dev/fb0`) |
+| `--fb-order rgb`, `bgr` | the panel's colour order; `bgr` swaps red and blue in what is drawn. With `--preview` the page shows the swapped picture, so red appears blue there |
 | `--touch DEVICE`, `auto`, `none` | the touch panel; `auto` takes a device that says it is a touch screen |
 | `--touch-swap-xy`, `--touch-invert-x`, `--touch-invert-y` | how the panel sits on the display; `=false` turns one off |
 | `--rotate 0`, `90`, `180`, `270` | turn the picture clockwise on the display |
@@ -259,6 +281,7 @@ copy it and change what you need. The file is never written by
 |---|---|---|
 | `format-version` | 1 | 1 |
 | `display { device }` | a framebuffer | `/dev/fb0` |
+| `display { channel-order }` | `rgb`, `bgr` (a panel wired BGR) | `rgb` |
 | `display { backlight }` | `auto`, `none`, a directory | `auto` |
 | `display { brightness }` | percent, 10 to 100 | 100 |
 | `display { dim after-s= to= }`, `dim #false` | seconds 10 to 86400; percent 5 up to the brightness | 120 s, 20 % |
@@ -341,7 +364,7 @@ the size of its cell, what it needs and by how much it is short.
 ```console
 $ ks-gui --check-settings --size 480x272
 …
-display size        480x272, drawn 480x272 (small)           --size
+display size          480x272, drawn 480x272 (small)           --size
 problem: /home/pi/.config/kiseki/gui.kdl:3: layout: panel "job" does not fit its cell at 480x272 (98 x 210 px; it needs 187 x 97, 89 px too narrow); left out (fewer columns, fewer panels, or no tall=)
 ```
 
@@ -377,11 +400,12 @@ move, cover or resize the stop.
 
 | what you see | what to do |
 |---|---|
+| Red shows as blue (the STOP button is blue) | The panel is wired BGR: `display { channel-order "bgr" }` or `--fb-order bgr`. |
 | Console text or a blinking cursor over the screen | The text console still draws on the framebuffer. The example unit takes it off; by hand, `echo 0` to the `bind` of the `/sys/class/vtconsole/vtcon*` whose `name` says "frame buffer device". |
 | The screen keeps the last picture after `ks-gui` stopped | The framebuffer keeps what was drawn. The example unit clears it when `ks-gui` ends. |
 | `No touch input: the stop cannot be tapped.` | No touch device was found or it was unplugged; `ks-gui` looks again every second. Check `--touch`, and that the user can read `/dev/input/eventN` (the `input` group). |
 | A touch lands somewhere else | Set the touch flags as in [Touch and rotation](#touch-and-rotation). |
-| The screen does not dim | No writable backlight: stderr says why. Most systems let only root write it; a udev rule can give the `video` group access. |
+| The screen does not dim | No writable backlight: stderr says why. Most systems let only root write it; [`examples/60-kiseki-backlight.rules`](examples/60-kiseki-backlight.rules) gives the `video` group access. |
 | `The emergency stop has no connection to ks-printer.` | The stop's connection to the daemon is down: is `ks-printer` running, and is `--socket` its socket? The display reconnects by itself. |
 | A setting has no effect | `ks-gui --check-settings` lists every setting, where it came from, the file's problems and what does not fit the display. |
 | The screen is drawn in the wrong size or not at all | The framebuffer's size comes from `/sys/class/graphics/fbN/`; a display left panned is refused. Check the kernel's display settings. |

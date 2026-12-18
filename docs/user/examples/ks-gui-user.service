@@ -1,0 +1,48 @@
+# Example systemd user unit for ks-gui on a framebuffer display
+# (docs/user/17-touchscreen-interface.md). Like kiseki.service, and the
+# one to pick when ks-gui is updated often: an update needs only
+#   systemctl --user restart ks-gui
+# with no sudo. ks-gui.service (a system unit) is the other choice; it
+# takes the text console off the display by itself, this one cannot.
+#
+# Install as ~/.config/systemd/user/ks-gui.service, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now ks-gui
+#
+# The user must be in the `video` and `input` groups (the framebuffer and
+# the touch panel); a user unit has no SupplementaryGroups=. For the
+# backlight see 60-kiseki-backlight.rules.
+# `loginctl enable-linger USER` starts the user's manager, and so this
+# unit, at boot without a login.
+#
+# ExecStart is the layout of scripts/deploy.sh (~/kiseki/current/bin).
+# scripts/install.sh puts ks-gui in ~/kiseki/bin: change the path then.
+# The socket is $XDG_RUNTIME_DIR/kiseki.sock, which ks-gui finds by
+# itself, as the daemon does.
+#
+# The text console cannot be taken off the display without root. Either
+# leave it: that is fine when no getty runs on the display's console
+# (VT) and the kernel's console is elsewhere (a serial port), with the
+# cursor off (kernel command line vt.global_cursor_default=0). Or unbind
+# it once at boot as root (for example from a system unit or rc.local):
+#   for c in /sys/class/vtconsole/vtcon*; do
+#     grep -q "frame buffer device" "$c/name" && echo 0 >"$c/bind"; done
+#
+# Change KS_GUI_FB for another framebuffer.
+[Unit]
+Description=Kiseki touchscreen interface (ks-gui)
+
+[Service]
+Type=simple
+Environment=KS_GUI_FB=fb0
+ExecStart=%h/kiseki/current/bin/ks-gui --fb /dev/${KS_GUI_FB}
+# When ks-gui ends, its last frame would stay on the screen: clear the
+# framebuffer to black (dd stops at the end of the device with an error,
+# which is expected; the leading - ignores it). Needs the video group.
+ExecStopPost=-/bin/sh -c 'dd if=/dev/zero of=/dev/${KS_GUI_FB} bs=65536 2>/dev/null'
+# The printer does not depend on the display: a crash only blanks the
+# screen until the restart.
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

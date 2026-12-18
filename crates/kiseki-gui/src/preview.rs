@@ -28,7 +28,7 @@ use std::time::Duration;
 use kiseki_httpd as httpd;
 
 use crate::backend::Backend;
-use crate::frame::{Frame, PixelFormat, Rect};
+use crate::frame::{ChannelOrder, Frame, PixelFormat, Rect};
 #[cfg(test)]
 use crate::platform::Inbox;
 use crate::platform::{Input, TouchIn};
@@ -47,6 +47,7 @@ struct Picture {
 pub struct Preview {
     size: (u32, u32),
     format: PixelFormat,
+    order: ChannelOrder,
     picture: Arc<Mutex<Picture>>,
 }
 
@@ -66,6 +67,7 @@ impl Preview {
             Preview {
                 size: (width, height),
                 format,
+                order: ChannelOrder::Rgb,
                 picture: picture.clone(),
             },
             Server {
@@ -73,6 +75,17 @@ impl Preview {
                 picture,
             },
         )
+    }
+}
+
+impl Preview {
+    /// Show what a display would be sent with the channels in `order`:
+    /// with BGR the page's red and blue are swapped, as an RGB panel
+    /// would show the framebuffer (and a BGR panel would not).
+    #[must_use]
+    pub fn with_order(mut self, order: ChannelOrder) -> Preview {
+        self.order = order;
+        self
     }
 }
 
@@ -86,7 +99,15 @@ impl Backend for Preview {
     }
 
     fn present(&mut self, frame: &Frame, _rects: &[Rect]) -> io::Result<()> {
-        let rgb = frame.to_rgb8();
+        let mut rgb = frame.to_rgb8();
+        if self.order == ChannelOrder::Bgr {
+            // Red and blue have the same width in both formats, so this
+            // is what the swapped framebuffer bytes read as.
+            rgb.as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .for_each(|p| p.swap(0, 2));
+        }
         if let Ok(mut p) = self.picture.lock() {
             p.seq += 1;
             p.rgb = rgb;
@@ -369,6 +390,23 @@ mod tests {
                 let r = ask(at, &format!("GET {path} HTTP/1.1\r\n{bad}\r\n"));
                 assert!(r.contains("403"), "{path} {bad:?}: {r}");
             }
+        }
+    }
+
+    #[test]
+    fn the_channel_order_reaches_the_picture() {
+        let mut fr = Frame::new(1, 1, PixelFormat::Xrgb8888);
+        if let crate::frame::Pixels::Xrgb8888(p) = fr.pixels_mut() {
+            p[0] = crate::frame::Xrgb8888(0x00112233);
+        }
+        for (order, want) in [
+            (ChannelOrder::Rgb, [0x11, 0x22, 0x33]),
+            (ChannelOrder::Bgr, [0x33, 0x22, 0x11]),
+        ] {
+            let (pv, _server) = Preview::new(1, 1, PixelFormat::Xrgb8888);
+            let mut pv = pv.with_order(order);
+            pv.present(&fr, &[]).unwrap();
+            assert_eq!(pv.picture.lock().unwrap().rgb, want);
         }
     }
 

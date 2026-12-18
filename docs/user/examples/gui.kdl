@@ -5,7 +5,7 @@
 // `ks-gui --check-settings`) and its default is used; the rest of the file
 // still applies. A device named here that does not open is reported too,
 // and the default is used: nothing here keeps ks-gui, or its stop, from
-// starting. The file is read once, at start. Flags (--fb, --backlight, --touch, --touch-swap-xy,
+// starting. The file is read once, at start. Flags (--fb, --fb-order, --backlight, --touch, --touch-swap-xy,
 // --touch-invert-x, --touch-invert-y, --theme, --rotate, --performance)
 // beat the file.
 //
@@ -18,6 +18,8 @@ format-version 1
 
 display {
     device "/dev/fb0"          // the framebuffer
+    channel-order "rgb"        // "bgr" for a panel wired BGR (red shows
+                               // blue); nothing in the system says so
     backlight "auto"           // "auto" (the only one in /sys/class/backlight),
                                // "none", or a directory there
     brightness 100             // percent, 10 to 100

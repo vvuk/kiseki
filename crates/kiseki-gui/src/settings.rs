@@ -35,6 +35,7 @@ use crate::backlight::Levels;
 use crate::defaults::{Choices, HomeMacro, Preset, Screen};
 use crate::dim::DimTimes;
 use crate::evdev_in::Orientation;
+use crate::frame::ChannelOrder;
 use crate::layout::{
     Block, Class, GridBlock, MAX_COLUMNS, Name, Named, Place, Rail, Screen as LScreen,
 };
@@ -91,8 +92,9 @@ pub const KEYS: [&str; 14] = [
 ];
 const TOP_LATER: [&str; 0] = [];
 /// The children of `display` (those of a later version included).
-pub const DISPLAY_KEYS: [&str; 8] = [
+pub const DISPLAY_KEYS: [&str; 9] = [
     "device",
+    "channel-order",
     "backlight",
     "brightness",
     "dim",
@@ -172,6 +174,8 @@ pub struct Display {
     pub dim: DimTimes,
     /// How the picture is turned on the display.
     pub rotate: Rotation,
+    /// The colour channels' order as the panel is wired.
+    pub channel_order: ChannelOrder,
 }
 
 /// The touch input's part.
@@ -215,6 +219,7 @@ impl Default for Settings {
                 levels: Levels::default(),
                 dim: DimTimes::default(),
                 rotate: Rotation::R0,
+                channel_order: ChannelOrder::Rgb,
             },
             touch: Touch {
                 device: "auto".into(),
@@ -227,8 +232,9 @@ impl Default for Settings {
 }
 
 /// The rows of `--check-settings`, in order.
-pub const ROWS: [&str; 33] = [
+pub const ROWS: [&str; 34] = [
     "display.device",
+    "display.channel-order",
     "display.backlight",
     "display.brightness",
     "display.dim",
@@ -268,6 +274,8 @@ pub const ROWS: [&str; 33] = [
 pub struct Flags {
     /// `--fb`.
     pub fb: Option<PathBuf>,
+    /// `--fb-order`.
+    pub fb_order: Option<ChannelOrder>,
     /// `--backlight`.
     pub backlight: Option<String>,
     /// `--touch`.
@@ -302,6 +310,10 @@ impl Settings {
         if let Some(v) = &f.fb {
             self.display.device = v.clone();
             self.from.insert("display.device", From::Flag);
+        }
+        if let Some(v) = f.fb_order {
+            self.display.channel_order = v;
+            self.from.insert("display.channel-order", From::Flag);
         }
         if let Some(v) = &f.backlight {
             self.display.backlight = v.clone();
@@ -357,6 +369,7 @@ impl Settings {
             .map(|&key| {
                 let v = match key {
                     "display.device" => d.device.display().to_string(),
+                    "display.channel-order" => d.channel_order.word().into(),
                     "display.backlight" => d.backlight.clone(),
                     "display.brightness" => format!("{} %", d.levels.full),
                     "display.dim" => match after(d.dim.dim_after) {
@@ -851,6 +864,14 @@ fn display(ctx: &mut Ctx<'_>, n: &KdlNode, s: &mut Settings) {
                 {
                     s.display.device = PathBuf::from(v);
                     s.from.insert("display.device", From::File);
+                }
+            }
+            "channel-order" => {
+                if let Some(e) = one_arg(ctx, c, "\"rgb\" or \"bgr\"")
+                    && let Some(v) = word(ctx, e, "channel-order", &ChannelOrder::WORDS)
+                {
+                    s.display.channel_order = v;
+                    s.from.insert("display.channel-order", From::File);
                 }
             }
             "backlight" => {

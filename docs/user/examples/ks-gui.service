@@ -9,7 +9,7 @@
 # lines marked `+` run as root; ks-gui itself runs as User=, the user
 # that runs ks-printer. Replace USER with that user's name and UID with
 # its number (`id -u USER`), adjust the path of ks-gui (scripts/install.sh
-# puts it in ~/kiseki/bin), then as root:
+# puts it in ~/kiseki/bin, scripts/deploy.sh in ~/kiseki/current/bin), then as root:
 #   cp ks-gui.service /etc/systemd/system/
 #   systemctl daemon-reload && systemctl enable --now ks-gui
 #
@@ -27,7 +27,8 @@
 # that own them on most distributions, whether or not USER is a member.
 # The backlight (/sys/class/backlight/*/brightness) is writable by root
 # only on many systems; without a udev rule that gives the `video` group
-# write access ks-gui cannot dim the screen (or pass --backlight none).
+# write access ks-gui cannot dim the screen (60-kiseki-backlight.rules,
+# beside this file, is one; or pass --backlight none).
 #
 # The settings file is $HOME/.config/kiseki/gui.kdl of USER (User= sets
 # HOME), or --settings FILE.

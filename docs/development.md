@@ -585,8 +585,8 @@ The ssh host below (`bigfoot`, the Trident's CM5) is an example; the scripts
 take any host and hard-code none.
 
 **Deploy** (`scripts/deploy.sh HOST [PRINTER.kdl]`, `--help` for the
-switches): cross-builds `ks-printer`, `ks`, `ks-device`
-and `ks-fw` (release), builds the firmware image
+switches): cross-builds `ks-printer`, `ks`, `ks-tui`,
+`ks-gui`, `ks-device` and `ks-fw` (release), builds the firmware image
 of every device of the config (`cargo fw build --config PRINTER.kdl --device NAME
 --out`; the device names come from the config loader, through `cargo
 fw plan`'s list of devices, so includes and `remove` count), builds the
@@ -596,7 +596,7 @@ binary, so it is copied) and copies all of it with `configs/` to
 copied); a relative path is taken from the directory the script is run in.
 
 ```
-~/kiseki/<id>/bin/            the five host programs
+~/kiseki/<id>/bin/            the six host programs
 ~/kiseki/<id>/fw/             <printer>-<device>.elf per device
 ~/kiseki/<id>/configs/        configs/ of the tree (boards, printers, sim), plus host-written files
 ~/kiseki/<id>/web/dist/       the web app
