@@ -106,6 +106,48 @@ pub fn line(pin: Peri<'static, impl Pin>, at: (u8, u8)) -> Line {
     Line { pin: idle(pin), at }
 }
 
+/// Log a line's state at rest as the port's registers hold it: mode and
+/// pull (MODER, PUPDR: 0 input, 1 pull-up), and the level read. A line
+/// low at rest with the pull-up on is held down from outside the MCU (an
+/// unpowered driver or a pull-down on the board); its jobs then fail.
+#[cfg(driver_lines)]
+fn report_line(m: usize, l: &Line) {
+    let (port, n) = l.at;
+    let name = char::from(b'A'.saturating_add(port));
+    let high = l.pin.is_high();
+    #[cfg(any(chip_family = "h7", chip_family = "f4"))]
+    if let Some(g) = crate::chip::gpio_block(port) {
+        let i = usize::from(n);
+        let mode = g.moder().read().moder(i).to_bits();
+        let pull = g.pupdr().read().pupdr(i).to_bits();
+        defmt::info!(
+            "driver line of motor {=usize} (P{=char}{=u8}): MODER {=u8} PUPDR {=u8}, reads {=bool} at rest",
+            m,
+            name,
+            n,
+            mode,
+            pull,
+            high
+        );
+    }
+    #[cfg(not(any(chip_family = "h7", chip_family = "f4")))]
+    defmt::info!(
+        "driver line of motor {=usize} (P{=char}{=u8}): reads {=bool} at rest",
+        m,
+        name,
+        n,
+        high
+    );
+    if !high {
+        defmt::warn!(
+            "driver line of motor {=usize} (P{=char}{=u8}) low at rest with the pull-up on: driver unpowered (motor supply off) or pulled down on the board",
+            m,
+            name,
+            n
+        );
+    }
+}
+
 #[cfg(drivers)]
 pub use task::{Transports, run};
 
@@ -166,8 +208,29 @@ mod task {
                 self.line_hw.as_ref(),
             ) {
                 (Some(l), Some(hw)) => {
-                    crate::socket_bus::transact(hw, &mut l.pin, l.at, job.driver.address, job.op())
-                        .await
+                    // A line at rest must read high (the module's idle
+                    // level). Low with the MCU pull-up on: the driver is
+                    // unpowered or the board pulls the line down, and the
+                    // transaction fails (`BadEcho`: the line falls at
+                    // release).
+                    let rests_low = l.pin.is_low();
+                    let r = crate::socket_bus::transact(
+                        hw,
+                        &mut l.pin,
+                        l.at,
+                        job.driver.address,
+                        job.op(),
+                    )
+                    .await;
+                    if rests_low && r.is_err() {
+                        defmt::warn!(
+                            "driver line of motor {=usize} (P{=char}{=u8}) was low at rest with the pull-up on: driver unpowered (motor supply off) or pulled down on the board",
+                            m,
+                            char::from(b'A'.saturating_add(l.at.0)),
+                            l.at.1
+                        );
+                    }
+                    r
                 }
                 (Some(_), None) => Err(DriverError::Bus),
                 (None, _) => Err(DriverError::NoBus),
@@ -207,10 +270,17 @@ mod task {
             crate::driver_bus::BAUD
         );
         #[cfg(driver_lines)]
-        defmt::info!(
-            "driver lines at {} baud (timer-paced DMA)",
-            crate::socket_bus::BAUD
-        );
+        {
+            defmt::info!(
+                "driver lines at {} baud (timer-paced DMA)",
+                crate::socket_bus::BAUD
+            );
+            for (m, l) in t.lines.iter().enumerate() {
+                if let Some(l) = l {
+                    super::report_line(m, l);
+                }
+            }
+        }
         #[cfg(driver_spi)]
         defmt::info!("driver SPI bus {}", crate::driver_spi::Bus::describe());
         loop {
