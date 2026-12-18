@@ -479,3 +479,64 @@ fn ctx_thermal_fault_turns_heater_off_and_stops_motion() {
     );
     assert_eq!(r.l.fault().map(|f| f.code), Some(FaultCode::SensorRange));
 }
+
+/// `next_sample`: `None` without a running stream (and for a motor past
+/// the table), the next window's start while one runs, moving on with
+/// the stream, `None` again once it stopped.
+#[test]
+#[cfg_attr(miri, ignore = "seconds of simulated ticks: too slow under Miri")]
+fn ctx_next_sample_follows_the_running_stream() {
+    let mut sh = Box::new(Shared::new());
+    let mut r = Rig::new(&mut sh);
+    assert_eq!(r.m.next_sample(0), None);
+    r.enable(0);
+    r.start_long(0);
+    assert!(r.advance(1_000).is_empty());
+    let a = r.m.next_sample(0).expect("the stream runs");
+    assert!(r.advance(1_000).is_empty());
+    let b = r.m.next_sample(0).expect("the stream runs");
+    // Moved on with the stream by the time advanced (whatever its unit).
+    assert!((b.wrapping_sub(a) as i32) > 0, "{a} {b}");
+    assert_eq!(r.m.next_sample(1), None);
+    assert_eq!(r.m.next_sample(200), None);
+    // Host loss stops the stream.
+    let _ = r.advance(5_000);
+    assert!(!r.m.motor_busy(0));
+    assert_eq!(r.m.next_sample(0), None);
+}
+
+/// `next_sample` for a stream queued for later: `Some` with the stream's
+/// start from the tick that takes it in, long before the start (here
+/// 50 ms ahead), with `motor_busy`; the caller caps any fill it makes from
+/// it (the contract on `MotionCtx::next_sample`).
+#[test]
+fn ctx_next_sample_of_a_queued_stream_is_its_start() {
+    let mut sh = Box::new(Shared::new());
+    let mut r = Rig::new(&mut sh);
+    r.enable(0);
+    let start = r.hm.now.wrapping_add(50_000);
+    r.send(
+        StartStream::REQ_ID,
+        &StreamStart {
+            motor: 0,
+            seq: 0,
+            start,
+            end: false,
+            segment: WireSegment {
+                duration: 1_000_000,
+                d1: 0,
+                d2: 0,
+                d3: 0,
+            },
+        },
+    );
+    let v = r.out.take::<EnqueueResult>(StartStream::RESP_ID);
+    assert!(v[0].is_ok(), "{v:?}");
+    for _ in 0..3 {
+        r.tick();
+        r.pump();
+    }
+    assert!((start.wrapping_sub(r.hm.now) as i32) > 40_000);
+    assert!(r.m.motor_busy(0));
+    assert_eq!(r.m.next_sample(0), Some(start));
+}

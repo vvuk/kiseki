@@ -132,6 +132,20 @@
 //! restarted motor's first step can therefore come up to one least period
 //! (1.5 us) later than the rule alone needs.
 //!
+//! **Late runs.** A run whose first step a rule holds back (a stall's
+//! re-anchor, a late store, a stream that reached fw-core less than the
+//! lead before its start, the least period) is moved whole and keeps its
+//! period, so in a dense stream the delay carries into the following runs
+//! until a gap absorbs it (counted [`Counters::moved`], and
+//! [`Counters::late`] past 2.5 us). The encoder does not write a run whose
+//! last step would come more than [`LATE_LIMIT_US`] (400 us) after its
+//! window's end: it is counted lost, which latches `InternalError`. On the
+//! model the largest carried delay is 290 us (a stream reaching fw-core
+//! at its very start) and 270 us after one tick 450 us late; a tick 500 us
+//! late already loses samples to FIFO room. So no machine holds a rising
+//! edge later than its newest window's end plus 400 us (the dead-man's
+//! bound, `kiseki-fw-rp`'s `pio_step`).
+//!
 //! **Halt.** A lock-out or `Shutdown` fault drops the steps not yet
 //! emitted and counts them exactly ([`Encoder::unplayed`]); no time or
 //! timeline enters the count. The machines are stopped together by one
@@ -429,8 +443,16 @@ pub struct Rules {
     min_period: u32,
     dir_setup: u32,
     late_slack: u32,
+    late_limit: u32,
     min_run: u32,
 }
+
+/// A run whose last step would come more than this many microseconds
+/// after its sample's window ends is not written (counted lost, which
+/// latches `InternalError`): the bound on how far a delay can carry
+/// ([`Encoder`], "Late runs"; the dead-man's bound in `kiseki-fw-rp`'s
+/// `pio_step`).
+pub const LATE_LIMIT_US: u32 = 400;
 
 impl Rules {
     /// For `cpt` cycles per 1 us device tick (`8..=127`; `None`
@@ -444,6 +466,7 @@ impl Rules {
             min_period: cpt.wrapping_mul(2),
             dir_setup: cpt,
             late_slack: cpt.wrapping_mul(5) / 2,
+            late_limit: cpt.wrapping_mul(LATE_LIMIT_US),
             min_run: cpt.wrapping_mul(10),
         };
         if r.min_period < LOOP || r.dir_setup < 7 {
@@ -466,6 +489,12 @@ impl Rules {
     /// A step later than its window's end plus this is late (2.5 us).
     pub const fn late_slack(&self) -> u32 {
         self.late_slack
+    }
+
+    /// A run whose last step is later than its window's end plus this is
+    /// not written ([`LATE_LIMIT_US`]).
+    pub const fn late_limit(&self) -> u32 {
+        self.late_limit
     }
 
     /// Shortest run without steps written as a tail or a fill (10 us).
@@ -636,6 +665,7 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             min_period: 0,
             dir_setup: 0,
             late_slack: 0,
+            late_limit: 0,
             min_run: 0,
         },
     };
@@ -863,6 +893,48 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         self.fill_long(io, m, to);
     }
 
+    /// The cycle a tick's end fills a motor's machine up to (given to
+    /// [`Encoder::fill`]), the newest window being `due` to `due_idle`
+    /// (its start and end):
+    ///
+    /// * `next` (fw-core's `next_sample`: `Some` from the moment its
+    ///   stream's start is taken in, also while the start is ahead): that
+    ///   instant less one DIR setup, so a step due at that window's very
+    ///   start keeps its time even when it turns the direction (the DIR
+    ///   point [`DIR_AT`] after its run's pull, the setup after that);
+    ///   samples without steps are not handed over, so a slow motor keeps
+    ///   the whole margin. Never past `due_idle`: a stream queued for later
+    ///   (its `next` its start, any distance ahead) is filled as far as a
+    ///   motor without one, so no machine holds runs past the newest
+    ///   window's end (the dead-man's bound, module doc of `kiseki-fw-rp`'s
+    ///   `pio_step`).
+    /// * no `next` but `busy` (segments in its ring not yet taken in):
+    ///   `due`, as the stream's start is the host's time.
+    /// * neither: `due_idle`; its next stream reaches fw-core through a
+    ///   later tick's intake.
+    ///
+    /// All comparisons wrap (the cycle count's origin is the arm). A queued
+    /// start more than 2^31 cycles (17 s) ahead therefore compares as
+    /// behind `due_idle` and is returned as it is; [`Encoder::fill`] then
+    /// sees a negative gap and writes nothing, so the machine runs dry and
+    /// is re-anchored at the next tick (counted in [`Counters::rearms`]):
+    /// it under-fills, never over-fills.
+    #[inline(always)]
+    pub const fn horizon(next: Option<u32>, busy: bool, due: u32, due_idle: u32) -> u32 {
+        match next {
+            Some(t) => {
+                let to = t.wrapping_sub(Self::RULES.dir_setup);
+                if (due_idle.wrapping_sub(to) as i32) < 0 {
+                    due_idle
+                } else {
+                    to
+                }
+            }
+            None if busy => due,
+            None => due_idle,
+        }
+    }
+
     /// [`Encoder::fill`] for a gap of more than one run (after an arm or a
     /// re-anchor).
     #[inline(never)]
@@ -971,6 +1043,14 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         if g.wrapping_sub(least) > S_MAX.wrapping_add(FIRST_EDGE).wrapping_sub(least) {
             return false;
         }
+        let last = first.wrapping_add(n.wrapping_sub(1).wrapping_mul(period));
+        let end = p.end;
+        // As the general path: a run past the late limit is not written
+        // (never so for a sample the filler made: its steps lie in its
+        // window, and this path moves none).
+        if last.wrapping_sub(end.wrapping_add(r.late_limit)) as i32 > 0 {
+            return false;
+        }
         io.push(m, r_word(0, level, n));
         io.push(
             m,
@@ -980,8 +1060,6 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
         t.rec(0);
         let c = &mut this.counted;
         c.steps = c.steps.wrapping_add(n);
-        let last = first.wrapping_add(n.wrapping_sub(1).wrapping_mul(period));
-        let end = p.end;
         if last.wrapping_sub(end.wrapping_add(r.late_slack)) as i32 > 0 {
             c.late = c.late.wrapping_add(n);
         }
@@ -1079,6 +1157,13 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
             // `S` in its field if that relation were ever broken (the step
             // would then only come later).
             let s = g.saturating_sub(w);
+            let last = r1.wrapping_add(k.wrapping_sub(1).wrapping_mul(period));
+            // A delay carried this far (module doc, "Late runs"): not
+            // written, so no machine holds work past the bound.
+            if last.wrapping_sub(p.end.wrapping_add(r.late_limit)) as i32 > 0 {
+                stats.lost = stats.lost.wrapping_add(left);
+                return false;
+            }
             Self::put(t, io, m, r_word(w, level, k), tag_r(level, k));
             Self::put(t, io, m, p_word(s, period.wrapping_sub(LOOP)), 0);
             if turn {
@@ -1086,7 +1171,6 @@ impl<const M: usize, const CPT: u32> Encoder<M, CPT> {
                 t.level = level;
             }
             stats.steps = stats.steps.wrapping_add(k);
-            let last = r1.wrapping_add(k.wrapping_sub(1).wrapping_mul(period));
             if last.wrapping_sub(p.end.wrapping_add(r.late_slack)) as i32 > 0 {
                 stats.late = stats.late.wrapping_add(k);
             }

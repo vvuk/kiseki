@@ -40,11 +40,13 @@
 //!   each sample fw-core hands over is encoded and its words stored into
 //!   the machine's TX FIFO (plain stores: no DMA, no lock, no critical
 //!   section, no log); after fw-core's tick every machine is filled up to
-//!   its horizon: the newest window's start (the scheduled time plus the
-//!   lead) for a motor with a stream running or queued, whose next
-//!   window may start anywhere after it; the newest window's end, one
-//!   period further, for a motor without one, whose next stream reaches
-//!   fw-core through a later tick's intake.
+//!   its horizon (`pio_run::Encoder::horizon`): for a motor with a stream
+//!   (running, or queued: fw-core's `next_sample` gives a queued stream's
+//!   start) its next sample's instant less one DIR setup, so samples
+//!   without steps keep the whole margin, but never past the newest
+//!   window's end (the scheduled time plus the lead plus one period),
+//!   which is where a motor without one is filled to: its next stream
+//!   reaches fw-core through a later tick's intake.
 //! * Halt (fw-core's `discard_steps`: a lock-out or a `Shutdown` fault;
 //!   and the first tick after a force; only while armed): exact
 //!   ([`Steps::halt`]): the machines stopped in one CTRL write, after a
@@ -67,10 +69,28 @@
 //! `note_stats`).
 //!
 //! The dead-man is the FIFO drain: a machine whose words run out stalls at
-//! a `pull` with STEP low. The motion tick fills each machine up to three
-//! periods ahead, so once core 1 stops writing, each machine's last edge
-//! is at most about 300 us after the last tick's entry (`pio_run` tests);
-//! a motor without a stream holds only runs without steps (no edge).
+//! a `pull` with STEP low. A tick's newest window ends three periods
+//! (300 us) after its scheduled time, which is at or before its entry.
+//! Runs without steps end [`pr::FIRST_EDGE`] cycles before their horizon,
+//! which is never past that instant (`Encoder::horizon`: a motor without
+//! a stream and one whose stream is queued for later are filled to it, a
+//! running stream to its next sample less a DIR setup, no later). A run
+//! with steps has its last rising edge within its sample's window (plus
+//! the rounding, 13 cycles) unless a rule moved it: a stall's re-anchor,
+//! a late store or a stream that reached fw-core inside the lead moves a
+//! run whole, and the delay carries into the following runs of a dense
+//! stream until a gap. The encoder writes no run whose last step would
+//! come more than `pio_run::LATE_LIMIT_US` (400 us) after its window's
+//! end (counted lost: `InternalError`). So once core 1 stops writing,
+//! every machine's last rising edge comes at most 700 us plus a few us
+//! (rounding, a DIR setup, the re-anchor's estimate) after the last
+//! tick's scheduled time, STEP falls 512 ns later and the machine stalls
+//! there; with ticks on time and streams with their full lead it is 300
+//! us plus about 3 us (`pio_run` tests `dead_man_last_edge_bound` and
+//! `dead_man_bound_with_late_ticks_and_streams_inside_the_lead`). Words
+//! the encoder never writes (16-bit `S` and `I`) could hold a machine up
+//! to 2 132 039 cycles (17 ms) per run, about 85 ms for the OSR and the
+//! FIFO's 8 words.
 //! ENABLE stays on SIO and is never driven active in a `bench-stream`
 //! image (`stepper::set_enabled`).
 
@@ -260,7 +280,7 @@ pub fn force_noted() -> bool {
 /// The recoverable force's part (`safe::force_recoverable`, either core):
 /// note the force. STEP and DIR stay on PIO0: the dead-man has already
 /// stalled every machine with STEP low when stall layer 2 forces (it
-/// waits at least 100 ms without a tick; the FIFOs drain within 300 us of
+/// waits at least 100 ms without a tick; the FIFOs drain within 700 us of
 /// encoder words, 85 ms of any words), and core 1's own forces (the
 /// guard, a refused tick) are followed by its exact halt. A force that
 /// lands inside an arm, after its second read of the note and before its
@@ -593,24 +613,32 @@ impl Steps {
     }
 
     /// The tick's end (core 1, after fw-core's tick): every machine
-    /// filled up to its horizon (module doc): `busy` has a bit per motor
-    /// with a stream running or queued (fw-core's `motor_busy`), filled to
-    /// the newest window's start; the others to its end.
+    /// filled up to its horizon (`Encoder::horizon`, from fw-core's
+    /// `next_sample` (`next`) and `motor_busy` (`busy`)): a motor with a
+    /// stream to its next sample's instant less a DIR setup, but never
+    /// past the newest window's end, which is where a motor without one
+    /// is filled to.
     #[inline(never)]
-    pub fn end(&mut self, busy: u8) {
+    pub fn end(&mut self, busy: u8, next: [Option<u32>; N]) {
         if !self.gate.writable() {
             return;
         }
         let a = cycles_now();
         let due = self.cyc(self.tick_at.wrapping_add(LEAD_TICKS * MOTION_TICK_TICKS));
         let due_idle = due.wrapping_add(MOTION_TICK_TICKS.wrapping_mul(CPT));
-        for m in 0..N {
-            if SM_MASK & (1 << m) != 0 {
-                let to = if busy & (1 << m) != 0 { due } else { due_idle };
-                // The present cycle per motor, right before its store.
-                let now = self.cyc(TickTimer::now_raw());
-                self.enc.fill(&mut Fifos, m, to, now);
+        for (m, nx) in next.iter().enumerate() {
+            if SM_MASK & (1 << m) == 0 {
+                continue;
             }
+            let to = Encoder::<N, CPT>::horizon(
+                nx.map(|t| self.cyc(t)),
+                busy & (1 << m) != 0,
+                due,
+                due_idle,
+            );
+            // The present cycle per motor, right before its store.
+            let now = self.cyc(TickTimer::now_raw());
+            self.enc.fill(&mut Fifos, m, to, now);
         }
         self.work = self.work.wrapping_add(cycles_between(a, cycles_now()));
     }

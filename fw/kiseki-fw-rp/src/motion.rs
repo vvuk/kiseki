@@ -316,7 +316,8 @@ impl MotionSide {
                     busy |= 1 << i;
                 }
             }
-            self.hal.steps.end(busy);
+            let next = core::array::from_fn(|i| self.ctx.next_sample(i as u8));
+            self.hal.steps.end(busy, next);
         }
         if done.link || done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
             crate::core1::ring(&mut self.bell);

@@ -339,6 +339,21 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCtx<'_, M, Q, P> {
     pub fn locked_out(&self) -> bool {
         self.m.locked_out()
     }
+
+    /// The instant of `motor`'s next sample: no step of its stream comes
+    /// before it (samples without steps are not handed over). `Some` from
+    /// the moment the stream's start is taken in from the ring (in the
+    /// same tick as its message, usually), so also for a stream queued
+    /// for later: then it is the stream's start, however far ahead. Once
+    /// the stream runs and the tick has caught up, it is after the tick's
+    /// evaluation instant (now plus the lead) by at most one motion
+    /// period. `None` without a stream, for a motor past the table, and
+    /// from the end of a stream (its last segment, or a stop). A timed
+    /// back end that fills its output up to it caps the fill itself
+    /// (`kiseki-fw-rp`'s precise-pio: at the newest window's end).
+    pub fn next_sample(&self, motor: u8) -> Option<Tick> {
+        self.m.next_sample(motor)
+    }
 }
 
 /// Thread mode's context: L.

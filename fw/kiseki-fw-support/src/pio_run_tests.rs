@@ -61,6 +61,8 @@ struct Sm {
     txover: bool,
     /// Cycles at which a `pull` took a word.
     pulls: Vec<(u64, u8)>,
+    /// Cycle at which it stalled at a `pull` and still waits.
+    stalled_at: Option<u64>,
 }
 
 /// One PIO block: shared instruction memory, the state machines, the
@@ -122,6 +124,7 @@ impl Pio {
                     txstall: false,
                     txover: false,
                     pulls: Vec::new(),
+                    stalled_at: None,
                 })
                 .collect(),
             pins: 0,
@@ -230,8 +233,10 @@ impl Pio {
                     s.osr = w;
                     s.shift = 0;
                     s.pulls.push((cycle, s.pc));
+                    s.stalled_at = None;
                 } else if block {
                     s.txstall = true;
+                    s.stalled_at.get_or_insert(cycle);
                     return Done::Stall;
                 } else {
                     s.osr = s.x;
@@ -627,6 +632,10 @@ struct Rig<const M: usize> {
     evals: [Evaluator; M],
     segs: [VecDeque<Prepared>; M],
     next: [u32; M],
+    /// Per motor, the device tick from which fw-core sees its segments
+    /// (the host's message arriving; `None`: from the start). Before it
+    /// the motor has no stream.
+    arrive: [Option<u32>; M],
     t0: u32,
     handed: Vec<Handed>,
     /// Device ticks from a tick's entry to its first motor's writes (each
@@ -671,6 +680,7 @@ impl<const M: usize> Rig<M> {
             evals: [const { Evaluator::new(1 << (FRAC_BITS - 1)) }; M],
             segs: segs.map(VecDeque::from),
             next: [start; M],
+            arrive: [None; M],
             t0,
             handed: Vec::new(),
             write_lag: 20,
@@ -803,9 +813,16 @@ impl<const M: usize> Rig<M> {
         self.halts += 1;
     }
 
-    /// Motor `m` has a stream running or queued (fw-core's `motor_busy`).
-    fn busy(&self, m: usize) -> bool {
-        !self.evals[m].is_idle() || !self.segs[m].is_empty()
+    /// Motor `m`'s segments have reached fw-core by device tick `now`.
+    fn arrived(&self, m: usize, now: u32) -> bool {
+        self.arrive[m].is_none_or(|a| (now.wrapping_sub(a) as i32) >= 0)
+    }
+
+    /// Motor `m` has a stream running or queued at device tick `now`
+    /// (fw-core's `motor_busy`; the rig takes a stream in at once, so this
+    /// is also when fw-core's `next_sample` is `Some`).
+    fn busy(&self, m: usize, now: u32) -> bool {
+        self.arrived(m, now) && (!self.evals[m].is_idle() || !self.segs[m].is_empty())
     }
 
     /// One motion tick entered at device tick `now` (after `t0`).
@@ -818,7 +835,7 @@ impl<const M: usize> Rig<M> {
         for m in 0..M {
             let wc = self.read_and_store(now.wrapping_add(self.write_lag + 3 * m as u32));
             let mut n = 0;
-            while (due.wrapping_sub(self.next[m]) as i32) >= 0 && n < 2 {
+            while (due.wrapping_sub(self.next[m]) as i32) >= 0 && n < 2 && self.arrived(m, now) {
                 n += 1;
                 if self.evals[m].is_idle() {
                     let Some(p) = self.segs[m].pop_front() else {
@@ -867,13 +884,16 @@ impl<const M: usize> Rig<M> {
         // before.
         for m in 0..M {
             let wc = self.read_and_store(now.wrapping_add(self.write_lag + 3 * (M + m) as u32));
-            let to = if self.busy(m) {
-                due
-            } else {
-                due.wrapping_add(T)
-            };
-            let dc = self.cyc(to);
-            self.enc.fill(&mut self.pio, m, dc, wc);
+            // As `kiseki-fw-rp`: the horizon from fw-core's `next_sample`
+            // (running or queued) and `motor_busy`.
+            let busy = self.busy(m, now);
+            let to = Encoder::<M, 125>::horizon(
+                busy.then(|| self.cyc(self.next[m])),
+                busy,
+                self.cyc(due),
+                self.cyc(due.wrapping_add(T)),
+            );
+            self.enc.fill(&mut self.pio, m, to, wc);
         }
     }
 
@@ -1218,9 +1238,12 @@ fn fifo_room_with_catch_up_and_reversals() {
 }
 
 /// The dead-man: ticks stop at a random point while moving; every machine
-/// plays what it holds and stalls at `top` with STEP low, its last edge at
-/// most three periods after the last tick's entry (plus the DIR setup a
-/// reversal can add).
+/// plays what it holds and stalls at `top` with STEP low, its last edge and
+/// its stall at most three periods after the last tick's entry (plus the
+/// rounding and DIR setup a rule can add, and the pulse). Motor 3 has a
+/// stream queued 50 ms ahead (fw-core's `next_sample` gives its start):
+/// filled no further than a motor without one, it holds only runs without
+/// steps and stalls by the same bound.
 #[test]
 fn dead_man_last_edge_bound() {
     for stop in [3u32, 17, 40, 41, 77, 150] {
@@ -1228,15 +1251,17 @@ fn dead_man_last_edge_bound() {
             vec![seg(12.3, 0.0, 300)],
             vec![seg(0.0, 0.01, 300)],
             vec![seg(24.9, 0.0, 300)],
+            vec![seg(10.0, 0.0, 300)],
         ];
-        let mut r: Rig<3> = Rig::new(3_000, 3_200, segs);
+        let mut r: Rig<4> = Rig::new(3_000, 3_200, segs);
+        r.next[3] = 3_200 + 50_000;
         let last = r.run(3_000, stop) - T;
         r.drain();
         // The last window ends 3 periods after the last entry; its last
         // step is within it (plus rounding, plus a DIR setup if a rule
         // moved it), STEP falls 64 cycles later.
         let bound = u64::from(r.cyc(last + 3 * T)) + 13 + u64::from(rules().dir_setup() + HIGH);
-        for m in 0..3 {
+        for m in 0..4 {
             if let Some(x) = r.pio.edges.iter().filter(|e| e.1 == step_pin(m)).last() {
                 assert!(
                     x.0 <= bound,
@@ -1244,12 +1269,87 @@ fn dead_man_last_edge_bound() {
                     x.0
                 );
             }
+            let at = r.pio.sm[m].stalled_at.unwrap();
+            assert!(
+                at <= bound,
+                "stop {stop} motor {m}: stalled at {at} > {bound}"
+            );
             assert_eq!(r.pio.sm[m].pc, PULL_R);
             assert!(r.pio.sm[m].txstall);
             assert!(r.pio.pins >> step_pin(m) & 1 == 0);
         }
+        assert!(r.pio.rises(step_pin(3)).is_empty());
         r.check_rules();
     }
+}
+
+/// A stream queued for later is filled exactly as far as a motor without
+/// one, the newest window's end, at every tick (fw-core's `next_sample`
+/// gives its start, 50 ms ahead); once its start comes within reach the
+/// fill stops a DIR setup before it, and its steps play exactly.
+#[test]
+fn queued_stream_is_filled_no_further_than_an_idle_motor() {
+    let segs = [Vec::new(), vec![seg(7.3, 0.0, 200)]];
+    let mut r: Rig<2> = Rig::new(10_000, 10_000, segs);
+    let start = 10_000 + 50_000 + 37;
+    r.next[1] = start;
+    let mut now = 10_000;
+    for _ in 0..600 {
+        r.tick(now);
+        let reach = r.cyc(now + 3 * T);
+        let (c0, c1) = (r.enc.cursor(0).unwrap(), r.enc.cursor(1).unwrap());
+        assert!(
+            (reach.wrapping_sub(c1) as i32) >= 0,
+            "tick {now}: {c1} past {reach}"
+        );
+        if (start.wrapping_sub(now + 3 * T) as i32) > 0 {
+            assert_eq!(c1, c0, "tick {now}: queued and idle filled differently");
+        }
+        now += T;
+    }
+    r.drain();
+    r.check_rules();
+    assert!(r.check_ideal() < 13.0);
+    assert_eq!(r.enc.stats().moved, 0);
+}
+
+/// The race of the D1 review: a stream that reaches fw-core just as its
+/// motor was judged idle (filled to the newest window's end), its start
+/// any distance from 0 to 700 us ahead, at every phase against the tick
+/// grid. Its first steps may wait behind the runs without steps already
+/// written: they come later than their ideal times, are counted (moved or
+/// late) and are never dropped; the pulse rules hold.
+#[test]
+fn stream_arriving_within_the_lead_is_delayed_and_counted_never_dropped() {
+    let mut delayed = 0;
+    let mut longest = 0;
+    for lead in (0..700u32).step_by(20) {
+        for ph in (0..100u32).step_by(17) {
+            let s = 9_000 + 3_000 + ph;
+            let mut r: Rig<1> = Rig::new(9_000, s, [vec![seg(12.3, 0.0, 50)]]);
+            r.arrive[0] = Some(s - lead);
+            r.run(9_000, 100);
+            r.drain();
+            r.check_rules();
+            let st = r.enc.stats();
+            assert_eq!(st.lost, 0, "lead {lead} phase {ph}");
+            let handed: u32 = r.handed.iter().map(|h| h.steps.unsigned_abs()).sum();
+            assert_eq!(handed, 50 * 12 + 15, "lead {lead} phase {ph}");
+            assert_eq!(r.pio.rises(step_pin(0)).len() as u32, handed);
+            let later = r.check_ideal_or_later(125_000);
+            if later > 0 {
+                delayed += 1;
+                longest = longest.max(lead);
+                assert!(
+                    st.moved + st.late >= 1,
+                    "lead {lead} phase {ph}: {later} steps later, none counted"
+                );
+            }
+        }
+    }
+    // Only a start closer than the lead plus a period can be caught.
+    assert!(delayed > 0, "the race never delayed a step");
+    assert!(longest <= 300, "a step delayed with a lead of {longest} us");
 }
 
 /// Any words at all: STEP is high exactly 64 cycles per rising edge, and
@@ -1301,7 +1401,7 @@ fn arbitrary_words_keep_the_pulse_and_the_bound() {
 /// meanwhile come late, still within the rules.
 #[test]
 fn underrun_stalls_and_restarts_without_losing_steps() {
-    for gap in [150u32, 250, 400] {
+    for gap in [250u32, 400] {
         let segs = [vec![seg(10.4, 0.0, 200)], vec![seg(0.0, 0.0, 200)]];
         let mut r: Rig<2> = Rig::new(4_000, 4_300, segs);
         let now = r.run(4_000, 50);
@@ -1311,7 +1411,7 @@ fn underrun_stalls_and_restarts_without_losing_steps() {
         r.check_rules();
         assert!(r.pio.sm.iter().any(|s| s.txstall), "gap {gap}: no stall");
         assert!(r.enc.stats().rearms >= 1, "gap {gap}");
-        assert_eq!(r.enc.stats().lost, 0);
+        assert_eq!(r.enc.stats().lost, 0, "gap {gap}: {:?}", r.enc.stats());
         let total: u32 = r.handed.iter().map(|h| h.steps.unsigned_abs()).sum();
         assert_eq!(r.pio.rises(step_pin(0)).len() as u32, total);
     }
@@ -1490,7 +1590,7 @@ fn run_late<const M: usize>(
 /// and in three.
 #[test]
 fn reanchors_keep_the_pulse_rules() {
-    for (i, (every, late_max)) in [(5u64, 200u64), (10, 200), (3, 150)].iter().enumerate() {
+    for (i, (every, late_max)) in [(5u64, 300u64), (10, 300), (3, 250)].iter().enumerate() {
         let seed = 0xABCD_0006 + i as u64;
         let segs = random_segs::<4>(seed, 1_600, false);
         let mut r: Rig<4> = Rig::new(20_000, 20_300, segs);
@@ -1547,16 +1647,17 @@ fn two_close_reanchors_keep_the_pulse_rules() {
 fn reanchor_places_the_restarted_timeline() {
     let mut worst = 0f64;
     for seed in 0..24u64 {
-        // Motor 0's stream starts 3 000 ticks after the arm: busy, so
-        // filled only to the newest window's start; a late tick stalls it.
+        // Motor 0's stream runs 3 000 ticks without steps first: filled to
+        // its next sample less a DIR setup, so a tick 260 us late stalls
+        // it.
         let segs = [vec![seg(0.0, 0.0, 3_000), seg(7.3, 0.0, 200)]];
         let mut r: Rig<1> = Rig::new(40_000, 40_100, segs);
         r.write_lag = 1;
         r.store_lag = 40;
         r.phase = 0x1234_5678 + seed;
         let now = r.run(40_000, 30);
-        r.tick(now + 160);
-        r.run(now + T, 3_300);
+        r.tick(now + 260);
+        r.run(now + 3 * T, 3_300);
         r.drain();
         assert!(r.enc.stats().rearms >= 1);
         r.check_rules();
@@ -1931,6 +2032,154 @@ fn halt_with_forced_instructions_waiting_for_a_delay() {
         }
     }
     assert!(unknown > 1_000, "{unknown}");
+}
+
+/// A running stream whose samples have no steps (a slow motor: Z, the
+/// extruder) is filled up to its next sample's instant, as an idle motor:
+/// a tick 160 us late does not stall it (filled only to the newest
+/// window's start it stalled from about 90 us), and its steps stay exact.
+#[test]
+fn running_stream_without_steps_tolerates_a_late_tick() {
+    for late in [100, 160] {
+        let segs = [vec![seg(0.07, 0.0, 400)]];
+        let mut r: Rig<1> = Rig::new(50_000, 50_000 + 3 * T, segs);
+        r.write_lag = 20;
+        let now = r.run(50_000, 30);
+        r.tick(now + late);
+        r.run(now + T + late, 30);
+        assert!(!r.pio.sm[0].txstall, "stalled {late} us late");
+        assert_eq!(r.enc.stats().rearms, 0);
+        r.drain();
+        r.check_rules();
+    }
+}
+
+/// The dead-man's bound with stalls (delta review, finding 1): ticks one
+/// in three late by up to 300 us, the store's delay varying up to 450
+/// cycles, and a stream reaching fw-core inside the lead (`lead` before
+/// its start, from 0). A late run is moved whole and keeps its period, so
+/// a delay carries until a gap, past the newest window's end (this test
+/// sees it: the old "300 us plus 1.6 us" is exceeded); the encoder refuses
+/// a run whose last step would come more than [`LATE_LIMIT_US`] after its
+/// window's end. So once ticks stop at any point, every machine's last
+/// rising edge comes at most that limit after the last tick's newest
+/// window's end, plus the rounding, a DIR setup and the re-anchor's
+/// estimate (2 us here); STEP falls 64 cycles later and the machine
+/// stalls at `top` with STEP low.
+#[test]
+fn dead_man_bound_with_late_ticks_and_streams_inside_the_lead() {
+    let r0 = rules();
+    let mut past_old = 0;
+    let mut worst_past = 0i64;
+    let mut cases = 0;
+    for (seed, lead) in [(1u64, 0u32), (2, 40), (3, 150), (4, 290)] {
+        for stop in [150u32, 733] {
+            let mut segs = random_segs::<4>(0xDEAD_0000 + seed, 1_600, true);
+            segs[3] = vec![seg(24.3, 0.0, 400), seg(-12.0, 0.0, 300)];
+            let mut r: Rig<4> = Rig::new(40_000, 40_300, segs);
+            let start = 40_000 + 30_000 + 17 * seed as u32;
+            r.next[3] = start;
+            r.arrive[3] = Some(start - lead);
+            r.write_lag = 2;
+            r.store_lag = 30;
+            r.store_jit = 450;
+            r.phase = seed;
+            let mut s = seed ^ 0x5A5A;
+            let mut rnd = |k: u64| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                s % k
+            };
+            let mut prev: Option<u32> = None;
+            let mut last = 0;
+            for k in 0..stop {
+                let mut at = 40_000 + k * T;
+                if rnd(3) == 0 {
+                    at += rnd(300) as u32;
+                }
+                if let Some(p) = prev {
+                    at = at.max(p + 30);
+                }
+                r.tick(at);
+                prev = Some(at);
+                last = at;
+            }
+            let window_end = u64::from(r.cyc(last + 3 * T));
+            let old = window_end + 13 + u64::from(r0.dir_setup() + HIGH);
+            let bound = window_end + u64::from(r0.late_limit()) + 250;
+            // Well past the bound (a full drain is 400 periods).
+            r.pio.run_to(bound + u64::from(10 * T * CPT));
+            r.check_rules();
+            for m in 0..4 {
+                if let Some(x) = r.pio.rises(step_pin(m)).last() {
+                    assert!(
+                        *x <= bound,
+                        "seed {seed} stop {stop} motor {m}: rise at {x} > {bound}"
+                    );
+                    worst_past = worst_past.max(*x as i64 - window_end as i64);
+                    if *x + u64::from(HIGH) > old {
+                        past_old += 1;
+                    }
+                }
+                let at = r.pio.sm[m].stalled_at.unwrap();
+                assert!(at <= bound + u64::from(HIGH), "stall at {at}");
+                assert_eq!(r.pio.sm[m].pc, PULL_R);
+                assert!(r.pio.pins >> step_pin(m) & 1 == 0);
+            }
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, 8);
+    // The carried delays are real (the old statement's bound is passed),
+    // and stay within the limit.
+    assert!(past_old > 0, "no machine ran past the old bound");
+    assert!(worst_past <= i64::from(r0.late_limit()) + 250);
+}
+
+/// The late limit is enforced: a run that a stall would carry more than
+/// [`LATE_LIMIT_US`] past its window's end is not written (counted lost:
+/// `InternalError`), and nothing of it reaches the machine.
+#[test]
+fn a_run_past_the_late_limit_is_refused() {
+    let r0 = rules();
+    let mut p = Pio::new(&[cfg(0)]);
+    let mut e: Encoder<1, 125> = Encoder::new();
+    e.arm([false]);
+    // The cursor far ahead of the sample (a delay carried this far).
+    let now = 0u32.wrapping_sub(1);
+    let ahead = Placed {
+        first: 60_000,
+        period: 500,
+        end: 62_500,
+        n: 5,
+    };
+    assert!(e.sample(&mut p, 0, &ahead, true, now));
+    let words = p.sm[0].fifo.len();
+    let c = e.cursor(0).unwrap();
+    // A sample whose window ended long before the cursor: its last step
+    // would be more than the limit late.
+    let end = c - r0.late_limit() - 2 * 500 - 10;
+    let late = Placed {
+        first: end - 2_000,
+        period: 500,
+        end,
+        n: 3,
+    };
+    assert!(!e.sample(&mut p, 0, &late, true, now));
+    assert_eq!(e.stats().lost, 3);
+    assert_eq!(p.sm[0].fifo.len(), words);
+    assert_eq!(e.cursor(0), Some(c));
+    // Just within the limit: written, late.
+    let end = c + r0.min_period() + 2 * 500 - r0.late_limit();
+    let ok = Placed {
+        first: end - 2_000,
+        period: 500,
+        end,
+        n: 3,
+    };
+    assert!(e.sample(&mut p, 0, &ok, true, now));
+    assert_eq!(e.stats().late, 3);
 }
 
 /// K-1114 (check 2): words a halt left in a FIFO never play after the

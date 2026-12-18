@@ -282,6 +282,15 @@ impl<const M: usize, const Q: usize, const P: usize> MotionCore<M, Q, P> {
             .is_some_and(|m| m.active)
     }
 
+    /// The instant of `motor`'s next sample while it has a stream (the
+    /// start of the next window it will evaluate; a queued stream's start
+    /// from the moment `scan_starts` takes it in), else `None`.
+    pub(crate) fn next_sample(&self, motor: u8) -> Option<Tick> {
+        self.motors
+            .get(usize::from(motor))
+            .and_then(|m| m.active.then_some(m.next_sample))
+    }
+
     fn faulted(&self, p: &MotionPort<'_, M, Q>) -> bool {
         self.fault.is_some() || p.hw().latched() || p.lw().latched()
     }
