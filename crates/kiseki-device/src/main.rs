@@ -369,7 +369,20 @@ where
             let o = bench::Opts::from_args(args)?;
             bench::main(c, &caps, &o)?;
         }
-        Cmd::HaltTest => {
+        Cmd::HaltTest {
+            during_motion: true,
+            steps,
+        } => {
+            bench::require_bench(c)?;
+            let (lines, ok) = halt_test::during_motion(c, &caps, *steps)?;
+            for l in &lines {
+                kiseki_term::outln!("{l}");
+            }
+            if !ok {
+                return Err("halt-test --during-motion: a check failed".into());
+            }
+        }
+        Cmd::HaltTest { .. } => {
             bench::require_bench(c)?;
             let t = bench::timing(c, false)?;
             let (lines, ok) = halt_test::HaltTest::from_timing(&t).judge();

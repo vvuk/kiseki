@@ -7,10 +7,12 @@
 //! `docs/rp2040.md` "The halt's self-test"), read from the
 //! `kiseki/system/timing` pages it borrows and judged here.
 
+use kiseki_host::Client;
+use kiseki_link::BlockingLink;
 use kiseki_proto::TickTiming;
 
-/// The firmware's `MAGIC`: the test ran (layout 2).
-pub const MAGIC: u32 = 0x4854_0002;
+/// The firmware's `MAGIC`: the test ran (layout 3).
+pub const MAGIC: u32 = 0x4854_0003;
 /// Halts the sweep makes (`pio_run::sweep`: 22 731); fewer means a
 /// combination's samples were refused.
 pub const MIN_HALTS: u32 = 20_000;
@@ -29,6 +31,12 @@ const ALL_ADDR: u32 = 0x1_FFFF;
 const HIGH_CURRENT: u32 = 0x3C00;
 /// STEP high at 11 to 14 or 0: it shows the next one.
 const HIGH_NEXT: u32 = 0x7801;
+
+/// The image is a precise-pio bench image: its self-test's word ("HT",
+/// any layout) is in the pages (a precise-dma image leaves it 0).
+pub fn is_precise_pio(t: &TickTiming) -> bool {
+    t.dma.on && t.step_entries >> 16 == MAGIC >> 16
+}
 
 /// The result as the pages carry it (`pio_halt_test::word`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,10 +89,10 @@ impl HaltTest {
             pulses: t.step_pulses,
             dropped: t.step_dirs,
             first_bad: t.step_capped,
-            halt_us: t.step_merged,
+            halt_us: t.step_merged & 0xFF_FFFF,
             motion_unknown: t.step_held,
-            boot: t.step_lost,
-            level_bad: t.step_fill_ticks,
+            boot: t.step_merged >> 24 & 3,
+            level_bad: t.step_fill[2],
             planned: t.step_fill[0],
             drain_bad: t.step_fill[1],
         }
@@ -251,6 +259,189 @@ impl HaltTest {
     }
 }
 
+/// The lock-out during motion as the pages carry it
+/// (`fw/kiseki-fw-rp/src/tick_stats.rs`, `with_halt_test`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DuringMotion {
+    /// Bit 0 asked, 1 raised, 2 the pulses counted.
+    pub state: u8,
+    /// Motor 0's STEP pulses since the request (all ones: not counted).
+    pub pulses: u32,
+    /// Motor 0's steps dropped by halts since boot (signed).
+    pub dropped0: i32,
+}
+
+impl DuringMotion {
+    /// From the pages.
+    pub fn from_timing(t: &TickTiming) -> Self {
+        Self {
+            state: t.step_queue_max[1],
+            pulses: t.step_lost,
+            dropped0: t.step_fill_ticks as i32,
+        }
+    }
+}
+
+/// Fractional bits of a reported position (`kiseki_proto::Position`, the
+/// evaluator's fixed point): one microstep is `1 << POS_FRAC_BITS`.
+pub const POS_FRAC_BITS: u32 = 55;
+
+/// A reported position in whole steps (rounded down) and its fraction.
+fn whole_steps(pos: i128) -> (i128, i128) {
+    (pos >> POS_FRAC_BITS, pos & ((1i128 << POS_FRAC_BITS) - 1))
+}
+
+/// What `halt-test --during-motion` saw: before the move and after the
+/// lock-out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MotionRun {
+    pub before: DuringMotion,
+    pub after: DuringMotion,
+    /// Motor 0's position before the move and after the lock-out, as the
+    /// device reports it: microsteps with [`POS_FRAC_BITS`] fractional
+    /// bits (`kiseki_proto::Position`).
+    pub pos_before: i128,
+    pub pos_after: i128,
+    /// The move ended with the bench lock-out (`InternalError`,
+    /// `INTERNAL_BENCH_LOCKOUT`), or the fault it ended with.
+    pub fault: Option<kiseki_proto::Fault>,
+    /// The output's counters' change: halts, steps lost, unknown halts.
+    pub halts: u32,
+    pub lost: u32,
+    pub unknown: u32,
+    /// The device still reported motor 0 moving afterwards.
+    pub moving: bool,
+}
+
+impl MotionRun {
+    /// One line per check, PASS or FAIL, and whether all passed.
+    pub fn judge(&self) -> (Vec<String>, bool) {
+        let mut out = Vec::new();
+        let mut all = true;
+        let mut line = |ok: bool, s: String| {
+            all &= ok;
+            out.push(format!("{} {s}", if ok { "PASS" } else { "FAIL" }));
+        };
+        let ours = self.fault.is_some_and(|f| {
+            f.code == kiseki_proto::FaultCode::InternalError
+                && f.detail == kiseki_proto::INTERNAL_BENCH_LOCKOUT
+        });
+        line(
+            self.before.state == 0,
+            format!(
+                "not asked before this run (state {:#x}; want 0: once per boot, reset the device)",
+                self.before.state
+            ),
+        );
+        line(
+            ours && self.after.state == 7 && !self.moving,
+            format!(
+                "the move ended by the bench lock-out: fault {:?}, state {:#x} (want InternalError {:#x}, 0x7), motor 0 stopped {}",
+                self.fault,
+                self.after.state,
+                kiseki_proto::INTERNAL_BENCH_LOCKOUT,
+                !self.moving
+            ),
+        );
+        // The move is whole steps: the change of the reported position is
+        // a whole number of microsteps (a fraction left over means the
+        // position moved by something other than this move's steps).
+        let (from, _) = whole_steps(self.pos_before);
+        let (to, _) = whole_steps(self.pos_after);
+        let (handed, frac) = whole_steps(self.pos_after - self.pos_before);
+        line(
+            frac == 0,
+            format!(
+                "the position moved by whole steps: fraction {frac} of 2^{POS_FRAC_BITS} (want 0)"
+            ),
+        );
+        let dropped = i128::from(self.after.dropped0) - i128::from(self.before.dropped0);
+        let pulses = i128::from(self.after.pulses);
+        line(
+            self.after.pulses != u32::MAX && frac == 0 && handed > 0 && pulses + dropped == handed,
+            format!(
+                "exact halt during motion, motor 0: {handed} steps handed over (position {from} -> {to} steps) = {pulses} pulses counted by PIO1 + {dropped} dropped by the halt (difference {})",
+                handed - pulses - dropped
+            ),
+        );
+        line(
+            dropped > 0,
+            format!(
+                "the halt cut the move: {dropped} steps dropped (want more than 0: steps were in flight)"
+            ),
+        );
+        line(
+            self.halts == 1 && self.lost == 0 && self.unknown == 0,
+            format!(
+                "one halt, no step lost, no unknown count: halts {}, lost {}, unknown {}",
+                self.halts, self.lost, self.unknown
+            ),
+        );
+        (out, all)
+    }
+}
+
+/// `halt-test --during-motion`: ask, move motor 0 at `steps` per tick
+/// until the lock-out ends the move, read and judge.
+pub fn during_motion<L: BlockingLink>(
+    c: &mut Client<L>,
+    caps: &kiseki_proto::Capabilities,
+    steps: u8,
+) -> Result<(Vec<String>, bool), Box<dyn std::error::Error>>
+where
+    L::Error: std::fmt::Debug,
+{
+    use kiseki_proto::{GetPosition, Position, TIMING_PAGES, TimingEp, TimingReq};
+    if steps == 0 || steps > caps.max_steps_per_tick {
+        return Err(format!(
+            "--steps {steps}: 1 to the device's limit {}",
+            caps.max_steps_per_tick
+        )
+        .into());
+    }
+    crate::bench::require_idle_unconfigured(c, caps)?;
+    let t0 = crate::bench::timing(c, false)?;
+    if !t0.dma.on || HaltTest::from_timing(&t0).ran != MAGIC {
+        return Err(
+            "refused: not a precise-pio bench image of this layout (halt-test first)".into(),
+        );
+    }
+    let before = DuringMotion::from_timing(&t0);
+    let pos = |c: &mut Client<L>| -> Result<(i128, bool), Box<dyn std::error::Error>> {
+        let p = c
+            .request::<Position>(&GetPosition { motor: 0 })?
+            .map_err(|e| format!("motor 0: position: {e:?}"))?;
+        Ok((p.position, p.moving))
+    };
+    let pos_before = pos(c)?.0;
+    // The pair (`pio_gate::Knock`): the last page without the reset, then
+    // with it.
+    let last = TIMING_PAGES - 1;
+    for reset in [false, true] {
+        c.request::<TimingEp>(&TimingReq { page: last, reset })?
+            .map_err(|e| format!("timing: {e:?}"))?;
+    }
+    // Two seconds of motor 0 one way: the lock-out comes 0.2 s in.
+    let p = crate::bench::constant_profile(caps, 2.0, 1, steps, false);
+    let view = crate::bench::stream(c, caps, &p, &|| false, None)?;
+    let p1 = pos(c)?;
+    let t1 = crate::bench::timing(c, false)?;
+    let run = MotionRun {
+        before,
+        after: DuringMotion::from_timing(&t1),
+        pos_before,
+        pos_after: p1.0,
+        fault: view.fault,
+        halts: t1.dma.gate_trips.wrapping_sub(t0.dma.gate_trips),
+        lost: t1.dma.lost.wrapping_sub(t0.dma.lost),
+        unknown: t1.step_held.wrapping_sub(t0.step_held),
+        moving: p1.1,
+    };
+    let (mut lines, ok) = run.judge();
+    lines.push("the device stays locked out until reset".into());
+    Ok((lines, ok))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,7 +486,7 @@ mod tests {
             (
                 "old layout",
                 HaltTest {
-                    ran: 0x4854_0001,
+                    ran: 0x4854_0002,
                     ..good()
                 },
             ),
@@ -463,6 +654,157 @@ mod tests {
         assert!(fixed.judge().1, "{:?}", fixed.judge().0);
     }
 
+    fn good_run() -> MotionRun {
+        MotionRun {
+            before: DuringMotion {
+                state: 0,
+                pulses: u32::MAX,
+                dropped0: 0,
+            },
+            after: DuringMotion {
+                state: 7,
+                pulses: 14_000,
+                dropped0: 17,
+            },
+            pos_before: 100 << POS_FRAC_BITS,
+            pos_after: 14_117 << POS_FRAC_BITS,
+            fault: Some(kiseki_proto::Fault {
+                source: kiseki_proto::FaultSource::System,
+                code: kiseki_proto::FaultCode::InternalError,
+                severity: kiseki_proto::Severity::Shutdown,
+                tick: 0,
+                detail: kiseki_proto::INTERNAL_BENCH_LOCKOUT,
+            }),
+            halts: 1,
+            lost: 0,
+            unknown: 0,
+            moving: false,
+        }
+    }
+
+    /// Handed over = pulses + dropped passes; each way of failing fails.
+    #[test]
+    fn during_motion_judges_the_count() {
+        let (lines, ok) = good_run().judge();
+        assert!(ok, "{lines:?}");
+        assert!(lines[3].contains("14017 steps handed over"), "{}", lines[3]);
+        assert!(
+            lines[3].contains("position 100 -> 14117 steps"),
+            "{}",
+            lines[3]
+        );
+        let g = good_run();
+        let cases = [
+            MotionRun {
+                pos_after: 14_118 << POS_FRAC_BITS,
+                ..g
+            },
+            // A change that is not whole steps.
+            MotionRun {
+                pos_after: g.pos_after + 1,
+                ..g
+            },
+            // Unscaled positions (K-1141's mistake the other way round).
+            MotionRun {
+                pos_before: 100,
+                pos_after: 14_117,
+                ..g
+            },
+            MotionRun {
+                after: DuringMotion {
+                    dropped0: 0,
+                    pulses: 14_017,
+                    ..g.after
+                },
+                ..g
+            },
+            MotionRun {
+                after: DuringMotion {
+                    pulses: u32::MAX,
+                    ..g.after
+                },
+                ..g
+            },
+            MotionRun {
+                before: DuringMotion {
+                    state: 1,
+                    ..g.before
+                },
+                ..g
+            },
+            MotionRun { fault: None, ..g },
+            MotionRun { halts: 2, ..g },
+            MotionRun { unknown: 1, ..g },
+            MotionRun { moving: true, ..g },
+        ];
+        for (i, c) in cases.iter().enumerate() {
+            assert!(!c.judge().1, "case {i} passed");
+        }
+    }
+
+    /// Two runs as the SKR Pico reported them (positions in the wire's
+    /// scale, 55 fractional bits; both start at a fractional position,
+    /// the first after a tick-bench sweep at 125 107 325.299 steps): judged
+    /// exact. Before the positions were scaled every such run printed FAIL
+    /// with a difference of about 2^55 times the steps.
+    #[test]
+    fn recorded_runs_in_the_wire_scale_pass() {
+        let g = good_run();
+        for (before, after, pulses, dropped, handed) in [
+            // --steps 7: 14 007 handed = 13 991 pulses + 16 dropped.
+            (
+                4_507_466_428_783_826_125_193_216i128,
+                4_507_971_084_143_670_753_492_992i128,
+                13_991u32,
+                16i32,
+                14_007,
+            ),
+            // --steps 25: 50 025 = 49 966 + 59, from 3 000.05 steps.
+            (
+                108_088_193_916_026_880_000,
+                1_910_428_764_789_699_379_200,
+                49_966,
+                59,
+                50_025,
+            ),
+        ] {
+            let run = MotionRun {
+                pos_before: before,
+                pos_after: after,
+                after: DuringMotion {
+                    pulses,
+                    dropped0: dropped,
+                    ..g.after
+                },
+                ..g
+            };
+            let (lines, ok) = run.judge();
+            assert!(ok, "{lines:?}");
+            assert!(
+                lines[3].contains(&format!("{handed} steps handed over")),
+                "{}",
+                lines[3]
+            );
+        }
+        assert_eq!(whole_steps(108_088_193_916_026_880_000).0, 3_000);
+        assert_eq!(
+            whole_steps(4_507_466_428_783_826_125_193_216).0,
+            125_107_325
+        );
+    }
+
+    #[test]
+    fn reads_the_motion_pages() {
+        let t = TickTiming {
+            step_lost: 99,
+            step_fill_ticks: (-5i32) as u32,
+            step_queue_max: [3, 7, 0, 0],
+            ..TickTiming::default()
+        };
+        let d = DuringMotion::from_timing(&t);
+        assert_eq!((d.state, d.pulses, d.dropped0), (7, 99, -5));
+    }
+
     #[test]
     fn reads_the_pages_the_firmware_fills() {
         let t = TickTiming {
@@ -475,11 +817,9 @@ mod tests {
             step_pulses: 12,
             step_dirs: 13,
             step_capped: 14,
-            step_merged: 16,
+            step_merged: 16 | 1 << 24,
             step_held: 15,
-            step_lost: 17,
-            step_fill_ticks: 18,
-            step_fill: [19, 20, 0],
+            step_fill: [19, 20, 18],
             ..TickTiming::default()
         };
         let h = HaltTest::from_timing(&t);
@@ -511,7 +851,7 @@ mod tests {
         );
         assert_eq!(
             (h.boot, h.level_bad, h.planned, h.drain_bad),
-            (17, 18, 19, 20)
+            (1, 18, 19, 20)
         );
     }
 }

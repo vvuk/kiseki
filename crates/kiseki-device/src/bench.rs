@@ -1081,26 +1081,51 @@ pub fn report(
         let (a, b) = (&t0.dma, &t1.dma);
         let d = |f: fn(&kiseki_proto::DmaTiming) -> u32| f(b).wrapping_sub(f(a));
         let fmax = max(&|t| t.dma.fill[0]);
-        let _ = writeln!(
-            s,
-            "  precise-dma: {} steps; moved {} / late {} / DIR changes {}; not placed {}, dropped {}; furthest ahead {} slots",
-            d(|x| x.steps),
-            d(|x| x.moved),
-            d(|x| x.late),
-            d(|x| x.dir_changes),
-            d(|x| x.lost),
-            d(|x| x.dropped),
-            b.ahead_max,
-        );
-        let _ = writeln!(
-            s,
-            "  precise-dma playback: gate trips {} (re-armed idle {}), rings out of step {}; fill per tick with samples max {fmax} ({:.1} us), typical {}",
-            d(|x| x.gate_trips),
-            d(|x| x.rearms),
-            d(|x| x.desyncs),
-            us(fmax),
-            b.fill[1],
-        );
+        if crate::halt_test::is_precise_pio(t1) {
+            let _ = writeln!(
+                s,
+                "  precise-pio: {} steps written; moved {} / late {} / DIR changes {}; lost (not written) {}, dropped by halts {}; most FIFO words {} of 8; samples waiting for FIFO room at most {} of 4 (since boot)",
+                d(|x| x.steps),
+                d(|x| x.moved),
+                d(|x| x.late),
+                d(|x| x.dir_changes),
+                d(|x| x.lost),
+                d(|x| x.dropped),
+                b.ahead_max,
+                t1.step_queue_max[0],
+            );
+            let _ = writeln!(
+                s,
+                "  precise-pio machines: halts {}, slips (a moving motor's machine ran dry, re-anchored) {}, stall and overflow flags (TXSTALL + TXOVER) {}, halts with an unknown count since boot {}; own work per tick with samples max {fmax} ({:.1} us), typical {}",
+                d(|x| x.gate_trips),
+                d(|x| x.rearms),
+                d(|x| x.desyncs),
+                t1.step_held,
+                us(fmax),
+                b.fill[1],
+            );
+        } else {
+            let _ = writeln!(
+                s,
+                "  precise-dma: {} steps; moved {} / late {} / DIR changes {}; not placed {}, dropped {}; furthest ahead {} slots",
+                d(|x| x.steps),
+                d(|x| x.moved),
+                d(|x| x.late),
+                d(|x| x.dir_changes),
+                d(|x| x.lost),
+                d(|x| x.dropped),
+                b.ahead_max,
+            );
+            let _ = writeln!(
+                s,
+                "  precise-dma playback: gate trips {} (re-armed idle {}), rings out of step {}; fill per tick with samples max {fmax} ({:.1} us), typical {}",
+                d(|x| x.gate_trips),
+                d(|x| x.rearms),
+                d(|x| x.desyncs),
+                us(fmax),
+                b.fill[1],
+            );
+        }
     }
     let _ = writeln!(
         s,
@@ -1358,17 +1383,45 @@ pub fn verdict(period: u32, t0: &TickTiming, t1: &TickTiming, v: &HostView) -> R
     }
     if t1.dma.on {
         let (a, b) = (&t0.dma, &t1.dma);
+        // precise-pio fills the same counters with its own meanings
+        // (`fw/kiseki-fw-rp/src/pio_step.rs`, `Steps::counters`).
+        let pio = crate::halt_test::is_precise_pio(t1);
         for (n, what) in [
             (
                 b.late.wrapping_sub(a.late),
                 "steps placed after their window (positions exact)",
             ),
-            (b.lost.wrapping_sub(a.lost), "steps not placed"),
-            (b.dropped.wrapping_sub(a.dropped), "steps dropped"),
-            (b.desyncs.wrapping_sub(a.desyncs), "ring desyncs"),
+            (
+                b.lost.wrapping_sub(a.lost),
+                if pio {
+                    "steps not written"
+                } else {
+                    "steps not placed"
+                },
+            ),
+            (
+                b.dropped.wrapping_sub(a.dropped),
+                if pio {
+                    "steps dropped by halts"
+                } else {
+                    "steps dropped"
+                },
+            ),
+            (
+                b.desyncs.wrapping_sub(a.desyncs),
+                if pio {
+                    "stall or overflow flags (TXSTALL, TXOVER)"
+                } else {
+                    "ring desyncs"
+                },
+            ),
             (
                 b.gate_trips.wrapping_sub(a.gate_trips),
-                "gate trips with motion in flight",
+                if pio {
+                    "halts with motion in flight"
+                } else {
+                    "gate trips with motion in flight"
+                },
             ),
         ] {
             if n > 0 {

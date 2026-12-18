@@ -392,6 +392,144 @@ pub const fn rp2040_max_steps_per_tick(motors: u32) -> u32 {
     RP2040_BURST_COST.advertised(motors)
 }
 
+/// Cost model of the RP2040's run-word PIO output (`step-output
+/// "precise-pio"`, `crate::pio_run`), in the same 125 ns units and against
+/// the same budgets as [`BurstCost`]. The tick writes a few words per
+/// sample whatever its step count (the state machines play the steps), so
+/// no term grows with the steps per tick: the model is flat in N.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PioCost {
+    /// A tick with no motor moving (every machine still filled), with the
+    /// chore and statistics averaged over the rotation.
+    pub other: u32,
+    /// Per moving motor, one sample (evaluation, encode, FIFO writes).
+    pub motor: u32,
+    /// Per motor, a second sample in the same tick (a catch-up tick: a
+    /// lost trigger or a stream that arrived inside the lead).
+    pub second: u32,
+    /// Per motor whose segment starts in the tick (segment end and start,
+    /// a reversal's DIR change).
+    pub segment: u32,
+    /// Margin (percent) on the ESTIMATED terms (`second`).
+    pub margin_pct: u32,
+    /// Motion tick period (125 ns units).
+    pub period: u32,
+}
+
+/// RP2040 at 125 MHz, precise-pio at 10 kHz ([`RP2040_BURST_PERIOD`], 125
+/// ns units). Terms MEASURED on the SKR Pico (tick-bench sweep of the
+/// whole-body figure, bench image, limit 25, steady runs of one to four
+/// motors at 1 to 25 steps per tick, three repeats of four, and the
+/// reversing run of four; docs/proposals/rp2040-pio-step-redesign.md
+/// section 15) or ESTIMATED. Fitted over the bench run of D2 part 2's
+/// second cut; checked against the run after the tick cost pass, which
+/// it over-predicts everywhere (below). Like the burst model, it
+/// over-predicts the measured typical tick at every motor count:
+///
+/// * `other` 176 (22 us) and `motor` 60 (7.5 us): MEASURED (second-cut
+///   run), a line over the highest running mean of every steady run at N
+///   of 2 or more, taken at its largest per motor count: 29, 37, 44 and
+///   51 us for one to four motors (the model: 29.5, 37, 44.5, 52); the
+///   median was lower (27, 33, 38, 44), the idle tick 19 us typical.
+///   Includes the bench statistics' own work, which a printer image does
+///   not do (about 1.4 us at four motors by count). After the cost pass
+///   the same sweep measured at most 27, 35, 42 and 49 us (medians 25,
+///   31, 36, 41; idle 18): the model is 2 to 3.5 us above every run.
+/// * `segment` 40 (5 us): MEASURED (second-cut run) from whole ticks: the
+///   reversing run's longest tick, 70 us, a single tick in which every
+///   motor's segment starts, over the four-motor typical tick (52 us):
+///   18 us over four motors, rounded up to 5 us each (72 us). After the
+///   cost pass the longest ticks were 33, 41, 48 and 56 us for one to
+///   four motors (model 34.5, 47, 59.5, 72) and 60 to 70 us in the
+///   reversing run (model 72: 2 us to spare).
+/// * `second` 86 (10.75 us) plus the margin, 108: ESTIMATED, counted from
+///   the code: a second sample's hand-over, encode and writes at most
+///   about 960 cycles (7.7 us) and its evaluation about 3 us. Not
+///   measured: no bench run makes a catch-up tick on purpose.
+/// * `margin_pct` 25 on the ESTIMATED term.
+///
+/// Four motors: typical tick 416 (52 us) against the 3/4-period budget
+/// (600), segment-start tick 576 (72 us), catch-up tick with every motor's
+/// segment starting 1 008 (126 us) against the 3/2-period budget (1 200).
+/// [`PioCost::advertised`] is [`MAX_STEPS_PER_TICK`] for one to four
+/// motors: the steps cost nothing in the tick, so the cap of every build
+/// decides. The pulse rules alone (a step period of at least 2 us) would
+/// allow 50 steps per 100 us sample.
+pub const RP2040_PIO_COST: PioCost = PioCost {
+    other: 176,
+    motor: 60,
+    second: 86,
+    segment: 40,
+    margin_pct: 25,
+    period: RP2040_BURST_PERIOD,
+};
+
+/// Step limit of an RP2040 precise-pio build driving `motors`:
+/// [`RP2040_PIO_COST`]'s [`PioCost::advertised`]. 0: the tick does not fit.
+pub const fn rp2040_pio_max_steps_per_tick(motors: u32) -> u32 {
+    RP2040_PIO_COST.advertised(motors)
+}
+
+impl PioCost {
+    /// `x` with the margin, rounded up.
+    const fn est(&self, x: u32) -> u32 {
+        let v = (x as u64).saturating_mul(100u64.saturating_add(self.margin_pct as u64));
+        let v = v.div_ceil(100);
+        if v > u32::MAX as u64 {
+            u32::MAX
+        } else {
+            v as u32
+        }
+    }
+
+    /// A tick with `motors` moving, one sample each (any step count).
+    pub const fn tick_cost(&self, motors: u32) -> u32 {
+        self.other.saturating_add(motors.saturating_mul(self.motor))
+    }
+
+    /// A tick in which every one of `motors` starts a segment (a reversal).
+    pub const fn segment_cost(&self, motors: u32) -> u32 {
+        self.tick_cost(motors)
+            .saturating_add(motors.saturating_mul(self.segment))
+    }
+
+    /// The worst catch-up tick: two samples per motor, every motor's
+    /// segment starting in it.
+    pub const fn catch_up_cost(&self, motors: u32) -> u32 {
+        self.segment_cost(motors)
+            .saturating_add(motors.saturating_mul(self.est(self.second)))
+    }
+
+    /// [`BurstCost::advertised_budget`]'s rule: the typical tick within
+    /// 3/4 of the period.
+    pub const fn advertised_budget(&self) -> u32 {
+        self.period - self.period / 4
+    }
+
+    /// [`BurstCost::catch_up_budget`]'s rule: 3/2 of the period.
+    pub const fn catch_up_budget(&self) -> u32 {
+        self.period.saturating_add(self.period / 2)
+    }
+
+    /// The advertised limit for `motors`: [`MAX_STEPS_PER_TICK`] when the
+    /// typical tick fits 3/4 of the period and the segment-start and
+    /// catch-up ticks fit 3/2 of it, else 0 (the step count does not enter
+    /// the model).
+    pub const fn advertised(&self, motors: u32) -> u32 {
+        if motors == 0 {
+            return 0;
+        }
+        if self.tick_cost(motors) <= self.advertised_budget()
+            && self.segment_cost(motors) <= self.catch_up_budget()
+            && self.catch_up_cost(motors) <= self.catch_up_budget()
+        {
+            MAX_STEPS_PER_TICK
+        } else {
+            0
+        }
+    }
+}
+
 impl BurstCost {
     /// `x` with the margin on ESTIMATE terms, rounded up.
     const fn est(&self, x: u32) -> u32 {
@@ -1408,6 +1546,45 @@ mod tests {
         // A slower slot lowers the limit below the maximum.
         let slow = BurstCost { slot: 80, ..c };
         assert!(slow.advertised(4) < MAX_STEPS_PER_TICK);
+    }
+
+    /// The precise-pio model: flat in N, the fit's figures, the budgets
+    /// held for one to four motors, the cap advertised; the measured
+    /// longest tick (70 us) inside the segment-start term.
+    #[test]
+    fn rp2040_pio_cost_model_and_limit() {
+        let c = RP2040_PIO_COST;
+        assert_eq!(c.period, 800);
+        assert_eq!(c.advertised_budget(), 600);
+        assert_eq!(c.catch_up_budget(), 1200);
+        // Over the measured typical tick at every motor count: the highest
+        // running mean, at its largest per motor count, 29, 37, 44, 51 us
+        // (8 units per us), and the median 27, 33, 38, 44.
+        for (m, high, med) in [(1, 29, 27), (2, 37, 33), (3, 44, 38), (4, 51, 44)] {
+            assert!(c.tick_cost(m) >= high * 8, "{m} motors");
+            assert!(c.tick_cost(m) >= med * 8, "{m} motors");
+        }
+        assert_eq!(c.tick_cost(4), 416);
+        assert_eq!(c.est(c.second), 108);
+        assert_eq!(c.segment_cost(4), 576);
+        assert_eq!(c.catch_up_cost(4), 1008);
+        // The longest tick measured (a reversing run's segment start, 70
+        // us) at or below the segment-start term.
+        assert!(70 * 8 <= c.segment_cost(4));
+        assert!(c.catch_up_cost(4) <= c.catch_up_budget());
+        for m in 1..=4 {
+            assert_eq!(rp2040_pio_max_steps_per_tick(m), MAX_STEPS_PER_TICK);
+            assert_eq!(c.advertised(m), rp2040_max_steps_per_tick(m), "{m}");
+        }
+        assert_eq!(c.advertised(0), 0);
+        // A costlier motor term would refuse the motor count, not lower N.
+        let slow = PioCost { motor: 120, ..c };
+        assert_eq!(slow.advertised(4), 0);
+        assert_eq!(slow.advertised(3), MAX_STEPS_PER_TICK);
+        // The pulse rules alone: a step period of at least 2 us is 50 steps
+        // per 100 us sample.
+        let r = crate::pio_run::Rules::for_cycles_per_us(125).unwrap();
+        assert_eq!(100 * 125 / r.min_period(), 50);
     }
 
     /// The RP2040's cycle-counted waits at 125 MHz: 250 ns is 31.25

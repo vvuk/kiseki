@@ -384,3 +384,55 @@ fn lost_watch_reports_each_new_loss() {
     assert_eq!(w.take(u32::MAX, 0, 0), Some(u32::MAX));
     assert_eq!(w.take(2, 0, 0), Some(3));
 }
+
+/// The knock: only the last page without the reset directly followed by
+/// it with the reset; the readers' sequences never knock.
+#[test]
+fn knock_only_on_the_pair() {
+    let last = 5;
+    let mut k = Knock::new();
+    // `ks-device`'s reader: pages in order, the reset on the last only,
+    // read without and with the reset in turn, a request repeated.
+    let mut seen = false;
+    for reset in [false, true, false, false, true, true] {
+        for page in 0..=last {
+            seen |= k.request(page, reset && page == last, last);
+        }
+    }
+    for _ in 0..3 {
+        seen |= k.request(last, false, last);
+    }
+    assert!(!seen);
+    let mut k = Knock::new();
+    assert!(!k.request(last, true, last));
+    assert!(!k.request(last, false, last));
+    assert!(k.request(last, true, last));
+    // Something in between breaks the pair.
+    assert!(!k.request(last, false, last));
+    assert!(!k.request(0, false, last));
+    assert!(!k.request(last, true, last));
+}
+
+/// The provocation fires once, at the `TICKS`-th moving tick after the
+/// request, never without it, never again.
+#[test]
+fn provoke_fires_once_after_the_moving_ticks() {
+    let mut p = Provoke::new();
+    for _ in 0..10_000 {
+        assert!(!p.tick(false, true));
+    }
+    assert!(!p.tick(true, false));
+    let mut fired_at = None;
+    for i in 1..=3 * Provoke::TICKS {
+        // Idle every third tick: only moving ticks count.
+        let moving = i % 3 != 0;
+        if p.tick(true, moving) {
+            assert!(fired_at.is_none());
+            fired_at = Some(i);
+        }
+    }
+    let at = fired_at.unwrap();
+    assert_eq!(at - at / 3, Provoke::TICKS);
+    assert!(p.fired());
+    assert!(!p.tick(true, true));
+}

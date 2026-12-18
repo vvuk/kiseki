@@ -134,8 +134,9 @@ pub mod word {
     pub const WORDS: usize = 20;
 }
 
-/// [`word::RAN`]'s value ("HT", layout 2).
-pub const MAGIC: u32 = 0x4854_0002;
+/// [`word::RAN`]'s value ("HT", layout 3: `tick_stats.rs` packs the
+/// words into the pages so that the lock-out during motion has room).
+pub const MAGIC: u32 = 0x4854_0003;
 
 static RESULT: [AtomicU32; word::WORDS] = [const { AtomicU32::new(0) }; word::WORDS];
 
@@ -175,8 +176,9 @@ fn cexec(instr: u16) {
 }
 
 /// The counter stopped and read: pulses since [`counter_start`], `None`
-/// when its RX FIFO stayed empty.
-fn counter_read() -> Option<u32> {
+/// when its RX FIFO stayed empty. Also `ks-device halt-test
+/// --during-motion`'s count, read once motion has stopped.
+pub(crate) fn counter_read() -> Option<u32> {
     let p1 = pac::PIO1;
     p1.ctrl()
         .modify(|w| w.set_sm_enable(w.sm_enable() & !(1 << CSM)));
@@ -188,8 +190,9 @@ fn counter_read() -> Option<u32> {
     Some(!p1.rxf(CSM).read())
 }
 
-/// The counter at 0, running.
-fn counter_start() {
+/// The counter at 0, running (its program and configuration stay from
+/// [`run`]; also the lock-out during motion's, core 0).
+pub(crate) fn counter_start() {
     let p1 = pac::PIO1;
     p1.ctrl()
         .modify(|w| w.set_sm_enable(w.sm_enable() & !(1 << CSM)));

@@ -1495,6 +1495,40 @@ fn halt_leaves_step_low() {
     }
 }
 
+/// The bench's lock-out during motion (`ks-device halt-test
+/// --during-motion`, `pio_gate::Provoke`): a steady move of motor 0, an
+/// exact halt after `k` ticks at any phase; the steps handed over (fw-core's
+/// position) equal the rising edges a counter on the STEP pin sees plus the
+/// halt's dropped count, and no edge follows the halt.
+#[test]
+fn provoked_halt_during_a_steady_move_accounts_every_step() {
+    let mut halts = 0;
+    for n in [1.0, 7.0, 16.0, 25.0] {
+        for k in [3u32, 4, 9, 20] {
+            for extra in (0..12_500u64).step_by(1_597) {
+                let mut r: Rig<1> = Rig::new(6_000, 6_100, [vec![seg(n, 0.0, 400)]]);
+                r.run(6_000, k);
+                let c = r.pio.cycle + extra;
+                r.pio.run_to(c);
+                let (u, at) = r.pio.halt(&r.enc);
+                r.pio.run_to(at + 50_000);
+                let handed: i64 = r.handed.iter().map(|h| i64::from(h.steps)).sum();
+                let edges = r.pio.rises(step_pin(0)).len() as i64;
+                assert_eq!(u[0].unknown, 0);
+                assert_eq!(r.enc.stats().lost, 0);
+                assert!(r.pio.rises(step_pin(0)).iter().all(|x| *x < at));
+                assert_eq!(
+                    edges + i64::from(u[0].total()),
+                    handed,
+                    "n {n} k {k} extra {extra}"
+                );
+                halts += 1;
+            }
+        }
+    }
+    assert_eq!(halts, 4 * 4 * 8);
+}
+
 /// No room: a sample that does not fit is not written and its steps are
 /// counted lost; the FIFO is never overfilled and the machine's timeline
 /// continues from the cursor.

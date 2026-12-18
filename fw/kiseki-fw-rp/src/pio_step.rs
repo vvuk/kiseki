@@ -273,10 +273,39 @@ pub fn halt_unknown() -> u32 {
 /// (`kiseki_fw_support::pio_gate`). The boot's safe levels do not set it.
 static FORCE: ForceNote = ForceNote::new();
 
-/// A fault force was noted since reset (the bench self-test's boot check).
-#[cfg(feature = "bench-stream")]
+/// A fault force was noted since reset (the bench self-test's boot check
+/// and [`init`]'s).
 pub fn force_noted() -> bool {
     FORCE.noted()
+}
+
+/// Bench images: the figures `ks-device halt-test --during-motion` reads
+/// (`tick_stats.rs`). Core 1 writes them when serving a snapshot
+/// ([`Steps::counters`]), core 0 reads them after the snapshot is
+/// served: counters, relaxed, one writer each.
+#[cfg(feature = "bench-stream")]
+pub mod bench {
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    /// Motor 0's steps dropped by halts since boot, signed as its
+    /// position (two's complement).
+    pub static DROPPED0: AtomicU32 = AtomicU32::new(0);
+    /// Most samples one motor had waiting for FIFO room since boot.
+    pub static QUEUE_MAX: AtomicU32 = AtomicU32::new(0);
+    /// The host asked for a lock-out during motion (core 0 writes:
+    /// `pio_gate::Knock`).
+    pub static REQUESTED: AtomicU32 = AtomicU32::new(0);
+    /// Core 1 raised it (`pio_gate::Provoke`).
+    pub static FIRED: AtomicU32 = AtomicU32::new(0);
+
+    /// See [`DROPPED0`].
+    pub fn get(a: &AtomicU32) -> u32 {
+        a.load(Ordering::Relaxed)
+    }
+    /// See [`DROPPED0`].
+    pub fn set(a: &AtomicU32, v: u32) {
+        a.store(v, Ordering::Relaxed);
+    }
 }
 
 /// The recoverable force's part (`safe::force_recoverable`, either core):
@@ -813,6 +842,12 @@ impl Steps {
     /// tick).
     pub fn counters(&self) -> StepCounters {
         let s = self.enc.stats();
+        #[cfg(feature = "bench-stream")]
+        {
+            let d0 = self.dropped_motor.first().copied().unwrap_or(0);
+            bench::set(&bench::DROPPED0, d0 as u32);
+            bench::set(&bench::QUEUE_MAX, s.queue_max);
+        }
         StepCounters {
             steps: s.steps,
             moved: s.moved,

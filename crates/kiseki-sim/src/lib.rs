@@ -63,7 +63,10 @@ pub const SIM_MAX_STEPS_PER_TICK: u8 = 25;
 /// (SKR with four: 5), STM32H7 `step_event_ring::h7_ring` for the driven
 /// motors and their STEP ports (the Sovol Zero: 17). RP2040: burst only,
 /// `kiseki_fw_support::step::rp2040_max_steps_per_tick` for the driven
-/// motors (25 for one to four), 0 with no motor. The simulator
+/// motors (25 for one to four), 0 with no motor. A `precise-pio` printer
+/// runs burst-shaped here (the simulator does not model its timing yet);
+/// its firmware limit (`step::rp2040_pio_max_steps_per_tick`) equals
+/// burst's for one to four motors, which a test pins. The simulator
 /// follows the firmware's value. `None`: a chip or
 /// output the firmware does not build (the simulator then keeps
 /// [`SIM_MAX_STEPS_PER_TICK`]).
@@ -3839,6 +3842,15 @@ mod tests {
         let pico = "configs/boards/btt-skr-pico-v1.0.board.kdl";
         assert_eq!(lim(pico, 0), Some(25));
         assert_eq!(lim(pico, 0b1110), Some(25));
+        // A precise-pio printer runs burst-shaped here: its firmware
+        // limit must be burst's, or the simulator would advertise another
+        // limit than the device.
+        for m in 1..=4 {
+            assert_eq!(
+                kiseki_fw_support::step::rp2040_pio_max_steps_per_tick(m),
+                kiseki_fw_support::step::rp2040_max_steps_per_tick(m),
+            );
+        }
         assert_eq!(dma(pico, 0), None);
         assert_eq!(lim("configs/boards/btt-eddy-usb.board.kdl", 0), Some(0));
         {

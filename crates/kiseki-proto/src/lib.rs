@@ -2954,6 +2954,13 @@ pub const INTERNAL_STEPS_LOST: u32 = 2 << 16;
 /// pins and is dropped). Not a format change (a `detail` value).
 pub const INTERNAL_WATCHDOG_SCOPE: u32 = 3 << 16;
 
+/// [`FaultCode::InternalError`] detail: a bench image's lock-out raised on
+/// the host's request during motion (`ks-device halt-test
+/// --during-motion` on a precise-pio bench image), to test the exact halt
+/// by a fault. Never raised by a printer's image. Low 16 bits zero. Not a
+/// format change (a `detail` value).
+pub const INTERNAL_BENCH_LOCKOUT: u32 = 4 << 16;
+
 /// [`FaultCode::StepStreamStopped`] `detail`: the stream's GPIO port
 /// (A = 0) and the steps dropped (saturated to 24 bits).
 pub const fn step_stream_detail(port: u8, dropped: u32) -> u32 {

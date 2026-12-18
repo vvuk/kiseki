@@ -255,6 +255,88 @@ impl LostWatch {
     }
 }
 
+/// Bench images: the host's request for a lock-out during motion, read
+/// from the order of `kiseki/system/timing` page requests (core 0), so no
+/// message is added: the last page without the reset, directly followed by
+/// the last page with it. A reader of the pages asks for them in order,
+/// first to last, and repeats a request with the same reset flag, so it
+/// never sends this pair (`ks-device halt-test --during-motion` does).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Knock {
+    /// The previous request was the last page without the reset.
+    primed: bool,
+}
+
+impl Knock {
+    /// Nothing seen.
+    pub const fn new() -> Self {
+        Self { primed: false }
+    }
+
+    /// A request for `page` (`reset` as the handler sees it) of `last + 1`
+    /// pages: `true` when it completes the pair.
+    pub fn request(&mut self, page: u8, reset: bool, last: u8) -> bool {
+        let fire = self.primed && page == last && reset;
+        self.primed = page == last && !reset;
+        fire
+    }
+}
+
+/// Bench images, core 1: the lock-out the host asked for ([`Knock`]),
+/// raised once, during motion: at the [`Provoke::TICKS`]-th tick in which
+/// motor 0 has a stream after the request was seen. Where in the move it
+/// lands is the move's business (the host starts a steady move after the
+/// request).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Provoke {
+    /// Moving ticks left; `None`: not requested.
+    left: Option<u32>,
+    /// Raised already (once per boot: the lock-out holds until reset).
+    fired: bool,
+}
+
+impl Provoke {
+    /// Ticks with motor 0 moving before the lock-out: 0.2 s at 10 kHz.
+    pub const TICKS: u32 = 2_000;
+
+    /// Not requested.
+    pub const fn new() -> Self {
+        Self {
+            left: None,
+            fired: false,
+        }
+    }
+
+    /// The tick's check: `requested` the host's request (core 0's flag),
+    /// `moving` motor 0 has a stream this tick. `true` once: raise the
+    /// lock-out now.
+    pub fn tick(&mut self, requested: bool, moving: bool) -> bool {
+        if self.fired {
+            return false;
+        }
+        match self.left {
+            None if requested => {
+                self.left = Some(Self::TICKS);
+                false
+            }
+            Some(n) if moving => {
+                let n = n.saturating_sub(1);
+                self.left = Some(n);
+                if n == 0 {
+                    self.fired = true;
+                }
+                self.fired
+            }
+            _ => false,
+        }
+    }
+
+    /// The lock-out was raised.
+    pub const fn fired(&self) -> bool {
+        self.fired
+    }
+}
+
 #[cfg(test)]
 #[path = "pio_gate_tests.rs"]
 mod tests;

@@ -221,8 +221,53 @@ pub fn timing(page: u8, reset: bool) -> Option<kiseki_proto::TickTiming> {
             h.reset(now);
         }
         #[cfg(step_precise_pio)]
-        let t = with_halt_test(t);
+        let t = with_halt_test(t, page, reset);
         Some(t)
+    })
+}
+
+/// precise-pio, core 0 (thread mode): the host's request for a lock-out
+/// during motion (`kiseki_fw_support::pio_gate::Knock`) and the PIO1
+/// counter's pulses since it, read once core 1 has raised the lock-out.
+#[cfg(step_precise_pio)]
+#[derive(Clone, Copy)]
+struct DuringMotion {
+    knock: kiseki_fw_support::pio_gate::Knock,
+    /// The counter's pulses, latched at the first read after the lock-out
+    /// (the halt has stopped every machine by then); `None` before, or
+    /// when its RX FIFO stayed empty (reported as all ones).
+    pulses: Option<Option<u32>>,
+}
+
+#[cfg(step_precise_pio)]
+static DURING: Mutex<ThreadModeRawMutex, core::cell::Cell<DuringMotion>> =
+    Mutex::new(core::cell::Cell::new(DuringMotion {
+        knock: kiseki_fw_support::pio_gate::Knock::new(),
+        pulses: None,
+    }));
+
+/// precise-pio: see [`DuringMotion`]. Returns the state word (bit 0
+/// requested, bit 1 raised, bit 2 counted) and the pulses.
+#[cfg(step_precise_pio)]
+fn during_motion(page: u8, reset: bool) -> (u32, u32) {
+    use crate::pio_step::bench;
+    DURING.lock(|c| {
+        let mut d = c.get();
+        let last = kiseki_proto::TIMING_PAGES.saturating_sub(1);
+        if d.knock.request(page, reset, last) && bench::get(&bench::REQUESTED) == 0 {
+            // Motor 0's STEP pulses from here (PIO1 state machine 3, as in
+            // the boot self-test); motion is idle: the host asks first.
+            crate::pio_step::halt_test::counter_start();
+            bench::set(&bench::REQUESTED, 1);
+        }
+        if d.pulses.is_none() && bench::get(&bench::FIRED) != 0 {
+            d.pulses = Some(crate::pio_step::halt_test::counter_read());
+        }
+        c.set(d);
+        let state = bench::get(&bench::REQUESTED) & 1
+            | (bench::get(&bench::FIRED) & 1) << 1
+            | u32::from(d.pulses.is_some()) << 2;
+        (state, d.pulses.flatten().map_or(u32::MAX, |p| p))
     })
 }
 
@@ -238,13 +283,28 @@ pub fn timing(page: u8, reset: bool) -> Option<kiseki_proto::TickTiming> {
 /// | `StepEvents.steps`, `busy` | `STEPS`, `HALTS` |
 /// | `StepEvents.run_max`, `late_max` | `MISMATCH`, `UNKNOWN` (saturated to 16 bits) |
 /// | `StepEvents.late_hist` | `SIDE`, `JOIN`, `Y_A`, `Y_B`, `ADDR`, `ADDR_HIGH`, `COUNTER_EMPTY` |
-/// | `StepFill.pulses`, `dirs`, `capped`, `merged` | `PULSES`, `DROPPED`, `FIRST_BAD`, `HALT_US` |
+/// | `StepFill.pulses`, `dirs`, `capped` | `PULSES`, `DROPPED`, `FIRST_BAD` |
+/// | `StepFill.merged` | `HALT_US` (bits 23..0), `BOOT` (bits 25..24) |
 /// | `StepFill.held` | halts of the motion whose count was unknown, since boot |
-/// | `StepFill.lost`, `fill_ticks` | `BOOT`, `LEVEL_BAD` |
-/// | `StepFill.fill` (16 bits each) | `PLANNED`, `DRAIN_BAD`, 0 |
+/// | `StepFill.fill` (16 bits each) | `PLANNED`, `DRAIN_BAD`, `LEVEL_BAD` (saturated) |
+///
+/// and the output's figures beside them (`ks-device halt-test
+/// --during-motion`, the bench page):
+///
+/// | page field | holds |
+/// |---|---|
+/// | `StepFill.lost` | motor 0's STEP pulses counted by PIO1 since the lock-out was asked for (all ones: not counted yet) |
+/// | `StepFill.fill_ticks` | motor 0's steps dropped by halts since boot (signed) |
+/// | `StepFill.queue_max` | most samples one motor had waiting for FIFO room; the lock-out's state (bit 0 asked, 1 raised, 2 counted); 0; 0 |
 #[cfg(step_precise_pio)]
-fn with_halt_test(mut t: kiseki_proto::TickTiming) -> kiseki_proto::TickTiming {
+fn with_halt_test(
+    mut t: kiseki_proto::TickTiming,
+    page: u8,
+    reset: bool,
+) -> kiseki_proto::TickTiming {
+    use crate::pio_step::bench;
     use crate::pio_step::halt_test::{result, word};
+    let (state, pulses) = during_motion(page, reset);
     let r = result();
     let w = |i: usize| r.get(i).copied().unwrap_or(0);
     t.step_entries = w(word::RAN);
@@ -264,10 +324,20 @@ fn with_halt_test(mut t: kiseki_proto::TickTiming) -> kiseki_proto::TickTiming {
     t.step_pulses = w(word::PULSES);
     t.step_dirs = w(word::DROPPED);
     t.step_capped = w(word::FIRST_BAD);
-    t.step_merged = w(word::HALT_US);
+    t.step_merged = w(word::HALT_US).min(0xFF_FFFF) | (w(word::BOOT) & 3) << 24;
     t.step_held = crate::pio_step::halt_unknown();
-    t.step_lost = w(word::BOOT);
-    t.step_fill_ticks = w(word::LEVEL_BAD);
-    t.step_fill = [w(word::PLANNED), w(word::DRAIN_BAD).min(0xFFFF), 0];
+    t.step_lost = pulses;
+    t.step_fill_ticks = bench::get(&bench::DROPPED0);
+    t.step_fill = [
+        w(word::PLANNED).min(0xFFFF),
+        w(word::DRAIN_BAD).min(0xFFFF),
+        w(word::LEVEL_BAD).min(0xFFFF),
+    ];
+    t.step_queue_max = [
+        bench::get(&bench::QUEUE_MAX).min(255) as u8,
+        state as u8,
+        0,
+        0,
+    ];
     t
 }

@@ -723,9 +723,17 @@ fn motor_tables(
     let max_steps = if driven == 0 {
         0
     } else if precise_pio {
-        // precise-pio (bench slice): no per-step work in the tick, so the
-        // cap; its cost model comes with the next slice.
-        kiseki_fw_support::step::MAX_STEPS_PER_TICK
+        // precise-pio: no per-step work in the tick, so its cost model
+        // (`step::RP2040_PIO_COST`) gives the cap or refuses the motor
+        // count.
+        let m = kiseki_fw_support::step::rp2040_pio_max_steps_per_tick(driven);
+        if m == 0 {
+            fail(format!(
+                "board {}: {driven} motors do not fit the motion tick (kiseki_fw_support::step::RP2040_PIO_COST)",
+                board.id
+            ));
+        }
+        m
     } else {
         let m = kiseki_fw_support::step::rp2040_max_steps_per_tick(driven);
         if m == 0 {
@@ -743,7 +751,7 @@ fn motor_tables(
         None => (
             max_steps,
             if precise_pio {
-                "precise-pio bench slice: the cap, step::MAX_STEPS_PER_TICK".to_string()
+                format!("RP2040_PIO_COST for {driven} driven motors")
             } else {
                 format!("RP2040_BURST_COST for {driven} driven motors")
             },

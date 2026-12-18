@@ -97,6 +97,10 @@ pub struct MotionSide {
     /// `bench-stream`: the tick's statistics (`tick_stats.rs`).
     #[cfg(feature = "bench-stream")]
     stats: crate::tick_stats::Core1,
+    /// `bench-stream` precise-pio: the lock-out the host asked for
+    /// (`ks-device halt-test --during-motion`).
+    #[cfg(all(feature = "bench-stream", step_precise_pio))]
+    provoke: kiseki_fw_support::pio_gate::Provoke,
 }
 
 /// Motion ticks between two supervisor beat checks (50 ms).
@@ -259,6 +263,8 @@ pub fn install(
             bell: RingCount::new(),
             #[cfg(feature = "bench-stream")]
             stats: crate::tick_stats::Core1::new(),
+            #[cfg(all(feature = "bench-stream", step_precise_pio))]
+            provoke: kiseki_fw_support::pio_gate::Provoke::new(),
         }
     });
     let (true, Some(link)) = (installed, link) else {
@@ -308,15 +314,19 @@ impl MotionSide {
         let done = self.ctx.tick(&mut self.hal);
         // precise-pio: every state machine filled up to its horizon, which
         // depends on whether its motor has a stream running or queued.
+        // `busy` matters only for a motor without a next sample
+        // (`pio_run::Encoder::horizon`): asked only then (two barriers
+        // each, about 0.2 us per motor of a moving tick saved).
         #[cfg(step_precise_pio)]
         {
+            let next: [Option<u32>; crate::board::MOTOR_COUNT] =
+                core::array::from_fn(|i| self.ctx.next_sample(i as u8));
             let mut busy = 0u8;
-            for i in 0..crate::board::MOTOR_COUNT {
-                if self.ctx.motor_busy(i as u8) {
+            for (i, n) in next.iter().enumerate() {
+                if n.is_none() && self.ctx.motor_busy(i as u8) {
                     busy |= 1 << i;
                 }
             }
-            let next = core::array::from_fn(|i| self.ctx.next_sample(i as u8));
             self.hal.steps.end(busy, next);
         }
         if done.link || done.chore == kiseki_fw_core::Chore::EddyProbeFlush {
@@ -393,6 +403,18 @@ impl MotionSide {
             steps_lost(m, hal, lost);
             crate::core1::ring(&mut self.bell);
         }
+        // Bench precise-pio: the lock-out the host asked for, during
+        // motor 0's move (the exact halt by a fault on real motion).
+        #[cfg(all(feature = "bench-stream", step_precise_pio))]
+        {
+            use crate::pio_step::bench;
+            let asked = bench::get(&bench::REQUESTED) != 0;
+            if self.provoke.tick(asked, m.next_sample(0).is_some()) {
+                bench_lock_out(m, hal);
+                bench::set(&bench::FIRED, 1);
+                crate::core1::ring(&mut self.bell);
+            }
+        }
         if let Some((motor, steps)) = hal.steps.take_overrun() {
             let tick = crate::hal::TickTimer::now_raw();
             m.raise_fault(
@@ -442,6 +464,26 @@ fn steps_lost(m: &mut Motion, hal: &mut crate::hal::MotionHal, lost: u32) {
             severity: kiseki_proto::Severity::Shutdown,
             tick,
             detail: kiseki_proto::INTERNAL_STEPS_LOST | lost.min(0xFFFF),
+        },
+    );
+}
+
+/// Bench precise-pio: the lock-out `ks-device halt-test --during-motion`
+/// asks for (`InternalError` with `INTERNAL_BENCH_LOCKOUT`), latched like
+/// a boot lock-out, which halts the output exactly.
+#[cfg(all(feature = "bench-stream", step_precise_pio))]
+#[cold]
+#[inline(never)]
+fn bench_lock_out(m: &mut Motion, hal: &mut crate::hal::MotionHal) {
+    let tick = kiseki_fw_core::Clock::now(hal);
+    m.lock_out(
+        hal,
+        Fault {
+            source: kiseki_proto::FaultSource::System,
+            code: kiseki_proto::FaultCode::InternalError,
+            severity: kiseki_proto::Severity::Shutdown,
+            tick,
+            detail: kiseki_proto::INTERNAL_BENCH_LOCKOUT,
         },
     );
 }

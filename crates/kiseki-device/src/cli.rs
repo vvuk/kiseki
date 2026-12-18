@@ -218,8 +218,24 @@ drain, the FIFO join and the forced push, and the halt's count against a PIO1 pu
 22 731 halts, one every 11 cycles of each run to the cycle (every address, every cycle of a \
 pulse and around each edge), with its STEP level read checked against the pad. One line per \
 check, PASS or FAIL; the exit status fails unless all pass. Refused unless the device is a \
-bench image.")]
-    HaltTest,
+bench image.
+
+With --during-motion it tests the exact halt by a fault on real motion instead: it asks the \
+device for a lock-out (a pair of `kiseki/system/timing` requests, no other message), then moves \
+motor 0 one way at --steps per tick; 2 000 ticks (0.2 s) into the move the device locks out \
+(InternalError, INTERNAL_BENCH_LOCKOUT) and halts its state machines exactly. Then the steps \
+handed over (the change of motor 0's position) must equal motor 0's STEP pulses that a PIO1 \
+state machine counted from the request plus the steps the halt dropped. Once per boot: reset \
+the device after it.")]
+    HaltTest {
+        /// Lock the device out during a move of motor 0 and check the
+        /// halt's count against the pulses on its STEP pin
+        #[arg(long)]
+        during_motion: bool,
+        /// Steps per motion tick of the move (1 to the device's limit)
+        #[arg(long, default_value_t = 7, requires = "during_motion")]
+        steps: u8,
+    },
     /// Call an endpoint by name using the schema file
     Call {
         /// The endpoint path, e.g. kiseki/system/info.
