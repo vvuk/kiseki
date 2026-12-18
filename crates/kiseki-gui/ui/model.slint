@@ -63,3 +63,49 @@ export global Printer {
     // X, Y and Z with their homed marks, when idle.
     in property <string> position;
 }
+
+// The session's connection (src/session.rs).
+export enum LinkState { waiting, up, lost }
+
+export global Session {
+    in property <LinkState> link: LinkState.waiting;
+    // Requests can be sent.
+    out property <bool> up: self.link == LinkState.up;
+}
+
+// What the screens ask for; src/view.rs hands it to the session.
+export global Actions {
+    callback recover();
+    callback pause();
+    callback resume();
+}
+
+// The halt banner: the machine is faulted or stopped.
+export global Halt {
+    in property <bool> shown;
+    in property <string> title;
+    in property <string> detail;
+}
+
+// The line under the top bar: a stop that was NOT sent (red), a request
+// refused, the stop's own connection down, the session lost (amber).
+export enum NoticeKind { none, fault, warn }
+
+export global Notice {
+    in property <NoticeKind> kind: NoticeKind.none;
+    in property <string> text;
+    in property <string> detail;
+    // It has a close button (a stop NOT sent, a request refused).
+    in property <bool> closable;
+    callback close();
+}
+
+// The stop: armed shows TAP AGAIN; unavailable when the touch thread
+// has ended (the stop cannot work). While the guard is on (the stop is
+// armed, or was just touched), the controls that clear a halt or close
+// the stop's red line take no touch.
+export global Stop {
+    in property <bool> armed;
+    in property <bool> guard;
+    in property <bool> unavailable;
+}

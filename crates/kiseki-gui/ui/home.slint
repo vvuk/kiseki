@@ -2,11 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Home: the job and the heaters.
+// Home: the job and the heaters. The controls without an action on this
+// display yet are drawn disabled.
 
-import { Palette } from "palette.slint";
+import { Ink, Palette } from "palette.slint";
 import { Button, ButtonKind, Caption, Value, Divider, HeaterChip, HeaterRow, IconKind, Look, Panel, ProgressBar, Stepper, ValueTile } from "components.slint";
-import { Fact, Printer } from "model.slint";
+import { Actions, Fact, Printer, Session } from "model.slint";
 
 // A fact line, right-aligned: lead, bold value, tail. Drawn outside a
 // layout in the box it is given.
@@ -26,7 +27,7 @@ component FactText inherits Rectangle {
         x: tail.x - self.preferred-width;
         height: parent.height;
         text: root.fact.value;
-        color: Palette.text;
+        color: Ink.value;
         font-size: root.font-size;
         font-weight: 600;
         vertical-alignment: center;
@@ -70,7 +71,7 @@ component Percent inherits Rectangle {
         y: parent.height - self.height;
         height: root.big * 1.1;
         text: Printer.percent;
-        color: Palette.text;
+        color: Ink.value;
         font-size: root.big;
         font-weight: 500;
         letter-spacing: -root.big * 0.02;
@@ -166,17 +167,27 @@ component JobPanel inherits Panel {
                 text: Printer.paused ? "Resume" : "Pause";
                 has-icon: true;
                 icon: Printer.paused ? IconKind.play : IconKind.pause;
+                enabled: Session.up;
+                clicked => {
+                    if Printer.paused {
+                        Actions.resume();
+                    } else {
+                        Actions.pause();
+                    }
+                }
             }
             Button {
                 horizontal-stretch: 1;
                 height: 60px;
                 text: "Objects";
+                enabled: false;
             }
             Button {
                 horizontal-stretch: 1;
                 height: 60px;
                 kind: ButtonKind.danger;
                 text: "Cancel";
+                enabled: false;
             }
         }
         if !Printer.has-job: HorizontalLayout {
@@ -187,6 +198,7 @@ component JobPanel inherits Panel {
                 kind: ButtonKind.primary;
                 font-size: 19px;
                 text: "Print a file";
+                enabled: false;
                 has-icon: true;
                 icon: IconKind.files;
             }
@@ -194,6 +206,7 @@ component JobPanel inherits Panel {
                 horizontal-stretch: 1;
                 height: 60px;
                 text: "Preheat";
+                enabled: false;
             }
         }
     }
@@ -217,7 +230,8 @@ component HeatersPanel inherits Panel {
                 temp: h.temp;
                 target: h.target;
                 tint: Look.heater-color(h.role, h.index);
-                pressable: h.target != "sensor";
+                // Its target is set from a later screen: no press yet.
+                pressable: false;
             }
         }
     }
@@ -232,6 +246,7 @@ component TunePanel inherits Panel {
             note: "step 0.01 mm";
             value: Printer.z-offset;
             unit: "mm";
+            enabled: false;
         }
         Rectangle { vertical-stretch: 1; }
         HorizontalLayout {
@@ -239,16 +254,19 @@ component TunePanel inherits Panel {
             ValueTile {
                 horizontal-stretch: 1;
                 label: "Speed";
+                enabled: false;
                 value: Printer.speed;
             }
             ValueTile {
                 horizontal-stretch: 1;
                 label: "Flow";
+                enabled: false;
                 value: Printer.flow;
             }
             ValueTile {
                 horizontal-stretch: 1;
                 label: "Fan";
+                enabled: false;
                 value: Printer.fan;
             }
         }
@@ -275,11 +293,13 @@ component MachinePanel inherits Panel {
                 horizontal-stretch: 1;
                 height: 58px;
                 text: "Home all";
+                enabled: false;
             }
             Button {
                 horizontal-stretch: 1;
                 height: 58px;
                 text: "Motors off";
+                enabled: false;
             }
         }
     }
@@ -396,12 +416,21 @@ export component HomeSmall inherits VerticalLayout {
             kind: ButtonKind.primary;
             font-size: 14px;
             text: Printer.paused ? "Resume" : "Pause";
+            enabled: Session.up;
+            clicked => {
+                if Printer.paused {
+                    Actions.resume();
+                } else {
+                    Actions.pause();
+                }
+            }
         }
         Button {
             horizontal-stretch: 1;
             height: 42px;
             font-size: 14px;
             text: "Tune";
+            enabled: false;
         }
         Button {
             horizontal-stretch: 1;
@@ -409,6 +438,7 @@ export component HomeSmall inherits VerticalLayout {
             kind: ButtonKind.danger;
             font-size: 14px;
             text: "Cancel";
+            enabled: false;
         }
     }
     if !Printer.has-job: HorizontalLayout {
@@ -419,12 +449,14 @@ export component HomeSmall inherits VerticalLayout {
             kind: ButtonKind.primary;
             font-size: 14px;
             text: "Files";
+            enabled: false;
         }
         Button {
             horizontal-stretch: 1;
             height: 42px;
             font-size: 14px;
             text: "Preheat";
+            enabled: false;
         }
     }
 }

@@ -244,6 +244,25 @@ pub fn apply(doc: &StateDoc, p: &ui::Printer<'_>) {
     p.set_position(position(doc).into());
 }
 
+/// Before the daemon has ever answered: the state says so, and Home
+/// shows why the last attempt failed.
+pub fn waiting(p: &ui::Printer<'_>, why: Option<&str>) {
+    p.set_state_text("Waiting for ks-printer".into());
+    p.set_state_short("Waiting".into());
+    p.set_tone(ui::Tone::Off);
+    p.set_has_job(false);
+    p.set_idle_title("Waiting for ks-printer".into());
+    p.set_idle_note(why.unwrap_or("").into());
+}
+
+/// The connection was lost: the state says so; every value stays as it
+/// was last known (drawn in the secondary colour by the screens).
+pub fn lost(p: &ui::Printer<'_>) {
+    p.set_state_text("Disconnected".into());
+    p.set_state_short("Disconnected".into());
+    p.set_tone(ui::Tone::Off);
+}
+
 /// "X 30.00  Y 20.00  Z 4.00" with "?" for an axis not homed.
 fn position(doc: &StateDoc) -> String {
     let Some(m) = &doc.machine else {

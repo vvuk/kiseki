@@ -1,7 +1,7 @@
 # Touchscreen front end: `ks-gui`
 
-Status: **design; direction accepted by the user (2026-12-17); slice 0
-built (section 15).** Section 2 lists what the user decided. Everything
+Status: **design; direction accepted by the user (2026-12-17); slices 0
+and 1 built (section 15).** Section 2 lists what the user decided. Everything
 else is this document's choice (PROPOSED) or unsettled (OPEN). No
 decision is waiting for the user (section 14).
 
@@ -473,7 +473,9 @@ slice 0 also measures what Slint adds to a gate run.
 
 None.
 
-## 15. As built: slice 0
+## 15. As built
+
+### 15.1 Slice 0
 
 The crate `kiseki-gui` with the binary `ks-gui`: Slint 1.19.1 with the
 software renderer only, our platform and the three back ends, the base
@@ -571,3 +573,260 @@ release binary is 8.1 MiB (7.1 MiB stripped). A clean release build of
 `ks-gui` compiles 255 crates in 52 s, of which the final link with LTO
 is 20 s; Slint adds 348 packages to `Cargo.lock`. A Raspberry Pi's
 frame times and idle CPU are the hardware test's.
+
+### 15.2 Slice 1
+
+`ks-gui` now follows a running daemon: the session, the shell of the
+medium and small layouts with their navigation, the emergency stop with
+its two taps on a thread and connection of its own, the halt banner, a
+lost connection, dimming and touch input. Home is the only screen; the
+rail's other entries show a panel that says the web interface has them.
+Of Home's controls, Pause and Resume send their request; the others
+(Cancel, Objects, Tune, the Z offset, the tiles, Print a file, Files,
+Preheat, Home all, Motors off) are drawn disabled: no fill, a thin
+outline and dim text. The heater rows and chips show no press. There is
+no settings file (slice 3): what it will set has the defaults below and
+a few command-line flags.
+
+```text
+ks-gui [--socket SOCK] [--fb DEVICE] [--touch DEVICE|auto|none]
+       [--touch-swap-xy] [--touch-invert-x] [--touch-invert-y]
+       [--backlight DIR|auto|none] [--theme graphite|paper]
+ks-gui --preview ADDR [--size WxH] [--format rgb565|xrgb8888] ...
+ks-gui --fixture FILE ...
+```
+
+`--fixture` draws a state document instead of a session; the stop still
+has its own connection to the socket, and a warning on stderr says so.
+With `--preview` touch and backlight default to none, and mouse presses
+on the page are the touches. Nothing about the backlight keeps `ks-gui`
+from starting: a backlight it cannot use means no dimming, with a
+warning.
+
+**Threads.**
+
+| thread | does | waits on |
+|---|---|---|
+| screens' loop (main) | Slint, the frame, the messages of the others (`View`) | its inbox, Slint's timers |
+| touch | dimming, the stop's taps, the stop's connection (`TouchCore`) | its queue, with a deadline |
+| touch reader | the input device, decoded into touches for the touch thread | the device read |
+| session | `Conn`, the object mirror, the screens' requests | the socket (50 ms polls) |
+| backlight | writes `brightness` in sysfs | the latest level asked for |
+| two connect helpers | `connect()` on the socket, for the session and for the stop | the connect |
+
+Every touch, from the device or the preview, goes to the touch thread
+first. It hands the screens the touches that are not the stop's, and
+messages (armed, sent, not sent, the guard, touch input there or not);
+the session hands them the state. The inbox never blocks the sender. It
+keeps at most 64 touches, so a stuck loop does not collect presses to
+replay later; a state document replaces the one waiting, and at most 64
+of the session's messages wait, so a stuck loop does not make it grow.
+The stop's messages are all kept. No thread but the loop's touches
+Slint. When the touch thread ends, a panic included, it tells the
+screens: the stop is then drawn grey with a red outline, `NO STOP` /
+`not working`, and the line under the top bar says in red `The
+emergency stop on this screen is NOT working.` (no touch reaches the
+screens either, since they all pass through that thread).
+
+**The stop.** `taps.rs` is the arming logic, pure over the instants it
+is given and tested exhaustively over short touch sequences:
+
+- a tap is a finger that goes down inside the stop and lifts inside it
+  without having left it; a finger that slides onto the stop or off it
+  is no tap;
+- a tap while disarmed arms for 3 s from its lift and sends nothing;
+- a stop is sent only by a tap whose finger went down while armed and
+  lifted while still armed, within the same window: one `estop` at the
+  lift. The 3 s then start again from it, so each further tap fires
+  once more;
+- the window is 3 s from the tap that armed or fired, whatever a finger
+  does: a finger held on the stop does not keep it armed. At exactly 3 s
+  the stop is disarmed (the button reads `STOP` again), and the finger
+  still down then does nothing at its lift, neither fires nor arms;
+- the stop disarms at once when a finger goes down anywhere else, when
+  the backlight goes off, and when the touch device is lost. Every
+  disarm also voids a finger then down on the stop that went down armed:
+  its lift does nothing;
+- a finger that went down on the stop and slid off neither fires nor
+  disarms: the window keeps running;
+- a second finger going down before the first lifts ends the first
+  finger's gesture without a tap (single touch).
+
+The exhaustive tests check both ways that a lift on the stop fires if
+and only if its finger went down armed, stayed on the stop, saw no
+disarm and lifted armed: over press, move and lift on and off the stop,
+the window passing and a disarm from outside, with fingers held across
+3 s; and through the whole touch thread's logic over short sequences
+that include every cause of a disarm (the window, a touch elsewhere,
+the backlight off by time or by the machine going idle, the device
+lost), where each of them, met while the stop is shown armed, must also
+disarm it in the same step. A further test takes each cause alone, 1 s
+after the arming tap with a finger already down on the stop, with
+dimming times short enough that the backlight goes off inside the
+window: each disarms at once and the lift sends nothing.
+
+The `estop` is written before the screens are told anything. The stop's
+connection is `ks-tui`'s `StopLine` (crate `kiseki-tui`): its connect
+runs on a helper thread, its socket never waits, it sends nothing later
+that could not be sent at the tap, and at most four `estop`s wait for
+their answer on one connection. The touch thread looks at it every
+100 ms while it is down or a stop waits for its answer, else every
+second.
+
+What the screens say, on the line under the top bar (most important
+first): a stop that was not sent, `Emergency stop NOT sent. The printer
+was NOT stopped.` with why, in red, until it is closed with its × or a
+later stop is sent (also red: a stop the daemon refused, one without an
+answer in 2 s, and one answered with no machine to halt); a request the
+daemon refused, in amber, closable; the stop's own connection down while
+the session is up, `The emergency stop has no connection to
+ks-printer.`, in amber; the session's connection lost. When the stop's
+connection cannot be made at all, its taps still arm and the second one
+says NOT sent with the reason.
+
+**The guard.** Recover sits just under the stop (16 px below it on the
+medium layout, 7 px on the small one), and so does the × that closes
+the red line, and further taps of the stop are expected. So while the
+stop is armed, and for 2 s after any touch that armed, fired or
+disarmed it (a stop sent or not), Recover and that × take no touch and
+are drawn disabled. The touch thread keeps the guard. The touches it
+hands on and the stop's messages, the guard's included, wait for the
+screens' loop in one queue and are applied in the order they were
+handed, however late the loop takes them: a touch handed on while the
+guard was on meets the guard. The layout is unchanged.
+
+The stop is drawn by the window, after the shells, at a fixed place in
+the top bar (132 x 52 on the medium layout, 88 x 40 on the small ones);
+the shells leave that place empty, so nothing is drawn over it. The
+window says where it is (`stop-x`, `stop-y`, `stop-w`, `stop-h`, layout
+arithmetic of the window's size alone). The view hands that place to the
+touch thread when it is made, before the touch device is opened and
+before any frame is drawn, and again after a frame that moved it. Touches on the stop never reach Slint. Armed, it is white with a
+red outline and reads `TAP AGAIN` (and `to stop the printer` when it is
+48 units tall or more); arming or disarming redraws the stop's rectangle
+only (6,864 pixels at 800 x 480).
+
+**Dimming.** With a backlight, after 2 minutes without a touch it dims
+to 20 %, after 30 minutes it goes off. While the machine is busy (a job
+running or paused, or any heater with a target) it dims but never goes
+off; becoming busy while it is off turns it on, dimmed. A lost session
+counts as busy until a state from the daemon says otherwise: the
+daemon may still be printing. Before the daemon has ever answered,
+nothing is known and the screen dims and goes off as when idle. While dimmed
+every touch acts, the stop's included, and brightens it. With the
+backlight off the first finger only turns it on: its whole gesture, to
+the lift, reaches neither the stop nor the screens. That holds only
+while the backlight is known to be dark (the writer's last write was of
+off, and it worked). Opening the backlight writes its brightness back:
+one that cannot be written (often only root may) is not used, with a
+warning; a write that fails later ends the dimming for good, and the
+screen is from then on taken as lit. `--backlight auto` takes the only
+directory in `/sys/class/backlight`; with none, or several (named in a
+warning), there is no dimming. Without a backlight nothing dims and no
+touch is taken. While dimmed or off the session follows the objects
+every 1 s instead of every 0.25 s.
+
+**The session.** It connects on a helper thread, waits for the hello,
+reads `state.get` once for the daemon's clock, then `objects.list` and
+`objects.subscribe` of every object, and hands the screens the state
+document built from its mirror (`Model::state_doc`) after each delta. A
+lost connection is tried again after 0.5 s, then 1, 2, 4 and 8 s, and
+again from 0.5 s once a connection has come up. Before the daemon has
+ever answered the state reads `Waiting for ks-printer`, and Home says
+why the last attempt failed; after a loss it reads `Disconnected`, the
+last values stay in the secondary text colour, and Pause, Resume and
+Recover are disabled. A request made while there is no connection is
+refused at once and never sent later. Only the `objects` topic is
+followed (not `event` and `job`) and every field of every object, not
+only those the visible screen shows.
+
+**The halt banner.** While the daemon's summary is `faulted`: `Halted:`
+and the reason, a line saying the heaters and motors are off and that
+Recover clears the halt, and **Recover** (`machine.recover`).
+
+**Layouts.** Medium from 640 x 400: the top bar with name, state, the
+first two heaters and the stop; six screens on the left rail. Small
+otherwise: the state and the stop in the top bar; Home, Move, Heat and
+More on a side rail in landscape and on a bottom bar in portrait (taller
+than wide).
+
+**Touch input.** The `evdev` crate (Apache-2.0 or MIT) opens the device
+and reads its axis ranges, which need an `ioctl` it makes itself; there
+is no `unsafe` in `kiseki-gui`. `--touch auto` takes the first device
+(by path) that says it is a direct touch screen (`INPUT_PROP_DIRECT`);
+without one, the first with `BTN_TOUCH` and positions and nothing of a
+touchpad (`INPUT_PROP_POINTER`, `BTN_TOOL_FINGER`, `BTN_LEFT`) or a pen
+tablet (`BTN_TOOL_PEN`), since resistive panels often say nothing. A
+touchpad is never taken. The device opened is named on stderr, with its
+ranges. Touches come from `ABS_X`, `ABS_Y` and `BTN_TOUCH` (the pointer
+that multi-touch drivers also report for the first finger), or on a
+device that reports slots only from the first finger's slot, followed
+until it lifts (the current slot is read when the device is opened). The
+kernel sends an axis only when its value changes, per slot for the
+multi-touch positions, so the decoder keeps each slot's last position;
+the pointer axes' values are read when the device is opened, the slots'
+are learnt from the events. A finger whose position is not known on
+both axes is not reported at all: its gesture is dropped, never placed
+at a guess. A
+second finger going down before the first lifts ends the gesture with
+a lift outside the display (no tap), and nothing counts until every
+finger is up. Positions are mapped from the device's ranges onto the
+display's pixels, one touch per `SYN_REPORT`: each raw value clamped to
+its range, then `--touch-swap-xy` swaps the two, then `--touch-invert-x`
+and `--touch-invert-y` mirror the display's axes. Events the kernel
+dropped (`SYN_DROPPED`) never reach the decoder: the `evdev` crate
+resynchronises and hands on the difference of the keys and of each
+axis's current value. With pointer axes a lift lost in the drop comes as
+`BTN_TOUCH 0`. With slots only, the crate restores the current slot
+alone, so a lift lost in another slot leaves that slot taken as down
+until the next `BTN_TOUCH 0` (no finger on the panel) clears every slot;
+meanwhile a new finger counts as a second one, so at most a tap or two
+are lost, and a stale gesture cannot fire the stop on its own: its lift
+fires only on the stop and inside the 3 s window, like any other.
+When the device fails, a finger that was down
+lifts outside the display, the stop disarms, and the line under the top
+bar says in amber `No touch input: the stop cannot be tapped.` until a
+device is open again; the device is looked for every second, with
+`auto` by a new search, so a panel that comes back under another
+`eventN` is found. With no touch device at all (`--touch none` without
+the preview) the same line stays. Calibration corners wait for the
+settings file, which will also take over the three orientation flags.
+
+**Cost.** The second tap's lift handed to the touch thread to the
+`estop` line read by a daemon on a Unix socket: 0.13 to 0.15 ms on the
+development computer, with no screens' loop running at all. Idle with
+the stop's connection up, the touch thread wakes once a second; the
+session's thread polls its socket every 50 ms (`kiseki_cli`'s tick);
+the screens' loop wakes only for a message or a touch, which while a
+job prints or a heater is on means up to four times a second.
+
+**Tests.** The taps and the dimming as pure units, the taps
+exhaustively; the touch thread's logic over scripted connections (two
+taps, a touch elsewhere, the window, the cap, the connection lost while
+armed, no connection at all, the wake touch, a finger held past the
+window, the backlight off or the job ending or the device lost while a
+finger is held, the guard, a backlight that cannot be written, the
+`estop` written before the screens' inbox is touched, a panic on the
+thread), each disarm cause alone inside the window, and exhaustively
+with every disarm cause; the decoder (pointer
+axes, slots, a second finger, a touch in another slot, a slot's own
+position kept, a position not known dropped, a lift lost in slots-only
+mode, a panic on the reader thread), the choice of
+device, the orientation flags with clamping, and the reader following a
+device that goes and comes back under another path (virtual time); the
+inbox under a stuck loop, and its touches and the stop's messages kept
+in order (a touch handed on under the guard, the guard's end and a
+stuck loop, through the real loop); end to end against an in-process daemon on
+the simulated Ender 3 in virtual time (Home live, two taps halting the
+machine, a near miss on Recover and on the × ignored by the guard, the
+banner and Recover, a stop sent while the screens' thread is blocked in
+a task, a lost and regained session with the stop still working, a
+lost session taken as busy, a stop
+without its connection, waiting for the daemon); the stop drawn the
+same and uncovered at seven sizes on every screen with every banner and
+line, armed or not, the touch thread's rectangle checked against the
+red drawn, and two taps that stop before the first frame; golden images
+of the new states (the stop not working, no touch input, the guard);
+the latency on a real socket. The device's own reading (`open`, the
+ioctls) and the sysfs backlight on real hardware are untested here.
+

@@ -18,8 +18,10 @@ use std::time::Duration;
 
 use kiseki_gui::backend::Memory;
 use kiseki_gui::frame::{Frame, PixelFormat};
+use kiseki_gui::msg::{Link, SessionUi, StopUi, UiMsg};
 use kiseki_gui::palette::Theme;
 use kiseki_gui::platform::{Gui, Input};
+use kiseki_gui::view::View;
 use kiseki_gui::{model, png, ui};
 use slint::ComponentHandle as _;
 
@@ -43,6 +45,8 @@ fn gui(w: u32, h: u32, format: PixelFormat) -> (Gui, kiseki_time::Clock) {
         Theme::Graphite,
     )
     .expect("gui");
+    // As connected: the controls that send are enabled.
+    g.app().global::<ui::Session>().set_link(ui::LinkState::Up);
     (g, clock)
 }
 
@@ -266,4 +270,197 @@ fn the_idle_title_is_words_for_every_summary() {
         let t = g.app().global::<ui::Printer>().get_idle_title();
         assert_eq!(t.as_str(), want);
     }
+}
+
+/// A screen drawn as the session and the stop would leave it: the
+/// document through the view, then `more` messages.
+fn shown(name: &str, w: u32, h: u32, format: PixelFormat, more: Vec<UiMsg>) -> Gui {
+    let (mut g, _) = gui(w, h, format);
+    g.set_shell(Box::new(View::new(g.app(), None, None)));
+    let doc = model::read_doc(&fixture(name)).unwrap();
+    g.message(UiMsg::Session(SessionUi::Link(Link::Up {
+        printer: "p".into(),
+    })));
+    g.message(UiMsg::Session(SessionUi::State(Box::new(doc))));
+    g.message(UiMsg::Stop(StopUi::Line {
+        up: true,
+        why: None,
+    }));
+    for m in more {
+        g.message(m);
+    }
+    g.render().unwrap();
+    g
+}
+
+/// The stop armed: TAP AGAIN.
+#[test]
+fn stop_armed_800x480() {
+    let g = shown(
+        "printing",
+        800,
+        480,
+        PixelFormat::Xrgb8888,
+        vec![UiMsg::Stop(StopUi::Armed(true))],
+    );
+    snapshot("stop-armed-800x480.png", g.frame());
+}
+
+/// Halted: the red banner with the reason and Recover.
+#[test]
+fn halted_800x480() {
+    let g = shown("halted", 800, 480, PixelFormat::Xrgb8888, vec![]);
+    snapshot("halted-800x480.png", g.frame());
+}
+
+/// The small layout halted, with a stop that was NOT sent.
+#[test]
+fn halted_not_sent_480x272() {
+    let g = shown(
+        "halted",
+        480,
+        272,
+        PixelFormat::Rgb565,
+        vec![UiMsg::Stop(StopUi::NotSent {
+            why: "no connection to the daemon".into(),
+        })],
+    );
+    snapshot("halted-not-sent-480x272.png", g.frame());
+}
+
+/// The connection lost while printing: Disconnected, the values in the
+/// secondary colour, the line saying why.
+#[test]
+fn lost_320x240() {
+    let g = shown(
+        "printing",
+        320,
+        240,
+        PixelFormat::Rgb565,
+        vec![UiMsg::Session(SessionUi::Link(Link::Lost {
+            why: "the connection to the daemon was lost: reset".into(),
+        }))],
+    );
+    snapshot("lost-320x240.png", g.frame());
+}
+
+/// The small layout in portrait: the bottom bar.
+#[test]
+fn home_printing_240x320() {
+    let g = shown("printing", 240, 320, PixelFormat::Rgb565, vec![]);
+    snapshot("home-printing-240x320.png", g.frame());
+}
+
+/// Before the daemon has answered.
+#[test]
+fn waiting_800x480() {
+    let (mut g, _) = gui(800, 480, PixelFormat::Xrgb8888);
+    g.set_shell(Box::new(View::new(g.app(), None, None)));
+    g.message(UiMsg::Session(SessionUi::Link(Link::Waiting {
+        why: Some("/run/user/1000/kiseki.sock: No such file or directory".into()),
+    })));
+    g.render().unwrap();
+    snapshot("waiting-800x480.png", g.frame());
+}
+
+/// The rail changes the screen; the others are placeholders here.
+#[test]
+fn the_rail_changes_the_screen() {
+    let mut g = shown("printing", 800, 480, PixelFormat::Xrgb8888, vec![]);
+    // Heat, on the medium rail.
+    g.dispatch(Input::Press { x: 38.0, y: 330.0 });
+    g.dispatch(Input::Release { x: 38.0, y: 330.0 });
+    g.render().unwrap();
+    assert_eq!(g.app().get_screen(), 3);
+    snapshot("heat-placeholder-800x480.png", g.frame());
+}
+
+/// The touch thread has ended: the stop is drawn as not working, and the
+/// red line says so (it never closes).
+#[test]
+fn stop_unavailable_800x480() {
+    let g = shown(
+        "printing",
+        800,
+        480,
+        PixelFormat::Xrgb8888,
+        vec![UiMsg::Stop(StopUi::Armed(true)), UiMsg::Stop(StopUi::Ended)],
+    );
+    let n = g.app().global::<ui::Notice>();
+    assert_eq!(n.get_text().as_str(), kiseki_gui::view::STOP_DEAD);
+    assert!(!n.get_closable());
+    assert_eq!(n.get_kind(), ui::NoticeKind::Fault);
+    assert!(!g.app().global::<ui::Stop>().get_armed());
+    snapshot("stop-unavailable-800x480.png", g.frame());
+}
+
+/// No touch input: the amber line says the stop cannot be tapped.
+#[test]
+fn no_touch_480x272() {
+    let g = shown(
+        "idle",
+        480,
+        272,
+        PixelFormat::Rgb565,
+        vec![UiMsg::Stop(StopUi::Touch(false))],
+    );
+    let n = g.app().global::<ui::Notice>();
+    assert_eq!(n.get_text().as_str(), kiseki_gui::view::NO_TOUCH);
+    assert_eq!(n.get_kind(), ui::NoticeKind::Warn);
+    snapshot("no-touch-480x272.png", g.frame());
+}
+
+/// The guard disables Recover and the line's close button (drawn as
+/// disabled) while it is on.
+#[test]
+fn halted_guarded_800x480() {
+    let g = shown(
+        "halted",
+        800,
+        480,
+        PixelFormat::Xrgb8888,
+        vec![
+            UiMsg::Stop(StopUi::NotSent {
+                why: "no connection to the daemon".into(),
+            }),
+            UiMsg::Stop(StopUi::Guard(true)),
+        ],
+    );
+    assert!(g.app().global::<ui::Stop>().get_guard());
+    snapshot("halted-guarded-800x480.png", g.frame());
+}
+
+/// A touch the touch thread forwarded while the guard was on meets the
+/// guard, however late the screens' loop takes it: the guard on, a
+/// near miss on Recover, and the guard's end 2 s later all wait for a
+/// loop that was stuck meanwhile, then go through the real loop in one
+/// batch. Recover does not act; once the guard is off it does.
+#[test]
+fn a_touch_forwarded_under_the_guard_meets_it_however_late_the_loop() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut g = shown("halted", 800, 480, PixelFormat::Xrgb8888, vec![]);
+    let n = Arc::new(AtomicUsize::new(0));
+    let n2 = n.clone();
+    g.app().global::<ui::Actions>().on_recover(move || {
+        n2.fetch_add(1, Ordering::SeqCst);
+    });
+    // Recover's place on the halted banner (medium layout).
+    let (x, y) = (720.0, 100.0);
+    let inbox = g.inbox();
+    inbox.post(UiMsg::Stop(StopUi::Guard(true)));
+    inbox.input(Input::Press { x, y });
+    inbox.input(Input::Release { x, y });
+    inbox.post(UiMsg::Stop(StopUi::Guard(false)));
+    let i2 = inbox.clone();
+    inbox.task(move || i2.quit());
+    g.run().unwrap();
+    assert!(!g.app().global::<ui::Stop>().get_guard());
+    assert_eq!(n.load(Ordering::SeqCst), 0, "Recover acted under the guard");
+    // The same touch with the guard off: Recover acts (the touch is on
+    // it).
+    g.render().unwrap();
+    g.dispatch(Input::Press { x, y });
+    g.dispatch(Input::Release { x, y });
+    assert_eq!(n.load(Ordering::SeqCst), 1);
 }

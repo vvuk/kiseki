@@ -29,7 +29,9 @@ use kiseki_httpd as httpd;
 
 use crate::backend::Backend;
 use crate::frame::{Frame, PixelFormat, Rect};
-use crate::platform::{Inbox, Input};
+#[cfg(test)]
+use crate::platform::Inbox;
+use crate::platform::{Input, TouchIn};
 
 #[derive(Debug, Default)]
 struct Picture {
@@ -112,9 +114,10 @@ pub fn loopback(addr: &str) -> io::Result<SocketAddr> {
 }
 
 impl Server {
-    /// Serve on `addr` (loopback only), handing touches to `inbox`.
-    /// Returns the bound address.
-    pub fn serve(self, addr: &str, inbox: Arc<Inbox>) -> io::Result<SocketAddr> {
+    /// Serve on `addr` (loopback only), handing touches to `inbox` (the
+    /// touch thread, which takes the stop's and hands the rest to the
+    /// screens). Returns the bound address.
+    pub fn serve(self, addr: &str, inbox: Arc<dyn TouchIn>) -> io::Result<SocketAddr> {
         let at = loopback(addr)?;
         let Server { size, picture } = self;
         let bound = Arc::new(OnceLock::new());
@@ -148,7 +151,7 @@ fn handle(
     mut s: TcpStream,
     (w, h): (u32, u32),
     picture: &Mutex<Picture>,
-    inbox: &Inbox,
+    inbox: &Arc<dyn TouchIn>,
     bound: &OnceLock<SocketAddr>,
 ) -> io::Result<()> {
     let head = httpd::PeekedHead::peek(&s, Duration::from_secs(2))?;

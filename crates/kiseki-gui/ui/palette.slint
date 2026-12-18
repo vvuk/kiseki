@@ -41,3 +41,10 @@ export global Palette {
     in-out property <color> ser-6: #d39bff;
     in-out property <color> ser-7: #a4acba;
 }
+
+// The colour of a value from the daemon: the secondary text colour
+// while the connection is lost (the value is the last one known).
+export global Ink {
+    in property <bool> stale;
+    out property <color> value: self.stale ? Palette.text-2 : Palette.text;
+}

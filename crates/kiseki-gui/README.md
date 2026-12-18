@@ -23,23 +23,53 @@ only the characters the screens show.
 ## Running it
 
 ```text
-ks-gui --fixture FILE                        # on /dev/fb0
-ks-gui --fixture FILE --fb /dev/fb1
-ks-gui --fixture FILE --preview 127.0.0.1:8090 [--size 320x240] [--format rgb565]
+ks-gui                                       # the daemon on its socket, on /dev/fb0
+ks-gui --socket SOCK --fb /dev/fb1 --touch /dev/input/event2 --backlight /sys/class/backlight/NAME
+ks-gui --touch-swap-xy --touch-invert-x      # a panel turned against the display
+ks-gui --preview 127.0.0.1:8090 [--size 320x240] [--format rgb565]
+ks-gui --fixture FILE [--preview ...]        # a state document instead of the daemon
 ```
 
-It draws Home from a state document (a JSON file such as
-`crates/kiseki-tui/tests/fixtures/printing.json`). It does not yet
-connect to the daemon. With `--preview` it serves the screen on a
-loopback address: open the address in a browser, and mouse presses on
-the picture are touches (sent as `POST /touch` with the header
-`X-Ks-Touch: 1`; a request with another `Host` or `Origin` is refused, so
-no web page can press or read the screen).
+It connects to `ks-printer` on its Unix socket (`$XDG_RUNTIME_DIR/kiseki.sock`
+unless `--socket`) and keeps trying while the daemon is not there. The
+touch screen and the backlight are found by themselves; `none` turns
+either off. `--touch auto` takes a device that says it is a direct touch
+screen, else one with nothing of a touchpad or pen tablet about it, and
+never a touchpad; it names the device it opened on stderr, and looks
+again every second while there is none, so a panel unplugged and
+plugged back is found under its new name. While there is no touch input
+the screen says `No touch input: the stop cannot be tapped.`. If touches
+land mirrored or turned, `--touch-swap-xy`, `--touch-invert-x` and
+`--touch-invert-y` correct it (swap first, then mirror); check that a
+tap at each edge of the drawn STOP button arms it. `--backlight auto`
+takes the only backlight in `/sys/class/backlight`; with several, or one
+this user cannot write, there is no dimming (a warning says why), and
+`ks-gui` still starts. `--fixture` draws a state document (such as
+`crates/kiseki-tui/tests/fixtures/printing.json`) instead of following
+the daemon; the stop stays live on the socket, and a warning says so.
+
+With `--preview` it serves the screen on a loopback address: open the
+address in a browser, and mouse presses on the picture are touches (sent
+as `POST /touch` with the header `X-Ks-Touch: 1`; a request with another
+`Host` or `Origin` is refused, so no web page can press or read the
+screen). The preview has no touch device and no backlight unless named.
 
 `--fb` reads the size from `/sys/class/graphics/fbN/`. A display left
 panned (`pan` not `0,0`) is refused; if sysfs names no visible size the
 virtual size is drawn, with a warning. A double-buffered device is drawn
 at its visible size, from the first line.
+
+The emergency stop is the red button at the right of the top bar: one
+tap arms it (`TAP AGAIN`), a second that goes down and lifts within 3 s
+stops the printer; a finger held on it past the 3 s does nothing. It
+has its own thread and connection to the daemon. Right after a touch of
+the stop, and while it is armed, Recover and the close button of the
+line under the top bar take no touch for 2 s (drawn disabled), so a
+slightly low further tap cannot clear a halt. The screen dims after
+2 minutes and goes off after 30, never while a job runs or a heater has
+a target, nor while the connection to the daemon is lost after it had
+answered; with it off the first touch only wakes it (proposal sections
+6.2, 8 and 15.2).
 
 ## Layout of the crate
 
@@ -50,6 +80,13 @@ at its visible size, from the first line.
 | `src/frame.rs` | the frame in RGB565 or XRGB8888 |
 | `src/backend.rs`, `src/fbdev.rs`, `src/preview.rs` | the back ends: memory (tests), framebuffer, preview |
 | `src/model.rs` | a state document turned into the screens' text |
+| `src/session.rs` | the session thread: the connection, the object mirror, the requests, reconnecting |
+| `src/touch.rs` | the touch thread: every touch first, the stop's taps and its own connection, dimming |
+| `src/taps.rs`, `src/dim.rs` | the stop's two taps and the dimming, pure |
+| `src/evdev_in.rs`, `src/backlight.rs` | the touch device (`evdev`) and the backlight (sysfs) |
+| `src/msg.rs`, `src/view.rs` | what the threads tell the screens, applied on the loop's thread |
 | `src/palette.rs` | the web theme's palettes, Graphite and Paper |
-| `tests/home.rs` | golden images of Home (`KISEKI_UPDATE_SNAPSHOTS=1` rewrites them) |
+| `tests/home.rs` | golden images (`KISEKI_UPDATE_SNAPSHOTS=1` rewrites them) |
+| `tests/stop.rs` | the stop never covered, at every size and screen; the touch thread's rectangle against the red drawn |
+| `tests/e2e.rs` | end to end against a simulated daemon, in virtual time |
 | `examples/measure.rs` | frame times |

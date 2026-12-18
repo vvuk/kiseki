@@ -15,6 +15,12 @@ kiseki-api.workspace = true
 kiseki-time.workspace = true
 kiseki-httpd.workspace = true
 kiseki-term.workspace = true
+# The session's client (Conn, the transports, the object mirror), as
+# ks-tui uses it (proposal U6).
+kiseki-cli = { path = "../kiseki-cli" }
+# The emergency stop's own connection (StopLine) and the helper thread
+# that connects without blocking (Background), shared with ks-tui.
+kiseki-tui = { path = "../kiseki-tui" }
 clap.workspace = true
 serde_json.workspace = true
 # GPL-3.0 (one of Slint's licences; the one ks-gui uses). The software
@@ -28,6 +34,17 @@ i-slint-common = { version = "=1.19.1", features = ["fontconfig-dlopen"] }
 # MIT or Apache-2.0, already used in the workspace: zlib for PNG frames
 # (the preview and the golden images).
 flate2 = { version = "1.0.30", default-features = false, features = ["rust_backend"] }
+
+# Apache-2.0 or MIT. Touch input from a Linux input event device: the
+# axis ranges need an ioctl, which this crate makes (its own unsafe; none
+# in ours).
+evdev = "0.13.2"
+
+[dev-dependencies]
+kiseki-cli = { path = "../kiseki-cli", features = ["test-support"] }
+kiseki-printer.workspace = true
+kiseki-config.workspace = true
+kiseki-machine = { workspace = true, features = ["sim"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

@@ -20,6 +20,7 @@ use slint::{ComponentHandle, EventLoopError, LogicalPosition, PhysicalSize, Plat
 
 use crate::backend::Backend;
 use crate::frame::{Frame, Rect};
+use crate::msg::{SessionUi, UiMsg};
 use crate::palette::{self, Theme};
 use crate::ui;
 
@@ -49,44 +50,147 @@ pub enum Input {
     },
 }
 
+/// Where a touch goes: the touch thread ([`crate::touch::Touches`]), or
+/// the screens' loop directly ([`Inbox`]).
+pub trait TouchIn: Send + Sync {
+    /// Hand on a touch.
+    fn input(&self, i: Input);
+}
+
+impl TouchIn for Inbox {
+    fn input(&self, i: Input) {
+        Inbox::input(self, i);
+    }
+}
+
 type Task = Box<dyn FnOnce() + Send>;
+
+/// What the touch thread hands the loop, kept in the order it was handed:
+/// a touch it forwarded, or one of the stop's messages.
+#[derive(Debug)]
+enum Ordered {
+    Input(Input),
+    Stop(UiMsg),
+}
 
 #[derive(Default)]
 struct Queue {
-    inputs: VecDeque<Input>,
+    /// Touches and the stop's messages, in the order they were handed:
+    /// a touch forwarded while the guard was on is applied while it is
+    /// on, however late the loop takes it.
+    ordered: VecDeque<Ordered>,
+    /// The touches among `ordered`.
+    inputs: usize,
+    /// The session's messages.
+    session: VecDeque<UiMsg>,
     tasks: Vec<Task>,
     quit: bool,
 }
 
+impl Queue {
+    fn idle(&self) -> bool {
+        self.ordered.is_empty() && self.session.is_empty() && self.tasks.is_empty() && !self.quit
+    }
+}
+
+/// At most this many touches wait for the loop; more are dropped. A
+/// loop that is stuck does not collect touches to replay once it runs
+/// again.
+pub const MAX_INPUTS: usize = 64;
+
+/// At most this many of the session's messages wait for the loop. A state
+/// document replaces the one waiting (only the latest counts); past the
+/// cap the oldest other session message is dropped. The stop's messages
+/// are never dropped (they come at the pace of taps).
+pub const MAX_SESSION_MSGS: usize = 64;
+
 impl std::fmt::Debug for Queue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Queue")
-            .field("inputs", &self.inputs)
+            .field("ordered", &self.ordered)
+            .field("session", &self.session)
             .field("tasks", &self.tasks.len())
             .field("quit", &self.quit)
             .finish()
     }
 }
 
-/// What other threads hand to the loop: touches, tasks to run on the
-/// loop's thread, and the request to end.
+/// What other threads hand to the loop: touches, messages, tasks to run
+/// on the loop's thread, and the request to end. The touches and the
+/// stop's messages stay in one queue, in the order they were handed; the
+/// session's messages are a queue of their own.
 #[derive(Debug)]
 pub struct Inbox(Monitor<Queue>);
 
 impl Inbox {
-    pub(crate) fn new(clock: &Clock) -> Arc<Inbox> {
+    /// An empty inbox (the loop's own comes from [`Gui::inbox`]).
+    pub fn new(clock: &Clock) -> Arc<Inbox> {
         Arc::new(Inbox(Monitor::new(clock, Queue::default())))
     }
 
     /// The touches handed in and not yet taken (for tests).
     #[cfg(test)]
     pub(crate) fn pending_inputs(&self) -> Vec<Input> {
-        self.0.lock().inputs.iter().copied().collect()
+        self.0
+            .lock()
+            .ordered
+            .iter()
+            .filter_map(|o| match o {
+                Ordered::Input(i) => Some(*i),
+                Ordered::Stop(_) => None,
+            })
+            .collect()
     }
 
-    /// Hand a touch to the loop.
+    /// The messages handed in and not yet taken (for tests): the
+    /// session's, then the stop's.
+    #[cfg(test)]
+    pub(crate) fn pending_msgs(&self) -> Vec<UiMsg> {
+        let q = self.0.lock();
+        q.session
+            .iter()
+            .cloned()
+            .chain(q.ordered.iter().filter_map(|o| match o {
+                Ordered::Stop(m) => Some(m.clone()),
+                Ordered::Input(_) => None,
+            }))
+            .collect()
+    }
+
+    /// Hand a touch to the loop (dropped when [`MAX_INPUTS`] wait).
     pub fn input(&self, i: Input) {
-        self.0.lock().inputs.push_back(i);
+        {
+            let mut q = self.0.lock();
+            if q.inputs >= MAX_INPUTS {
+                return;
+            }
+            q.inputs += 1;
+            q.ordered.push_back(Ordered::Input(i));
+        }
+        self.0.notify_all();
+    }
+
+    /// Hand a message to the screens. The stop's are never dropped and
+    /// keep their place among the touches. A state document replaces the
+    /// one waiting, and the session's messages are capped
+    /// ([`MAX_SESSION_MSGS`]): a loop that is stuck does not make the
+    /// inbox grow.
+    pub fn post(&self, m: UiMsg) {
+        {
+            let mut q = self.0.lock();
+            if let UiMsg::Stop(_) = m {
+                q.ordered.push_back(Ordered::Stop(m));
+            } else {
+                if matches!(m, UiMsg::Session(SessionUi::State(_))) {
+                    q.session
+                        .retain(|x| !matches!(x, UiMsg::Session(SessionUi::State(_))));
+                }
+                if q.session.len() >= MAX_SESSION_MSGS {
+                    q.session.pop_front();
+                }
+                q.session.push_back(m);
+            }
+        }
         self.0.notify_all();
     }
 
@@ -172,6 +276,15 @@ impl Drawn {
     }
 }
 
+/// What runs the screens on the loop's thread: the messages of the
+/// other threads, and a look after each frame drawn.
+pub trait Shell {
+    /// Apply a message.
+    fn message(&mut self, app: &ui::App, m: UiMsg);
+    /// A frame was drawn (the layout may have changed).
+    fn drawn(&mut self, app: &ui::App);
+}
+
 /// The interface on one display: Slint's window and screens, the frame
 /// and the back end that shows it.
 pub struct Gui {
@@ -182,6 +295,7 @@ pub struct Gui {
     inbox: Arc<Inbox>,
     clock: Clock,
     stats: Stats,
+    shell: Option<Box<dyn Shell>>,
 }
 
 impl Gui {
@@ -211,7 +325,20 @@ impl Gui {
             inbox,
             clock,
             stats: Stats::default(),
+            shell: None,
         })
+    }
+
+    /// The shell the messages go to.
+    pub fn set_shell(&mut self, s: Box<dyn Shell>) {
+        self.shell = Some(s);
+    }
+
+    /// Apply a message now (to the shell; dropped without one).
+    pub fn message(&mut self, m: UiMsg) {
+        if let Some(s) = &mut self.shell {
+            s.message(&self.app, m);
+        }
     }
 
     /// The screens.
@@ -271,22 +398,28 @@ impl Gui {
             return Ok(None);
         };
         self.backend.present(&self.frame, &rects)?;
+        if let Some(s) = &mut self.shell {
+            s.drawn(&self.app);
+        }
         let d = Drawn { rects };
         self.stats.frames += 1;
         self.stats.pixels += d.pixels();
         Ok(Some(d))
     }
 
-    /// Run until [`Inbox::quit`]: take the touches and tasks, draw what
-    /// changed, then sleep until the next touch, task or Slint timer. An
+    /// Run until [`Inbox::quit`]: apply the session's messages, then the
+    /// touches and the stop's messages in the order they were handed, run
+    /// the tasks, draw what changed, then sleep until the next touch, task or Slint timer. An
     /// animation running wakes it every 16 ms; nothing else does.
     pub fn run(&mut self) -> std::io::Result<()> {
         loop {
             self.stats.wakes += 1;
-            let (inputs, tasks, quit) = {
+            let (ordered, session, tasks, quit) = {
                 let mut q = self.inbox.0.lock();
+                q.inputs = 0;
                 (
-                    std::mem::take(&mut q.inputs),
+                    std::mem::take(&mut q.ordered),
+                    std::mem::take(&mut q.session),
                     std::mem::take(&mut q.tasks),
                     q.quit,
                 )
@@ -295,11 +428,19 @@ impl Gui {
                 return Ok(());
             }
             slint::platform::update_timers_and_animations();
+            for m in session {
+                self.message(m);
+            }
+            // The touches and the stop's messages in the order they were
+            // handed: a touch forwarded under the guard meets the guard.
+            for o in ordered {
+                match o {
+                    Ordered::Input(i) => self.dispatch(i),
+                    Ordered::Stop(m) => self.message(m),
+                }
+            }
             for t in tasks {
                 t();
-            }
-            for i in inputs {
-                self.dispatch(i);
             }
             self.render()?;
             let next = if self.window.has_active_animations() {
@@ -308,9 +449,121 @@ impl Gui {
                 slint::platform::duration_until_next_timer_update()
             };
             let deadline = next.and_then(|d| self.clock.now().checked_add(d));
-            self.inbox.0.wait_until(deadline, |q| {
-                (!q.inputs.is_empty() || !q.tasks.is_empty() || q.quit).then_some(())
-            });
+            self.inbox
+                .0
+                .wait_until(deadline, |q| (!q.idle()).then_some(()));
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::msg::{Link, StopUi};
+
+    fn doc(t: f64) -> UiMsg {
+        let mut d: kiseki_api::StateDoc = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../kiseki-tui/tests/fixtures/printing.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        d.t_s = t;
+        UiMsg::Session(SessionUi::State(Box::new(d)))
+    }
+
+    /// A loop that never takes its messages: the state documents keep
+    /// only the latest, the session's other messages stay capped, and
+    /// the stop's are all kept, in order.
+    #[test]
+    fn a_stuck_loop_does_not_grow_the_inbox() {
+        let clock = kiseki_time::World::new(1);
+        let inbox = Inbox::new(&clock);
+        inbox.post(UiMsg::Stop(StopUi::Armed(true)));
+        for i in 0..10_000 {
+            inbox.post(doc(f64::from(i)));
+        }
+        for _ in 0..1_000 {
+            inbox.post(UiMsg::Session(SessionUi::Link(Link::Lost {
+                why: "x".into(),
+            })));
+        }
+        inbox.post(doc(20_000.0));
+        inbox.post(UiMsg::Stop(StopUi::Sent));
+        let m = inbox.pending_msgs();
+        assert!(m.len() <= MAX_SESSION_MSGS + 2, "{}", m.len());
+        let states: Vec<f64> = m
+            .iter()
+            .filter_map(|x| match x {
+                UiMsg::Session(SessionUi::State(d)) => Some(d.t_s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(states, vec![20_000.0], "only the latest state");
+        let stops: Vec<&UiMsg> = m.iter().filter(|x| matches!(x, UiMsg::Stop(_))).collect();
+        assert_eq!(
+            stops,
+            vec![
+                &UiMsg::Stop(StopUi::Armed(true)),
+                &UiMsg::Stop(StopUi::Sent)
+            ]
+        );
+        // The latest state comes after the links posted before it.
+        let session: Vec<&UiMsg> = m
+            .iter()
+            .filter(|x| matches!(x, UiMsg::Session(_)))
+            .collect();
+        assert!(matches!(
+            session.last(),
+            Some(UiMsg::Session(SessionUi::State(_)))
+        ));
+    }
+
+    /// The touches and the stop's messages keep the order they were
+    /// handed in, whatever the loop's lag: touches past [`MAX_INPUTS`] are
+    /// dropped, the stop's messages never.
+    #[test]
+    fn touches_and_the_stops_messages_stay_in_order() {
+        let clock = kiseki_time::World::new(1);
+        let inbox = Inbox::new(&clock);
+        let p = |x: f32| Input::Press { x, y: 0.0 };
+        inbox.post(UiMsg::Stop(StopUi::Guard(true)));
+        inbox.input(p(1.0));
+        inbox.post(UiMsg::Session(SessionUi::Link(Link::Lost {
+            why: "x".into(),
+        })));
+        inbox.input(p(2.0));
+        inbox.post(UiMsg::Stop(StopUi::Guard(false)));
+        for i in 0..1000 {
+            inbox.input(p(10.0 + i as f32));
+        }
+        inbox.post(UiMsg::Stop(StopUi::Armed(true)));
+        let q = inbox.0.lock();
+        let order: Vec<String> = q.ordered.iter().take(4).map(|o| format!("{o:?}")).collect();
+        assert_eq!(
+            order,
+            vec![
+                format!("{:?}", Ordered::Stop(UiMsg::Stop(StopUi::Guard(true)))),
+                format!("{:?}", Ordered::Input(p(1.0))),
+                format!("{:?}", Ordered::Input(p(2.0))),
+                format!("{:?}", Ordered::Stop(UiMsg::Stop(StopUi::Guard(false)))),
+            ]
+        );
+        assert_eq!(q.inputs, MAX_INPUTS);
+        assert_eq!(
+            q.ordered
+                .iter()
+                .filter(|o| matches!(o, Ordered::Input(_)))
+                .count(),
+            MAX_INPUTS
+        );
+        assert!(matches!(
+            q.ordered.back(),
+            Some(Ordered::Stop(UiMsg::Stop(StopUi::Armed(true))))
+        ));
+        assert_eq!(q.session.len(), 1);
     }
 }

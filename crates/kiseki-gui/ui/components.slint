@@ -6,7 +6,7 @@
 // borders, rounded corners; no gradients, shadows or translucency. None
 // of Slint's stock widgets is used.
 
-import { Palette } from "palette.slint";
+import { Ink, Palette } from "palette.slint";
 
 // What a heater is, by its name (src/model.rs `heater_role`): the colour
 // is the web's per-heater colour.
@@ -74,7 +74,10 @@ export component Button inherits Rectangle {
     callback clicked();
     out property <bool> pressed: touch.pressed && self.enabled;
 
-    property <color> fill: kind == ButtonKind.primary ? Palette.accent
+    // Disabled: no fill, a thin outline and dim text, whatever the kind,
+    // so it is plainly not live.
+    property <color> fill: !enabled ? transparent
+        : kind == ButtonKind.primary ? Palette.accent
         : kind == ButtonKind.danger ? Palette.danger-bg
         : kind == ButtonKind.ghost ? transparent : Palette.surface-2;
     property <color> ink: !enabled ? Palette.text-3
@@ -83,8 +86,10 @@ export component Button inherits Rectangle {
 
     border-radius: 8px;
     background: pressed ? (kind == ButtonKind.primary ? Palette.accent-text : Palette.border) : fill;
-    border-width: kind == ButtonKind.secondary || kind == ButtonKind.danger ? 1px : 0px;
-    border-color: kind == ButtonKind.danger ? Palette.danger-border : Palette.border;
+    border-width: kind == ButtonKind.ghost ? 0px
+        : !enabled || kind == ButtonKind.secondary || kind == ButtonKind.danger ? 1px : 0px;
+    border-color: !enabled ? Palette.border
+        : kind == ButtonKind.danger ? Palette.danger-border : Palette.border;
     min-height: 40px;
 
     HorizontalLayout {
@@ -140,7 +145,7 @@ export component Caption inherits Text {
 // layout makes the whole layout, and so most of the screen, redraw.
 export component Value inherits Rectangle {
     in property <string> text;
-    in property <color> ink: Palette.text;
+    in property <color> ink: Ink.value;
     in property <length> font-size: 17px;
     in property <int> font-weight: 400;
     in property <TextHorizontalAlignment> align: TextHorizontalAlignment.left;
@@ -238,6 +243,7 @@ export component Stepper inherits VerticalLayout {
     in property <string> unit;
     in property <length> button-width: 64px;
     in property <length> button-height: 60px;
+    in property <bool> enabled: true;
     callback down();
     callback up();
     spacing: 8px;
@@ -258,6 +264,7 @@ export component Stepper inherits VerticalLayout {
             height: root.button-height;
             text: "−";
             font-size: 30px;
+            enabled: root.enabled;
             clicked => {
                 root.down();
             }
@@ -270,7 +277,7 @@ export component Stepper inherits VerticalLayout {
                 x: (parent.width - self.width - 4px - unit.width) / 2;
                 y: (parent.height - self.height) / 2;
                 text: root.value;
-                color: Palette.text;
+                color: Ink.value;
                 font-size: 27px;
                 font-weight: 500;
             }
@@ -287,6 +294,7 @@ export component Stepper inherits VerticalLayout {
             height: root.button-height;
             text: "+";
             font-size: 30px;
+            enabled: root.enabled;
             clicked => {
                 root.up();
             }
@@ -376,7 +384,7 @@ export component HeaterChip inherits Rectangle {
     in property <length> gap: 8px;
     in property <length> radius: 8px;
     border-radius: self.radius;
-    background: touch.pressed ? Palette.border : Palette.surface-2;
+    background: Palette.surface-2;
     // Centred by hand, outside a layout: a new temperature redraws the
     // chip only.
     property <length> content: root.dot-size + root.gap + t.preferred-width + root.gap + g.preferred-width;
@@ -390,7 +398,7 @@ export component HeaterChip inherits Rectangle {
         x: (parent.width - root.content) / 2 + root.dot-size + root.gap;
         height: parent.height;
         text: root.temp;
-        color: Palette.text;
+        color: Ink.value;
         font-size: root.font-size;
         font-weight: 600;
         vertical-alignment: center;
@@ -403,35 +411,78 @@ export component HeaterChip inherits Rectangle {
         font-size: root.font-size;
         vertical-alignment: center;
     }
-    touch := TouchArea { }
 }
 
-// The emergency stop, drawn only: the two taps and the stop's own
-// connection come in a later slice. Nothing is ever drawn over it.
+// The emergency stop, drawn only: the touch thread counts its taps
+// (src/taps.rs) and says when it is armed. The window puts it above
+// everything else, so nothing is ever drawn over it.
 export component StopButton inherits Rectangle {
     in property <length> font-size: 19px;
     in property <length> icon-size: 22px;
     in property <bool> armed: false;
+    // The touch thread has ended: the stop cannot work, and must not
+    // look as if it could.
+    in property <bool> unavailable: false;
+    // Room for the second line when armed.
+    property <bool> tall: self.height >= 48px;
     border-radius: 8px;
-    background: armed ? #ffffff : Palette.estop;
-    HorizontalLayout {
+    background: unavailable ? Palette.surface-2 : armed ? #ffffff : Palette.estop;
+    border-width: armed || unavailable ? 3px : 0px;
+    border-color: Palette.estop;
+    if root.unavailable: VerticalLayout {
+        alignment: center;
+        spacing: 0px;
+        Text {
+            text: "NO STOP";
+            color: Palette.estop;
+            font-size: root.tall ? root.font-size : root.font-size * 0.85;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        if root.tall: Text {
+            text: "not working";
+            color: Palette.estop;
+            font-size: root.font-size * 0.62;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+    }
+    if !root.unavailable && !root.armed: HorizontalLayout {
         alignment: center;
         spacing: 8px;
         VerticalLayout {
             alignment: center;
             Icon {
                 kind: IconKind.stop;
-                color: root.armed ? Palette.estop : #ffffff;
+                color: #ffffff;
                 size: root.icon-size;
             }
         }
         Text {
-            text: root.armed ? "TAP AGAIN" : "STOP";
-            color: root.armed ? Palette.estop : #ffffff;
+            text: "STOP";
+            color: #ffffff;
             font-size: root.font-size;
             font-weight: 600;
             letter-spacing: root.font-size * 0.04;
             vertical-alignment: center;
+        }
+    }
+    if !root.unavailable && root.armed: VerticalLayout {
+        alignment: center;
+        spacing: 0px;
+        Text {
+            text: "TAP AGAIN";
+            color: Palette.estop;
+            font-size: root.tall ? root.font-size : root.font-size * 0.85;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        if root.tall: Text {
+            text: "to stop the printer";
+            color: Palette.estop;
+            font-size: root.font-size * 0.62;
+            font-weight: 600;
+            horizontal-alignment: center;
         }
     }
 }
