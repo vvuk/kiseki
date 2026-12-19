@@ -1,0 +1,28 @@
+# The sweep tier (docs/development.md "Test speed", "Tests selected by
+# change"): exhaustive test
+# binaries whose inputs are their own crate and the inputs named here.
+# When the host tests are selected by change (`land`, `affected`;
+# scripts/affected-filter.sh), such a binary runs only when its own crate
+# or one of its inputs changed; any other selected change leaves it out.
+# A change that selects every test (a crate's `Cargo.toml`, a path outside
+# `crates/` that is not documentation, `Cargo.lock` included) runs it as
+# well.
+#
+# One binary per line: <package> <binary> <input>...
+# An input is a workspace crate's package name, or a path from the
+# repository root ending in `/` (files the tests read from another crate).
+# The inputs are closed under the crates' own dependencies: list every
+# workspace crate an input crate depends on.
+#
+# Each package with a line here has a test that keeps its lines honest
+# (kiseki-gui: crates/kiseki-gui/tests/sweep_inputs.rs).
+
+kiseki-gui calibrate kiseki-api kiseki-time kiseki-kdl kiseki-term crates/kiseki-tui/tests/fixtures/
+kiseki-gui fit       kiseki-api kiseki-time kiseki-kdl kiseki-term crates/kiseki-tui/tests/fixtures/
+kiseki-gui glance    kiseki-api kiseki-time kiseki-kdl kiseki-term crates/kiseki-tui/tests/fixtures/
+kiseki-gui layout    kiseki-api kiseki-time kiseki-kdl kiseki-term crates/kiseki-tui/tests/fixtures/
+kiseki-gui questions kiseki-api kiseki-time kiseki-kdl kiseki-term crates/kiseki-tui/tests/fixtures/
+kiseki-gui reach     kiseki-api kiseki-time kiseki-kdl kiseki-term crates/kiseki-tui/tests/fixtures/
+kiseki-gui rotate    kiseki-api kiseki-time kiseki-kdl kiseki-term crates/kiseki-tui/tests/fixtures/
+kiseki-gui screens   kiseki-api kiseki-time kiseki-kdl kiseki-term crates/kiseki-tui/tests/fixtures/
+kiseki-gui stop      kiseki-api kiseki-time kiseki-kdl kiseki-term crates/kiseki-tui/tests/fixtures/

@@ -4,20 +4,21 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Host workspace checks (AGENTS.md "Checks"), a part of
-# scripts/landing-gate.sh: fmt, clippy (which also enforces no direct
+# scripts/landing-gate.sh: fmt, the test selection's own checks
+# (scripts/test-affected-filter.sh), clippy (which also enforces no direct
 # clock/sleep/blocking in host code) and the device crates' no_std
 # cross-build first, so that they fail fast, then the tests and doc-tests.
 #
-# Usage: scripts/check-host.sh [gate | affected]
+# Usage: scripts/check-host.sh [gate] [affected]
 #   (none)    everyday: `cargo test-quick` (every test except the slow ones)
 #   gate      `cargo test-gate` instead (every test but the serial step's);
 #             the landing gate runs this, then `cargo test-realtime` on its own
-#   affected  for iterating: `cargo test-quick` limited to the crates
-#             the branch changed and their dependents
-#             (scripts/affected-filter.sh, which prints what it chose). A diff
-#             of documentation only runs no test (and no doc-test) and says so;
-#             fmt, clippy and the no_std build still run. The check before
-#             review stays the full everyday run
+#   affected  the tests limited to those selected by change: the crates the
+#             branch changed and their dependents, less the sweeps whose
+#             inputs did not change (scripts/affected-filter.sh, which prints
+#             what it chose). A diff of documentation only runs no test (and
+#             no doc-test) and says so. fmt, clippy and the no_std build
+#             always run in full. `gate affected` is what `land` runs
 set -euo pipefail
 source "$(dirname "$0")/checks-lib.sh"
 cd "$ROOT"
@@ -28,15 +29,12 @@ for arg in "$@"; do
     case "$arg" in
         gate) tests=test-gate ;;
         affected) affected=1 ;;
-        *) echo "usage: $0 [gate | affected]" >&2; exit 2 ;;
+        *) echo "usage: $0 [gate] [affected]" >&2; exit 2 ;;
     esac
 done
-if [ "$affected" = 1 ] && [ "$tests" = test-gate ]; then
-    echo "usage: $0 [gate | affected]: not both" >&2
-    exit 2
-fi
 
 step cargo fmt --check
+step "$ROOT/scripts/test-affected-filter.sh"
 step cargo clippy --workspace --all-targets -- -D warnings
 step cargo build --release --target thumbv6m-none-eabi --target thumbv7m-none-eabi \
     -p kiseki-proto -p kiseki-motion-eval -p kiseki-link -p kiseki-fw-core
@@ -48,7 +46,8 @@ if [ "$affected" = 1 ]; then
         finish "$tests (affected: none)"
         exit 0
     elif [ -n "$filter" ]; then
-        step cargo "$tests" -E "$filter"
+        # A selection with no tests in it passes (with nextest's warning).
+        step cargo "$tests" -E "$filter" --no-tests=warn
         tests="$tests (affected: $filter)"
     else
         step cargo "$tests"

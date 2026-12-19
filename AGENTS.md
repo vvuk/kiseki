@@ -228,19 +228,27 @@ named.
 | gate word | script | what | when |
 |---|---|---|---|
 | `fw-config` (default) | `check-fw-config.sh` | `cargo fw plan ...` for every board, device and option, flash dry runs | always; add a line for a new board, config, device or option |
-| `host` (default) | `check-host.sh` | fmt, clippy, the device crates' no_std build, `cargo test-quick`, doc-tests; with `land`: `cargo test-gate`, then `cargo test-realtime` alone | always (`affected`: only the changed crates' and dependents' tests) |
+| `host` (default) | `check-host.sh` | fmt, clippy, the device crates' no_std build, `cargo test-quick`, doc-tests; with `land`: `cargo test-gate`, then `cargo test-realtime` alone, both on the tests selected by change (below) | always (`affected`: the selection without `land`) |
 | `fw` | `check-fw.sh` | fmt, fw-support tests, every image in `fw/test-configs/` | when the change touches what `fw/` builds |
 | `fw-full` | `check-fw.sh full` | also `fw/test-configs/full/` and the F1 refusals | a change to build options or board selection |
 | `web` | `check-web.sh` | web front end (Node 22) | when `web/`, the telemetry format or `kiseki-api` changed |
 | `miri` | `check-miri.sh` | both Miri lines (nightly) | with `land` only, for `fw/kiseki-fw-support`, `kiseki-fw-core`, `kiseki-proto`, `kiseki-motion-eval`, `kiseki-link` |
-| `land` | | the landing gate: refuses `no-host`, `no-fw-config`, `affected`; needs the current `main`; advances `main` | once, on the rebased result |
-| `docs-land` | | the lock, preflight and postflight of `land`; refuses any changed path that is not documentation (exit 3); no checks; advances `main` | alone, instead of `land`, for a branch that changes only regular `*.md` files, or `*.txt` outside `crates/`, `fw/`, `web/`, `data/` |
+| `land` | | the landing gate: refuses `no-host`, `no-fw-config`; needs the current `main`; advances `main` | once, on the rebased result |
+| `full` | | every host test, no selection: `cargo test-gate` and the whole serial step | with `land` when the selection would miss what the change affects (a test reading a file the filter maps to another crate, a change of behaviour a crate's dependents do not show); without, the nightly run on `main` |
+| `docs-land` | | the lock, preflight and postflight of `land`; refuses any changed path that is not documentation (exit 3); no checks; advances `main` | alone, instead of `land`, for a branch that changes only regular `*.md` files, or `*.txt` outside `crates/`, `fw/`, `web/`, `data/`, `.config/` |
 
 - Your own validation is a gate run without `land`, with `fw` and `web`
   when the change touches what they build (`no-host no-fw-config` for
   documentation only; the gate suggests it). Never run the check scripts
   directly, Miri, `cargo test-gate` or `fw-full` for your own validation;
   `skip-miri` only on the user's word.
+- `land` tests what a change can affect: the changed crates and their
+  dependents, less the sweep tier's binaries (`.config/sweep-tier.txt`)
+  none of whose inputs changed. A crate's `Cargo.toml`, and any path
+  outside `crates/` that `docs-land` would refuse (`configs/`, `fw/`,
+  `scripts/`, `docs/user/examples/`, `Cargo.lock`, ...), select every
+  test. fmt, clippy and the no_std build always run in full; a nightly
+  `full all` run on `main` is the backstop.
 - Run `cargo fmt` (and in `fw/` when you changed it) before every gate
   run: the gate's first host step is `cargo fmt --check`.
 - Iterate on one crate first: `cargo test-quick -E 'package(x)'`, rerun

@@ -46,6 +46,15 @@ representative and machine configs, `PROTOCOL_VERSION`).
   its critical path, and a hit for a crate that uses a proc-macro is not
   the rlib that workspace would build). Numbers: `docs/development.md`
   "Test speed".
+- Landing tests only what a change can affect (user, 2026-12-19): `land`
+  runs the tests of the changed crates and their reverse dependencies,
+  and the sweep tier's binaries only when one of their declared inputs
+  changed; a crate's `Cargo.toml`, and any path outside `crates/` that is
+  not documentation (what `docs-land` accepts), select every test. fmt,
+  clippy and the no_std build stay full. The backstop is a scheduled
+  nightly run of every check on `main` (`full all`). This supersedes the
+  rule (AGENTS.md, `docs/development.md`) that `land` runs every test.
+  How it works: `docs/development.md` "Test speed".
 
 ## Architecture
 

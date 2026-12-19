@@ -542,17 +542,20 @@ printer config device and build option with `cargo fw plan`, and
 `scripts/check-host.sh`, which runs fmt, clippy, the device crates'
 no_std build, `cargo test-quick` and the doc-tests. Add the words `fw`
 and `web` when the change touches what they build. `affected` limits the
-host tests to the crates the branch changed and their dependents.
+host tests to those selected by change: the crates the branch changed
+and their dependents, less the sweeps whose inputs did not change.
 
 The *landing gate* is the run with `land`, once, on the result rebased
 onto the current `main`. It runs `cargo test-gate` in place of
 `cargo test-quick`, then the serial step `cargo test-realtime` on its
-own, then the firmware, web and Miri checks its words name. When
+own, both on the tests selected by change (the serial step is skipped
+when the selection holds none of its tests; `full` runs every test),
+then the firmware, web and Miri checks its words name. When
 everything has passed it advances `main` while still holding the lock.
 
 A *documentation landing* is the run with `docs-land` alone, for a branch
 that changes only regular `*.md` files, or `*.txt` files outside
-`crates/`, `fw/`, `web/` and `data/`. It checks that, runs no check part,
+`crates/`, `fw/`, `web/`, `data/` and `.config/`. It checks that, runs no check part,
 and advances `main` as the landing gate does.
 
 The three test commands are cargo aliases in `.cargo/config.toml`, each a

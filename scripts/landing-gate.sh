@@ -18,15 +18,30 @@
 #   fw-config  the build tool's resolve lines (check-fw-config.sh)
 #   host       without land: the everyday host checks (check-host.sh: fmt,
 #              clippy, the no_std build, `cargo test-quick`, doc-tests);
-#              with land: `check-host.sh gate` (`cargo test-gate` instead of
-#              test-quick), then the serial step `cargo test-realtime` alone
+#              with land: `check-host.sh gate affected` (fmt, clippy and the
+#              no_std build in full; `cargo test-gate` on the tests selected
+#              by change, see below; doc-tests in full), then the serial
+#              step `cargo test-realtime` alone on the same selection,
+#              skipped when the selection holds none of its tests
+#
+# Tests selected by change (scripts/affected-filter.sh, compared with
+# main): the tests of the crates the branch changed and of every crate
+# that depends on them, less the sweeps (.config/sweep-tier.txt) none of
+# whose inputs changed. A crate's Cargo.toml, a changed path outside
+# `crates/` that is not documentation (what docs-land accepts), or no
+# change at all, selects every test; documentation only selects none. The summary says what was selected and why.
 #
 # Words:
 #
 #   no-fw-config, no-host  leave that part out (e.g. a documentation-only
 #            change); refused with land
-#   affected the host tests limited to the crates the branch changed and
-#            their dependents (check-host.sh affected); refused with land
+#   affected without land: `cargo test-quick` on the tests selected by
+#            change (check-host.sh affected), for iterating; with land it is
+#            what land does anyway
+#   full     every host test, no selection: `check-host.sh gate`, then the
+#            whole serial step `cargo test-realtime`; with land at the
+#            landing gate, without land as a validation run (the nightly
+#            run on main: docs/development.md "Tests selected by change")
 #   fw       the normal firmware checks (check-fw.sh)
 #   fw-full  every firmware variation (check-fw.sh full; instead of fw)
 #   web      the web front end (check-web.sh)
@@ -46,8 +61,9 @@
 #   docs-land  a mode of its own, with no other word: lands a branch whose
 #            every changed path (both sides of a rename, deletions too) is
 #            documentation: a regular file (no symlink) named `*.md`, or
-#            `*.txt` outside `crates/`, `fw/`, `web/` and `data/` (tests or
-#            builds read such files there). Lock, preflight, postflight
+#            `*.txt` outside `crates/`, `fw/`, `web/`, `data/` and `.config/`
+#            (tests or builds read such files there; the same definition
+#            as the selection's, scripts/affected-filter.sh). Lock, preflight, postflight
 #            and the move of main as with land; no part runs. Any other
 #            path is refused (exit 3): land such a branch with `land`.
 #
@@ -121,7 +137,7 @@ usage() {
 refuse() { echo "landing-gate: $*" >&2; exit 2; }
 
 host=1 fw_config=1 no_host=0 no_fw_config=0 named_host=0 named_fw_config=0
-affected=0 fw="" web=0 miri=0 skip_miri=0 land=0 docs_land=0
+affected=0 full=0 fw="" web=0 miri=0 skip_miri=0 land=0 docs_land=0
 for arg in "$@"; do
     case "$arg" in
         host) named_host=1 ;;
@@ -129,6 +145,7 @@ for arg in "$@"; do
         fw-config) named_fw_config=1 ;;
         no-fw-config) no_fw_config=1 fw_config=0 ;;
         affected) affected=1 ;;
+        full) full=1 ;;
         fw) [ "$fw" = full ] || fw=normal ;;
         fw-full) fw=full ;;
         web) web=1 ;;
@@ -145,6 +162,8 @@ done
 [ "$named_host" = 0 ] || [ "$no_host" = 0 ] || refuse "'host' and 'no-host' together"
 [ "$named_fw_config" = 0 ] || [ "$no_fw_config" = 0 ] || refuse "'fw-config' and 'no-fw-config' together"
 [ "$affected" = 0 ] || [ "$host" = 1 ] || refuse "'affected' limits the host tests; not with 'no-host'"
+[ "$full" = 0 ] || [ "$host" = 1 ] || refuse "'full' runs every host test; not with 'no-host'"
+[ "$full" = 0 ] || [ "$affected" = 0 ] || refuse "'full' runs every test, 'affected' a selection: not both"
 # landing: this run moves main (land, or docs-land with no part).
 landing=$land word=land
 if [ "$docs_land" = 1 ]; then
@@ -154,8 +173,11 @@ fi
 if [ "$land" = 1 ]; then
     [ "$no_host" = 0 ] || refuse "'land' runs every part: not with 'no-host'"
     [ "$no_fw_config" = 0 ] || refuse "'land' runs every part: not with 'no-fw-config'"
-    [ "$affected" = 0 ] || refuse "'land' runs every test: not with 'affected'"
 fi
+# The host tests: `select`, selected by change (land, affected), or every
+# test (full; the everyday run without either).
+select=0
+[ "$host" = 0 ] || [ "$full" = 1 ] || { [ "$land" = 0 ] && [ "$affected" = 0 ]; } || select=1
 
 # --- One gate run at a time (the protocol above) ---------------------------
 # The start time of process $1 (field 22 of /proc/<pid>/stat); nothing if it
@@ -251,32 +273,20 @@ if [ -n "$(jjq -r "($FORK)..@ & conflicts()" -T 'commit_id ++ "\n"')" ]; then
     exit 3
 fi
 if [ "$docs_land" = 1 ]; then
-    # Every side of every change since main, with its file type (the affected
-    # filter's `--paths`). Documentation is a regular file (or the absent
-    # side of an addition or deletion) named `*.md`, or `*.txt` outside the
-    # trees whose tests or builds read such files.
-    doc_sides="$(KISEKI_AFFECTED_REV=main "$ROOT/scripts/affected-filter.sh" --paths)" || {
+    # Every side of every change since main (both sides of a rename,
+    # deletions too) that is not documentation, by the affected filter's
+    # own definition (`--not-docs`), so the two cannot drift apart.
+    not_docs_list="$(KISEKI_AFFECTED_REV=main "$ROOT/scripts/affected-filter.sh" --not-docs)" || {
         echo "landing-gate: could not list what the branch changed (jj diff failed)." >&2
         exit 1
     }
     not_docs=()
-    while IFS=$'\t' read -r t p; do
-        [ -n "$t" ] || continue
-        case "$t" in
-            file | absent) ;;
-            *) not_docs+=("$p ($t)"); continue ;;
-        esac
-        case "$p" in
-            crates/*.txt | fw/*.txt | web/*.txt | data/*.txt) not_docs+=("$p") ;;
-            *.md | *.txt) ;;
-            *) not_docs+=("$p") ;;
-        esac
-    done <<<"$doc_sides"
+    [ -z "$not_docs_list" ] || mapfile -t not_docs <<<"$not_docs_list"
     if [ "${#not_docs[@]}" -gt 0 ]; then
         mapfile -t not_docs < <(printf '%s\n' "${not_docs[@]}" | sort -u)
         {
             echo "landing-gate: 'docs-land' lands documentation only (regular *.md files, *.txt outside"
-            echo "crates/ fw/ web/ data/); the branch also changes:"
+            echo "crates/ fw/ web/ data/ .config/); the branch also changes:"
             printf '  %s\n' "${not_docs[@]}"
             echo "Land it with 'scripts/landing-gate.sh land' (plus the words for what it touches)."
         } >&2
@@ -305,9 +315,22 @@ fi
 [ "$docs_land" = 1 ] || [ -n "$fw" ] || ! touches fw || note "the branch touches fw/ and 'fw' was not given; add it if the change touches what fw/ builds"
 [ "$docs_land" = 1 ] || [ "$web" = 1 ] || ! touches web crates/kiseki-api crates/kiseki-telemetry \
     || note "the branch touches web/, kiseki-api or kiseki-telemetry and 'web' was not given"
-selection=""
-[ "$land" = 1 ] || [ "$host$fw_config" = 00 ] || selection="$("$ROOT/scripts/affected-filter.sh" 2>/dev/null || true)"
-[ "$selection" != none ] || note "the branch changes documentation only; 'no-host no-fw-config' would skip those parts"
+# The affected filter compares with the same fork point as above (a
+# validation run keeps a KISEKI_AFFECTED_REV of the caller's);
+# check-host.sh asks it again (same revisions, same answer).
+if [ "$land" = 1 ]; then
+    export KISEKI_AFFECTED_REV="$FORK"
+else
+    export KISEKI_AFFECTED_REV="${KISEKI_AFFECTED_REV:-$FORK}"
+fi
+selection="" why=()
+if [ "$docs_land" = 0 ] && [ "$host$fw_config" != 00 ]; then
+    why_file="$(mktemp)"
+    selection="$("$ROOT/scripts/affected-filter.sh" 2>"$why_file" || true)"
+    mapfile -t why <"$why_file"
+    rm -f "$why_file"
+fi
+[ "$land" = 1 ] || [ "$selection" != none ] || note "the branch changes documentation only; 'no-host no-fw-config' would skip those parts"
 
 if [ "$docs_land" = 1 ]; then
     mode="docs-only landing (docs-land)"
@@ -316,23 +339,37 @@ elif [ "$land" = 1 ]; then
 else
     mode="validation (no land; main is not moved)"
 fi
-# What `affected` ran, from the same filter check-host.sh asks.
+# What the host part runs, from the same filter check-host.sh asks.
 host_label="check-host (fmt, clippy, no_std, cargo test-quick, doc-tests)"
-if [ "$affected" = 1 ]; then
-    case "$selection" in
-        none) limit="no tests, no doc-tests (documentation only)" ;;
-        "") limit="every test (the change cannot be limited to crates)" ;;
-        *) limit="tests of the affected crates only: $selection" ;;
-    esac
-    mode="$mode, affected"
-    host_label="check-host affected (fmt, clippy, no_std; $limit)"
+tests_line="every test except the slow ones and the serial step's (cargo test-quick)"
+if [ "$land" = 1 ] || [ "$full" = 1 ]; then
+    host_label="check-host gate (fmt, clippy, no_std, cargo test-gate, doc-tests)"
+    tests_line="every test (full)"
 fi
+if [ "$select" = 1 ]; then
+    case "$selection" in
+        none) limit="no tests, no doc-tests (documentation only)"
+            tests_line="selected by change: none (documentation only; no doc-tests either)" ;;
+        "") limit="every test (the change cannot be limited to crates)"
+            tests_line="selected by change: every test (the change cannot be limited to crates)" ;;
+        *) limit="the tests selected by change: $selection; doc-tests in full"
+            tests_line="selected by change: $selection; doc-tests in full" ;;
+    esac
+    if [ "$land" = 1 ]; then
+        host_label="check-host gate affected (fmt, clippy, no_std in full; cargo test-gate on $limit)"
+    else
+        mode="$mode, affected"
+        host_label="check-host affected (fmt, clippy, no_std in full; cargo test-quick on $limit)"
+    fi
+fi
+[ "$full" = 0 ] || mode="$mode, full"
 skipped=()
 if [ "$docs_land" = 0 ]; then
     [ "$fw_config" = 1 ] || skipped+=("fw-config (no-fw-config)")
     [ "$host" = 1 ] || skipped+=("host (no-host)")
 fi
 
+serial_line=""
 # The parts' durations (each part also prints its own steps').
 PARTS=()
 part() {
@@ -350,6 +387,15 @@ gate_summary() {
         done
         printf '  %10s  total\n' "$(fmt_secs $(($(date +%s) - started)))"
         printf '  mode: %s\n' "$mode"
+        if [ "$host" = 1 ] && [ "$docs_land" = 0 ]; then
+            printf '  tests: %s\n' "$tests_line"
+            if [ "$select" = 1 ]; then
+                for line in "${why[@]}"; do
+                    printf '    %s\n' "$line"
+                done
+            fi
+            [ -z "$serial_line" ] || printf '  serial step: %s\n' "$serial_line"
+        fi
         for line in "${notes[@]}"; do
             printf '  note: %s\n' "$line"
         done
@@ -383,17 +429,52 @@ trap 'rc=$?; [ "$rc" -eq 0 ] || failed; rm -f "$INFO"; [ "$rc" -ne "$BUSY" ] || 
 if [ "$docs_land" = 1 ]; then
     say "landing-gate, $mode, on $(jjq -r @ -T 'commit_id.short()') (main $(jjq -r main -T 'commit_id.short()')): every changed path is documentation; no checks run"
 else
-    say "landing-gate, $mode, on $(jjq -r @ -T 'commit_id.short()') (main $(jjq -r main -T 'commit_id.short()')): fw-config=$fw_config host=$host affected=$affected fw=${fw:-no} web=$web miri=$miri skip-miri=$skip_miri"
+    say "landing-gate, $mode, on $(jjq -r @ -T 'commit_id.short()') (main $(jjq -r main -T 'commit_id.short()')): fw-config=$fw_config host=$host selected=$select full=$full fw=${fw:-no} web=$web miri=$miri skip-miri=$skip_miri"
+    if [ "$select" = 1 ]; then
+        printf '  tests: %s\n' "$tests_line" >&2
+        [ "${#why[@]}" -eq 0 ] || printf '    %s\n' "${why[@]}" >&2
+    fi
 fi
 
 # --- The checks ------------------------------------------------------------
 [ "$fw_config" = 0 ] || part "check-fw-config" "$ROOT/scripts/check-fw-config.sh"
-if [ "$land" = 1 ]; then
-    part "check-host gate (fmt, clippy, no_std, cargo test-gate, doc-tests)" "$ROOT/scripts/check-host.sh" gate
-    # In a subshell, so that a failing step returns to part() instead of exiting.
-    realtime() { (SCRIPT_NAME=test-realtime; SCRIPT_START=$SECONDS; step cargo test-realtime); }
-    part "cargo test-realtime (serial step)" realtime
-elif [ "$host" = 1 ] && [ "$affected" = 1 ]; then
+# The serial step's own tests among the selection: how many (nextest's
+# list of the realtime profile, intersected with the filter; the test
+# binaries are built by then). A failing list runs the step.
+serial_count() {
+    local out
+    out="$(timeout 600 cargo nextest list --workspace --profile realtime -E "$selection" \
+        --message-format oneline 2>/dev/null)" || { echo unknown; return; }
+    grep -c . <<<"$out" || true
+}
+# In a subshell, so that a failing step returns to part() instead of exiting.
+realtime() {
+    (
+        SCRIPT_NAME=test-realtime SCRIPT_START=$SECONDS
+        if [ "$#" -gt 0 ]; then step cargo test-realtime -E "$1"; else step cargo test-realtime; fi
+    )
+}
+if [ "$land" = 1 ] || [ "$full" = 1 ]; then
+    if [ "$select" = 1 ]; then
+        part "$host_label" "$ROOT/scripts/check-host.sh" gate affected
+    else
+        part "$host_label" "$ROOT/scripts/check-host.sh" gate
+    fi
+    if [ "$select" = 0 ] || [ -z "$selection" ]; then
+        serial_line="every test of the serial step"
+        part "cargo test-realtime (serial step)" realtime
+    elif [ "$selection" = none ]; then
+        serial_line="skipped: documentation only"
+    else
+        n="$(serial_count)"
+        if [ "$n" = 0 ]; then
+            serial_line="skipped: the selection holds none of its tests"
+        else
+            serial_line="the selection's tests of the serial step ($n)"
+            part "cargo test-realtime -E <selection> (serial step)" realtime "$selection"
+        fi
+    fi
+elif [ "$host" = 1 ] && [ "$select" = 1 ]; then
     part "$host_label" "$ROOT/scripts/check-host.sh" affected
 elif [ "$host" = 1 ]; then
     part "$host_label" "$ROOT/scripts/check-host.sh"

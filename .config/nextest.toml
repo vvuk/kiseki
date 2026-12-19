@@ -79,8 +79,6 @@ default-filter = """
           | test(=pty_stalled_motor_link_does_not_delay_the_healthy_one)))
     | (package(kiseki-host) & kind(lib)
           & test(=relay::tests::a_blocked_link_does_not_delay_the_stop_to_another))
-    | (package(kiseki-gui) & binary(questions)
-          & (test(=all_off_1024x600) | test(=all_off_1920x360)))
     | (package(kiseki-gui) & binary(e2e)
           & test(=apply_sets_only_the_result_shown_across_another_clients_runs))
     | (package(kiseki-machine) & binary(realtime))

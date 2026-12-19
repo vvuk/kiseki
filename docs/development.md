@@ -11,7 +11,7 @@ so the cost of the checks can be tracked:
 
 | script | contents |
 |---|---|
-| `scripts/check-host.sh [gate \| affected]` | the host workspace block below: fmt, clippy, the device crates' no_std cross-build first (they fail fast), then the tests (`cargo test-quick`; `gate`: `cargo test-gate`; `affected`: `cargo test-quick` limited to the changed crates and their dependents, "Test speed") and doc-tests |
+| `scripts/check-host.sh [gate] [affected]` | the host workspace block below: fmt, clippy, the device crates' no_std cross-build first (they fail fast), then the tests (`cargo test-quick`; `gate`: `cargo test-gate`; `affected`: limited to the tests selected by change, "Tests selected by change" below) and doc-tests |
 | `scripts/check-fw-config.sh` | `cargo fw plan ...` for every board, printer config device and build option, and the flash plans; builds no image |
 | `scripts/check-fw.sh [full] [--out DIR] [NAME...]` | the firmware workspace: the test configs of the normal set or of every variation ("Firmware checks: normal and full" below); `--out DIR` keeps each image in `DIR/<name>/`, `NAME` builds only those files |
 | `scripts/check-web.sh` | `npm ci`, check, lint, test, build in `web/` |
@@ -24,7 +24,7 @@ runner, not by hand (narrow iteration is the next section's):
 
 ```sh
 cargo test-quick                           # everyday: every test except the slow ones and the serial step's ("Slow tests" below)
-cargo test-gate                            # every test except the serial step's; landing gate
+cargo test-gate                            # every test except the serial step's; the landing gate runs it on the tests selected by change
 cargo test-realtime                        # the serial step: load-sensitive real-time tests, one at a time; run on its own
 cargo test --workspace --doc               # doc-tests (nextest does not run them)
 cargo clippy --workspace --all-targets -- -D warnings
@@ -131,11 +131,12 @@ then the sets the words name (`fw`, `fw-full`, `web`, `miri`). Without
 be rebased); with `land` it is the landing gate. `docs-land`, a word that
 takes no other, lands a branch that changes documentation only: regular
 files (no symlink or other file type) named `*.md` anywhere, or `*.txt`
-outside `crates/`, `fw/`, `web/` and `data/` (test snapshots and files
-tests or builds read). It runs no check and otherwise behaves as `land`.
-Its set is narrower on purpose than what the validation note calls
-documentation (everything under `docs/` and `.claude/` too): a branch
-changing `docs/tools/site.css` gets the note and still lands with `land`.
+outside `crates/`, `fw/`, `web/`, `data/` and `.config/` (test snapshots
+and files tests, builds or the test selection read). It runs no check and
+otherwise behaves as `land`. The tests selected by change use the same
+definition of documentation (one function, `is_doc` in
+`scripts/affected-filter.sh`): a branch changing `docs/tools/site.css`
+or `docs/user/examples/gui.kdl` lands with `land`, and every test runs.
 `fw/README.md` is part of the firmware source identity, so a
 documentation landing that changes it changes every image's source id;
 that is accepted (no image's behaviour changes).
@@ -155,8 +156,8 @@ that is accepted (no image's behaviour changes).
    branch. With `land` it also refuses (exit 3) a working copy that does
    not contain the current `main`, nothing to land, or a working copy that
    is not empty; and (exit 2) a branch that touches what Miri covers
-   without `miri` or `skip-miri`, and the words `no-host`, `no-fw-config`
-   and `affected`. `skip-miri` runs no Miri and is only for a branch the
+   without `miri` or `skip-miri`, and the words `no-host` and
+   `no-fw-config`. `skip-miri` runs no Miri and is only for a branch the
    user said to land without it. What the branch changed is taken against
    its fork point with `main` (`heads(::@ & ::main)`, or `main` if there
    are several). It notes `fw/`, `web/` or `kiseki-api` changes when
@@ -166,16 +167,22 @@ that is accepted (no image's behaviour changes).
    changed since `main` that is not documentation (both sides of a rename,
    deletions too; a symlink or other non-regular file, and a path jj has to
    escape, are not), listing them; such a branch lands with `land`. The
-   list comes from `scripts/affected-filter.sh --paths` (a `jj diff`
+   list comes from `scripts/affected-filter.sh --not-docs` (a `jj diff`
    template with each side's path and file type); a failing `jj diff`
    fails the run (exit 1).
 3. **The checks.** Without `land`: `check-fw-config.sh`, `check-host.sh`
    (or `check-host.sh affected`). With `land`: `check-fw-config.sh`,
-   `check-host.sh gate`, then `cargo test-realtime` on its own. Then the
-   sets the words name. With `docs-land`: none. At the end (also on a
-   failure) it prints each part's duration, the total, the mode, the parts
-   left out, what `affected` limited the tests to, the notes and whether
-   Miri ran.
+   `check-host.sh gate affected` (fmt, clippy and the no_std build in
+   full, `cargo test-gate` on the tests selected by change, the doc-tests
+   in full), then `cargo test-realtime` on its own, on the same selection;
+   when the selection holds none of the serial step's tests (`cargo nextest
+   list --profile realtime -E <selection>`), the step is skipped. With
+   `full` (with or without `land`): `check-host.sh gate` and the whole
+   serial step, no selection. Then the sets the words name. With
+   `docs-land`: none. At the end (also on a failure) it prints each
+   part's duration, the total, the mode, the parts left out, which tests
+   were selected and why (the filter's own lines), what the serial step
+   ran or why it was skipped, the notes and whether Miri ran.
 4. **Postflight.** It fails (exit 3) when the working copy changed during
    the run, and with `land` or `docs-land` when `main` moved. With either
    it then advances `main` to the tested commit (`@-`) while still holding
@@ -285,8 +292,10 @@ Left out of `cargo test-quick` (the `default-filter` in
 `.config/nextest.toml`; keep that list and this table in step). A task
 that touches a test's area runs it itself before review, for example
 `cargo nextest run --workspace --profile gate -E 'package(kiseki-machine) & test(/^thermal::/)'`;
-everything else meets these tests at the landing gate. A test goes on the
-list when it takes 10 s or more in the full parallel run. In the
+everything else meets these tests at the landing gate of a change that
+selects them ("Tests selected by change"), and at the nightly full run
+on `main`. A test goes on the list when it takes 10 s or more in the full
+parallel run. In the
 `kiseki-machine`, `kiseki-gcode` and `kiseki-printer` rows the test file
 is a module of the `integration` binary: `thermal`: `x` below is the test
 `thermal::x` of `binary(integration)` in the filter.
@@ -313,7 +322,6 @@ bound and has a recorded failure under parallel load.
 | `kiseki-machine` `eddy_probe`: `reading_frozen_just_above_the_trigger_stops_above_half_the_trigger_height` | the eddy probe, probe homing, the probe trigger in fw-core |
 | `kiseki-machine` `ztilt`: `noise_near_the_tolerance_never_reads_as_divergence` | Z tilt, probing at a point |
 | `kiseki-machine` `probe`: `switch_probe_at_a_nonzero_homing_position` | probing at a point, Z tilt, bed mesh (the switch probe's reference) |
-| `kiseki-gui` `questions`: `all_off_1024x600`, `all_off_1920x360` (every 2 px of the edges of a full-width button tapped twice) | ks-gui's questions, Heat's All heaters off, the layout of the large shell |
 | `kiseki-gui` `e2e`: `apply_sets_only_the_result_shown_across_another_clients_runs` (three resonance measurements on the simulated CoreXY) | ks-gui's Calibrate input shaper page, Apply, the session's read before an apply |
 | **serial step:** `kiseki-machine` `realtime` (both tests; real time over ptys) | the serial link, clock sync, the relay hub and its threads, anything real-time in `kiseki-host` or `kiseki-link`, the machine's real-time threads |
 | **serial step:** `kiseki-host` `triggered_links`: `pty_to_pty_clean_trigger`, `pty_stalled_motor_link_does_not_delay_the_healthy_one` (relay latency bounds over ptys) | the same |
@@ -348,6 +356,26 @@ Build settings for fast iteration (user decisions 2026-12-09):
   (`kiseki-fw-core`, `kiseki-motion-eval`, `kiseki-sim`, `kiseki-time`,
   `kiseki-link`, `kiseki-machine`, `kiseki-host`, `kiseki-thermal`,
   `kiseki-config`, `kiseki-kdl`, `kiseki-gcode`; `Cargo.toml`).
+- **Optimised GUI and renderer.** `kiseki-gui`, Slint's runtime crates
+  (`slint`, `i-slint-core`, `i-slint-common`,
+  `i-slint-renderer-software`, `i-slint-backend-selector`), the font,
+  text and path crates the software renderer calls (`swash`, `zeno`,
+  `skrifa`, `read-fonts`, `font-types`, `parley`, `parley_engine`,
+  `fontique`, `harfrust`, `lyon_*`, `euclid`, `tiny-skia`, `icu_*` used
+  by text layout, `clru`, `taffy`) and the KDL parser (`kdl`, `winnow`)
+  build at `opt-level = 2` too. The GUI's tests drive the software
+  renderer over every screen at many display sizes; at `opt-level = 0`
+  they took most of their time in it. Measured with the gate profile
+  (`cargo nextest run --workspace --profile gate -E 'package(kiseki-gui)'`,
+  691 tests, 16 cores, other builds running, load average 20 to 45):
+  311 s wall and 43 CPU-minutes before, 22 s and 4 CPU-minutes after;
+  the slowest test went from 149 s to 10 s, the settings fuzz from 29 s
+  to 3 s. Rebuilding those crates and the GUI's test binaries after
+  `cargo clean -p` of them takes about the same wall time (90 s before,
+  95 s after, within the load's noise) and about three times the CPU
+  (240 CPU-s before, 715 after). The proc-macro and build-script crates
+  (`i-slint-compiler`, `slint-build`, `slint-macros`) stay at 0: they
+  run at build time only.
 - **One test binary per large crate** ("nextest only" above): an edit to a
   library relinks one binary instead of dozens.
 - **Niced everyday checks.** The check scripts run at `nice -n 10`, also
@@ -355,18 +383,76 @@ Build settings for fast iteration (user decisions 2026-12-09):
   serial step, at normal priority, so the run that advances `main` gets the CPU first
   (`scripts/checks-lib.sh`, `KISEKI_CHECK_NICE`: an integer 0 (off) to 19;
   without `nice` on the path the checks run un-niced with a warning).
-- **Affected crates only, opt-in.** `scripts/check-host.sh affected` runs
-  only the tests of the crates the branch changed and their dependents: it
-  maps `jj diff --summary --from 'heads(::@ & ::main)' --to @` (or
-  `KISEKI_AFFECTED_REV` as the start) to packages and runs `cargo
-  test-quick -E 'rdeps(a) | rdeps(b)'`. A changed path outside a single
-  `crates/<crate>/` directory (configs, board files, `fw/`, scripts,
-  `Cargo.lock`, `.config/`) selects every test, because tests read those
-  files. A diff of documentation only (`*.md` outside `crates/`,
-  `.claude/`, anything under `docs/`) runs no test and no doc-test, and
-  still runs clippy, fmt and the no_std build. No change at all runs every
-  test. It prints what it chose and why. For iterating only (the gate word
-  `affected`): the check before review stays the full validation run.
+- **Tests selected by change.** `scripts/affected-filter.sh` maps what
+  the branch changed (`jj diff --from 'heads(::@ & ::main)' --to @`, or
+  `KISEKI_AFFECTED_REV` as the start) to a nextest filter: the crates
+  with a changed path under `crates/<crate>/` and their reverse
+  dependencies, `rdeps(=a) | rdeps(=b)`. A crate's own `Cargo.toml` is
+  the exception: it can turn on a feature of a dependency other crates
+  share, and cargo unifies features across the workspace's test build, so
+  it selects every test. A changed path outside a single crate's
+  directory that is not documentation (configs, board files, `fw/`,
+  `web/`, `scripts/`, the files in `docs/user/examples/`, `Cargo.toml`,
+  `Cargo.lock`, `.cargo/`, `.config/`) selects every test, because tests
+  read those files or they change the build. Documentation is what
+  `docs-land` accepts (above): a regular `*.md` file, or `*.txt` outside
+  `crates/`, `fw/`, `web/`, `data/` and `.config/`. A diff of
+  documentation only selects no test and no doc-test; clippy, fmt and
+  the no_std build still run. No change at all selects every test. A
+  selection that holds no test passes (nextest warns). The filter's own
+  checks, `scripts/test-affected-filter.sh` (synthetic diffs through
+  `--stdin`), run first in `check-host.sh`. The landing gate (`land`) always runs this
+  selection; a validation run does with the word `affected`, for
+  iterating (the check before review stays the full validation run). The
+  word `full` runs every test instead. The filter prints what it chose and
+  why, and the gate's summary repeats it.
+  - The doc-tests run in full even then. `cargo test --doc` selects crates
+    only by `-p`, and a subset of packages resolves other features of
+    their dependencies, so it would build a second copy of them next to
+    the workspace's ("Iterate in the workspace's feature set" above), which
+    costs more than the doc-tests the selection would leave out.
+  - fmt, `cargo clippy --workspace --all-targets` and the no_std build run
+    in full, so every crate and every test still compiles.
+  - **The sweep tier** (`.config/sweep-tier.txt`): exhaustive test
+    binaries whose inputs are their own crate and a few named inputs (a
+    crate, or a path such as another crate's test fixtures). In a
+    selection they run only when one of those inputs changed; a change
+    that selects every test runs them too. The inputs are closed under
+    dependencies (an input crate's workspace dependencies are inputs). The
+    members are the `kiseki-gui` binaries `calibrate`, `fit`, `glance`,
+    `layout`, `questions`, `reach`, `rotate`, `screens` and `stop`, with
+    the inputs `kiseki-api`, `kiseki-time`, `kiseki-kdl`, `kiseki-term`
+    and `crates/kiseki-tui/tests/fixtures/`: they drive the library
+    through its view, platform, touch queue and request queue, which use
+    no code of `kiseki-cli`, `kiseki-tui` or `kiseki-httpd`. The
+    `kiseki-gui` test `tests/sweep_inputs.rs` keeps the table honest: it
+    fails when a line names a binary that is not a test target of the
+    crate, when a sweep names a crate outside its inputs, reads (through a
+    `"../` path literal) a file of another crate or a documentation file
+    that is not a declared input, when an input's dependency is missing,
+    when a library module other than the known ones (the session, the
+    touch thread, start-up, the preview, the settings file read) uses one
+    of the crates left out, or when a sweep or any other library module
+    names an item through which those modules reach them. It reads the
+    sources, so it is a heuristic, not a proof; its doc comment lists
+    what it does not see. `settings` is not a
+    sweep: it reads the settings file through `kiseki-tui`'s bounded read.
+    `e2e` and `startup` run the daemon or the client: never sweeps.
+  - **The backstop** is a scheduled nightly run of every check on
+    `main`, in a workspace of its own (created once, from the main
+    checkout: `jj workspace add --name nightly -r main ../kiseki-ws-nightly`):
+
+    ```
+    cd ../kiseki-ws-nightly && jj new main && scripts/landing-gate.sh full all
+    ```
+
+    `full` runs every host test (`cargo test-gate`, then the whole serial
+    step), `all` the firmware, web and Miri checks. It is a validation
+    run: it never moves `main`, and waits for the gate lock like any
+    other. Exit 0 passed, 1 a check failed, 75 the lock wait ran out. A
+    failure means `main` is broken in a way no landing's selection saw: it
+    is reported to the user and filed as a `bug` issue, and fixing it
+    comes before the next landing. The coordinator schedules the run.
 - **No compiler cache between workspaces** (`docs/decisions.md`). sccache
   0.21 with `SCCACHE_BASEDIRS` set per workspace (it is read per compile,
   so one server would serve every workspace) was measured on 32 cores
