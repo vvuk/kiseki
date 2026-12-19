@@ -216,6 +216,7 @@ Image sizes and their budgets are in "Size" in
 | housekeeping in an interrupt of its own; a second core | `docs/proposals/firmware-contexts-proposal.md` |
 | an RP2040 main board (BTT SKR Pico V1.0; the `burst` and `precise-pio` step outputs with the motion tick on core 1 are built): the simulator's model of the PIO step output's timing (it runs `burst`-shaped) is designed, not built | `docs/proposals/rp2040-motion-proposal.md`, `docs/proposals/rp2040-pio-step-redesign.md` |
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
+| firmware backup and restore through Katapult (`ks-fw backup`, `restore`, the backup before a first flash) | `docs/proposals/firmware-backup-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
 
 ## Known problems

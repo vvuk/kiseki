@@ -268,7 +268,9 @@ frame of its framing (each probe adds three malformed frames to its
 dropped-frame count and log, which is harmless). Otherwise the image is asked into
 Katapult with `kiseki/bootloader/enter` and CONNECT is resent on the same
 port until Katapult answers. There is no touch on a UART: a board that
-answers neither is refused. The GD32F425 board chip accepts a Katapult
+answers neither is refused (a design to send a Klipper board's reboot
+request on a UART, pending facts from Katapult's flashtool, is in
+`docs/proposals/firmware-backup-proposal.md`, slice 4). The GD32F425 board chip accepts a Katapult
 that reports `stm32f407` (`katflow::SAME_DIE`), the string found on that
 board's Katapult.
 
@@ -322,6 +324,13 @@ way):
 | 9 | a board that just reset into Katapult has no node id and answers the query within 50 ms (`CAN_QUERY_WAIT`), within 10 s of the request | `canflow::wait_for_node`; `canflow::wait_for_new_node` (an image without the chip-id message, K-924: also that every unassigned node answers each query, so a node waiting before the request is not taken as new) | no node appears under the computed UUID (or no new node): failure, nothing written, the UUIDs seen are listed; `--katapult-uuid` with the right one is the way. The nodes before the request are queried three times after the confirmation, right before the request. A waiting node that misses all three and answers after the request looks new, as does another board that resets into Katapult in the same window: caught by the chip-suffix check when the image is chip-suffixed; otherwise (user decision 2026-12-16) the UUID of the one new node is shown and a terminal asks whether it is the board (no flag answers it), and without a terminal the run is refused before the reset, naming `--katapult-uuid` | 236; the new-node path: the hwtest of K-924 |
 | 10 | set node id has no reply and takes effect at once | `can::set_node`, then GET_CANBUS_ID | GET_CANBUS_ID unanswered: refused before CONNECT, nothing written | 236 |
 
+One more for the firmware backup (PROPOSED, `docs/proposals/firmware-backup-proposal.md`;
+not yet in `assumed.rs`, added by its first slice):
+
+| # | assumption | where the client relies on it | if it is wrong | revealed by |
+|---|---|---|---|---|
+| 11 | Every address from the application start to the board file's flash end (`Mcu::window_end_kib`) is mapped flash, so REQUEST_BLOCK there answers. Katapult itself does not check (see "REQUEST_BLOCK addresses"): the board file is the only bound | the backup's read of the whole window; the client never requests an address outside it | a board file that states more flash than the chip has makes Katapult hang at the first unmapped block: the read gets no reply and ends, nothing has been written, and a power cycle starts the old application. Board file to check first: the Sovol Zero main board (H750, 1024 KiB stated) | the backup hardware tests (SKR Mini E3 V3 over USB, EBB36 over CAN) |
+
 Two more readings the client depends on, not among the six questions:
 
 | reading | where | if wrong |
@@ -374,6 +383,23 @@ structure or comments copied.
 | A SEND_BLOCK address not aligned to the block size, or below the application start: the error reply | `src/flashcmd.c`, `src/stm32/flash.c` | src |
 | EOF erases and writes nothing on STM32 (it reports the count of pages started); COMPLETE replies, then starts the application 100 ms later | `src/flashcmd.c` | src |
 | REQUEST_BLOCK reads the flash itself (open question 4) | `src/flashcmd.c` (reads from the application flash) | src; the client still treats the read-back as a diagnostic only |
+
+### REQUEST_BLOCK addresses
+
+Read 2026-12-19 from `github.com/Arksine/katapult` (`master`, commit not
+shown): `src/flashcmd.c` (the REQUEST_BLOCK handler) and
+`src/generic/armcm_canboot.c` (the flash read it calls), for the firmware
+backup design (`docs/proposals/firmware-backup-proposal.md`). Interface
+facts only, in our own words.
+
+| fact | source | basis |
+|---|---|---|
+| REQUEST_BLOCK checks nothing about its address: neither the application start, nor Katapult's `FLASH_SIZE`, nor alignment. It copies one block (the build's block size) from that address as a plain memory read and acknowledges it | `src/flashcmd.c`, `src/generic/armcm_canboot.c` | src |
+| So an address below the application start returns Katapult's own bytes, and Katapult's `FLASH_SIZE` does not limit a read (a default H723 Katapult reads its whole 384 KiB window) | the same | src |
+| REQUEST_BLOCK is never answered with the error reply | `src/flashcmd.c` (no failure path in the handler) | src |
+| The acknowledgement carries the address, then the block. This matches assumption 3's REQUEST_BLOCK layout | `src/flashcmd.c` | src (the assumption is left open in `assumed.rs` until a hardware test closes it) |
+| An address the chip does not map: the read faults, and Katapult's handler for undefined interrupts loops forever, so the bootloader stops answering until a reset | `src/generic/armcm_canboot.c` (the default handler); that a read of an unmapped flash address faults is chip behaviour | src for the loop; the fault itself is **not checked here** in a reference manual |
+| SEND_BLOCK refuses an address below the application start (the error reply); its upper bound, if any, is the chip flash code's | `src/flashcmd.c` | src (as in "STM32F103" above) |
 
 What the client does with this (`katapult/client.rs`): a command
 is given up only when nothing acceptable came back for 10 s since its first
