@@ -97,7 +97,7 @@ open questions) and `docs/dev/README.md` (how the internals work; chapter
 | `docs/tmc2209.md`, `docs/tmc5160.md` | stepper drivers (UART, socket lines; SPI) |
 | `docs/board-definition.md`, `docs/config.md` | board file and printer config formats |
 | `docs/monitor.md` | telemetry tap, monitor feed, `ks monitor`, replay |
-| `docs/katapult-interface.md`, `docs/gs-usb-interface.md` | external interface facts with sources |
+| `docs/katapult-interface.md`, `docs/klipper-interface.md`, `docs/gs-usb-interface.md` | external interface facts with sources |
 | `docs/hardware-test-queue.md` | board notes, common setup, how hwtest issues work |
 | `fw/README.md` | firmware: build tool, images, size budgets, flashing, per-feature notes |
 | `docs/prior-art.md` | Prunt and printhor compared |
@@ -112,7 +112,7 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
 - **Clean-room.** Never read, consult or port Klipper, Kalico, Moonraker,
   Fluidd, Mainsail, OctoPrint, Marlin, grbl or RepRapFirmware code, docs or
   web front ends, locally or on the web. Prunt core (`~/proj/prunt`, MIT)
-  may be read; its `prunt_board_*_software` repos (GPL) may not. Three
+  may be read; its `prunt_board_*_software` repos (GPL) may not. Four
   user-granted exceptions:
   1. Katapult's docs, and minimal source, for its external interface facts
      only (`docs/katapult-interface.md`); no code.
@@ -126,6 +126,12 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
      about a printer (pins, rotation distances, currents). Ask the user (a
      sub-agent: its brief) for the file, never fetch one; copy no structure
      or comments; never commit it.
+  4. Klipper's source, for the serial interface facts needed to identify a
+     Klipper board and reboot it into its bootloader: read only by a
+     separate fact-extraction agent, which writes the facts in its own
+     words; no code. Kiseki agents use only the recorded facts
+     (`docs/klipper-interface.md`), never Klipper itself (user,
+     2026-12-19).
 - **Reference PDFs** (datasheets, reference manuals) live outside the repo
   in `~/proj/kiseki-docs/`. Look there before downloading; save new ones
   as `<part>_<kind>_<revision>.pdf`; cite document, revision and page.

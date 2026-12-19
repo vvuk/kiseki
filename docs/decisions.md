@@ -22,6 +22,11 @@ representative and machine configs, `PROTOCOL_VERSION`).
   own API documentation and code, and Klipper's `get_status()` object
   shapes, could be read to build `ks-moonraker` (user, 2026-12-13). It is
   **not** standing; Fluidd and Mainsail stayed off-limits.
+- Clean-room exception 4 (`AGENTS.md`): Klipper's source may be read, by
+  a separate fact-extraction agent only, for the serial interface facts
+  needed to identify a Klipper board and reboot it into its bootloader;
+  facts in its own words, no code; Kiseki agents use only
+  `docs/klipper-interface.md` (user, 2026-12-19).
 - A third-party licence notice that carries its authors' names (as
   `web/src/lib/ui/LICENSE.md` does) is an accepted exception to "no
   personal names in files" (user, 2026-12-15).

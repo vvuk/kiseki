@@ -7,7 +7,10 @@ UART (`crates/kiseki-flash`, `katapult/`). Kiseki speaks no Klipper protocol
 beyond one CAN admin message: the request that makes a CAN board running
 Klipper reboot into Katapult, known only from a user-provided excerpt of
 Katapult's flashtool (see "Another firmware's reboot request" below); it
-needs only the facts below.
+needs only the facts below. The facts about Klipper's own serial
+interface (recognising a Klipper board, its UART and USB bootloader
+requests, and what it does without Katapult) are in
+`docs/klipper-interface.md`.
 
 Katapult is GPL-3.0. By the exception in `AGENTS.md` its documentation and,
 where the documentation is silent, the minimum of its source were
@@ -269,7 +272,7 @@ dropped-frame count and log, which is harmless). Otherwise the image is asked in
 Katapult with `kiseki/bootloader/enter` and CONNECT is resent on the same
 port until Katapult answers. There is no touch on a UART: a board that
 answers neither is refused (a design to send a Klipper board's reboot
-request on a UART, its interface facts still pending, is in
+request on a UART, on the facts of `docs/klipper-interface.md`, is in
 `docs/proposals/firmware-backup-proposal.md`, slice 4). The GD32F425 board chip accepts a Katapult
 that reports `stm32f407` (`katflow::SAME_DIE`), the string found on that
 board's Katapult.

@@ -1,6 +1,7 @@
 # Firmware backup and restore through Katapult
 
-Status: PROPOSED (design pass 2026-12-19). The direction (points 1 to 6
+Status: PROPOSED (design pass 2026-12-19; slice 4 designed on the Klipper
+facts the same day). The direction (points 1 to 6
 under "Decided") was decided by the user on 2026-12-19; everything else
 here is PROPOSED, and the points still open are marked OPEN and listed
 under "Decisions needed from the user". Plan K-PLAN-32 (anchor K-1159,
@@ -22,7 +23,7 @@ keeping Klipper's build tree around.
 | `ks-fw backup`: the application area, from Katapult's application start to the board file's flash end, into `NAME.bin` + `NAME.backup.kdl` | a backup of Katapult itself, of option bytes, or of anything below the application start |
 | `ks-fw restore FILE`: that pair written back, read back in full, and the board seen to come back as what it ran | a way to install Katapult, or to recover a board whose Katapult is gone (the debug probe does that) |
 | an automatic backup inside `ks-fw flash` when the board does not run Kiseki | a backup of a board flashed by the debug probe or the RP2040 ROM (RP2040 PICOBOOT read: slice 6, deferred) |
-| whole-printer backup and restore over the config's devices | a way to reach a board running Klipper over a UART before slice 4's facts exist |
+| whole-printer backup and restore over the config's devices | a Klipper protocol client: on a serial port it sends Klipper only `identify` and the bootloader string (slice 4) |
 | no wire, evaluator or firmware change; `SCHEMA_HASH` unchanged | a reader of Klipper's files or protocol: Klipper's code and docs stay unread |
 
 ### Decided (user, 2026-12-19)
@@ -167,9 +168,11 @@ firmware-backup version=1 {
 | `stopped-at` | a read that ended early | refusing restore |
 
 `ran "klipper"` is recorded only on evidence: a CAN node that answers the
-query as the other firmware (K-925's excerpt), or a USB device whose
-manufacturer string is `Klipper`. A USB device whose strings say nothing
-is `ran "other"` and records the strings. A board already waiting in
+query as the other firmware (K-925's excerpt), a UART board whose
+`identify` dictionary says `app "Klipper"` (slice 4; then also
+`version=` and `mcu=` from it), or a USB device whose manufacturer string
+is `Klipper`. A USB device whose strings say nothing is `ran "other"` and
+records the strings. A board already waiting in
 Katapult is `unknown`. PROPOSED.
 
 Files are written as `NAME.bin.tmp` and `NAME.backup.kdl.tmp`, fsynced,
@@ -243,42 +246,123 @@ larger Kiseki image. Katapult checks only the first word and the restored
 firmware ends before them, so the board runs; a later backup of it
 includes those stale bytes. PROPOSED: leave them (decision 3).
 
-## Klipper over a UART (slice 4, facts pending)
+## Klipper over a UART (slice 4)
 
 Today `uartflow` refuses a port that answers neither CONNECT nor Kiseki,
-because a UART has no touch. The user wants `ks-fw` to send Klipper's
-reboot-to-bootloader request on the port. A user-granted clean-room
-exception (2026-12-19) lets a separate fact-extraction agent read
-Klipper's source for that serial interface only. It writes the facts in
-its own words, and they are recorded with their sources in
-`docs/klipper-interface.md` or `docs/katapult-interface.md`. No Kiseki
-agent reads Klipper itself. Slice 4 is designed on those facts once they
-exist; until then:
+because a UART has no touch. Slice 4 sends Klipper's own out-of-band
+bootloader request instead, after checking with Klipper's `identify` that
+the port really holds a Klipper board for this chip. Facts:
+`docs/klipper-interface.md` (clean-room exception 4: a separate agent
+extracted them from Klipper's source; no Kiseki agent read Klipper).
 
-| fact | status |
+**Invariant (PROPOSED): `ks-fw` sends a Klipper board nothing but
+`identify` (id 1) blocks, `0x7E` sync bytes and the 32-byte bootloader
+string.** Command id 0, an id past the build's table, or a malformed
+parameter shuts a Klipper board down, and every id other than 0 and 1
+depends on the build. Not even `get_config`, though it would tell whether
+a host had configured the board, is sent: the one invariant is worth more
+than that line in the confirmation.
+
+### Sequence
+
+| step | what | refusal or failure |
+|---|---|---|
+| 1 | select the board as today: the config's `link "uart" path=`, or `--port`; claim the serial lock and open exclusively (`TIOCEXCL`, as today) | an open that fails because the port is held: **"a Klipper host (or another program) holds `/dev/ttyS1`: stop it (`sudo systemctl stop klipper`); nothing was sent"**. Klipper's host opens its port exclusively, so this is how a running Klipper host shows (root can bypass it; `ks-fw` is not run as root) |
+| 2 | Katapult CONNECT probe at the link's `baud=` (as today) | Katapult answers: the board is already waiting; flow as today |
+| 3 | Kiseki Identify at the link's baud (as today) | Kiseki answers: flow as today |
+| 4 | Klipper identify at `--klipper-baud` (default: the link's `baud=`, Klipper's default being 250000 too): `0x7E`, then `identify offset=0 count=40` with sequence 0. A NAK carries the board's expected sequence; the block is resent once with it. Then chunks of 40 bytes until an empty reply (cap 64 KiB, bounded by `timeouts.bootloader`), inflated (zlib), parsed as JSON | no valid Klipper block: refused as today ("answers neither ..."), now naming `--klipper-baud`. Nothing was sent but probes |
+| 5 | checks on the dictionary: `app` is `"Klipper"`; `config.MCU` names the board file's chip (`katflow::mcu_matches`, the same rule as Katapult's MCU string: `stm32f103xe` for an F103, `stm32f407` accepted for the GD32F425); `config.SERIAL_BAUD` equals the baud in use | no `app` (an older build): refused, "enter Katapult by hand and name it with `--port`". Another chip: refused, "another board on this port?". All before anything that changes the board: **nothing touched** |
+| 6 | confirmation: board, port, Klipper `version`, `config.MCU`, then: the board is reset whatever it is doing; no Klipper host may run for it; **Katapult must be installed with application offset `0x...` at this baud: without it the board reboots into its ROM loader (STM32: USB DFU; F1/F4: a HID or stm32duino bootloader; RP2040: USB boot), and on some boards that mode powers a heater**. On a terminal, one question; without one, `--yes --accept-unknown-state` | not confirmed: refused, nothing touched |
+| 7 | the auto-backup's directory check (slice 3), then `0x7E` and the 32-byte string at `--klipper-baud`; close | — |
+| 8 | reopen at the link's baud (Katapult's) and send CONNECT until it answers, within `timeouts.bootloader`; then the session as today (backup, write, come-back) | below |
+
+Why the probes of steps 2 and 3 are harmless to a Klipper board: they are
+framing errors to it, which cost one NAK and change nothing. A shutdown
+would need a valid Klipper block (a 16-bit CRC match, the sequence nibble
+and the `0x7E` in place) carrying a bad id. A shutdown is also the safe
+side.
+
+The identify check replaces the bare `--runs-klipper` assertion of
+the first version of decision 6. The board's identity is still unchecked beyond its chip family,
+and its state is unknown; those are confirmed as on the CAN path (K-925).
+
+### When Katapult does not answer
+
+The dictionary does not show whether Katapult is installed. Klipper looks
+for Katapult's signature and, without it, reboots into the chip's
+fallback loader. During step 8's wait `ks-fw` also lists USB devices and
+looks for a ROM loader appearing (ST DFU `0483:df11`, RP2040 boot
+`2e8a:0003`); that shows only if the board's USB is connected to this
+host. On timeout:
+
+```text
+error: Katapult did not answer on /dev/ttyS1 within 10 s: nothing was written
+  The board left Klipper. Without Katapult (or with Katapult at another baud or
+  offset) it is now in its ROM loader (STM32: USB DFU; F1/F4: HID or stm32duino;
+  RP2040: USB boot), where some boards power a heater output.
+  Switch the board's power off now. After power-on it runs Klipper again.
+  [seen on USB: 0483:df11 STM32 BOOTLOADER on 1-1.4]
+help: install Katapult (docs/user/05-flashing.md "Installing Katapult"), or check
+  that it is built for 250000 baud and application offset 0x4000
+```
+
+Exit 1 ("failed after the board was reset, nothing written").
+
+### Back to Klipper without a write
+
+Klipper's dictionary command `reset` makes Katapult start the application
+at once. `ks-fw` does not need it (COMPLETE starts the application from
+Katapult, and `reset` has a build-dependent id), so it is not used.
+
+### Facts used, by step
+
+| step | facts (`docs/klipper-interface.md`) |
 |---|---|
-| the frame of a request to a Klipper board over serial (framing, CRC, sequence byte) | PENDING (fact extraction) |
-| whether the reboot command's id is fixed, or must first be learned from the board (an identify or dictionary exchange) | PENDING. If a handshake is needed, the slice implements only what the facts name, nothing more |
-| the baud a Klipper board's UART runs at, and whether it can differ from Katapult's build rate | PENDING. PROPOSED `--klipper-baud` (default: the link's `baud=`); Katapult is then reached at the link's baud |
-| what the board does on the request (reset into Katapult's RAM request, a delay), and what the host must do after it | PENDING |
+| 4 | block framing, CRC high byte first, sequence and NAK, integer encoding, ids 0 and 1, zlib + JSON |
+| 5 | `app`, `config.MCU`, `config.SERIAL_BAUD` |
+| 6, timeout | the fallback loaders and the DFU heater warning |
+| 7 | the 32-byte UART string and the leading `0x7E` |
+| 1 | `TIOCEXCL` |
 
-PROPOSED safety stance, the same as CAN K-925:
+### Tests (virtual time)
 
-- Only for a port the user names with `--port`, together with an explicit
-  assertion flag `--runs-klipper` (decision 6). Never guessed: the port
-  is first probed with CONNECT, and when Katapult answers, the board is
-  already waiting.
-- The state is unknown and the identity unchecked. A terminal
-  confirmation, or `--yes --accept-unknown-state`, is required, and it
-  says that no Klipper host may run for the board, because the request
-  resets the board under it.
-- The serial lock on the port is taken before anything is sent. A port
-  held by another process is refused (`flow::port_held`).
-- After the request, CONNECT until Katapult answers, bounded as today.
-  If no answer comes: "nothing written; the board probably still runs
-  Klipper".
-- It works for `flash`, `backup` and, through the auto-backup, flash's
-  first move.
+A simulated Klipper board in `kiseki-flash`'s tests, built from the facts
+alone: framing, a sequence kept across connections, NAK, `identify`
+serving a zlib dictionary, the bootloader string. It turns into the
+simulated Katapult, or, with `no_katapult`, goes silent and puts
+`0483:df11` on the simulated USB list. It records every decoded command
+id; **any id but 1 shuts it down and fails the test**. Cases: start
+sequences other than 0; a NAK; a corrupt reply; a dictionary without
+`app`; another `config.MCU`; a `SERIAL_BAUD` other than the baud in use;
+a port held; Katapult missing (the message above, nothing written); the
+whole flash and backup; a Kiseki board and a waiting Katapult on the same
+path untouched by the Klipper probe (it is never reached). The encoder is
+checked against the extraction's computed frames
+(`08 10 01 00 28 5E 9F 7E`, `08 11 01 00 28 42 24 7E`, ACK `05 11 8F 08 7E`).
+
+### Cost
+
+About 400 lines and tests. A new dependency for the inflate:
+`miniz_oxide` (pure Rust, MIT/Zlib/Apache-2.0, already in `Cargo.lock`
+through other crates); `serde_json` for the dictionary. The dictionary is
+a few KiB, so the read takes about 100 identify round trips at 250000
+baud, well under a second (unmeasured).
+
+### The same check on the other entry paths
+
+The fallback hazard is not the UART's alone: the 1200-baud touch (K-929)
+resets a Klipper USB board the same way, and without Katapult that board
+also lands in ROM DFU. Today the USB path says only "no Katapult device
+appeared ... it probably runs that firmware still", which the facts
+contradict for a Klipper board without Katapult. Separate issue, not
+part of slice 4 (decision 9): identify over the USB tty before the touch
+(same framing; no `SERIAL_BAUD` on a USB build), with the same app and
+chip checks, the Katapult-must-be-installed line in the confirmation and
+the switch-off message. Klipper's CAN path is not covered by the facts:
+talking to a Klipper node needs Klipper's CAN admin id assignment, which
+was not extracted. The CAN path keeps its query-reply evidence, but its
+no-Katapult message ("restarts Klipper", `docs/user/05-flashing.md`) is
+unverified and gets the same warning.
 
 ## Whole printer (slice 5)
 
@@ -330,7 +414,7 @@ All of it in `kiseki-flash`'s tests with `SimKatapult` / `SimPort`,
 | time per block, estimated, **unmeasured** | USB full speed: one 12-byte request and an 80-byte reply, about 1 to 2 ms round trip. CAN 1 Mbit/s: 12 classic frames, about 2 ms. UART 250000 baud: 92 bytes, about 3.7 ms |
 | time for a whole window, from those estimates | SKR Mini E3 V3 (8064 blocks of 64 B) 8 to 16 s over USB; EBB36 (1920 blocks) about 4 s over CAN; Manta H723 (6144) 6 to 12 s; SV06 ACE main (7936 over UART) about 30 s. The hwtests record the real ones |
 | restore | as a flash of the same length: writes, the erases (H723 up to 4 s per 128 KiB sector), and the full read-back |
-| code, rough | S1 ~900 lines + tests; S2 ~600; S3 ~250; S4 ~300 (estimated before its facts); S5 ~300 |
+| code, rough | S1 ~900 lines + tests; S2 ~600; S3 ~250; S4 ~400; S5 ~300 |
 
 The read is stop-and-wait. Pipelining several REQUEST_BLOCKs is an
 optimisation idea (an issue), not part of this design.
@@ -342,7 +426,7 @@ optimisation idea (an issue), not part of this design.
 | S1 | `read_window`; the backup pair (format, strict reader, atomic write, trimming); `ks-fw backup` / `cargo fw backup` for USB (Kiseki, touch, waiting), CAN (Kiseki, K-925, waiting) and UART (Kiseki, waiting); come-back checks for `kiseki` and `other`; assumption 11 in `assumed.rs`; sim `hang_outside`; user doc section | `kiseki-flash`, `kiseki-fwbuild` | — |
 | S2 | `ks-fw restore`: pair lookup, identity checks, every block written, full read-back and sha256, come-back; restore of an already-waiting board | same | S1 |
 | S3 | auto-backup in `flash`: the session hook, `--no-backup`, `--backup-dir`, default directories, `.gitignore` line, `--dry-run` line | same | S1 |
-| S4 | Klipper reboot over a UART: `--runs-klipper`, `--klipper-baud`, the request frame | `kiseki-flash`, `kiseki-fwbuild`, the interface doc | the Klipper serial facts (fact-extraction agent) |
+| S4 | Klipper reboot over a UART: identify check, `--klipper-baud`, the bootloader string, the no-Katapult message, the simulated Klipper board | `kiseki-flash`, `kiseki-fwbuild` | S1 (the backup record's `ran`); the facts are in `docs/klipper-interface.md` |
 | S5 | whole-printer backup and restore, bridge-last order (flash too) | `kiseki-flash` `every.rs`, `kiseki-fwbuild` | S2, S3 |
 | S6 | RP2040 through PICOBOOT read | `kiseki-flash` `picoboot` | deferred |
 
@@ -357,9 +441,16 @@ reconnecting; the SV06 ACE main board over its UART once S4 exists.
 - `docs/katapult-interface.md` "UART": "a device running something other
   than Klipper must request the bootloader its own way", and
   `uartflow.rs`'s "There is no touch on a UART: a board that answers
-  neither is refused". Slice 4 changes that for a port asserted to run
-  Klipper. A pointer to this proposal is added there; the code text
+  neither is refused". Slice 4 changes that for a port whose `identify`
+  answers as Klipper. A pointer to this proposal is there; the code text
   changes with the slice.
+- `docs/user/05-flashing.md` "A USB board running Klipper" ("No Katapult
+  appears ... The run fails with nothing written") and "A CAN board
+  running Klipper" ("A board without Katapult restarts Klipper after the
+  request"): by `docs/klipper-interface.md` a Klipper board without
+  Katapult reboots into its ROM loader instead (shown for the USB and UART
+  requests; the CAN request was not extracted), where some boards power a
+  heater. The fix is decision 9's issue; the manual changes with it.
 - The brief's client rule that "an error reply past some address ends the
   backup there" does not match the source: REQUEST_BLOCK has no error
   reply, and a read past the flash hangs Katapult. The client therefore
@@ -380,11 +471,10 @@ reconnecting; the SV06 ACE main board over its UART once S4 exists.
    no overwrite flag. (b) Refuse, with `--overwrite`. (c) Append `.bin`
    and overwrite silently. Recommend (a): a backup can be the only copy of
    a board's firmware, and refusing costs the user one rename.
-3. **Pages past the restored length.** (a) Leave them as they are.
-   (b) Erase every non-blank page up to the window end by sending all-0xFF
-   page-start blocks (needs a page-size table per family, and costs up to
-   4 s per H723 sector). Recommend (a): the board runs either way, and (b)
-   adds a per-chip table for no functional gain.
+3. *Withdrawn from the list (2026-12-19) to keep it at eight; PROPOSED
+   as designed:* pages past the restored length are left as they are
+   (erasing them would need a page-size table per family and costs up to
+   4 s per H723 sector, for no functional gain).
 4. **When flash backs up automatically.** (a) Whenever the board did not
    answer as Kiseki and its first block is not erased, already-waiting
    boards included. (b) Only on the Klipper entry paths (touch, K-925,
@@ -397,12 +487,18 @@ reconnecting; the SV06 ACE main board over its UART once S4 exists.
    `<config dir>/<config stem>.backups/`. (c) Always
    `$KISEKI_DATA/firmware-backups/<config stem>/`. Recommend (a): it is
    what was asked, and it keeps a printer's backups beside its config.
-6. **How a UART board is declared to run Klipper (slice 4).** (a)
-   `--runs-klipper` with `--port`, plus `--klipper-baud` defaulting to
-   the link's `baud=`. (b) Try the Klipper request on any `--port` that
-   answers neither Kiseki nor Katapult, after confirmation. Recommend
-   (a): the request resets a board, and on a UART nothing tells Kiseki
-   what is on the other end.
+6. **How slice 4 decides a UART board runs Klipper** (changed
+   2026-12-19 with the Klipper facts). (a) Klipper's `identify` on the
+   config's UART path or `--port`, accepted when `app` is `Klipper`,
+   `config.MCU` matches the board file and `SERIAL_BAUD` the baud in use;
+   then the confirmation (unknown state, Katapult must be installed, the
+   ROM-loader heater warning), or `--yes --accept-unknown-state`; no
+   assertion flag; `--klipper-baud` defaulting to the link's `baud=`.
+   (b) As (a), and also require `--runs-klipper`. (c) The first version:
+   `--runs-klipper` alone, no identify. Recommend (a): the check tells
+   more than an assertion, and `identify` is read-only and allowed in
+   shutdown; the confirmation keeps the user's word on Katapult, which
+   nothing can check.
 7. **The read's end where the board file's flash may exceed the chip's
    (the H750 states 1024 KiB).** (a) Read to the board file's flash end
    everywhere, and document the power-cycle if it hangs. (b) Per board, a
@@ -416,3 +512,13 @@ reconnecting; the SV06 ACE main board over its UART once S4 exists.
    is required and must hold a pair for every device. Recommend (a): it
    makes "back to Klipper" one command after flashes that each left an
    auto-backup.
+9. **The identify check before the USB 1200-baud touch** (new; K-1171, a separate
+   issue, not slice 4). (a) Identify over the USB tty before the touch
+   (K-929): Klipper with a matching `config.MCU` gets the touch after the
+   same confirmation as the UART (Katapult must be installed, the
+   heater warning); anything else is refused as today; the no-Katapult
+   message becomes slice 4's switch-off message, and the CAN path gets
+   that message too. (b) Only the switch-off message on both paths, no
+   identify. (c) Leave both paths as they are. Recommend (a): the USB
+   touch has the same ROM-loader fallback, and the check costs one
+   read-only exchange.
