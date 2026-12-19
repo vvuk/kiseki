@@ -642,6 +642,9 @@ axis "x" {
 
 ### Extruder
 
+A redesign that moves the extruder into a `toolhead` node is proposed in
+[proposals/toolhead-proposal.md](proposals/toolhead-proposal.md).
+
 The extruder's stepper is role `e` in `kinematics` (several in parallel
 allowed); the optional `extruder` node holds its limits (keys in the
 example above). An `extruder` without an `e` role is an error; `stepper`

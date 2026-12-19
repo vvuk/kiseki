@@ -664,6 +664,15 @@ How-to and flags: `docs/user/04-building-firmware.md`,
   fix them comes later); a skipped calibration leaves the defaults in
   force. The config docs explain the order rule (user, 2026-12-15).
   Built (K-864).
+- The extruder belongs to a `toolhead` node, not to `kinematics`:
+  kinematics is X/Y/Z motion only. A toolhead assembles its extruder
+  (nested), its hotend heater and part fan (referenced by name), with no
+  defaults by name for that heater or fan. The config admits N
+  toolheads; tool changing is a separate feature with its own proposal,
+  and until it exists a config with more than one is refused. The old
+  forms (`e` role, top-level `extruder`) are refused, with no
+  compatibility period (user, 2026-12-19;
+  `docs/proposals/toolhead-proposal.md`).
 - Web front end: Svelte 5, TypeScript and Vite in one project (user,
   2026-11-28).
 - Touchscreen front end `ks-gui`

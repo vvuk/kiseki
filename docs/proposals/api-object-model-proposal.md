@@ -101,6 +101,9 @@ An object has an **id**, a **kind** and a fixed set of **fields**.
 
 ### 3.2 Toolheads: a collection, the active one and toolhead 0
 
+The config side (a `toolhead` node that fills `name` and the relations)
+is `docs/proposals/toolhead-proposal.md`.
+
 Nothing multi-toolhead is built, and nothing multi-toolhead is built in
 these slices. Today every printer has one toolhead:
 

@@ -218,6 +218,7 @@ Image sizes and their budgets are in "Size" in
 | lighter USB traffic on a shared hub | `docs/proposals/usb-traffic-proposal.md` |
 | firmware backup and restore through Katapult (`ks-fw backup`, `restore`, the backup before a first flash) | `docs/proposals/firmware-backup-proposal.md` |
 | config overlays and conditionals | `docs/config.md` |
+| an explicit `toolhead` node in the printer config (extruder, hotend heater, part fan; the `e` role and the top-level `extruder` node refused) | `docs/proposals/toolhead-proposal.md` |
 
 ## Known problems
 

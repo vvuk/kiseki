@@ -100,6 +100,10 @@ Identical steps therefore need one stream, not N equal-looking ones.
 
 ## 3. Groups in the config
 
+The toolhead proposal (`docs/proposals/toolhead-proposal.md`) moves the
+extruder's stepper line out of `kinematics` into the toolhead's
+`extruder { stepper ... }`, with the same group rules.
+
 **DECIDED:** a kinematics role with two or more steppers is a motor group;
 no attribute is needed. A role may be left ungrouped by an opt-out
 attribute. A grouped role whose members have unequal microsteps per mm,

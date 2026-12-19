@@ -306,6 +306,10 @@ of the page (kept in `sessionStorage` keyed by file id and base hash).
 
 ### 6.3 Printer builder
 
+The toolhead proposal (`docs/proposals/toolhead-proposal.md` section
+3.3) replaces `extruder` in the Motion group by a Toolhead group and the
+`e` checklist item by "a toolhead with an extruder and a heater".
+
 A component view of the printer file:
 
 | group | components (top-level nodes) |
