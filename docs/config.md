@@ -1123,6 +1123,12 @@ load-cell "nozzle" from="toolhead:HX711" {
 The daemon configures the load cell at bring-up and at every recover;
 until then the device reads nothing (PD_SCK stays low). `LOAD_CELL_READ`
 summarises its raw readings ([user/11-supported-gcode.md](user/11-supported-gcode.md#load-cells)).
+The readings of reads and approaches are on the monitor feed and in
+recordings: the web's Load cell panel charts them
+([monitor.md](monitor.md)). A sequence that holds the machine longer
+than the tap's buffer (a bed mesh: about 25 s of readings) keeps only its
+last readings there, with their tares; the rest are counted as lost
+([load-cell.md](load-cell.md) "On the monitor").
 
 **Homing and probing through the load cell** (`axis "z" { endstop
 load-cell="nozzle" }`): every approach of Z homing and every probe descent

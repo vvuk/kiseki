@@ -8,16 +8,17 @@ STM32 reader (build option `load-cell`), the board-file and printer-config
 `load-cell` nodes with the check of the probe speed against the rate, the
 host client and maths, the machine's configuration of each load cell and
 the `LOAD_CELL_READ` summary of raw readings, Z homing and probing by the
-contact fit, the sample-delay calibration, and the simulator. The samples
-are not on the monitor feed yet
-([proposals/load-cell-proposal.md](proposals/load-cell-proposal.md)).
+contact fit, the sample-delay calibration, the raw readings on the
+monitor feed and in recordings, and the simulator. Not planned:
+calibration to grams, drift compensation and other load-cell ADCs.
 
 Code: `kiseki-proto` (types), `kiseki-fw-core/src/load_cell.rs` and the
 `LoadCell` arms in `motion.rs` and `link.rs` (device),
 `fw/kiseki-fw-support/src/hx711.rs` and `fw/kiseki-fw-stm32/src/load_cell.rs`
 (reader), `kiseki-board` and `kiseki-config/src/load_cell.rs` (nodes),
 `kiseki-host/src/load_cell.rs` (timing, tare, contact fit, summary of
-raw readings), `kiseki-machine/src/load_cell.rs` (bring-up, read),
+raw readings), `kiseki-machine/src/load_cell.rs` (bring-up, read, the
+readings held for the telemetry tap),
 `kiseki-machine/src/load_cell_probe.rs` (the approach, homing, probe
 descents, the delay calibration), `kiseki-gcode` (`LOAD_CELL_READ`,
 `LOAD_CELL_CALIBRATE_DELAY`), `kiseki-sim/src/load_cell.rs` (simulated
@@ -305,6 +306,36 @@ needs the name. The standard deviation is about the mean, so a drift
 adds to it (a ramp of `d` counts over the read adds `d / sqrt(12)` rms).
 The drift needs a long read: with the chip's noise at 80 SPS a 10 s read
 gives it to about ±100 counts per minute, a 30 s read to about ±20.
+
+### On the monitor
+
+Every batch the host takes while a cell streams (`LOAD_CELL_READ`, the
+approaches of homing, probing and `LOAD_CELL_CALIBRATE_DELAY`) also goes
+to the telemetry tap, as `load_cell` records ([monitor.md](monitor.md)
+"Stream format"): each reading's raw counts (`null` for a failed one),
+its device tick unwrapped and its time through the device's clock model,
+and the readings lost (by the device, the host's inbox or the tap);
+each approach adds a `tare` mark (when the tare was taken, its counts), a
+`trigger` mark (the device's trigger tick) and an `end` mark (its stream
+stopped, whatever the outcome). A tare applies to the readings after it
+until its approach's end, so a `LOAD_CELL_READ` shows only raw counts.
+The contact fit is not on the feed: it is in the travel of the approach,
+not in time, and the console note of each approach says it.
+
+The machine holds the readings only while a tap with a feed takes them
+(the daemon's default), and the tap takes them only between machine
+operations. Homing holds the machine for each approach, and a bed mesh,
+a Z tilt or a probe of several samples for the whole sequence; the
+readings of that time reach the feed when it ends (each reading keeps
+its own time). The machine holds at most 2048 readings (about 25 s of
+one cell at 80 per second) and 256 marks: past that the oldest readings
+go, counted as lost, and the marks older than every reading held go with
+them, counted as marks lost, except the tare still in force at the
+oldest reading kept. So a long sequence shows its last approaches, each
+reading against its own approach's tare. The web's Load cell panel
+charts the raw counts and the counts from the approach's tare against
+the threshold; `ks-tui`'s Heaters panel says each cell's newest reading,
+its tare and the force from it.
 
 ### Contact fit
 

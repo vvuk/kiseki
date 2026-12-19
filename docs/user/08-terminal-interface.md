@@ -377,7 +377,7 @@ said, never drawn.
 After a reconnect the tab keeps its history only when the feed's
 records continue it. Otherwise (the daemon restarted, or the feed is
 another run) Events says `feed reconnected: …, so the history held was
-cleared`, and a pause is released. The tab holds at most about 40 MiB
+cleared`, and a pause is released. The tab holds at most about 42 MiB
 of the feed, however much the feed sends.
 
 `ks monitor` on a terminal starts `ks-tui` on this tab; `ks monitor

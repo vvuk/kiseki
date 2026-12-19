@@ -55,23 +55,28 @@ Everything taken from the server is bounded, in bytes of what is held
 - a message: 64 KiB (21 times the largest real snapshot, 3.0 KB with
   two devices; a longer one ends the connection) and 2,048 JSON objects
   and arrays, counted before it is parsed; a snapshot or hello names at
-  most 32 devices of 32 motors, 64 heaters and 64 fans, and a snapshot
-  no more than its hello. Anything over is not a record;
+  most 32 devices of 32 motors, 64 heaters, 64 fans and 16 load cells, a
+  snapshot no more than its hello, and a `load_cell` record at most 1,024
+  readings and 64 marks of a cell the hello names. Anything over is not a
+  record;
 - an event's text: its message is cut to 256 bytes, its source and
   level to 64;
 - the channel to the main thread: 1,024 records and 2 MiB. When it is
   full the thread stops reading the socket until there is room, so the
   backlog is never dropped for lack of room;
-- the backlog: 4,000 records; live records: 200 a second. Over these:
-  dropped and counted.
+- the backlog: 4,000 records; live records: 200 a second, `load_cell`
+  records included (one cell streaming adds 20 a second). Over these:
+  dropped and counted. The backlog sends the `load_cell` records last,
+  so over its cap they are what is dropped, not the events.
 
 Dropped records and messages that are no record (not the feed's own
 `monitor` line) are counted; Events' title shows both counts when not
 zero.
 
-All the tab holds of the feed is bounded by 40 MiB: the history's
+All the tab holds of the feed is bounded by 42 MiB: the history's
 snapshots, lines and parsed (20 MiB), a reconnect's backlog held apart
-(6 MiB), the events of both (4 MiB), the channel (2 MiB), the message
+(6 MiB), the events of both (4 MiB), the `load_cell` records of both
+(2 MiB, lines and parsed), the channel (2 MiB), the message
 being read and parsed (2 MiB), and 6 MiB for what the allocator keeps of
 the memory the messages churn through. A flood that fills every part
 (real TCP, 60 KB messages, 120 s) grew `ks-tui` from 13 MB to 49 MB
@@ -128,7 +133,10 @@ ever, time below the guarantee, messages in flight), Toolhead speed
 segment and merge rates, the last fault), Segment queues
 (each motor's outstanding segments on the picked device, segments a
 second against the link's limit; zoomed: fill over the window and steps
-a second), Heaters (temperature and target; zoomed adds power), Links
+a second), Heaters (temperature and target; zoomed adds power; a line
+per load cell: its newest reading at the cursor or the end, the tare of
+its approach and the counts from it while the approach ran, the readings
+in the window and the readings and marks lost), Links
 and clocks (round trip, jitter, drift per device, host timing; zoomed:
 round trip and longest send, longest motion pass and latest wake over
 the window) and Events. The stream does not carry each device's load
@@ -173,12 +181,16 @@ monitor writes). A new client gets, in this order:
    the state come from the real first and last snapshot. A page must not
    count `seq` gaps in the backlog as drops;
 3. every event kept (500 at most), oldest first;
-4. **`{"type":"backlog_end"}`**: everything before it is history, everything
+4. the `load_cell` records of the full-rate part (the last `full_s`
+   seconds), oldest first, never thinned;
+5. **`{"type":"backlog_end"}`**: everything before it is history, everything
    after is live;
-5. live records as they arrive.
+6. live records as they arrive.
 
 A snapshot may arrive in both the backlog and the live part (a record
-arriving during the copy): key snapshots by `seq`. A new `hello` in the live
+arriving during the copy): key snapshots by `seq`, and `load_cell`
+records by cell, `t_s` and first tick (a reconnect's backlog repeats
+those held). A new `hello` in the live
 part is a new stream (a different printer or a restarted host): clear. The
 monitor sends a `hello` only when the stream is new: a reconnect to the same
 tap sends nothing, and a restarted tap that sent no hello gets the stored one
@@ -191,8 +203,9 @@ disconnected after a 2 s blocked write.
 **`GET /monitor/history?from=T&to=T[&step=S]`** answers with NDJSON
 (`application/x-ndjson`), the same lines: every snapshot with
 `from <= t_s <= to` (the tap's `t_s`, seconds), thinned to two (minima,
-maxima, as above) per `step` seconds, and the events of the range, ordered
-by `t_s`. Without `step` it is chosen so that at most 3600 snapshots come
+maxima, as above) per `step` seconds, and the events of the range,
+ordered by `t_s`. No `load_cell` records: the scroll-back draws
+snapshots and events only. Without `step` it is chosen so that at most 3600 snapshots come
 back; with it at most 20000. The UI's zoom-out and scroll-back use it (the
 feed keeps 5 minutes at full rate and, in the daemon's default budget,
 about an hour as per-second minima and maxima). A bad number is `400`.
@@ -248,7 +261,9 @@ thread. The `monitor` record says `mode` `live`, `status` `running`.
 History: `--telemetry-history-mb N` (default 32, 4 to 1024): line bytes
 plus 100 bytes per entry; the full-rate tier keeps at most 5 minutes or
 half the budget, the decimated tier (a min/max pair per second) the rest,
-oldest first; events (500 at most) are outside the budget. 32 MB holds
+oldest first; events (500 at most) and `load_cell` records (1 MiB of
+lines, about 4 minutes of one cell streaming; the oldest dropped) are
+outside the budget. 32 MB holds
 about 55 minutes of a Trident. Memory only: a restart starts empty; a
 `session.reconnect` starts a new stream.
 
@@ -354,6 +369,23 @@ feed is one line and the charts stay.
 * **Thermal**: temperature with dashed target per heater, duty; fans
   (the duty they run at; while a heater link holds one on, a muted tag
   names the heater, with the set duty in its tooltip).
+* **Load cell** (in the panel library, not on the default Monitor tab):
+  each cell's raw counts, and the counts from the tare of each approach
+  (from its tare to its end, so a `LOAD_CELL_READ` shows only raw
+  counts) with the trigger threshold (both signs for `direction
+  "either"`), on the readings' own times. These are raw counts; the
+  device compares its filtered counts (a median and a run of `count`)
+  with the threshold, so a single reading past the line need not
+  trigger. The header has the newest reading and the tare applied to
+  it, the readings and marks lost; below, the approaches' tares,
+  triggers and ends in the window. Cells streaming at the same time
+  share one time base, each with gaps at the others' readings, so
+  zoomed in below the thinning threshold their lines are not drawn
+  (approaches use one cell at a time). A cell streams
+  only during `LOAD_CELL_READ`, homing and probing: otherwise the charts
+  are empty. The page keeps 48,000 readings (10 minutes of one cell),
+  dropping the oldest quarter beyond, and never thins them. A printer
+  without a load cell says so.
 * **Telemetry events** (a type of its own, beside the daemon's Events):
   newest first; selecting one zooms to +-15 s around it. Every
   chart marks events on its time axis (grey info, amber warn, red fault).
@@ -377,6 +409,9 @@ nothing else.
 
 `ks monitor --record FILE` writes every line received (the hello
 included, no backlog snapshots); gzip when FILE ends in `.gz`.
+`load_cell` records are recorded and replayed like snapshots (paced by
+their `t_s`); a recording made before they existed has none and plays
+as before.
 `ks-printer replay FILE [--speed N] [--no-skip] [--listen ADDR:PORT]
 [--static DIR]` (gzip detected; default `127.0.0.1:8780`, no machine and
 no config) plays a recording through the same feed code the daemon uses
@@ -402,8 +437,11 @@ refused. A non-loopback `--listen` warns: no authentication and no
 ## Stream format (`FORMAT` 1)
 
 Newline-delimited JSON, one object per line, each with `"type"`: `hello`,
-`snap`, `event` (and `backlog_end`, written only by the feed). Readers ignore unknown fields and default missing ones,
-so fields are added without a format change; `FORMAT` changes when a field
+`snap`, `event`, `load_cell` (and `backlog_end`, written only by the
+feed). Readers ignore unknown fields and default missing ones, and skip
+a record of an unknown type (an older `ks-tui` counts it as a message
+that is no record), so fields and record types are added without a
+format change; `FORMAT` changes when a field
 changes meaning or is removed, unless a reading rule covers both meanings
 exactly. One such rule: `fans[].duty` was the set duty before
 `fans[].set_duty` existed, so a reader takes the running duty as
@@ -437,6 +475,7 @@ field is `queued_min_interval_s`.
 | `devices[]` | `name`, `board`, `link` (`usb`, `can`, `uart`, `sim`), `queue_depth` (segments per motor), `motion_hz`, `seg_rate_queue_per_s` (per moving motor, from the guarantee), `seg_rate_link_per_s` (device link), `motors[]` (`name`, `index`, `usteps_per_mm`) |
 | `heaters[]`, `fans[]` | names, snapshot order |
 | `fan_heaters[]` | the heater each fan is linked to (`null`: none), same order as `fans[]`; absent from an older stream |
+| `load_cells[]` | `name`, `device` (config name), `rate_sps`, `threshold` (counts from the tare), `direction` (`positive`, `negative`, `either`); absent from an older stream |
 
 After the hello a new client gets the last 64 events (see `event`).
 
@@ -475,6 +514,37 @@ After the hello a new client gets the last 64 events (see `event`).
 | `fans[]` | `duty` (the duty the fan runs at; while `forced` at least the held duty: the heater link's `on-duty`, 1 by default and for the cooling backstop), `set_duty` (what was set: M106, a rule), `forced` (the heater link, or the device's cooling backstop, holds the fan on whatever was set); both duties are fractions of the fan's `max-power` |
 | `tap` | the tap itself: `hold_us` (real time the machine lock was held for this snapshot's copy), `hold_max_us` (largest since the tap started), `clients` (1 while the feed is attached) |
 
+### `load_cell`
+
+The readings of one load cell since its previous record, written after
+a snapshot while the cell streams (`LOAD_CELL_READ`, homing and probing
+approaches, `LOAD_CELL_CALIBRATE_DELAY`); at most 256 readings a record
+(more are split over records with the same `t_s`).
+
+| field | meaning |
+|---|---|
+| `t_s` | when the tap took them from the machine (the snapshot's lock hold); homing holds the machine for a whole approach, and a bed mesh or Z tilt for the whole sequence, so their readings come after it |
+| `name` | the cell (a hello `load_cells[].name`) |
+| `sample_t_s[]` | per reading: when it was converted, its device tick through the device's clock model, on the `t_s` base (to the microsecond) |
+| `ticks[]` | per reading: the device tick (the reader's tick minus the sample delay), unwrapped to 64 bits |
+| `counts[]` | per reading: raw counts, sign-extended from 24 bits (`null`: a failed reading) |
+| `dropped` | readings lost since the previous record: by the device or the host's inbox (put on the device's first cell), by the machine's buffer for the tap (2048), or refused by a full sink channel; a refused record's losses are counted in the cell's next record |
+| `marks_dropped` | marks lost since the previous record: dropped by the machine's buffer with the readings they covered (256 marks at most), or refused by a full sink channel |
+| `marks[]` | oldest first: `t_s`, `kind` (`tare`: taken at rest before an approach, with its `counts`; `trigger`: the device's trigger; `end`: the approach's stream stopped, whatever the outcome), `counts` |
+
+A reading's tare is that of the newest `tare` or `end` mark at or before
+its `sample_t_s`, over every record of its cell, when that mark is a
+tare; otherwise it has none. A record's marks may apply to readings of
+later records (a take split at 256 readings). When the machine's buffer
+drops readings it drops the marks older than every reading it keeps,
+except the tare in force at the oldest one, which then comes first, older
+than the record's readings: every reading on the stream comes with the
+tare that applied to it.
+
+The machine holds readings for the tap only while a tap with a feed
+takes them; the contact fit is not on the feed (the console note of each
+approach has it).
+
 ### `event`
 
 `t_s`, `level` (`info`, `warn`, `fault`), `source` (`machine`, `job`,
@@ -503,7 +573,7 @@ The first look emits the current machine and job state.
 * **With a sink**: every 50 ms the sampler takes the queue lock (one
   length read) and the machine lock once for a copy (counters, stream
   fill, live motor positions, clock model numbers, heaters, fans, hub
-  counters). The motion thread can wait for that copy and no more; it is
+  counters, the load-cell readings held since the last copy). The motion thread can wait for that copy and no more; it is
   timed and reported in every snapshot as `tap.hold_us` and
   `tap.hold_max_us` (hardware test 141 requires `hold_max_us` under 500 on
   a Pi 5). Rates, events and JSON run after the lock is released.
