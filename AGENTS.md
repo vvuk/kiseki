@@ -182,8 +182,9 @@ Designs not yet fully built are in `docs/proposals/<feature>-proposal.md`
 - The path to `main`: build, independent review, one fix round, rebase onto
   the latest `main` (no conflicted commit), then
   `scripts/landing-gate.sh ... land` in the branch's workspace. A branch
-  that changes only documentation (`*.md`, `*.txt` outside `crates/`) lands
-  with `scripts/landing-gate.sh docs-land` instead. The gate alone advances
+  that changes only documentation (regular `*.md` files, `*.txt` outside
+  `crates/`, `fw/`, `web/`, `data/`, `.config/`) lands with
+  `scripts/landing-gate.sh docs-land` instead. The gate alone advances
   `main`. One gate run (landing or not) runs at a time; a run waits for the
   lock by itself.
 - Once a branch has landed, clean up at once: delete its bookmark
@@ -296,10 +297,15 @@ Roles are in `.claude/agents/`.
 
 **Coordinator** (the agent the user talks to)
 
-- Approved code changes go to an implementer or fixer plus a reviewer; do
-  not write them inline. Carry implement and fix work through review, fix
-  round and landing without asking in between (the rule at the top); the
-  last brief (integrator or fixer) says to land.
+- Delegate approved code changes to an implementer or fixer when the work
+  splits into separable pieces, or when a lower-tier model can do it well
+  (a Fable coordinator can often hand work to Opus, an Opus coordinator
+  mechanical work to Sonnet); otherwise make the change yourself. Either
+  way it gets an independent reviewer before landing ("Reviews and
+  hardware tests"). Carry implement and fix work through review, fix
+  round and landing without asking in between (the rule at the top); when
+  the work was delegated, the last brief (integrator or fixer) says to
+  land.
 - Name the model on every dispatch: `sonnet` for mechanical work
   (rebases, ports, simple fixes), `opus` for design and safety-critical
   building and review; never inherited.
