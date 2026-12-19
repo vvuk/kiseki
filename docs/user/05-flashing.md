@@ -730,8 +730,12 @@ waiting in Katapult.
    is sent to it.
 
 Only the board with the UUID you give is asked; the tool never picks a
-Klipper board by itself. A board without Katapult restarts Klipper after
-the request, and the run fails with nothing written. A UUID that answers
+Klipper board by itself. What a board without Katapult does after the
+request is not known: it may restart Klipper, or it may reboot into its
+chip's ROM bootloader, as a Klipper board over USB or a UART does (see
+the next section), where some boards switch on a heater. Either way the
+run fails with nothing written; if no Katapult appears, check the board
+and switch its power off if it does not run Klipper again. A UUID that answers
 as a node already waiting in Katapult is flashed as usual.
 
 Every `--katapult-uuid` run gives the board the CAN node id 128, which
@@ -781,7 +785,8 @@ What the tool refuses, and what it cannot detect:
 | another program has the port open without a lock | Not detected. The board is reset under that program. |
 | `ks-fw` run as root | The exclusive open of another program is not detected either. Do not run `ks-fw` under `sudo`; set up [access to the USB devices](#access-to-the-usb-devices) instead. |
 | the port belongs to a USB-to-UART adapter (`ttyUSB*`: FTDI, CH340, CP210x) | Refused. Katapult cannot appear behind an adapter, and the touch might reset whatever is behind it. |
-| the board has no Katapult, or its firmware does not reset on the touch | No Katapult appears within the wait. The run fails with nothing written. [Install Katapult](#installing-katapult) first. |
+| the board runs Klipper but has no Katapult | Klipper reboots it into the chip's ROM bootloader instead (STM32: USB DFU; STM32F1 and F4: a HID or stm32duino bootloader; RP2040: USB boot). No Katapult appears within the wait, and the run fails with nothing written. On some boards the ROM bootloader switches a heater on: **switch the board's power off at once**. After power-on it runs Klipper again. [Install Katapult](#installing-katapult) first. |
+| the board's firmware does not reset on the touch | No Katapult appears within the wait. The run fails with nothing written, and the board runs its firmware still. |
 
 The same touch is used for a board found by its Kiseki id whose image
 no longer answers. There the tool asks on a terminal even with `--yes`,

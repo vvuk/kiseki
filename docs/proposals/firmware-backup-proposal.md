@@ -1,10 +1,10 @@
 # Firmware backup and restore through Katapult
 
-Status: PROPOSED (design pass 2026-12-19; slice 4 designed on the Klipper
-facts the same day). The direction (points 1 to 6
-under "Decided") was decided by the user on 2026-12-19; everything else
-here is PROPOSED, and the points still open are marked OPEN and listed
-under "Decisions needed from the user". Plan K-PLAN-32 (anchor K-1159,
+Status: DECIDED design, not built (design pass 2026-12-19; slice 4
+designed on the Klipper facts the same day). The direction (points 1 to 6
+under "Decided") and decisions 1 to 9 under "Decisions" were decided by
+the user on 2026-12-19 (decision 2 amended); what neither covers is
+PROPOSED. Plan K-PLAN-32 (anchor K-1159,
 slices K-1160 to K-1165); crates `kiseki-flash`, `kiseki-fwbuild`.
 K-594 (a read mode that also dumps Katapult and system memory) overlaps:
 its backup use is this design, its bootloader dump and system-memory
@@ -53,17 +53,17 @@ read 2026-12-19 for this design, interface facts only):
 
 | fact | consequence here |
 |---|---|
-| REQUEST_BLOCK has no address check at all: it copies one block from whatever address it is given, below the application start too, and past the flash too | the client is the only bound. It reads only `[app_start, window_end)`. A backup of Katapult would be possible; it is excluded by decision 6, and the client never sends a lower address |
+| REQUEST_BLOCK has no address check at all: it copies one block from whatever address it is given, below the application start too, and past the flash too | the client is the only bound. It reads only `[app_start, window_end)`. A backup of Katapult would be possible; it is excluded by decided point 6, and the client never sends a lower address |
 | it never answers REQUEST_BLOCK with the error reply | the brief's rule "an error reply past some address ends the backup there" cannot trigger: there is no such reply. The rule is kept for a reply that does not come (below) |
 | a read of an address the chip does not map is a bus fault, and Katapult's fault handlers loop forever (chip behaviour per reference manual, **not checked here**) | a board file that states more flash than the chip has would hang Katapult at the first unmapped block. Nothing has been written; a power cycle restarts the old application. New assumption 11 |
 | Katapult's own `FLASH_SIZE` setting plays no part in a read | a default-built H723 Katapult (256 KiB) still reads the whole 384 KiB window |
-| a page is erased only when the SEND_BLOCK of its first block arrives and it is not blank; a block written over different data gets the error reply | restore sends every block from the application start to the last non-0xFF one, all-0xFF blocks included (decision 2) |
+| a page is erased only when the SEND_BLOCK of its first block arrives and it is not blank; a block written over different data gets the error reply | restore sends every block from the application start to the last non-0xFF one, all-0xFF blocks included (decided point 2) |
 | REQUEST_BLOCK reads the flash (assumption 4) and has no side effect (assumed, `REQUEST_BLOCK_BEFORE_SEND`) | a backup is a sequence of reads that changes nothing, and it can run before the first SEND_BLOCK of a flash |
 
 Where the board file's flash is not the chip's: the Sovol Zero main board
 (`sovol-zero-main`, STM32H750) states 1024 KiB, and the H750's datasheet
 flash is 128 KiB. A backup there reads up to 1 MiB, which is untested. If
-it hangs, power-cycle the board (nothing written). OPEN, decision 7.
+it hangs, power-cycle the board (nothing written). Decision 7.
 
 ## Commands
 
@@ -79,7 +79,7 @@ ks-fw backup --config printer.kdl --out backups/            # every device (slic
 | flag | meaning |
 |---|---|
 | board selection | as `flash`: `--config` + `--device`, `--board`, `--port`, `--katapult-uuid`, `--can-interface`, `--accept-unknown-state`, `--yes` |
-| `--out NAME.bin` | required. Writes `NAME.bin` and `NAME.backup.kdl`. PROPOSED: refused if it does not end in `.bin` (the message names `NAME.bin`); refused if either file exists, with no flag to overwrite (decision 2) |
+| `--out NAME.bin` | required. Writes `NAME.bin` and `NAME.backup.kdl`. Refused if it does not end in `.bin` (the message names `NAME.bin`). If either file exists: asked on a terminal whether to overwrite; `--yes` overwrites without asking; no terminal and no `--yes`: refused (decision 2) |
 | `--dry-run` | the plan: board, entry, window, expected blocks and time |
 
 No image is built. Entry into Katapult is flash's: the Kiseki bootloader
@@ -114,7 +114,7 @@ confirmation, which names the file and what it holds.
 | when | PROPOSED |
 |---|---|
 | the board did not answer as Kiseki before the session: the USB touch path, a CAN board running Klipper, a board already waiting in Katapult, and the UART path of slice 4 | backed up, unless the block at the application start reads erased (nothing to keep: a note says so) |
-| the board answered as Kiseki | not backed up (its image is rebuildable). OPEN, decision 4 |
+| the board answered as Kiseki | not backed up (its image is rebuildable). Decision 4 |
 | `--no-backup` | skipped, with a notice before the confirmation |
 | `--dry-run` | names the backup files it would write |
 
@@ -125,7 +125,7 @@ Location, in this order: `--backup-dir DIR`; with `--config C`,
 `~/.local/share/kiseki`, as `firmware-builds/`). Names are
 `<device>-<UTC timestamp YYYYMMDDTHHMMSSZ>.bin` and `.backup.kdl`.
 `.gitignore` does not cover this today: slice 3 adds
-`/configs/*/*/backups/`. OPEN, decision 5.
+`/configs/*/*/backups/`. Decision 5.
 
 ## The backup pair
 
@@ -233,7 +233,7 @@ not seen to start.
 | event | backup (alone or inside flash) | restore |
 |---|---|---|
 | Ctrl-C during the read | stop between blocks, COMPLETE, no files (the `.tmp` files removed). Inside flash: refused, nothing written | as flash: between blocks, the board left in Katapult with a partial image, exit 3, the rerun command given |
-| no reply for `stall_bound` (10 s), link lost | the read ends. Alone: a partial pair is written as `NAME.partial.bin` + `NAME.partial.backup.kdl` with `stopped-at` (OPEN, decision 1), exit 1, COMPLETE tried. Inside flash: refused, nothing written | as flash's `Stage::Writing` / `Verifying`: partial image, exit 3 |
+| no reply for `stall_bound` (10 s), link lost | the read ends. Alone: a partial pair is written as `NAME.partial.bin` + `NAME.partial.backup.kdl` with `stopped-at` (decision 1), exit 1, COMPLETE tried. Inside flash: refused, nothing written | as flash's `Stage::Writing` / `Verifying`: partial image, exit 3 |
 | Katapult hangs on an unmapped read (assumption 11) | as "no reply": nothing written; the message says to power-cycle and names the board file's flash size | not reachable: restore reads only what it wrote |
 | disk full, directory not writable | before the reset: the directory is checked for writability and free space of at least the window size; otherwise refused, nothing touched. Failing later: COMPLETE, refused, nothing written | — |
 | read-back differs | — | `VERIFY FAILED`, no COMPLETE, exit 3 |
@@ -244,7 +244,7 @@ The tail after a restore: restore writes up to the record's length and no
 further. Pages past it keep what they held, for example the end of a
 larger Kiseki image. Katapult checks only the first word and the restored
 firmware ends before them, so the board runs; a later backup of it
-includes those stale bytes. PROPOSED: leave them (decision 3).
+includes those stale bytes. They are left (decision 3).
 
 ## Klipper over a UART (slice 4)
 
@@ -395,7 +395,7 @@ All of it in `kiseki-flash`'s tests with `SimKatapult` / `SimPort`,
 |---|---|
 | backup of a window holding an image, a gap of 0xFF and stale data near the end | the bytes equal the simulated flash up to the last non-0xFF block; the sha256 and the KDL round trip; only `[app_start, window_end)` was requested (the sim logs every address) |
 | sim: REQUEST_BLOCK outside its flash stops answering forever (assumption 11's behaviour, new `SimKatapult::hang_outside`) | the client never triggers it; a board file one block too large ends the backup as "no reply", writes nothing to the board, and leaves a partial pair |
-| restore of a backup whose image holds an all-0xFF block at a page start over stale bytes (regression for decision 2) | the flash after restore equals the backup over its length; `reerased` stays 0; no block skipped |
+| restore of a backup whose image holds an all-0xFF block at a page start over stale bytes (regression for decided point 2) | the flash after restore equals the backup over its length; `reerased` stays 0; no block skipped |
 | restore refusals: missing partner, sha256, partial record, another family, app start, block size, UUID, uid_hash | each refused with nothing sent (or, after the reset, COMPLETE and nothing written: zero SEND_BLOCK in the sim's log) |
 | auto-backup inside flash | every REQUEST_BLOCK of the backup precedes the first SEND_BLOCK; the pair exists before the first SEND_BLOCK; a failed backup (link cut, disk full by a failing sink) gives zero SEND_BLOCKs and COMPLETE |
 | interrupts at each phase, faults of `Fault` (drop, corrupt, long length, cut-off) during the read | the outcomes in the table above |
@@ -444,13 +444,12 @@ reconnecting; the SV06 ACE main board over its UART once S4 exists.
   neither is refused". Slice 4 changes that for a port whose `identify`
   answers as Klipper. A pointer to this proposal is there; the code text
   changes with the slice.
-- `docs/user/05-flashing.md` "A USB board running Klipper" ("No Katapult
-  appears ... The run fails with nothing written") and "A CAN board
-  running Klipper" ("A board without Katapult restarts Klipper after the
-  request"): by `docs/klipper-interface.md` a Klipper board without
-  Katapult reboots into its ROM loader instead (shown for the USB and UART
-  requests; the CAN request was not extracted), where some boards power a
-  heater. The fix is decision 9's issue; the manual changes with it.
+- `docs/user/05-flashing.md` said a Klipper board without Katapult
+  "fails with nothing written" over USB and "restarts Klipper" over CAN.
+  The manual now says what `docs/klipper-interface.md` shows: over USB it
+  reboots into its ROM loader (switch it off), and over CAN what it does
+  is not known. The code side (the identify check and the switch-off
+  message) is decision 9's issue.
 - The brief's client rule that "an error reply past some address ends the
   backup there" does not match the source: REQUEST_BLOCK has no error
   reply, and a read past the flash hangs Katapult. The client therefore
@@ -460,65 +459,38 @@ reconnecting; the SV06 ACE main board over its UART once S4 exists.
   then the rest in config order. Slice 5 puts the CAN-interface board
   last.
 
-## Decisions needed from the user
+## Decisions (user, 2026-12-19)
 
-1. **A backup read that ends early (alone, not inside flash).** (a) Write
-   `NAME.partial.bin` + `NAME.partial.backup.kdl` with `stopped-at`;
-   restore refuses them. (b) Write nothing. (c) Write under the normal
-   names with `stopped-at`. Recommend (a): the bytes read may still be
-   useful, and the name keeps flashtool users from writing half an image.
-2. **`--out` without `.bin`, or an existing file.** (a) Refuse both, with
-   no overwrite flag. (b) Refuse, with `--overwrite`. (c) Append `.bin`
-   and overwrite silently. Recommend (a): a backup can be the only copy of
-   a board's firmware, and refusing costs the user one rename.
-3. *Withdrawn from the list (2026-12-19) to keep it at eight; PROPOSED
-   as designed:* pages past the restored length are left as they are
-   (erasing them would need a page-size table per family and costs up to
-   4 s per H723 sector, for no functional gain).
-4. **When flash backs up automatically.** (a) Whenever the board did not
-   answer as Kiseki and its first block is not erased, already-waiting
-   boards included. (b) Only on the Klipper entry paths (touch, K-925,
-   UART S4). (c) Also boards running Kiseki. Recommend (a): a board found
-   waiting in Katapult after a manual double reset is the common case of
-   moving from stock firmware.
-5. **The backup directory next to a config.** (a)
-   `<config dir>/<config stem>/backups/` (`configs/machines/bigfoot/backups/`,
-   with `.gitignore` `/configs/*/*/backups/`). (b)
-   `<config dir>/<config stem>.backups/`. (c) Always
-   `$KISEKI_DATA/firmware-backups/<config stem>/`. Recommend (a): it is
-   what was asked, and it keeps a printer's backups beside its config.
-6. **How slice 4 decides a UART board runs Klipper** (changed
-   2026-12-19 with the Klipper facts). (a) Klipper's `identify` on the
-   config's UART path or `--port`, accepted when `app` is `Klipper`,
-   `config.MCU` matches the board file and `SERIAL_BAUD` the baud in use;
-   then the confirmation (unknown state, Katapult must be installed, the
-   ROM-loader heater warning), or `--yes --accept-unknown-state`; no
+All nine were decided as recommended, decision 2 amended.
+
+1. **A backup read that ends early (alone, not inside flash):** written
+   as `NAME.partial.bin` + `NAME.partial.backup.kdl` with `stopped-at`;
+   restore refuses them.
+2. **`--out` without `.bin`, or existing files** (amended): `--out`
+   without `.bin` is refused. If `NAME.bin` or `NAME.backup.kdl` exists,
+   `ks-fw backup` asks on a terminal whether to overwrite; `--yes`
+   overwrites without asking; with no terminal and no `--yes` it refuses.
+   The pair is replaced atomically as written (`.tmp`, fsync, rename).
+3. **Pages past the restored length:** left as they are.
+4. **When flash backs up automatically:** whenever the board did not
+   answer as Kiseki and its first block is not erased, boards already
+   waiting in Katapult included.
+5. **The backup directory next to a config:**
+   `<config dir>/<config stem>/backups/`, with `.gitignore`
+   `/configs/*/*/backups/`.
+6. **How slice 4 decides a UART board runs Klipper:** Klipper's
+   `identify` on the config's UART path or `--port` (`app` Klipper,
+   matching `config.MCU`, `SERIAL_BAUD` equal to the baud in use), then
+   the confirmation (unknown state, Katapult must be installed, the
+   ROM-loader heater warning) or `--yes --accept-unknown-state`; no
    assertion flag; `--klipper-baud` defaulting to the link's `baud=`.
-   (b) As (a), and also require `--runs-klipper`. (c) The first version:
-   `--runs-klipper` alone, no identify. Recommend (a): the check tells
-   more than an assertion, and `identify` is read-only and allowed in
-   shutdown; the confirmation keeps the user's word on Katapult, which
-   nothing can check.
-7. **The read's end where the board file's flash may exceed the chip's
-   (the H750 states 1024 KiB).** (a) Read to the board file's flash end
-   everywhere, and document the power-cycle if it hangs. (b) Per board, a
-   read end of its own (the H750's 128 KiB). (c) Read the chip's
-   flash-size register through REQUEST_BLOCK first. Recommend (a) for S1,
-   with the Sovol Zero marked untested: (c) reads outside flash, the
-   hazard this avoids, and (b) can follow if a hwtest shows a hang.
-8. **Whole-printer restore source.** (a) A directory of `<device>.bin`
-   pairs, defaulting to the newest auto-backup per device, listed before
-   one confirmation, with devices without a pair skipped. (b) A directory
-   is required and must hold a pair for every device. Recommend (a): it
-   makes "back to Klipper" one command after flashes that each left an
-   auto-backup.
-9. **The identify check before the USB 1200-baud touch** (new; K-1171, a separate
-   issue, not slice 4). (a) Identify over the USB tty before the touch
-   (K-929): Klipper with a matching `config.MCU` gets the touch after the
-   same confirmation as the UART (Katapult must be installed, the
-   heater warning); anything else is refused as today; the no-Katapult
-   message becomes slice 4's switch-off message, and the CAN path gets
-   that message too. (b) Only the switch-off message on both paths, no
-   identify. (c) Leave both paths as they are. Recommend (a): the USB
-   touch has the same ROM-loader fallback, and the check costs one
-   read-only exchange.
+7. **The read's end:** the board file's flash end everywhere; a hang is
+   documented with the power cycle; the Sovol Zero is marked untested.
+8. **Whole-printer restore source:** a directory of `<device>.bin` pairs,
+   defaulting to the newest auto-backup per device, listed before one
+   confirmation; devices without a pair are skipped.
+9. **The identify check before the USB 1200-baud touch** (K-1171, not
+   slice 4): identify over the USB tty before the touch, the same app and
+   chip checks and confirmation as the UART; anything else refused as
+   today; the switch-off message when Katapult does not answer, on USB
+   and CAN.
