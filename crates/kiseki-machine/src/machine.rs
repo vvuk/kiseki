@@ -905,6 +905,11 @@ pub(crate) struct Inner {
     pub guard: Option<Arc<dyn ExtrusionGuard>>,
     /// The eddy-current probe, if configured.
     pub eddy_probe: Option<crate::eddy_probe::EddyProbeRt>,
+    /// The load cells, configured at bring-up and every recover.
+    pub(crate) load_cells: Vec<crate::load_cell::LoadCellRt>,
+    /// Warnings raised after bring-up (a load cell's configuration failed
+    /// at a recover), taken by [`Machine::take_warnings`].
+    pub(crate) late_warnings: Vec<String>,
     /// The bed mesh in force (`crate::mesh`): applied while X, Y and Z are
     /// homed; discarded when Z is homed again.
     pub mesh: Option<crate::mesh::BedMesh>,
@@ -1647,14 +1652,15 @@ impl Machine {
             };
             let peripherals = crate::peripherals::Peripherals::connect(&cfg, devs)?;
             let eddy_probe = crate::eddy_probe::EddyProbeRt::connect(&cfg, devs, &mut warnings);
+            let load_cells = crate::load_cell::connect(&cfg, devs, &mut warnings);
             if timeouts {
                 for (dev, d) in devs.iter_mut().zip(&cfg.devices) {
                     apply_host_timeout(dev, d)?;
                 }
             }
-            Ok((motors, peripherals, eddy_probe, groups))
+            Ok((motors, peripherals, eddy_probe, load_cells, groups))
         })();
-        let (motors, mut peripherals, eddy_probe, groups) = match rest {
+        let (motors, mut peripherals, eddy_probe, load_cells, groups) = match rest {
             Ok(r) => r,
             Err(e) => {
                 let errs = started.make_safe();
@@ -1739,6 +1745,8 @@ impl Machine {
                 guard: (simulated && cfg.extruder.as_ref().is_some_and(|x| x.heater.is_none()))
                     .then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
                 eddy_probe,
+                load_cells,
+                late_warnings: Vec::new(),
             },
         ));
         // A driver may already be energised (a host restart inside the
@@ -3672,6 +3680,59 @@ impl Machine {
         let mut g = lock(&self.inner);
         g.begin_op()?;
         g.eddy_probe_status()
+    }
+
+    /// Stream the raw readings of load cell `name` (`None`: the only one)
+    /// for `seconds` (more than 0, at most
+    /// [`crate::load_cell::MAX_READ_S`]) and summarise them: count, rate,
+    /// mean, standard deviation, range, drift and failed readings (G-code
+    /// `LOAD_CELL_READ`, `docs/load-cell.md`). Waits for queued motion
+    /// first. Holds the machine only for each poll (every 5 ms), as the
+    /// heat wait does: status, heaters and fans stay live meanwhile. Ends
+    /// at once on a fault, a halt (`Faulted`) or an abort (`Refused`).
+    /// Refused when the load cell's configuration failed (the reason, e.g.
+    /// an image without the reader).
+    pub fn load_cell_read(
+        &self,
+        name: Option<&str>,
+        seconds: f64,
+    ) -> Result<crate::LoadCellReadReport, MachineError> {
+        if !(seconds > 0.0 && seconds <= crate::load_cell::MAX_READ_S) {
+            return Err(MachineError::Refused(format!(
+                "a load cell read takes more than 0 and at most {} s, not {seconds}",
+                crate::load_cell::MAX_READ_S
+            )));
+        }
+        let _busy = self.hold_busy();
+        self.wait_idle()?;
+        let clk = self.clock.clone();
+        let mut run = {
+            let mut g = lock(&self.inner);
+            g.begin_op()?;
+            Self::thermal_state(&g, "read a load cell")?;
+            g.load_cell_read_start(name, Duration::from_secs_f64(seconds))?
+        };
+        let r = loop {
+            match lock(&self.inner).load_cell_read_poll(&mut run) {
+                Ok(true) => break Ok(()),
+                Ok(false) => {}
+                Err(e) => break Err(e),
+            }
+            clk.sleep(Duration::from_millis(5));
+        };
+        lock(&self.inner).load_cell_read_finish(run, r)
+    }
+
+    /// Warnings raised since the last call after bring-up (a load cell
+    /// whose configuration failed at a recover), oldest first.
+    pub fn take_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut lock(&self.inner).late_warnings)
+    }
+
+    /// [`Machine::take_warnings`] without waiting for the machine lock:
+    /// `None` when it is held (the warnings stay for the next call).
+    pub fn try_take_warnings(&self) -> Option<Vec<String>> {
+        Some(std::mem::take(&mut self.inner.try_lock()?.late_warnings))
     }
 
     /// Open a probe calibration session (`ks eddy start`): X and
@@ -5625,6 +5686,8 @@ impl Inner {
             peripherals, devs, ..
         } = &mut *self;
         peripherals.rearm(devs, &names)?;
+        // A device that reset lost its load-cell configuration: sent again.
+        self.load_cells_reconfigure(Self::recover_halt_point)?;
         // A driver left at its homing settings (failed restore) counts as
         // unconfigured: released, set up again before it is energised.
         self.state = if !configured || self.drivers_stale {

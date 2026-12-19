@@ -116,6 +116,9 @@ pub struct SimLoadCell {
     /// Mean penetration of the last conversion periods, newest last.
     periods: std::collections::VecDeque<f64>,
     stuck: Option<i32>,
+    /// No reading delivered since the reset: the reader's first wait is
+    /// longer ([`kiseki_fw_support::hx711::FIRST_READY_TIMEOUTS`]).
+    first: bool,
     rng: u64,
     /// Conversions delivered.
     pub conversions: u64,
@@ -149,6 +152,7 @@ impl SimLoadCell {
             acc_t: 0.0,
             periods: std::collections::VecDeque::new(),
             stuck: None,
+            first: true,
             rng: 0x9E37_79B9_7F4A_7C15,
             conversions: 0,
             max_penetration: 0.0,
@@ -202,6 +206,7 @@ impl SimLoadCell {
             self.acc_t = 0.0;
             self.periods.clear();
             self.stuck = None;
+            self.first = true;
         }
         let Some((c, _)) = self.cfg else {
             return out;
@@ -267,6 +272,7 @@ impl SimLoadCell {
             };
             out.push((self.next + delay, LoadCellReading::Raw(raw)));
             self.last_out = self.next + delay;
+            self.first = false;
             self.next += t_c;
             self.conversions += 1;
             if out.len() > 64 {
@@ -275,6 +281,20 @@ impl SimLoadCell {
                 t = now_s;
                 break;
             }
+        }
+        // The reader reports a missing data-ready each time the ready
+        // timeout passes without a conversion and waits again: a chip
+        // slower than configured (or still settling) gives these between
+        // its readings.
+        let wait = if self.first {
+            timeout * f64::from(kiseki_fw_support::hx711::FIRST_READY_TIMEOUTS)
+        } else {
+            timeout
+        };
+        if timeout > 0.0 && now_s - self.last_out > wait {
+            out.push((now_s, LoadCellReading::Failed(LoadCellFailure::NoDataReady)));
+            self.last_out = now_s;
+            self.first = false;
         }
         let from = t.max(self.next - t_c);
         let dt = (now_s - from).max(0.0);
@@ -403,5 +423,39 @@ mod tests {
             got.extend(c.advance(t, Some((cfg(), 1))));
         }
         assert!(values(&got).iter().all(|&v| v == LOAD_CELL_RAW_MIN));
+    }
+
+    /// A 10 SPS chip on an 80 SPS configuration (ready timeout 37.5 ms):
+    /// two missing data-ready between readings 100 ms apart.
+    #[test]
+    fn a_slow_chip_times_out_between_conversions() {
+        let mut c = SimLoadCell::new(SimLoadCellSpec {
+            rate_sps: 10.0,
+            ..SimLoadCellSpec::default()
+        });
+        let cfg = LoadCellConfig {
+            ready_timeout_us: 37_500,
+            ..cfg()
+        };
+        let mut got = Vec::new();
+        let mut t_us = 0u32;
+        while t_us < 3_000_000 {
+            t_us += 500;
+            got.extend(c.advance(f64::from(t_us) * 1e-6, Some((cfg, 1))));
+        }
+        // After the 0.4 s settling.
+        let late: Vec<_> = got.into_iter().filter(|(t, _)| *t > 1.0).collect();
+        let good: Vec<f64> = late
+            .iter()
+            .filter(|(_, r)| matches!(r, LoadCellReading::Raw(_)))
+            .map(|(t, _)| *t)
+            .collect();
+        let failed = late.len() - good.len();
+        assert!((19..=21).contains(&good.len()), "{late:?}");
+        assert!(
+            failed >= 2 * good.len() - 2 && failed <= 2 * good.len() + 2,
+            "{late:?}"
+        );
+        assert!(good.windows(2).all(|w| (w[1] - w[0] - 0.1).abs() < 1e-9));
     }
 }

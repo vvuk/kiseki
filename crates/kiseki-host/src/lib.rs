@@ -510,9 +510,10 @@ where
                 decode(body).map_err(|_| HostError::Decode("LoadCellBatch"))?;
             // `count` indexes `samples`: never more than there are.
             b.count = b.count.min(LOAD_CELL_BATCH_LEN as u8);
-            if self.load_cell.len() >= MAX_LOAD_CELL_BATCHES {
-                self.load_cell.pop_front();
-                self.load_cell_dropped += 1;
+            if self.load_cell.len() >= MAX_LOAD_CELL_BATCHES
+                && let Some(old) = self.load_cell.pop_front()
+            {
+                self.load_cell_dropped += u64::from(old.count);
             }
             self.load_cell.push_back(b);
         } else if hdr.key == AccelTopic::TOPIC_ID {
@@ -978,8 +979,9 @@ where
         self.load_cell.drain(..).collect()
     }
 
-    /// Load-cell batches dropped because they were not taken in time.
-    pub fn load_cell_batches_dropped(&self) -> u64 {
+    /// Load-cell readings dropped because their batch was not taken in
+    /// time (the readings of every batch dropped, not the batches).
+    pub fn load_cell_readings_dropped(&self) -> u64 {
         self.load_cell_dropped
     }
 
@@ -1230,10 +1232,10 @@ fn no_load_cell_reader(e: HostError, load_cell: u8) -> HostError {
 }
 
 /// A load-cell refusal in words.
-fn load_cell_error_text(e: LoadCellError) -> &'static str {
+pub fn load_cell_error_text(e: LoadCellError) -> &'static str {
     match e {
         LoadCellError::NoSuchLoadCell => {
-            "this firmware image has no load cell: rebuild with `cargo fw build --config <printer config> --device <name>`"
+            "this firmware image has no load cell: rebuild it with `cargo fw build` from the printer config"
         }
         LoadCellError::BadParameter => "a timing parameter is out of range",
         LoadCellError::Armed => "a load-cell trigger is armed",

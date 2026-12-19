@@ -6,17 +6,21 @@ fit, the firmware reader, the configuration and the simulator. Built: the
 wire, the device side in fw-core (the `LoadCell` trigger condition), the
 STM32 reader (build option `load-cell`), the board-file and printer-config
 `load-cell` nodes with the check of the probe speed against the rate, the
-host client and maths, and the simulator. Homing and probing do not use a
-load cell yet; the design for that is in
+host client and maths, the machine's configuration of each load cell and
+the `LOAD_CELL_READ` summary of raw readings, and the simulator. Homing
+and probing do not use a load cell yet; the design for that is in
 [proposals/load-cell-proposal.md](proposals/load-cell-proposal.md).
 
 Code: `kiseki-proto` (types), `kiseki-fw-core/src/load_cell.rs` and the
 `LoadCell` arms in `motion.rs` and `link.rs` (device),
 `fw/kiseki-fw-support/src/hx711.rs` and `fw/kiseki-fw-stm32/src/load_cell.rs`
 (reader), `kiseki-board` and `kiseki-config/src/load_cell.rs` (nodes),
-`kiseki-host/src/load_cell.rs` (timing, tare, contact fit),
-`kiseki-sim/src/load_cell.rs` (simulated chip); tests
-`kiseki-fw-core/src/tests_load_cell.rs`, `kiseki-host/tests/load_cell.rs`.
+`kiseki-host/src/load_cell.rs` (timing, tare, contact fit, summary of
+raw readings), `kiseki-machine/src/load_cell.rs` (bring-up, read),
+`kiseki-gcode` (`LOAD_CELL_READ`), `kiseki-sim/src/load_cell.rs`
+(simulated chip); tests `kiseki-fw-core/src/tests_load_cell.rs`,
+`kiseki-host/tests/load_cell.rs`, the `load_cell` modules of the
+`kiseki-machine` and `kiseki-gcode` integration tests.
 
 Source for every chip fact: Avia Semiconductor HX711 datasheet, English,
 2009-06 (page numbers are the PDF's).
@@ -242,6 +246,61 @@ are on the main board, so the printer config probes at 2 mm/s (at most
   sample delay is than the configured one, from contacts fitted at two
   probe speeds.
 
+- `summarise(readings)`: from readings with their times, the count; of
+  the good ones the mean, shortest and longest interval between them, the
+  mean, standard deviation (about the mean), smallest, largest and drift
+  (the slope of a least-squares line, counts per minute); failed readings
+  by kind.
+
+### Machine
+
+At bring-up the machine configures every config `load-cell` on its device
+(`config` with the board's rate, the device's tick rate and
+`sample-delay`), after the eddy probe. A refusal is a bring-up warning
+naming the load cell and its device, and the machine runs; reads of it
+then refuse with the same reason. An image built without the reader
+does not know the load-cell endpoints (or has no load cell 0): the reason
+is "this firmware image has no load cell: rebuild it with `cargo fw build
+--config <file> --device <device>`", with the printer config's file and
+the device's name filled in. Such an image normally fails bring-up
+earlier: the firmware options are part of the build hash, so only
+`--allow-firmware-mismatch` gets that far.
+
+`recover` sends each configuration again, after the heaters are re-armed,
+with a halt point before each: a device that reset lost it, and one that
+did not resets the chip, which then settles again (four conversions:
+50 ms at 80 SPS). A refusal or a lost reply (the client's request
+timeout) is a warning, `Machine::take_warnings`, and the machine
+recovers; `M999` replies with these warnings, and the daemon turns those
+left after an API recover into `warn` events. A device that resets on
+its link is normally lost (a USB device enumerates again, a CAN node
+falls silent) and the machine has to be restarted, which configures it
+at bring-up.
+
+`Machine::load_cell_read(name, seconds)` (G-code `LOAD_CELL_READ`) waits
+for queued motion and streams every raw reading (`load-cell/stream`
+decimate 1) for `seconds`, more than 0 and at most 120. Like the heat
+wait it takes the machine lock only for each poll (every 5 ms: halt and
+abort checked, devices serviced, batches taken), so status, heaters and
+fans stay live during a read. A fault or a halt ends it with `Faulted`,
+an abort with `Refused`. It takes the readings stamped from the stream's
+start to `seconds` later, turns the stream off on every exit (a stream
+start whose reply was lost is turned off before the error) and
+summarises them with `summarise`, timed with the device clock's measured
+rate. The interval comes from the good readings only: the reader reports
+`NoDataReady` each ready timeout (three configured periods) without a
+conversion, so a 10 SPS chip on an 80 SPS configuration gives two failed
+readings between good ones 100 ms apart. `dropped` counts readings: the
+device's batch overflow (`LoadCellBatch::dropped`) and the readings of
+the batches the host dropped (buffer full); a batch lost on the link has
+no sequence number and shows only as a long interval. No reading at all
+is refused: with less than two conversion periods asked for, as too
+short; otherwise as a chip or image to check. With several load cells it
+needs the name. The standard deviation is about the mean, so a drift
+adds to it (a ramp of `d` counts over the read adds `d / sqrt(12)` rms).
+The drift needs a long read: with the chip's noise at 80 SPS a 10 s read
+gives it to about ±100 counts per minute, a 30 s read to about ±20.
+
 ### Contact fit
 
 The trigger stops the approach; it does not give the contact height. It
@@ -310,6 +369,18 @@ settling time (50 ms at 80 SPS). Defaults: 80 SPS, one period, offset
 -200 000, 340 000 counts per mm, sign +1, ±300 counts. With one period
 the default host delay matches the model; a test sets four periods to
 show the error of a wrong delay and its measurement at two speeds.
-Faults: `Missing` (no data-ready), `PulledDown` (DOUT stuck low),
+Like the reader, it reports `NoDataReady` each time the configuration's
+ready timeout passes without a conversion (the first wait after a reset
+three timeouts), so a chip slower than configured gives failed readings
+between its good ones. Faults: `Missing` (no data-ready), `PulledDown`
+(DOUT stuck low),
 `Stuck`, `SaturatedHigh`, `SaturatedLow`, `Silent`. `max_penetration`
 records the deepest press.
+
+The simulated printer (`kiseki_machine::sim`) gives a device the chip
+when the config has a `load-cell` on it, at the board's rate
+(`SimOptions::load_cell_chip_rate_sps` for a chip at another rate,
+`SimOptions::load_cell_spec` for the rest of the model), with the
+nozzle's gap above the simulated bed as its gap; `SimPrinter::load_cells`
+hands them out for fault injection. So `ks-printer --sim` with the SV06
+ACE's config runs `LOAD_CELL_READ` end to end.

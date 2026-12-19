@@ -327,3 +327,34 @@ fn a_batch_count_past_its_samples_is_clamped() {
     assert_eq!(got.len(), 1);
     assert_eq!(usize::from(got[0].count), LOAD_CELL_BATCH_LEN);
 }
+
+/// Batches not taken in time are dropped past
+/// [`kiseki_host::MAX_LOAD_CELL_BATCHES`]; the count is of their readings,
+/// not of the batches.
+#[test]
+fn dropped_batches_count_their_readings() {
+    use kiseki_link::Link;
+    let clock = World::new(3);
+    let (h, mut d) = link_pair(&clock, 255, 0);
+    let mut c = Client::new(h);
+    let s = LoadCellSample {
+        tick: 0,
+        reading: LoadCellReading::Raw(1),
+    };
+    let extra = 5;
+    for i in 0..kiseki_host::MAX_LOAD_CELL_BATCHES + extra {
+        // The oldest `extra` batches (dropped) hold 1, 2, 3, 4, 1 readings.
+        let b = LoadCellBatch {
+            load_cell: 0,
+            dropped: 0,
+            count: (i % LOAD_CELL_BATCH_LEN + 1) as u8,
+            samples: [s; LOAD_CELL_BATCH_LEN],
+        };
+        let mut buf = [0u8; 64];
+        let n = encode(&mut buf, LoadCellTopic::TOPIC_ID, 0, &b).unwrap();
+        d.send(&buf[..n]).unwrap();
+        c.pump(Duration::from_millis(1)).unwrap();
+    }
+    assert_eq!(c.take_load_cell().len(), kiseki_host::MAX_LOAD_CELL_BATCHES);
+    assert_eq!(c.load_cell_readings_dropped(), 1 + 2 + 3 + 4 + 1);
+}

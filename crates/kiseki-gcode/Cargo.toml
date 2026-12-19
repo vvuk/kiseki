@@ -26,6 +26,7 @@ kiseki-config = { workspace = true, features = ["test-kinematics"] }
 kiseki-machine = { workspace = true, features = ["sim"] }
 kiseki-sim.workspace = true
 kiseki-motion-eval.workspace = true
+kiseki-proto.workspace = true
 
 [lints]
 workspace = true

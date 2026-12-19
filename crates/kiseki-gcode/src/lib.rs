@@ -225,6 +225,14 @@ pub enum Command {
         /// homing end, on a homed axis; refused on an unhomed one).
         distance: Option<f64>,
     },
+    /// LOAD_CELL_READ [LOAD_CELL=] [SECONDS=]: stream a load cell's raw
+    /// readings and summarise them (docs/load-cell.md).
+    LoadCellRead {
+        /// `LOAD_CELL=` (`None`: the only one).
+        load_cell: Option<String>,
+        /// `SECONDS=` (default [`LOAD_CELL_READ_DEFAULT_S`]).
+        seconds: f64,
+    },
     /// BED_MESH_CALIBRATE, G29: over what.
     BedMeshCalibrate(MeshRequest),
     /// BED_MESH_CLEAR.
@@ -1176,6 +1184,96 @@ fn parse_stallguard_tune(args: &[Arg]) -> Result<Command, String> {
     Ok(Command::StallGuardTune { axis, distance })
 }
 
+/// `LOAD_CELL_READ`'s time without `SECONDS=`, s.
+pub const LOAD_CELL_READ_DEFAULT_S: f64 = 10.0;
+
+fn parse_load_cell_read(args: &[Arg]) -> Result<Command, String> {
+    const NAME: &str = "LOAD_CELL_READ";
+    const USAGE: &str = "LOAD_CELL_READ [LOAD_CELL=<name>] [SECONDS=<s>]";
+    let (mut load_cell, mut seconds) = (None, None);
+    for (k, v) in kv(NAME, args, &["LOAD_CELL"], USAGE)? {
+        match k.to_ascii_uppercase().as_str() {
+            "LOAD_CELL" if load_cell.is_none() => load_cell = Some(v),
+            "SECONDS" if seconds.is_none() => {
+                let max = kiseki_machine::load_cell::MAX_READ_S;
+                let bad =
+                    || format!("{NAME}: SECONDS must be more than 0 and at most {max}, got `{v}`");
+                let t = finite(&v, bad)?;
+                if !(t > 0.0 && t <= max) {
+                    return Err(bad());
+                }
+                seconds = Some(t);
+            }
+            "LOAD_CELL" | "SECONDS" => return Err(format!("{NAME}: `{k}` given twice")),
+            _ => return Err(format!("{NAME}: unexpected `{k}={v}` ({USAGE})")),
+        }
+    }
+    Ok(Command::LoadCellRead {
+        load_cell,
+        seconds: seconds.unwrap_or(LOAD_CELL_READ_DEFAULT_S),
+    })
+}
+
+/// The reply of `LOAD_CELL_READ`: one line each for the readings, the
+/// interval of the good ones, the raw statistics, the drift and the failed
+/// readings.
+pub fn format_load_cell_read(r: &kiseki_machine::LoadCellReadReport) -> String {
+    let s = &r.summary;
+    let mut out = vec![format!(
+        "load cell `{}`: {} readings in {:.1} s, {} SPS configured, {} failed, {} dropped",
+        r.name,
+        s.count,
+        r.seconds,
+        r.rate_sps,
+        s.failed_total(),
+        r.dropped
+    )];
+    out.push(match s.interval_s {
+        Some((mean, lo, hi)) => format!(
+            "interval of good readings: mean {:.3} ms, {:.1} readings/s, min {:.3} ms, max {:.3} ms",
+            mean * 1e3,
+            1.0 / mean,
+            lo * 1e3,
+            hi * 1e3
+        ),
+        None => "interval of good readings: fewer than two".into(),
+    });
+    match &s.raw {
+        Some(raw) => {
+            out.push(format!(
+                "raw: mean {:.1}, std dev {:.1}, min {}, max {}, spread {} counts",
+                raw.mean,
+                raw.std_dev,
+                raw.min,
+                raw.max,
+                i64::from(raw.max) - i64::from(raw.min)
+            ));
+            out.push(match raw.drift_per_min {
+                Some(d) => format!("drift: {d:+.1} counts/min"),
+                None => "drift: fewer than two good readings".into(),
+            });
+        }
+        None => out.push("raw: no good reading".into()),
+    }
+    let kinds = [
+        "no-data-ready",
+        "dout-stuck-low",
+        "saturated-high",
+        "saturated-low",
+        "stuck",
+    ];
+    out.push(format!(
+        "failed: {}",
+        kinds
+            .iter()
+            .zip(s.failed)
+            .map(|(k, n)| format!("{k} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    out.join("\n")
+}
+
 /// The reply of `STALLGUARD_TUNE`.
 pub fn format_stall_tune(r: &kiseki_machine::StallTuneReport) -> String {
     let mut out = vec![format!(
@@ -1394,6 +1492,7 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
         }
         "FORCE_MOVE" => parse_force_move(args),
         "STALLGUARD_TUNE" => parse_stallguard_tune(args),
+        "LOAD_CELL_READ" => parse_load_cell_read(args),
         "SET_VELOCITY_LIMIT" => parse_velocity_limit(args),
         "SET_PRESSURE_ADVANCE" | "SET_INPUT_SHAPER" => extended(name, args),
         "EXCLUDE_OBJECT_DEFINE"
@@ -2129,6 +2228,11 @@ impl Interpreter {
                 self.clear_unhomed(was, m.homed(), commanded, refused);
                 return Ok(Some(format_stall_tune(&r?)));
             }
+            Command::LoadCellRead { load_cell, seconds } => {
+                // A flush point (`load_cell_read` waits for the queue).
+                let r = m.load_cell_read(load_cell.as_deref(), seconds)?;
+                return Ok(Some(format_load_cell_read(&r)));
+            }
             Command::ZTiltAdjust => {
                 // A flush point like G28: queued motion runs to its end.
                 m.wait_idle()?;
@@ -2369,6 +2473,11 @@ impl Interpreter {
                 // unknown; start over unretracted.
                 self.clear_retraction();
                 m.recover()?;
+                // A load cell whose configuration failed: the machine runs.
+                let w = m.take_warnings();
+                if !w.is_empty() {
+                    return Ok(Some(w.join("\n")));
+                }
             }
             Command::SetTemp { bed, target, wait } => {
                 if let Some(any) = wait {
@@ -3537,6 +3646,77 @@ mod tests {
         ] {
             assert!(parse_line(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn parses_load_cell_read() {
+        assert_eq!(
+            parse_line("LOAD_CELL_READ").unwrap(),
+            Some(Command::LoadCellRead {
+                load_cell: None,
+                seconds: LOAD_CELL_READ_DEFAULT_S
+            })
+        );
+        assert_eq!(
+            parse_line("load_cell_read seconds=30 load_cell=\"nozzle\"").unwrap(),
+            Some(Command::LoadCellRead {
+                load_cell: Some("nozzle".into()),
+                seconds: 30.0
+            })
+        );
+        for bad in [
+            "LOAD_CELL_READ SECONDS=0",
+            "LOAD_CELL_READ SECONDS=-1",
+            "LOAD_CELL_READ SECONDS=121",
+            "LOAD_CELL_READ SECONDS=abc",
+            "LOAD_CELL_READ SECONDS=1 SECONDS=2",
+            "LOAD_CELL_READ RATE=80",
+            "LOAD_CELL_READ 10",
+        ] {
+            assert!(parse_line(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn formats_the_load_cell_read() {
+        use kiseki_machine::load_cell::{RawStats, ReadSummary};
+        let mut r = kiseki_machine::LoadCellReadReport {
+            name: "nozzle".into(),
+            rate_sps: 80,
+            seconds: 10.0,
+            summary: ReadSummary {
+                count: 800,
+                span_s: 9.9875,
+                interval_s: Some((0.0125, 0.0124, 0.0131)),
+                raw: Some(RawStats {
+                    count: 798,
+                    mean: -200_012.34,
+                    std_dev: 173.2,
+                    min: -200_300,
+                    max: -199_701,
+                    drift_per_min: Some(-1.25),
+                }),
+                failed: [1, 0, 0, 0, 1],
+            },
+            dropped: 0,
+        };
+        assert_eq!(
+            format_load_cell_read(&r),
+            "load cell `nozzle`: 800 readings in 10.0 s, 80 SPS configured, 2 failed, 0 dropped\n\
+             interval of good readings: mean 12.500 ms, 80.0 readings/s, min 12.400 ms, max 13.100 ms\n\
+             raw: mean -200012.3, std dev 173.2, min -200300, max -199701, spread 599 counts\n\
+             drift: -1.2 counts/min\n\
+             failed: no-data-ready 1, dout-stuck-low 0, saturated-high 0, saturated-low 0, stuck 1"
+        );
+        r.summary.raw = None;
+        r.summary.interval_s = None;
+        let t = format_load_cell_read(&r);
+        assert!(
+            t.contains(
+                "\ninterval of good readings: fewer than two\nraw: no good reading\nfailed: "
+            ),
+            "{t}"
+        );
     }
 
     #[test]

@@ -1119,8 +1119,10 @@ load-cell "nozzle" from="toolhead:HX711" {
   samples are back-dated. The default is half a conversion period, an
   assumption until it is measured.
 
-The daemon does not configure the load cell yet, so the device reads
-nothing (PD_SCK stays low), and Z homing and probing do not use it.
+The daemon configures the load cell at bring-up and at every recover;
+until then the device reads nothing (PD_SCK stays low). `LOAD_CELL_READ`
+summarises its raw readings ([user/11-supported-gcode.md](user/11-supported-gcode.md#load-cells)).
+Z homing and probing do not use it yet.
 
 ### Accelerometer and resonance test
 

@@ -271,6 +271,58 @@ of any file.
 negative distance moves the other way. `AXIS=Z` moves only Z. The axis is
 unhomed afterwards.
 
+### Load cells
+
+| command | parameters | effect |
+|---|---|---|
+| `LOAD_CELL_READ` | `SECONDS=<s>` (more than 0, at most 120, default 10), `LOAD_CELL=<name>` | Record a load cell's raw readings for that long and print a summary. |
+
+It waits for queued moves first; the printer stays free while it reads,
+so temperatures update and heater and fan commands from the console work
+(an emergency stop or an abort ends the read at once). It is refused
+from the console during a print. `LOAD_CELL` is needed only when the
+config has more than one `load-cell`. Keep the toolhead still unless you
+are measuring a press. The reply:
+
+```
+load cell `nozzle`: 800 readings in 10.0 s, 80 SPS configured, 0 failed, 0 dropped
+interval of good readings: mean 12.501 ms, 80.0 readings/s, min 12.002 ms, max 13.001 ms
+raw: mean -200025.3, std dev 177.9, min -200300, max -199706, spread 594 counts
+drift: +12.4 counts/min
+failed: no-data-ready 0, dout-stuck-low 0, saturated-high 0, saturated-low 0, stuck 0
+```
+
+* `interval of good readings`: the time between good readings, as the
+  device stamped them. Its mean is the chip's conversion period: 12.5 ms
+  at 80 readings per second, 100 ms at 10. It shows which rate the
+  board's RATE pin selects. A chip slower than the board says also gives
+  failed readings: the device reports a missing conversion each time three
+  configured periods pass without one, so a 10 SPS chip on an 80 SPS board
+  shows about 100 ms and 10 readings/s here and about two `no-data-ready`
+  per good reading.
+* `raw`: the good readings in counts. The standard deviation is about the
+  mean, so a drift during the read adds to it. To see which way a press
+  moves the reading, compare the mean at rest with one taken while the
+  nozzle is pressed.
+* `drift`: the slope of a straight line through the readings, counts per
+  minute. Over a short read it is mostly noise: read 30 s or more.
+* `failed`: readings the device marked failed, by kind: no conversion
+  ready (no chip, not powered, or slower than configured), DOUT stuck low
+  (nothing drives the line), saturated high or low (input out of range),
+  stuck (six equal readings in a row).
+* `dropped`: readings lost before they reached the summary, because the
+  device's or the host's buffer was full. A batch of readings lost on the
+  link is not counted; it shows only as a long interval.
+
+A read shorter than two conversions may see no reading; it is refused
+with a request to read for longer.
+
+If the device image was built without the load-cell reader, the daemon
+warns at start-up and `LOAD_CELL_READ` refuses with the rebuild command.
+If the load cell cannot be configured again at `M999`, `M999` replies
+with the reason (from the API, the daemon logs it as a warning) and the
+printer runs without it.
+
 ## Object labels and excluding an object
 
 If the slicer labels the objects in a file, you can cancel one object of

@@ -2973,6 +2973,7 @@ dependencies = [
  "kiseki-config",
  "kiseki-machine",
  "kiseki-motion-eval",
+ "kiseki-proto",
  "kiseki-sim",
  "kiseki-time",
  "serde_json",

@@ -122,7 +122,11 @@ any fault, `recover`, final Shutdown). What the transitions check:
   warning.
 * **Configure** releases leftover enabled motors and sets up every driver
   (verified); a silent driver is `DriverSetup { stepper }` and the machine
-  stays Connected. The config's host-loss timeouts are set last, so a
+  stays Connected. It configures the eddy probe and every load cell; a
+  refused configuration is a warning, not a failed bring-up (the sensor's
+  commands then refuse with the reason). `recover` sends each load cell's
+  configuration again; a failure there is a warning too
+  (`Machine::take_warnings`). The config's host-loss timeouts are set last, so a
   failed bring-up leaves each device's timeout as it was.
 * **Enable** energises every motor, waits `ENABLE_SETTLE` (130 ms) and
   aligns each motor mid-microstep ("Position convention").

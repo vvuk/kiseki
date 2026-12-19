@@ -141,6 +141,14 @@ pub struct SimOptions {
     /// The simulated eddy-current probe's model (for a config with a
     /// `probe`; default [`kiseki_sim::SimEddyProbeSpec::default`]).
     pub eddy_probe_spec: Option<kiseki_sim::SimEddyProbeSpec>,
+    /// The simulated load cells' model (for a config with a `load-cell`;
+    /// default [`kiseki_sim::SimLoadCellSpec::default`]; the rate is the
+    /// config's whatever this says, unless `load_cell_chip_rate_sps`).
+    pub load_cell_spec: Option<kiseki_sim::SimLoadCellSpec>,
+    /// The simulated chips' own rate, conversions per second, when it is
+    /// not the board's (a RATE pin wired the other way; `None`: the
+    /// board's).
+    pub load_cell_chip_rate_sps: Option<f64>,
     /// Physical toolhead Z at which the nozzle touches the bed (the
     /// probe's height is toolhead Z minus this; default 0).
     pub bed_z: f64,
@@ -635,6 +643,8 @@ impl Default for SimOptions {
             watchdog: Vec::new(),
             heat_without_watchdog: Vec::new(),
             eddy_probe_spec: None,
+            load_cell_spec: None,
+            load_cell_chip_rate_sps: None,
             bed_z: 0.0,
             bed_tilt: [0.0; 3],
             bed_surface: BedSurface::default(),
@@ -825,6 +835,7 @@ pub struct SimPrinter {
     accel: Option<Arc<Mutex<kiseki_sim::SimAccel>>>,
     bed: Option<Bed>,
     eddy_probe: Option<Arc<Mutex<kiseki_sim::SimEddyProbe>>>,
+    load_cells: Vec<Arc<Mutex<kiseki_sim::SimLoadCell>>>,
     sims: Vec<SimHandle>,
     #[allow(dead_code)]
     ptys: Vec<kiseki_sim::PtySim>,
@@ -1022,6 +1033,16 @@ impl SimPrinter {
                         },
                         None => Default::default(),
                     })
+                }),
+                // The rate is the board's (`rate-sps`), whatever the spec
+                // says, unless the chip's own is given.
+                load_cell: cfg.load_cells.iter().find(|l| l.device == i).map(|l| {
+                    kiseki_sim::SimLoadCellSpec {
+                        rate_sps: opts
+                            .load_cell_chip_rate_sps
+                            .unwrap_or(f64::from(l.rate_sps)),
+                        ..opts.load_cell_spec.unwrap_or_default()
+                    }
                 }),
                 // The chip is the board's (`kind=`), whatever the spec says.
                 accel: cfg.accelerometers.iter().find(|a| a.device == i).map(|a| {
@@ -1403,6 +1424,21 @@ impl SimPrinter {
             }
             eddy_probe = Some(h);
         }
+        // Every load cell sees the nozzle's own gap (pressed: negative).
+        let mut load_cells = Vec::new();
+        for l in &cfg.load_cells {
+            let Some(h) = handles.get(l.device).and_then(|h| h.load_cell()) else {
+                continue;
+            };
+            let (phys, bed_z, b) = (phys.clone(), opts.bed_z, bed_cfg.clone());
+            if let Ok(mut g) = h.lock() {
+                g.gap = Some(Arc::new(move || match &b {
+                    Some(b) => b.gap_at(&phys, (0.0, 0.0)) - bed_z,
+                    None => phys.toolhead()[2] - bed_z,
+                }));
+            }
+            load_cells.push(h);
+        }
         // The accelerometer and, in virtual time, the plant it reads.
         let mut accel = None;
         let mut plant = None;
@@ -1439,6 +1475,7 @@ impl SimPrinter {
                 accel,
                 bed,
                 eddy_probe,
+                load_cells,
                 sims,
                 ptys,
                 delays,
@@ -1607,6 +1644,12 @@ impl SimPrinter {
     /// injection, `min_height` (the crash check).
     pub fn eddy_probe(&self) -> Option<Arc<Mutex<kiseki_sim::SimEddyProbe>>> {
         self.eddy_probe.clone()
+    }
+
+    /// The simulated load cells (config `load-cell` order): fault
+    /// injection, heat offset, `max_penetration` (the crash check).
+    pub fn load_cells(&self) -> Vec<Arc<Mutex<kiseki_sim::SimLoadCell>>> {
+        self.load_cells.clone()
     }
 
     /// The simulated accelerometer (config with an `accelerometer`): fault

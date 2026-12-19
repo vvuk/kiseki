@@ -44,6 +44,7 @@ mod kin_limits;
 mod kin_nonlinear;
 mod late_ticks;
 mod liveness;
+mod load_cell;
 mod lookahead;
 mod machine;
 mod mesh;

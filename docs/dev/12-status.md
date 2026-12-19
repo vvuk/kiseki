@@ -134,7 +134,7 @@ Image sizes and their budgets are in "Size" in
 | eddy probe on a board of its own (Eddy USB), stop relayed by the host | tested | `docs/eddy-probe.md`, `docs/rp2040.md` |
 | eddy probe on the toolhead board's I2C (STM32F103) | tested | `docs/eddy-probe.md` |
 | eddy probe on the I2C of an SKR or EBB36 | built | `docs/eddy-probe.md` |
-| load cell (HX711): device trigger, stream, tare, contact fit | partly built: wire, device trigger, simulator, STM32 reader (`load-cell` option), board and printer-config nodes with the speed check; the host does not configure it yet, not used by homing or probing; not run on hardware | `docs/load-cell.md`, `docs/proposals/load-cell-proposal.md` |
+| load cell (HX711): device trigger, stream, tare, contact fit | partly built: wire, device trigger, simulator, STM32 reader (`load-cell` option), board and printer-config nodes with the speed check, configured at bring-up and recover, `LOAD_CELL_READ` summary of raw readings; not used by homing or probing; not run on hardware | `docs/load-cell.md`, `docs/proposals/load-cell-proposal.md` |
 | eddy calibration | tested | `docs/eddy-probe.md` |
 | Z homing by the eddy probe | tested | `docs/eddy-probe.md` |
 | eddy travel guard | built | `docs/host-architecture.md` |

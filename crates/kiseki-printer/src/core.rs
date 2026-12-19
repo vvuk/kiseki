@@ -985,13 +985,19 @@ impl Shared {
     /// Thermal warnings that are not faults (a temperature sensor failing
     /// or reading again, a `cool` fan at its fault duty): the machine raises
     /// each once per change, and each becomes one `warn` event here
-    /// (`thermal: ...`; the machine has written its own log line). Read-only:
+    /// (`thermal: ...`; the machine has written its own log line); and the
+    /// machine's other warnings raised after bring-up. Read-only:
     /// never waits for the machine lock (a held lock leaves them for the
     /// next pass) and changes nothing in the machine.
     fn thermal_warnings(&self) {
         let Some(m) = self.machine() else { return };
         for w in m.try_take_thermal_warnings().unwrap_or_default() {
             self.event(Level::Warn, format!("thermal: {w}"));
+        }
+        // Raised after bring-up: a load cell whose configuration failed at
+        // a recover (`M999` from the console replies with them instead).
+        for w in m.try_take_warnings().unwrap_or_default() {
+            self.event(Level::Warn, w);
         }
     }
 

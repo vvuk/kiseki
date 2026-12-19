@@ -27,6 +27,7 @@ mod job_room;
 mod job_shaper_restore;
 mod job_shaping;
 mod kin_nonlinear;
+mod load_cell;
 mod macros;
 mod mesh;
 mod neopixel;

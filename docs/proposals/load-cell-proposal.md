@@ -1,11 +1,13 @@
 # Load cell: firmware reader, configuration and probing
 
 Status: **design. The wire, the device trigger in fw-core, the host's
-timing, tare and contact fit, the simulator, the firmware reader and the
-board-file and printer-config nodes with the speed check are built
+timing, tare and contact fit, the simulator, the firmware reader, the
+board-file and printer-config nodes with the speed check, the machine's
+configuration of each load cell and `LOAD_CELL_READ` are built
 ([load-cell.md](../load-cell.md)); homing and probing, the sample delay
 calibration and the monitor are not.** Lific: K-918 (feature), K-1146
-(reader and configuration), the follow-up issue for the rest. Every
+(reader and configuration), K-1150 (bring-up and `LOAD_CELL_READ`),
+K-1151 (the rest). Every
 choice below that is not built is **PROPOSED**.
 
 Read first: [load-cell.md](../load-cell.md) (chip facts, wire, device
@@ -15,12 +17,12 @@ behaviour, the fit and the sample delay), [eddy-probe.md](../eddy-probe.md)
 ## As built
 
 The firmware reader and the configuration nodes, with the speed check,
-are in [load-cell.md](../load-cell.md) "Firmware" and "Configuration".
-The printer config's `load-cell` already carries the approach settings
-(`probe-speed`, `probe-accel`, `tare-samples`, `tare-spread`,
-`sample-delay`) the steps below use. Still to build: the host configuring
-the cell at bring-up and a way to stream and summarise raw readings
-(hardware test 468), then the steps below.
+are in [load-cell.md](../load-cell.md) "Firmware" and "Configuration";
+the machine's configuration at bring-up and recover, and `LOAD_CELL_READ`,
+in its "Machine". The printer config's `load-cell` already carries the
+approach settings (`probe-speed`, `probe-accel`, `tare-samples`,
+`tare-spread`, `sample-delay`) the steps below use. Still to build: the
+steps below.
 
 ## Homing and probing
 

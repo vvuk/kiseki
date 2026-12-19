@@ -16,8 +16,8 @@
 //! on the sample delay ([`config`]), which is measured, not known.
 
 use kiseki_proto::{
-    LOAD_CELL_STUCK_SAMPLES, LoadCellConfig, LoadCellGain, LoadCellReading, LoadCellSample, Tick,
-    tick_diff,
+    LOAD_CELL_STUCK_SAMPLES, LoadCellConfig, LoadCellFailure, LoadCellGain, LoadCellReading,
+    LoadCellSample, Tick, tick_diff,
 };
 
 /// The sample delay assumed until it is measured, s: half a conversion
@@ -491,6 +491,134 @@ pub fn fit_contact(points: &[(f64, f64)], lim: &FitLimits) -> Result<Contact, Fi
     })
 }
 
+/// What a stretch of raw readings at rest says about a load cell
+/// ([`summarise`]): its rate, noise, drift and failed readings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadSummary {
+    /// Readings, good and failed.
+    pub count: usize,
+    /// Time from the first reading to the last, s.
+    pub span_s: f64,
+    /// Mean, shortest and longest time between consecutive good readings,
+    /// s (`None` with fewer than two good readings or none apart in time).
+    /// Failed readings do not count: the reader reports a missing
+    /// data-ready once per ready timeout, so a chip slower than configured
+    /// gives failed readings between its good ones. The mean is the
+    /// conversion period: 12.5 ms at 80 SPS, 100 ms at 10 SPS.
+    pub interval_s: Option<(f64, f64, f64)>,
+    /// The good readings' statistics, counts (`None` without any).
+    pub raw: Option<RawStats>,
+    /// Failed readings per kind, in [`LoadCellFailure::code`] order
+    /// (index `code - 1`).
+    pub failed: [usize; 5],
+}
+
+/// Statistics of good raw readings, counts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawStats {
+    /// Good readings.
+    pub count: usize,
+    /// Mean.
+    pub mean: f64,
+    /// Standard deviation about the mean (population).
+    pub std_dev: f64,
+    /// Smallest.
+    pub min: i32,
+    /// Largest.
+    pub max: i32,
+    /// Slope of a least-squares line through the readings against time,
+    /// counts per minute (`None` with fewer than two readings or no time
+    /// between them).
+    pub drift_per_min: Option<f64>,
+}
+
+impl ReadSummary {
+    /// Failed readings of every kind.
+    pub fn failed_total(&self) -> usize {
+        self.failed.iter().sum()
+    }
+}
+
+/// The failure kinds in [`LoadCellFailure::code`] order.
+pub const FAILURES: [LoadCellFailure; 5] = [
+    LoadCellFailure::NoDataReady,
+    LoadCellFailure::DoutStuckLow,
+    LoadCellFailure::SaturatedHigh,
+    LoadCellFailure::SaturatedLow,
+    LoadCellFailure::Stuck,
+];
+
+/// Summarise readings `(time s, reading)` in time order: count; interval,
+/// mean, standard deviation, range and drift of the good ones; failed ones
+/// by kind.
+pub fn summarise(readings: &[(f64, LoadCellReading)]) -> ReadSummary {
+    let mut failed = [0usize; 5];
+    let mut good: Vec<(f64, f64)> = Vec::with_capacity(readings.len());
+    let (mut min, mut max) = (i32::MAX, i32::MIN);
+    for &(t, r) in readings {
+        match r {
+            LoadCellReading::Raw(v) => {
+                good.push((t, f64::from(v)));
+                min = min.min(v);
+                max = max.max(v);
+            }
+            LoadCellReading::Failed(f) => {
+                // In `FAILURES` order; a new kind does not compile here.
+                let i = match f {
+                    LoadCellFailure::NoDataReady => 0,
+                    LoadCellFailure::DoutStuckLow => 1,
+                    LoadCellFailure::SaturatedHigh => 2,
+                    LoadCellFailure::SaturatedLow => 3,
+                    LoadCellFailure::Stuck => 4,
+                };
+                failed[i] += 1;
+            }
+        }
+    }
+    let span_s = match (readings.first(), readings.last()) {
+        (Some(a), Some(b)) => b.0 - a.0,
+        _ => 0.0,
+    };
+    let good_span = match (good.first(), good.last()) {
+        (Some(a), Some(b)) => b.0 - a.0,
+        _ => 0.0,
+    };
+    let interval_s = (good.len() >= 2 && good_span > 0.0).then(|| {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for w in good.windows(2) {
+            let d = w[1].0 - w[0].0;
+            lo = lo.min(d);
+            hi = hi.max(d);
+        }
+        (good_span / (good.len() - 1) as f64, lo, hi)
+    });
+    let raw = (!good.is_empty()).then(|| {
+        let n = good.len() as f64;
+        let mean = good.iter().map(|g| g.1).sum::<f64>() / n;
+        let var = good.iter().map(|g| (g.1 - mean).powi(2)).sum::<f64>() / n;
+        let tm = good.iter().map(|g| g.0).sum::<f64>() / n;
+        let stt = good.iter().map(|g| (g.0 - tm).powi(2)).sum::<f64>();
+        let sty = good.iter().map(|g| (g.0 - tm) * (g.1 - mean)).sum::<f64>();
+        let slope = sty / stt;
+        RawStats {
+            count: good.len(),
+            mean,
+            std_dev: var.sqrt(),
+            min,
+            max,
+            drift_per_min: (good.len() >= 2 && stt > 0.0 && slope.is_finite())
+                .then_some(slope * 60.0),
+        }
+    });
+    ReadSummary {
+        count: readings.len(),
+        span_s,
+        interval_s,
+        raw,
+        failed,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -781,5 +909,101 @@ mod tests {
         ));
         let f = fit_contact(&pts, &FitLimits::for_threshold(1000.0)).unwrap();
         assert!((f.position - 0.97).abs() < 0.002, "{f:?}");
+    }
+
+    #[test]
+    fn a_summary_gives_rate_noise_drift_and_failures() {
+        // 80 SPS for 10 s, a drift of 120 counts per minute, alternating
+        // ±100 counts, one missing conversion and two failed readings.
+        let mut r: Vec<(f64, LoadCellReading)> = (0..800)
+            .filter(|i| *i != 400)
+            .map(|i| {
+                let t = f64::from(i) / 80.0;
+                let v = -200_000.0 + 2.0 * t + if i % 2 == 0 { 100.0 } else { -100.0 };
+                (t, LoadCellReading::Raw(v.round() as i32))
+            })
+            .collect();
+        r.push((10.0, LoadCellReading::Failed(LoadCellFailure::Stuck)));
+        r.push((
+            10.0125,
+            LoadCellReading::Failed(LoadCellFailure::NoDataReady),
+        ));
+        let s = summarise(&r);
+        assert_eq!(s.count, 801);
+        assert_eq!(s.failed, [1, 0, 0, 0, 1]);
+        assert_eq!(s.failed_total(), 2);
+        // Between good readings only: 798 gaps over 9.9875 s.
+        let (mean, lo, hi) = s.interval_s.unwrap();
+        assert!((mean - 9.9875 / 798.0).abs() < 1e-9, "{mean}");
+        assert!((lo - 0.0125).abs() < 1e-9 && (hi - 0.025).abs() < 1e-9);
+        let raw = s.raw.unwrap();
+        assert_eq!(raw.count, 799);
+        assert!(
+            (raw.mean - (-200_000.0 + 2.0 * 4.99)).abs() < 1.0,
+            "{raw:?}"
+        );
+        assert!((raw.std_dev - 100.0).abs() < 1.0, "{raw:?}");
+        assert_eq!((raw.min, raw.max), (-200_100, -199_880));
+        // The alternating pattern alone tilts the line by about -4.5 counts/min.
+        assert!((raw.drift_per_min.unwrap() - 120.0).abs() < 6.0, "{raw:?}");
+        // Nothing, one reading, failures only.
+        let e = summarise(&[]);
+        assert_eq!((e.count, e.interval_s, e.raw), (0, None, None));
+        let one = summarise(&[(1.0, LoadCellReading::Raw(5))]);
+        assert_eq!(one.raw.unwrap().drift_per_min, None);
+        let f = summarise(&[
+            (0.0, LoadCellReading::Failed(LoadCellFailure::SaturatedHigh)),
+            (0.1, LoadCellReading::Failed(LoadCellFailure::SaturatedLow)),
+        ]);
+        assert_eq!((f.raw, f.interval_s), (None, None));
+        assert_eq!(f.failed, [0, 0, 1, 1, 0]);
+        // Good readings all at one instant: no interval.
+        let same = summarise(&[(0.0, LoadCellReading::Raw(1)); 3]);
+        assert_eq!(same.interval_s, None);
+    }
+
+    /// The board says 80 SPS (ready timeout 37.5 ms) but the chip runs at
+    /// 10 (its RATE pin low): the reader reports a missing data-ready each
+    /// time 37.5 ms pass without a conversion and waits again, so each
+    /// 100 ms bring one good reading and two failed ones. The interval of
+    /// the good readings is still the chip's period.
+    #[test]
+    fn a_chip_slower_than_configured_shows_its_own_interval() {
+        let c = config(
+            0,
+            LoadCellGain::A128,
+            80.0,
+            10e6,
+            assumed_sample_delay_s(80.0),
+        );
+        let timeout = f64::from(c.ready_timeout_us) * 1e-6;
+        // The reader's timing at its 0.5 ms poll (`fw-support` `hx711.rs`),
+        // in whole polls so the arithmetic is exact.
+        let (poll_us, timeout_us) = (500u32, (timeout * 1e6).round() as u32);
+        let mut r = Vec::new();
+        let (mut since, mut next_ready) = (0u32, 0u32);
+        for t in (0..10_000_000u32).step_by(poll_us as usize) {
+            if t >= next_ready {
+                r.push((f64::from(t) * 1e-6, LoadCellReading::Raw(-200_000)));
+                since = t;
+                next_ready += 100_000;
+            } else if t - since > timeout_us {
+                r.push((
+                    f64::from(t) * 1e-6,
+                    LoadCellReading::Failed(LoadCellFailure::NoDataReady),
+                ));
+                since = t;
+            }
+        }
+        let s = summarise(&r);
+        assert_eq!(s.raw.unwrap().count, 100);
+        assert_eq!(s.failed, [200, 0, 0, 0, 0]);
+        let (mean, lo, hi) = s.interval_s.unwrap();
+        assert!((mean - 0.1).abs() < 1e-9, "{mean}");
+        assert!((1.0 / mean - 10.0).abs() < 1e-6);
+        assert!(
+            (lo - 0.1).abs() < 1e-9 && (hi - 0.1).abs() < 1e-9,
+            "{lo} {hi}"
+        );
     }
 }
