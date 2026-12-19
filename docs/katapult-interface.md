@@ -269,7 +269,7 @@ dropped-frame count and log, which is harmless). Otherwise the image is asked in
 Katapult with `kiseki/bootloader/enter` and CONNECT is resent on the same
 port until Katapult answers. There is no touch on a UART: a board that
 answers neither is refused (a design to send a Klipper board's reboot
-request on a UART, pending facts from Katapult's flashtool, is in
+request on a UART, its interface facts still pending, is in
 `docs/proposals/firmware-backup-proposal.md`, slice 4). The GD32F425 board chip accepts a Katapult
 that reports `stm32f407` (`katflow::SAME_DIE`), the string found on that
 board's Katapult.

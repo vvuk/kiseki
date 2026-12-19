@@ -243,20 +243,24 @@ larger Kiseki image. Katapult checks only the first word and the restored
 firmware ends before them, so the board runs; a later backup of it
 includes those stale bytes. PROPOSED: leave them (decision 3).
 
-## Klipper over a UART (slice 4, blocked)
+## Klipper over a UART (slice 4, facts pending)
 
 Today `uartflow` refuses a port that answers neither CONNECT nor Kiseki,
 because a UART has no touch. The user wants `ks-fw` to send Klipper's
-reboot-to-bootloader request on the port. Klipper's protocol may not be
-read, so the route is K-925's: the user provides an excerpt of Katapult's
-`scripts/flashtool.py`.
+reboot-to-bootloader request on the port. A user-granted clean-room
+exception (2026-12-19) lets a separate fact-extraction agent read
+Klipper's source for that serial interface only. It writes the facts in
+its own words, and they are recorded with their sources in
+`docs/klipper-interface.md` or `docs/katapult-interface.md`. No Kiseki
+agent reads Klipper itself. Slice 4 is designed on those facts once they
+exist; until then:
 
 | fact | status |
 |---|---|
-| the frame flashtool sends to a serial Klipper device for `-r` (bytes, framing, CRC, sequence byte) | PENDING (excerpt) |
-| whether the command id is fixed, or flashtool first reads the device's identify/dictionary to find it | PENDING. If a handshake is needed, the slice reads only what the excerpt shows flashtool reading, nothing more |
-| the baud flashtool uses for that request (its `-b`), and whether Klipper's rate can differ from Katapult's build rate | PENDING. PROPOSED `--klipper-baud` (default: the link's `baud=`); Katapult is then reached at the link's baud |
-| what flashtool waits for afterwards (a delay, a reopen) | PENDING |
+| the frame of a request to a Klipper board over serial (framing, CRC, sequence byte) | PENDING (fact extraction) |
+| whether the reboot command's id is fixed, or must first be learned from the board (an identify or dictionary exchange) | PENDING. If a handshake is needed, the slice implements only what the facts name, nothing more |
+| the baud a Klipper board's UART runs at, and whether it can differ from Katapult's build rate | PENDING. PROPOSED `--klipper-baud` (default: the link's `baud=`); Katapult is then reached at the link's baud |
+| what the board does on the request (reset into Katapult's RAM request, a delay), and what the host must do after it | PENDING |
 
 PROPOSED safety stance, the same as CAN K-925:
 
@@ -275,8 +279,6 @@ PROPOSED safety stance, the same as CAN K-925:
   Klipper".
 - It works for `flash`, `backup` and, through the auto-backup, flash's
   first move.
-
-Excerpt request for the user, verbatim in the handoff.
 
 ## Whole printer (slice 5)
 
@@ -328,7 +330,7 @@ All of it in `kiseki-flash`'s tests with `SimKatapult` / `SimPort`,
 | time per block, estimated, **unmeasured** | USB full speed: one 12-byte request and an 80-byte reply, about 1 to 2 ms round trip. CAN 1 Mbit/s: 12 classic frames, about 2 ms. UART 250000 baud: 92 bytes, about 3.7 ms |
 | time for a whole window, from those estimates | SKR Mini E3 V3 (8064 blocks of 64 B) 8 to 16 s over USB; EBB36 (1920 blocks) about 4 s over CAN; Manta H723 (6144) 6 to 12 s; SV06 ACE main (7936 over UART) about 30 s. The hwtests record the real ones |
 | restore | as a flash of the same length: writes, the erases (H723 up to 4 s per 128 KiB sector), and the full read-back |
-| code, rough | S1 ~900 lines + tests; S2 ~600; S3 ~250; S4 ~300 (after the excerpt); S5 ~300 |
+| code, rough | S1 ~900 lines + tests; S2 ~600; S3 ~250; S4 ~300 (estimated before its facts); S5 ~300 |
 
 The read is stop-and-wait. Pipelining several REQUEST_BLOCKs is an
 optimisation idea (an issue), not part of this design.
@@ -340,7 +342,7 @@ optimisation idea (an issue), not part of this design.
 | S1 | `read_window`; the backup pair (format, strict reader, atomic write, trimming); `ks-fw backup` / `cargo fw backup` for USB (Kiseki, touch, waiting), CAN (Kiseki, K-925, waiting) and UART (Kiseki, waiting); come-back checks for `kiseki` and `other`; assumption 11 in `assumed.rs`; sim `hang_outside`; user doc section | `kiseki-flash`, `kiseki-fwbuild` | — |
 | S2 | `ks-fw restore`: pair lookup, identity checks, every block written, full read-back and sha256, come-back; restore of an already-waiting board | same | S1 |
 | S3 | auto-backup in `flash`: the session hook, `--no-backup`, `--backup-dir`, default directories, `.gitignore` line, `--dry-run` line | same | S1 |
-| S4 | Klipper reboot over a UART: `--runs-klipper`, `--klipper-baud`, the request frame | `kiseki-flash`, `kiseki-fwbuild`, `docs/katapult-interface.md` | the user's flashtool excerpt |
+| S4 | Klipper reboot over a UART: `--runs-klipper`, `--klipper-baud`, the request frame | `kiseki-flash`, `kiseki-fwbuild`, the interface doc | the Klipper serial facts (fact-extraction agent) |
 | S5 | whole-printer backup and restore, bridge-last order (flash too) | `kiseki-flash` `every.rs`, `kiseki-fwbuild` | S2, S3 |
 | S6 | RP2040 through PICOBOOT read | `kiseki-flash` `picoboot` | deferred |
 
