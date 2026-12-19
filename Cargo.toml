@@ -175,3 +175,59 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.taffy]
 opt-level = 2
+
+# The terminal front end and the client library it shares with ks: their
+# tests draw every screen at many sizes through ratatui's buffers
+# (docs/development.md "Test speed").
+[profile.dev.package.kiseki-tui]
+opt-level = 2
+[profile.dev.package.kiseki-cli]
+opt-level = 2
+[profile.dev.package.kiseki-monitor]
+opt-level = 2
+[profile.dev.package.kiseki-telemetry]
+opt-level = 2
+[profile.dev.package.kiseki-api]
+opt-level = 2
+[profile.dev.package.kiseki-term]
+opt-level = 2
+[profile.dev.package.kiseki-httpd]
+opt-level = 2
+[profile.dev.package.ratatui]
+opt-level = 2
+[profile.dev.package.ratatui-core]
+opt-level = 2
+[profile.dev.package.ratatui-widgets]
+opt-level = 2
+[profile.dev.package.ratatui-crossterm]
+opt-level = 2
+[profile.dev.package.crossterm]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 2
+[profile.dev.package.serde_core]
+opt-level = 2
+[profile.dev.package.serde]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.unicode-width]
+opt-level = 2
+[profile.dev.package.unicode-segmentation]
+opt-level = 2
+[profile.dev.package.unicode-truncate]
+opt-level = 2
+[profile.dev.package.compact_str]
+opt-level = 2
+[profile.dev.package.hashbrown]
+opt-level = 2
+[profile.dev.package.lru]
+opt-level = 2
+[profile.dev.package.kasuari]
+opt-level = 2
+[profile.dev.package.itertools]
+opt-level = 2
+[profile.dev.package.memchr]
+opt-level = 2

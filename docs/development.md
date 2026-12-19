@@ -337,6 +337,14 @@ bound and has a recorded failure under parallel load.
 | `kiseki-printer` `exclude_object`: `the_api_request_prints_what_the_gcode_command_prints` (three whole prints) | excluding an object of a running job: `job.exclude_object`, `EXCLUDE_OBJECT` in `kiseki-gcode` |
 | `kiseki-gcode` `resonance_towers`: `full_tower_on_the_ender`, `full_tower_on_the_trident` (whole default towers to the top), `towers_stay_on_the_bed` (both towers at the four extreme positions, both printers) | the resonance macros in `ender3-skr-mini-eddy.kdl` and `trident-manta-ebb36.kdl` (`RINGING_TOWER`, `SHAPER_TOWER`, `RINGING_RESULT`), the print-time planner's speed and acceleration limits they rely on |
 | `kiseki-cli` `client_bin`: `commands_batch_skip_dwell_console_and_exit_codes` (about 30 s after an edit below `kiseki-printer`, about 2 s otherwise: the test builds `ks-printer` with `test-hooks` itself; also in the `realtime` test group) | `ks` commands against a running daemon: `batch`, dwell skipping, `console`, exit codes |
+| `kiseki-machine` `bridge`: `the_sovol_zero_rising_hotend_sensor_faults_open_short_and_stuck` | the Sovol Zero's rising hotend sensor, sensor fault detection (open, short, stuck) |
+| `kiseki-machine` `liveness`: `idle_session_with_a_probe_only_rp2040_holds_ten_minutes`, `bare_idle_session_with_a_probe_only_rp2040_holds_ten_minutes`, `idle_usb_and_can_session_holds_ten_minutes`, `bare_idle_usb_and_can_session_holds_ten_minutes` (ten virtual minutes of an idle session) | keepalive and liveness of idle sessions, the mix of USB, CAN and probe-only devices |
+| `kiseki-machine` `load_cell_homing`: `a_mesh_keeps_each_reading_with_its_approach_s_tare`, `an_approach_longer_than_half_the_tick_wrap_homes`, `a_slower_approach_longer_than_half_the_tick_wrap_homes` | the load cell probe: homing, tare, bed mesh readings, tick wrap handling |
+| `kiseki-machine` `mesh`: `clearing_is_refused_while_moving_and_when_logical_z_would_leave_the_limits`, `lifetime_homing_z_discards_it_x_keeps_it_unhomed_suspends_it` | the bed mesh's lifetime: clearing, homing, suspending |
+| `kiseki-machine` `motor_groups`: `halt_during_joined_z_homing`, `ztilt_split_refused_nothing_moved` | joined Z motor groups: homing, halting, Z tilt split |
+| `kiseki-machine` `thermal`: `fault_injection_ends_with_heaters_off`, `range_wait_for_a_heater_to_cool_with_zero_target` | fault handling that turns heaters off, temperature range waits |
+| `kiseki-printer` `daemon`: `the_same_seed_gives_the_same_event_log` | the daemon's determinism under `--sim` with a seed |
+| `kiseki-tui` unit tests `tests_e2e::check_measure_and_apply_a_resonance_result` (a resonance measurement), `tests_s5::every_look_at_the_thresholds` (every look of every screen at every size threshold; about 20 s together) | the TUI's Calibrate resonance flow and `kiseki-cli`'s client; every screen's layout and colours |
 | `kiseki-fwbuild` `testcfg`: `every_test_config_is_its_same_as_command` (about 12 s) | the firmware test configs (`fw/test-configs/`), board-mode and printer-config option resolution in `kiseki-fwbuild` |
 | `kiseki-fwbuild` `remote`: `a_custom_board_file_travels_and_builds_with_its_build_hash` (a real firmware build of a request zip: about 8 s with a warm `fw/target`, minutes cold) | building a request zip on another machine (`ks-fw build <request.zip>`, `remote.rs`, `bundle.rs`), the options and board files a request carries |
 
@@ -376,6 +384,27 @@ Build settings for fast iteration (user decisions 2026-12-09):
   (240 CPU-s before, 715 after). The proc-macro and build-script crates
   (`i-slint-compiler`, `slint-build`, `slint-macros`) stay at 0: they
   run at build time only.
+- **Optimised terminal front end.** `kiseki-tui`, `kiseki-cli`,
+  `kiseki-monitor`, `kiseki-telemetry`, `kiseki-api`, `kiseki-term`,
+  `kiseki-httpd`, `ratatui` and its crates (`ratatui-core`,
+  `ratatui-widgets`, `ratatui-crossterm`), `crossterm`, `serde`,
+  `serde_json`, `flate2`, `miniz_oxide`, the text-width crates
+  (`unicode-width`, `unicode-segmentation`, `unicode-truncate`),
+  `compact_str`, `hashbrown`, `lru`, `kasuari`, `itertools` and `memchr`
+  build at `opt-level = 2`. The tests draw every screen at many sizes
+  through ratatui's buffers and spent their time there. Measured with
+  the gate profile (`cargo nextest run --workspace --profile gate -E
+  'package(kiseki-tui)'`, 378 tests, 16 cores, other builds running,
+  load average 22 to 38): 79 s wall and 9.5 CPU-minutes before, 27 s and
+  2.6 CPU-minutes after; the slowest test went from 54 s to 25 s, and 16
+  tests of 10 s or more became 3. `kiseki-cli`'s
+  `resonance_through_the_binary_and_the_console` went from 42 s to under
+  10 s. The rebuild after an edit costs nothing visible: `cargo nextest
+  run --workspace --no-run` after touching a file of `kiseki-api` took
+  31 s wall and 35 CPU-s user with the entries, 28 s and 33 without;
+  after touching one of `kiseki-cli`, 28 s and 36 with, 30 s and 42
+  without (load average 18 to 47 from other work, so the noise is larger
+  than the difference).
 - **One test binary per large crate** ("nextest only" above): an edit to a
   library relinks one binary instead of dozens.
 - **Niced everyday checks.** The check scripts run at `nice -n 10`, also
