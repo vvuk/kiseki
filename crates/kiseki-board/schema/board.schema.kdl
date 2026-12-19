@@ -451,6 +451,20 @@ node "sd-card" parent="" repeat="keyed" {
         """#
 }
 
+node "load-cell" parent="" repeat="keyed" {
+    help "A load-cell ADC on two GPIOs (an HX711): the firmware reads it when the printer config declares a load-cell on it."
+    doc "board-definition.md#load-cell"
+    arg "name" type="name" required=#true help="Resource name, e.g. \"HX711\""
+    prop "chip" type="enum" enum="hx711" required=#true help="The ADC"
+    prop "sck" type="pin" required=#true help="Clock and power-down output (HX711 PD_SCK)"
+    prop "dout" type="pin" required=#true help="Data input (HX711 DOUT)"
+    prop "dout-pull" type="enum" enum="none up down" default="none" help="MCU pull on the data input; down makes a missing chip read as stuck low"
+    prop "rate-sps" type="u32" enum="10 80" required=#true help="Conversions per second the board wires (the HX711 RATE pin: low 10, high 80)"
+    example #"""
+        load-cell "HX711" chip="hx711" sck="PB13" dout="PB15" dout-pull="down" rate-sps=80
+        """#
+}
+
 node "accelerometer" parent="" repeat="keyed" {
     help "An on-board accelerometer; the kind picks the firmware driver."
     doc "board-definition.md#schema"

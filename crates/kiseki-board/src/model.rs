@@ -348,6 +348,8 @@ pub enum ResourceKind {
     Accelerometer(Device),
     /// `rtd`.
     Rtd(Device),
+    /// `load-cell`.
+    LoadCell(LoadCell),
     /// `header`.
     Header(Header),
 }
@@ -368,6 +370,7 @@ impl ResourceKind {
             ResourceKind::SdCard(_) => "sd-card",
             ResourceKind::Accelerometer(_) => "accelerometer",
             ResourceKind::Rtd(_) => "rtd",
+            ResourceKind::LoadCell(_) => "load-cell",
             ResourceKind::Header(_) => "header",
         }
     }
@@ -638,6 +641,29 @@ pub struct Input {
     pub filter: Option<Filter>,
     /// Connector label.
     pub connector: Option<String>,
+}
+
+/// A `load-cell`: a load-cell ADC on two GPIOs (`docs/load-cell.md`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LoadCell {
+    /// The ADC (`chip=`).
+    pub chip: LoadCellChip,
+    /// Clock and power-down output (HX711 PD_SCK, `sck=`).
+    pub sck: Pin,
+    /// Data input (`dout=`).
+    pub dout: Pin,
+    /// MCU pull on the data input (`dout-pull=`, default none).
+    pub dout_pull: Pull,
+    /// Conversions per second the board fixes (the HX711's RATE pin:
+    /// `rate-sps=` 10 or 80).
+    pub rate_sps: u16,
+}
+
+/// The ADC of a [`LoadCell`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum LoadCellChip {
+    /// `"hx711"`: Avia Semiconductor HX711.
+    Hx711,
 }
 
 /// A pull direction: `"none"`, `"up"`, `"down"`. Used both for the pull

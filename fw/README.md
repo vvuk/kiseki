@@ -505,7 +505,7 @@ body); `cargo fw` writes them to the options file `build.rs` reads:
 | `watchdog` | `firmware { watchdog #false }` | `on` (every bootloader) | independent watchdog (see Status); `off` is for bench work and does not heat |
 | `log` | `firmware { log #true }` | `off` at 128 KiB flash or less after the bootloader offset, `on` above (always stated, so it is in the build hash) | defmt logging over RTT; the tool sets `DEFMT_LOG` to match. See "Logging on or off" |
 
-The other options (`i2c-bus`, `spi-bus`, `accelerometer`, `can-bridge`,
+The other options (`i2c-bus`, `spi-bus`, `accelerometer`, `load-cell`, `can-bridge`,
 `step-output`, `tick-in-ram`, `unused-motors`, `motor-groups`,
 `socket-modules`, `comm-pin-idle`, `hardware-pwm`, `neopixel`, `heat-without-watchdog`) are described in their
 sections below, and the bench options (`test-pwm-outputs`, `test-neopixel`,
@@ -2816,6 +2816,42 @@ the Manta (with and without socket modules) and Sovol images with their
 bus in the normal set, the Octopus ones in the full set). No G0 board has
 SPI drivers; the G0 fixture board (UART bus plus a TMC5160) is a normal
 test config. Hardware tests 329 to 332, and 341 for the Sovol Zero.
+
+## Load cell (HX711, `load-cell`) -- not run on hardware
+
+Design and chip facts: `docs/load-cell.md`. The option names the board's
+`load-cell` resource; `cargo fw` sets it only from a printer config's
+`load-cell` node on the device. Without it nothing of the reader is built
+and the load-cell endpoints are compiled out (answered as an unknown key).
+Every STM32 family builds it; the RP2040 image has no reader.
+
+* `fw/kiseki-fw-support/src/hx711.rs` holds the reader's decisions;
+  `fw/kiseki-fw-stm32/src/load_cell.rs`
+  drives the two pins and hands readings to fw-core.
+* A thread-mode task: PD_SCK an output (low), DOUT an input with the
+  board's `dout-pull`. DOUT is polled every 0.5 ms; a reading is stamped
+  with the device tick of the poll that saw data-ready.
+* Each clock pulse: PD_SCK high, a busy wait asked for 1 µs, DOUT
+  sampled, PD_SCK low, all with interrupts masked
+  (`cortex_m::interrupt::free`), then the same wait low with interrupts
+  on. `cortex_m::asm::delay` takes 3 to 5 cycles per asked cycle on the
+  F103 with its flash wait states, so a high phase is about 3 to 5 µs
+  (T3 allows 50 µs) and a reading about 0.2 to 0.3 ms. An interrupt can
+  never stretch a high phase towards the chip's 60 µs power-down; the
+  motion interrupt waits at most one high phase per pulse, 25 to 27 per
+  reading.
+* A new configuration resets the chip (PD_SCK high 200 µs, then low); the
+  first four readings after it, and four more after a gain other than
+  A128 takes effect, are dropped (the settling time is four conversion
+  periods). The first data-ready after a reset may take three ready
+  timeouts.
+* DOUT still low after the last pulse is `DoutStuckLow`; no data-ready
+  for the ready timeout is `NoDataReady`, once per timeout while it lasts.
+* Cost on the SV06 ACE toolhead (STM32F103CB, `release-small`): 4 676 bytes
+  of flash and 88 bytes of RAM, the fw-core endpoints included.
+* The SV06 ACE toolhead: PD_SCK PB13, DOUT PB15 with the pull-down. PB5,
+  a third line of the front end, is never driven (it may be tied to the
+  probe input PB6).
 
 ## Accelerometer (ADXL345, LIS2DW12, `accelerometer`) -- not run on hardware
 

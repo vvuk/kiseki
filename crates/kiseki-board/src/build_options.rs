@@ -67,6 +67,7 @@ option_keys! {
     I2cBus, "i2c-bus", false;
     SpiBus, "spi-bus", false;
     Accelerometer, "accelerometer", false;
+    LoadCell, "load-cell", false;
     Watchdog, "watchdog", false;
     HeatWithoutWatchdog, "heat-without-watchdog", false;
     TickInRam, "tick-in-ram", false;
@@ -1078,7 +1079,7 @@ pub fn canonical_value(key: OptionKey, v: &str) -> Option<String> {
         OptionKey::HardwarePwm => dflt(v.trim(), "on"),
         OptionKey::HeatWithoutWatchdog => dflt(v.trim(), "0"),
         // No bus is the same as leaving the option out.
-        OptionKey::SpiBus | OptionKey::I2cBus | OptionKey::Accelerometer => {
+        OptionKey::SpiBus | OptionKey::I2cBus | OptionKey::Accelerometer | OptionKey::LoadCell => {
             list(v).filter(|s| s != "off")
         }
         OptionKey::CanBitrate => match v.trim().parse::<u32>() {

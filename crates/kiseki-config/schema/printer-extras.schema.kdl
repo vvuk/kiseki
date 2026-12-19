@@ -1,6 +1,33 @@
 // Printer config schema: see printer.schema.kdl.
 schema "printer" version="1"
 
+node "load-cell" parent="" repeat="keyed" {
+    help "A board's load cell (HX711): the device reads it; the trigger, tare and probe settings. At most one per device."
+    doc "config.md#load-cell"
+    arg "name" type="name" required=#true help="Name of the load cell"
+    prop "from" type="socket" kind="load-cell" required=#true help="The board's load-cell resource, `<device>:<resource>`"
+    value "gain" type="enum" enum="a128 a64 b32" default="a128" help="Channel and gain: channel A at 128 or 64, channel B at 32"
+    value "direction" type="enum" enum="positive negative either" required=#true help="The sign of the reading when the nozzle is pressed; either until measured"
+    value "threshold" type="u32" unit="counts" range="1..16777215" required=#true help="Trigger force, counts from the tare"
+    value "limit" type="u32" unit="counts" range="1..33554431" required=#true help="Force limit either way, counts from the tare; above threshold"
+    value "count" type="u32" default=2 range="1..16" help="Filtered samples past the threshold in a row that fire the trigger"
+    value "tare-samples" type="u32" default=8 range="1..64" help="Samples at rest averaged for the tare"
+    value "tare-spread" type="u32" unit="counts" range="1..16777215" required=#true help="Largest spread of the tare samples; below threshold"
+    value "probe-speed" type="f64" unit="mm/s" range="0..50" required=#true help="Approach speed (not 0); the Z travel before the stop, host relay included, must stay within max-overtravel"
+    value "probe-accel" type="f64" unit="mm/s^2" default=50 range="0..10000" help="Approach acceleration (not 0)"
+    value "max-overtravel" type="f64" unit="mm" default=0.3 range="0..5" help="Allowed Z travel from an event at the nozzle to the stop (not 0)"
+    value "sample-delay" type="f64" unit="s" range="0..1" help="Time from the force to a reading; default half a conversion period (assumed until measured)"
+    example #"""
+        load-cell "nozzle" from="toolhead:HX711" {
+            direction "either"
+            threshold 34000
+            limit 150000
+            tare-spread 2000
+            probe-speed 3
+        }
+        """#
+}
+
 node "accelerometer" parent="" repeat="keyed" {
     help "A board's accelerometer (ADXL345 or LIS2DW12, on SPI) for the resonance test. At most one per device."
     doc "config.md#accelerometer-and-resonance-test"

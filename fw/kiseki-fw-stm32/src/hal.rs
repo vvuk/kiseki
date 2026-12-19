@@ -1919,8 +1919,14 @@ impl StepOutput for BoardHal {
 /// The motion half has no part in the LED chain.
 impl kiseki_fw_core::Leds for BoardHal {}
 impl kiseki_fw_core::Accelerometers for BoardHal {}
-/// No load-cell reader in the STM32 images yet (`docs/load-cell.md`).
-impl kiseki_fw_core::LoadCells for BoardHal {}
+/// The HX711 reader when the build has a load cell (`load-cell`,
+/// `load_cell.rs`); none otherwise.
+impl kiseki_fw_core::LoadCells for BoardHal {
+    const LOAD_CELL: bool = cfg!(load_cell);
+    fn load_cell_count(&self) -> u8 {
+        u8::from(cfg!(load_cell))
+    }
+}
 
 impl kiseki_fw_core::EddyProbes for BoardHal {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);
@@ -2334,9 +2340,14 @@ impl kiseki_fw_core::Accelerometers for BoardLink {
 #[cfg(not(accelerometer))]
 impl kiseki_fw_core::Accelerometers for BoardLink {}
 
-/// No load-cell reader in the STM32 images yet: the load-cell requests
-/// are compiled out (`docs/load-cell.md`).
-impl kiseki_fw_core::LoadCells for BoardLink {}
+/// The HX711 reader when the build has a load cell (`load-cell`); without
+/// it the load-cell requests are compiled out (`docs/load-cell.md`).
+impl kiseki_fw_core::LoadCells for BoardLink {
+    const LOAD_CELL: bool = cfg!(load_cell);
+    fn load_cell_count(&self) -> u8 {
+        u8::from(cfg!(load_cell))
+    }
+}
 
 impl kiseki_fw_core::EddyProbes for BoardLink {
     const EDDY_PROBE: bool = cfg!(eddy_probe_bus);

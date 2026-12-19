@@ -505,6 +505,33 @@ fn board_checks_use_the_build_scripts_functions() {
 }
 
 #[test]
+fn the_sv06_toolhead_never_drives_pb5() {
+    // PB5 (the load-cell front end's own trigger line, maybe tied to the
+    // PB6 probe input) is in no resource and no header: no spare pin can
+    // name it.
+    let base = std::fs::read_to_string(repo().join("configs/printers/sovol-sv06-ace.kdl")).unwrap();
+    for (i, pin) in ["LC-TRIG.1", "@PB5"].iter().enumerate() {
+        let text = base.replace(
+            "    link \"usb\" id=\"sv06-toolhead\"\n",
+            &format!(
+                "    link \"usb\" id=\"sv06-toolhead\"\n    firmware {{ spare-pins \"{pin}\" }}\n"
+            ),
+        );
+        assert_ne!(text, base);
+        let p = write(&format!("sv06-pb5-{i}"), &text);
+        let e = plan_file(&p, "--device toolhead").unwrap_err();
+        assert!(
+            e.contains("spare") || e.contains(pin.trim_start_matches('@')),
+            "{pin}: {e}"
+        );
+    }
+    // Without it the toolhead plans, with the reader.
+    let p = write("sv06-pb5-none", &base);
+    let plan = plan_file(&p, "--device toolhead").unwrap();
+    assert_eq!(opt(&plan, OptionKey::LoadCell), Some("HX711"));
+}
+
+#[test]
 fn the_id_is_baked_unless_the_link_is_simulated() {
     let f = skr("simlink", "    link \"usb\" sim=#true id=\"x\"", "");
     let e = plan_file(&f, "").unwrap_err();

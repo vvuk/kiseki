@@ -591,6 +591,27 @@ wiring: an image opens that bus only when the printer config declares it
   config can only name a variant. Example: `btt-octopus-v1.1` and
   `btt-octopus-v1.1-{f446,f429,f407,h723}`.
 
+## Load cell
+
+A `load-cell` is a load-cell ADC on two GPIOs. Only the HX711 is known
+(`chip="hx711"`):
+
+```kdl
+load-cell "HX711" chip="hx711" sck="PB13" dout="PB15" dout-pull="down" rate-sps=80
+```
+
+* `sck` is the chip's PD_SCK (clock and power-down), `dout` its data line.
+* `dout-pull` is the MCU pull on `dout` (default none). A pull-down makes a
+  missing or unpowered chip read "ready" with DOUT held low, which the
+  firmware reports as a failed reading (`DoutStuckLow`) rather than data.
+* `rate-sps` is 10 or 80: the level of the chip's RATE pin, which the board
+  wires. It is a board fact because the firmware cannot set or read it.
+* Both pins count as used on the board (no `input`, `output` or spare pin
+  may take them).
+* The image reads the cell only when the printer config declares a
+  `load-cell` on it (build option `load-cell`, `fw/README.md`); every STM32
+  family builds the reader, the RP2040 image has none.
+
 ## Board mods and unlisted pins
 
 * **Raw pin escape hatch.** `main:@PB9` in the printer config refers to the bare MCU

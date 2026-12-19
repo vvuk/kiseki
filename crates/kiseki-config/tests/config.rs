@@ -6194,3 +6194,251 @@ fn uart_device_without_a_host_loss_timeout_warns() {
             .any(|w| w.to_string().contains("on a UART link"))
     );
 }
+
+/// The SV06 ACE config with its `load-cell` node replaced by `node`, on a
+/// toolhead board whose cell converts at `rate` per second.
+fn sv06_load_cell(test: &str, rate: u16, node: &str) -> Result<PrinterConfig, Error> {
+    let base = std::fs::read_to_string(root().join("configs/printers/sovol-sv06-ace.kdl")).unwrap();
+    let a = base.find("load-cell \"nozzle\"").unwrap();
+    let b = a + base[a..].find("\n}\n").unwrap() + 3;
+    let text = format!("{}{node}\n{}", &base[..a], &base[b..]).replace(
+        "board=\"sovol-sv06-ace-toolhead\"",
+        "board=\"sv06-tool-rate\"",
+    );
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("config-{test}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.kdl"), text).unwrap();
+    std::fs::write(
+        dir.join("sv06-tool-rate.board.kdl"),
+        format!(
+            "format-version 1\nbased-on \"sovol-sv06-ace-toolhead\"\n\
+             load-cell \"HX711\" chip=\"hx711\" sck=\"PB13\" dout=\"PB15\" dout-pull=\"down\" rate-sps={rate}\n"
+        ),
+    )
+    .unwrap();
+    PrinterConfig::load(
+        dir.join("p.kdl"),
+        &LoadOptions {
+            board_dirs: vec![dir.clone(), root().join("configs/boards")],
+            ..Default::default()
+        },
+    )
+}
+
+const LOAD_CELL: &str = r#"load-cell "nozzle" from="toolhead:HX711" {
+    direction "either"
+    threshold 34000
+    limit 150000
+    tare-spread 2000
+    probe-speed 2
+}"#;
+
+#[test]
+fn the_sv06_load_cell_loads_with_its_settings_and_option() {
+    let c =
+        PrinterConfig::load(root().join("configs/printers/sovol-sv06-ace.kdl"), &opts()).unwrap();
+    let l = &c.load_cells[0];
+    assert_eq!((l.resource.as_str(), l.rate_sps), ("HX711", 80));
+    assert_eq!((l.threshold, l.limit, l.count), (34_000, 150_000, 2));
+    assert_eq!(l.gain, kiseki_proto::LoadCellGain::A128);
+    assert_eq!(l.direction, kiseki_proto::LoadCellDirection::Either);
+    assert!((l.sample_delay_s - 0.00625).abs() < 1e-12);
+    assert!((l.max_overtravel - 0.3).abs() < 1e-12);
+    let v = c.firmware_view();
+    let tool = v.devices.iter().position(|d| d.name == "toolhead").unwrap();
+    let lc = |i: usize| {
+        kiseki_config::firmware_options::derive(&v, i)
+            .unwrap()
+            .options
+            .into_iter()
+            .find(|o| o.0 == kiseki_board::build_options::OptionKey::LoadCell)
+            .map(|o| o.1)
+    };
+    assert_eq!(lc(tool).as_deref(), Some("HX711"));
+    let main = v.devices.iter().position(|d| d.name == "main").unwrap();
+    assert_eq!(lc(main), None);
+}
+
+#[test]
+fn a_probe_speed_too_fast_for_the_rate_is_refused() {
+    // The SV06's Z motors are on the main board, the cell on the
+    // toolhead: the stop is relayed. At 80 per second with count 2 the
+    // check takes 3 periods, the settling time (4 periods) as the sample
+    // delay and the 50 ms relay: 137.5 ms, 0.28 mm at 2 mm/s, 0.41 mm at 3.
+    sv06_load_cell("lc-80", 80, LOAD_CELL).unwrap();
+    let e = sv06_load_cell(
+        "lc-80-3",
+        80,
+        &LOAD_CELL.replace("probe-speed 2", "probe-speed 3"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("the Z axis can move 0.41 mm") && e.contains("probe-speed to 2.18"),
+        "{e}"
+    );
+    // At 10 per second: 750 ms, 1.5 mm at 2 mm/s.
+    let e = sv06_load_cell("lc-10", 10, LOAD_CELL)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("move 1.50 mm") && e.contains("probe-speed to 0.40"),
+        "{e}"
+    );
+    // Slow enough, or a larger allowance, loads.
+    sv06_load_cell(
+        "lc-10-slow",
+        10,
+        &LOAD_CELL.replace("probe-speed 2", "probe-speed 0.35"),
+    )
+    .unwrap();
+    sv06_load_cell(
+        "lc-10-allow",
+        10,
+        &LOAD_CELL.replace("probe-speed 2", "probe-speed 2; max-overtravel 2"),
+    )
+    .unwrap();
+    // A measured sample delay longer than the settling time counts as
+    // it is: count 8 and 200 ms is 112.5 + 200 + 50 ms, 0.36 mm at 1 mm/s.
+    let e = sv06_load_cell(
+        "lc-80-delay",
+        80,
+        &LOAD_CELL.replace("probe-speed 2", "probe-speed 1; count 8; sample-delay 0.2"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("move 0.36 mm"), "{e}");
+    // A shorter one does not shorten the check: 2 mm/s still loads, 3
+    // still does not, with a measured delay of zero.
+    let e = sv06_load_cell(
+        "lc-80-zero",
+        80,
+        &LOAD_CELL.replace("probe-speed 2", "probe-speed 3; sample-delay 0"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("move 0.41 mm"), "{e}");
+    // The firmware view (what `cargo fw` builds from) refuses it too.
+    let e = PrinterConfig::load_firmware(
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-lc-80-3/p.kdl"),
+        &LoadOptions {
+            board_dirs: vec![
+                Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-lc-80-3"),
+                root().join("configs/boards"),
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("the Z axis can move 0.41 mm"), "{e}");
+}
+
+#[test]
+fn a_load_cell_on_the_z_motors_device_needs_no_relay() {
+    // One device drives Z and reads the cell: a local stop, 87.5 ms at 80
+    // per second, so 3 mm/s (0.26 mm) loads and 4 mm/s (0.35 mm) does not.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("config-lc-local");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("mini-lc.board.kdl"),
+        "format-version 1\nbased-on \"btt-skr-mini-e3-v3.0\"\n\
+         load-cell \"HX711\" chip=\"hx711\" sck=\"PB8\" dout=\"PB9\" dout-pull=\"down\" rate-sps=80\n",
+    )
+    .unwrap();
+    let base =
+        std::fs::read_to_string(root().join("configs/printers/ender3-skr-mini-test-fixture.kdl"))
+            .unwrap()
+            .replace("board=\"btt-skr-mini-e3-v3.0\"", "board=\"mini-lc\"");
+    let load = |speed: &str| {
+        let node = LOAD_CELL
+            .replace("toolhead:HX711", "main:HX711")
+            .replace("probe-speed 2", speed);
+        std::fs::write(dir.join("p.kdl"), format!("{base}\n{node}\n")).unwrap();
+        PrinterConfig::load(
+            dir.join("p.kdl"),
+            &LoadOptions {
+                board_dirs: vec![dir.clone(), root().join("configs/boards")],
+                ..Default::default()
+            },
+        )
+    };
+    load("probe-speed 3").unwrap();
+    let e = load("probe-speed 4").unwrap_err().to_string();
+    assert!(e.contains("the Z axis can move 0.35 mm"), "{e}");
+}
+
+#[test]
+fn load_cell_refusals_are_explained() {
+    let cases: Vec<(String, &str)> = vec![
+        (
+            LOAD_CELL.replace("toolhead:HX711", "main:HX711"),
+            "has no load-cell",
+        ),
+        (
+            LOAD_CELL.replace("toolhead:HX711", "toolhead:TH"),
+            "not a load-cell",
+        ),
+        (
+            LOAD_CELL.replace("    threshold 34000\n", ""),
+            "needs `threshold`",
+        ),
+        (
+            LOAD_CELL.replace("    direction \"either\"\n", ""),
+            "needs `direction`",
+        ),
+        (
+            LOAD_CELL.replace("limit 150000", "limit 30000"),
+            "must be above `threshold`",
+        ),
+        (
+            LOAD_CELL.replace("threshold 34000", "threshold 34000; count 17"),
+            "count",
+        ),
+        (
+            LOAD_CELL.replace("threshold 34000", "threshold 34000; gain \"b16\""),
+            "b16",
+        ),
+        (
+            format!(
+                "{LOAD_CELL}\n{}",
+                LOAD_CELL.replace("\"nozzle\"", "\"other\"")
+            ),
+            "one per device",
+        ),
+        (
+            LOAD_CELL.replace("tare-spread 2000", "tare-spread 34000"),
+            "`tare-spread` 34000 must be below `threshold` 34000",
+        ),
+    ];
+    for (i, (node, want)) in cases.iter().enumerate() {
+        let e = sv06_load_cell(&format!("lc-refuse-{i}"), 80, node)
+            .err()
+            .unwrap_or_else(|| panic!("{node} loads"))
+            .to_string();
+        assert!(e.contains(want), "{node}: {e}");
+    }
+    // A required child with a bad value gives its own error only, not a
+    // second one saying it is missing.
+    for bad in ["probe-speed 0", "probe-speed -1", "probe-speed #nan"] {
+        let e = sv06_load_cell(
+            "lc-refuse-bad",
+            80,
+            &LOAD_CELL.replace("probe-speed 2", bad),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("error"), "{bad}: {e}");
+        assert!(!e.contains("needs `probe-speed`"), "{bad}: {e}");
+    }
+    let e = sv06_load_cell(
+        "lc-refuse-thr",
+        80,
+        &LOAD_CELL.replace("threshold 34000", "threshold 16777216"),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(!e.contains("needs `threshold`"), "{e}");
+}

@@ -1075,6 +1075,53 @@ bed-mesh {
   Clear at or above `fade-end`, or home, before relative Z moves that must
   not see the step.
 
+### Load cell
+
+A load cell read by an HX711 on a device (`docs/load-cell.md`):
+
+```kdl
+load-cell "nozzle" from="toolhead:HX711" {
+    direction "either"      // positive, negative or either
+    threshold 34000         // counts from the tare
+    limit 150000            // counts either way
+    count 2                 // default 2
+    tare-samples 8          // default 8
+    tare-spread 2000        // counts
+    probe-speed 2           // mm/s
+    probe-accel 50          // mm/s^2, default 50
+    max-overtravel 0.3      // mm, default 0.3
+}
+```
+
+* `from` names the board's `load-cell`; at most one per device. Its rate is
+  the board's `rate-sps`. Declaring the node builds the reader into that
+  device's image (build option `load-cell`).
+* `gain`: `a128` (default), `a64` or `b32` (channel B).
+* `direction`: the sign of the reading minus the tare when the nozzle is
+  pressed. `either` triggers on both signs; use it until the sign has been
+  measured.
+* `threshold`, `limit`: the trigger force and the force limit, counts from
+  the tare (`limit` above `threshold`). `count`: filtered samples past the
+  threshold in a row (1 to 16).
+* `tare-samples`, `tare-spread`: how many samples at rest make the tare and
+  how far they may spread (below `threshold`).
+* `probe-speed`, `probe-accel`: the approach. The loader refuses a speed
+  at which the Z axis can move more than `max-overtravel` before it stops:
+  the longest time from an event at the nozzle to the stop (the trigger, a
+  frozen reading, a silent chip), with the chip's settling time of four
+  conversion periods as the sample delay if `sample-delay` is shorter,
+  and 50 ms more when the Z motors are on another device than the cell
+  (the stop then goes through the host). At 80 conversions per second
+  with `count` 2 that is 87.5 ms on the cell's device and 137.5 ms on
+  another, 0.26 mm and 0.41 mm at 3 mm/s; at 10 per second 700 ms and
+  750 ms, so a slow cell needs a slow approach.
+* `sample-delay`: the time from the force to a reading, s, by which
+  samples are back-dated. The default is half a conversion period, an
+  assumption until it is measured.
+
+The daemon does not configure the load cell yet, so the device reads
+nothing (PD_SCK stays low), and Z homing and probing do not use it.
+
 ### Accelerometer and resonance test
 
 For `resonance.check` and `resonance.measure`

@@ -45,6 +45,7 @@ pub(crate) enum Top {
     /// errors are reported).
     Plugin(Option<Box<crate::plugin::PluginConfig>>),
     Accelerometer(crate::accelerometer::RawAccelerometer),
+    LoadCell(crate::load_cell::RawLoadCell),
     ResonanceTest(crate::accelerometer::RawResonanceTest),
     StepperMirror(crate::stepper_mirror::RawStepperMirror),
     /// A named node a firmware build does not read: kept by name only, so the
@@ -94,11 +95,12 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "led",
     "neopixel",
     "accelerometer",
+    "load-cell",
     crate::macros::NODE,
     crate::plugin::NODE,
 ];
 
-pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, spi-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, accelerometer, resonance-test, stepper-mirror, gcode-macro, plugin";
+pub(crate) const TOP_TYPES: &str = "format-version, include, remove, machine, device, stepper, kinematics, axis, heater, temperature-sensor, fan, led, neopixel, extruder, i2c-bus, spi-bus, eddy-probe, probing, z-tilt, bed-mesh, gcode-offset, exclude-object, accelerometer, load-cell, resonance-test, stepper-mirror, gcode-macro, plugin";
 
 /// Top-level node types of the planned vocabulary that this format version
 /// does not have yet (reported as such rather than as typos).
@@ -134,7 +136,7 @@ const HOMING_CHILDREN: &str =
 
 /// What a parse keeps: the whole config, or only what a firmware build needs
 /// (`device`, the buses and their users' bus facts: `i2c-bus`, `spi-bus`,
-/// `eddy-probe`, `accelerometer`, a `stepper`'s motor and driver;
+/// `eddy-probe`, `accelerometer`, `load-cell`, a `stepper`'s motor and driver;
 /// `neopixel` and `stepper-mirror`; every other top-level node, and every other child of those,
 /// is skipped unread, so a placeholder elsewhere does not stop a build).
 /// The layering itself runs over the whole tree in both modes, so a merge
@@ -158,6 +160,7 @@ const FIRMWARE_TYPES: &[&str] = &[
     "eddy-probe",
     "neopixel",
     "accelerometer",
+    "load-cell",
     "stepper-mirror",
 ];
 
@@ -401,6 +404,12 @@ fn parse_top(ctx: &mut Ctx<'_>, node: &KdlNode, mode: Mode) -> Option<Item> {
             let name = name_arg(ctx, node)?;
             let a = crate::accelerometer::accelerometer(ctx, node, name.clone())?;
             ("accelerometer", Some(name), Top::Accelerometer(a))
+        }
+        "load-cell" => {
+            shape(ctx, node, 1, &["from"], true);
+            let name = name_arg(ctx, node)?;
+            let l = crate::load_cell::load_cell(ctx, node, name.clone())?;
+            ("load-cell", Some(name), Top::LoadCell(l))
         }
         "resonance-test" => {
             shape(ctx, node, 0, &[], true);

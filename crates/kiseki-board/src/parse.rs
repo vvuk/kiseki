@@ -52,6 +52,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
     "sd-card",
     "accelerometer",
     "rtd",
+    "load-cell",
     "header",
     "jumper",
     "shared",
@@ -60,7 +61,7 @@ pub(crate) const NAMED_TYPES: &[&str] = &[
 
 const TOP_TYPES: &str = "format-version, based-on, remove, board, mcu, link, uart-bus, spi-bus, \
      i2c-bus, stepper, heater, pwm-output, thermistor, input, output, led, neopixel, eeprom, sd-card, \
-     accelerometer, rtd, header, jumper, shared, eddy-probe";
+     accelerometer, rtd, load-cell, header, jumper, shared, eddy-probe";
 
 /// The board file's layering rules (`kiseki_kdl::merge_layer`): the named
 /// top-level types, and the repeated children of the vocabulary, keyed by
@@ -1281,6 +1282,51 @@ fn resource(ctx: &mut Ctx<'_>, node: &KdlNode, ty: &str) -> Option<ResourceKind>
                 pullup_ohm: pullup?,
                 series_ohm: series?,
                 jumpers,
+            })
+        }
+        "load-cell" => {
+            shape(
+                ctx,
+                node,
+                1,
+                &["chip", "sck", "dout", "dout-pull", "rate-sps"],
+                false,
+            );
+            let chip = req(ctx, node, "chip")
+                .and_then(|e| v_enum(ctx, e, &[("hx711", LoadCellChip::Hx711)]));
+            let sck = req_pin(ctx, node, "sck");
+            let dout = req_pin(ctx, node, "dout");
+            let dout_pull = match prop(node, "dout-pull") {
+                None => Some(Pull::None),
+                Some(e) => v_pull(ctx, e),
+            };
+            let rate_sps = req(ctx, node, "rate-sps").and_then(|e| {
+                let v = v_pos_u32(ctx, e)?;
+                if v == 10 || v == 80 {
+                    Some(v as u16)
+                } else {
+                    ctx.err_help(
+                        e.span().offset(),
+                        format!("rate-sps {v}: an HX711 converts at 10 or 80 per second"),
+                        Some("the RATE pin's level: low 10, high 80 (HX711 datasheet p. 2)"),
+                    );
+                    None
+                }
+            });
+            let (sck, dout) = (sck?, dout?);
+            if sck == dout {
+                ctx.err(
+                    node.span().offset(),
+                    "load-cell: `sck` and `dout` are the same pin",
+                );
+                return None;
+            }
+            ResourceKind::LoadCell(LoadCell {
+                chip: chip?,
+                sck,
+                dout,
+                dout_pull: dout_pull?,
+                rate_sps: rate_sps?,
             })
         }
         "input" => {

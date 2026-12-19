@@ -1002,6 +1002,10 @@ impl Board {
                         add(cs, format!("{n} cs"), ro);
                     }
                 }
+                ResourceKind::LoadCell(l) => {
+                    add(&l.sck, format!("{n} sck"), ro.clone());
+                    add(&l.dout, format!("{n} dout"), ro);
+                }
                 ResourceKind::Header(_) => {}
                 k => {
                     if let Some(p) = k.pin() {

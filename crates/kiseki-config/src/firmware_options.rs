@@ -268,6 +268,25 @@ pub fn derive(view: &FirmwareView, index: usize) -> Result<Derived, String> {
         );
     }
 
+    // Load cell: the image has the HX711 reader only with a `load-cell`
+    // node on the device. Every STM32 family builds it (two GPIOs); the
+    // RP2040 image has no reader.
+    if let Some(l) = view.load_cells.iter().find(|l| l.device == index) {
+        if rp {
+            return Err(format!(
+                "device `{}`: load-cell \"{}\" ({}) is on an RP2040 device: the RP2040 image has no load-cell reader",
+                d.name,
+                l.name,
+                at(&l.origin)
+            ));
+        }
+        out.set(
+            OptionKey::LoadCell,
+            l.resource.clone(),
+            format!("load-cell \"{}\" ({})", l.name, at(&l.origin)),
+        );
+    }
+
     // SPI bus: opened (clocked, configured, its pins taken) only by the
     // image of a device the config declares an `spi-bus` on (user decision
     // 2026-12-08), from the declaration alone, whether or not anything on
@@ -766,6 +785,7 @@ impl crate::PrinterConfig {
                 pin_refs: p.pin_refs.clone(),
                 origin: p.origin.clone(),
             }),
+            load_cells: self.load_cells.clone(),
             neopixels: self
                 .neopixels
                 .iter()

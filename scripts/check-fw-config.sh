@@ -275,6 +275,13 @@ expect_out 'accelerometer "ADXL345"' \
 expect_no_out 'accelerometer "' \
     cargo fw plan --board btt-ebb36-v1.2 --config-node 'spi-bus "accel" from="main:SPI2-BUS"'
 
+# The load-cell option: from the printer config's `load-cell` node only,
+# never from the board's resource alone.
+expect_out 'load-cell "HX711"' \
+    cargo fw plan --config configs/printers/sovol-sv06-ace.kdl --device toolhead
+expect_no_out 'load-cell "' \
+    cargo fw plan --board sovol-sv06-ace-toolhead
+
 # The LIS2DW12 accelerometer (ksk-bthe; build-check fixture board, no real
 # board): the chip from the board resource's kind.
 expect_out 'accelerometer "LIS2DW"' \

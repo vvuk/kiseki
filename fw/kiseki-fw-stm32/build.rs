@@ -1954,6 +1954,44 @@ fn main() {
             b.periph
         );
     }
+    // Load cell (`load-cell`: the board resource the printer config's
+    // `load-cell` node names): the HX711 reader task on its two pins
+    // (`load_cell.rs`). Without the option nothing of it is built.
+    println!("cargo::rustc-check-cfg=cfg(load_cell)");
+    if let Some(name) = opt(OptionKey::LoadCell) {
+        let Some(kiseki_board::model::ResourceKind::LoadCell(lc)) =
+            board.resource(&name).map(|r| &r.kind)
+        else {
+            fail(format!(
+                "`load-cell \"{name}\"`: board {} has no load-cell named `{name}`",
+                board.id
+            ))
+        };
+        for (what, pin) in [("sck", &lc.sck), ("dout", &lc.dout)] {
+            if kiseki_fw_support::tables::port_pin(pin.as_str()).is_none() {
+                fail(format!(
+                    "load-cell `{name}`: {what} {} is not a GPIO pin",
+                    pin.as_str()
+                ));
+            }
+        }
+        let pull = match lc.dout_pull {
+            kiseki_board::model::Pull::None => "None",
+            kiseki_board::model::Pull::Up => "Up",
+            kiseki_board::model::Pull::Down => "Down",
+        };
+        println!("cargo::rustc-cfg=load_cell");
+        let _ = writeln!(
+            rs,
+            "/// The load cell's name, PD_SCK and DOUT pins (log).
+pub const LOAD_CELL: (&str, &str, &str) = (\"{name}\", \"{sck}\", \"{dout}\");
+             /// Takes the load cell's PD_SCK (output, low) and DOUT (input) pins.
+macro_rules! load_cell_parts {{ ($p:ident) => {{ crate::load_cell::Pins::new($p.{sck}, $p.{dout}, embassy_stm32::gpio::Pull::{pull}) }}; }}
+pub(crate) use load_cell_parts;",
+            sck = lc.sck.as_str(),
+            dout = lc.dout.as_str(),
+        );
+    }
     // The status LED belongs to the firmware (never an exposed pin).
     println!("cargo::rustc-check-cfg=cfg(status_led)");
     if let Some((led_pin, led_active_low, _, led_steady)) = &led {

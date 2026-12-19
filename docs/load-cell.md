@@ -2,14 +2,18 @@
 
 The reference for probing by nozzle force through a load cell read by an
 HX711: chip facts, wire, device behaviour, the host's tare and contact
-fit, and the simulator. Built: the wire, the device side in fw-core (the
-`LoadCell` trigger condition), the host client and maths, and the
-simulator. No firmware image reads a load cell yet, and nothing in the
-printer config or in homing and probing uses one; the design for those is
-in [proposals/load-cell-proposal.md](proposals/load-cell-proposal.md).
+fit, the firmware reader, the configuration and the simulator. Built: the
+wire, the device side in fw-core (the `LoadCell` trigger condition), the
+STM32 reader (build option `load-cell`), the board-file and printer-config
+`load-cell` nodes with the check of the probe speed against the rate, the
+host client and maths, and the simulator. Homing and probing do not use a
+load cell yet; the design for that is in
+[proposals/load-cell-proposal.md](proposals/load-cell-proposal.md).
 
 Code: `kiseki-proto` (types), `kiseki-fw-core/src/load_cell.rs` and the
 `LoadCell` arms in `motion.rs` and `link.rs` (device),
+`fw/kiseki-fw-support/src/hx711.rs` and `fw/kiseki-fw-stm32/src/load_cell.rs`
+(reader), `kiseki-board` and `kiseki-config/src/load_cell.rs` (nodes),
 `kiseki-host/src/load_cell.rs` (timing, tare, contact fit),
 `kiseki-sim/src/load_cell.rs` (simulated chip); tests
 `kiseki-fw-core/src/tests_load_cell.rs`, `kiseki-host/tests/load_cell.rs`.
@@ -104,10 +108,13 @@ Keys and the general rules: [protocol.md](protocol.md) "Load cell".
   gain 32 or 64 a count is two or four times larger, and if the input
   noise is the same, six equal readings come about once in 10^6 to 10^9
   readings; a false `Stuck` stops a probing move, which is safe. Six
-  periods are 75 ms at 80 SPS. A failed reading restarts the filter.
+  periods are 75 ms at 80 SPS. A failed reading, from the reader or
+  classified here, restarts the filter; a value that stays frozen keeps
+  reporting `Stuck`.
 - **Filter**: the median of the last three raw readings. There is no
   filtered value until three readings have come since the last (re)start
-  (a configuration or a failed reading), so one spike never reaches the
+  (a configuration or a failed reading, saturated and stuck ones
+  included), so neither a spike nor a stale stuck value reaches the
   trigger, not even among the first readings; a step in force shows one
   sample later. The trigger sees only the filtered value; the stream
   carries the raw one.
@@ -140,22 +147,72 @@ Keys and the general rules: [protocol.md](protocol.md) "Load cell".
   instead (below).
 - **How far the nozzle travels before the stop.** Each way the device can
   stop takes a time; the travel is that time times the probe speed, plus
-  the motion tick and the stop's deceleration. With R the rate and
+  the motion tick and the stop's deceleration, plus the host relay when
+  the Z motors are on another device (below). With R the rate and
   `count` the trigger's:
 
   | case | time | 80 SPS, `count` 2 | 10 SPS, `count` 2 |
   |---|---|---|---|
   | the trigger, after the force reaches the threshold | (`count` + 1) / R plus the sample delay | 44 ms | 350 ms |
   | a frozen reading (`Stuck`) | 6 / R | 75 ms | 600 ms |
-  | no reading at all (stale) | `stale_ticks` | 60 ms | 410 ms |
+  | no reading at all (stale) | `stale_ticks` less the sample delay: 4 / R plus 10 ms | 60 ms | 410 ms |
   | no data-ready (`NoDataReady`) | 1 / R plus `ready_timeout_us` | 50 ms | 400 ms |
 
   (host timing from `config`, sample delay half a period). At 3 mm/s that
   is at most 0.23 mm at 80 SPS but 1.8 mm at 10 SPS: the probe speed must
   fall with the rate. `kiseki_host::load_cell::stop_delay_s` gives the
-  longest of these times.
+  longest of these times. When the cell's device does not drive the Z
+  motors (the SV06 ACE: cell on the toolhead, Z on the main board) the
+  stop reaches them through the host, which has no tighter bound than the
+  50 ms keepalive timeout ([triggered-stops.md](triggered-stops.md) "Stop
+  paths").
 - Batches go out from the eddy probe's flush slot of the housekeeping
   rotation.
+
+## Firmware
+
+The STM32 images read the cell when built with the `load-cell` option
+(`fw/README.md` "Load cell"): a thread-mode task polls DOUT every 0.5 ms,
+clocks a conversion out with each PD_SCK high phase about 3 to 5 µs on
+the F103 (well under the 50 µs maximum) and interrupts masked only while
+it is high, and hands the reading to fw-core
+with the tick of the poll that saw data-ready. A new configuration resets
+the chip (PD_SCK high 200 µs, then low); the four readings of the settling
+time after it, and four more after a gain other than A128 takes effect,
+are dropped. DOUT still low after the last pulse is `DoutStuckLow`, no
+data-ready for the ready timeout `NoDataReady`.
+
+## Configuration
+
+The board file's `load-cell` gives the pins, the pull on DOUT and the rate
+(the RATE pin is wired on the board); the printer config's `load-cell`
+gives the trigger, tare and approach settings
+([config.md](config.md) "Load cell",
+[board-definition.md](board-definition.md) "Load cell"). The loader
+refuses a probe speed whose travel before the Z motors stop exceeds
+`max-overtravel` (default 0.3 mm). The time it checks,
+`kiseki_config::load_cell::check_delay_s`, is the longest time of the
+table above for the board's rate and the config's `count`, with two
+worst cases taken in:
+
+- the sample delay is the larger of `sample-delay` and the chip's
+  settling time, four periods: a filter that takes four periods to settle
+  may answer the contact's ramp that late, and a measured delay is not
+  yet a bound. Samples are still back-dated by `sample-delay` alone;
+- 50 ms more when a Z motor is on another device than the cell (the
+  keepalive timeout, `kiseki_host::trigger::Keepalive`'s default).
+
+At 80 SPS and `count` 2 that is 87.5 ms on the cell's own device and
+137.5 ms relayed: 0.26 mm and 0.41 mm at 3 mm/s. Without these two terms
+`kiseki_config::load_cell::stop_delay_s` agrees with the host's
+`stop_delay_s`.
+
+The SV06 ACE toolhead's HX711 is on PD_SCK PB13 and DOUT PB15 with the
+MCU pull-down; the rate is taken as 80 SPS until measured. PB5, a third
+line of its front end, may be tied to the probe input PB6; it is in no
+resource or header of the board file, so nothing drives it. The Z motors
+are on the main board, so the printer config probes at 2 mm/s (at most
+0.28 mm relayed).
 
 ## Host
 
@@ -163,8 +220,10 @@ Keys and the general rules: [protocol.md](protocol.md) "Load cell".
 
 - `config(load_cell, gain, rate_sps, tick_rate_hz, sample_delay_s)`:
   `sample_offset_ticks` the sample delay; `ready_timeout_us` three
-  periods; `stale_ticks` four periods plus 10 ms. At 80 SPS: 37.5 ms and
-  60 ms.
+  periods; `stale_ticks` the sample delay plus four periods plus 10 ms.
+  The device measures a sample's age from its back-dated tick, so the
+  silence it tolerates after a read is four periods plus 10 ms whatever the
+  delay: at 80 SPS, 37.5 ms and 60 ms.
 - `assumed_sample_delay_s(rate_sps)`: half a conversion period (6.25 ms
   at 80 SPS). This is an assumption, not a chip fact (see "Chip facts
   used"); it stands until the delay is measured on the machine.
@@ -206,7 +265,9 @@ Only samples taken while the axis moved at speed count:
   it is read; one read after the stop began mixes the travel at speed
   with the stop and the rest after it, and its force does not belong to
   the position at its tick.
-- `fit_contact` itself keeps only the points that lie further along than
+- `fit_contact` starts the approach at the shallowest point before the
+  deepest one, so a retract or an earlier move at the start of the window
+  is skipped. From there it keeps only the points that lie further along than
   the previous kept one by more than a quarter of the median advance
   between samples. Samples at rest all sit at one position; counted as
   several pressed points, they would let a single pressed depth pass,

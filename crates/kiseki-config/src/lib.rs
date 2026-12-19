@@ -36,6 +36,7 @@ pub(crate) mod spi_bus;
 pub use i2c_bus::I2cBus as I2cBusConfig;
 pub use spi_bus::SpiBusConfig;
 pub mod kinematics;
+pub mod load_cell;
 pub mod lookup;
 pub mod macros;
 pub mod mesh;
@@ -1267,6 +1268,8 @@ pub struct PrinterConfig {
     pub exclude_object: exclude_object::ExcludeObjectConfig,
     /// Accelerometers (`accelerometer`; at most one per device).
     pub accelerometers: Vec<accelerometer::AccelerometerConfig>,
+    /// Load cells (`load-cell`; at most one per device).
+    pub load_cells: Vec<load_cell::LoadCellConfig>,
     /// Declared SPI buses (`spi-bus`; at most one per device: the board's
     /// driver SPI bus or its accelerometer's).
     pub spi_buses: Vec<SpiBusConfig>,
@@ -2317,6 +2320,8 @@ pub struct FirmwareView {
     pub neopixels: Vec<FirmwareNeopixel>,
     /// Accelerometers (each device's image reads the one it carries).
     pub accelerometers: Vec<accelerometer::AccelerometerConfig>,
+    /// Load cells (each device's image reads the one it carries).
+    pub load_cells: Vec<load_cell::LoadCellConfig>,
     /// The declared SPI buses (`spi-bus`): each opens its device's SPI
     /// bus (build option `spi-bus`).
     pub spi_buses: Vec<SpiBusConfig>,
@@ -2393,6 +2398,7 @@ fn build_firmware(
     let (mut raw_devices, mut raw_neopixels, mut raw_probes) = (Vec::new(), Vec::new(), Vec::new());
     let mut raw_buses = Vec::new();
     let mut raw_accels = Vec::new();
+    let mut raw_load_cells = Vec::new();
     let mut raw_spi = Vec::new();
     let mut raw_steppers = Vec::new();
     let mut raw_mirror = None;
@@ -2408,6 +2414,7 @@ fn build_firmware(
             Top::EddyProbe(p) => raw_probes.push(p),
             Top::I2cBus(b) => raw_buses.push(b),
             Top::Accelerometer(a) => raw_accels.push(a),
+            Top::LoadCell(l) => raw_load_cells.push(l),
             _ => {}
         }
     }
@@ -2476,6 +2483,17 @@ fn build_firmware(
     let spi_buses = spi_bus::resolve(&devices, &mut find, raw_spi, &mut e);
     let accelerometers =
         accelerometer::resolve_sensors(&devices, &mut find, &spi_buses, raw_accels, &mut e);
+    // The Z motors' devices, as far as the config names them (the full
+    // load checks the steppers themselves).
+    let z_devices: Vec<usize> = raw_roles
+        .iter()
+        .filter(|r| r.role == "z")
+        .flat_map(|r| r.steppers.iter())
+        .filter_map(|(n, _)| raw_steppers.iter().find(|s| &s.name == n))
+        .filter_map(|s| s.motor.as_ref())
+        .filter_map(|m| devices.iter().position(|d| d.name == m.device))
+        .collect();
+    let load_cells = load_cell::resolve(&devices, &mut find, &z_devices, raw_load_cells, &mut e);
     // A TMC5160 names its declared SPI bus, as in the full load: an image
     // is not built for a config the host refuses for it. The motor a
     // stepper uses and its socket's module are the image's (the driver
@@ -2614,6 +2632,7 @@ fn build_firmware(
             eddy_probe: eddy,
             neopixels,
             accelerometers,
+            load_cells,
             spi_buses,
             i2c_buses: buses,
             socket_modules,
@@ -3647,6 +3666,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
     let mut raw_gcode_offset = None;
     let mut raw_exclude_object = None;
     let mut raw_accels = Vec::new();
+    let mut raw_load_cells = Vec::new();
     let mut raw_resonance_test = None;
     let mut raw_mesh = None;
     let mut raw_macros = Vec::new();
@@ -3685,6 +3705,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
             Top::GcodeOffset(g) => raw_gcode_offset = Some(g),
             Top::ExcludeObject(g) => raw_exclude_object = Some(g),
             Top::Accelerometer(a) => raw_accels.push(a),
+            Top::LoadCell(l) => raw_load_cells.push(l),
             Top::ResonanceTest(r) => raw_resonance_test = Some(r),
             Top::BedMesh(m) => raw_mesh = Some(m),
             Top::Macro(m) => raw_macros.push(m),
@@ -4749,6 +4770,12 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         &mut e,
     );
     let i2c_buses = i2c_bus::resolve(&devices, &mut find, raw_i2c_buses, &mut e);
+    let z_devices: Vec<usize> = steppers
+        .iter()
+        .filter(|s| s.role == Role::Z)
+        .map(|s| s.motor.device)
+        .collect();
+    let load_cells = load_cell::resolve(&devices, &mut find, &z_devices, raw_load_cells, &mut e);
     let (accelerometers, resonance_test) = accelerometer::resolve(
         &devices,
         &mut find,
@@ -5053,6 +5080,7 @@ fn build(path: &Path, items: Vec<Item>, opts: &LoadOptions) -> Result<PrinterCon
         gcode_offset: raw_gcode_offset.unwrap_or_default(),
         exclude_object: raw_exclude_object.unwrap_or_default(),
         accelerometers,
+        load_cells,
         spi_buses,
         i2c_buses,
         resonance_test,

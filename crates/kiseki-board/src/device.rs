@@ -169,6 +169,10 @@ impl Board {
                         v.push((cs.clone(), PinOwner::Other, who));
                     }
                 }
+                ResourceKind::LoadCell(l) => {
+                    v.push((l.sck.clone(), PinOwner::Other, who.clone()));
+                    v.push((l.dout.clone(), PinOwner::Other, who));
+                }
                 ResourceKind::Header(_) => {}
                 k => {
                     if let Some(p) = k.pin() {

@@ -1,53 +1,26 @@
 # Load cell: firmware reader, configuration and probing
 
 Status: **design. The wire, the device trigger in fw-core, the host's
-timing, tare and contact fit, and the simulator are built
-([load-cell.md](../load-cell.md)); everything below is not.** Lific:
-K-918 (feature), K-1146 (this part). Every choice here is **PROPOSED**.
+timing, tare and contact fit, the simulator, the firmware reader and the
+board-file and printer-config nodes with the speed check are built
+([load-cell.md](../load-cell.md)); homing and probing, the sample delay
+calibration and the monitor are not.** Lific: K-918 (feature), K-1146
+(reader and configuration), the follow-up issue for the rest. Every
+choice below that is not built is **PROPOSED**.
 
 Read first: [load-cell.md](../load-cell.md) (chip facts, wire, device
 behaviour, the fit and the sample delay), [eddy-probe.md](../eddy-probe.md)
 (the probe integrated the same way), [triggered-stops.md](../triggered-stops.md).
 
-## Firmware reader
+## As built
 
-A thread-mode task per load cell, in images built with the load-cell
-option:
-
-- It reads the configuration and its generation
-  (`LinkCtx::load_cell_config`) and resets the chip whenever the
-  generation changes: PD_SCK high well over 60 µs (power-down), then low
-  (reset to channel A, gain 128), then the settling time before the first
-  reading is trusted.
-- It polls DOUT. On data-ready (DOUT low) it clocks out 24 bits, MSB
-  first, plus 1 to 3 more pulses for the gain of the next conversion
-  (`LoadCellGain::pulses`). Each high phase is about 1 µs with interrupts
-  masked only while PD_SCK is high (`critical_section`), so an interrupt
-  can never stretch a high phase towards the 60 µs power-down; low phases
-  are at least 1 µs with interrupts allowed.
-- After the last pulse DOUT must read high; if it does not, the reading
-  is `DoutStuckLow` (an open input with a pull-down reads "ready" and all
-  zeros).
-- With no data-ready for `ready_timeout_us`, it reports `NoDataReady`.
-- It passes every reading to `LinkCtx::load_cell_sample` with the read
-  tick and the generation it read under.
-
-## Configuration
-
-Board-file and printer-config nodes: the two pins, gain, rate (the RATE
-pin's level, which the board fixes), the direction of a press, the
-trigger threshold and `count`, the force limit, the number of tare
-samples and their allowed spread, the probe speed, and the sample delay
-once measured. The SV06 ACE toolhead's cell: PD_SCK PB13, DOUT PB15 with
-a pull-down.
-
-**Speed against rate.** Config validation refuses a probe speed whose
-travel before the device's stop exceeds an allowed over-travel:
-`speed x stop_delay_s(config, rate, tick_rate, count)` at most the
-allowed over-travel (a printer-config value with a default of a few
-tenths of a millimetre). At 80 SPS and 3 mm/s the longest case is
-0.23 mm; at 10 SPS the same speed travels 1.8 mm, so a 10 SPS cell needs
-a much slower approach.
+The firmware reader and the configuration nodes, with the speed check,
+are in [load-cell.md](../load-cell.md) "Firmware" and "Configuration".
+The printer config's `load-cell` already carries the approach settings
+(`probe-speed`, `probe-accel`, `tare-samples`, `tare-spread`,
+`sample-delay`) the steps below use. Still to build: the host configuring
+the cell at bring-up and a way to stream and summarise raw readings
+(hardware test 468), then the steps below.
 
 ## Homing and probing
 

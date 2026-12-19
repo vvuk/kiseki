@@ -79,7 +79,9 @@ pub fn config(
 ///   from the back-dated tick);
 /// - no data-ready: one period plus `ready_timeout_us`.
 ///
-/// The motion tick and the stop's own deceleration come on top.
+/// The motion tick and the stop's own deceleration come on top, and the
+/// host relay when the motors are on another device (the config's speed
+/// check, `kiseki_config::load_cell::check_delay_s`, adds it).
 pub fn stop_delay_s(c: &LoadCellConfig, rate_sps: f64, tick_rate_hz: f64, count: u8) -> f64 {
     let period = 1.0 / rate_sps.max(1.0);
     let tick = 1.0 / tick_rate_hz.max(1.0);

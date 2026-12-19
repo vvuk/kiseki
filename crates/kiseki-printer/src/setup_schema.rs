@@ -262,6 +262,8 @@ pub fn resources(b: &Board, path: &Path) -> api::BoardResources {
                 out.accelerometers.push(one(r, d.connector.as_ref()));
             }
             ResourceKind::Rtd(d) => out.rtds.push(one(r, d.connector.as_ref())),
+            // The setup schema offers no load cell yet: written by hand.
+            ResourceKind::LoadCell(_) => {}
             ResourceKind::Header(h) => out.headers.push(api::BoardHeader {
                 name: r.name.clone(),
                 label: h.label.clone(),

@@ -166,6 +166,38 @@ axis "z" {
     }
 }
 
+// The toolhead's HX711 load cell (board `load-cell "HX711"`): the toolhead
+// image reads it, the host configures it at bring-up and can stream its raw
+// readings. Z homing and probing still use the PB6 trigger line above; the
+// values below are for homing and probing through the load cell, which is not
+// built yet. Kiseki choices, all UNVERIFIED:
+// * direction: the sign of a press is not known (hardware test 468 step 3),
+//   so either sign triggers until it is measured;
+// * threshold and limit, in counts from the tare: the stock setup's threshold
+//   is about 34 000 counts. With the cell's stated 0.9 mV/V at 5 V over 10 kg
+//   and the chip's 2.4 nV per count at gain 128 (if the cell is excited from
+//   the chip's 5 V AVDD), a count is about 5 mg: 34 000 counts about 180 g,
+//   150 000 about 800 g (inferred, not measured);
+// * tare-spread: the chip's noise is 21 to 38 counts rms at gain 128; 2 000
+//   leaves room for a hot nozzle's drift (hardware test 468 step 4);
+// * probe-speed 2 mm/s at the assumed 80 conversions per second: the Z
+//   motors are on the main board, so the stop is relayed through the host;
+//   with the chip's settling time as the sample delay and the relay's 50 ms
+//   bound the stop can take 137.5 ms, at most 0.28 mm of travel
+//   (max-overtravel 0.3 mm). 3 mm/s would be 0.41 mm, and at 10 conversions
+//   per second the loader refuses even 2 mm/s.
+load-cell "nozzle" from="toolhead:HX711" {
+    direction "either"
+    threshold 34000
+    limit 150000
+    count 2
+    tare-samples 8
+    tare-spread 2000
+    probe-speed 2
+    probe-accel 50
+    max-overtravel 0.3
+}
+
 // Probing for Z tilt: the probe is the nozzle's load-cell trigger that homes
 // Z, so a descent is no faster than Z homing's 3 mm/s. Kiseki choices.
 probing {
@@ -286,7 +318,7 @@ gcode-macro "END_PRINT" {
 // Not expressible yet, or out of scope here:
 //   * the bed mesh and input shaper values (stock has both; out of scope);
 //   * the filament switch (main:FIL-DET): no runout handling;
-//   * fan tachometers; the HX711 readout (the probe uses only its trigger
-//     line); the toolhead's LIS2DW (bit-banged SPI, no firmware reader) and
+//   * fan tachometers; Z homing and probing through the load cell (the
+//     probe uses only its trigger line); the toolhead's LIS2DW (bit-banged SPI, no firmware reader) and
 //     the bed's LIS2DW on the host's SPI (K-906);
 //   * the stock 100 mm limit on one extrude-only move.

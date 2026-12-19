@@ -19,7 +19,8 @@
 //
 // The firmware builds for it (`cargo fw build --board sovol-sv06-ace-toolhead`, or the
 // printer config's `toolhead` device): USB link, the extruder's driver on its single wire,
-// heater, thermistor, the three fan outputs and the probe input. Nothing has run on the board yet.
+// heater, thermistor, the three fan outputs, the probe input and, when the printer config
+// declares one, the HX711 load cell. Nothing has run on the board yet.
 
 format-version 1
 
@@ -131,14 +132,18 @@ accelerometer "LIS2DW" kind="lis2dw12" spi-bus="ACCEL-SPI-BUS" cs="PB8"
 
 // ---------------------------------------------------------------- Load cell and probe
 
-// An HX711 load-cell front end: SCLK PB13, DOUT PB15, and a third line PB5 [STOCK]. Kiseki
-// has no HX711 reader; the pins are a header. Pin numbers are ours.
-header "HX711" {
-    label "load cell front end"
-    pin 1 "PB13" label="SCLK"
-    pin 2 "PB15" label="DOUT"
-    pin 3 "PB5"
-}
+// An HX711 load-cell ADC: PD_SCK on PB13, DOUT on PB15 with the MCU pull-down [STOCK], so a
+// missing chip holds DOUT low and reads as `DoutStuckLow`, not as data. The image reads it only
+// when the printer config declares a `load-cell` on it (the `load-cell` build option).
+// UNVERIFIED: the RATE pin's level (80 conversions per second assumed; hardware test 468 step 2
+// measures the interval).
+load-cell "HX711" chip="hx711" sck="PB13" dout="PB15" dout-pull="down" rate-sps=80
+
+// PB5 is a third line of the load-cell front end [STOCK: the stock firmware drives it as its
+// own trigger output, low = pressed]. It may be tied to PB6 (the probe input below) on the
+// board: UNVERIFIED (hardware test 468 step 1). Kiseki never drives it: it is in no resource
+// and no header, so no printer config can name it (a driven PB5 could hold PB6 at a false
+// level).
 
 // The probe trigger on PB6 [STOCK: read inverted, so low = triggered, without a pull]. The
 // stock setup reads it without a pull, so the line is driven both ways (by the load-cell

@@ -55,6 +55,8 @@ mod hal;
 mod i2c_bus;
 #[cfg(eddy_probe_bus)]
 mod ldc1612;
+#[cfg(load_cell)]
+mod load_cell;
 // The defmt logger over RTT, only with logging on (`cfg(log)`, build.rs;
 // off by default on boards of 128 KiB flash or less, fw/README.md
 // "Logging"). Off: no logger, no RTT control block; the panic and fault
@@ -790,6 +792,11 @@ async fn main(_spawner: Spawner) {
             eddy_probe_task,
             accel::run(board::accel_parts!(p), &sensor_dma),
         );
+
+        // Load-cell reading (load_cell.rs), when the build has one
+        // (`load-cell`).
+        #[cfg(load_cell)]
+        let eddy_probe_task = join(eddy_probe_task, load_cell::run(board::load_cell_parts!(p)));
 
         // Addressable LED chain: frame sequencing (neopixel.rs), with the
         // link work when the image has a chain.

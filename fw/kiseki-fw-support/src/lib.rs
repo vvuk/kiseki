@@ -127,6 +127,7 @@ pub mod entropy;
 pub mod f4_clock;
 pub mod fdcan_bridge;
 pub mod gs_usb;
+pub mod hx711;
 pub mod i2c;
 pub mod irq_cell;
 pub mod irq_prio;
