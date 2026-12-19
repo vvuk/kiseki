@@ -6,7 +6,7 @@
 // plotted quantity, aligned with `t`), events, and the stream sequencing
 // (hello, backlog, `backlog_end`, live; dedupe by `seq`).
 import { formatProblem } from '../telemetry/parse';
-import type { Event, Hello, MonitorStatus, Record, Snapshot } from '../telemetry/types';
+import type { Event, Hello, LoadCellMark, LoadCellRec, MonitorStatus, Record, Snapshot } from '../telemetry/types';
 import { lowerBound } from './decimate';
 
 export type Num = number | null;
@@ -18,6 +18,12 @@ export type Num = number | null;
 export const MAX_POINTS = 36000;
 /** Events kept. */
 export const MAX_EVENTS = 1000;
+/** Load-cell readings kept, all cells together (10 min of one cell at
+ *  80 a second); above it the oldest quarter is dropped (raw readings are
+ *  never thinned). */
+export const MAX_LC_POINTS = 48000;
+/** Load-cell marks (tares, triggers, ends) kept. */
+export const MAX_LC_MARKS = 1000;
 /** Averaging window for rates, s (the stream's 50 ms rates are bursty). */
 export const RATE_WINDOW_S = 1;
 
@@ -40,7 +46,21 @@ export const col = {
   motor: (d: number, m: number, k: string) => `d${d}.m${m}.${k}`,
   heater: (h: number, k: string) => `h${h}.${k}`,
   fan: (f: number) => `f${f}.duty`,
+  /** a load cell's raw counts, and its counts from the approach's tare */
+  lc: (c: string, k: 'raw' | 'force') => `lc.${c}.${k}`,
 };
+
+/** Columns on a time base of their own (the load-cell readings: 80 a
+ *  second, not one per snapshot). */
+export interface Series {
+  t: number[];
+  cols: Map<string, Num[]>;
+}
+
+/** A load-cell mark with its cell. */
+export interface CellMark extends LoadCellMark {
+  cell: string;
+}
 
 export type Phase = 'waiting' | 'backlog' | 'live';
 
@@ -74,6 +94,18 @@ export class Store {
   /** Bumped when the stream is cleared (a new hello). */
   epoch = 0;
   private rolling = new Map<string, { t: number; v: Num }[]>();
+  /** Load-cell readings, every cell on one time base. */
+  lc: Series = { t: [], cols: new Map() };
+  /** Tares, triggers and ends, oldest first. */
+  lcMarks: CellMark[] = [];
+  /** Load-cell readings lost (by the device, the host or the tap). */
+  lcLost = 0;
+  /** Load-cell marks lost (by the tap, with the readings they covered). */
+  lcMarksLost = 0;
+  /** Per cell: the newest record held (`t_s`, first tick), for repeats. */
+  private lcNewest = new Map<string, [number, number]>();
+  /** Per cell: its tares and ends, oldest first (`tare` null: an end). */
+  private lcTare = new Map<string, { t: number; tare: number | null }[]>();
 
   /** Apply one record. Returns true when the stream was reset. */
   apply(r: Record): boolean {
@@ -85,6 +117,9 @@ export class Store {
         return false;
       case 'event':
         this.addEvent(r);
+        return false;
+      case 'load_cell':
+        if (this.hello && !this.problem) this.addLoadCell(r);
         return false;
       case 'backlog_end':
         this.phase = 'live';
@@ -138,6 +173,12 @@ export class Store {
     this.events = [];
     this.last = null;
     this.dropped = 0;
+    this.lc = { t: [], cols: new Map() };
+    this.lcMarks = [];
+    this.lcLost = 0;
+    this.lcMarksLost = 0;
+    this.lcNewest = new Map();
+    this.lcTare = new Map();
     this.version++;
   }
 
@@ -162,6 +203,86 @@ export class Store {
     this.events.splice(i, 0, e);
     if (this.events.length > MAX_EVENTS) this.events.splice(0, this.events.length - MAX_EVENTS);
     this.version++;
+  }
+
+  /** Add one `load_cell` record: its readings as raw counts and as counts
+   *  from the tare in force at each: the newest tare at or before it,
+   *  until its approach's `end` (null outside an approach, so a
+   *  LOAD_CELL_READ shows only raw counts). A record no newer than the
+   *  newest held of its cell (a reconnect's backlog) is a repeat. */
+  addLoadCell(r: LoadCellRec): void {
+    const key: [number, number] = [r.t_s, r.ticks?.[0] ?? 0];
+    const held = this.lcNewest.get(r.name);
+    if (held && (key[0] < held[0] || (key[0] === held[0] && key[1] <= held[1]))) return;
+    this.lcNewest.set(r.name, key);
+    this.lcLost += num(r.dropped) ?? 0;
+    this.lcMarksLost += num(r.marks_dropped) ?? 0;
+    const marks = (r.marks ?? []).map((m) => ({ ...m, cell: r.name }));
+    this.lcMarks.push(...marks);
+    if (this.lcMarks.length > MAX_LC_MARKS) this.lcMarks.splice(0, this.lcMarks.length - MAX_LC_MARKS);
+    // Tares and ends before the readings: a record's marks may come before
+    // readings of a later record (and a tare in force before them all).
+    let ctl = this.lcTare.get(r.name);
+    if (!ctl) {
+      ctl = [];
+      this.lcTare.set(r.name, ctl);
+    }
+    for (const m of marks) {
+      if (typeof m.t_s !== 'number' || (m.kind !== 'tare' && m.kind !== 'end')) continue;
+      const tare = m.kind === 'tare' ? num(m.counts) : null;
+      const at = lowerBound(
+        ctl.map((c) => c.t),
+        m.t_s + 1e-12,
+      );
+      ctl.splice(at, 0, { t: m.t_s, tare });
+    }
+    if (ctl.length > MAX_LC_MARKS) ctl.splice(0, ctl.length - MAX_LC_MARKS);
+    const ctlT = ctl.map((c) => c.t);
+    const s = this.lc;
+    const raw = col.lc(r.name, 'raw');
+    const force = col.lc(r.name, 'force');
+    const column = (id: string) => {
+      let c = s.cols.get(id);
+      if (!c) {
+        c = new Array(s.t.length).fill(null);
+        s.cols.set(id, c);
+      }
+      return c;
+    };
+    column(raw);
+    column(force);
+    const times = r.sample_t_s ?? [];
+    times.forEach((t, i) => {
+      if (typeof t !== 'number' || !Number.isFinite(t)) return;
+      const k = lowerBound(ctlT, t + 1e-12) - 1;
+      const tare = k >= 0 ? ctl[k].tare : null;
+      const v = num(r.counts?.[i]);
+      // In time order: cells interleave, a reading is placed by its time.
+      const n = s.t.length;
+      const at = n && t < s.t[n - 1] ? lowerBound(s.t, t + 1e-12) : n;
+      s.t.splice(at, 0, t);
+      for (const [id, c] of s.cols) {
+        c.splice(at, 0, id === raw ? v : id === force ? (v == null || tare == null ? null : v - tare) : null);
+      }
+    });
+    if (s.t.length > MAX_LC_POINTS) {
+      const k = Math.floor(s.t.length / 4);
+      s.t.splice(0, k);
+      for (const c of s.cols.values()) c.splice(0, k);
+    }
+    this.version++;
+  }
+
+  /** The tare in force for load cell `cell` at `t`: the newest tare at or
+   *  before it, unless its approach ended since (null). */
+  lcTareAt(cell: string, t: number): number | null {
+    const ctl = this.lcTare.get(cell) ?? [];
+    const k =
+      lowerBound(
+        ctl.map((c) => c.t),
+        t + 1e-12,
+      ) - 1;
+    return k >= 0 ? ctl[k].tare : null;
   }
 
   /** Append one snapshot. A repeat (`seq` already held, as a reconnect's

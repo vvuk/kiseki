@@ -137,6 +137,7 @@ describe("the monitor panel types", () => {
       "monitor-motors",
       "monitor-motion",
       "monitor-thermal",
+      "monitor-loadcell",
       "monitor-links",
       "monitor-events",
       "monitor-hostcost",
@@ -209,6 +210,32 @@ describe("the monitor panel types", () => {
     r.src.link = "open";
     r.feed([{ ...fixture.hello, format: 99 }]);
     expect(r.gate()?.dataset.kind).toBe("format");
+  });
+
+  it("load cell: the newest reading, its tare and the approach's marks", async () => {
+    const r = await rig("monitor-loadcell");
+    r.src.link = "open";
+    r.feed([
+      fixture.monitor,
+      fixture.hello,
+      fixture.snap,
+      fixture.load_cell,
+      { ...fixture.snap, seq: 8, t_s: 2.0 },
+    ]);
+    expect(r.gate()).toBeNull();
+    const text = r.target.textContent ?? "";
+    expect(text).toContain("nozzle -1200");
+    expect(text).toContain("tare -1180");
+    expect(
+      r.target.querySelector('[data-testid="lc-marks"]')?.textContent,
+    ).toContain("tare -1180");
+  });
+
+  it("load cell: a printer without one says so", async () => {
+    const r = await rig("monitor-loadcell");
+    r.src.link = "open";
+    r.feed([fixture.monitor, { ...fixture.hello, load_cells: [] }, fixture.snap]);
+    expect(r.target.querySelector('[data-testid="lc-none"]')).not.toBeNull();
   });
 
   it("health strip: a tile per device queue, speed, heater and link", async () => {

@@ -35,6 +35,7 @@
   import { decimate, lowerBound } from './decimate';
   import { clock, dash as noValue, fmtNum } from './format';
   import type { MonitorView } from './view.svelte';
+  import type { Series } from './store';
 
   interface Props {
     view: MonitorView;
@@ -59,6 +60,8 @@
     yCap?: number;
     /** Shown over the plot when the window holds no value. */
     empty?: string;
+    /** Columns on a time base of their own (default: the snapshots'). */
+    source?: Series;
   }
   let {
     view,
@@ -74,6 +77,7 @@
     thresholdsInScale = true,
     yCap = Infinity,
     empty = 'No data in this window',
+    source,
   }: Props = $props();
 
   let host: HTMLDivElement;
@@ -95,7 +99,7 @@
   /** Legend values: hovered, or the newest non-null raw value. */
   const legend = $derived.by(() => {
     void view.tick;
-    const st = view.store;
+    const st = source ?? view.store;
     const t1 = view.range[1];
     return series.map((s, j) => {
       let v: number | null = null;
@@ -297,7 +301,7 @@
   }
 
   function data(): uPlot.AlignedData {
-    const st = view.store;
+    const st = source ?? view.store;
     const [t0, t1] = view.range;
     const i0 = Math.max(0, lowerBound(st.t, t0) - 1);
     const i1 = Math.min(st.t.length, lowerBound(st.t, t1) + 1);

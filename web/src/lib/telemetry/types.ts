@@ -44,6 +44,49 @@ export interface Hello {
   fans: string[];
   /** the heater each fan is linked to (null: unlinked) */
   fan_heaters: (string | null)[];
+  /** load cells (`load_cell` records name them); absent from an older stream */
+  load_cells?: LoadCellInfo[];
+}
+
+export interface LoadCellInfo {
+  name: string;
+  /** the device it is read on */
+  device: string;
+  rate_sps: number;
+  /** trigger threshold, counts from the tare */
+  threshold: number;
+  /** `positive`, `negative` or `either` */
+  direction: string;
+}
+
+export interface LoadCellMark {
+  t_s: number;
+  /** `tare` (at rest before an approach; applies until the approach's
+   *  `end`), `trigger` (the device's trigger) or `end` (the approach's
+   *  stream stopped) */
+  kind: string;
+  /** the tare, counts (`tare` only) */
+  counts: N;
+}
+
+/** Load-cell readings of one cell since its previous record (while it
+ *  streams: LOAD_CELL_READ, homing and probing approaches). */
+export interface LoadCellRec {
+  type: 'load_cell';
+  /** when the tap wrote it */
+  t_s: number;
+  name: string;
+  /** per reading: when it was converted, on the stream's time base */
+  sample_t_s: number[];
+  /** per reading: the device tick, unwrapped */
+  ticks: number[];
+  /** per reading: raw counts (null: a failed reading) */
+  counts: N[];
+  /** readings lost since the previous record */
+  dropped: number;
+  /** marks lost since the previous record (with the readings they covered) */
+  marks_dropped: number;
+  marks: LoadCellMark[];
 }
 
 export interface JobSnap {
@@ -189,4 +232,4 @@ export interface MonitorStatus {
   dropped: number;
 }
 
-export type Record = Hello | Snapshot | Event | BacklogEnd | MonitorStatus;
+export type Record = Hello | Snapshot | Event | LoadCellRec | BacklogEnd | MonitorStatus;

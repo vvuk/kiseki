@@ -7,10 +7,10 @@ import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import fixture from '../telemetry/fixture.json';
 import { parseLines, parseRecord, formatProblem } from '../telemetry/parse';
-import type { Hello, Record, Snapshot } from '../telemetry/types';
+import type { Hello, LoadCellRec, Record, Snapshot } from '../telemetry/types';
 import { bucketMin, decimate, lowerBound } from './decimate';
 import { backoff } from '../socket';
-import { MAX_POINTS, Store, col } from './store';
+import { MAX_LC_POINTS, MAX_POINTS, Store, col } from './store';
 
 const sample = gunzipSync(
   readFileSync(new URL('../../../../crates/kiseki-monitor/testdata/trident-sim-print.jsonl.gz', import.meta.url)),
@@ -26,7 +26,7 @@ describe('parsing', () => {
     expect(snaps.length).toBeGreaterThan(1000);
   });
   it('reads the Rust fixture', () => {
-    for (const k of ['hello', 'snap', 'event', 'backlog_end'] as const) {
+    for (const k of ['hello', 'snap', 'event', 'load_cell', 'backlog_end'] as const) {
       expect(parseRecord(JSON.stringify(fixture[k]))?.type).toBe(k);
     }
   });
@@ -201,5 +201,100 @@ describe('decimation', () => {
   it('backs off to 8 s', () => {
     expect(backoff(0)).toBe(500);
     expect(backoff(10)).toBe(8000);
+  });
+});
+
+describe('load-cell readings', () => {
+  const lc = (t: number, name: string, times: number[], counts: (number | null)[], tare?: [number, number]): LoadCellRec => ({
+    type: 'load_cell',
+    t_s: t,
+    name,
+    sample_t_s: times,
+    ticks: times.map((x) => Math.round(x * 1e6)),
+    counts,
+    dropped: 0,
+    marks_dropped: 0,
+    marks: tare ? [{ t_s: tare[0], kind: 'tare', counts: tare[1] }] : [],
+  });
+  const withCells = (): Store => {
+    const st = new Store();
+    st.apply({ ...hello, load_cells: [{ name: 'a', device: 'd', rate_sps: 80, threshold: 100, direction: 'either' }] });
+    return st;
+  };
+
+  it('keeps raw counts and counts from the tare on their own time base, without repeats', () => {
+    const st = withCells();
+    st.apply(lc(1.0, 'a', [0.9, 0.95], [1000, 1010]));
+    st.apply(lc(2.0, 'a', [1.9, 1.95], [1005, 1300], [1.85, 1000]));
+    // A reconnect's backlog sends them again.
+    st.apply(lc(1.0, 'a', [0.9, 0.95], [1000, 1010]));
+    expect(st.lc.t).toEqual([0.9, 0.95, 1.9, 1.95]);
+    expect(st.lc.cols.get(col.lc('a', 'raw'))).toEqual([1000, 1010, 1005, 1300]);
+    // No tare before the approach's: no force.
+    expect(st.lc.cols.get(col.lc('a', 'force'))).toEqual([null, null, 5, 300]);
+    expect(st.lcMarks.map((m) => [m.cell, m.kind, m.counts])).toEqual([['a', 'tare', 1000]]);
+    // The snapshot columns are untouched.
+    expect(st.t.length).toBe(0);
+  });
+
+  it('applies a tare only until its approach ends, so a later read shows raw counts only', () => {
+    const st = withCells();
+    st.apply({
+      ...lc(2.0, 'a', [1.9, 1.95], [1005, 1300], [1.85, 1000]),
+      marks: [
+        { t_s: 1.85, kind: 'tare', counts: 1000 },
+        { t_s: 1.92, kind: 'trigger', counts: null },
+        { t_s: 1.97, kind: 'end', counts: null },
+      ],
+    });
+    // A LOAD_CELL_READ minutes later: no tare applies.
+    st.apply(lc(300.0, 'a', [299.9], [5000]));
+    expect(st.lc.cols.get(col.lc('a', 'force'))).toEqual([5, 300, null]);
+    expect(st.lcTareAt('a', 1.95)).toBe(1000);
+    expect(st.lcTareAt('a', 299.9)).toBeNull();
+  });
+
+  it('takes the tare of each reading from every mark held, across records and with marks lost', () => {
+    const st = withCells();
+    // The tap's buffer overflowed during a mesh: the tare in force at the
+    // oldest reading kept comes first, then whole approaches; the
+    // readings of the second approach come in a later record (a split).
+    st.apply({
+      ...lc(10.0, 'a', [5.0, 5.1], [1100, 1150]),
+      marks_dropped: 7,
+      marks: [
+        { t_s: 4.9, kind: 'tare', counts: 1000 },
+        { t_s: 5.05, kind: 'trigger', counts: null },
+        { t_s: 5.2, kind: 'end', counts: null },
+        { t_s: 6.0, kind: 'tare', counts: 2000 },
+        { t_s: 6.2, kind: 'end', counts: null },
+      ],
+    });
+    st.apply(lc(10.0, 'a', [5.9, 6.1], [1990, 2040]));
+    expect(st.lc.cols.get(col.lc('a', 'force'))).toEqual([100, 150, null, 40]);
+    expect(st.lcMarksLost).toBe(7);
+  });
+
+  it('places two cells in time order and stays bounded', () => {
+    const st = withCells();
+    st.apply(lc(1.0, 'a', [0.9, 0.95], [1, 2]));
+    st.apply(lc(1.0, 'b', [0.92], [7]));
+    expect(st.lc.t).toEqual([0.9, 0.92, 0.95]);
+    expect(st.lc.cols.get(col.lc('a', 'raw'))).toEqual([1, null, 2]);
+    expect(st.lc.cols.get(col.lc('b', 'raw'))).toEqual([null, 7, null]);
+    for (let i = 0; i < MAX_LC_POINTS / 100 + 10; i++) {
+      const t0 = 2 + i;
+      st.apply(lc(t0, 'a', Array.from({ length: 100 }, (_, k) => t0 + k / 100), new Array(100).fill(3)));
+    }
+    expect(st.lc.t.length).toBeLessThanOrEqual(MAX_LC_POINTS);
+    for (const c of st.lc.cols.values()) expect(c.length).toBe(st.lc.t.length);
+  });
+
+  it('is cleared with the stream', () => {
+    const st = withCells();
+    st.apply(lc(1.0, 'a', [0.9], [1], [0.8, 0]));
+    st.apply({ ...hello, printer: 'other' });
+    expect(st.lc.t.length).toBe(0);
+    expect(st.lcMarks.length).toBe(0);
   });
 });

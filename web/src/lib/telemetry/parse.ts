@@ -20,6 +20,7 @@ export function parseRecord(line: string): Record | null {
     case 'hello':
     case 'snap':
     case 'event':
+    case 'load_cell':
     case 'backlog_end':
     case 'monitor':
       return v as Record;

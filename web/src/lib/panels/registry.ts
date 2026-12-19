@@ -363,6 +363,14 @@ export const PANELS: PanelDef[] = [
     "Temperatures and targets, heater duty, fans (telemetry)",
   ),
   mon(
+    "monitor-loadcell",
+    "Load cell",
+    () => import("../monitor/panels/LoadCellPanel.svelte"),
+    s(12, 3),
+    s(4, 3),
+    "Load-cell readings while a cell streams: raw counts, force from the tare",
+  ),
+  mon(
     "monitor-links",
     "Links and clocks",
     () => import("../monitor/panels/LinksPanel.svelte"),
@@ -468,6 +476,7 @@ export const PHONE: Record<string, NonNullable<PanelDef["phone"]>> = {
   "monitor-motors": { fill: 240 },
   "monitor-motion": { fill: 720 },
   "monitor-thermal": { fill: 560 },
+  "monitor-loadcell": { fill: 560 },
   "monitor-links": { fill: 640 },
   "monitor-events": { cap: 420 },
   "monitor-hostcost": { fill: 240 },

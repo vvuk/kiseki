@@ -283,7 +283,7 @@ describe('fit-mode rows', () => {
 
 describe('panel registry', () => {
   it('has the panels, each with a size, a group and its wants', () => {
-    const monitor = ['monitor-controls', 'monitor-events', 'monitor-health', 'monitor-hostcost', 'monitor-links', 'monitor-motion', 'monitor-motors', 'monitor-queue', 'monitor-segments', 'monitor-thermal', 'monitor-trace'];
+    const monitor = ['monitor-controls', 'monitor-events', 'monitor-health', 'monitor-hostcost', 'monitor-links', 'monitor-loadcell', 'monitor-motion', 'monitor-motors', 'monitor-queue', 'monitor-segments', 'monitor-thermal', 'monitor-trace'];
     expect(PANELS.map((p) => p.type).sort()).toEqual(['bedmesh', 'calibration', 'camera', 'console', 'events', 'fans', 'files', 'job', 'livetune', 'machine', 'macros', ...monitor, 'objects', 'shaper', 'temperatures', 'toolhead']);
     for (const p of PANELS) {
       expect(p.sizes.min.w).toBeLessThanOrEqual(p.sizes.basic.w);
