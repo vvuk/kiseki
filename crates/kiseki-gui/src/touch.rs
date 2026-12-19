@@ -1342,10 +1342,79 @@ mod tests {
         j.join().unwrap();
     }
 
+    /// The stop's connection up (the hello read), from the touch
+    /// thread's start.
+    const UP_BOUND: Duration = Duration::from_secs(2);
+    /// From the second tap's lift to the `estop` read by the daemon.
+    const STOP_BOUND: Duration = Duration::from_millis(500);
+
+    /// Real time: polls `done` every `every` until it holds, and returns
+    /// the time waited; panics naming `what`, the time waited and the
+    /// bound once `bound` has passed. Each poll sleeps at least `every`,
+    /// so the iteration cap (`bound / every` plus two) is never reached
+    /// before the deadline; it only bounds the loop if the clock stalls.
+    fn wait_for(
+        clock: &Clock,
+        what: &str,
+        bound: Duration,
+        every: Duration,
+        mut done: impl FnMut() -> bool,
+    ) -> Duration {
+        let start = clock.now();
+        let cap = bound.as_nanos() / every.as_nanos().max(1) + 2;
+        let mut polls = 0u128;
+        loop {
+            let waited = clock.now().saturating_duration_since(start);
+            if done() {
+                return waited;
+            }
+            assert!(
+                waited < bound && polls < cap,
+                "{what}: not within {waited:?} ({polls} polls), bound {bound:?}"
+            );
+            clock.sleep(every);
+            polls += 1;
+        }
+    }
+
+    /// A wait that runs out says which wait, how long and the bound.
+    #[test]
+    #[should_panic(expected = "the thing: not within")]
+    fn a_wait_past_its_bound_names_itself() {
+        wait_for(&Clock::real(), "the thing", ms(5), ms(1), || false);
+    }
+
+    /// The bound is named in the message too.
+    #[test]
+    #[should_panic(expected = "bound 5ms")]
+    fn a_wait_past_its_bound_names_the_bound() {
+        wait_for(&Clock::real(), "the thing", ms(5), ms(1), || false);
+    }
+
+    /// A wait returns once the condition holds, after the polls before.
+    #[test]
+    fn a_wait_returns_once_the_condition_holds() {
+        let mut polls = 0;
+        let waited = wait_for(
+            &Clock::real(),
+            "the thing",
+            Duration::from_secs(5),
+            ms(2),
+            || {
+                polls += 1;
+                polls == 3
+            },
+        );
+        assert_eq!(polls, 3);
+        assert!(waited >= ms(4), "waited {waited:?}");
+    }
+
     /// Latency on a real socket, real time: from the second tap's lift
     /// handed to the touch thread to the `estop` line read by a daemon
     /// on a Unix socket. Nothing takes the screens' inbox meanwhile (no
-    /// screens' loop runs at all). Bounded waits; one run.
+    /// screens' loop runs at all). Each wait has its own deadline
+    /// ([`wait_for`]); one run. Real time: in the serial step
+    /// (`.config/nextest.toml`).
     #[test]
     fn stop_latency_over_a_real_socket() {
         use std::io::{BufRead as _, Write as _};
@@ -1392,46 +1461,52 @@ mod tests {
         let j = clock
             .spawn("touch", move || run(&c, core, &t, &i, None))
             .unwrap();
-        // Up: the hello read (bounded).
-        let mut up = false;
-        for _ in 0..200 {
-            clock.sleep(ms(10));
-            if inbox
+        // Up: the hello read, within UP_BOUND of the touch thread's start.
+        let waited = wait_for(&clock, "the stop's connection up", UP_BOUND, ms(10), || {
+            inbox
                 .pending_msgs()
                 .iter()
                 .any(|m| matches!(m, UiMsg::Stop(StopUi::Line { up: true, .. })))
-            {
-                up = true;
-                break;
-            }
-        }
-        assert!(up, "the stop's connection did not come up");
+        });
+        eprintln!("connection up after {waited:?}");
         touches.input(ON);
         touches.input(ON_UP);
         clock.sleep(ms(100));
         touches.input(ON);
         let at = clock.now();
         touches.input(ON_UP);
-        let mut took = None;
-        for _ in 0..500 {
-            if let Some(t) = *got.lock().unwrap() {
-                took = Some(t.saturating_duration_since(at));
-                break;
-            }
-            clock.sleep(ms(1));
-        }
-        let took = took.expect("no estop within 0.5 s of polling");
+        // The estop read by the daemon, within STOP_BOUND of the lift.
+        wait_for(
+            &clock,
+            "the estop read by the daemon",
+            STOP_BOUND,
+            ms(1),
+            || got.lock().unwrap().is_some(),
+        );
+        let took = got
+            .lock()
+            .unwrap()
+            .map(|t| t.saturating_duration_since(at))
+            .unwrap_or(Duration::MAX);
         // Idle wake-ups of the touch thread with its connection up.
         clock.sleep(ms(3500));
         let s0 = steps.load(Ordering::Relaxed);
         clock.sleep(Duration::from_secs(2));
         let idle = steps.load(Ordering::Relaxed) - s0;
         eprintln!("stop latency: {took:?}; touch thread idle steps in 2 s: {idle}");
-        // Loose bounds: the figure is printed; the bound only catches a
+        // Loose bound: the figure is printed; the bound only catches a
         // stop that waits for something (a loaded machine stays far
-        // inside it).
-        assert!(took < Duration::from_secs(1), "{took:?}");
-        assert!(idle <= 3, "{idle}");
+        // inside it). 0.5 s and not 1 s: a stop that waits for the touch
+        // thread's once-a-second idle wake would pass a 1 s bound most
+        // of the time.
+        assert!(
+            took < STOP_BOUND,
+            "stop latency: the estop was read {took:?} after the lift, bound {STOP_BOUND:?}"
+        );
+        assert!(
+            idle <= 3,
+            "touch thread idle steps in 2 s with the connection up: {idle}, bound 3"
+        );
         touches.quit();
         j.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);

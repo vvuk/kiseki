@@ -309,7 +309,7 @@ things.
 Rows marked **serial step** are also left out of `cargo test-gate` and run
 only in `cargo test-realtime` (profile `realtime`, filter repeated in the
 `default` and `gate` filters: keep the three in step); a task touching
-their area runs `cargo test-realtime` (all of it, about 45 s) on its own,
+their area runs `cargo test-realtime` (all of it, about 50 s) on its own,
 outside the gate runner like the slow tests of a task's area.
 A test goes in the serial step when it asserts an absolute wall-clock
 bound and has a recorded failure under parallel load.
@@ -326,6 +326,7 @@ bound and has a recorded failure under parallel load.
 | **serial step:** `kiseki-machine` `realtime` (both tests; real time over ptys) | the serial link, clock sync, the relay hub and its threads, anything real-time in `kiseki-host` or `kiseki-link`, the machine's real-time threads |
 | **serial step:** `kiseki-host` `triggered_links`: `pty_to_pty_clean_trigger`, `pty_stalled_motor_link_does_not_delay_the_healthy_one` (relay latency bounds over ptys) | the same |
 | **serial step:** `kiseki-host` unit test `relay::tests::a_blocked_link_does_not_delay_the_stop_to_another` (a few ms latency bound) | the same |
+| **serial step:** `kiseki-gui` unit test `touch::tests::stop_latency_over_a_real_socket` (the touchscreen's emergency stop over a Unix socket, 0.5 s bound) | ks-gui's touch thread and stop line, the stop path it shares with ks-tui (`kiseki-tui::stop`, `kiseki-cli`'s socket transport) |
 | `kiseki-machine` `ztilt_eddy`: `noise_near_the_tolerance_never_reads_as_divergence`, `eddy_stream_stale_or_erroring_during_a_pass`, `no_path_after_a_correction_goes_below_the_homed_approach_floor` | Z tilt, probing at a point, the eddy probe readings |
 | `kiseki-gcode` `safety`: `motion_thread_panic_faults_and_turns_heaters_off`, `service_thread_panic_faults_and_turns_heaters_off`, `abort_during_m109_turns_heaters_off` | fault handling, panics in machine threads, halting, heater-off on abort (`kiseki-machine` supervision, the G-code heater waits) |
 | `kiseki-gcode` `job`: `range_wait_deadline_runs_through_pause_and_expires_while_paused` (30 virtual minutes) | `TEMPERATURE_WAIT` in a job: its deadline, pause and resume in the wait |
