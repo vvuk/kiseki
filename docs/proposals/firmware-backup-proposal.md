@@ -436,6 +436,39 @@ user's own `klipper.bin`; the same on bigfoot's EBB36 over CAN; a full
 round trip Klipper -> Kiseki -> Klipper on bigfoot with the Klipper host
 reconnecting; the SV06 ACE main board over its UART once S4 exists.
 
+### As built: S1
+
+`ks-fw backup` (`kiseki-flash` `backup.rs`, `client::read_window`; the
+CLI in `kiseki-fwbuild`) as designed above, with the user's amendment to
+decision 2 and these differences:
+
+- `--out` must end in `.bin`. An existing `NAME.bin`, `NAME.backup.kdl`
+  or partial file is overwritten after a question on a terminal, or with
+  `--yes`; with neither, the run is refused before the board is touched.
+- The record has `board` as a node of its own and `device "<name>"
+  config=...` only when a config names the device. `link "usb"` records
+  `usb-path` and `usb-id` (the running firmware's `VID:PID` from sysfs)
+  but no USB serial numbers: the `Env` does not read them yet, and S2's
+  USB identity check needs them.
+- A USB board that does not answer Identify is recorded as `ran "other"`:
+  its USB strings are not read, so `ran "klipper"` comes only from a CAN
+  node answering the query as another firmware.
+- A window that is not a whole number of Katapult's blocks is refused
+  after CONNECT (COMPLETE, nothing read) instead of read one block short.
+- Files are put in place without replacing one that appeared after the
+  check (`link`, not `rename`) unless the user agreed to overwrite; the
+  record goes first and the raw file last. A complete backup removes an
+  earlier partial pair; a partial pair leaves an earlier complete one.
+- The directory is checked for writability before the reset (a probe
+  file), not for free space.
+- The pair is written before COMPLETE; a lost COMPLETE reply is a notice,
+  and the come-back check decides. The partial pair is not trimmed.
+- The come-back check of a board found waiting (`unknown`): over USB as
+  `other`; over CAN its UUID answering as another firmware, else only a
+  notice (a node with its node id set does not answer the query, so a
+  Katapult still waiting cannot be seen that way); over a UART that
+  Katapult no longer answers CONNECT.
+
 ## Where older text disagrees
 
 - `docs/katapult-interface.md` "UART": "a device running something other

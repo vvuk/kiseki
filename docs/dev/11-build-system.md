@@ -618,6 +618,16 @@ query as another firmware's node, such as Klipper's, is first sent that
 firmware's reboot request. That path assumes that no Klipper host holds
 the board, and cannot verify it.
 
+`ks-fw backup` takes the same entries and confirmations through
+`kiseki_flash::backup()`, which first checks `--out` (`prepare`: existing
+files asked about, the directory probed) and then runs the same flow with
+`Request.backup` set. Inside the Katapult session `write_session` hands
+over to `backup::session` after CONNECT's checks: it reads the window with
+`client::read_window`, writes the pair (`store_pair`: temporary files,
+record first, raw file last, no file replaced unless the user agreed) and
+sends COMPLETE. Each method has its own come-back check for it.
+`flash()` refuses a request with `backup` set.
+
 The parts of Katapult's interface that the client relies on are
 recorded, with sources, in
 [`docs/katapult-interface.md`](../katapult-interface.md); the

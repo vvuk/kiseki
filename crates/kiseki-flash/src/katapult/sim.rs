@@ -87,6 +87,15 @@ pub struct SimKatapult {
     /// correct client keeps this at 0.
     pub reerased: u32,
     stall_owed: Duration,
+    /// Every REQUEST_BLOCK address received well formed, in order.
+    pub read_addrs: Vec<u32>,
+    /// A REQUEST_BLOCK outside `[app_start, app_start + flash.len())`
+    /// hangs the bootloader for good (assumption 11's failure: Katapult
+    /// reads any address, and an unmapped one faults into a handler that
+    /// loops); `false`: such a read gets the error reply.
+    pub hang_outside: bool,
+    /// The bootloader hangs: it reads nothing and answers nothing.
+    pub hung: bool,
 }
 
 impl SimKatapult {
@@ -122,6 +131,9 @@ impl SimKatapult {
             stalls: 0,
             reerased: 0,
             stall_owed: Duration::ZERO,
+            read_addrs: Vec::new(),
+            hang_outside: false,
+            hung: false,
         }
     }
 
@@ -281,6 +293,14 @@ impl SimKatapult {
                 let Some(addr) = proto::word(&f.payload, 0) else {
                     return Self::error();
                 };
+                self.read_addrs.push(addr);
+                let inside = addr
+                    .checked_sub(start)
+                    .is_some_and(|o| (o as usize) < self.flash.len());
+                if !inside && self.hang_outside {
+                    self.hung = true;
+                    return Vec::new();
+                }
                 let Some(o) = offset(addr) else {
                     return Self::error();
                 };
@@ -320,8 +340,8 @@ impl SimKatapult {
     /// Bytes from the host; the bytes it answers.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        if self.completed {
-            // Gone into the application.
+        if self.completed || self.hung {
+            // Gone into the application, or hanging in a fault handler.
             return out;
         }
         self.scanner.push(bytes);
@@ -338,7 +358,7 @@ impl SimKatapult {
                 Scan::Frame(f) => {
                     self.nack_armed = true;
                     out.extend(self.command(&f));
-                    if self.completed {
+                    if self.completed || self.hung {
                         break;
                     }
                 }

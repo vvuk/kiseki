@@ -47,6 +47,7 @@
 //! never asked to reboot. Traffic on node 128's ids during the first query
 //! refuses every `--katapult-uuid` run before the set-id.
 
+use crate::backup::{LinkRec, Origin, Ran};
 use crate::confirm;
 use crate::env::{DynCan, EnterError, Env, LinkSession, Session};
 use crate::flow::{Known, check_known, identity_claims, owned};
@@ -407,7 +408,8 @@ fn running(
     );
     env.line(&l);
     let other_schema = ident.schema_hash != SCHEMA_HASH;
-    // The image against the one the board runs (K-622).
+    // The image against the one the board runs (K-622); a backup writes
+    // no image.
     match crate::firmware_change(
         p.target.build_hash,
         "the image is for",
@@ -416,6 +418,7 @@ fn running(
         "the board runs",
         &p.request,
     ) {
+        _ if p.request.backup.is_some() => {}
         Ok(Some(n)) => env.notice(&n),
         Ok(None) => {}
         Err(why) => {
@@ -497,15 +500,24 @@ fn running(
     env.gap();
     match &node_is {
         NodeIs::Uuid(uuid) => env.notice(&format!(
-            "Resetting into Katapult (UUID {}) to write {} bytes",
+            "Resetting into Katapult (UUID {}) {}",
             uuid_hex(uuid),
-            img.len()
+            crate::backup::purpose(p, img)
         )),
         NodeIs::New { .. } => env.notice(&format!(
-            "Resetting into Katapult to write {} bytes; its node is the one new Katapult node on {iface}",
-            img.len()
+            "Resetting into Katapult {}; its node is the one new Katapult node on {iface}",
+            crate::backup::purpose(p, img)
         )),
     }
+    let ran = Ran::Kiseki {
+        device_id: answered_id.clone(),
+        build_hash: ident.build_hash,
+        image_id: ident.image_id,
+    };
+    let uid_hash = match &known {
+        Known::State(st) => st.uid_hash,
+        Known::Unknown(_) => None,
+    };
     confirm_reset(p, env, name, &reasons)?;
     if let NodeIs::New { .. } = &node_is {
         before_request(p, env, name, iface, &mut before, &mut qport)?;
@@ -561,7 +573,10 @@ fn running(
             }
         };
         drop(qport);
-        session_write(p, env, name, iface, &uuid, img)?;
+        session_write(p, env, name, iface, &uuid, img, &ran, uid_hash)?;
+        if p.request.backup.is_some() {
+            return come_back_backup(p, env, name, iface, &uuid, &ran);
+        }
         come_back(p, env, name, iface, Some(&answered_id))
     })();
     env.hold_interrupts(false);
@@ -998,6 +1013,7 @@ fn wait_for_node(
 
 /// Set node id 128 for `uuid`, confirm with GET_CANBUS_ID, then slice 2's
 /// session.
+#[allow(clippy::too_many_arguments)]
 fn session_write(
     p: &FlashPlan,
     env: &mut dyn Env,
@@ -1005,6 +1021,8 @@ fn session_write(
     iface: &str,
     uuid: &Uuid,
     img: &[u8],
+    ran: &Ran,
+    uid_hash: Option<u64>,
 ) -> Result<(), Failure> {
     let again = recover(iface, uuid);
     let (_, rx) = can::node_ids(NODE_ID);
@@ -1063,7 +1081,107 @@ fn session_write(
             ));
         }
     }
-    write_session(p, env, name, c, img, &at, &again)
+    let origin = Origin {
+        ran: ran.clone(),
+        link: LinkRec::Can {
+            interface: iface.to_string(),
+            katapult_uuid: uuid_hex(uuid),
+        },
+        uid_hash,
+    };
+    write_session(p, env, name, c, img, &at, &again, &origin)
+}
+
+/// The come-back check after a backup on CAN: a board that ran Kiseki
+/// comes back as it ran (its id, build hash and image id); one that ran
+/// another firmware answers the Katapult query as that firmware's node
+/// again; one found waiting (`unknown`) is looked for the same way, and
+/// not finding it is a notice only.
+fn come_back_backup(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    iface: &str,
+    uuid: &Uuid,
+    ran: &Ran,
+) -> Result<String, Failure> {
+    let r = match ran {
+        Ran::Kiseki {
+            device_id,
+            build_hash,
+            image_id,
+        } => {
+            let q = crate::backup::as_it_ran(p, device_id, *build_hash, *image_id);
+            come_back(&q, env, name, iface, None)
+        }
+        _ => come_back_other(
+            p,
+            env,
+            name,
+            iface,
+            uuid,
+            matches!(ran, Ran::Unknown { .. }),
+        ),
+    };
+    crate::backup::finish(p, name, r)
+}
+
+/// The Katapult query until `uuid` answers as another firmware's node, at
+/// most `timeouts.come_back`. `weak`: not seeing it is a notice, not a
+/// failure (what the board ran is not known).
+fn come_back_other(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    iface: &str,
+    uuid: &Uuid,
+    weak: bool,
+) -> Result<String, Failure> {
+    let hex = uuid_hex(uuid);
+    let clock = env.clock();
+    let end = clock.now() + p.timeouts.come_back;
+    let mut last = String::from("no answer");
+    loop {
+        match env
+            .can_port(iface, &[(can::ADMIN_REPLY_ID, 0x7ff)])
+            .and_then(|mut q| can::query(&mut q, &clock, crate::katapult::assumed::CAN_QUERY_WAIT))
+        {
+            Ok(r) if r.others.contains(uuid) => {
+                return Ok(format!(
+                    "{hex} answers on {iface} as another firmware's node again; what it runs is not checked further"
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => last = format!("the query failed: {e}"),
+        }
+        if clock.now() >= end || env.interrupted() {
+            break;
+        }
+        clock.sleep(p.timeouts.poll);
+    }
+    let secs = p.timeouts.come_back.as_secs();
+    if weak {
+        env.notice(&format!(
+            "{hex} did not answer the Katapult query as another firmware within {secs} s ({last}): what {name} runs now \
+             (Kiseki, another firmware held by its host, or Katapult still) is not checked"
+        ));
+        return Ok("Its firmware should start (not checked)".into());
+    }
+    let (heading, nodes) = waiting(env, iface);
+    Err(Failure::failed(
+        Message::error(format!(
+            "{hex} did not answer on {iface} as another firmware {} ({last})",
+            if env.interrupted() {
+                "before the wait was interrupted".to_string()
+            } else {
+                format!("within {secs} s")
+            }
+        ))
+        .detail(format!(
+            "nothing was written to {name}; it may wait in Katapult (power-cycle it to start its firmware), or a host of its own holds it again"
+        ))
+        .list(heading, nodes),
+    ))
 }
 
 /// The id of the first frame on one of `ids` that `port` receives within
@@ -1153,7 +1271,7 @@ fn already_in(
         return from_other_firmware(p, env, name, iface, uuid, img);
     }
     env.gap();
-    env.notice("Writing image directly");
+    env.notice(crate::backup::directly(p));
     confirm::ask(
         env,
         p.request.yes,
@@ -1175,7 +1293,10 @@ fn already_in(
                 env.notice(&format!("Katapult UUID {hex}: setting node id"));
             }
         }
-        session_write(p, env, name, iface, &uuid, img).map_err(|mut f| {
+        let ran = Ran::Unknown {
+            evidence: "already waiting in Katapult".into(),
+        };
+        session_write(p, env, name, iface, &uuid, img, &ran, None).map_err(|mut f| {
             if f.message.to_string().contains("does not answer GET_CANBUS_ID") {
                 let (heading, nodes) = waiting(env, iface);
                 f = Failure::refused_written(
@@ -1193,6 +1314,9 @@ fn already_in(
             }
             f
         })?;
+        if p.request.backup.is_some() {
+            return come_back_backup(p, env, name, iface, &uuid, &ran);
+        }
         come_back(p, env, name, iface, None)
     })();
     env.hold_interrupts(false);
@@ -1220,9 +1344,10 @@ fn from_other_firmware(
     let naming = format!("--katapult-uuid {hex}");
     env.gap();
     env.notice(&format!(
-        "UUID {hex} answers on {iface} as another firmware (Klipper): it is asked to reboot into Katapult, then written. \
+        "UUID {hex} answers on {iface} as another firmware (Klipper): it is asked to reboot into Katapult, then {}. \
          Make sure no Klipper host runs for this board: rebooting it ends what it is doing (that such a board does not \
-         answer the query is assumed, not verified)"
+         answer the query is assumed, not verified)",
+        if p.request.backup.is_some() { "read" } else { "written" }
     ));
     let req = &p.request;
     if !env.interactive() && !(req.yes && req.accept_unknown_state) {
@@ -1302,7 +1427,13 @@ fn from_other_firmware(
             ));
         }
         drop(q);
-        session_write(p, env, name, iface, &uuid, img)?;
+        let ran = Ran::Klipper {
+            evidence: "can query reply: another firmware".into(),
+        };
+        session_write(p, env, name, iface, &uuid, img, &ran, None)?;
+        if p.request.backup.is_some() {
+            return come_back_backup(p, env, name, iface, &uuid, &ran);
+        }
         come_back(p, env, name, iface, None)
     })();
     env.hold_interrupts(false);

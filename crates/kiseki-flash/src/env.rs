@@ -191,6 +191,8 @@ pub enum Phase {
     Writing,
     /// Reading the image back and comparing.
     Verifying,
+    /// Reading the application area for a backup.
+    Reading,
 }
 
 impl Phase {
@@ -199,6 +201,7 @@ impl Phase {
         match self {
             Phase::Writing => "writing",
             Phase::Verifying => "verifying",
+            Phase::Reading => "reading",
         }
     }
 }

@@ -1,0 +1,1427 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The firmware backup (`ks-fw backup`): a board's application area read
+//! through Katapult into a pair of files, `NAME.bin` (the raw bytes from
+//! the application start, trimmed of trailing all-0xFF blocks) and
+//! `NAME.backup.kdl` (what was read, from which board, how it ran).
+//!
+//! The board is selected and entered into Katapult by the flash paths
+//! (`flow.rs`, `katflow.rs`, `canflow.rs`, `uartflow.rs`) with
+//! [`crate::Request::backup`] set: after CONNECT and its checks, the session
+//! reads every block of `[application start, Mcu::window_end_kib)` with
+//! REQUEST_BLOCK ([`client::read_window`]), writes the pair, sends COMPLETE,
+//! and the come-back check sees the board run what it ran. Nothing is ever
+//! written to the board. Design: `docs/proposals/firmware-backup-proposal.md`.
+
+use crate::env::Env;
+use crate::katapult::assumed::{Assumption, MCU_FAMILY_CHARS};
+use crate::katapult::client::{self, Client, KError, Port, ReadStop};
+use crate::katapult::proto::ConnectInfo;
+use crate::{ExitKind, Failure, FlashPlan, Method, NOTHING_WRITTEN};
+use kiseki_kdl::kdl::KdlNode;
+use kiseki_term::Message;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+/// What `ks-fw backup` was asked for (the board selection is the flash
+/// request's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupSpec {
+    /// `--out NAME.bin`: the raw file; the record goes beside it as
+    /// `NAME.backup.kdl`.
+    pub out: PathBuf,
+    /// When the backup was taken (UTC, `YYYY-MM-DDTHH:MM:SSZ`), for the
+    /// record.
+    pub taken: String,
+    /// The tool that took it (`ks-fw <version>`), for the record.
+    pub tool: String,
+    /// The printer config's file name, when one named the device.
+    pub config: Option<String>,
+    /// Set by the check before the board is touched when files were there
+    /// and the user agreed to replace them (`--yes` or a terminal's yes):
+    /// only then may the read's files take the place of a file; otherwise
+    /// a file that appeared meanwhile is kept.
+    pub overwrite_approved: std::cell::Cell<bool>,
+}
+
+/// The suffix of the record beside `NAME.bin`.
+pub const RECORD_SUFFIX: &str = ".backup.kdl";
+
+/// The files of one backup: the pair, and the pair a read that ended early
+/// writes instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Files {
+    /// `NAME.bin`.
+    pub bin: PathBuf,
+    /// `NAME.backup.kdl`.
+    pub record: PathBuf,
+    /// `NAME.partial.bin`.
+    pub partial_bin: PathBuf,
+    /// `NAME.partial.backup.kdl`.
+    pub partial_record: PathBuf,
+}
+
+impl Files {
+    /// The files for `--out` (`NAME.bin`); refused unless it ends in `.bin`
+    /// with a name before it.
+    pub fn of(out: &Path) -> Result<Files, String> {
+        let file = out.file_name().and_then(|f| f.to_str()).unwrap_or("");
+        let Some(stem) = file.strip_suffix(".bin").filter(|s| !s.is_empty()) else {
+            return Err(format!(
+                "--out {}: the backup's raw file must be named NAME.bin (it is written as NAME.bin and NAME{RECORD_SUFFIX})",
+                out.display()
+            ));
+        };
+        let at = |name: String| out.with_file_name(name);
+        Ok(Files {
+            bin: out.to_path_buf(),
+            record: at(format!("{stem}{RECORD_SUFFIX}")),
+            partial_bin: at(format!("{stem}.partial.bin")),
+            partial_record: at(format!("{stem}.partial{RECORD_SUFFIX}")),
+        })
+    }
+
+    fn all(&self) -> [&Path; 4] {
+        [
+            &self.bin,
+            &self.record,
+            &self.partial_bin,
+            &self.partial_record,
+        ]
+    }
+}
+
+/// How the board answered before it was entered into Katapult (the
+/// record's `ran`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ran {
+    /// A Kiseki image: its id, build hash and image id.
+    Kiseki {
+        /// The device id it answered with.
+        device_id: String,
+        /// Its build hash.
+        build_hash: u64,
+        /// Its image id (`none` for an image without one).
+        image_id: kiseki_proto::ImageId,
+    },
+    /// Klipper, on evidence (a CAN node answering the Katapult query as
+    /// another firmware).
+    Klipper {
+        /// What showed it.
+        evidence: String,
+    },
+    /// Not Kiseki, and nothing says what.
+    Other {
+        /// What showed it.
+        evidence: String,
+    },
+    /// Not known: the board already waited in Katapult.
+    Unknown {
+        /// Why it is not known.
+        evidence: String,
+    },
+}
+
+impl Ran {
+    fn word(&self) -> &'static str {
+        match self {
+            Ran::Kiseki { .. } => "kiseki",
+            Ran::Klipper { .. } => "klipper",
+            Ran::Other { .. } => "other",
+            Ran::Unknown { .. } => "unknown",
+        }
+    }
+}
+
+/// The link the board was read over (the record's `link`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkRec {
+    /// USB: the board's USB port path and, when sysfs showed it, the
+    /// `VID:PID` of the device it was before the entry.
+    Usb {
+        /// USB port path (`1-1.3`), when known.
+        usb_path: Option<String>,
+        /// `VID:PID` of the running firmware's device, when known.
+        usb_id: Option<String>,
+    },
+    /// CAN: the interface and Katapult's UUID (wire order, hex).
+    Can {
+        /// Interface.
+        interface: String,
+        /// Katapult's CAN UUID, 12 hex digits.
+        katapult_uuid: String,
+    },
+    /// A UART: the port and Katapult's rate.
+    Uart {
+        /// The serial port.
+        path: String,
+        /// Katapult's baud rate.
+        baud: u32,
+    },
+}
+
+/// What the entry path knew of the board when it reached Katapult.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Origin {
+    pub(crate) ran: Ran,
+    pub(crate) link: LinkRec,
+    /// The chip id's hash (`kiseki/describe` `uid_hash`), when the board ran
+    /// Kiseki and reported it.
+    pub(crate) uid_hash: Option<u64>,
+}
+
+/// The record `NAME.backup.kdl` holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupRecord {
+    /// When it was taken (UTC).
+    pub taken: String,
+    /// The tool that took it.
+    pub tool: String,
+    /// The config's device name, when one named it.
+    pub device: Option<String>,
+    /// The config file's name, when one named the device.
+    pub config: Option<String>,
+    /// The board id (board file stem).
+    pub board: String,
+    /// The board file's chip.
+    pub chip: String,
+    /// The chip's family (`stm32g0b1`), the part Katapult's MCU string must
+    /// name.
+    pub family: String,
+    /// What CONNECT reported.
+    pub katapult: ConnectInfo,
+    /// The link.
+    pub link: LinkRec,
+    /// The chip id's hash, when the board ran Kiseki and reported it.
+    pub uid_hash: Option<u64>,
+    /// What ran.
+    pub ran: Ran,
+    /// The bytes: their length (a whole number of blocks, at least one
+    /// block for a complete read), sha256 (lower-case hex) and the window's
+    /// end (absolute, exclusive).
+    pub length: u64,
+    /// sha256 of the `.bin` file, lower-case hex.
+    pub sha256: String,
+    /// The end of the window read (absolute, exclusive).
+    pub window_end: u32,
+    /// A read that ended early: the address of the first block not read,
+    /// and why. A pair with it is a partial one, written under
+    /// `NAME.partial.*`; restore refuses it.
+    pub stopped: Option<(u32, String)>,
+}
+
+/// The chip family as the record names it: the start of the chip name that
+/// Katapult's MCU string must contain (`katflow::mcu_matches`).
+pub fn family_of(chip: &str) -> String {
+    chip.to_ascii_lowercase()
+        .chars()
+        .take(MCU_FAMILY_CHARS)
+        .collect()
+}
+
+/// `data` without its trailing all-0xFF blocks of `block` bytes; at least
+/// one block is kept (and nothing of an empty `data`).
+pub fn trimmed(data: &[u8], block: usize) -> &[u8] {
+    if block == 0 {
+        return data;
+    }
+    let mut n = data.len() / block;
+    while n > 1 && data[(n - 1) * block..n * block].iter().all(|&b| b == 0xFF) {
+        n -= 1;
+    }
+    &data[..n * block]
+}
+
+/// sha256 of `data`, lower-case hex.
+pub fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A KDL string literal.
+fn q(s: &str) -> String {
+    kiseki_kdl::edit::quote(s)
+}
+
+impl BackupRecord {
+    /// The record as KDL text (read back by [`BackupRecord::parse`]).
+    pub fn to_kdl(&self) -> String {
+        let mut s = String::from("firmware-backup version=1 {\n");
+        let mut line = |l: String| {
+            s.push_str("    ");
+            s.push_str(&l);
+            s.push('\n');
+        };
+        line(format!("taken {} tool={}", q(&self.taken), q(&self.tool)));
+        line(format!("board {}", q(&self.board)));
+        if let Some(d) = &self.device {
+            line(format!(
+                "device {}{}",
+                q(d),
+                self.config
+                    .as_ref()
+                    .map(|c| format!(" config={}", q(c)))
+                    .unwrap_or_default()
+            ));
+        }
+        line(format!("chip {} family={}", q(&self.chip), q(&self.family)));
+        let k = &self.katapult;
+        line(format!(
+            "katapult mcu={} version={} protocol={:#010x} app-start={:#010x} block-size={}",
+            q(&k.mcu),
+            q(&k.version),
+            k.protocol,
+            k.app_start,
+            k.block_size
+        ));
+        line(match &self.link {
+            LinkRec::Usb { usb_path, usb_id } => format!(
+                "link \"usb\"{}{}",
+                usb_path
+                    .as_ref()
+                    .map(|p| format!(" usb-path={}", q(p)))
+                    .unwrap_or_default(),
+                usb_id
+                    .as_ref()
+                    .map(|i| format!(" usb-id={}", q(i)))
+                    .unwrap_or_default()
+            ),
+            LinkRec::Can {
+                interface,
+                katapult_uuid,
+            } => format!(
+                "link \"can\" interface={} katapult-uuid={}",
+                q(interface),
+                q(katapult_uuid)
+            ),
+            LinkRec::Uart { path, baud } => {
+                format!("link \"uart\" path={} baud={baud}", q(path))
+            }
+        });
+        if let Some(h) = self.uid_hash {
+            line(format!("uid-hash {h:#018x}"));
+        }
+        line(match &self.ran {
+            Ran::Kiseki {
+                device_id,
+                build_hash,
+                image_id,
+            } => format!(
+                "ran \"kiseki\" device-id={} build-hash={build_hash:#018x} image-id={}",
+                q(device_id),
+                q(&image_id.to_string())
+            ),
+            Ran::Klipper { evidence } | Ran::Other { evidence } | Ran::Unknown { evidence } => {
+                format!("ran {} evidence={}", q(self.ran.word()), q(evidence))
+            }
+        });
+        line(format!(
+            "data length={} sha256={} window-end={:#010x}{}",
+            self.length,
+            q(&self.sha256),
+            self.window_end,
+            self.stopped
+                .as_ref()
+                .map(|(a, r)| format!(" stopped-at={a:#010x} reason={}", q(r)))
+                .unwrap_or_default()
+        ));
+        s.push_str("}\n");
+        s
+    }
+
+    /// Read a record strictly: an unknown node or property, a missing one,
+    /// or a value of the wrong kind is an error (every one found, with its
+    /// line and column in `file`).
+    pub fn parse(file: &Path, text: &str) -> Result<BackupRecord, kiseki_kdl::Error> {
+        use kiseki_kdl as k;
+        let mut ctx = k::Ctx::new(file, text);
+        let doc = k::parse_document(&mut ctx);
+        let r = doc.and_then(|d| match d.nodes() {
+            [n] if n.name().value() == "firmware-backup" => read_root(&mut ctx, n),
+            _ => {
+                ctx.err(
+                    0,
+                    "a backup record holds exactly one node, `firmware-backup`",
+                );
+                None
+            }
+        });
+        match r {
+            Some(r) if ctx.errors.is_empty() => Ok(r),
+            _ => Err(kiseki_kdl::Error(ctx.errors)),
+        }
+    }
+}
+
+const ROOT_CHILDREN: &str = "taken, board, device, chip, katapult, link, uid-hash, ran, data";
+
+fn read_root(ctx: &mut kiseki_kdl::Ctx<'_>, root: &KdlNode) -> Option<BackupRecord> {
+    use kiseki_kdl as k;
+    k::shape(ctx, root, 0, &["version"], true);
+    let v = k::req(ctx, root, "version").and_then(|e| k::v_int::<u32>(ctx, e));
+    if let Some(v) = v
+        && v != 1
+    {
+        ctx.err(
+            root.span().offset(),
+            format!("backup record version {v}: this tool reads version 1"),
+        );
+    }
+    let mut seen = Vec::new();
+    let mut taken = None;
+    let mut board = None;
+    let mut device = None;
+    let mut chip = None;
+    let mut katapult = None;
+    let mut link = None;
+    let mut uid_hash = None;
+    let mut ran = None;
+    let mut data = None;
+    for c in k::children(root) {
+        if !k::once(ctx, &mut seen, c) {
+            continue;
+        }
+        match c.name().value() {
+            "taken" => {
+                k::shape(ctx, c, 1, &["tool"], false);
+                taken = Some((
+                    k::str_arg(ctx, c, 0, "the time")?,
+                    k::req_str(ctx, c, "tool")?,
+                ));
+            }
+            "board" => board = k::child_str(ctx, c),
+            "device" => {
+                k::shape(ctx, c, 1, &["config"], false);
+                device = Some((
+                    k::str_arg(ctx, c, 0, "the name")?,
+                    k::opt_str(ctx, c, "config")?,
+                ));
+            }
+            "chip" => {
+                k::shape(ctx, c, 1, &["family"], false);
+                chip = Some((
+                    k::str_arg(ctx, c, 0, "the chip")?,
+                    k::req_str(ctx, c, "family")?,
+                ));
+            }
+            "katapult" => {
+                k::shape(
+                    ctx,
+                    c,
+                    0,
+                    &["mcu", "version", "protocol", "app-start", "block-size"],
+                    false,
+                );
+                let mut int = |key: &str| k::req(ctx, c, key).and_then(|e| k::v_int::<u32>(ctx, e));
+                let (protocol, app_start, block_size) =
+                    (int("protocol"), int("app-start"), int("block-size"));
+                katapult = Some(ConnectInfo {
+                    protocol: protocol?,
+                    app_start: app_start?,
+                    block_size: block_size?,
+                    mcu: k::req_str(ctx, c, "mcu")?,
+                    version: k::req_str(ctx, c, "version")?,
+                });
+            }
+            "link" => link = read_link(ctx, c),
+            "uid-hash" => {
+                k::shape(ctx, c, 1, &[], false);
+                uid_hash = k::arg(ctx, c, 0, "the hash").and_then(|e| k::v_int::<u64>(ctx, e));
+            }
+            "ran" => ran = read_ran(ctx, c),
+            "data" => {
+                k::shape(
+                    ctx,
+                    c,
+                    0,
+                    &["length", "sha256", "window-end", "stopped-at", "reason"],
+                    false,
+                );
+                let length = k::req(ctx, c, "length").and_then(|e| k::v_int::<u64>(ctx, e));
+                let sha = k::req_str(ctx, c, "sha256");
+                let end = k::req(ctx, c, "window-end").and_then(|e| k::v_int::<u32>(ctx, e));
+                let at = k::prop(c, "stopped-at").and_then(|e| k::v_int::<u32>(ctx, e));
+                let reason = k::opt_str(ctx, c, "reason").flatten();
+                let stopped = match (at, reason) {
+                    (Some(a), Some(r)) => Some((a, r)),
+                    (None, None) => None,
+                    _ => {
+                        ctx.err(
+                            c.span().offset(),
+                            "`data` takes `stopped-at=` and `reason=` together",
+                        );
+                        None
+                    }
+                };
+                if let Some(s) = &sha
+                    && (s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    ctx.err(c.span().offset(), "`sha256=` is 64 hex digits");
+                }
+                data = Some((length?, sha?, end?, stopped));
+            }
+            _ => k::unknown_child(ctx, "firmware-backup", c, ROOT_CHILDREN),
+        }
+    }
+    for (have, name) in [
+        (taken.is_some(), "taken"),
+        (board.is_some(), "board"),
+        (chip.is_some(), "chip"),
+        (katapult.is_some(), "katapult"),
+        (link.is_some(), "link"),
+        (ran.is_some(), "ran"),
+        (data.is_some(), "data"),
+    ] {
+        if !have && !seen.iter().any(|s| s == name) {
+            k::missing(ctx, root, name);
+        }
+    }
+    let (taken, tool) = taken?;
+    let (chip, family) = chip?;
+    let (length, sha256, window_end, stopped) = data?;
+    let (device, config) = match device {
+        Some((d, c)) => (Some(d), c),
+        None => (None, None),
+    };
+    Some(BackupRecord {
+        taken,
+        tool,
+        device,
+        config,
+        board: board?,
+        chip,
+        family,
+        katapult: katapult?,
+        link: link?,
+        uid_hash,
+        ran: ran?,
+        length,
+        sha256,
+        window_end,
+        stopped,
+    })
+}
+
+fn read_link(ctx: &mut kiseki_kdl::Ctx<'_>, c: &KdlNode) -> Option<LinkRec> {
+    use kiseki_kdl as k;
+    let kind = k::arg(ctx, c, 0, "the link kind").and_then(|e| k::v_str(ctx, e))?;
+    match kind.as_str() {
+        "usb" => {
+            k::shape(ctx, c, 1, &["usb-path", "usb-id"], false);
+            Some(LinkRec::Usb {
+                usb_path: k::opt_str(ctx, c, "usb-path")?,
+                usb_id: k::opt_str(ctx, c, "usb-id")?,
+            })
+        }
+        "can" => {
+            k::shape(ctx, c, 1, &["interface", "katapult-uuid"], false);
+            Some(LinkRec::Can {
+                interface: k::req_str(ctx, c, "interface")?,
+                katapult_uuid: k::req_str(ctx, c, "katapult-uuid")?,
+            })
+        }
+        "uart" => {
+            k::shape(ctx, c, 1, &["path", "baud"], false);
+            let path = k::req_str(ctx, c, "path");
+            let baud = k::req(ctx, c, "baud").and_then(|e| k::v_pos_u32(ctx, e));
+            Some(LinkRec::Uart {
+                path: path?,
+                baud: baud?,
+            })
+        }
+        other => {
+            ctx.err(
+                c.span().offset(),
+                format!("unknown link kind `{other}`: usb, can or uart"),
+            );
+            None
+        }
+    }
+}
+
+fn read_ran(ctx: &mut kiseki_kdl::Ctx<'_>, c: &KdlNode) -> Option<Ran> {
+    use kiseki_kdl as k;
+    let kind = k::arg(ctx, c, 0, "what ran").and_then(|e| k::v_str(ctx, e))?;
+    if kind == "kiseki" {
+        k::shape(ctx, c, 1, &["device-id", "build-hash", "image-id"], false);
+        let device_id = k::req_str(ctx, c, "device-id");
+        let build_hash = k::req(ctx, c, "build-hash").and_then(|e| k::v_int::<u64>(ctx, e));
+        let image = k::req_str(ctx, c, "image-id")?;
+        let image_id = if image == "none" {
+            Some(kiseki_proto::ImageId::NONE)
+        } else {
+            u32::from_str_radix(&image, 16)
+                .ok()
+                .filter(|_| image.len() == 8)
+                .map(kiseki_proto::ImageId::from_u32)
+        };
+        if image_id.is_none() {
+            ctx.err(c.span().offset(), "`image-id=` is 8 hex digits or \"none\"");
+        }
+        return Some(Ran::Kiseki {
+            device_id: device_id?,
+            build_hash: build_hash?,
+            image_id: image_id?,
+        });
+    }
+    k::shape(ctx, c, 1, &["evidence"], false);
+    let evidence = k::req_str(ctx, c, "evidence")?;
+    match kind.as_str() {
+        "klipper" => Some(Ran::Klipper { evidence }),
+        "other" => Some(Ran::Other { evidence }),
+        "unknown" => Some(Ran::Unknown { evidence }),
+        other => {
+            ctx.err(
+                c.span().offset(),
+                format!("unknown `ran` kind `{other}`: kiseki, klipper, other or unknown"),
+            );
+            None
+        }
+    }
+}
+
+/// `path` with `.<pid>.<ext>` added to its file name: a name of this run's
+/// own, so a file of the user's is never taken for it.
+fn tmp_of(path: &Path, ext: &str) -> PathBuf {
+    let mut n = path.file_name().unwrap_or_default().to_os_string();
+    n.push(format!(".{}.{ext}", std::process::id()));
+    path.with_file_name(n)
+}
+
+/// Write `bytes` to `path`'s temporary sibling (created new, never over a
+/// file) and fsync it.
+fn write_tmp(path: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    let tmp = tmp_of(path, "tmp");
+    let r = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    r.map_err(|e| {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        format!("{}: {e} (no backup file was written)", tmp.display())
+    })?;
+    Ok(tmp)
+}
+
+/// Put the temporary file `tmp` at `dest`. `replace`: it takes the place of
+/// whatever is there (`rename`; the temporary name is gone). Otherwise
+/// nothing may be there, a dangling symbolic link included: `link` fails
+/// with `AlreadyExists` and `tmp` stays for the caller to remove.
+fn place(tmp: &Path, dest: &Path, replace: bool) -> std::io::Result<()> {
+    if replace {
+        return std::fs::rename(tmp, dest);
+    }
+    match std::fs::hard_link(tmp, dest) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            // No hard links here (a FAT stick): the check is all there is.
+            if std::fs::symlink_metadata(dest).is_ok() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            std::fs::rename(tmp, dest).map_err(|_| e)
+        }
+        r => r,
+    }
+}
+
+/// Write the pair: both temporary files written and fsynced, then the
+/// record put in place and the raw file last (so a raw file never appears
+/// without its record), then the directory fsynced. `replace`: the user
+/// agreed to overwrite what is there; otherwise a file that appeared since
+/// the check is kept, and the data read stays in the temporary files, named
+/// in the error. The error says what is on disk.
+pub fn store_pair(
+    bin: &Path,
+    record: &Path,
+    data: &[u8],
+    text: &str,
+    replace: bool,
+) -> Result<(), String> {
+    let tb = write_tmp(bin, data)?;
+    let tr = match write_tmp(record, text.as_bytes()) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tb);
+            return Err(e);
+        }
+    };
+    let rm = |p: &Path| {
+        let _ = std::fs::remove_file(p);
+    };
+    let appeared = |f: &Path| {
+        format!(
+            "{} appeared while the board was read and is not overwritten; the data read is kept in {} and {} \
+             (rename them when the name is free)",
+            f.display(),
+            tb.display(),
+            tr.display()
+        )
+    };
+    if let Err(e) = place(&tr, record, replace) {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(appeared(record));
+        }
+        rm(&tb);
+        rm(&tr);
+        return Err(format!(
+            "{}: {e} (no backup file was written)",
+            record.display()
+        ));
+    }
+    if let Err(e) = place(&tb, bin, replace) {
+        if replace {
+            rm(&tb);
+            return Err(format!(
+                "{}: {e}; {} was replaced and {} was not, so an old raw file there does not match its record",
+                bin.display(),
+                record.display(),
+                bin.display()
+            ));
+        }
+        rm(record);
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(appeared(bin));
+        }
+        rm(&tb);
+        rm(&tr);
+        return Err(format!(
+            "{}: {e} (no backup file was written)",
+            bin.display()
+        ));
+    }
+    if !replace {
+        rm(&tb);
+        rm(&tr);
+    }
+    if let Some(dir) = bin.parent().filter(|d| !d.as_os_str().is_empty())
+        && let Ok(d) = std::fs::File::open(dir)
+    {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// Before anything is sent to the board: the files of `--out`, an existing
+/// one overwritten only on `--yes` or a terminal's yes, and the directory
+/// writable. `Err`: refused, nothing touched.
+pub(crate) fn prepare(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    spec: &BackupSpec,
+) -> Result<Files, Failure> {
+    let files = Files::of(&spec.out).map_err(Failure::refused)?;
+    // `symlink_metadata`: a dangling symbolic link is a file in the way.
+    let existing: Vec<String> = files
+        .all()
+        .iter()
+        .filter(|f| std::fs::symlink_metadata(f).is_ok())
+        .map(|f| f.display().to_string())
+        .collect();
+    if !existing.is_empty() {
+        if p.request.yes {
+            env.notice(&format!(
+                "Overwriting {} (--yes) once the read is complete",
+                existing.join(", ")
+            ));
+        } else if env.interactive() {
+            env.notice(&format!(
+                "{} already exist{}: the backup replaces {} once the read is complete",
+                existing.join(", "),
+                if existing.len() == 1 { "s" } else { "" },
+                if existing.len() == 1 { "it" } else { "them" }
+            ));
+            if !env.confirm("Overwrite?") {
+                return Err(Failure::refused("not overwritten"));
+            }
+        } else {
+            return Err(Failure::refused(
+                Message::error(format!(
+                    "{} already exist{} and there is no terminal to ask whether to overwrite",
+                    existing.join(", "),
+                    if existing.len() == 1 { "s" } else { "" }
+                ))
+                .help("name another --out, or give --yes to overwrite"),
+            ));
+        }
+        spec.overwrite_approved.set(true);
+    }
+    // The directory must take a file before the board is reset.
+    let probe = tmp_of(&files.bin, "probe");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .and_then(|_| std::fs::remove_file(&probe))
+        .map_err(|e| {
+            Failure::refused(format!(
+                "--out {}: cannot write there ({e})",
+                files.bin.display()
+            ))
+        })?;
+    Ok(files)
+}
+
+/// The record of a read.
+fn record(
+    p: &FlashPlan,
+    spec: &BackupSpec,
+    info: &ConnectInfo,
+    origin: &Origin,
+    data: &[u8],
+    stopped: Option<(u32, String)>,
+) -> BackupRecord {
+    let t = &p.target;
+    BackupRecord {
+        taken: spec.taken.clone(),
+        tool: spec.tool.clone(),
+        device: t.device.clone(),
+        config: spec.config.clone(),
+        board: t.board.clone(),
+        chip: t.chip.clone(),
+        family: family_of(&t.chip),
+        katapult: info.clone(),
+        link: origin.link.clone(),
+        uid_hash: origin.uid_hash,
+        ran: origin.ran.clone(),
+        length: data.len() as u64,
+        sha256: sha256_hex(data),
+        window_end: t.flash_end,
+        stopped,
+    }
+}
+
+/// The read inside the Katapult session, after CONNECT and its checks:
+/// every block of the window, the pair written, then COMPLETE. Nothing is
+/// written to the board. `Ok`: the pair is written (COMPLETE may not have
+/// been acknowledged: the come-back check decides). On an interrupt
+/// COMPLETE is sent and no file written; on a read that ends early the
+/// blocks read so far are written as the partial pair (when there are
+/// any) and COMPLETE is tried.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn session(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    c: &mut Client<Box<dyn Port>>,
+    info: &ConnectInfo,
+    at: &str,
+    again: &str,
+    origin: &Origin,
+) -> Result<(), Failure> {
+    let Some(spec) = &p.request.backup else {
+        return Err(Failure::refused("not a backup"));
+    };
+    let files = Files::of(&spec.out).map_err(Failure::refused)?;
+    let complete = |c: &mut Client<Box<dyn Port>>| match c.complete() {
+        Ok(()) => "COMPLETE was sent: its firmware should start again".to_string(),
+        Err(e) => format!(
+            "COMPLETE failed ({e}): it waits in Katapult, or hangs there (power-cycle it to start its firmware)"
+        ),
+    };
+    let start = info.app_start;
+    let end = p.target.flash_end;
+    let block = info.block_size as usize;
+    let span = end.saturating_sub(start) as usize;
+    if span == 0 || !span.is_multiple_of(block) {
+        let r = complete(c);
+        return Err(failed_nothing_written(
+            Message::error(format!(
+                "refused before reading: the window {start:#010x}..{end:#010x} is not a whole number of Katapult's \
+                 {block}-byte blocks"
+            ))
+            .detail(format!("nothing was read or written; {r}")),
+        ));
+    }
+    let total = span / block;
+    env.gap();
+    let l = format!(
+        "reading {span} bytes ({total} blocks of {block}) from {} to {end:#010x} (the board file's flash end):",
+        kiseki_term::bold(format!("{start:#010x}"))
+    );
+    env.line(&l);
+    let wr = {
+        let env_ro: &dyn Env = env;
+        client::read_window(
+            c,
+            start,
+            end,
+            block,
+            &mut || env_ro.interrupted(),
+            &mut |ph, d, t| env_ro.progress(ph, d, t),
+        )
+    };
+    match wr.stopped {
+        None => {
+            let data = trimmed(&wr.data, block);
+            let rec = record(p, spec, info, origin, data, None);
+            let replace = spec.overwrite_approved.get();
+            if let Err(e) = store_pair(&files.bin, &files.record, data, &rec.to_kdl(), replace) {
+                let r = complete(c);
+                return Err(failed_nothing_written(
+                    Message::error(format!("the backup was read but could not be written: {e}"))
+                        .detail(format!("nothing was written to {name}; {r}")),
+                ));
+            }
+            // The question covered the partial pair of an earlier run too.
+            for f in [&files.partial_bin, &files.partial_record] {
+                let _ = std::fs::remove_file(f);
+            }
+            env.gap();
+            env.line(&format!(
+                "Read {total} blocks ({} resends); kept {} bytes up to the last block that is not erased",
+                c.stats.resends,
+                data.len()
+            ));
+            env.line(&format!(
+                "Wrote {} (sha256 {})",
+                kiseki_term::bold(files.bin.display()),
+                rec.sha256
+            ));
+            env.line(&format!("Wrote {}", files.record.display()));
+            if let Err(e) = c.complete() {
+                // The bootloader resets right after its reply, so the reply
+                // can be lost with the device: the come-back check decides.
+                env.notice(&format!(
+                    "COMPLETE was not acknowledged ({e}): checking whether its firmware started"
+                ));
+            }
+            Ok(())
+        }
+        Some((addr, ReadStop::Interrupted)) => {
+            let r = complete(c);
+            Err(failed_nothing_written(
+                Message::error(format!(
+                    "backup interrupted at {addr:#010x}: no backup files were written"
+                ))
+                .detail(format!("nothing was written to {name}; {r}")),
+            ))
+        }
+        Some((addr, ReadStop::Failed(e))) => {
+            let silent = matches!(e, KError::Silent { .. } | KError::NoReply { .. });
+            let layout = match &e {
+                KError::Layout { assumption, .. } => Some(*assumption),
+                _ => None,
+            };
+            let partial = if wr.data.is_empty() {
+                "no backup files were written (no block was read)".to_string()
+            } else {
+                let rec = record(p, spec, info, origin, &wr.data, Some((addr, e.to_string())));
+                match store_pair(
+                    &files.partial_bin,
+                    &files.partial_record,
+                    &wr.data,
+                    &rec.to_kdl(),
+                    spec.overwrite_approved.get(),
+                ) {
+                    Ok(()) => format!(
+                        "the {} bytes read before it were written as {} and {} (a partial backup: restore refuses it){}",
+                        wr.data.len(),
+                        files.partial_bin.display(),
+                        files.partial_record.display(),
+                        if files.bin.exists() {
+                            format!("; the earlier backup {} is kept", files.bin.display())
+                        } else {
+                            String::new()
+                        }
+                    ),
+                    Err(we) => format!("the partial backup could not be written either: {we}"),
+                }
+            };
+            let r = complete(c);
+            let hang = silent.then(|| {
+                format!(
+                    "Katapult reads any address it is asked for, and an address the chip does not map hangs it until a \
+                     reset: if {addr:#010x} is past {}'s real flash (the board file states it ends at {end:#010x}), \
+                     that is what happened ({}); power-cycle {name}: nothing was written, its firmware starts",
+                    p.target.chip,
+                    Assumption::WindowMapped
+                )
+            });
+            Err(failed_nothing_written(
+                Message::error(format!(
+                    "the backup read of {name} on {at} ended at {addr:#010x} ({e})"
+                ))
+                .detail(partial)
+                .detail(format!("nothing was written to {name}; {r}"))
+                .detail_opt(hang)
+                .detail_opt(crate::katflow::layout_note(layout))
+                .detail(again),
+            ))
+        }
+    }
+}
+
+/// A failure after the board was reset with nothing written to it.
+fn failed_nothing_written(m: Message) -> Failure {
+    Failure {
+        kind: ExitKind::Failed,
+        message: Box::new(m),
+        nothing: Some(NOTHING_WRITTEN),
+    }
+}
+
+/// The plan the come-back check of a board that ran Kiseki uses: it must
+/// come back under the id it had, with the build hash and image id it had.
+pub(crate) fn as_it_ran(
+    p: &FlashPlan,
+    device_id: &str,
+    build_hash: u64,
+    image_id: kiseki_proto::ImageId,
+) -> FlashPlan {
+    let mut q = p.clone();
+    q.target.build_hash = build_hash;
+    q.image_id = Some(image_id);
+    q.new_id = Some(device_id.to_string());
+    q
+}
+
+/// The end of a backup run: the come-back check's result `r` (`Ok` its
+/// line), said as the backup's success, or its failure with the files the
+/// backup wrote.
+pub(crate) fn finish(
+    p: &FlashPlan,
+    name: &str,
+    r: Result<String, Failure>,
+) -> Result<String, Failure> {
+    let bin = p
+        .request
+        .backup
+        .as_ref()
+        .and_then(|s| Files::of(&s.out).ok());
+    let shown = bin
+        .as_ref()
+        .map(|f| format!("{} and {}", f.bin.display(), f.record.display()))
+        .unwrap_or_default();
+    match r {
+        Ok(line) => Ok(format!("Backup of {name} written: {shown}. {line}")),
+        Err(mut f) => {
+            *f.message = (*f.message)
+                .clone()
+                .detail(format!("the backup itself is complete: {shown}"));
+            Err(f)
+        }
+    }
+}
+
+/// The come-back check of a board that did not run Kiseki (or was found
+/// waiting), on USB: a USB serial device that is not Katapult appears on
+/// the board's USB port path. A board whose USB path is unknown is not
+/// checked (a notice says so).
+pub(crate) fn come_back_usb_other(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    usb: Option<&str>,
+    origin: &Origin,
+) -> Result<String, Failure> {
+    let Some(usb) = usb else {
+        env.notice(&format!(
+            "{name}'s USB port path is not known: whether its firmware started is not checked"
+        ));
+        return Ok("Its firmware should start (not checked)".into());
+    };
+    let was = match &origin.link {
+        LinkRec::Usb { usb_id, .. } => usb_id.clone(),
+        _ => None,
+    };
+    let clock = env.clock();
+    let end = clock.now() + p.timeouts.come_back;
+    loop {
+        let ttys = env.usb_ttys();
+        if let Some(t) = ttys.iter().find(|t| t.usb_path == usb && !t.is_katapult()) {
+            if let Some(w) = was.as_deref().filter(|w| *w != t.usb_id) {
+                env.notice(&format!(
+                    "{} on USB {usb} is {}, not {w} as before the backup",
+                    t.node.display(),
+                    t.usb_id
+                ));
+            }
+            return Ok(format!(
+                "{name} is back on USB {usb} as {} ({}); what it runs is not checked further",
+                t.usb_id,
+                t.node.display()
+            ));
+        }
+        if clock.now() >= end || env.interrupted() {
+            return Err(Failure::failed(
+                Message::error(format!(
+                    "no USB serial device other than Katapult appeared on USB {usb}, where {name} was, {}",
+                    if env.interrupted() {
+                        "before the wait was interrupted".to_string()
+                    } else {
+                        format!("within {} s", p.timeouts.come_back.as_secs())
+                    }
+                ))
+                .detail("nothing was written to it; it may wait in Katapult (power-cycle it to start its firmware)"),
+            ));
+        }
+        clock.sleep(p.timeouts.poll);
+    }
+}
+
+/// The `--dry-run` text of a backup.
+pub(crate) fn describe(p: &FlashPlan) -> String {
+    let t = &p.target;
+    let mut s = String::new();
+    let mut line = |l: String| {
+        s.push_str(&l);
+        s.push('\n');
+    };
+    line(format!("backup plan for {}:", p.name()));
+    let link = match t.link {
+        crate::LinkClass::Usb => "USB",
+        crate::LinkClass::Can => "CAN",
+        crate::LinkClass::Uart => "UART",
+    };
+    line(format!("  method        katapult over {link} ({})", p.why));
+    let find = match &p.finding {
+        crate::Finding::ById { id, .. } => {
+            format!("the Kiseki USB device `{id}` in /dev/serial/by-id")
+        }
+        crate::Finding::Port(port) => format!(
+            "{port}: a Katapult waiting there is read directly; a Kiseki image is asked into Katapult; \
+             anything else on a board's own USB gets the 1200-baud touch"
+        ),
+        crate::Finding::Can { interface, id, .. } => {
+            format!("Kiseki discovery on {interface}, device `{id}`, asked into Katapult")
+        }
+        crate::Finding::KatapultUuid { interface, uuid } => format!(
+            "{interface}: the node named by --katapult-uuid {} (waiting in Katapult, or another firmware asked to reboot into it)",
+            crate::flow::hex(uuid)
+        ),
+        crate::Finding::ProbeOnly { why } => why.clone(),
+    };
+    line(format!("  find          {find}"));
+    line("  check         the flash's state checks and confirmations; the board is reset out of whatever it runs".into());
+    line(format!(
+        "  connect       CONNECT: application start must be {:#010x}, MCU must name {}; else COMPLETE and refused",
+        t.app_start, t.chip
+    ));
+    let span = t.flash_end.saturating_sub(t.app_start);
+    line(format!(
+        "  read          REQUEST_BLOCK of every block from {:#010x} to {:#010x} ({} KiB, in blocks of the size Katapult reports; 64 bytes on the boards seen), never past it; \
+         nothing is written to the board; then COMPLETE",
+        t.app_start,
+        t.flash_end,
+        span / 1024
+    ));
+    if let Some(spec) = &p.request.backup
+        && let Ok(f) = Files::of(&spec.out)
+    {
+        line(format!(
+            "  files         {} (trailing all-0xFF blocks trimmed) and {}; a read that ends early: {} and {}",
+            f.bin.display(),
+            f.record.display(),
+            f.partial_bin.display(),
+            f.partial_record.display()
+        ));
+    }
+    line("  come back     the board runs what it ran: a Kiseki image under its id with its build hash and image id; other firmware: \
+          a USB device other than Katapult on the same USB path, a CAN node answering as another firmware, a UART port \
+          where Katapult no longer answers".into());
+    line("  nothing is touched by --dry-run".into());
+    s
+}
+
+/// The notice before the reset: what is about to happen.
+pub(crate) fn purpose(p: &FlashPlan, img: &[u8]) -> String {
+    if p.request.backup.is_some() {
+        "to back up its firmware (nothing is written to it)".into()
+    } else {
+        format!("to write {} bytes", img.len())
+    }
+}
+
+/// The notice for a board already waiting in Katapult.
+pub(crate) fn directly(p: &FlashPlan) -> &'static str {
+    if p.request.backup.is_some() {
+        "Reading its firmware directly"
+    } else {
+        "Writing image directly"
+    }
+}
+
+/// Run a backup: refused before anything is touched unless the plan is a
+/// Katapult one with [`crate::Request::backup`] set, `--out` is right and
+/// the files may be written; then the flash's selection and entry, the read
+/// ([`session`]), and the come-back check.
+pub fn backup(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
+    let Some(spec) = &p.request.backup else {
+        return Err(Failure::refused("not a backup plan"));
+    };
+    if p.method != Method::Katapult {
+        return Err(Failure::refused(
+            Message::error(format!(
+                "{}: a backup reads the board through Katapult, and this board is flashed by {} ({})",
+                p.name(),
+                p.method.name(),
+                p.why
+            ))
+            .help("only a board with Katapult (`bootloader \"katapult\"` in its board file) can be backed up"),
+        ));
+    }
+    prepare(p, env, spec)?;
+    crate::flow::run(p, env, false)
+}
+
+/// A fresh directory for one test's backup files.
+#[cfg(test)]
+pub(crate) fn test_dir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("kiseki-backup-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// A backup request writing `dir/<stem>.bin`.
+#[cfg(test)]
+pub(crate) fn test_request(dir: &Path, stem: &str) -> crate::Request {
+    crate::Request {
+        backup: Some(BackupSpec {
+            out: dir.join(format!("{stem}.bin")),
+            taken: "2026-12-19T10:22:31Z".into(),
+            tool: "ks-fw test".into(),
+            config: Some("printer.kdl".into()),
+            overwrite_approved: Default::default(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// The record at `path`, read strictly.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn test_record(path: &Path) -> BackupRecord {
+    let text = std::fs::read_to_string(path).unwrap();
+    BackupRecord::parse(path, &text).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rec() -> BackupRecord {
+        BackupRecord {
+            taken: "2026-12-19T10:22:31Z".into(),
+            tool: "ks-fw 0.1.0".into(),
+            device: Some("toolhead".into()),
+            config: Some("bigfoot.kdl".into()),
+            board: "btt-ebb36-v1.2".into(),
+            chip: "STM32G0B1CB".into(),
+            family: "stm32g0b1".into(),
+            katapult: ConnectInfo {
+                protocol: 0x0001_0000,
+                app_start: 0x0800_2000,
+                block_size: 64,
+                mcu: "stm32g0b1xx".into(),
+                version: "v0.0.1-96-gbc1ecea".into(),
+            },
+            link: LinkRec::Can {
+                interface: "can0".into(),
+                katapult_uuid: "0a1b2c3d4e5f".into(),
+            },
+            uid_hash: Some(0x1234_5678_90ab_cdef),
+            ran: Ran::Kiseki {
+                device_id: "toolhead-1a2b".into(),
+                build_hash: 0x015c_0944_9abc_def0,
+                image_id: kiseki_proto::ImageId::from_u32(0x5d03_b7f1),
+            },
+            length: 131_072,
+            sha256: "9f".repeat(32),
+            window_end: 0x0802_0000,
+            stopped: None,
+        }
+    }
+
+    #[test]
+    fn record_round_trips() {
+        let f = Path::new("x.backup.kdl");
+        let mut r = rec();
+        assert_eq!(BackupRecord::parse(f, &r.to_kdl()).unwrap(), r);
+        r.device = None;
+        r.config = None;
+        r.uid_hash = None;
+        r.link = LinkRec::Usb {
+            usb_path: Some("1-1.3".into()),
+            usb_id: None,
+        };
+        r.ran = Ran::Other {
+            evidence: "does not answer \"Identify\"".into(),
+        };
+        r.stopped = Some((0x0801_1000, "no reply".into()));
+        assert_eq!(BackupRecord::parse(f, &r.to_kdl()).unwrap(), r);
+        r.link = LinkRec::Uart {
+            path: "/dev/ttyS1".into(),
+            baud: 250_000,
+        };
+        r.ran = Ran::Unknown {
+            evidence: "already waiting".into(),
+        };
+        assert_eq!(BackupRecord::parse(f, &r.to_kdl()).unwrap(), r);
+    }
+
+    #[test]
+    fn device_strings_the_format_forbids_round_trip() {
+        let f = Path::new("x.backup.kdl");
+        for v in [
+            "a\"b\\c\n\0",
+            "v\u{2066}x",
+            "\u{feff}x",
+            "x\u{200e}",
+            "\u{202e}",
+        ] {
+            let mut r = rec();
+            r.katapult.version = v.into();
+            r.ran = Ran::Other { evidence: v.into() };
+            assert_eq!(BackupRecord::parse(f, &r.to_kdl()).unwrap(), r, "{v:?}");
+        }
+    }
+
+    fn pair_dir(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let d = test_dir(name);
+        (d.clone(), d.join("a.bin"), d.join("a.backup.kdl"))
+    }
+
+    #[test]
+    fn a_pair_is_stored_and_no_temporary_file_is_left() {
+        let (d, bin, rec) = pair_dir("store-ok");
+        store_pair(&bin, &rec, b"data", "text", false).unwrap();
+        assert_eq!(std::fs::read(&bin).unwrap(), b"data");
+        assert_eq!(std::fs::read(&rec).unwrap(), b"text");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        // replacing is allowed when approved
+        store_pair(&bin, &rec, b"new", "t2", true).unwrap();
+        assert_eq!(std::fs::read(&bin).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_file_that_appeared_is_not_overwritten() {
+        let (d, bin, rec) = pair_dir("store-race");
+        std::fs::write(&bin, "theirs").unwrap();
+        let e = store_pair(&bin, &rec, b"data", "text", false).unwrap_err();
+        assert!(e.contains("appeared") && e.contains(".tmp"), "{e}");
+        assert_eq!(std::fs::read(&bin).unwrap(), b"theirs");
+        // the record that was put in place is taken back; the data is kept
+        assert!(!rec.exists());
+        let kept: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_is_not_replaced_without_approval() {
+        let (d, bin, rec) = pair_dir("store-dangling");
+        std::os::unix::fs::symlink(d.join("nowhere"), &rec).unwrap();
+        let e = store_pair(&bin, &rec, b"data", "text", false).unwrap_err();
+        assert!(e.contains("appeared"), "{e}");
+        assert!(!d.join("nowhere").exists());
+        assert!(!bin.exists());
+        assert!(std::fs::symlink_metadata(&rec).unwrap().is_symlink());
+    }
+
+    #[test]
+    fn a_user_file_named_like_a_temporary_file_is_left_alone() {
+        let (d, bin, rec) = pair_dir("store-tmp");
+        std::fs::write(d.join("a.bin.tmp"), "mine").unwrap();
+        store_pair(&bin, &rec, b"data", "text", false).unwrap();
+        assert_eq!(std::fs::read(d.join("a.bin.tmp")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn a_failed_second_rename_says_what_is_on_disk() {
+        let (d, bin, rec) = pair_dir("store-rename");
+        // the raw file's place is a non-empty directory: its rename fails
+        // after the record's succeeded
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("x"), "x").unwrap();
+        let e = store_pair(&bin, &rec, b"data", "text", true).unwrap_err();
+        assert!(
+            e.contains("was replaced") && e.contains("does not match"),
+            "{e}"
+        );
+        assert!(rec.exists());
+        let tmps = std::fs::read_dir(&d)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp")
+            })
+            .count();
+        assert_eq!(tmps, 0);
+    }
+
+    #[test]
+    fn the_reader_is_strict() {
+        let f = Path::new("x.backup.kdl");
+        let text = rec().to_kdl();
+        let bad = [
+            text.replace("    board ", "    extra 1\n    board "),
+            text.replace("version=1", "version=2"),
+            text.replace(" family=", " colour=\"red\" family="),
+            text.replace("    chip ", "    // chip "),
+            text.replace("window-end=", "stopped-at=0x08000000 window-end="),
+            text.replace("\"kiseki\"", "\"marlin\""),
+            format!("{text}other-node\n"),
+        ];
+        for b in bad {
+            let e = BackupRecord::parse(f, &b);
+            assert!(e.is_err(), "accepted:\n{b}");
+        }
+        let e = BackupRecord::parse(f, &text.replace("    board ", "    extra 1\n    board "))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("unknown node `extra`"), "{e}");
+    }
+
+    #[test]
+    fn trimming_keeps_up_to_the_last_written_block() {
+        let mut d = vec![0xFF; 64 * 8];
+        d[3] = 1;
+        d[64 * 4 + 7] = 2;
+        assert_eq!(trimmed(&d, 64).len(), 64 * 5);
+        assert_eq!(trimmed(&[0xFF; 256], 64).len(), 64, "one block is kept");
+        assert_eq!(trimmed(&[], 64).len(), 0);
+        let full = vec![0u8; 128];
+        assert_eq!(trimmed(&full, 64).len(), 128);
+    }
+
+    #[test]
+    fn out_names() {
+        let f = Files::of(Path::new("dir/toolhead.bin")).unwrap();
+        assert_eq!(f.record, Path::new("dir/toolhead.backup.kdl"));
+        assert_eq!(f.partial_bin, Path::new("dir/toolhead.partial.bin"));
+        assert_eq!(
+            f.partial_record,
+            Path::new("dir/toolhead.partial.backup.kdl")
+        );
+        for bad in ["toolhead", "toolhead.img", ".bin", "dir/"] {
+            assert!(Files::of(Path::new(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn sha256_of_nothing() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+}

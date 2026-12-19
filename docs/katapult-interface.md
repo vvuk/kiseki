@@ -333,12 +333,12 @@ way):
 | 9 | a board that just reset into Katapult has no node id and answers the query within 50 ms (`CAN_QUERY_WAIT`), within 10 s of the request | `canflow::wait_for_node`; `canflow::wait_for_new_node` (an image without the chip-id message, K-924: also that every unassigned node answers each query, so a node waiting before the request is not taken as new) | no node appears under the computed UUID (or no new node): failure, nothing written, the UUIDs seen are listed; `--katapult-uuid` with the right one is the way. The nodes before the request are queried three times after the confirmation, right before the request. A waiting node that misses all three and answers after the request looks new, as does another board that resets into Katapult in the same window: caught by the chip-suffix check when the image is chip-suffixed; otherwise (user decision 2026-12-16) the UUID of the one new node is shown and a terminal asks whether it is the board (no flag answers it), and without a terminal the run is refused before the reset, naming `--katapult-uuid` | 236; the new-node path: the hwtest of K-924 |
 | 10 | set node id has no reply and takes effect at once | `can::set_node`, then GET_CANBUS_ID | GET_CANBUS_ID unanswered: refused before CONNECT, nothing written | 236 |
 
-One more for the firmware backup (PROPOSED, `docs/proposals/firmware-backup-proposal.md`;
-not yet in `assumed.rs`, added by its first slice):
+One more for the firmware backup (`ks-fw backup`;
+`assumed::BACKUP_READS_TO_WINDOW_END`):
 
 | # | assumption | where the client relies on it | if it is wrong | revealed by |
 |---|---|---|---|---|
-| 11 | Every address from the application start to the board file's flash end (`Mcu::window_end_kib`) is mapped flash, so REQUEST_BLOCK there answers. Katapult itself does not check (see "REQUEST_BLOCK addresses"): the board file is the only bound | the backup's read of the whole window; the client never requests an address outside it | a board file that states more flash than the chip has makes Katapult hang at the first unmapped block: the read gets no reply and ends, nothing has been written, and a power cycle starts the old application. Board file to check first: the Sovol Zero main board (H750, 1024 KiB stated) | the backup hardware tests (SKR Mini E3 V3 over USB, EBB36 over CAN) |
+| 11 | Every address from the application start to the board file's flash end (`Mcu::window_end_kib`) is mapped flash, so REQUEST_BLOCK there answers. Katapult itself does not check (see "REQUEST_BLOCK addresses"): the board file is the only bound | the backup's read of the whole window (`client::read_window`); the client never requests an address outside it | a board file that states more flash than the chip has makes Katapult hang at the first unmapped block: the read gets no reply and ends, nothing has been written, and a power cycle starts the old application. Board file to check first: the Sovol Zero main board (H750, 1024 KiB stated) | the backup hardware tests (SKR Mini E3 V3 over USB, EBB36 over CAN) |
 
 Two more readings the client depends on, not among the six questions:
 

@@ -2004,3 +2004,124 @@ fn klipper_board_without_katapult_fails_unwritten() {
     assert_eq!(o.lock().unwrap().rebooted, 1);
     assert!(e.b.node.lock().unwrap().dev.commands.is_empty());
 }
+
+// ---------------------------------------------------------------- backup
+
+fn run_backup(e: &mut CanEnv, r: Request) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut p = plan(target("vcan-test90"), r)?;
+    p.timeouts.come_back = Duration::from_secs(3);
+    p.timeouts.bootloader = Duration::from_secs(3);
+    crate::backup(&p, e)
+}
+
+const EBB_WINDOW: u32 = 0x0802_0000;
+
+fn assert_read_only_the_window(e: &CanEnv) {
+    let n = e.b.node.lock().unwrap();
+    assert!(!n.dev.commands.contains(&0x12), "a SEND_BLOCK was sent");
+    assert!(!n.dev.commands.contains(&0x13), "an EOF was sent");
+    assert_eq!(n.dev.read_addrs.len(), (EBB_WINDOW - START) as usize / 64);
+    assert!(
+        n.dev
+            .read_addrs
+            .iter()
+            .all(|&a| (START..EBB_WINDOW).contains(&a))
+    );
+    assert!(n.dev.completed);
+}
+
+/// A board running Kiseki on CAN: asked into Katapult by its computed
+/// UUID, the window read, and it comes back as the image it ran.
+#[test]
+fn backup_of_a_kiseki_can_board() {
+    let dir = crate::backup::test_dir("can-kiseki");
+    let mut e = CanEnv::new(bench(&UID, true, Some(OLD)));
+    let ok = run_backup(&mut e, crate::backup::test_request(&dir, "tool")).unwrap();
+    assert!(ok.contains("ready as 'tool'"), "{ok}");
+    assert_read_only_the_window(&e);
+    let bin = std::fs::read(dir.join("tool.bin")).unwrap();
+    assert_eq!(bin, vec![0x11; 4096]);
+    let r = crate::backup::test_record(&dir.join("tool.backup.kdl"));
+    assert_eq!(r.sha256, crate::backup::sha256_hex(&bin));
+    assert_eq!(
+        r.link,
+        crate::backup::LinkRec::Can {
+            interface: "vcan-test90".into(),
+            katapult_uuid: crate::katapult::can::uuid_hex(&uuid()),
+        }
+    );
+    assert_eq!(r.uid_hash, Some(uid_hash(&UID)));
+    assert!(
+        matches!(&r.ran, crate::backup::Ran::Kiseki { device_id, build_hash, .. }
+            if device_id == "tool" && *build_hash == OLD),
+        "{:?}",
+        r.ran
+    );
+}
+
+/// A board running Klipper, named by --katapult-uuid (K-925's entry): the
+/// reboot request, the read, and it answers as Klipper again.
+#[test]
+fn backup_of_a_klipper_can_node() {
+    let dir = crate::backup::test_dir("can-klipper");
+    let (b, o) = bench_klipper(None, true);
+    o.lock().unwrap().returns = true;
+    let mut e = CanEnv::new(b);
+    let r = Request {
+        backup: crate::backup::test_request(&dir, "tool").backup,
+        ..by_uuid_all(uuid())
+    };
+    let ok = run_backup(&mut e, r).unwrap();
+    assert!(ok.contains("as another firmware's node again"), "{ok}");
+    assert_eq!(o.lock().unwrap().rebooted, 1);
+    assert_read_only_the_window(&e);
+    let r = crate::backup::test_record(&dir.join("tool.backup.kdl"));
+    assert!(
+        matches!(r.ran, crate::backup::Ran::Klipper { .. }),
+        "{:?}",
+        r.ran
+    );
+    // one that does not come back as Klipper: a failure, the files kept
+    let dir = crate::backup::test_dir("can-klipper-gone");
+    let (b, _o) = bench_klipper(None, true);
+    let mut e = CanEnv::new(b);
+    let r = Request {
+        backup: crate::backup::test_request(&dir, "tool").backup,
+        ..by_uuid_all(uuid())
+    };
+    let f = run_backup(&mut e, r).unwrap_err();
+    assert_eq!(f.kind, ExitKind::Failed);
+    assert!(
+        f.message
+            .to_string()
+            .contains("the backup itself is complete"),
+        "{}",
+        f.message
+    );
+    assert!(dir.join("tool.bin").exists());
+}
+
+/// A board already waiting in Katapult on CAN: read directly, recorded as
+/// `unknown`; what it runs afterwards is a notice only.
+#[test]
+fn backup_of_a_waiting_can_node() {
+    let dir = crate::backup::test_dir("can-waiting");
+    let mut e = CanEnv::new(bench(&UID, false, None));
+    let r = Request {
+        katapult_uuid: Some(uuid()),
+        yes: true,
+        backup: crate::backup::test_request(&dir, "tool").backup,
+        ..Request::default()
+    };
+    let ok = run_backup(&mut e, r).unwrap();
+    assert!(ok.contains("not checked"), "{ok}");
+    assert!(e.said("is not checked"));
+    assert_read_only_the_window(&e);
+    let r = crate::backup::test_record(&dir.join("tool.backup.kdl"));
+    assert!(
+        matches!(r.ran, crate::backup::Ran::Unknown { .. }),
+        "{:?}",
+        r.ran
+    );
+}

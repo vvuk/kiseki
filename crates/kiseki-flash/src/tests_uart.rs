@@ -952,3 +952,71 @@ fn a_katapult_for_another_chip_is_not_written() {
     );
     assert!(!f.dev().commands.contains(&0x12));
 }
+
+// ---------------------------------------------------------------- backup
+
+fn run_backup(f: &mut UFake, r: Request) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    crate::backup(&plan_of(target(), r), f)
+}
+
+fn assert_read_only_the_window(f: &UFake) {
+    let dev = f.dev();
+    assert!(!dev.commands.contains(&0x12), "a SEND_BLOCK was sent");
+    assert!(!dev.commands.contains(&0x13), "an EOF was sent");
+    assert_eq!(dev.read_addrs.len(), (0x0808_0000 - START) as usize / 64);
+    assert!(
+        dev.read_addrs
+            .iter()
+            .all(|&a| (START..0x0808_0000).contains(&a))
+    );
+    assert!(dev.completed);
+}
+
+/// A board running Kiseki on a UART: the bootloader request, the read, and
+/// it answers Identify as the image it ran.
+#[test]
+fn backup_of_a_kiseki_uart_board() {
+    let dir = crate::backup::test_dir("uart-kiseki");
+    let mut f = UFake::new();
+    f.back_hash = OLD;
+    let ok = run_backup(&mut f, crate::backup::test_request(&dir, "main")).unwrap();
+    assert!(ok.contains("ready as 'sv06-main'"), "{ok}");
+    assert_read_only_the_window(&f);
+    let bin = std::fs::read(dir.join("main.bin")).unwrap();
+    assert_eq!(bin, vec![0x22; 4096]);
+    let r = crate::backup::test_record(&dir.join("main.backup.kdl"));
+    assert_eq!(r.sha256, crate::backup::sha256_hex(&bin));
+    assert_eq!(
+        r.link,
+        crate::backup::LinkRec::Uart {
+            path: TTY.into(),
+            baud: 250_000
+        }
+    );
+    assert_eq!(r.family, "gd32f425r");
+}
+
+/// A Katapult waiting on the UART: read directly, recorded as `unknown`;
+/// afterwards only Katapult's silence is checked.
+#[test]
+fn backup_of_a_waiting_uart_katapult() {
+    let dir = crate::backup::test_dir("uart-waiting");
+    let mut f = UFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    let r = Request {
+        port: Some(TTY.into()),
+        yes: true,
+        ..crate::backup::test_request(&dir, "main")
+    };
+    let ok = run_backup(&mut f, r).unwrap();
+    assert!(ok.contains("only Katapult's absence is checked"), "{ok}");
+    assert!(!f.logged("enter"));
+    assert_read_only_the_window(&f);
+    let r = crate::backup::test_record(&dir.join("main.backup.kdl"));
+    assert!(
+        matches!(r.ran, crate::backup::Ran::Unknown { .. }),
+        "{:?}",
+        r.ran
+    );
+}

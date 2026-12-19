@@ -48,6 +48,12 @@ pub enum Assumption {
     /// Q10 (CAN): set node id has no reply; the node listens on its new
     /// ids as soon as it has taken it.
     CanSetIdSilent,
+    /// Q11 (backup): every address from the application start to the board
+    /// file's flash end (`Mcu::window_end_kib`) is mapped flash, so
+    /// REQUEST_BLOCK there answers. Katapult checks no REQUEST_BLOCK
+    /// address and hangs on an unmapped one until a reset; the board file
+    /// is the only bound ([`BACKUP_READS_TO_WINDOW_END`]).
+    WindowMapped,
 }
 
 impl Assumption {
@@ -64,6 +70,7 @@ impl Assumption {
             Assumption::CanbusIdReply => 8,
             Assumption::CanUnassignedAfterReset => 9,
             Assumption::CanSetIdSilent => 10,
+            Assumption::WindowMapped => 11,
         }
     }
 
@@ -94,6 +101,9 @@ impl Assumption {
                 "a board that just reset into Katapult has no node id and answers the query"
             }
             Assumption::CanSetIdSilent => "set node id has no reply and takes effect at once",
+            Assumption::WindowMapped => {
+                "every address up to the board file's flash end is mapped flash Katapult can read"
+            }
         }
     }
 }
@@ -149,6 +159,17 @@ pub const READ_BACK_AFTER_EOF: bool = true;
 /// (safe); if a read altered the session's state, hardware test 231's first
 /// lines (the read-back check line, then the first block) show it.
 pub const REQUEST_BLOCK_BEFORE_SEND: bool = true;
+
+/// Q11 (backup): a backup reads every block from the application start up
+/// to the board file's flash end (`Mcu::window_end_kib`) and never past
+/// it. REQUEST_BLOCK checks no address (`docs/katapult-interface.md`
+/// "REQUEST_BLOCK addresses"): an address the chip does not map faults and
+/// Katapult loops in its fault handler, answering nothing until a reset.
+/// A board file that states more flash than the chip has therefore ends
+/// the read as a missing reply at the first unmapped block; nothing has
+/// been written, and a power cycle starts the old application. The backup
+/// hardware tests show it holds for the boards they run on.
+pub const BACKUP_READS_TO_WINDOW_END: bool = true;
 
 /// Bytes of filler sent before a resend after a timeout (finding 4 of the
 /// flash2 review): no `0x01` in it, at least one longest frame long. A

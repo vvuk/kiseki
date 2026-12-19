@@ -256,6 +256,9 @@ pub struct CanOther {
     pub host_talks: bool,
     /// Times it rebooted.
     pub rebooted: u32,
+    /// It runs again once the Katapult it rebooted into got COMPLETE (the
+    /// application starts): a board backed up and left as it was.
+    pub returns: bool,
 }
 
 impl CanOther {
@@ -270,13 +273,22 @@ impl CanOther {
             frames: Vec::new(),
             host_talks: false,
             rebooted: 0,
+            returns: false,
         }
     }
 
     /// One frame seen on the bus; the frames it sends in answer.
     pub fn on_frame(&mut self, f: &CanFrame) -> Vec<CanFrame> {
         if !self.present {
-            return Vec::new();
+            let started = self.returns
+                && self
+                    .katapult
+                    .as_ref()
+                    .is_some_and(|k| k.lock().is_ok_and(|k| k.dev.completed));
+            if !started {
+                return Vec::new();
+            }
+            self.present = true;
         }
         let d = f.bytes();
         self.frames.push((f.id, d.to_vec()));

@@ -1563,6 +1563,7 @@ fn renamed_and_hidden_commands() {
             [
                 "build",
                 "flash",
+                "backup",
                 "build-request",
                 "import",
                 "remote-builder",

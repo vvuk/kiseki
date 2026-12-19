@@ -16,6 +16,9 @@ kiseki-time.workspace = true
 kiseki-board.workspace = true
 kiseki-uf2.workspace = true
 kiseki-term.workspace = true
+# the backup record (backup.rs): strict KDL, and the sha256 of the raw file
+kiseki-kdl.workspace = true
+sha2 = "0.11.2"
 # the raw serial port to Katapult (katapult/serial.rs)
 serialport = { workspace = true }
 nix = { workspace = true, features = ["signal"] }

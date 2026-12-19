@@ -89,6 +89,10 @@ pub struct Args {
     /// Firmware built on another machine
     ///.
     pub remote: Option<Remote>,
+    /// `backup --out NAME.bin`: read the board's firmware through Katapult
+    /// into NAME.bin and NAME.backup.kdl (relative to the caller's
+    /// directory); the board selection is in `flash`.
+    pub backup: Option<String>,
 }
 
 /// The commands of a firmware built on another machine.
@@ -227,6 +231,23 @@ pub enum Command {
     /// board reported; a mismatch refuses.
     #[command(after_long_help = SAVED_HELP)]
     Flash(FlashCmd),
+    /// Read a board's firmware through Katapult into NAME.bin and
+    /// NAME.backup.kdl; nothing is written to the board.
+    ///
+    /// The board is selected and entered into Katapult as `flash` does it
+    /// (--config and --device, or --board; --port for a board already
+    /// waiting in Katapult or running other firmware on its own USB,
+    /// --katapult-uuid on CAN), with the same refusals, locks and
+    /// confirmations; the board is reset out of whatever it runs. Every
+    /// block from Katapult's application start to the board file's flash
+    /// end is read (never past it), then COMPLETE starts the firmware again
+    /// and the board is checked to run what it ran. NAME.bin holds the raw
+    /// bytes from the application start, without trailing all-0xFF blocks;
+    /// NAME.backup.kdl what was read, from which board, and its sha256. A
+    /// read that ends early writes NAME.partial.bin and
+    /// NAME.partial.backup.kdl. An existing file is overwritten only after
+    /// a question on a terminal, or with --yes. Nothing is built.
+    Backup(BackupCmd),
     /// Build (or take --elf, or a saved image), run the probe-rs checks of
     /// `flash`, then `probe-rs run` in the foreground (defmt log until
     /// stopped).
@@ -621,6 +642,50 @@ pub struct RunCmd {
     pub device: DeviceArgs,
 }
 
+/// `backup`.
+#[derive(clap::Args, Debug)]
+pub struct BackupCmd {
+    /// What the board is, mode and config flags.
+    #[command(flatten)]
+    pub input: InputArgs,
+    /// No positional INPUT.
+    #[command(flatten)]
+    pub stray: Stray,
+    /// The raw file to write, NAME.bin; the record goes beside it as
+    /// NAME.backup.kdl.
+    #[arg(long, value_name = "NAME.bin", value_parser = non_empty(), required = true, help_heading = "Backup")]
+    pub out: String,
+    /// Print the backup plan; touch nothing.
+    #[arg(long = "dry-run", help_heading = "Backup")]
+    pub dry_run: bool,
+    /// The board's serial device: a Katapult waiting there, a board
+    /// running other firmware on its own USB (the 1200-baud touch), or the
+    /// Kiseki device (instead of finding it by its id).
+    #[arg(long, value_name = "TTY", value_parser = non_empty(), help_heading = "Backup")]
+    pub port: Option<String>,
+    /// On CAN: a board waiting in Katapult, or running Klipper with no
+    /// host attached, named by its CAN UUID (12 hex digits, wire order).
+    #[arg(long = "katapult-uuid", value_name = "UUID", value_parser = kiseki_flash::katapult::can::parse_uuid, help_heading = "Backup")]
+    pub katapult_uuid: Option<[u8; 6]>,
+    /// On CAN: the interface (a board without a printer config; with one
+    /// it must be the config's).
+    #[arg(long = "can-interface", value_name = "IF", value_parser = non_empty(), help_heading = "Backup")]
+    pub can_interface: Option<String>,
+    /// Reset even though a driver is enabled (drivers release: an unbraked
+    /// Z drops; support it first).
+    #[arg(long = "force-release", help_heading = "Backup")]
+    pub force_release: bool,
+    /// Go on although the board's state could not be read (drivers
+    /// release; an unbraked Z drops).
+    #[arg(long = "accept-unknown-state", help_heading = "Backup")]
+    pub accept_unknown_state: bool,
+    /// Answer the confirmation before the reset (with --port or
+    /// --katapult-uuid when the identity is not checked), and overwrite
+    /// existing backup files without asking.
+    #[arg(long, help_heading = "Backup")]
+    pub yes: bool,
+}
+
 /// `flash`.
 #[derive(clap::Args, Debug)]
 pub struct FlashCmd {
@@ -705,7 +770,8 @@ Examples:
   cargo fw build --config configs/printers/ender3-skr-mini-eddy.kdl --device main
   cargo fw build --config configs/printers/trident-manta-ebb36.kdl --out images
   cargo fw plan --board btt-skr-mini-e3-v3.0
-  cargo fw flash --test-config fw/test-configs/skr.kdl";
+  cargo fw flash --test-config fw/test-configs/skr.kdl
+  cargo fw backup --config printer.kdl --device main --out main.bin";
 
 const AFTER_LONG_HELP: &str = "\
 Examples:
@@ -960,6 +1026,29 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
                 ..flash_args(f.device, false)
             });
             f.input
+        }
+        Command::Backup(b) => {
+            command = "backup";
+            stray = b.stray.stray;
+            a.print = b.dry_run;
+            if !b.out.ends_with(".bin") || b.out.ends_with("/.bin") || b.out == ".bin" {
+                return Err(format!(
+                    "--out {}: the backup's raw file must be named NAME.bin (it is written as NAME.bin and \
+                     NAME.backup.kdl)",
+                    b.out
+                ));
+            }
+            a.backup = Some(b.out);
+            a.flash = Some(FlashArgs {
+                port: b.port,
+                katapult_uuid: b.katapult_uuid,
+                can_interface: b.can_interface,
+                force_release: b.force_release,
+                accept_unknown_state: b.accept_unknown_state,
+                yes: b.yes,
+                ..FlashArgs::default()
+            });
+            b.input
         }
         Command::SourceId(_) => {
             return Err(
@@ -1276,6 +1365,33 @@ mod tests {
         }
         let e = a("--features bench-stream").err().unwrap_or_default();
         assert!(!e.contains("is empty"), "{e}");
+    }
+
+    /// `backup`: `--out NAME.bin` is required and must end in `.bin`; the
+    /// board selection goes to the flash flags.
+    #[test]
+    fn backup_needs_out_named_bin() {
+        let a = |s: &str| {
+            let v: Vec<String> = s.split_whitespace().map(String::from).collect();
+            super::parse(&v)
+        };
+        let ok =
+            a("backup --config p.kdl --device main --out x/main.bin --port /dev/ttyACM0 --yes")
+                .unwrap_or_default();
+        assert_eq!(ok.backup.as_deref(), Some("x/main.bin"));
+        let f = ok.flash.unwrap_or_default();
+        assert_eq!(f.port.as_deref(), Some("/dev/ttyACM0"));
+        assert!(f.yes && !f.run);
+        for bad in ["main.img", "main", ".bin", "dir/.bin"] {
+            let e = a(&format!("backup --config p.kdl --out {bad}"))
+                .err()
+                .unwrap_or_default();
+            assert!(e.contains("NAME.bin"), "{bad}: {e}");
+        }
+        let e = a("backup --config p.kdl --device main")
+            .err()
+            .unwrap_or_default();
+        assert!(e.contains("--out"), "{e}");
     }
 
     #[test]

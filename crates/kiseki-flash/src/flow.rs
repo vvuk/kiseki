@@ -108,6 +108,12 @@ pub(crate) fn motors(v: &[u8]) -> String {
 /// Run the plan. `Ok` is the success line, printed only after the device
 /// answered under its new id with this run's build hash.
 pub fn flash(p: &FlashPlan, env: &mut dyn Env) -> Result<String, Failure> {
+    if p.request.backup.is_some() {
+        // `backup()` asks about existing files and probes the directory first.
+        return Err(Failure::refused(
+            "a backup request runs through `backup()`, not `flash()`",
+        ));
+    }
     run(p, env, false)
 }
 
@@ -165,7 +171,7 @@ pub(crate) fn not_prechecked(name: &str, how: &str) -> Failure {
 }
 
 /// [`flash`], or with `check` [`precheck`].
-fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure> {
+pub(crate) fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure> {
     let name = p.name();
     let t = &p.target;
     let req = &p.request;
@@ -176,7 +182,10 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
     // output itself, but on an STM32H750 the image is read here too, for
     // where it ends (K-646).
     let h750_probe = p.method == Method::ProbeRs && crate::probe_rs_map_limited(t);
-    let read = t.prebuilt || h750_probe || matches!(p.method, Method::Katapult | Method::Rp2040Rom);
+    // A backup (`ks-fw backup`) writes no image: none is read.
+    let backup = req.backup.is_some();
+    let read = !backup
+        && (t.prebuilt || h750_probe || matches!(p.method, Method::Katapult | Method::Rp2040Rom));
     let elf = if read {
         Some(
             env.read_image(&t.elf)
@@ -220,6 +229,7 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
     let read_back;
     let bytes = match elf {
         Some(b) => Some(b),
+        None if backup => None,
         None => {
             read_back = env.read_image(&p.target.elf).ok();
             read_back.as_deref()
@@ -259,6 +269,7 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
     // Katapult: the image is checked before anything is touched.
     let image = match (p.method, elf) {
         (Method::Katapult, Some(b)) => Some(crate::katflow::load_image(p, b)?),
+        (Method::Katapult, None) if backup => Some(Vec::new()),
         _ => None,
     };
     // RP2040: the flash pages (and the UF2 file) before anything is touched.
@@ -371,6 +382,7 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
     // 4.3: Identify and the state, then close the port.
     let mut usb_before: Option<String> = None;
     let mut answered_id: Option<String> = None;
+    let mut answered: Option<kiseki_proto::Identity> = None;
     let mut schema_ok = false;
     let mut no_identify = false;
     let known = match (&path, &p.finding) {
@@ -473,7 +485,8 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
                             kiseki_term::bold(format!("{:#018x}", ident.build_hash))
                         );
                         env.line(&l);
-                        // The image against the one the board runs (K-622).
+                        // The image against the one the board runs (K-622);
+                        // a backup writes no image.
                         match crate::firmware_change(
                             t.build_hash,
                             "the image is for",
@@ -482,12 +495,14 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
                             "the board runs",
                             req,
                         ) {
+                            _ if backup => {}
                             Ok(Some(n)) => env.notice(&n),
                             Ok(None) => {}
                             Err(why) => {
                                 return Err(Failure::refused((*why).prefixed(&name)));
                             }
                         }
+                        answered = Some(ident);
                         answered_id = Some(got);
                         schema_ok = ident.schema_hash == SCHEMA_HASH;
                         if schema_ok {
@@ -511,8 +526,9 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
 
     let new_id = match p.new_id.clone().or_else(|| answered_id.clone()) {
         Some(i) => i,
-        // `debug-run` has no come-back check: nothing waits for an id.
-        None if req.run => "<no id: not checked>".into(),
+        // `debug-run` has no come-back check: nothing waits for an id; a
+        // backup's checks what the board ran.
+        None if req.run || backup => "<no id: not checked>".into(),
         None => {
             return Err(Failure::refused(format!(
                 "{name}: no device id in the image and no answer from the board: nothing could be checked after the flash"
@@ -527,6 +543,7 @@ fn run(p: &FlashPlan, env: &mut dyn Env, check: bool) -> Result<String, Failure>
         path,
         usb_before,
         answered_id,
+        answered,
         new_id,
         known,
         confirm,
@@ -638,6 +655,8 @@ pub(crate) struct Pre {
     pub(crate) path: Option<PathBuf>,
     pub(crate) usb_before: Option<String>,
     pub(crate) answered_id: Option<String>,
+    /// What the board answered Identify with, when it did.
+    pub(crate) answered: Option<kiseki_proto::Identity>,
     pub(crate) new_id: String,
     pub(crate) known: Known,
     pub(crate) confirm: Vec<String>,

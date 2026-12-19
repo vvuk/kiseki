@@ -66,7 +66,12 @@ fn main() -> ExitCode {
 fn go(argv: &[String]) -> Result<(), Exit> {
     build(argv)?.map_or(Ok(()), |fp| {
         let mut env = kiseki_flash::SystemEnv::new(kiseki_time::Clock::real());
-        match kiseki_flash::flash(&fp, &mut env) {
+        let r = if fp.request.backup.is_some() {
+            kiseki_flash::backup(&fp, &mut env)
+        } else {
+            kiseki_flash::flash(&fp, &mut env)
+        };
+        match r {
             Ok(line) => {
                 let _ = writeln!(kiseki_term::stdout(), "{line}");
                 Ok(())
@@ -175,6 +180,9 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
     }
     if let Some(args::Remote::Listen { port }) = a.remote {
         return listen_for_builder(&a, &cwd, port).map(|()| None);
+    }
+    if let Some(out) = a.backup.clone() {
+        return backup_plan(&a, &cwd, &out);
     }
     if let Some(elf) = &a.elf {
         return flash_only(&a, &cwd, elf);
@@ -341,6 +349,63 @@ fn build_inner(argv: &[String]) -> Result<Option<kiseki_flash::FlashPlan>, Stop>
         }
     }
     Ok(fp)
+}
+
+/// `backup`: the board's flash plan with the backup asked for (no image is
+/// built: the plan only selects the board and its Katapult entry), printed
+/// with `--dry-run`. A printer config without `--device` must have exactly
+/// one device to read.
+fn backup_plan(
+    a: &args::Args,
+    cwd: &std::path::Path,
+    out: &str,
+) -> Result<Option<kiseki_flash::FlashPlan>, Stop> {
+    let (repo, _) = tree()?;
+    let at = plan::Where {
+        repo,
+        cwd: cwd.to_path_buf(),
+        target_dir: None,
+    };
+    let mut a = a.clone();
+    if let Some(names) = flash_devices(&a, &at)? {
+        match names.as_slice() {
+            [one] => a.device = Some(one.clone()),
+            _ => {
+                return Err(Stop::Build(format!(
+                    "`backup` reads one board: give --device NAME ({} has {})",
+                    a.input,
+                    names.join(", ")
+                )));
+            }
+        }
+    }
+    let p = plan::plan(&a, &at)?;
+    let Some(f) = &a.flash else {
+        return Err(Stop::Build("backup: no board selection".into()));
+    };
+    let config = (!a.board_mode && !a.test_mode)
+        .then(|| std::path::Path::new(&a.input).file_name())
+        .flatten()
+        .map(|n| n.to_string_lossy().into_owned());
+    let mut r = flash::request(f);
+    r.backup = Some(kiseki_flash::BackupSpec {
+        out: cwd.join(out),
+        taken: remote::utc_now(),
+        tool: format!("ks-fw {}", env!("CARGO_PKG_VERSION")),
+        config,
+        overwrite_approved: Default::default(),
+    });
+    let fp = kiseki_flash::plan(flash::target(&p), r).map_err(Stop::Flash)?;
+    if a.print {
+        let _ = write!(kiseki_term::stdout(), "{}", fp.describe());
+        return Ok(None);
+    }
+    let _ = writeln!(
+        kiseki_term::stdout(),
+        "{}",
+        kiseki_term::banner("Firmware Tool")
+    );
+    Ok(Some(fp))
 }
 
 /// The caller's build-shaping variables cargo does not get, said once.

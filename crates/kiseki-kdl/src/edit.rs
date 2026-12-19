@@ -871,6 +871,12 @@ fn render_key(k: &str) -> Result<String, String> {
     Ok(if bare { k.to_string() } else { quote(k) })
 }
 
+/// The code points KDL v2 forbids in a document, besides the control
+/// characters: the bidirectional controls and the byte order mark.
+fn is_forbidden(c: char) -> bool {
+    matches!(c as u32, 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xFEFF)
+}
+
 /// A KDL v2 quoted string.
 pub fn quote(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
@@ -882,7 +888,7 @@ pub fn quote(s: &str) -> String {
             '\n' => o.push_str("\\n"),
             '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
-            c if c.is_control() => o.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c if c.is_control() || is_forbidden(c) => o.push_str(&format!("\\u{{{:x}}}", c as u32)),
             c => o.push(c),
         }
     }
@@ -1206,6 +1212,25 @@ stepper \"x\" motor=\"main:X\" {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn quote_escapes_what_kdl_forbids() {
+        for c in [
+            '\u{200e}', '\u{200f}', '\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}',
+            '\0',
+        ] {
+            let v = format!("a{c}b");
+            let q = quote(&v);
+            assert!(!q.contains(c), "{c:?} left as it is");
+            let d = crate::parse_kdl(&format!("n {q}")).unwrap();
+            let got = d.nodes()[0].entries()[0]
+                .value()
+                .as_string()
+                .unwrap()
+                .to_string();
+            assert_eq!(got, v);
+        }
     }
 
     #[test]

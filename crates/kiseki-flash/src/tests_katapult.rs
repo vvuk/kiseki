@@ -108,6 +108,9 @@ struct KFake {
     open_error: Option<String>,
     /// The kernel driver of the running board's port.
     driver: Option<String>,
+    /// After COMPLETE a USB serial device that is not Katapult appears on
+    /// the Katapult's USB path (another firmware starting again).
+    other_back: bool,
 }
 
 impl KFake {
@@ -148,6 +151,7 @@ impl KFake {
             silent: false,
             open_error: None,
             driver: Some("cdc_acm".into()),
+            other_back: false,
         }
     }
     fn log(&self) -> Vec<String> {
@@ -296,6 +300,13 @@ impl Env for KFake {
                 node: "/dev/ttyACM1".into(),
                 usb_path: self.kat_path.clone(),
                 usb_id: "1d50:6177".into(),
+            });
+        }
+        if self.other_back && self.s.borrow().phase == Phase::New {
+            v.push(TtyDevice {
+                node: "/dev/ttyACM2".into(),
+                usb_path: self.kat_path.clone(),
+                usb_id: "1d50:614e".into(),
             });
         }
         if let Some(p) = &self.extra {
@@ -1894,4 +1905,421 @@ fn dead_board_stays_refused_for_katapult_and_names_port() {
     assert_eq!(e.kind, ExitKind::Refused);
     let m = e.message.to_string();
     assert!(m.contains("other firmware") && m.contains("--port"), "{m}");
+}
+
+// ---------------------------------------------------------------- backup
+
+fn backup_dir(name: &str) -> PathBuf {
+    crate::backup::test_dir(&format!("usb-{name}"))
+}
+
+fn backup_req(dir: &Path) -> Request {
+    crate::backup::test_request(dir, "mcu")
+}
+
+fn run_backup(f: &mut KFake, t: Target, r: Request) -> Result<String, Failure> {
+    kiseki_link::owner::private_lock_dir_for_tests();
+    let mut p = plan(t, r)?;
+    p.timeouts.come_back = Duration::from_secs(2);
+    p.timeouts.bootloader = Duration::from_secs(3);
+    crate::backup(&p, f)
+}
+
+fn set_flash(f: &KFake, at: usize, bytes: &[u8]) {
+    let mut s = f.s.borrow_mut();
+    let dev = &mut s.port.as_mut().unwrap().dev;
+    dev.flash[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+fn record_of(path: &Path) -> crate::backup::BackupRecord {
+    crate::backup::test_record(path)
+}
+
+const WINDOW: usize = 504 * 1024;
+
+/// The whole window is read, block by block, never past the board file's
+/// flash end; the raw file is the flash up to its last block that is not
+/// erased (a gap of 0xFF inside is kept); the record's sha256 is the raw
+/// file's; nothing is written; the board comes back as the Kiseki image it
+/// ran.
+#[test]
+fn backup_reads_the_whole_window_and_the_board_comes_back() {
+    let dir = backup_dir("usb-kiseki");
+    let mut f = KFake::new();
+    f.back_hash = OLD;
+    // the old image (0x11 x 4096), a gap, stale data near the end
+    set_flash(&f, WINDOW - 256, &[0x22; 70]);
+    let ok = run_backup(&mut f, target(), backup_req(&dir)).unwrap();
+    assert!(ok.contains("Backup of mcu written"), "{ok}");
+    assert!(ok.contains("ready as 'a'"), "{ok}");
+    let dev = f.dev();
+    assert!(dev.completed);
+    assert!(!dev.commands.contains(&0x12), "a SEND_BLOCK was sent");
+    assert!(!dev.commands.contains(&0x13), "an EOF was sent");
+    let end = 0x0808_0000u32;
+    assert_eq!(dev.read_addrs.len(), WINDOW / 64);
+    assert!(dev.read_addrs.iter().all(|&a| (START..end).contains(&a)));
+    assert_eq!(dev.read_addrs.first(), Some(&START));
+    assert_eq!(dev.read_addrs.last(), Some(&(end - 64)));
+    let bin = std::fs::read(dir.join("mcu.bin")).unwrap();
+    // the 0x22 run ends 186 bytes before the window's end: its block is
+    // the last one kept
+    let kept = (WINDOW - 256 + 70).div_ceil(64) * 64;
+    assert_eq!(bin.len(), kept);
+    assert_eq!(bin.as_slice(), &dev.flash[..kept]);
+    let r = record_of(&dir.join("mcu.backup.kdl"));
+    assert_eq!(r.sha256, crate::backup::sha256_hex(&bin));
+    assert_eq!(r.length, bin.len() as u64);
+    assert_eq!(r.window_end, end);
+    assert_eq!(r.stopped, None);
+    assert_eq!(r.katapult.app_start, START);
+    assert_eq!(r.family, "stm32g0b1");
+    assert_eq!(r.config.as_deref(), Some("printer.kdl"));
+    assert_eq!(
+        r.ran,
+        crate::backup::Ran::Kiseki {
+            device_id: "a".into(),
+            build_hash: OLD,
+            image_id: kiseki_proto::ImageId::NONE,
+        }
+    );
+    assert_eq!(
+        r.link,
+        crate::backup::LinkRec::Usb {
+            usb_path: Some("1-1.3".into()),
+            usb_id: None
+        }
+    );
+    assert!(!dir.join("mcu.partial.bin").exists());
+    assert!(!dir.join("mcu.bin.tmp").exists());
+    // the image of another build is not refused: a backup writes none
+    assert!(
+        !f.log()
+            .iter()
+            .any(|l| l.contains("--force-firmware-change"))
+    );
+}
+
+/// Trailing erased blocks are not kept: an image of 4096 bytes in an
+/// otherwise erased window is a 4096-byte file.
+#[test]
+fn backup_trims_the_erased_tail() {
+    let dir = backup_dir("usb-trim");
+    let mut f = KFake::new();
+    f.back_hash = OLD;
+    run_backup(&mut f, target(), backup_req(&dir)).unwrap();
+    let bin = std::fs::read(dir.join("mcu.bin")).unwrap();
+    assert_eq!(bin, vec![0x11; 4096]);
+}
+
+/// A board that comes back with another build hash than it ran is a
+/// failure after the backup: the files are complete, the message says so.
+#[test]
+fn backup_come_back_as_another_image_fails_with_the_files_named() {
+    let dir = backup_dir("usb-otherhash");
+    let mut f = KFake::new();
+    let e = run_backup(&mut f, target(), backup_req(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    assert!(m.contains("the backup itself is complete"), "{m}");
+    assert!(dir.join("mcu.bin").exists());
+}
+
+/// A board file that states one block more flash than the chip has (the
+/// simulated Katapult hangs on the unmapped read, assumption 11): the read
+/// ends with no reply, what was read is written as the partial pair, and
+/// nothing is written to the board.
+#[test]
+fn backup_past_the_chip_flash_hangs_and_leaves_a_partial_pair() {
+    let dir = backup_dir("usb-hang");
+    let mut f = KFake::new();
+    f.s.borrow_mut().port.as_mut().unwrap().dev.hang_outside = true;
+    let mut t = target();
+    t.flash_end = 0x0808_0000 + 64;
+    let e = run_backup(&mut f, t, backup_req(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert_eq!(e.nothing, Some(crate::NOTHING_WRITTEN));
+    let m = e.message.to_string();
+    assert!(m.contains("ended at 0x08080000"), "{m}");
+    assert!(m.contains("power-cycle"), "{m}");
+    assert!(m.contains("open question 11"), "{m}");
+    let dev = f.dev();
+    assert!(dev.hung);
+    assert!(!dev.commands.contains(&0x12));
+    // the only address past the chip's flash is the board file's last block
+    assert_eq!(
+        dev.read_addrs.iter().filter(|&&a| a >= 0x0808_0000).count(),
+        1
+    );
+    assert!(!dir.join("mcu.bin").exists());
+    let part = std::fs::read(dir.join("mcu.partial.bin")).unwrap();
+    assert_eq!(part.len(), WINDOW);
+    let r = record_of(&dir.join("mcu.partial.backup.kdl"));
+    assert_eq!(r.stopped.as_ref().map(|s| s.0), Some(0x0808_0000));
+    assert_eq!(r.sha256, crate::backup::sha256_hex(&part));
+}
+
+/// The board lost in the middle of the read (a cut cable): the blocks read
+/// are the partial pair, COMPLETE is tried, nothing written.
+#[test]
+fn backup_of_a_lost_board_leaves_a_partial_pair() {
+    let dir = backup_dir("usb-lost");
+    let mut f = KFake::new();
+    // CONNECT is frame 0; 100 blocks are read before the cable is cut
+    f.faults(vec![Fault::CutOff(101)]);
+    let e = run_backup(&mut f, target(), backup_req(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert_eq!(e.nothing, Some(crate::NOTHING_WRITTEN));
+    let m = e.message.to_string();
+    assert!(m.contains("ended at 0x08003900"), "{m}");
+    let part = std::fs::read(dir.join("mcu.partial.bin")).unwrap();
+    assert_eq!(part.len(), 100 * 64);
+    let r = record_of(&dir.join("mcu.partial.backup.kdl"));
+    assert_eq!(r.stopped.as_ref().map(|s| s.0), Some(START + 100 * 64));
+    assert_eq!(r.length, 100 * 64);
+    assert!(!dir.join("mcu.bin").exists());
+    assert!(!f.dev().commands.contains(&0x12));
+}
+
+/// An interrupt during the read: COMPLETE, no file at all.
+#[test]
+fn backup_interrupted_writes_no_file() {
+    let dir = backup_dir("usb-intr");
+    let mut f = KFake::new();
+    f.s.borrow_mut().interrupt_after = Some(50);
+    let e = run_backup(&mut f, target(), backup_req(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(e.message.to_string().contains("interrupted"), "{e}");
+    assert!(f.dev().completed);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+/// Existing files: refused before the board is touched without a terminal
+/// or --yes; --yes overwrites; a terminal is asked.
+#[test]
+fn backup_over_existing_files() {
+    let dir = backup_dir("usb-exists");
+    std::fs::write(dir.join("mcu.backup.kdl"), "old").unwrap();
+    // no terminal, no --yes: refused, nothing touched
+    let mut f = KFake::new();
+    let e = run_backup(&mut f, target(), backup_req(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert_eq!(e.nothing, Some(crate::NOTHING_TOUCHED));
+    assert!(e.message.to_string().contains("--yes"), "{e}");
+    assert!(
+        f.log().iter().all(|l| !l.starts_with("open")),
+        "{:?}",
+        f.log()
+    );
+    // a terminal that says no: refused at the question, nothing touched
+    let mut f = KFake::new();
+    f.interactive = true;
+    f.answer = false;
+    let e = run_backup(&mut f, target(), backup_req(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(f.logged("ask Overwrite?"));
+    assert!(!f.logged("open"));
+    assert_eq!(std::fs::read(dir.join("mcu.backup.kdl")).unwrap(), b"old");
+    // a terminal that says yes: asked, then the flash's own question
+    let mut f = KFake::new();
+    f.back_hash = OLD;
+    f.interactive = true;
+    run_backup(&mut f, target(), backup_req(&dir)).unwrap();
+    assert!(f.logged("ask Overwrite?"));
+    assert!(f.logged("ask Continue?"));
+    record_of(&dir.join("mcu.backup.kdl"));
+    // --yes: overwritten without a question
+    std::fs::write(dir.join("mcu.bin"), "old").unwrap();
+    let mut f = KFake::new();
+    f.back_hash = OLD;
+    let r = Request {
+        yes: true,
+        ..backup_req(&dir)
+    };
+    run_backup(&mut f, target(), r).unwrap();
+    assert!(!f.logged("ask"));
+    assert_eq!(
+        std::fs::read(dir.join("mcu.bin")).unwrap(),
+        vec![0x11; 4096]
+    );
+}
+
+/// A board that runs other firmware on its own USB (no answer to
+/// Identify): the 1200-baud touch, the read, and the come-back check sees a
+/// USB device that is not Katapult on the same USB path.
+#[test]
+fn backup_of_other_firmware_over_usb() {
+    let dir = backup_dir("usb-other");
+    let mut f = KFake::new();
+    f.silent = true;
+    f.other_back = true;
+    let r = Request {
+        port: Some("/dev/ttyACM0".into()),
+        yes: true,
+        accept_unknown_state: true,
+        ..backup_req(&dir)
+    };
+    let ok = run_backup(&mut f, target(), r).unwrap();
+    assert!(ok.contains("back on USB 1-1.3 as 1d50:614e"), "{ok}");
+    assert!(f.logged("touch /dev/ttyACM0"));
+    let r = record_of(&dir.join("mcu.backup.kdl"));
+    assert!(
+        matches!(r.ran, crate::backup::Ran::Other { .. }),
+        "{:?}",
+        r.ran
+    );
+    // nothing comes back: a failure after the backup
+    let dir = backup_dir("usb-other-gone");
+    let mut f = KFake::new();
+    f.silent = true;
+    let r = Request {
+        port: Some("/dev/ttyACM0".into()),
+        yes: true,
+        accept_unknown_state: true,
+        ..backup_req(&dir)
+    };
+    let e = run_backup(&mut f, target(), r).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    assert!(e.message.to_string().contains("other than Katapult"), "{e}");
+    assert!(dir.join("mcu.bin").exists());
+}
+
+/// A board already waiting in Katapult, named by --port: read directly,
+/// recorded as `unknown`.
+#[test]
+fn backup_of_a_waiting_katapult() {
+    let dir = backup_dir("usb-waiting");
+    let mut f = KFake::new();
+    f.s.borrow_mut().phase = Phase::Boot;
+    f.other_back = true;
+    let r = Request {
+        port: Some("/dev/ttyACM1".into()),
+        yes: true,
+        ..backup_req(&dir)
+    };
+    run_backup(&mut f, target(), r).unwrap();
+    assert!(!f.logged("enter"));
+    assert!(!f.logged("touch"));
+    let r = record_of(&dir.join("mcu.backup.kdl"));
+    assert!(
+        matches!(r.ran, crate::backup::Ran::Unknown { .. }),
+        "{:?}",
+        r.ran
+    );
+}
+
+/// A board flashed without Katapult has no backup.
+#[test]
+fn backup_needs_katapult() {
+    let dir = backup_dir("usb-nokat");
+    let mut f = KFake::new();
+    let mut t = target();
+    t.bootloader = "none".into();
+    let e = run_backup(&mut f, t, backup_req(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.to_string().contains("through Katapult"), "{e}");
+}
+
+/// The window is read inside the board file's range for every block size
+/// that divides it, aligned, the last block ending at the flash end.
+#[test]
+fn backup_window_bound_for_other_block_sizes() {
+    let end = 0x0808_0000u32;
+    for bs in [16u32, 32, 64, 4] {
+        let dir = backup_dir(&format!("bs-{bs}"));
+        let mut f = KFake::new();
+        f.back_hash = OLD;
+        f.s.borrow_mut().port.as_mut().unwrap().dev.info.block_size = bs;
+        f.s.borrow_mut().port.as_mut().unwrap().dev.hang_outside = true;
+        let r = run_backup(&mut f, target(), backup_req(&dir));
+        let dev = f.dev();
+        assert!(
+            r.is_ok(),
+            "bs {bs}: {:?}",
+            r.err().map(|e| e.message.to_string())
+        );
+        assert!(!dev.hung, "bs {bs}: hung");
+        assert_eq!(dev.read_addrs.len(), WINDOW / bs as usize, "bs {bs}");
+        assert_eq!(dev.read_addrs.last(), Some(&(end - bs)), "bs {bs}");
+        assert!(
+            dev.read_addrs
+                .iter()
+                .all(|&a| a >= START && a + bs <= end && (a - START).is_multiple_of(bs))
+        );
+        let bin = std::fs::read(dir.join("mcu.bin")).unwrap();
+        assert_eq!(bin.len() % bs as usize, 0, "bs {bs}: whole blocks");
+        assert_eq!(&bin[..4096], &[0x11; 4096][..]);
+    }
+}
+
+/// A block size that does not divide the window: refused after CONNECT, no
+/// block requested, COMPLETE, no file.
+#[test]
+fn backup_refuses_a_block_size_that_does_not_divide_the_window() {
+    for bs in [20u32, 60, 100, 108] {
+        let dir = backup_dir(&format!("bsx-{bs}"));
+        let mut f = KFake::new();
+        f.back_hash = OLD;
+        f.s.borrow_mut().port.as_mut().unwrap().dev.info.block_size = bs;
+        let e = run_backup(&mut f, target(), backup_req(&dir)).unwrap_err();
+        let dev = f.dev();
+        assert!(dev.read_addrs.is_empty(), "bs {bs}");
+        assert!(dev.completed);
+        assert_eq!(e.nothing, Some(crate::NOTHING_WRITTEN));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+}
+
+/// A complete backup replaces what the question covered: the partial pair
+/// of an earlier run is gone, the notice said so.
+#[test]
+fn a_complete_backup_removes_the_stale_partial_pair() {
+    let dir = backup_dir("stale-partial");
+    std::fs::write(dir.join("mcu.partial.bin"), "stale").unwrap();
+    std::fs::write(dir.join("mcu.partial.backup.kdl"), "stale").unwrap();
+    let mut f = KFake::new();
+    f.back_hash = OLD;
+    let r = Request {
+        yes: true,
+        ..backup_req(&dir)
+    };
+    run_backup(&mut f, target(), r).unwrap();
+    assert!(dir.join("mcu.bin").exists());
+    assert!(!dir.join("mcu.partial.bin").exists());
+    assert!(!dir.join("mcu.partial.backup.kdl").exists());
+}
+
+/// A read that fails leaves an earlier complete pair alone and says so.
+#[test]
+fn a_partial_pair_keeps_the_earlier_complete_one() {
+    let dir = backup_dir("keep-complete");
+    std::fs::write(dir.join("mcu.bin"), "earlier").unwrap();
+    std::fs::write(dir.join("mcu.backup.kdl"), "earlier").unwrap();
+    let mut f = KFake::new();
+    f.faults(vec![Fault::CutOff(101)]);
+    let r = Request {
+        yes: true,
+        ..backup_req(&dir)
+    };
+    let e = run_backup(&mut f, target(), r).unwrap_err();
+    assert!(
+        e.message.to_string().contains("earlier backup"),
+        "{}",
+        e.message
+    );
+    assert_eq!(std::fs::read(dir.join("mcu.bin")).unwrap(), b"earlier");
+    assert!(dir.join("mcu.partial.bin").exists());
+}
+
+/// A dangling symbolic link at `--out` is a file in the way, not free.
+#[cfg(unix)]
+#[test]
+fn a_dangling_symlink_counts_as_an_existing_file() {
+    let dir = backup_dir("dangling");
+    std::os::unix::fs::symlink(dir.join("nowhere"), dir.join("mcu.bin")).unwrap();
+    let mut f = KFake::new();
+    let e = run_backup(&mut f, target(), backup_req(&dir)).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    assert!(e.message.to_string().contains("mcu.bin"), "{}", e.message);
+    assert!(!dir.join("nowhere").exists());
 }

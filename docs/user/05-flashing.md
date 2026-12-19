@@ -794,6 +794,70 @@ and without a terminal it needs `--port` as well.
 
 This has not yet been tested on a board.
 
+## Backing up a board's firmware
+
+`ks-fw backup` reads what a board's flash holds above Katapult into a
+file, for example Klipper before you move the board to Kiseki. Nothing
+is written to the board, and nothing is built.
+
+```sh
+ks-fw backup --config printer.kdl --device main --out main.bin
+# a board running Klipper (or other firmware) on its own USB port
+ks-fw backup --config printer.kdl --device main --port /dev/serial/by-id/usb-Klipper_<...> --out main.bin --accept-unknown-state
+# a CAN board running Klipper, or waiting in Katapult
+ks-fw backup --config printer.kdl --device toolhead --katapult-uuid <uuid> --out toolhead.bin --accept-unknown-state
+```
+
+The board is found and put into Katapult the way `ks-fw flash` does it,
+with the same refusals, locks and questions: its running Kiseki image is
+asked, a USB board running other firmware gets the 1200-baud touch, a
+CAN board running Klipper is asked to reboot, and a board already
+waiting in Katapult is read where it waits. It is reset out of whatever
+it is doing. A board running Klipper over a UART must be put into
+Katapult by hand first.
+
+The tool reads every block from Katapult's application start to the end
+of the flash that the board file states, and never past it. It then
+sends Katapult's COMPLETE, which starts the board's firmware again, and
+checks that the board comes back:
+
+| the board ran | what is checked afterwards |
+|---|---|
+| Kiseki | It answers under the same device id with the same build hash and image id. |
+| other firmware, over USB | A USB serial device that is not Katapult appears on the same USB port. |
+| Klipper, over CAN | Its UUID answers Katapult's query as another firmware again. |
+| nothing known: it waited in Katapult | Over USB, as other firmware. Over CAN, that its UUID answers as another firmware again (not seeing it is only a notice); over a UART, that Katapult no longer answers. |
+
+`--out` names the raw file and must end in `.bin`; a record goes beside
+it:
+
+| file | holds |
+|---|---|
+| `main.bin` | The bytes from the application start, without the trailing blocks that are erased (all `0xFF`). Katapult's own `flashtool.py` can write it back as it is. |
+| `main.backup.kdl` | When and from which board it was read: device, board, chip, what Katapult reported, the link, what the board ran, and the raw file's length and sha256. |
+
+If either file exists, the tool asks on a terminal whether to overwrite
+it. `--yes` overwrites without asking, and without a terminal and
+without `--yes` the run is refused before the board is touched. The
+files are written under temporary names and put in place when the read
+is complete, the record first and the raw file last; a file that appears
+meanwhile is not overwritten, and the data read is kept under its
+temporary names, which the message gives. A complete backup removes the
+`.partial` pair of an earlier run; a read that ends early leaves an
+earlier complete pair as it is.
+
+A read that ends early leaves the board's firmware as it was:
+
+| what happens | result |
+|---|---|
+| Ctrl-C | The read stops between two blocks, COMPLETE is sent, and no file is written. |
+| no reply from Katapult for 10 s, or the link is lost | The blocks read so far go into `main.partial.bin` and `main.partial.backup.kdl`; the record says where the read stopped and why. COMPLETE is tried, and the run fails. |
+| the board file states more flash than the chip has | Katapult reads whatever address it is asked for, and an address the chip does not have hangs it. The read then gets no reply, as above. Power-cycle the board: its firmware starts again. This has not been seen on a board so far; the Sovol Zero's main board (STM32H750, its board file states 1024 KiB) is the one to watch. |
+
+The read takes about one block per round trip: an estimated 8 to 16 s for
+the 504 KiB of an SKR Mini E3 V3 over USB and about 4 s for an EBB36 over
+CAN. These are estimates; it has not yet been run on a board.
+
 ## Changing what a board runs
 
 When the board's running image answers on its link, the tool compares

@@ -56,6 +56,7 @@ pub fn request(a: &FlashArgs) -> Request {
         can_interface: a.can_interface.clone(),
         run: a.run,
         staged: false,
+        backup: None,
     }
 }
 

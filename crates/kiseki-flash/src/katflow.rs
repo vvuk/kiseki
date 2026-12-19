@@ -103,6 +103,13 @@ pub(crate) fn same_die(chip: &str) -> &'static [&'static str] {
 /// What a CONNECT reply must say for this target; `Err` names the mismatch.
 pub fn check_connect(p: &FlashPlan, info: &ConnectInfo) -> Result<(), String> {
     let t = &p.target;
+    if info.app_start != t.app_start && p.request.backup.is_some() {
+        return Err(format!(
+            "Katapult's application starts at {:#010x}, the board file's bootloader offset gives {:#010x}: \
+             check `bootloader \"katapult\" offset=` in the board file (a backup reads from Katapult's application start)",
+            info.app_start, t.app_start
+        ));
+    }
     if info.app_start != t.app_start {
         return Err(format!(
             "Katapult's application starts at {:#010x}, the image is linked for {:#010x} \
@@ -206,7 +213,9 @@ pub(crate) fn run(
         path,
         usb_before,
         answered_id,
+        answered,
         new_id,
+        known,
         confirm: reasons,
         schema_ok,
         no_identify,
@@ -222,6 +231,12 @@ pub(crate) fn run(
         ));
     };
     let shown = path.display().to_string();
+    let usb_id = usb_before.as_deref().and_then(|u| {
+        env.usb_ttys()
+            .into_iter()
+            .find(|t| t.node == path && t.usb_path == u)
+            .map(|t| t.usb_id)
+    });
     // The bootloader is matched to this board by the USB port path only.
     let Some(usb) = usb_before else {
         return Err(Failure::refused(
@@ -262,18 +277,38 @@ pub(crate) fn run(
         // answers, so the touch is sent directly; the identity and the
         // state are confirmed below (one question).
         env.notice(&format!(
-            "{shown} does not answer Identify and is not in Katapult: resetting it into Katapult by the 1200-baud touch to write {} bytes",
-            img.len()
+            "{shown} does not answer Identify and is not in Katapult: resetting it into Katapult by the 1200-baud touch {}",
+            crate::backup::purpose(p, img)
         ));
         env.notice(
             "No other host (Klipper or another) may be using this board: the touch resets it under that host",
         );
     } else {
         env.notice(&format!(
-            "Resetting into Katapult to write {} bytes",
-            img.len()
+            "Resetting into Katapult {}",
+            crate::backup::purpose(p, img)
         ));
     }
+    let origin = crate::backup::Origin {
+        ran: match &answered {
+            Some(i) if !no_identify => crate::backup::Ran::Kiseki {
+                device_id: i.device_id.to_string(),
+                build_hash: i.build_hash,
+                image_id: i.image_id,
+            },
+            _ => crate::backup::Ran::Other {
+                evidence: format!("{shown} does not answer Kiseki's Identify"),
+            },
+        },
+        link: crate::backup::LinkRec::Usb {
+            usb_path: Some(usb.clone()),
+            usb_id,
+        },
+        uid_hash: match &known {
+            crate::flow::Known::State(st) => st.uid_hash,
+            crate::flow::Known::Unknown(_) => None,
+        },
+    };
     if identity == Some(crate::confirm::Unchecked::Ask) && reasons.is_empty() {
         // --accept-unknown-state --yes without --port: the identity is
         // still asked (confirm_reset asks nothing after --yes).
@@ -384,7 +419,10 @@ pub(crate) fn run(
                        `busy`: another program (ModemManager) holds the port"),
             )
         })?;
-        write(p, env, &name, port, img, &node, &usb)?;
+        write(p, env, &name, port, img, &node, &usb, &origin)?;
+        if p.request.backup.is_some() {
+            return come_back_backup(p, env, &name, Some(&usb), &origin);
+        }
         come_back(p, env, &name, &new_id, Some(&usb), answered_id.as_deref())
     })();
     env.hold_interrupts(false);
@@ -399,10 +437,14 @@ pub(crate) fn already_in(
     img: &[u8],
 ) -> Result<String, Failure> {
     let name = p.name();
-    let Some(new_id) = p.new_id.clone() else {
-        return Err(Failure::refused(format!(
-            "{name}: {port} is a Katapult bootloader and the image has no device id: nothing could be checked after the flash"
-        )));
+    let new_id = match p.new_id.clone() {
+        Some(i) => i,
+        None if p.request.backup.is_some() => String::new(),
+        None => {
+            return Err(Failure::refused(format!(
+                "{name}: {port} is a Katapult bootloader and the image has no device id: nothing could be checked after the flash"
+            )));
+        }
     };
     let node = PathBuf::from(port);
     let usb = env.usb_path(&node);
@@ -413,13 +455,13 @@ pub(crate) fn already_in(
             .map(|u| format!(" on USB {u}"))
             .unwrap_or_default()
     ));
-    if p.target.chip_suffix {
+    if p.target.chip_suffix && p.request.backup.is_none() {
         env.notice(&format!(
             "Chip suffix not checked: whether it gives `{new_id}` is seen only when it comes back"
         ));
     }
     env.gap();
-    env.notice("Writing image directly");
+    env.notice(crate::backup::directly(p));
     // The identity is not checked: the shared rule (confirm.rs), --port
     // being the naming flag.
     crate::confirm::ask(
@@ -446,7 +488,20 @@ pub(crate) fn already_in(
             )
         })?;
         let usb_shown = usb.clone().unwrap_or_else(|| "?".into());
-        write(p, env, &name, kp, img, &node, &usb_shown)?;
+        let origin = crate::backup::Origin {
+            ran: crate::backup::Ran::Unknown {
+                evidence: "already waiting in Katapult".into(),
+            },
+            link: crate::backup::LinkRec::Usb {
+                usb_path: usb.clone(),
+                usb_id: None,
+            },
+            uid_hash: None,
+        };
+        write(p, env, &name, kp, img, &node, &usb_shown, &origin)?;
+        if p.request.backup.is_some() {
+            return come_back_backup(p, env, &name, usb.as_deref(), &origin);
+        }
         come_back(p, env, &name, &new_id, usb.as_deref(), None)
     })();
     env.hold_interrupts(false);
@@ -588,6 +643,7 @@ pub fn describe_first_block(b: &[u8], app_start: u32, flash_end: u32) -> String 
 /// in COMPLETE. The read-back after the write is an early diagnostic; what
 /// proves the write is the come-back check (the new image boots and
 /// reports the build hash just built).
+#[allow(clippy::too_many_arguments)]
 fn write(
     p: &FlashPlan,
     env: &mut dyn Env,
@@ -596,14 +652,43 @@ fn write(
     img: &[u8],
     node: &Path,
     usb: &str,
+    origin: &crate::backup::Origin,
 ) -> Result<(), Failure> {
     let at = format!("{} (USB {usb})", node.display());
     let c = Client::new(port, env.clock());
-    write_session(p, env, name, c, img, &at, &recover(node))
+    write_session(p, env, name, c, img, &at, &recover(node), origin)
+}
+
+/// The come-back check after a backup over USB: a board that ran Kiseki
+/// comes back as it ran (its id, build hash and image id), any other a
+/// USB device other than Katapult on its USB port path.
+fn come_back_backup(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    usb: Option<&str>,
+    origin: &crate::backup::Origin,
+) -> Result<String, Failure> {
+    let r = match &origin.ran {
+        crate::backup::Ran::Kiseki {
+            device_id,
+            build_hash,
+            image_id,
+        } => {
+            let q = crate::backup::as_it_ran(p, device_id, *build_hash, *image_id);
+            come_back(&q, env, name, device_id, usb, Some(device_id))
+        }
+        _ => crate::backup::come_back_usb_other(p, env, name, usb, origin),
+    };
+    crate::backup::finish(p, name, r)
 }
 
 /// [`write`] on a session already open: `at` names where the bootloader
-/// is (for messages), `again` is the recovery text.
+/// is (for messages), `again` is the recovery text, `origin` what the
+/// entry path knew of the board (a backup's record). A backup
+/// ([`crate::Request::backup`]) reads instead of writing, after the same
+/// CONNECT checks ([`crate::backup::session`]).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn write_session(
     p: &FlashPlan,
     env: &mut dyn Env,
@@ -612,6 +697,7 @@ pub(crate) fn write_session(
     img: &[u8],
     at: &str,
     again: &str,
+    origin: &crate::backup::Origin,
 ) -> Result<(), Failure> {
     let info = c.connect().map_err(|e| {
         let note = layout_note(match &e {
@@ -637,6 +723,9 @@ pub(crate) fn write_session(
     // Assumed (not confirmed): Katapult accepts COMPLETE in a session with
     // nothing written and starts the application.
     let abort = |c: &mut Client<Box<dyn Port>>| match c.complete() {
+        Ok(()) if p.request.backup.is_some() => {
+            "COMPLETE was sent: its firmware should start again".to_string()
+        }
         Ok(()) => "COMPLETE was sent: the old image should start again".to_string(),
         Err(e) => format!("COMPLETE failed ({e}): it waits in Katapult"),
     };
@@ -645,10 +734,17 @@ pub(crate) fn write_session(
         .and_then(|()| check_extent(info.app_start, info.block_size, img.len(), end))
     {
         let r = abort(&mut c);
+        let (what, done) = if p.request.backup.is_some() {
+            ("reading", "nothing was read or written")
+        } else {
+            ("writing", "nothing was written")
+        };
         return Err(Failure::failed(
-            Message::error(format!("refused before writing: {why}"))
-                .detail(format!("nothing was written; {r}")),
+            Message::error(format!("refused before {what}: {why}")).detail(format!("{done}; {r}")),
         ));
+    }
+    if p.request.backup.is_some() {
+        return crate::backup::session(p, env, name, &mut c, &info, at, again, origin);
     }
     let block = info.block_size as usize;
     let total = img.len().div_ceil(block);

@@ -38,6 +38,7 @@
 //! reads before the flash never restart that timer, so drivers the old
 //! host left enabled are refused as on USB, and released by that timeout.
 
+use crate::backup::{LinkRec, Origin, Ran};
 use crate::env::{EnterError, Env, Session};
 use crate::flow::{
     Known, came_back_as, check_known, held_by_another, identity_claims, owned, port_held,
@@ -389,19 +390,23 @@ fn already_in(
     client: Client<Box<dyn Port>>,
     img: &[u8],
 ) -> Result<String, Failure> {
-    let Some(new_id) = p.new_id.clone() else {
-        return Err(Failure::refused(format!(
-            "{name}: a Katapult bootloader waits on {path} and the image has no device id: nothing could be checked after the flash"
-        )));
+    let new_id = match p.new_id.clone() {
+        Some(i) => i,
+        None if p.request.backup.is_some() => String::new(),
+        None => {
+            return Err(Failure::refused(format!(
+                "{name}: a Katapult bootloader waits on {path} and the image has no device id: nothing could be checked after the flash"
+            )));
+        }
     };
     env.notice(&format!("Found a waiting Katapult bootloader on {path}"));
-    if p.target.chip_suffix {
+    if p.target.chip_suffix && p.request.backup.is_none() {
         env.notice(&format!(
             "Chip suffix not checked: whether it gives `{new_id}` is seen only when it comes back"
         ));
     }
     env.gap();
-    env.notice("Writing image directly");
+    env.notice(crate::backup::directly(p));
     // The identity is not checked: the shared rule (confirm.rs), --port
     // being the naming flag.
     crate::confirm::ask(
@@ -413,7 +418,15 @@ fn already_in(
         "only the chip family and the application start are checked, after CONNECT",
     )?;
     env.hold_interrupts(true);
-    let r = write_session(
+    let origin = origin_of(
+        Ran::Unknown {
+            evidence: "already waiting in Katapult".into(),
+        },
+        None,
+        path,
+        r,
+    );
+    let res = write_session(
         p,
         env,
         name,
@@ -421,10 +434,89 @@ fn already_in(
         img,
         &format!("{path} at {} baud", r.katapult),
         &recover(path),
+        &origin,
     )
-    .and_then(|()| come_back(p, env, name, path, r, &new_id));
+    .and_then(|()| {
+        if p.request.backup.is_some() {
+            come_back_backup(p, env, name, path, r, &origin.ran)
+        } else {
+            come_back(p, env, name, path, r, &new_id)
+        }
+    });
     env.hold_interrupts(false);
-    r
+    res
+}
+
+/// What a backup records of a board on this UART.
+fn origin_of(ran: Ran, uid_hash: Option<u64>, path: &str, r: Rates) -> Origin {
+    Origin {
+        ran,
+        link: LinkRec::Uart {
+            path: path.to_string(),
+            baud: r.katapult,
+        },
+        uid_hash,
+    }
+}
+
+/// The come-back check after a backup on a UART: a board that ran Kiseki
+/// comes back as it ran (its id, build hash and image id); otherwise only
+/// that Katapult no longer answers CONNECT on the port (a notice says
+/// nothing else is checked).
+fn come_back_backup(
+    p: &FlashPlan,
+    env: &mut dyn Env,
+    name: &str,
+    path: &str,
+    r: Rates,
+    ran: &Ran,
+) -> Result<String, Failure> {
+    let res = match ran {
+        Ran::Kiseki {
+            device_id,
+            build_hash,
+            image_id,
+        } => {
+            let q = crate::backup::as_it_ran(p, device_id, *build_hash, *image_id);
+            come_back(&q, env, name, path, r, device_id)
+        }
+        _ => {
+            let clock = env.clock();
+            let end = clock.now() + p.timeouts.come_back;
+            loop {
+                clock.sleep(p.timeouts.poll);
+                match probe(env, name, path, r.katapult) {
+                    Ok(None) => {
+                        env.notice(&format!(
+                            "Katapult no longer answers on {path}: nothing else is checked of what {name} runs"
+                        ));
+                        break Ok(
+                            "Its firmware should have started (only Katapult's absence is checked)"
+                                .into(),
+                        );
+                    }
+                    Ok(Some(_)) if clock.now() < end && !env.interrupted() => {}
+                    Ok(Some(_)) => {
+                        break Err(Failure::failed(
+                            Message::error(format!(
+                                "Katapult still answers on {path} {}",
+                                if env.interrupted() {
+                                    "when the wait was interrupted".to_string()
+                                } else {
+                                    format!("{} s after COMPLETE", p.timeouts.come_back.as_secs())
+                                }
+                            ))
+                            .detail(format!(
+                                "nothing was written to {name}; power-cycle it to start its firmware"
+                            )),
+                        ));
+                    }
+                    Err(f) => break Err(f),
+                }
+            }
+        }
+    };
+    crate::backup::finish(p, name, res)
 }
 
 /// A board that does not answer as Katapult: the Kiseki image on it is
@@ -497,6 +589,8 @@ fn running(
         "the board runs",
         req,
     ) {
+        // A backup writes no image.
+        _ if req.backup.is_some() => {}
         Ok(Some(n)) => env.notice(&n),
         Ok(None) => {}
         Err(why) => return Err(Failure::refused((*why).prefixed(name))),
@@ -522,12 +616,25 @@ fn running(
     stop_if_interrupted(env, name)?;
     env.gap();
     env.notice(&format!(
-        "Resetting into Katapult to write {} bytes",
-        img.len()
+        "Resetting into Katapult {}",
+        crate::backup::purpose(p, img)
     ));
     confirm_reset(p, env, name, &reasons)?;
+    let origin = origin_of(
+        Ran::Kiseki {
+            device_id: got.clone(),
+            build_hash: ident.build_hash,
+            image_id: ident.image_id,
+        },
+        match &known {
+            Known::State(st) => st.uid_hash,
+            Known::Unknown(_) => None,
+        },
+        path,
+        r,
+    );
     env.hold_interrupts(true);
-    let res = reset_and_write(p, env, name, path, r, s, img, &new_id);
+    let res = reset_and_write(p, env, name, path, r, s, img, &new_id, &origin);
     env.hold_interrupts(false);
     res
 }
@@ -544,6 +651,7 @@ fn reset_and_write(
     mut s: Box<dyn Session>,
     img: &[u8],
     new_id: &str,
+    origin: &Origin,
 ) -> Result<String, Failure> {
     match s.enter_bootloader() {
         Ok(kiseki_proto::BootloaderKind::Katapult | kiseki_proto::BootloaderKind::Simulated) => {
@@ -593,7 +701,11 @@ fn reset_and_write(
         img,
         &format!("{path} at {} baud", r.katapult),
         &recover(path),
+        origin,
     )?;
+    if p.request.backup.is_some() {
+        return come_back_backup(p, env, name, path, r, &origin.ran);
+    }
     come_back(p, env, name, path, r, new_id)
 }
 

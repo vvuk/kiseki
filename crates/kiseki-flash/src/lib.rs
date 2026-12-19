@@ -30,6 +30,7 @@
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod backup;
 mod canflow;
 mod confirm;
 pub mod env;
@@ -45,6 +46,7 @@ mod rpflow;
 mod uartflow;
 pub mod usb;
 
+pub use backup::{BackupSpec, backup};
 pub use env::{BoardState, Env, ExtCommand, Session, SystemEnv};
 pub use every::{ONE_BOARD_FLAGS, flash_every, flash_order};
 pub use flow::{flash, precheck};
@@ -288,6 +290,11 @@ pub struct Request {
     /// after every other device; one replaced in that window is never
     /// written under a note.
     pub staged: bool,
+    /// `ks-fw backup`: read the board's application area through Katapult
+    /// into these files instead of writing an image ([`backup()`]); the
+    /// board is selected and entered as for a flash. Nothing is written to
+    /// the board.
+    pub backup: Option<BackupSpec>,
 }
 
 /// The longest `probe-rs run` (`debug-run`): until the user stops it; a bound
@@ -654,6 +661,9 @@ impl FlashPlan {
 
     /// The plan as text (`--dry-run`): method, finding, checks, commands.
     pub fn describe(&self) -> String {
+        if self.request.backup.is_some() {
+            return backup::describe(self);
+        }
         let mut s = self.describe_method();
         if let Some(l) = chip_suffix_line(&self.target, self.request.katapult_uuid.as_ref()) {
             // Before the closing "nothing is touched" line, where there is one.

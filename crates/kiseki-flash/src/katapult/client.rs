@@ -598,6 +598,70 @@ impl TransferError {
     }
 }
 
+/// Why a window read ([`read_window`]) ended before the window's end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadStop {
+    /// `stop` said so (an interrupt).
+    Interrupted,
+    /// A REQUEST_BLOCK failed (no reply within the stall bound, the link,
+    /// a reply of another layout).
+    Failed(KError),
+}
+
+/// What [`read_window`] read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowRead {
+    /// The blocks read, in order from the window's start.
+    pub data: Vec<u8>,
+    /// Where the read ended early (the address of the block not read) and
+    /// why; `None` when every block was read.
+    pub stopped: Option<(u32, ReadStop)>,
+}
+
+/// Read every whole block of `[start, end)` with REQUEST_BLOCK, in order,
+/// stop-and-wait like every command. No address outside the window is ever
+/// sent: Katapult checks none and hangs on an address the chip does not map
+/// (`docs/katapult-interface.md` "REQUEST_BLOCK addresses", assumption 11),
+/// so the caller's `end` is the only bound. A tail shorter than a block is
+/// not read (the caller refuses a window that is not a whole number of
+/// blocks). `stop` is asked before each block.
+pub fn read_window<P: Port>(
+    c: &mut Client<P>,
+    start: u32,
+    end: u32,
+    block: usize,
+    stop: &mut dyn FnMut() -> bool,
+    progress: &mut dyn FnMut(Phase, usize, usize),
+) -> WindowRead {
+    let total = (end.saturating_sub(start) as usize)
+        .checked_div(block)
+        .unwrap_or(0);
+    let mut data = Vec::with_capacity(total * block);
+    for i in 0..total {
+        let addr = start + (i * block) as u32;
+        if stop() {
+            return WindowRead {
+                data,
+                stopped: Some((addr, ReadStop::Interrupted)),
+            };
+        }
+        match c.request_block(addr, block) {
+            Ok(b) => data.extend_from_slice(&b),
+            Err(e) => {
+                return WindowRead {
+                    data,
+                    stopped: Some((addr, ReadStop::Failed(e))),
+                };
+            }
+        }
+        progress(Phase::Reading, i + 1, total);
+    }
+    WindowRead {
+        data,
+        stopped: None,
+    }
+}
+
 /// Write `image` (bytes from `start`) block by block, flush, read every
 /// block back and compare, then COMPLETE. `stop` is asked between blocks
 /// (an interrupt): when it says so, the transfer ends there, without
