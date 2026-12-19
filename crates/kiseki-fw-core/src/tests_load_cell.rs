@@ -556,3 +556,46 @@ fn a_frozen_value_below_the_threshold_faults_within_the_stuck_count() {
     let f = assert_load_cell_fault(&mut d, &mut o, FaultCode::LoadCellError);
     assert_eq!(f.detail, LoadCellFailure::Stuck.code());
 }
+
+#[test]
+fn a_stuck_or_saturated_reading_restarts_the_median_window() {
+    // After a classified failure the next filtered value comes from three
+    // fresh readings, never from the failed ones: a cell frozen below the
+    // threshold while pressed must not arm on its stale value.
+    let mut d = dev(1);
+    configure(&mut d);
+    for _ in 0..LOAD_CELL_STUCK_SAMPLES {
+        sample(&mut d, TARE + 50_000);
+    }
+    join(&mut d);
+    assert_eq!(arm(&mut d, 1), Err(GroupError::LoadCellNotReady));
+    sample(&mut d, TARE);
+    assert_eq!(arm(&mut d, 1), Err(GroupError::LoadCellNotReady));
+    sample(&mut d, TARE + 1);
+    assert_eq!(arm(&mut d, 1), Err(GroupError::LoadCellNotReady));
+    sample(&mut d, TARE - 1);
+    arm(&mut d, 1).unwrap();
+
+    let mut d = dev(1);
+    configure(&mut d);
+    settle(&mut d, TARE);
+    sample(&mut d, LOAD_CELL_RAW_MAX);
+    sample(&mut d, TARE);
+    join(&mut d);
+    assert_eq!(arm(&mut d, 1), Err(GroupError::LoadCellNotReady));
+    sample(&mut d, TARE + 1);
+    assert_eq!(arm(&mut d, 1), Err(GroupError::LoadCellNotReady));
+    sample(&mut d, TARE + 2);
+    arm(&mut d, 1).unwrap();
+}
+
+#[test]
+fn a_value_that_stays_frozen_keeps_reporting_stuck() {
+    let mut d = dev(1);
+    configure(&mut d);
+    for _ in 0..LOAD_CELL_STUCK_SAMPLES + 3 {
+        sample(&mut d, TARE + 9);
+    }
+    join(&mut d);
+    assert_eq!(arm(&mut d, 1), Err(GroupError::LoadCellNotReady));
+}

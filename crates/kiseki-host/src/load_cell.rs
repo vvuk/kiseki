@@ -38,7 +38,10 @@ pub fn assumed_sample_delay_s(rate_sps: f64) -> f64 {
 ///   plus the reader's own); a sample's tick is the read tick minus this.
 ///   [`assumed_sample_delay_s`] until measured;
 /// - `ready_timeout_us`: three conversion periods without data-ready;
-/// - `stale_ticks`: four periods plus 10 ms (the reader's own delay).
+/// - `stale_ticks`: the sample delay plus four periods plus 10 ms (the
+///   reader's own delay). The device measures a sample's age from its
+///   back-dated tick, so the delay is added back: the silence tolerated is
+///   four periods plus 10 ms whatever the delay.
 pub fn config(
     load_cell: u8,
     gain: LoadCellGain,
@@ -60,7 +63,7 @@ pub fn config(
         ready_timeout_us: (3.0 * period * 1e6)
             .round()
             .clamp(1000.0, f64::from(i32::MAX as u32)) as u32,
-        stale_ticks: ticks(4.0 * period + 0.01),
+        stale_ticks: ticks(sample_delay_s.max(0.0) + 4.0 * period + 0.01),
     }
 }
 
@@ -72,7 +75,8 @@ pub fn config(
 /// - the trigger: the conversion in progress (one period), the sample
 ///   delay, the median (one period) and `count - 1` more periods;
 /// - a frozen value: [`LOAD_CELL_STUCK_SAMPLES`] periods;
-/// - a silent reader: `stale_ticks`;
+/// - a silent reader: `stale_ticks` less the sample delay (the age counts
+///   from the back-dated tick);
 /// - no data-ready: one period plus `ready_timeout_us`.
 ///
 /// The motion tick and the stop's own deceleration come on top.
@@ -82,7 +86,7 @@ pub fn stop_delay_s(c: &LoadCellConfig, rate_sps: f64, tick_rate_hz: f64, count:
     let trigger =
         (1.0 + f64::from(count.max(1))) * period + f64::from(c.sample_offset_ticks) * tick;
     let stuck = f64::from(LOAD_CELL_STUCK_SAMPLES) * period;
-    let stale = f64::from(c.stale_ticks) * tick;
+    let stale = f64::from(c.stale_ticks.saturating_sub(c.sample_offset_ticks)) * tick;
     let ready = period + f64::from(c.ready_timeout_us) * 1e-6;
     trigger.max(stuck).max(stale).max(ready)
 }
@@ -336,8 +340,30 @@ pub fn read_before_stop(
 /// quarter of the median advance between points. Samples at rest (before
 /// the approach, after the stop) all sit at one position and would let one
 /// depth pass for several pressed points; samples going back (a retract)
-/// are not part of the approach. Also returns the median advance.
+/// are not part of the approach: the run starts at the shallowest point
+/// before the deepest one, so a retract or an earlier move at the start of
+/// the window is skipped, not taken as the approach. Also returns the
+/// median advance.
 fn advancing(points: &[(f64, f64)]) -> (Vec<(f64, f64)>, f64) {
+    let deepest = points
+        .iter()
+        .enumerate()
+        .fold(None::<(usize, f64)>, |b, (i, p)| match b {
+            Some((_, t)) if p.0 <= t => b,
+            _ => Some((i, p.0)),
+        })
+        .map_or(0, |(i, _)| i);
+    let start = points
+        .get(..=deepest)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .fold(None::<(usize, f64)>, |b, (i, p)| match b {
+            Some((_, t)) if p.0 > t => b,
+            _ => Some((i, p.0)),
+        })
+        .map_or(0, |(i, _)| i);
+    let points = points.get(start..).unwrap_or_default();
     let mut steps: Vec<f64> = points
         .windows(2)
         .map(|w| w[1].0 - w[0].0)
@@ -495,6 +521,16 @@ mod tests {
     }
 
     #[test]
+    fn a_retract_at_the_start_of_the_window_is_skipped() {
+        // A retract from 1.0 back to 0.1, then the approach from 0: the
+        // approach is the run from the shallowest point before the deepest.
+        let mut pts: Vec<(f64, f64)> = (0..10).map(|i| (1.0 - 0.1 * i as f64, 0.0)).collect();
+        pts.extend(approach(1.013, 340_000.0, 0.0375, 32, 300.0, 5));
+        let f = fit_contact(&pts, &FitLimits::for_threshold(34_000.0)).unwrap();
+        assert!((f.position - 1.013).abs() < 0.002, "{f:?}");
+    }
+
+    #[test]
     fn doubtful_approaches_are_refused() {
         let lim = FitLimits::for_threshold(34_000.0);
         // Contact right at the start: no free air.
@@ -566,10 +602,14 @@ mod tests {
         );
         assert_eq!(c.sample_offset_ticks, 62_500);
         assert_eq!(c.ready_timeout_us, 37_500);
-        assert_eq!(c.stale_ticks, 600_000);
-        // The sample delay is the caller's: a measured one goes through.
-        let c = config(0, LoadCellGain::A128, 80.0, 10e6, 0.025);
-        assert_eq!(c.sample_offset_ticks, 250_000);
+        assert_eq!(c.stale_ticks, 662_500);
+        // The sample delay is the caller's: a measured one goes through,
+        // and the stale bound grows with it, so a long measured delay
+        // (here four periods) still tolerates four periods plus 10 ms of
+        // silence after the last read.
+        let c = config(0, LoadCellGain::A128, 80.0, 10e6, 0.05);
+        assert_eq!(c.sample_offset_ticks, 500_000);
+        assert_eq!(c.stale_ticks - c.sample_offset_ticks, 600_000);
         // Nonsense does not panic.
         let c = config(0, LoadCellGain::A128, f64::NAN, f64::INFINITY, f64::NAN);
         assert_eq!(c.sample_offset_ticks, 0);

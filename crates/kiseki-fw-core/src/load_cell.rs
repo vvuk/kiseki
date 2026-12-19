@@ -124,22 +124,31 @@ impl LoadCellState {
     /// Classify and filter one raw value: `None` while the median window
     /// is not full (fewer than three readings since a (re)start), so a
     /// single spike can never reach the trigger.
+    ///
+    /// A classified failure (saturated, stuck) restarts the window as a
+    /// reader failure does, so the value after it is never the median of
+    /// the failed ones. The run of equal readings is kept: a value that
+    /// stays frozen keeps reporting `Stuck`.
     fn filter(&mut self, v: i32) -> Option<LoadCellReading> {
-        if self.hist_len > 0 && self.hist[0] == v {
+        if self.same > 0 && self.hist[0] == v {
             self.same = self.same.saturating_add(1);
         } else {
             self.same = 1;
         }
         self.hist = [v, self.hist[0], self.hist[1]];
         self.hist_len = self.hist_len.saturating_add(1).min(3);
-        if v >= LOAD_CELL_RAW_MAX {
-            return Some(LoadCellReading::Failed(LoadCellFailure::SaturatedHigh));
-        }
-        if v <= LOAD_CELL_RAW_MIN {
-            return Some(LoadCellReading::Failed(LoadCellFailure::SaturatedLow));
-        }
-        if self.same >= LOAD_CELL_STUCK_SAMPLES {
-            return Some(LoadCellReading::Failed(LoadCellFailure::Stuck));
+        let failed = if v >= LOAD_CELL_RAW_MAX {
+            Some(LoadCellFailure::SaturatedHigh)
+        } else if v <= LOAD_CELL_RAW_MIN {
+            Some(LoadCellFailure::SaturatedLow)
+        } else if self.same >= LOAD_CELL_STUCK_SAMPLES {
+            Some(LoadCellFailure::Stuck)
+        } else {
+            None
+        };
+        if let Some(f) = failed {
+            self.hist_len = 0;
+            return Some(LoadCellReading::Failed(f));
         }
         (self.hist_len >= 3)
             .then(|| LoadCellReading::Raw(median3(self.hist[0], self.hist[1], self.hist[2])))
@@ -379,8 +388,12 @@ mod tests {
             s.latest.unwrap().reading,
             LoadCellReading::Failed(LoadCellFailure::Stuck)
         );
+        // The stuck reading restarted the window: three fresh readings.
         s.push(raw(100, 1));
-        assert!(matches!(s.latest.unwrap().reading, LoadCellReading::Raw(_)));
+        assert_eq!(s.latest, None);
+        s.push(raw(101, 2));
+        s.push(raw(101, 3));
+        assert_eq!(s.latest.unwrap().reading, LoadCellReading::Raw(2));
         s.push(LoadCellSample {
             tick: 101,
             reading: LoadCellReading::Failed(LoadCellFailure::DoutStuckLow),
