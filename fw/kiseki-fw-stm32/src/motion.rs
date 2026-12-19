@@ -338,6 +338,10 @@ pub async fn link_work() {
                 #[cfg(eddy_probe_bus)]
                 l.ctx
                     .flush_eddy_probe_batches(crate::hal::TickTimer::now_raw(), &mut out);
+                // Load-cell batches: the same chore slot.
+                #[cfg(load_cell)]
+                l.ctx
+                    .flush_load_cell_batches(crate::hal::TickTimer::now_raw(), &mut out);
                 // Accelerometer batches: the same chore slot; the outbox's
                 // `grant_stream` keeps the stream to one queued batch.
                 #[cfg(accelerometer)]
@@ -609,7 +613,7 @@ impl MotionSide {
         let chore = m.next_chore();
         run_chore(m, hal, chore, now);
         if m.link_due()
-            || (cfg!(any(eddy_probe_bus, accelerometer))
+            || (cfg!(any(eddy_probe_bus, accelerometer, load_cell))
                 && chore == kiseki_fw_core::Chore::EddyProbeFlush)
         {
             LINK_WORK.signal(());
