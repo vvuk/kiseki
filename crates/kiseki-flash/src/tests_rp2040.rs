@@ -412,6 +412,7 @@ fn target() -> Target {
         can_interface: None,
         can_bitrate: None,
         uart_baud: None,
+        katapult_baud: None,
         prebuilt: false,
         app_start: BASE,
         flash_end: BASE + FLASH as u32,

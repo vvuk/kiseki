@@ -445,6 +445,7 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
     let chip = str_arg(ctx, node, 0, "the chip name");
     let (mut hse, mut boot, mut flash, mut swd) = (Some(None), None, None, Some(None));
     let mut tick_in_ram = Some(None);
+    let mut katapult_baud = Some(None);
     let mut seen = Vec::new();
     for c in children(node) {
         if !once(ctx, &mut seen, c) {
@@ -473,8 +474,9 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
                 }
             }
             "bootloader" => {
-                shape(ctx, c, 1, &["offset"], false);
+                shape(ctx, c, 1, &["offset", "baud"], false);
                 let kind = str_arg(ctx, c, 0, "the bootloader kind");
+                katapult_baud = bootloader_baud(ctx, c, kind.as_deref());
                 boot = match (kind.as_deref(), prop(c, "offset")) {
                     (Some("none"), None) => Some(Bootloader::None),
                     (Some("none"), Some(e)) => {
@@ -542,7 +544,39 @@ fn mcu(ctx: &mut Ctx<'_>, node: &KdlNode) -> Option<Mcu> {
         flash_kib: flash?,
         swd: swd?,
         tick_in_ram: tick_in_ram?,
+        katapult_baud: katapult_baud?,
     })
+}
+
+/// `baud=` on the `bootloader` node: the rate Katapult runs its UART at,
+/// only on `bootloader "katapult"` (whether the board has a UART link is
+/// checked with the whole board). `Some(None)`: not given.
+fn bootloader_baud(ctx: &mut Ctx<'_>, c: &KdlNode, kind: Option<&str>) -> Option<Option<u32>> {
+    use crate::build_options::{UART_BAUD_MAX, UART_BAUD_MIN};
+    let Some(e) = prop(c, "baud") else {
+        return Some(None);
+    };
+    if kind.is_some_and(|k| k != "katapult") {
+        ctx.err_help(
+            e.span().offset(),
+            format!(
+                "`baud=` is only for `bootloader \"katapult\"`, not \"{}\"",
+                kind.unwrap_or_default()
+            ),
+            Some("it is the rate Katapult runs its UART at; remove it"),
+        );
+        return None;
+    }
+    let baud = v_int::<u32>(ctx, e)?;
+    if !(UART_BAUD_MIN..=UART_BAUD_MAX).contains(&baud) {
+        ctx.err_help(
+            e.span().offset(),
+            format!("`baud={baud}` is outside {UART_BAUD_MIN} to {UART_BAUD_MAX}"),
+            Some("the rate Katapult was built for, usually 250000"),
+        );
+        return None;
+    }
+    Some(Some(baud))
 }
 
 fn comm_pins(ctx: &mut Ctx<'_>, c: &KdlNode) -> Option<UartPins> {

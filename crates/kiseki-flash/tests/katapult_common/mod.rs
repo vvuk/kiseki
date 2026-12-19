@@ -250,6 +250,7 @@ impl Bench {
             can_interface: None,
             can_bitrate: None,
             uart_baud: None,
+            katapult_baud: None,
             prebuilt: false,
             app_start: START,
             flash_end: 0x0808_0000,

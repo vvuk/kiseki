@@ -1783,6 +1783,21 @@ fn uart_link_baud_is_a_build_option() {
     .unwrap();
     assert!(fast.options_text.contains("uart-baud \"1000000\""));
     assert_ne!(dflt.options_text, fast.options_text);
+    // The board file's Katapult rate goes to the flash step only, whatever
+    // the link runs; it is no build option.
+    assert_eq!(dflt.flash.uart_baud, Some(250_000));
+    assert_eq!(dflt.flash.katapult_baud, Some(250_000));
+    assert_eq!(fast.flash.uart_baud, Some(1_000_000));
+    assert_eq!(fast.flash.katapult_baud, Some(250_000));
+    assert!(!fast.options_text.contains("katapult-baud"));
+    // A bootloader the config names other than Katapult has no Katapult rate.
+    let none = plan_nodes(
+        "sovol-sv06-ace-main",
+        &["link \"uart\"", "bootloader \"none\"", inert],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(none.flash.katapult_baud, None);
     // Only a UART link carries it. Nothing in a config or on the command
     // line sets it on another link (`baud=` is refused there, `--set` and
     // `firmware { }` do not take it); a hand-written options file that does

@@ -4234,10 +4234,13 @@ identify (`Uart`).
 
 * **Line**: 8 data bits, no parity, one stop bit, no flow control, at the
   `uart-baud` rate (the printer config's `link "uart" baud=`, default
-  250 000: Katapult's rate on the SV06 ACE, so bootloader and application
-  share one). The board file names the USART and the pins only; the rate is
-  the config's. The RX pin has the MCU pull-up, so an undriven line reads
-  idle.
+  250 000, the rate the SV06 ACE's stock firmware and Katapult run). The
+  board file names the USART and the pins, not the link's rate (the
+  config's). Katapult need not run the same rate: the board file names
+  Katapult's own (`bootloader "katapult" baud=`, the SV06 ACE main
+  board's 250 000), and `ks-fw flash` talks to each at its rate; it is
+  not a build option. The RX pin has the MCU pull-up, so an undriven
+  line reads idle.
 * **Baud rate error**: the USART runs at `f_ck / BRR`, `BRR =
   round(f_ck / baud)` with 16x oversampling. On the F4 tree USART1 and
   USART6 run from APB2 (72 MHz), USART2 and USART3 from APB1 (36 MHz).

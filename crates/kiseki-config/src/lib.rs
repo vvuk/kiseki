@@ -3445,7 +3445,7 @@ fn build_devices(
                 e.at(
                     &lo,
                     format!("`baud={baud}` is outside {UART_BAUD_MIN} to {UART_BAUD_MAX}"),
-                    Some(format!("usually 250000 (what Katapult runs); below {UART_BAUD_MIN} the largest request and its reply take more than a quarter of the host's request timeout on the wire; the firmware is built with the rate and refuses one its USART clock misses by more than 1 %")),
+                    Some(format!("usually 250000 (what Katapult usually runs; a Katapult at another rate than the link is named in the board file, `bootloader \"katapult\" baud=`); below {UART_BAUD_MIN} the largest request and its reply take more than a quarter of the host's request timeout on the wire; the firmware is built with the rate and refuses one its USART clock misses by more than 1 %")),
                 );
             }
         }

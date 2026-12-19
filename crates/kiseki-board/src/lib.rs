@@ -804,6 +804,7 @@ fn build(id: String, items: Vec<Placed>, search: &[PathBuf]) -> Result<Board, Er
             flash_kib: 0,
             swd: None,
             tick_in_ram: None,
+            katapult_baud: None,
         },
         links: Vec::new(),
         buses: Vec::new(),
@@ -1149,6 +1150,19 @@ fn validate(b: &Board, errs: &mut Vec<Diagnostic>) {
     // mcu: flash layout.
     if let Err(e) = check_flash(&b.mcu) {
         err(o("mcu", ""), e, None);
+    }
+
+    // Katapult's own UART rate needs a UART to talk to Katapult on.
+    if let Some(baud) = b.mcu.katapult_baud
+        && !b.links.iter().any(|l| matches!(l.kind, LinkKind::Uart(_)))
+    {
+        err(
+            o("mcu", ""),
+            format!("`bootloader \"katapult\" baud={baud}`: the board has no UART link"),
+            Some(
+                "`baud=` is the rate Katapult runs its UART at, for a board flashed over a UART; remove it",
+            ),
+        );
     }
 
     // Pin names are in the chip's own notation: `P<port><n>` on an STM32,

@@ -76,6 +76,7 @@ node "bootloader" parent="mcu" required=#true {
     doc "board-definition.md#rules-and-why"
     arg "kind" type="string" required=#true help="\"none\" or the bootloader kind, e.g. \"katapult\""
     prop "offset" type="u32" unit="B" help="Where the application starts: a multiple of 2 KiB below the flash size. Required unless \"none\""
+    prop "baud" type="u32" unit="baud" help="\"katapult\" on a board with a UART link only: the rate Katapult was built to run its UART at, 57600..12000000, when it is not the link's baud=; ks-fw flash talks to Katapult at it. Not part of the image"
     example #"""
         bootloader "katapult" offset=0x2000
         """#

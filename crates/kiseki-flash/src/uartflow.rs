@@ -9,8 +9,10 @@
 //! Katapult speaks the same flash protocol over a UART as over USB serial
 //! (`docs/katapult-interface.md`); its UART runs at the rate Katapult was
 //! built for. The port is the config's `link "uart" path=` (or `--port`),
-//! opened at the link's `baud=` for everything: the running image, Katapult
-//! and the come-back check. A UART neither re-enumerates nor has a
+//! opened at the link's `baud=` for the running image (Identify, state,
+//! bootloader request) and the come-back check, and at Katapult's rate (the
+//! board file's `bootloader "katapult" baud=`, else the link's) for every
+//! CONNECT and the write session. A UART neither re-enumerates nor has a
 //! 1200-baud touch, so:
 //!
 //! - the port is held (its serial lock, with the identity locks) for the
@@ -23,7 +25,7 @@
 //!   checked as on USB, and asked into Katapult with the frozen
 //!   `kiseki/bootloader/enter`; the same port is then reopened as a raw
 //!   byte port and CONNECT is sent until Katapult answers (bounded);
-//! - a port that answers neither (another firmware, or another baud rate)
+//! - a port that answers neither (another firmware, or other baud rates)
 //!   is refused with nothing sent but the two requests: there is no touch
 //!   to reset it.
 //!
@@ -110,9 +112,49 @@ pub(crate) fn plan(
     })
 }
 
-/// The baud rate the port is opened at.
-fn baud(p: &FlashPlan) -> u32 {
-    p.target.uart_baud.unwrap_or(DEFAULT_BAUD)
+/// The two rates the port is opened at.
+#[derive(Clone, Copy)]
+struct Rates {
+    /// The link's `baud=`: the running image and the come-back check.
+    link: u32,
+    /// Katapult's: every CONNECT and the write session.
+    katapult: u32,
+    /// Katapult's rate is the board file's `bootloader "katapult" baud=`
+    /// (else the link's).
+    katapult_own: bool,
+}
+
+impl Rates {
+    /// `{path} at {link} baud`, and Katapult's rate where it differs.
+    fn port(&self, path: &str) -> String {
+        if self.link == self.katapult {
+            format!("{path} at {} baud", self.link)
+        } else {
+            format!(
+                "{path} at {} baud, Katapult at {} baud",
+                self.link, self.katapult
+            )
+        }
+    }
+
+    /// Where Katapult's rate comes from, for messages.
+    fn katapult_source(&self) -> &'static str {
+        if self.katapult_own {
+            "the board file's `bootloader \"katapult\" baud=`"
+        } else {
+            "the link's `baud=`, as the board file's `bootloader \"katapult\"` names no `baud=`"
+        }
+    }
+}
+
+/// The rates of a plan.
+fn rates(p: &FlashPlan) -> Rates {
+    let link = p.target.uart_baud.unwrap_or(DEFAULT_BAUD);
+    Rates {
+        link,
+        katapult: p.target.katapult_baud.unwrap_or(link),
+        katapult_own: p.target.katapult_baud.is_some(),
+    }
 }
 
 /// The port of a UART plan.
@@ -127,7 +169,7 @@ fn port_of(p: &FlashPlan) -> &str {
 pub(crate) fn describe(p: &FlashPlan) -> String {
     let t = &p.target;
     let path = port_of(p);
-    let baud = baud(p);
+    let r = rates(p);
     let mut s = String::new();
     let mut line = |l: String| {
         s.push_str(&l);
@@ -135,9 +177,17 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
     };
     line(format!("flash plan for {}:", p.name()));
     line(format!("  method        katapult over UART ({})", p.why));
-    line(format!(
-        "  port          {path} at {baud} baud (the link's baud=; Katapult's UART must be built for the same rate)"
-    ));
+    line(if r.katapult_own {
+        format!(
+            "  port          {path} at {} baud (the link's baud=); Katapult at {} baud (the board file's bootloader \"katapult\" baud=)",
+            r.link, r.katapult
+        )
+    } else {
+        format!(
+            "  port          {path} at {} baud (the link's baud=; Katapult runs the same rate, the board file's bootloader \"katapult\" names no baud=)",
+            r.link
+        )
+    });
     line(format!(
         "  image         {} (build hash {:#018x}) as raw bytes from {:#010x} (must start there and end before {:#010x})",
         t.elf.display(),
@@ -155,8 +205,10 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
         locks.join(", ")
     ));
     line(format!(
-        "  find          CONNECT on {path}: a Katapult that answers is written directly (identity not checked: \
-         --port with --yes, else a terminal question, else refused); otherwise Identify of the Kiseki image{}",
+        "  find          CONNECT on {path} at {} baud: a Katapult that answers is written directly (identity not checked: \
+         --port with --yes, else a terminal question, else refused); otherwise Identify of the Kiseki image at {} baud{}",
+        r.katapult,
+        r.link,
         p.new_id
             .as_ref()
             .map(|i| format!(
@@ -193,7 +245,8 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
     ));
     line("  enter         kiseki/bootloader/enter over the UART link (frozen across schemas); an image that does not know it: refused".into());
     line(format!(
-        "  wait          CONNECT on {path} at {baud} baud until Katapult answers, up to {} s",
+        "  wait          CONNECT on {path} at {} baud until Katapult answers, up to {} s",
+        r.katapult,
         p.timeouts.bootloader.as_secs()
     ));
     let also = crate::katflow::same_die(&t.chip);
@@ -214,7 +267,8 @@ pub(crate) fn describe(p: &FlashPlan) -> String {
             .into(),
     );
     line(format!(
-        "  come back     Identify on {path} at {baud} baud until it answers as `{}` within {} s, build hash {:#018x}",
+        "  come back     Identify on {path} at {} baud until it answers as `{}` within {} s, build hash {:#018x}",
+        r.link,
         p.new_id
             .clone()
             .unwrap_or_else(|| "<the id it answered with before>".into()),
@@ -245,7 +299,7 @@ pub(crate) fn flash(
 ) -> Result<String, Failure> {
     let name = p.name();
     let path = port_of(p).to_string();
-    let baud = baud(p);
+    let r = rates(p);
     // The identity locks and the serial port's, for the whole run: the
     // daemon holds the port's lock while it runs the device, so a running
     // daemon refuses the run and a daemon started meanwhile waits.
@@ -257,16 +311,16 @@ pub(crate) fn flash(
                 .help("check the config's `link \"uart\" path=` (or --port)"),
         ),
     })?;
-    env.heading(&name, &format!("{path} at {baud} baud"));
-    if let Some(client) = probe(env, &name, &path, baud)? {
+    env.heading(&name, &r.port(&path));
+    if let Some(client) = probe(env, &name, &path, r.katapult)? {
         if check {
             return Err(Failure::refused(format!(
                 "{name} waits in Katapult on {path}: a board already in its bootloader is flashed alone (--device)"
             )));
         }
-        return already_in(p, env, &name, &path, baud, client, img);
+        return already_in(p, env, &name, &path, r, client, img);
     }
-    running(p, env, &name, &path, baud, img, check)
+    running(p, env, &name, &path, r, img, check)
 }
 
 /// Open the port as a raw byte port to Katapult; a refusal names why.
@@ -331,7 +385,7 @@ fn already_in(
     env: &mut dyn Env,
     name: &str,
     path: &str,
-    baud: u32,
+    r: Rates,
     client: Client<Box<dyn Port>>,
     img: &[u8],
 ) -> Result<String, Failure> {
@@ -365,10 +419,10 @@ fn already_in(
         name,
         client,
         img,
-        &format!("{path} at {baud} baud"),
+        &format!("{path} at {} baud", r.katapult),
         &recover(path),
     )
-    .and_then(|()| come_back(p, env, name, path, baud, &new_id));
+    .and_then(|()| come_back(p, env, name, path, r, &new_id));
     env.hold_interrupts(false);
     r
 }
@@ -380,27 +434,40 @@ fn running(
     env: &mut dyn Env,
     name: &str,
     path: &str,
-    baud: u32,
+    r: Rates,
     img: &[u8],
     check: bool,
 ) -> Result<String, Failure> {
     let t = &p.target;
     let req = &p.request;
     let mut s = env
-        .open_uart(path, baud)
+        .open_uart(path, r.link)
         .map_err(|e| open_failure(name, &e))?;
     let ident = s.identify().map_err(|e| {
         Failure::refused(
-            Message::error(format!(
-                "{name}: {path} answers neither Katapult's CONNECT nor Kiseki's Identify at {baud} baud ({e})"
-            ))
+            Message::error(if r.link == r.katapult {
+                format!(
+                    "{name}: {path} answers neither Katapult's CONNECT nor Kiseki's Identify at {} baud ({e})",
+                    r.link
+                )
+            } else {
+                format!(
+                    "{name}: {path} answers neither Katapult's CONNECT at {} baud nor Kiseki's Identify at {} baud ({e})",
+                    r.katapult, r.link
+                )
+            })
             .detail(
                 "a UART has no 1200-baud touch: a board that runs other firmware cannot be reset into Katapult from here",
             )
             .help(format!(
                 "enter Katapult by hand (a double reset, or its button, if its build has them) and run this again: a waiting \
-                 Katapult is found on the port; check that the image and Katapult run the UART at {baud} baud; \
-                 or write it through a debug probe (`ks-fw debug-run --dead-board`)"
+                 Katapult is found on the port; check that the image runs the UART at {} baud (the link's `baud=`) and \
+                 Katapult at {} baud ({}); if the link's `baud=` was just changed, the board still runs its old rate: \
+                 `ks-device --serial {path} --baud <old rate> bootloader`, then this command with `--port {path} --yes`; \
+                 or write it through a debug probe (`ks-fw debug-run --dead-board`)",
+                r.link,
+                r.katapult,
+                r.katapult_source()
             )),
         )
     })?;
@@ -460,9 +527,9 @@ fn running(
     ));
     confirm_reset(p, env, name, &reasons)?;
     env.hold_interrupts(true);
-    let r = reset_and_write(p, env, name, path, baud, s, img, &new_id);
+    let res = reset_and_write(p, env, name, path, r, s, img, &new_id);
     env.hold_interrupts(false);
-    r
+    res
 }
 
 /// The bootloader request over the UART link, the wait for Katapult on the
@@ -473,7 +540,7 @@ fn reset_and_write(
     env: &mut dyn Env,
     name: &str,
     path: &str,
-    baud: u32,
+    r: Rates,
     mut s: Box<dyn Session>,
     img: &[u8],
     new_id: &str,
@@ -517,17 +584,17 @@ fn reset_and_write(
     // The session's port is closed before the raw one opens (an exclusive
     // open each).
     drop(s);
-    let c = wait_for_katapult(p, env, name, path, baud)?;
+    let c = wait_for_katapult(p, env, name, path, r)?;
     write_session(
         p,
         env,
         name,
         c,
         img,
-        &format!("{path} at {baud} baud"),
+        &format!("{path} at {} baud", r.katapult),
         &recover(path),
     )?;
-    come_back(p, env, name, path, baud, new_id)
+    come_back(p, env, name, path, r, new_id)
 }
 
 /// CONNECT on the port until Katapult answers, at most
@@ -537,9 +604,9 @@ fn wait_for_katapult(
     env: &mut dyn Env,
     name: &str,
     path: &str,
-    baud: u32,
+    r: Rates,
 ) -> Result<Client<Box<dyn Port>>, Failure> {
-    let port = env.open_katapult_uart(path, baud).map_err(|e| {
+    let port = env.open_katapult_uart(path, r.katapult).map_err(|e| {
         Failure::failed(
             Message::error(format!(
                 "{name} was asked into Katapult, but {path} cannot be opened again ({e}): nothing was written"
@@ -575,16 +642,20 @@ fn wait_for_katapult(
         )),
         Err(e) => Err(Failure::failed(
             Message::error(format!(
-                "Katapult did not answer on {path} at {baud} baud within {} s ({e}): nothing was written",
+                "Katapult did not answer on {path} at {} baud within {} s ({e}): nothing was written",
+                r.katapult,
                 p.timeouts.bootloader.as_secs()
             ))
             .detail(format!(
-                "{name} probably runs its old image again (the reset did not reach Katapult), or Katapult's UART runs at \
-                 another rate than the link's {baud} baud (a build option of Katapult, which must match `baud=`)"
+                "{name} probably runs its old image again (the reset did not reach Katapult), or its Katapult was built for \
+                 another rate than {} baud ({})",
+                r.katapult,
+                r.katapult_source()
             ))
             .help(format!(
-                "power-cycle it (nothing was written: the old image starts) and check that its Katapult was built for {baud} baud, \
-                 the link's `baud=`"
+                "power-cycle it (nothing was written: the old image starts) and check that its Katapult was built for {} baud; \
+                 a Katapult built for another rate is named in the board file: `bootloader \"katapult\" offset=... baud=<rate>`",
+                r.katapult
             )),
         )),
     }
@@ -597,13 +668,13 @@ fn come_back(
     env: &mut dyn Env,
     name: &str,
     path: &str,
-    baud: u32,
+    r: Rates,
     new_id: &str,
 ) -> Result<String, Failure> {
     let clock = env.clock();
     let end = clock.now() + p.timeouts.come_back;
     let last = loop {
-        let e = match env.open_uart(path, baud).and_then(|mut s| s.identify()) {
+        let e = match env.open_uart(path, r.link).and_then(|mut s| s.identify()) {
             Ok(ident) => return came_back_as(p, env, name, new_id, &ident),
             Err(e) => e,
         };
@@ -622,7 +693,8 @@ fn come_back(
     };
     Err(Failure::failed(
         Message::error(format!(
-            "{name} did not answer Identify on {path} at {baud} baud within {} s ({last})",
+            "{name} did not answer Identify on {path} at {} baud within {} s ({last})",
+            r.link,
             p.timeouts.come_back.as_secs()
         ))
         .detail("the image was written and read back through Katapult, then started; the board may wait in Katapult again")

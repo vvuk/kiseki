@@ -226,6 +226,7 @@ fn target(id: &str, build_hash: u64) -> Target {
         can_interface: None,
         can_bitrate: None,
         uart_baud: None,
+        katapult_baud: None,
         prebuilt: false,
         app_start: 0x0800_2000,
         flash_end: 0x0808_0000,

@@ -1669,6 +1669,65 @@ fn tick_in_ram_is_a_build_option_outside_the_hash() {
     assert!(load_text(&bad).is_err());
 }
 
+/// `bootloader "katapult" baud=`: Katapult's own UART rate, on a board
+/// with a UART link, in the UART link's range, outside the board hash.
+#[test]
+fn katapult_baud_on_a_uart_board() {
+    let uart = MINI
+        .replace(
+            "bootloader \"sd-card\" offset=0x2000",
+            "bootloader \"katapult\" offset=0x2000",
+        )
+        .replace(
+            "link \"usb\" { usb dp=\"PA12\" dm=\"PA11\"; }",
+            "link \"uart\" { uart \"USART1\" tx=\"PA9\" rx=\"PA10\"; }",
+        );
+    let plain = load_text(&uart).unwrap();
+    assert_eq!(plain.mcu.katapult_baud, None);
+    let with = uart.replace(
+        "bootloader \"katapult\" offset=0x2000",
+        "bootloader \"katapult\" offset=0x2000 baud=250_000",
+    );
+    let b = load_text(&with).unwrap();
+    assert_eq!(b.mcu.katapult_baud, Some(250_000));
+    // A fact of the installed Katapult, not of the image: the host's board
+    // check is unchanged.
+    assert_eq!(b.hash(), plain.hash());
+
+    let e = errors(&uart.replace("offset=0x2000", "offset=0x2000 baud=9600"));
+    assert!(has(&e, "`baud=9600` is outside 57600 to 12000000"), "{e:?}");
+    let e = errors(&uart.replace(
+        "bootloader \"katapult\" offset=0x2000",
+        "bootloader \"sd-card\" offset=0x2000 baud=250000",
+    ));
+    assert!(
+        has(
+            &e,
+            "`baud=` is only for `bootloader \"katapult\"`, not \"sd-card\""
+        ),
+        "{e:?}"
+    );
+    // No UART link: refused.
+    let e = errors(&MINI.replace(
+        "bootloader \"sd-card\" offset=0x2000",
+        "bootloader \"katapult\" offset=0x2000 baud=250000",
+    ));
+    assert!(
+        has(
+            &e,
+            "`bootloader \"katapult\" baud=250000`: the board has no UART link"
+        ),
+        "{e:?}"
+    );
+}
+
+/// The SV06 ACE main board's Katapult runs at 250 000 baud.
+#[test]
+fn sv06_main_names_its_katapult_rate() {
+    let b = Board::load(boards_dir().join("sovol-sv06-ace-main.board.kdl")).unwrap();
+    assert_eq!(b.mcu.katapult_baud, Some(250_000));
+}
+
 #[test]
 fn pwm_output_hardware_pwm() {
     // PC6 has TIM3_CH1 (AF1) and TIM2_CH3 (AF2) on the G0B1.

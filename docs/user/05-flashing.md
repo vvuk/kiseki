@@ -336,12 +336,16 @@ you meant was not flashed.
 Used for the Sovol SV06 ACE main board, which is wired to the printer's
 built-in computer on `/dev/ttyS1`.
 
-**What you need.** Katapult installed on the board and built for its
-UART at the rate the config's link runs (`link "uart" baud=`, 250 000 by
-default). Katapult's rate is one of its build options and nothing checks
-it beforehand: with two different rates Katapult is not found after the
-reset (below). The SV06 ACE's Katapult runs at 250 000 baud. The daemon
-must be stopped, since it holds the port while it runs the board:
+**What you need.** Katapult installed on the board, and its UART rate
+known. Katapult's rate is one of its build options; the image's is the
+config's `link "uart" baud=` (250 000 by default). The two need not be
+the same: the board file names Katapult's rate on its bootloader node
+(`bootloader "katapult" offset=0x4000 baud=250000`), and without `baud=`
+there Katapult is taken to run the link's rate. Nothing checks Katapult's
+rate beforehand: at a wrong rate Katapult is not found after the reset
+(below). The SV06 ACE main board's file names 250 000 baud, so its link
+can run faster without rebuilding Katapult. The daemon must be stopped,
+since it holds the port while it runs the board:
 
 ```sh
 sudo systemctl stop kiseki
@@ -356,27 +360,41 @@ ks-fw flash --config configs/printers/sovol-sv06-ace.kdl --device main
 The port is the config's `link "uart" path=`; `--port TTY` names
 another.
 
-**What happens.** The tool opens the port at the link's rate and first
-asks whether Katapult is waiting there. If not, it identifies the running
-Kiseki image, checks its state as on USB, and asks it to enter Katapult.
-The port stays the same: a UART neither disappears nor reappears like a
-USB device. The tool asks on the same port until Katapult answers, writes
-and verifies the image, and waits until the board answers on the port
-with the image just written.
+**What happens.** The tool opens the port at Katapult's rate and first
+asks whether Katapult is waiting there. If not, it reopens the port at
+the link's rate, identifies the running Kiseki image, checks its state as
+on USB, and asks it to enter Katapult. The port stays the same: a UART
+neither disappears nor reappears like a USB device. The tool asks on the
+same port, at Katapult's rate, until Katapult answers, writes and verifies
+the image, and waits until the board answers on the port, at the link's
+rate, with the image just written. The tool's heading and `--dry-run`
+name both rates when they differ.
 
 **A board already waiting in Katapult**, after an interrupted flash, a
 double press of reset or because it has no application, is found on the
 port. Its identity cannot be checked, so the tool asks on a terminal;
 `--port /dev/ttyS1 --yes` answers that question.
 
+**Changing the link's rate.** After you change `link "uart" baud=`, the
+board still runs its image at the old rate, and `ks-fw flash` finds
+neither Katapult nor the image. Enter Katapult at the old rate, then
+flash; the new image comes back at the new rate:
+
+```sh
+ks-device --serial /dev/ttyS1 --baud 250000 bootloader
+ks-fw flash --config configs/printers/sovol-sv06-ace.kdl --device main \
+  --port /dev/ttyS1 --yes
+```
+
 **What can go wrong.**
 
 * "is owned by ks-printer": the daemon still runs. Stop it, then run
   again.
 * "answers neither Katapult's CONNECT nor Kiseki's Identify": the board
-  runs other firmware, or its image or its Katapult runs at another rate
-  than the config says. A UART has no 1200-baud touch, so the tool cannot
-  reset such a board. Enter Katapult by hand (a double press of reset or
+  runs other firmware, or its image runs at another rate than the
+  config's link (see "Changing the link's rate"), or its Katapult at
+  another rate than the board file says. A UART has no 1200-baud touch,
+  so the tool cannot reset such a board. Enter Katapult by hand (a double press of reset or
   its button, if its Katapult was built with them) and run the command
   again, or write it with a debug probe (`debug-run --dead-board`,
   [Debug probe](#debug-probe)).
@@ -387,9 +405,11 @@ port. Its identity cannot be checked, so the tool asks on a terminal;
   give `--force-firmware-change` if it runs at the link's rate.
 * "Katapult did not answer ... within 10 s": the board did not reach
   Katapult and probably runs its old image again, or its Katapult runs at
-  another rate than the link. Nothing was written. Power-cycle the board
-  (its old image starts) and check that its Katapult was built for the
-  link's `baud=` before running again.
+  another rate than the tool used (the board file's `bootloader
+  "katapult" baud=`, else the link's `baud=`). Nothing was written.
+  Power-cycle the board (its old image starts) and check the rate its
+  Katapult was built for; name it in the board file if it is not the
+  link's.
 * "motor ... is enabled and holding" right after the daemon crashed or was
   killed: a UART carries no sign that the host has gone, so the board
   keeps the daemon's session, motors enabled, until its host-loss timeout
@@ -660,7 +680,8 @@ alone, naming the waiting board:
    # CAN, waiting in Katapult: its UUID from python3 flashtool.py -i can0 -q
    ks-fw flash --device toolhead --katapult-uuid <uuid> --yes
    # UART (the SV06 ACE main board on the host's /dev/ttyS1), waiting in
-   # Katapult at the link's baud=; the stock services hold the port: stop them
+   # Katapult (found at its rate: the board file's bootloader baud=, else
+   # the link's); the stock services hold the port: stop them
    ks-fw flash --device main --port /dev/ttyS1 --yes
    # RP2040 in BOOTSEL: its USB port path, as in the RP2040 section
    ks-fw flash --device eddy --usb-path 1-1.3 --yes

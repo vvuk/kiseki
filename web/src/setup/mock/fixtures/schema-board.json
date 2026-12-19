@@ -250,6 +250,16 @@
           "required": false,
           "type": "u32",
           "unit": "B"
+        },
+        {
+          "count": 1,
+          "help": "\"katapult\" on a board with a UART link only: the rate Katapult was built to run its UART at, 57600..12000000, when it is not the link's baud=; ks-fw flash talks to Katapult at it. Not part of the image",
+          "many": false,
+          "name": "baud",
+          "repeat": "single",
+          "required": false,
+          "type": "u32",
+          "unit": "baud"
         }
       ],
       "repeat": "single",

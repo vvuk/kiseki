@@ -133,6 +133,9 @@ pub struct FlashFacts {
     /// The UART link.s baud rate (the `uart-baud` option, else its
     /// default), for a UART link.
     pub uart_baud: Option<u32>,
+    /// The rate Katapult runs its UART at when it is not the link's (the
+    /// board file's `bootloader "katapult" baud=`), for a UART link.
+    pub katapult_baud: Option<u32>,
     /// Absolute address the image starts at (flash start + bootloader
     /// offset, the `bootloader` option's `@offset` when given).
     pub app_start: u32,
@@ -733,6 +736,13 @@ pub fn assemble(
     } else {
         0x0800_0000
     };
+    let katapult_baud = if matches!(device.link.kind, kiseki_board::model::LinkKind::Uart(_))
+        && bootloader == "katapult"
+    {
+        device.mcu.katapult_baud
+    } else {
+        None
+    };
     let flash = FlashFacts {
         app_start: flash_base.saturating_add(offset),
         flash_end: flash_base.saturating_add(device.mcu.window_end_kib().saturating_mul(1024)),
@@ -752,6 +762,10 @@ pub fn assemble(
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(kiseki_board::build_options::UART_BAUD_DEFAULT)
         }),
+        // Katapult's own rate, from the board file (a bootloader the
+        // config's `bootloader` node or option names is the board's
+        // Katapult only when it is a Katapult too).
+        katapult_baud,
         // Both modes set the config's `link id=` afterwards.
         id: None,
         ..Default::default()

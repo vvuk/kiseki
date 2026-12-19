@@ -90,6 +90,8 @@ struct UFake {
     entry: Result<BootloaderKind, EnterError>,
     /// The rate Katapult runs its UART at.
     katapult_baud: u32,
+    /// The rate the Kiseki images (old and new) run their UART at.
+    app_baud: u32,
     /// The id the running image answers with.
     app_id: String,
     back_id: String,
@@ -121,6 +123,7 @@ impl UFake {
             schema: SCHEMA_HASH,
             entry: Ok(BootloaderKind::Katapult),
             katapult_baud: 250_000,
+            app_baud: 250_000,
             app_id: "sv06-main".into(),
             back_id: "sv06-main".into(),
             back_hash: HASH,
@@ -161,11 +164,16 @@ struct FSession {
     ident: Identity,
     state: Result<BoardState, String>,
     entry: Result<BootloaderKind, EnterError>,
+    /// The port was opened at the image's rate.
+    at_rate: bool,
 }
 
 impl Session for FSession {
     fn identify(&mut self) -> Result<Identity, String> {
         self.s.borrow_mut().log.push("identify".into());
+        if !self.at_rate {
+            return Err("no reply (another baud rate)".into());
+        }
         match self.phase {
             Phase::App | Phase::New => Ok(self.ident),
             Phase::Boot | Phase::Other => Err("no reply".into()),
@@ -270,6 +278,7 @@ impl Env for UFake {
             ident,
             state: self.state.clone(),
             entry: self.entry.clone(),
+            at_rate: baud == self.app_baud,
         }))
     }
     fn open_katapult_uart(&mut self, path: &str, baud: u32) -> Result<Box<dyn Port>, String> {
@@ -348,6 +357,7 @@ fn target() -> Target {
         can_interface: None,
         can_bitrate: None,
         uart_baud: Some(250_000),
+        katapult_baud: None,
         prebuilt: false,
         app_start: START,
         flash_end: 0x0808_0000,
@@ -436,9 +446,12 @@ fn the_dry_run_names_port_baud_and_the_same_rate_for_katapult() {
     );
     assert!(d.contains("/dev/ttyS1 at 115200 baud"), "{d}");
     assert!(
-        d.contains("Katapult's UART must be built for the same rate"),
+        d.contains(
+            "Katapult runs the same rate, the board file's bootloader \"katapult\" names no baud="
+        ),
         "{d}"
     );
+    assert!(d.contains("CONNECT on /dev/ttyS1 at 115200 baud"), "{d}");
     assert!(d.contains("serial port /dev/ttyS1"), "{d}");
     assert!(d.contains("no 1200-baud touch"), "{d}");
     assert!(d.contains("nothing is touched by --dry-run"), "{d}");
@@ -486,6 +499,7 @@ fn flashes_through_the_running_image_and_comes_back_on_the_same_port() {
 fn another_baud_rate_is_used_everywhere() {
     let mut f = UFake::new();
     f.katapult_baud = 115_200;
+    f.app_baud = 115_200;
     let mut t = target();
     t.uart_baud = Some(115_200);
     run_target(&mut f, t, Request::default()).unwrap();
@@ -509,8 +523,159 @@ fn katapult_at_another_baud_rate_is_reported_not_written() {
         m.contains("Katapult did not answer on /dev/ttyS1 at 250000 baud"),
         "{m}"
     );
-    assert!(m.contains("must match `baud=`"), "{m}");
+    assert!(
+        m.contains("another rate than 250000 baud (the link's `baud=`"),
+        "{m}"
+    );
+    assert!(
+        m.contains("`bootloader \"katapult\" offset=... baud=<rate>`"),
+        "{m}"
+    );
     assert!(m.contains("nothing was written"), "{m}");
+    assert!(f.dev().commands.is_empty());
+}
+
+/// The SV06 ACE main board as the owner runs it: the link at 1 500 000
+/// baud, Katapult as built at 250 000 (the board file's
+/// `bootloader "katapult" baud=`).
+fn fast_link() -> (UFake, Target) {
+    let mut f = UFake::new();
+    f.app_baud = 1_500_000;
+    let mut t = target();
+    t.uart_baud = Some(1_500_000);
+    t.katapult_baud = Some(250_000);
+    (f, t)
+}
+
+#[test]
+fn a_fast_link_with_katapult_at_its_own_rate_flashes_end_to_end() {
+    let (mut f, t) = fast_link();
+    let ok = run_target(&mut f, t, Request::default()).unwrap();
+    assert!(ok.contains("ready as 'sv06-main'"), "{ok}");
+    assert_eq!(f.dev().image(3000), image().as_slice());
+    assert!(f.dev().completed);
+    let log = f.log();
+    let opens: Vec<&String> = log.iter().filter(|l| l.starts_with("open")).collect();
+    // Probe for Katapult at its rate, Identify/state/enter at the link's,
+    // Katapult at its rate again, come-back at the link's.
+    assert_eq!(
+        opens,
+        [
+            "open raw /dev/ttyS1 250000",
+            "open /dev/ttyS1 1500000",
+            "open raw /dev/ttyS1 250000",
+            "open /dev/ttyS1 1500000",
+        ],
+        "{log:?}"
+    );
+    assert!(f.logged("say Katapult on /dev/ttyS1"));
+}
+
+#[test]
+fn the_dry_run_names_both_rates() {
+    let (_, t) = fast_link();
+    let d = plan(t, Request::default()).unwrap().describe();
+    assert!(
+        d.contains(
+            "/dev/ttyS1 at 1500000 baud (the link's baud=); Katapult at 250000 baud (the board file's bootloader \"katapult\" baud=)"
+        ),
+        "{d}"
+    );
+    assert!(
+        d.contains("CONNECT on /dev/ttyS1 at 250000 baud: a Katapult"),
+        "{d}"
+    );
+    assert!(
+        d.contains("Identify of the Kiseki image at 1500000 baud"),
+        "{d}"
+    );
+    assert!(
+        d.contains("wait          CONNECT on /dev/ttyS1 at 250000 baud"),
+        "{d}"
+    );
+    assert!(
+        d.contains("come back     Identify on /dev/ttyS1 at 1500000 baud"),
+        "{d}"
+    );
+}
+
+#[test]
+fn a_waiting_katapult_is_found_at_its_own_rate() {
+    let (mut f, t) = fast_link();
+    f.s.borrow_mut().phase = Phase::Boot;
+    let ok = run_target(
+        &mut f,
+        t,
+        Request {
+            port: Some(TTY.into()),
+            yes: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(ok.contains("ready as 'sv06-main'"), "{ok}");
+    assert_eq!(f.dev().image(3000), image().as_slice());
+    assert!(!f.logged("enter") && !f.logged("state"));
+    let log = f.log();
+    let opens: Vec<&String> = log.iter().filter(|l| l.starts_with("open")).collect();
+    assert_eq!(
+        opens,
+        ["open raw /dev/ttyS1 250000", "open /dev/ttyS1 1500000"],
+        "{log:?}"
+    );
+}
+
+/// The board file names a Katapult rate the installed Katapult was not
+/// built for: Katapult is not found after the request, nothing is written,
+/// and the message names the rate and where it comes from.
+#[test]
+fn a_mismatched_katapult_rate_is_reported_not_written() {
+    let (mut f, mut t) = fast_link();
+    t.katapult_baud = Some(115_200);
+    let e = run_target(&mut f, t, Request::default()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Failed);
+    let m = e.message.to_string();
+    assert!(
+        m.contains("Katapult did not answer on /dev/ttyS1 at 115200 baud"),
+        "{m}"
+    );
+    assert!(
+        m.contains(
+            "another rate than 115200 baud (the board file's `bootloader \"katapult\" baud=`)"
+        ),
+        "{m}"
+    );
+    assert!(m.contains("nothing was written"), "{m}");
+    assert!(f.logged("enter"));
+    assert!(f.dev().commands.is_empty());
+}
+
+/// Neither answers at their rates: the refusal names both.
+#[test]
+fn neither_answering_names_both_rates() {
+    let (mut f, t) = fast_link();
+    f.app_baud = 250_000;
+    let e = run_target(&mut f, t, Request::default()).unwrap_err();
+    assert_eq!(e.kind, ExitKind::Refused);
+    let m = e.message.to_string();
+    assert!(
+        m.contains(
+            "answers neither Katapult's CONNECT at 250000 baud nor Kiseki's Identify at 1500000 baud"
+        ),
+        "{m}"
+    );
+    assert!(
+        m.contains(
+            "runs the UART at 1500000 baud (the link's `baud=`) and Katapult at 250000 baud"
+        ),
+        "{m}"
+    );
+    assert!(
+        m.contains(&format!(
+            "`ks-device --serial {TTY} --baud <old rate> bootloader`, then this command with `--port {TTY} --yes`"
+        )),
+        "{m}"
+    );
     assert!(f.dev().commands.is_empty());
 }
 

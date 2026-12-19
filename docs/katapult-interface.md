@@ -263,12 +263,18 @@ Documentation only.
 | The Katapult on the Sovol SV06 ACE main board (GD32F425) carries the MCU string `stm32f407xx` and the version `v0.0.1-115-g3b973a4`, and its application starts at `0x0800_4000` | its flash read through the debug probe, 2026-12-17 (bench results, SV06 bring-up phase A) | observed; that CONNECT reports this string is inferred, shown by the hardware test |
 
 How `ks-fw flash` uses it (`crates/kiseki-flash/src/uartflow.rs`): the
-port is opened at the link's `baud=` for the running image, Katapult and
-the come-back check alike, so Katapult must be built for that rate. A
-CONNECT with a short wait is sent first; a board waiting in Katapult
+port is opened at Katapult's rate for every CONNECT and the write session,
+and at the link's `baud=` for the running image (Identify, state reads,
+the bootloader request) and the come-back check. Katapult's rate is the
+board file's `bootloader "katapult" baud=`, else the link's: the board
+file records the rate the installed Katapult was built for, which nothing
+can read from the board beforehand. A CONNECT with a short wait is sent
+first; a board waiting in Katapult
 answers it, a running Kiseki image drops the bytes: they are no valid
-frame of its framing (each probe adds three malformed frames to its
-dropped-frame count and log, which is harmless). Otherwise the image is asked into
+frame of its framing (at the link's rate each probe adds three malformed
+frames to its dropped-frame count and log; at another rate the image
+sees line errors, which are counted, and junk its framing drops; both
+are harmless). Otherwise the image is asked into
 Katapult with `kiseki/bootloader/enter` and CONNECT is resent on the same
 port until Katapult answers. There is no touch on a UART: a board that
 answers neither is refused (a design to send a Klipper board's reboot

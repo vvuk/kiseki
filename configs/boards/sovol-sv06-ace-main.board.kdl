@@ -55,8 +55,8 @@ board {
 mcu "GD32F425RE" {
     hse-hz 8_000_000                // [OWNER]
     // [OWNER]: Katapult, application at 0x0800_4000 (16 KiB). Katapult runs the host UART at
-    // 250 000 baud.
-    bootloader "katapult" offset=0x4000
+    // 250 000 baud, whatever rate the image's link runs.
+    bootloader "katapult" offset=0x4000 baud=250_000
     flash-kib 512
     // SWDIO PA13, SWCLK PA14 ([DS] Table 2-6, pp. 43-44). Whether the board brings them out
     // is not known.

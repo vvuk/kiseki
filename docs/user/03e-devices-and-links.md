@@ -49,7 +49,11 @@ takes `bitrate=`, which must be the rate the interface is set to.
 A UART link needs `path=`: a UART cannot be searched for. `baud=` is its
 rate, 57600 to 12000000, default 250000. The firmware is built with that
 rate, so after changing `baud=` build and flash the board again; a board
-that runs another rate does not answer, and the error says so. The host
+that runs another rate does not answer, and the error says so. The
+first flash after a change meets the old image: enter Katapult at the
+old rate with `ks-device --serial /dev/ttyS1 --baud 250000 bootloader`,
+then run `ks-fw flash --device main --port /dev/ttyS1 --yes`
+([Katapult over a UART](05-flashing.md)). The host
 checks the rate its serial port reports and refuses one more than 2 %
 off. Rates the board's clock divides exactly are best (250000, 500000,
 1000000, 1500000 on the SV06 ACE); the firmware build refuses a rate it

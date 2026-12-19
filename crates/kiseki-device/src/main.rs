@@ -183,10 +183,14 @@ fn next_hints(
             }
             v
         }
-        // A UART board enters Katapult on the same port, at its own baud.
+        // A UART board enters Katapult on the same port, at the rate its
+        // Katapult was built for, which `ks-fw flash` takes from the board
+        // file.
         Some(BootloaderKind::Katapult) | None if link == Some(LinkCode::Uart) => vec![
             format!(
-                "next: Katapult answers on the same port (its baud rate is its build's); stop whatever else holds the port, then\n  \
+                "next: Katapult answers on the same port at the rate it was built for (the board file's \
+                 `bootloader \"katapult\" baud=`, else the link's `baud=`; ks-fw flash opens the port at it); \
+                 stop whatever else holds the port, then\n  \
                  ks-fw flash --config <printer config> --device <name> --port {} --yes",
                 port.unwrap_or("<PORT>")
             ),

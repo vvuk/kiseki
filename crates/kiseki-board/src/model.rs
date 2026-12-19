@@ -118,6 +118,13 @@ pub struct Mcu {
     /// the board is.
     #[serde(skip)]
     pub tick_in_ram: Option<bool>,
+    /// The rate Katapult runs its UART at (`bootloader "katapult"
+    /// baud=`), on a board with a UART link; `None`: the link's rate. Only
+    /// `ks-fw flash` and `ks-device` use it, to talk to Katapult. Not in
+    /// the board hash: it changes neither the image nor what the image
+    /// runs on.
+    #[serde(skip)]
+    pub katapult_baud: Option<u32>,
 }
 
 impl Mcu {

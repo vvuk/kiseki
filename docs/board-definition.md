@@ -48,7 +48,7 @@ R = required, O = optional. Every top-level node is optional unless marked R.
 |---|---|---|---|
 | `format-version` R | `1` | | |
 | `board` R | none (the board id is the file stem) | `name` R, `vendor` R, `revision` R, `constrained` O (see below), `simulated` O (`#true`: simulator-only board; the firmware build and real host links refuse it; not in the hash when absent) | |
-| `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=`, `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O, `tick-in-ram #true\|#false` O (a firmware build option) | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
+| `mcu` R | chip name as in the chip database (`"STM32G0B1RE"`) | `hse-hz` O (absent means internal oscillator), `bootloader` R `"none"`\|`"<kind>" offset=` (`"katapult"` also `baud=` O, see below), `flash-kib` R (total flash, bootloader included), `swd swdio= swclk=` O, `tick-in-ram #true\|#false` O (a firmware build option) | RAM size and pin capabilities come from the chip database; `flash-kib` and `bootloader` can be overridden per device instance |
 | `link` | `"usb"`\|`"can"`\|`"uart"`\|any name | exactly one of `usb dp= dm=`, `can "<periph>" rx= tx=`, `uart "<periph>" tx= rx=` (`tx=`/`rx=` each optional, at least one); `connector "<label>"` O, `termination jumper=` O | at least one; the first listed is the default |
 | `uart-bus`/`spi-bus`/`i2c-bus` | name (`<X>-BUS` by convention, "One namespace per board" below), `peripheral=` R (the chip's peripheral instance; on an `spi-bus` `"none"` means plain pins the firmware bit-bangs, driver buses only), the pins: `uart-bus` `tx= rx=` (each O, at least one), `spi-bus` `sck= miso= mosi=` R, `i2c-bus` `scl= sda=` R | `uart-bus` only: `mode` O (`"single-wire"`\|`"single-wire-resistor"`), `idle` O (`"pull-up"`\|`"driven"`, `driven` with `mode "single-wire"` only); `i2c-bus` only: `speed-khz` O, `internal-pull-ups` O; an `spi-bus` takes none | only buses that the board wiring dedicates to something; "Buses" and "I2C bus settings" below |
 | `stepper` | name, `connector=` R | `step` R, `dir` R, `enable` R (each `"<pin>"`, `active-low=` O), `also-connector` O (repeatable), `driver` O | |
@@ -641,6 +641,16 @@ load-cell "HX711" chip="hx711" sck="PB13" dout="PB15" dout-pull="down" rate-sps=
 * **The bootloader is recorded** as the board ships; a device in the
   printer config can override it (`bootloader "katapult" offset=0x2000`).
   **Total flash is stated** (`flash-kib`), also overridable.
+* **Katapult's UART rate** is recorded when it differs from the rate the
+  image's link runs: `bootloader "katapult" offset=0x4000 baud=250000` on
+  a board with a UART link. Katapult's rate is fixed when Katapult is built;
+  the image's is the printer config's `link "uart" baud=`. `ks-fw flash`
+  talks to Katapult at this rate and to the running image at the link's.
+  Without `baud=` Katapult is taken to run the link's rate. It is not in
+  the board hash and not a build option: it changes neither the image nor
+  what the image runs on. The printer config's `bootloader` node takes no
+  `baud=`; a board file's rate applies whenever the device's bootloader is
+  Katapult.
 * **The host reads the board file at run time** and checks its hash against
   the one the device reports.
 * No MCU package, supply or voltage information; `connector=` is a label.
@@ -771,8 +781,10 @@ The rule is the printer config's (user decisions 2026-12-14; `docs/config.md`
 * `based-on` takes a plain board id: no path separators, no `..`, no `.board.kdl`.
 * Value checks: `flash-kib` 1..=16384; the bootloader offset is a multiple of
   2 KiB (conservative: the STM32G0 flash page, and enough for any vector-table
-  alignment) and below the flash size; `hse-hz`, `pullup-ohm` and `sense-ohm`
-  are positive (and finite); a TMC2209 `address` is 0..=3 and unique per
+  alignment) and below the flash size; the bootloader's `baud=` is
+  57 600..=12 000 000 (the UART link's range), only on `bootloader
+  "katapult"` and only on a board that has a UART link; `hse-hz`,
+  `pullup-ohm` and `sense-ohm` are positive (and finite); a TMC2209 `address` is 0..=3 and unique per
   `uart-bus`; a `jumper`/`shared` may not join a reference to itself; jumper
   names are unique across `jumper` nodes, link terminations and thermistor
   jumpers; a property may appear only once per node.

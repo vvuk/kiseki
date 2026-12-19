@@ -209,8 +209,13 @@ pub struct Target {
     pub can_bitrate: Option<u32>,
     /// The UART link's baud rate the image runs (`link "uart" baud=`, the
     /// `uart-baud` build option), for a UART device: the port is opened at
-    /// it, for the running image and for Katapult alike.
+    /// it for the running image (and for Katapult unless `katapult_baud`
+    /// names another rate).
     pub uart_baud: Option<u32>,
+    /// The rate Katapult runs its UART at (the board file's
+    /// `bootloader "katapult" baud=`), for a UART device; `None`: the same
+    /// as `uart_baud`.
+    pub katapult_baud: Option<u32>,
     /// The image was not built by this run (`ks-fw flash --elf`):
     /// [`flash`] first reads its build identity and checks it against
     /// `build_hash` ([`check_prebuilt`]), before anything is touched.
@@ -570,8 +575,8 @@ pub fn check_prebuilt(
                 ));
             }
             Some(format!(
-                "{n}\nwarning: on this UART link the image's rate is not checked: it must run at {baud} baud, the rate the \
-                 port is opened at (--force-firmware-change)"
+                "{n}\nwarning: on this UART link the image's rate is not checked: it must run at {baud} baud, the link's \
+                 rate, at which the port is opened for the image (--force-firmware-change)"
             ))
         }
         n => n,
