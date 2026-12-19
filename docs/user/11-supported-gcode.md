@@ -276,6 +276,7 @@ unhomed afterwards.
 | command | parameters | effect |
 |---|---|---|
 | `LOAD_CELL_READ` | `SECONDS=<s>` (more than 0, at most 120, default 10), `LOAD_CELL=<name>` | Record a load cell's raw readings for that long and print a summary. |
+| `LOAD_CELL_CALIBRATE_DELAY` | `SAMPLES=<n>` (3 to 50, default 5) | Measure the load cell's sample delay by touching the bed at two speeds, and save it. |
 
 It waits for queued moves first; the printer stays free while it reads,
 so temperatures update and heater and fan commands from the console work
@@ -316,6 +317,35 @@ failed: no-data-ready 0, dout-stuck-low 0, saturated-high 0, saturated-low 0, st
 
 A read shorter than two conversions may see no reading; it is refused
 with a request to read for longer.
+
+`LOAD_CELL_CALIBRATE_DELAY` needs Z homing through the load cell
+(`endstop load-cell=`) and X, Y and Z homed. At the Z homing point it
+touches the bed `SAMPLES` times at half the load cell's `probe-speed` and
+as many times at `probe-speed`, alternating, each touch the fitted
+contact. A sample delay that is wrong puts every contact deeper or
+shallower in proportion to the speed, so the difference between the two
+mean contacts gives the error. The corrected `sample-delay` is saved with
+the config's saved data and used at once; the next start loads it. Z is
+then no longer homed: its reference was set with the old delay, so the
+next `G28` (or print start) sets it again. The reply:
+
+```
+load cell `nozzle` sample delay:
+at 1 mm/s: 5 touches, mean contact Z 0.0160, spread 0.0008 mm
+at 2 mm/s: 5 touches, mean contact Z -0.0002, spread 0.0068 mm
+delay error +16.20 +- 1.30 ms (+1.30 conversion periods): sample-delay 6.25 ms -> 22.45 ms, saved to clawcar.saved-data.kdl and in force
+Z is no longer homed: its reference was set with the old delay; home Z again
+```
+
+The `+-` is one standard error, from how much the touches scatter at
+each speed. Calibrate cold, on a clean nozzle and bed. Nothing is saved
+when the touches scatter so much that the standard error is more than a
+quarter of a conversion period (3.1 ms at 80 readings per second: more
+`SAMPLES` narrow it), when the delay lies outside 0 to 1 s, or when the
+config's speed check would refuse `probe-speed` with it (lower
+`probe-speed` first). The saved block depends on the load cell
+(`depends-on load-cell "<name>"`): after the cell is renamed or removed
+it is skipped with a warning.
 
 If the device image was built without the load-cell reader, the daemon
 warns at start-up and `LOAD_CELL_READ` refuses with the rebuild command.

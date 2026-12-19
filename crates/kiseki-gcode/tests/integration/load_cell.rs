@@ -128,3 +128,68 @@ fn m999_replies_with_a_load_cell_that_failed_to_configure() {
     drop(m);
     sim.stop();
 }
+
+/// `LOAD_CELL_CALIBRATE_DELAY` on the load-cell SV06 ACE
+/// (`configs/sim/sovol-sv06-ace-load-cell.kdl`, copied so the saved data
+/// goes to a scratch directory): the reply gives both speeds' contacts
+/// and the saved delay.
+#[test]
+fn load_cell_calibrate_delay_replies_and_saves() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("lc-delay-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("p.kdl"),
+        "format-version 1\ninclude \"sovol-sv06-ace-load-cell.kdl\"\n",
+    )
+    .unwrap();
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(
+            dir.join("p.kdl"),
+            &LoadOptions {
+                include_dirs: vec![root.join("configs/sim")],
+                board_dirs: vec![root.join("configs/boards")],
+                ..LoadOptions::default()
+            },
+        )
+        .unwrap(),
+    );
+    let (sim, links) = SimPrinter::spawn(
+        &cfg,
+        &SimOptions {
+            clock: Some(kiseki_time::World::new(5)),
+            start: Some([110.0, 110.0, 6.0]),
+            ..SimOptions::default()
+        },
+    )
+    .unwrap();
+    let m = Machine::start(cfg, links, MachineOptions::default()).unwrap();
+    let mut it = Interpreter::default();
+    it.run_line(&m, "G28", 1).unwrap();
+    let r = it
+        .run_line(&m, "LOAD_CELL_CALIBRATE_DELAY SAMPLES=3", 2)
+        .unwrap()
+        .unwrap();
+    println!("{r}");
+    let lines: Vec<&str> = r.lines().collect();
+    assert_eq!(lines.len(), 5, "{r}");
+    assert_eq!(lines[0], "load cell `nozzle` sample delay:");
+    assert!(
+        lines[1].starts_with("at 1 mm/s: 3 touches, mean contact Z "),
+        "{r}"
+    );
+    assert!(
+        lines[2].starts_with("at 2 mm/s: 3 touches, mean contact Z "),
+        "{r}"
+    );
+    assert!(lines[3].starts_with("delay error "), "{r}");
+    assert!(lines[3].contains("sample-delay 6.25 ms -> "), "{r}");
+    assert!(lines[3].contains(" +- "), "{r}");
+    assert!(lines[4].contains("Z is no longer homed"), "{r}");
+    assert_eq!(m.homed(), [true, true, false]);
+    let saved = std::fs::read_to_string(dir.join("p.saved-data.kdl")).unwrap();
+    assert!(saved.contains("sample-delay"), "{saved}");
+    drop(m);
+    sim.stop();
+}

@@ -494,6 +494,21 @@ the stop **sets Z** (within -0.5/+0.25 mm of the trigger height).
 Calibration uses `Machine::force_move` (any axis, relative, no limit
 check, every moved axis unhomed, 5 mm/s default).
 
+**Z homing through a load cell** (`endstop load-cell=`,
+`load_cell_probe.rs`; [load-cell.md](load-cell.md) "Homing and probing"):
+refused before anything moves when the load cell did not configure, with
+X/Y unhomed, or when an approach cannot be planned. At `xy-position`
+(after a rise to `position + retract` when Z is homed and lower), an
+approach over the whole travel at the cell's `probe-speed`; each approach
+tares at rest, arms the load-cell trigger and fits the contact from the
+force samples, which becomes the reference (`set_reference` with the
+contact's motor positions in place of the trigger's). With a second
+approach (the default) a retract by `retract` and a second approach of
+`2 x retract` with a fresh tare set the reference; then the retract. A
+refused tare, arm or fit, a contact past the trigger, or no trigger is a
+homing error (a refusal if nothing has moved); a device fault faults the
+machine.
+
 **Sensorless homing** (`endstop stall=`, `stall.rs`; [tmc2209.md](tmc2209.md)
 "Sensorless homing"): DIAG must read inactive at standstill; the chopper
 (SpreadCycle to StealthChop) and the homing `current=` are changed with
@@ -515,8 +530,11 @@ refusal that needs no motion: no Z homing, Z homing not toward min or
 without `xy-position`, no probe as the Z endstop, an eddy probe not
 working, not calibrated, in a calibration session, or a `scan-height`
 outside the reading window. A switch probe is any switch endstop on Z,
-offset by `probe-offset`. The travel height is `probing { lift }` for a
-switch, `scan-height` for the eddy probe.
+offset by `probe-offset`. A load cell as the Z endstop probes like a
+switch (`ProbeKind::LoadCell`): triggered descents from `lift`, each at the
+cell's `probe-speed` and each height the fitted contact, offset 0 0; a
+cell that did not configure is refused. The travel height is `probing {
+lift }` for a switch or load cell, `scan-height` for the eddy probe.
 
 `Inner::measure_bed(probe, op, nozzle, depth)` returns `PointProbe {
 nozzle, probe, z, samples, spread, kind }`:
@@ -524,6 +542,7 @@ nozzle, probe, z, samples, spread, kind }`:
 * **`z`**: the bed surface Z at the probe X/Y in the frame of the last Z
   homing, compensation off: 0 = the bed where Z homing measured it, + =
   the bed higher there. Switch: logical Z at the trigger - Z homing
+  `position`; load cell: logical Z at the fitted contact - Z homing
   `position`; eddy: toolhead Z during the readings - mean calibrated
   height.
 * **Common steps**: X, Y, Z homed; Z to the travel height first, then X/Y

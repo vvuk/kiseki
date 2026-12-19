@@ -1,55 +1,22 @@
-# Load cell: firmware reader, configuration and probing
+# Load cell: samples on the monitor
 
-Status: **design. The wire, the device trigger in fw-core, the host's
-timing, tare and contact fit, the simulator, the firmware reader, the
-board-file and printer-config nodes with the speed check, the machine's
-configuration of each load cell and `LOAD_CELL_READ` are built
-([load-cell.md](../load-cell.md)); homing and probing, the sample delay
-calibration and the monitor are not.** Lific: K-918 (feature), K-1146
-(reader and configuration), K-1150 (bring-up and `LOAD_CELL_READ`),
-K-1151 (the rest). Every
-choice below that is not built is **PROPOSED**.
+Status: **design. Everything else of the load cell is built
+([load-cell.md](../load-cell.md)): the wire, the device trigger, the
+firmware reader, the configuration with the speed check, bring-up and
+`LOAD_CELL_READ`, Z homing and probing by the contact fit, and the
+sample-delay calibration. The samples on the monitor feed and in
+recordings are not.** Lific: K-918 (feature), K-1153 (this slice).
+Every choice below is **PROPOSED**.
 
-Read first: [load-cell.md](../load-cell.md) (chip facts, wire, device
-behaviour, the fit and the sample delay), [eddy-probe.md](../eddy-probe.md)
-(the probe integrated the same way), [triggered-stops.md](../triggered-stops.md).
-
-## As built
-
-The firmware reader and the configuration nodes, with the speed check,
-are in [load-cell.md](../load-cell.md) "Firmware" and "Configuration";
-the machine's configuration at bring-up and recover, and `LOAD_CELL_READ`,
-in its "Machine". The printer config's `load-cell` already carries the
-approach settings (`probe-speed`, `probe-accel`, `tare-samples`,
-`tare-spread`, `sample-delay`) the steps below use. Still to build: the
-steps below.
-
-## Homing and probing
-
-Z homing, probing, bed mesh and Z tilt through the load cell:
-
-1. Tare right before each approach, at rest (`tare`).
-2. Arm `TriggerCondition::LoadCell` and approach at the probe speed.
-3. Take the samples read before the stop (`read_before_stop`), with
-   their positions from the commanded motion at each sample's tick,
-   windowed from the trigger position back by a set travel.
-4. Fit the contact (`fit_contact`); a refusal is a probing error, not a
-   number.
-
-## Sample delay calibration
-
-The delay from the force to a reading is not in the datasheet
-([load-cell.md](../load-cell.md), "Sample delay"). A calibration command
-probes one point at two speeds, computes the delay error with
-`delay_error_from_two_speeds`, and saves the corrected delay with the
-machine's data. Until it has run, the host uses
-`assumed_sample_delay_s`; a fixed probe speed keeps the error a
-constant offset that the Z offset calibration absorbs.
+Read first: [load-cell.md](../load-cell.md), [monitor.md](../monitor.md).
 
 ## Monitor
 
-The samples on the monitor feed and in recordings, as for the eddy
-probe.
+The raw readings of every approach (and of `LOAD_CELL_READ`) on the
+monitor feed and in recordings, with their ticks, the tare and the fitted
+contact, so a hardware run can be looked at afterwards. No sampled probe
+is on the feed yet (the eddy probe neither), so this is a new telemetry
+record type: it changes the telemetry format and the web front end.
 
 ## Not planned here
 

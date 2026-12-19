@@ -233,6 +233,13 @@ pub enum Command {
         /// `SECONDS=` (default [`LOAD_CELL_READ_DEFAULT_S`]).
         seconds: f64,
     },
+    /// LOAD_CELL_CALIBRATE_DELAY [SAMPLES=]: measure and save the sample
+    /// delay of the load cell Z homes through (docs/load-cell.md).
+    LoadCellCalibrateDelay {
+        /// `SAMPLES=`: touches per speed (default
+        /// [`kiseki_machine::CALIBRATE_DELAY_SAMPLES`]).
+        samples: usize,
+    },
     /// BED_MESH_CALIBRATE, G29: over what.
     BedMeshCalibrate(MeshRequest),
     /// BED_MESH_CLEAR.
@@ -1214,6 +1221,61 @@ fn parse_load_cell_read(args: &[Arg]) -> Result<Command, String> {
     })
 }
 
+fn parse_load_cell_calibrate_delay(args: &[Arg]) -> Result<Command, String> {
+    const NAME: &str = "LOAD_CELL_CALIBRATE_DELAY";
+    const USAGE: &str = "LOAD_CELL_CALIBRATE_DELAY [SAMPLES=<n>]";
+    let max = kiseki_machine::CALIBRATE_DELAY_MAX_SAMPLES;
+    let min = kiseki_machine::CALIBRATE_DELAY_MIN_SAMPLES;
+    let mut samples = None;
+    for (k, v) in kv(NAME, args, &[], USAGE)? {
+        match k.to_ascii_uppercase().as_str() {
+            "SAMPLES" if samples.is_none() => {
+                let n: usize = v
+                    .parse()
+                    .ok()
+                    .filter(|n| (min..=max).contains(n))
+                    .ok_or_else(|| format!("{NAME}: SAMPLES must be {min} to {max}, got `{v}`"))?;
+                samples = Some(n);
+            }
+            "SAMPLES" => return Err(format!("{NAME}: `{k}` given twice")),
+            _ => return Err(format!("{NAME}: unexpected `{k}={v}` ({USAGE})")),
+        }
+    }
+    Ok(Command::LoadCellCalibrateDelay {
+        samples: samples.unwrap_or(kiseki_machine::CALIBRATE_DELAY_SAMPLES),
+    })
+}
+
+/// The reply of `LOAD_CELL_CALIBRATE_DELAY`: the contacts at each speed,
+/// the delay error and the delay saved.
+pub fn format_load_cell_delay(r: &kiseki_machine::DelayCalibration) -> String {
+    let line = |v: f64, c: &[f64], m: f64| {
+        let max = c.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let min = c.iter().copied().fold(f64::INFINITY, f64::min);
+        format!(
+            "at {v} mm/s: {} touches, mean contact Z {m:.4}, spread {:.4} mm",
+            c.len(),
+            max - min
+        )
+    };
+    [
+        format!("load cell `{}` sample delay:", r.name),
+        line(r.speeds.0, &r.contacts.0, r.means.0),
+        line(r.speeds.1, &r.contacts.1, r.means.1),
+        format!(
+            "delay error {:+.2} +- {:.2} ms ({:+.2} conversion periods): sample-delay {:.2} ms -> {:.2} ms, saved to {} and in force",
+            r.error_s * 1e3,
+            r.error_sd_s * 1e3,
+            r.error_s / r.period_s,
+            r.old_delay_s * 1e3,
+            r.new_delay_s * 1e3,
+            r.saved.display()
+        ),
+        "Z is no longer homed: its reference was set with the old delay; home Z again".into(),
+    ]
+    .join("\n")
+}
+
 /// The reply of `LOAD_CELL_READ`: one line each for the readings, the
 /// interval of the good ones, the raw statistics, the drift and the failed
 /// readings.
@@ -1493,6 +1555,7 @@ pub fn parse_call(name: &str, args: &[Arg]) -> Result<Command, String> {
         "FORCE_MOVE" => parse_force_move(args),
         "STALLGUARD_TUNE" => parse_stallguard_tune(args),
         "LOAD_CELL_READ" => parse_load_cell_read(args),
+        "LOAD_CELL_CALIBRATE_DELAY" => parse_load_cell_calibrate_delay(args),
         "SET_VELOCITY_LIMIT" => parse_velocity_limit(args),
         "SET_PRESSURE_ADVANCE" | "SET_INPUT_SHAPER" => extended(name, args),
         "EXCLUDE_OBJECT_DEFINE"
@@ -2232,6 +2295,13 @@ impl Interpreter {
                 // A flush point (`load_cell_read` waits for the queue).
                 let r = m.load_cell_read(load_cell.as_deref(), seconds)?;
                 return Ok(Some(format_load_cell_read(&r)));
+            }
+            Command::LoadCellCalibrateDelay { samples } => {
+                m.wait_idle()?;
+                // The touches move Z: the z-hop is gone.
+                self.hop = 0.0;
+                let r = m.load_cell_calibrate_delay(samples)?;
+                return Ok(Some(format_load_cell_delay(&r)));
             }
             Command::ZTiltAdjust => {
                 // A flush point like G28: queued motion runs to its end.
@@ -3643,6 +3713,30 @@ mod tests {
             "STALLGUARD_TUNE AXIS=X DISTANCE=abc",
             "STALLGUARD_TUNE AXIS=X AXIS=Y",
             "STALLGUARD_TUNE AXIS=X SPEED=40",
+        ] {
+            assert!(parse_line(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parses_load_cell_calibrate_delay() {
+        assert_eq!(
+            parse_line("LOAD_CELL_CALIBRATE_DELAY").unwrap(),
+            Some(Command::LoadCellCalibrateDelay {
+                samples: kiseki_machine::CALIBRATE_DELAY_SAMPLES
+            })
+        );
+        assert_eq!(
+            parse_line("load_cell_calibrate_delay samples=3").unwrap(),
+            Some(Command::LoadCellCalibrateDelay { samples: 3 })
+        );
+        for bad in [
+            "LOAD_CELL_CALIBRATE_DELAY SAMPLES=0",
+            "LOAD_CELL_CALIBRATE_DELAY SAMPLES=2",
+            "LOAD_CELL_CALIBRATE_DELAY SAMPLES=51",
+            "LOAD_CELL_CALIBRATE_DELAY SAMPLES=2.5",
+            "LOAD_CELL_CALIBRATE_DELAY SAMPLES=1 SAMPLES=2",
+            "LOAD_CELL_CALIBRATE_DELAY SPEED=1",
         ] {
             assert!(parse_line(bad).is_err(), "{bad}");
         }

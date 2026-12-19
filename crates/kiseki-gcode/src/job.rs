@@ -1739,6 +1739,7 @@ fn flushes(c: &Command) -> bool {
             | Command::ZTiltAdjust
             | Command::StallGuardTune { .. }
             | Command::LoadCellRead { .. }
+            | Command::LoadCellCalibrateDelay { .. }
             | Command::BedMeshCalibrate(_)
             | Command::BedMeshClear
     )
@@ -1765,6 +1766,7 @@ fn command_name(c: &Command) -> String {
         Command::ZTiltAdjust => "Z_TILT_ADJUST".into(),
         Command::StallGuardTune { .. } => "STALLGUARD_TUNE".into(),
         Command::LoadCellRead { .. } => "LOAD_CELL_READ".into(),
+        Command::LoadCellCalibrateDelay { .. } => "LOAD_CELL_CALIBRATE_DELAY".into(),
         Command::BedMeshCalibrate(_) => "BED_MESH_CALIBRATE".into(),
         Command::BedMeshClear => "BED_MESH_CLEAR".into(),
         Command::PressureAdvance { .. } => "SET_PRESSURE_ADVANCE/M900".into(),

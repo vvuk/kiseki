@@ -306,6 +306,75 @@ fn a_cell_that_failed_to_configure_cannot_home() {
     sim.stop();
 }
 
+#[test]
+fn the_delay_calibration_measures_saves_and_applies_the_delay() {
+    // The simulated chip averages over four conversions: its readings
+    // stand for the force two periods (25 ms at 80 SPS) before their read,
+    // not the configured half period (6.25 ms). At 2 mm/s that puts the
+    // fitted contact 37.5 µm too deep.
+    let cfg = lc_with("lc-delay", "");
+    let spec = SimLoadCellSpec {
+        filter_periods: 4,
+        ..Default::default()
+    };
+    let (m, sim) = bring_up(&cfg, &so(spec));
+    home(&m).unwrap();
+    let before = gap_at_z(&m, &sim, 0.0);
+    println!("gap at Z0 before: {before}");
+    // Z 0 set at the too-deep contact: the nozzle presses into the bed
+    // there.
+    assert!(before < -0.02, "the wrong delay homes too deep: {before}");
+    let r = m.load_cell_calibrate_delay(3).unwrap();
+    println!("{r:?}");
+    assert_eq!(r.speeds, (1.0, 2.0));
+    assert!((r.old_delay_s - 0.00625).abs() < 1e-12);
+    assert!(
+        (r.new_delay_s - 0.025).abs() < 0.004,
+        "measured {} s",
+        r.new_delay_s
+    );
+    // The touches repeat: the result's standard error is within the
+    // saving bound.
+    assert!(r.error_sd_s <= CALIBRATE_DELAY_MAX_ERROR_PERIODS * r.period_s);
+    let saved = std::fs::read_to_string(&r.saved).unwrap();
+    assert!(saved.contains("load-cell \"nozzle\""), "{saved}");
+    assert!(saved.contains("depends-on load-cell \"nozzle\""), "{saved}");
+    assert!(saved.contains("sample-delay 0.02"), "{saved}");
+    // Z's reference was set with the old delay: no longer homed.
+    assert_eq!(m.homed(), [true, true, false]);
+    // In force at once: homing now finds the true contact.
+    m.home(&[Axis::Z]).unwrap();
+    let after = gap_at_z(&m, &sim, 0.0);
+    assert!(after.abs() <= CONTACT_TOL, "gap at Z0 after: {after}");
+    // And the next start loads it (the saved data is the last layer).
+    let again = PrinterConfig::load(&cfg.file, &{
+        let mut o = opts();
+        o.include_dirs.push(root().join("configs/sim"));
+        o
+    })
+    .unwrap();
+    assert!((again.load_cells[0].sample_delay_s - r.new_delay_s).abs() < 1e-6);
+    drop(m);
+    sim.stop();
+}
+
+#[test]
+fn the_delay_calibration_needs_z_homing_through_the_load_cell() {
+    let cfg = kiseki_machine::sim::with_model_calibration(
+        PrinterConfig::load(root().join("configs/printers/sovol-sv06-ace.kdl"), &opts()).unwrap(),
+    );
+    let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
+    home(&m).unwrap();
+    let e = m.load_cell_calibrate_delay(3).unwrap_err();
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+    assert!(
+        e.to_string().contains("does not home through a load cell"),
+        "{e}"
+    );
+    drop(m);
+    sim.stop();
+}
+
 /// Home Z from `z` with `extra` merged over the config; the gap at Z0, or
 /// the error (Z then not homed).
 fn homes_from(test: &str, extra: &str, spec: SimLoadCellSpec, z: f64) -> Result<f64, String> {
@@ -363,6 +432,19 @@ fn an_approach_longer_than_half_the_tick_wrap_homes() {
 fn a_slower_approach_longer_than_half_the_tick_wrap_homes() {
     // 301 s.
     homes_over_the_tick_wrap(0.5, 150.0);
+}
+
+#[test]
+fn the_delay_calibration_needs_three_touches_per_speed() {
+    // Two touches give no scatter to judge the result by.
+    let cfg = sv06_lc();
+    let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
+    home(&m).unwrap();
+    let e = m.load_cell_calibrate_delay(2).unwrap_err();
+    assert!(matches!(e, MachineError::Refused(_)), "{e:?}");
+    assert!(e.to_string().contains("SAMPLES must be 3 to 50"), "{e}");
+    drop(m);
+    sim.stop();
 }
 
 /// Single-approach homing (`second-approach #false`) at `v` mm/s and `a`

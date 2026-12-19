@@ -7,7 +7,7 @@
 //! and [`crate::Machine::load_cell_read`] streams its raw readings for a
 //! while and summarises them (G-code `LOAD_CELL_READ`).
 //!
-//! Homing and probing do not use a load cell yet.
+//! Homing and probing through a load cell: `crate::load_cell_probe`.
 
 use crate::MachineError;
 use crate::machine::{Inner, State};

@@ -77,6 +77,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "FORCE_MOVE",
     "STALLGUARD_TUNE",
     "LOAD_CELL_READ",
+    "LOAD_CELL_CALIBRATE_DELAY",
     "G29",
     "BED_MESH_CALIBRATE",
     "BED_MESH_CLEAR",

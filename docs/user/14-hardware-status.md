@@ -109,6 +109,7 @@ Six notes on these boards:
 | eddy probe calibration | tested |
 | sensorless homing | not tested |
 | switch probe | not tested |
+| Z homing and probing with a load cell | not tested |
 | Z tilt | not tested |
 | bed mesh | not tested |
 

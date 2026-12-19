@@ -30,6 +30,7 @@
 
 use crate::MachineError;
 use crate::homing::TrigErr;
+use crate::kinematics::KinematicsModel;
 use crate::machine::Inner;
 use kiseki_config::Axis;
 use kiseki_host::HostError;
@@ -169,6 +170,23 @@ pub(crate) fn read_before_stop_ext(
     out
 }
 
+/// The standard error, s, of the delay error measured from the contacts
+/// `a` at speed `v1` and `b` at `v2` (mm, mm/s): the standard errors of the
+/// two means combined, over the speed difference (each um of scatter in a
+/// mean is a ms of delay per mm/s between the speeds). Infinite with fewer
+/// than two contacts at a speed.
+pub(crate) fn delay_error_sd(a: &[f64], b: &[f64], v1: f64, v2: f64) -> f64 {
+    let se2 = |v: &[f64]| {
+        if v.len() < 2 {
+            return f64::INFINITY;
+        }
+        let n = v.len() as f64;
+        let m = v.iter().sum::<f64>() / n;
+        v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / (n - 1.0) / n
+    };
+    (se2(a) + se2(b)).sqrt() / (v2 - v1).abs().max(1e-9)
+}
+
 fn probe_err(msg: impl Into<String>) -> MachineError {
     MachineError::Probe(msg.into())
 }
@@ -239,10 +257,13 @@ impl Inner {
     /// triggered move ran. The motors' positions are updated from the
     /// report whatever the outcome. Errors: [`MachineError::Probe`] (the
     /// machine Ready, the axis stopped), [`MachineError::Faulted`].
+    /// At `speed` instead of the cell's `probe-speed` when given (the
+    /// sample-delay calibration).
     pub(crate) fn lc_approach(
         &mut self,
         name: &str,
         d: f64,
+        speed: Option<f64>,
         moved: &mut bool,
     ) -> Result<LcApproach, MachineError> {
         let lc = self.load_cell_for_probing(name)?;
@@ -259,7 +280,7 @@ impl Inner {
         }
         let mut samples = Vec::new();
         let mut pressed = None;
-        let r = self.lc_approach_streaming(&lc, d, moved, &mut samples, &mut pressed);
+        let r = self.lc_approach_streaming(&lc, d, speed, moved, &mut samples, &mut pressed);
         let off = self.devs[dev].client.load_cell_stream(idx, 0);
         let mut tail = Vec::new();
         self.lc_take(dev, idx, &mut tail);
@@ -334,6 +355,7 @@ impl Inner {
         &mut self,
         lc: &crate::load_cell::LoadCellRt,
         d: f64,
+        speed: Option<f64>,
         moved: &mut bool,
         samples: &mut Vec<LoadCellSample>,
         pressed: &mut Option<Pressed>,
@@ -356,6 +378,7 @@ impl Inner {
                 l.pressed = None;
             }
         }
+        let speed = speed.unwrap_or(c.probe_speed);
         let (dev, idx) = (c.device, c.index);
         let period = 1.0 / f64::from(c.rate_sps.max(1));
         let batch_slack = Duration::from_secs_f64(
@@ -426,7 +449,7 @@ impl Inner {
             count: c.count,
         };
         let (motors, members) = self
-            .plan_triggered(Axis::Z, d, c.probe_speed, c.probe_accel)
+            .plan_triggered(Axis::Z, d, speed, c.probe_accel)
             .map_err(|m| probe_err(format!("the approach cannot be planned: {m}")))?;
         let mut mirrors = Vec::with_capacity(motors.len());
         for (mv, &i) in motors.iter().zip(&members) {
@@ -582,6 +605,7 @@ impl Inner {
         let fit = self.lc_fit(
             lc,
             d,
+            speed,
             tare,
             &rep,
             &members,
@@ -599,6 +623,7 @@ impl Inner {
         &self,
         lc: &crate::load_cell::LoadCellRt,
         d: f64,
+        speed: f64,
         tare: i32,
         rep: &TriggeredReport,
         members: &[usize],
@@ -712,7 +737,7 @@ impl Inner {
         // The force passed the threshold at the trigger, so the contact
         // lies before it; allow two samples of travel for the knee's
         // placement between samples.
-        let step = c.probe_speed / f64::from(c.rate_sps.max(1));
+        let step = speed / f64::from(c.rate_sps.max(1));
         if contact.position > trigger_travel + 2.0 * step {
             return Err(probe_err(format!(
                 "load cell `{}`: the fitted contact lies {:.3} mm past the trigger: refused",
@@ -724,7 +749,6 @@ impl Inner {
         // force rises from the start, and the readings of the acceleration
         // (crowded near the start, smoothed by the chip's filter) can pass
         // for free air with a knee further on.
-        let speed = c.probe_speed;
         let need = self.lc_min_free_travel(c, speed);
         if contact.position < need {
             let free = FitLimits::for_threshold(f64::from(c.threshold)).min_free;
@@ -885,7 +909,7 @@ impl Inner {
         let mut approaches = Vec::new();
         let travel = (zc.max - zc.min) + 2.0 * h.retract;
         let mut a = self
-            .lc_approach(name, -travel, moved)
+            .lc_approach(name, -travel, None, moved)
             .map_err(|e| lc_err(*moved, e))?;
         notes.push(Self::lc_note("approach", &a));
         let first = self.set_reference(Axis::Z, &a.rep, &a.members, h.position, speed, false, 0)?;
@@ -897,7 +921,7 @@ impl Inner {
             self.retract_axis_to(Axis::Z, lift_to, h.speed, h.accel, check)?;
             self.abort_point(Axis::Z)?;
             a = self
-                .lc_approach(name, -2.0 * h.retract, moved)
+                .lc_approach(name, -2.0 * h.retract, None, moved)
                 .map_err(|e| lc_err(*moved, e))?;
             notes.push(Self::lc_note("second approach", &a));
             let second =
@@ -939,7 +963,12 @@ impl Inner {
     /// One probe descent through load cell `i` (index into the machine's
     /// load cells) by at most `travel` mm: the logical Z at the fitted
     /// contact. Nothing is re-referenced.
-    pub(crate) fn load_cell_descent(&mut self, i: usize, travel: f64) -> Result<f64, MachineError> {
+    pub(crate) fn load_cell_descent(
+        &mut self,
+        i: usize,
+        travel: f64,
+        speed: Option<f64>,
+    ) -> Result<f64, MachineError> {
         let name = self
             .load_cells
             .get(i)
@@ -947,7 +976,7 @@ impl Inner {
             .ok_or_else(|| probe_err("no such load cell"))?;
         let from = self.toolhead()?[2];
         let mut moved = false;
-        let a = self.lc_approach(&name, -travel, &mut moved)?;
+        let a = self.lc_approach(&name, -travel, speed, &mut moved)?;
         // Where the motors stopped must have a toolhead position (as for
         // a switch descent): otherwise where the nozzle is is unknown.
         if self.toolhead().is_err() {
@@ -956,6 +985,201 @@ impl Inner {
             return Err(MachineError::Faulted(msg));
         }
         Ok(from - a.contact.position)
+    }
+}
+
+/// Touches per speed of [`crate::Machine::load_cell_calibrate_delay`]
+/// without `SAMPLES=`.
+pub const CALIBRATE_DELAY_SAMPLES: usize = 5;
+/// Most touches per speed.
+pub const CALIBRATE_DELAY_MAX_SAMPLES: usize = 50;
+/// Fewest touches per speed: the scatter of the touches (the standard
+/// error of the result) needs at least three.
+pub const CALIBRATE_DELAY_MIN_SAMPLES: usize = 3;
+/// Largest standard error of a saved delay, in conversion periods: the
+/// touches' scatter must pin the delay to a quarter period.
+pub const CALIBRATE_DELAY_MAX_ERROR_PERIODS: f64 = 0.25;
+
+/// The result of [`crate::Machine::load_cell_calibrate_delay`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DelayCalibration {
+    /// The load cell.
+    pub name: String,
+    /// The two probe speeds, mm/s (half the cell's `probe-speed`, then
+    /// `probe-speed`).
+    pub speeds: (f64, f64),
+    /// The fitted contact Z of every touch at each speed, mm.
+    pub contacts: (Vec<f64>, Vec<f64>),
+    /// The mean contact Z at each speed, mm.
+    pub means: (f64, f64),
+    /// The sample delay the touches ran with, s.
+    pub old_delay_s: f64,
+    /// How much longer the true delay is than that, s.
+    pub error_s: f64,
+    /// The standard error of `error_s` from the touches' scatter, s.
+    pub error_sd_s: f64,
+    /// The new sample delay, s: saved and in force.
+    pub new_delay_s: f64,
+    /// The conversion period, s (the error in periods is `error_s /
+    /// period_s`).
+    pub period_s: f64,
+    /// Where it was saved.
+    pub saved: std::path::PathBuf,
+}
+
+impl Inner {
+    /// Measure the load cell's sample delay ([`crate::Machine::load_cell_calibrate_delay`]).
+    pub(crate) fn load_cell_calibrate_delay(
+        &mut self,
+        samples: usize,
+    ) -> Result<DelayCalibration, MachineError> {
+        const OP: &str = "load cell delay calibration";
+        if !(CALIBRATE_DELAY_MIN_SAMPLES..=CALIBRATE_DELAY_MAX_SAMPLES).contains(&samples) {
+            return Err(MachineError::Refused(format!(
+                "{OP}: SAMPLES must be {CALIBRATE_DELAY_MIN_SAMPLES} to {CALIBRATE_DELAY_MAX_SAMPLES}, not {samples}"
+            )));
+        }
+        let depth = self.default_probe_depth();
+        let bp = self.bed_probe(None)?;
+        let crate::probe::BedProbe::Switch {
+            trigger,
+            lift,
+            load_cell: Some(i),
+            ..
+        } = bp
+        else {
+            return Err(MachineError::Refused(format!(
+                "{OP}: Z does not home through a load cell (`axis \"z\" {{ endstop load-cell=\"<name>\" }}`)"
+            )));
+        };
+        if !(self.homed[0] && self.homed[1] && self.homed[2]) {
+            let axes: String = ["X", "Y", "Z"]
+                .iter()
+                .zip(self.homed)
+                .filter(|(_, h)| !h)
+                .map(|(a, _)| *a)
+                .collect();
+            return Err(MachineError::NotHomed { axes });
+        }
+        let lc = self.load_cells[i].clone();
+        let c = lc.cfg.clone();
+        kiseki_config::saved_data::check_writable(&self.cfg.saved_data)
+            .map_err(|e| MachineError::Refused(format!("{OP}: the result cannot be saved: {e}")))?;
+        let rate = f64::from(c.rate_sps.max(1));
+        let relayed = self
+            .kin
+            .axis_motors(Axis::Z)
+            .iter()
+            .any(|&m| self.motors[m].device != c.device);
+        let travel_at = |delay: f64, v: f64| {
+            kiseki_config::load_cell::check_delay_s(rate, c.count, delay, relayed) * v
+        };
+        let (v1, v2) = (c.probe_speed / 2.0, c.probe_speed);
+        for v in [v1, v2] {
+            let t = travel_at(c.sample_delay_s, v);
+            if t > c.max_overtravel * (1.0 + 1e-9) {
+                return Err(MachineError::Refused(format!(
+                    "{OP}: at {v} mm/s the Z axis can move {t:.2} mm before it stops, more than max-overtravel {} mm",
+                    c.max_overtravel
+                )));
+            }
+        }
+        let xy = self
+            .cfg
+            .axis(Axis::Z)
+            .homing
+            .as_ref()
+            .and_then(|h| h.xy)
+            .ok_or_else(|| MachineError::Refused(format!("{OP}: Z homing has no `xy-position`")))?;
+        let t = self.cfg.probing.clone();
+        let r = (|| -> Result<(Vec<f64>, Vec<f64>), MachineError> {
+            self.probe_travel(&bp, OP, &t, xy, depth, None)?;
+            self.probe_abort_point(OP)?;
+            let floor = trigger - depth - kiseki_config::ztilt::PROBE_DEPTH_MARGIN;
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            // Alternating speeds: a slow drift acts on both alike.
+            for _ in 0..samples {
+                for (v, out) in [(v1, &mut a), (v2, &mut b)] {
+                    let from = self.toolhead()?[2];
+                    out.push(self.load_cell_descent(i, from - floor, Some(v))?);
+                    self.probe_abort_point(OP)?;
+                    self.probe_move_z(lift)?;
+                    self.probe_abort_point(OP)?;
+                }
+            }
+            Ok((a, b))
+        })();
+        let (a, b) = match r {
+            Ok(v) => v,
+            Err(e @ (MachineError::Faulted(_) | MachineError::NotHomed { .. })) => return Err(e),
+            Err(e) => {
+                let tail = self.probe_safe_lift(lift);
+                let why = match e {
+                    MachineError::Probe(m) => m,
+                    e => e.to_string(),
+                };
+                return Err(probe_err(format!("{OP}: {why}{tail}")));
+            }
+        };
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+        let (m1, m2) = (mean(&a), mean(&b));
+        // Travel toward the bed is -Z: a deeper contact is a lower Z.
+        let e = kiseki_host::load_cell::delay_error_from_two_speeds(-m1, v1, -m2, v2)
+            .ok_or_else(|| probe_err(format!("{OP}: no delay from the contacts {m1} and {m2}")))?;
+        let new = c.sample_delay_s + e;
+        let shown = |d: f64| format!("{:.2} ms", d * 1e3);
+        let sd = delay_error_sd(&a, &b, v1, v2);
+        let period = 1.0 / rate;
+        if sd.is_nan() || sd > CALIBRATE_DELAY_MAX_ERROR_PERIODS * period {
+            return Err(probe_err(format!(
+                "{OP}: the touches scatter too much: the delay comes out {} +- {} (one standard error), more than a quarter conversion period ({}): not saved (touches that do not repeat: a loose nozzle or bed, debris, vibration; more SAMPLES narrow it)",
+                shown(new),
+                shown(sd),
+                shown(CALIBRATE_DELAY_MAX_ERROR_PERIODS * period)
+            )));
+        }
+        if !(0.0..=1.0).contains(&new) {
+            return Err(probe_err(format!(
+                "{OP}: the contacts (mean Z {m1:.4} at {v1} mm/s, {m2:.4} at {v2} mm/s) give a sample delay of {}, outside 0 to 1 s: not saved (a moving bed, debris, or touches that do not repeat)",
+                shown(new)
+            )));
+        }
+        let t = travel_at(new, c.probe_speed);
+        if t > c.max_overtravel * (1.0 + 1e-9) {
+            return Err(probe_err(format!(
+                "{OP}: the measured sample delay {} lets the Z axis move {t:.2} mm before it stops at probe-speed {} mm/s, more than max-overtravel {} mm: not saved (the config would not load); lower `probe-speed` and calibrate again",
+                shown(new),
+                c.probe_speed,
+                c.max_overtravel
+            )));
+        }
+        let block = kiseki_config::load_cell::saved_block(&c.name, new);
+        let file = self.cfg.saved_data.clone();
+        kiseki_config::saved_data::save(&file, &block)
+            .map_err(|e| probe_err(format!("{OP}: saving to {}: {e}", file.display())))?;
+        // In force at once: the device back-dates readings by the new
+        // delay from its next configuration.
+        let tick_rate = f64::from(self.devs[c.device].info.caps.tick_rate_hz.max(1));
+        self.load_cells[i].cfg.sample_delay_s = new;
+        self.load_cells[i].wire = crate::load_cell::wire_config(&self.load_cells[i].cfg, tick_rate);
+        // (The loaded config keeps the old value until the next start,
+        // which loads the saved one; the machine reads the run-time copy.)
+        // Z's reference was fitted with the old delay: unhomed, so the
+        // next G28 (or print start) sets it again with the new one.
+        self.homed[2] = false;
+        self.load_cells_reconfigure(|_| Ok(()))?;
+        Ok(DelayCalibration {
+            name: c.name.clone(),
+            speeds: (v1, v2),
+            contacts: (a, b),
+            means: (m1, m2),
+            old_delay_s: c.sample_delay_s,
+            error_s: e,
+            error_sd_s: sd,
+            new_delay_s: new,
+            period_s: 1.0 / rate,
+            saved: file,
+        })
     }
 }
 
@@ -996,5 +1220,24 @@ mod tests {
         // The read offset moves the cut: a reading counts from its read.
         let got = read_before_stop_ext(&samples, anchor, 20, stop);
         assert_eq!(got.len(), 50);
+    }
+
+    #[test]
+    fn the_delay_error_sd_comes_from_the_scatter_of_both_speeds() {
+        // Contacts scattering +-3 um about each mean (sample sd 3.46 um
+        // with four), 1 mm/s apart: sqrt(2 * 12e-6 / 4) mm / (1 mm/s).
+        let a = [0.010, 0.016, 0.010, 0.016];
+        let b = [-0.020, -0.014, -0.020, -0.014];
+        let sd = delay_error_sd(&a, &b, 1.0, 2.0);
+        assert!((sd - (2.0 * 12e-6 / 4.0f64).sqrt()).abs() < 1e-12, "{sd}");
+        // 2.45 ms: within a quarter period at 80 SPS (3.125 ms).
+        assert!(sd < CALIBRATE_DELAY_MAX_ERROR_PERIODS / 80.0);
+        // Twice the scatter is not.
+        let a2 = a.map(|x| 0.013 + 2.0 * (x - 0.013));
+        let b2 = b.map(|x| -0.017 + 2.0 * (x + 0.017));
+        assert!(delay_error_sd(&a2, &b2, 1.0, 2.0) > CALIBRATE_DELAY_MAX_ERROR_PERIODS / 80.0);
+        // Equal touches: 0; one touch: unknown.
+        assert_eq!(delay_error_sd(&[0.01; 3], &[0.02; 3], 1.0, 2.0), 0.0);
+        assert!(delay_error_sd(&[0.01], &[0.02; 3], 1.0, 2.0).is_infinite());
     }
 }

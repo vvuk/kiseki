@@ -357,7 +357,7 @@ impl Inner {
     /// Best effort after a failure: Z back up to the travel height `lift`
     /// (`lift` or `scan-height`; only while Ready; a faulted machine does
     /// not move).
-    fn probe_safe_lift(&mut self, lift: f64) -> String {
+    pub(crate) fn probe_safe_lift(&mut self, lift: f64) -> String {
         if !matches!(self.state, crate::State::Ready) {
             return " (machine faulted: the bed stays where it stopped)".into();
         }
@@ -633,7 +633,7 @@ impl Inner {
         for k in 0..t.samples {
             let from = self.toolhead()?[2];
             let z = match load_cell {
-                Some(i) => self.load_cell_descent(i, from - floor)?,
+                Some(i) => self.load_cell_descent(i, from - floor, None)?,
                 None => self.probe_descent(from - floor, t.probe_speed)?,
             };
             samples.push(z - trigger);

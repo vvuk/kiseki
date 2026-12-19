@@ -51,6 +51,10 @@ pub mod eddy_probe;
 pub mod load_cell;
 mod load_cell_probe;
 pub use load_cell::LoadCellReadReport;
+pub use load_cell_probe::{
+    CALIBRATE_DELAY_MAX_ERROR_PERIODS, CALIBRATE_DELAY_MAX_SAMPLES, CALIBRATE_DELAY_MIN_SAMPLES,
+    CALIBRATE_DELAY_SAMPLES, DelayCalibration, FIT_WINDOW_MM,
+};
 pub mod excite;
 pub mod heater;
 pub mod peripherals;

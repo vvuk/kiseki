@@ -563,6 +563,7 @@ without homing is a warning. Mechanism: [host-architecture.md](host-architecture
 | `endstop "<pin ref>" trigger="low\|high" [pull=] [min-duration-us=]` | | a switch input |
 | `endstop stall="<stepper>" threshold=N [current=A]` | | sensorless homing (below) |
 | `endstop eddy-probe="<name>"` | | Z only ("Eddy-current probe") |
+| `endstop load-cell="<name>"` | | Z only: home and probe through that `load-cell` ("Load cell") |
 | `probe-offset x= y=` | none | Z only: the switch probe's X/Y minus the nozzle's, for probing ("Z tilt", "Probing") |
 | `input-shaper` | none | X/Y only ("Input shaping") |
 
@@ -956,9 +957,9 @@ point"). Optional node. Code: `crates/kiseki-config/src/probing.rs`.
 | key | default | meaning |
 |---|---|---|
 | `speed` | 100 | X/Y travel between points, mm/s |
-| `lift` | 5 | switch probe: Z of travel; each descent starts here |
+| `lift` | 5 | switch probe or load cell: Z of travel; each descent starts here |
 | `scan-height` | 3 | eddy probe: the coil's Z for travel and readings (Z 0 = the bed under the coil at the homing point) |
-| `probe-speed` | 5 | switch: descent speed; at most the Z homing speed and Z `max-velocity` |
+| `probe-speed` | 5 | switch: descent speed; at most the Z homing speed and Z `max-velocity` (a load cell descends at its own `probe-speed`) |
 | `samples` | 1 | descents or readings per point, 1..20 |
 | `sample-retract` | 2 | switch: lift between samples |
 | `sample-tolerance` | 0.01 | largest spread of one point's samples, mm |
@@ -1122,7 +1123,47 @@ load-cell "nozzle" from="toolhead:HX711" {
 The daemon configures the load cell at bring-up and at every recover;
 until then the device reads nothing (PD_SCK stays low). `LOAD_CELL_READ`
 summarises its raw readings ([user/11-supported-gcode.md](user/11-supported-gcode.md#load-cells)).
-Z homing and probing do not use it yet.
+
+**Homing and probing through the load cell** (`axis "z" { endstop
+load-cell="nozzle" }`): every approach of Z homing and every probe descent
+(`probe-at`, Z tilt, the bed mesh) runs at the load cell's `probe-speed`
+and `probe-accel`, and the height is the contact fitted from the force
+samples, not the trigger point ([load-cell.md](load-cell.md) "Homing and
+probing"). The load cell measures at the nozzle: `probe-offset` is
+refused, and `probing { lift }` is the height of travel and of each
+descent's start.
+
+```kdl
+axis "z" {
+    endstop load-cell="nozzle"
+    homing {
+        direction "min"     // required: toward the bed
+        position 0          // Z at the contact
+        speed 5             // the retracts; the approaches run at probe-speed
+        retract 2           // the second approach starts this far above the bed
+        xy-position 110 110
+    }
+}
+```
+
+* Homing makes two approaches: the first over the whole travel, the
+  second, with a fresh tare, from `retract` above the bed; its contact is
+  the reference. `second-approach #false` makes one; `second-speed` is
+  refused (both run at `probe-speed`). When Z is homed and lower than
+  `position + retract`, it first rises there.
+* Every approach's start must leave the free air the contact fit needs:
+  the travel to reach `probe-speed` at `probe-accel` (within the Z and
+  kinematics limits) plus four readings at that speed, with a quarter to
+  spare. The loader checks `retract` (with two approaches),
+  `probing { lift }` above the homing `position`, and
+  `probing { sample-retract }` (with `samples` above 1).
+* `probe-speed` is at most the Z `max-velocity`.
+* `LOAD_CELL_CALIBRATE_DELAY` measures `sample-delay` and saves it with
+  the config's saved data (a `load-cell "<name>" { depends-on load-cell
+  "<name>"; sample-delay ... }` block, skipped with a warning once the
+  cell is renamed or removed); the next start loads it, and the speed
+  check above uses it, naming the `sample-delay` and where it was written
+  when it refuses.
 
 ### Accelerometer and resonance test
 

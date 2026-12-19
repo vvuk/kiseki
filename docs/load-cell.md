@@ -7,9 +7,10 @@ wire, the device side in fw-core (the `LoadCell` trigger condition), the
 STM32 reader (build option `load-cell`), the board-file and printer-config
 `load-cell` nodes with the check of the probe speed against the rate, the
 host client and maths, the machine's configuration of each load cell and
-the `LOAD_CELL_READ` summary of raw readings, and the simulator. Homing
-and probing do not use a load cell yet; the design for that is in
-[proposals/load-cell-proposal.md](proposals/load-cell-proposal.md).
+the `LOAD_CELL_READ` summary of raw readings, Z homing and probing by the
+contact fit, the sample-delay calibration, and the simulator. The samples
+are not on the monitor feed yet
+([proposals/load-cell-proposal.md](proposals/load-cell-proposal.md)).
 
 Code: `kiseki-proto` (types), `kiseki-fw-core/src/load_cell.rs` and the
 `LoadCell` arms in `motion.rs` and `link.rs` (device),
@@ -17,10 +18,13 @@ Code: `kiseki-proto` (types), `kiseki-fw-core/src/load_cell.rs` and the
 (reader), `kiseki-board` and `kiseki-config/src/load_cell.rs` (nodes),
 `kiseki-host/src/load_cell.rs` (timing, tare, contact fit, summary of
 raw readings), `kiseki-machine/src/load_cell.rs` (bring-up, read),
-`kiseki-gcode` (`LOAD_CELL_READ`), `kiseki-sim/src/load_cell.rs`
-(simulated chip); tests `kiseki-fw-core/src/tests_load_cell.rs`,
-`kiseki-host/tests/load_cell.rs`, the `load_cell` modules of the
-`kiseki-machine` and `kiseki-gcode` integration tests.
+`kiseki-machine/src/load_cell_probe.rs` (the approach, homing, probe
+descents, the delay calibration), `kiseki-gcode` (`LOAD_CELL_READ`,
+`LOAD_CELL_CALIBRATE_DELAY`), `kiseki-sim/src/load_cell.rs` (simulated
+chip); tests `kiseki-fw-core/src/tests_load_cell.rs`,
+`kiseki-host/tests/load_cell.rs`, the `load_cell` and `load_cell_homing`
+modules of the `kiseki-machine` integration tests, the `load_cell` module
+of the `kiseki-gcode` ones.
 
 Source for every chip fact: Avia Semiconductor HX711 datasheet, English,
 2009-06 (page numbers are the PDF's).
@@ -145,7 +149,8 @@ Keys and the general rules: [protocol.md](protocol.md) "Load cell".
 - **Why a limit as well as the threshold**: the raw direction of a press
   depends on how the cell is mounted and wired. With the wrong `direction`
   the threshold never fires; the limit then stops the nozzle at a bounded
-  force instead of driving on to the end of the move. It also bounds the
+  force (counted from the tare: "A nozzle already on the bed" below)
+  instead of driving on to the end of the move. It also bounds the
   force if the stop of a relayed group is late. It does not help when the
   reading stops following the force; those cases are bounded in time
   instead (below).
@@ -356,6 +361,188 @@ points of a bed mesh. Changing the probe speed changes it. Probing at two
 speeds measures it: `delay_error_from_two_speeds` gives `e`, and the
 measured delay is the assumed one plus `e`.
 
+### Homing and probing
+
+`axis "z" { endstop load-cell="<name>" }` makes the load cell the Z
+endstop for homing and for every probe descent (`probe-at`, Z tilt, the
+bed mesh, the delay calibration). Each **approach**
+(`Inner::lc_approach`):
+
+1. The load cell refused if it did not configure at bring-up or the last
+   recover (before anything moves).
+2. The stream on (every reading) with the toolhead at rest; readings
+   stamped from then on are collected until `tare-samples` of them are
+   in (at most `tare-samples` + 15 periods and the batching slack). The
+   tare is their mean, refused when one failed or they spread by more than
+   `tare-spread`. It is refused too when it lies the threshold or more
+   from the cell's last **free-air tare** (the tare of the last approach
+   whose fit passed, kept per cell since the start): the nozzle may be
+   resting on the bed. That refusal drops the kept tare, so a cell that
+   really drifted that far is not locked out: the next approach runs as
+   the first after the start.
+3. `TriggerCondition::LoadCell` armed with the config's direction,
+   threshold, limit and count, and the approach planned at `probe-speed`
+   and `probe-accel` and run as a triggered move (the stop relayed through
+   the host when the Z motors are on another device). An arm refused by
+   the device (no fresh good reading within the limit of the tare) is an
+   error before anything moves.
+4. The readings still in flight collected (a batch slot and a period
+   more), then those read before the device began its stop
+   (`read_before_stop`; the stop is the earliest motor device's stop tick
+   on the cell device's time line). Each is placed at the Z travel of its
+   tick: the tick through the clock models to the motor device, into the
+   lead Z motor's stream mirror (the same rule as the trigger position:
+   the position after every motion tick at or before it, interpolated
+   between motion ticks). The ticks stay on one non-wrapping time line
+   however long the approach ran: the stream start's tick as extended
+   from the clock model when it was queued (`MotorResult::start_tick_ext`,
+   the same for the trigger position of every triggered move), the
+   readings unwrapped in order (those at rest from the tare's start, those
+   collected after the move from now: the client keeps only its last
+   batches), the stops near now.
+5. The points from 1 mm of travel before the trigger position
+   (`FIT_WINDOW_MM`) to the stop, force signed by `direction`; with
+   `either`, by the sign of the largest force in the window. `fit_contact`
+   with `FitLimits::for_threshold`. A contact more than two readings of
+   travel past the trigger is refused too, and so is one that lies closer
+   to the start of the approach than the travel to reach the speed (at
+   `probe-accel` within the Z limits) plus the fit's 4 free-air readings
+   at that speed (`Inner::lc_min_free_travel`).
+6. The stream off on every exit.
+
+Any refusal ends the approach as an error and gives no height: a tare
+refused (failed, unsteady, or away from the free-air tare), the arm refused, no trigger within the travel ("did not
+trigger"), a fit refused (with the reason in words), a contact past the
+trigger, late steps on a motor device. The device itself stops the axis
+on the trigger, at the force limit and on a failed, frozen or missing
+reading; the last three and the force limit are device faults, which
+fault the machine.
+
+**Homing** (`home_load_cell_run`): at the `xy-position`, after a rise to
+`position + retract` when Z is homed and lower; one approach over the
+whole travel plus `2 x retract`; its contact is the reference (the
+motors' positions at the contact replace those at the trigger in
+`set_reference`). With a second approach (`second-approach`, default on)
+a retract to `position + retract` and a second approach of `2 x retract`
+with a fresh tare, whose contact is the reference. Then the retract to
+`position + retract`. Both approaches run at `probe-speed`; the homing
+`speed` moves the retracts. Each approach adds a line to the homing
+report: how far past the fitted contact the trigger fired, how far past
+the trigger the axis stopped, the largest force read before the stop, the
+tare, the fit's free and pressed samples, stiffness and residual. A clock
+model too poor to arm is retried three times, as for a switch descent. Before anything
+has moved an error is a refusal, after it a homing error with Z
+unhomed.
+
+**Where an approach starts.** Each start must lie at least the least
+free travel (`kiseki_config::load_cell::min_free_travel`) from the
+expected contact, with a quarter to spare (`FREE_TRAVEL_SPARE`, for the
+contact's scatter and the bed's height under the start). The loader
+checks it with the config's limits for homing's second approach
+(`retract`, when on), the probe descents (`probing { lift }` above the
+homing `position`) and the samples after the first (`sample-retract`,
+with `samples` above 1); `validate_load_cell_homing` checks `retract`
+again before anything moves. At the SV06's 2 mm/s and 50 mm/s² that is
+0.14 mm, 0.175 mm with the spare.
+
+The refusal of a contact too near the start says which case it is: a
+contact within two readings of the start is a nozzle that started on the
+bed (lift Z); one further on met the bed while the axis accelerated (the
+start too close: it names `retract`, `sample-retract` and `lift`, or a
+bed higher there than expected).
+
+**A nozzle already on the bed.** The device's `limit` counts from the
+tare, which is taken where the nozzle stands, so with the nozzle resting
+on the bed it bounds the force added, not the absolute force. Four things
+cover it:
+
+- The free travel before the contact. Started pressed, the force rises
+  from the start of the approach and has no free air before it; the
+  readings of the acceleration crowd near the start, and a chip whose
+  filter lags the configured delay can make them look flat, with a knee
+  further on. Asking for the acceleration and four readings at full speed
+  before the contact refuses that unless the delay is wrong by four
+  conversion periods (a delay error is a fraction of a period).
+- The free-air tare above. Once one approach has passed since the start,
+  a tare the threshold or more away from it is refused before anything
+  moves, so the absolute force stays within the threshold plus `limit`
+  of free air.
+
+- **The move back.** An approach that triggered, or stopped by a fault,
+  and gave no height (`Pressed`, `lc_back_off`) moves the Z motors back up
+  before the error is reported (before homing unhomes the other axes): to
+  the trigger position less `FIT_WINDOW_MM` when it triggered (the contact
+  lies within that window before the trigger), to its start otherwise, at
+  `probe-speed`. It is a move of known length, the reverse of the one just
+  made, so a retry tares where the previous try began and presses no
+  further. The error ends "Z moved back up X mm, off the bed".
+- **The pressed marker.** When nothing can move (the approach faulted the
+  machine, the force limit for one) or the move back fails, the cell keeps
+  where its Z motors stopped and the position to move back to. The next
+  approach is refused before its tare until the lead Z motor stands at or
+  above that position, naming the distance (`FORCE_MOVE Z=<d>` with Z not
+  homed). It is runtime state, cleared at a passed approach or a restart.
+
+What is left: with the nozzle resting on the bed when the daemon starts,
+the first approach runs, presses by the threshold above the resting
+force plus the stop's travel (about 0.17 mm at 2 mm/s on the SV06), is
+refused by the fit, and moves back to where it began; a retry presses no
+deeper. The absolute force of that one press is the resting force plus
+at most `limit`.
+
+**Probe descents** run like a switch probe's (from `probing { lift }`,
+`samples` per point, down to the homing `position` less the probing depth
+and margin) with each height the logical Z at the fitted contact; the
+load cell sits at the nozzle (offset 0 0).
+
+A whole-travel first approach at 2 mm/s can take two minutes from the
+top of the axis: the trigger compares against a tare taken at the start,
+so a cell that drifts by the threshold in that time would stop early
+(and the fit then refuses for too few free samples, or finds the
+contact where the force rose). The client keeps the last 400 readings
+(5 s at 80 SPS), more than the fit window needs.
+
+An approach drains the cell's batches from the client and turns the
+stream off at its end, so a `LOAD_CELL_READ` running at the same time
+from another client loses its readings and reports fewer, or none. Do
+not read the cell while homing or probing.
+
+### Sample delay calibration
+
+`LOAD_CELL_CALIBRATE_DELAY [SAMPLES=n]` (`Machine::load_cell_calibrate_delay`)
+needs Z homing through the load cell and X, Y, Z homed. Refused before
+anything moves when the saved data cannot be written or a speed fails
+the config's speed check (`kiseki_config::load_cell::check_delay_s` with
+the current delay). At the Z homing `xy-position`, from `probing { lift
+}`: `n` (default 5, 3 to 50) touches at half `probe-speed` and `n` at
+`probe-speed`, alternating so a slow drift acts on both alike, back to
+`lift` after each. With the mean contact Z at each speed,
+`delay_error_from_two_speeds` (travel toward the bed is -Z) gives the
+error, and the new delay is the old one plus it. It is not saved when it
+lies outside 0 to 1 s (the config's range) or when the speed check with
+it would refuse `probe-speed` (the config would then not load). Saved as
+`load-cell "<name>" { depends-on load-cell "<name>"; sample-delay <s> }`
+in the config's saved data (`kiseki_config::load_cell::saved_block`), so
+the next start loads it and the speed check uses it, and a block left by
+a renamed or removed cell is skipped with a warning; and in force at
+once: the cell's configuration is sent again with the new back-dating.
+Z is then unhomed: its reference was fitted with the old delay, so
+`probe-at` and the bed mesh would disagree with it by the speed times
+the delay error until Z is homed again. A failure after motion lifts
+back to `lift`. The rate is not in the guard: it is the board's, which
+`depends-on` cannot name. When the loader's speed check refuses
+`probe-speed` and the config or saved data sets `sample-delay`, the
+error names that value and where it was written.
+
+Before saving, the touches must repeat: the standard error of the delay
+error, the two means' standard errors combined over the speed difference
+(`delay_error_sd`), must be at most a quarter conversion period
+(`CALIBRATE_DELAY_MAX_ERROR_PERIODS`; 3.1 ms at 80 SPS, which at 1 mm/s
+between the speeds is a combined 3.1 µm on the means). Each µm of scatter
+in a mean is a ms of delay per mm/s between the speeds, so `SAMPLES` is
+at least 3 (`CALIBRATE_DELAY_MIN_SAMPLES`), giving a scatter to judge.
+The reply shows the result with one standard error.
+
 ## Simulator
 
 `kiseki_sim::SimLoadCell` (`SimConfig::load_cell`): `raw = offset + drift
@@ -383,4 +570,7 @@ when the config has a `load-cell` on it, at the board's rate
 `SimOptions::load_cell_spec` for the rest of the model), with the
 nozzle's gap above the simulated bed as its gap; `SimPrinter::load_cells`
 hands them out for fault injection. So `ks-printer --sim` with the SV06
-ACE's config runs `LOAD_CELL_READ` end to end.
+ACE's config runs `LOAD_CELL_READ` end to end, and with
+`configs/sim/sovol-sv06-ace-load-cell.kdl` (the same printer homing and
+probing through the load cell) homing, probing, Z tilt and
+`LOAD_CELL_CALIBRATE_DELAY`.

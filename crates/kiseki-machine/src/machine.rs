@@ -3723,6 +3723,34 @@ impl Machine {
         lock(&self.inner).load_cell_read_finish(run, r)
     }
 
+    /// Measure the sample delay of the load cell Z homes through (G-code
+    /// `LOAD_CELL_CALIBRATE_DELAY`, `docs/load-cell.md` "Sample delay
+    /// calibration"): at the Z homing `xy-position`, `samples` touches at
+    /// half the cell's `probe-speed` and as many at `probe-speed`,
+    /// alternating, each the fitted contact; the delay error from the two
+    /// mean contacts; the corrected delay saved with the machine's data
+    /// (`load-cell "<name>" { sample-delay }`) and in force at once (the
+    /// cell is configured again). X, Y, Z homed; refused while motion is
+    /// queued, before any motion when Z does not home through a load cell,
+    /// a speed fails the config's speed check or the saved data cannot be
+    /// written; a delay outside 0 to 1 s, or one that would make the
+    /// config's speed check refuse `probe-speed`, is not saved. The
+    /// toolhead ends at the probing `lift`.
+    pub fn load_cell_calibrate_delay(
+        &self,
+        samples: usize,
+    ) -> Result<crate::DelayCalibration, MachineError> {
+        let _busy = self.hold_busy();
+        self.refuse_if_moving("calibrate the load cell delay")?;
+        let mut g = lock(&self.inner);
+        self.refuse_if_moving("calibrate the load cell delay")?;
+        g.require_ready("calibrate the load cell delay")?;
+        g.begin_op()?;
+        self.forget_tail();
+        g.last_dir = None;
+        g.load_cell_calibrate_delay(samples)
+    }
+
     /// Warnings raised since the last call after bring-up (a load cell
     /// whose configuration failed at a recover), oldest first.
     pub fn take_warnings(&self) -> Vec<String> {
