@@ -4258,9 +4258,9 @@ identify (`Uart`).
   host's UART comes to the rate depends on its clock and divider, which
   the firmware cannot see: a Linux UART clocked at 24 MHz with a 16x
   divider hits 250 000 (divisor 6), 500 000 (3) and 1 500 000 (1)
-  exactly, but not 1 000 000 (1.5). Which rate the SV06 ACE's host
-  really runs is a hardware test; 250 000 is the default because the
-  stock firmware and Katapult run it there.
+  exactly, but not 1 000 000 (1.5). The SV06 ACE's host runs 1 500 000
+  on the owner's machine (`configs/machines/clawcar.kdl`); 250 000 is the
+  default because the stock firmware and Katapult run it there.
 * **Throughput**: 10 bits per byte, so 25 000 bytes/s at 250 000 baud in
   each direction, against roughly 400 000 bytes/s usable on USB. The
   host's planner limits the segment rate to the link's

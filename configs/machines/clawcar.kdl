@@ -15,10 +15,13 @@
 // A change that holds for every SV06 ACE (a fix, a new feature's
 // setting) goes in the included config instead.
 //
-// Both boards run Katapult (owner, 2026-12-17): the main board's at 16 KiB
-// on /dev/ttyS1 at 250 000 baud, the toolhead's at 8 KiB over USB. The
-// toolhead has no SWD access in practice, so it is flashed through
-// Katapult only.
+// Both boards run Katapult: the main board's at 16 KiB on /dev/ttyS1 at
+// 250 000 baud, the toolhead's at 8 KiB over USB. The main board's link
+// runs 1 500 000 baud (Katapult stays at 250 000, the board file's
+// `bootloader "katapult" baud=`); the first switch from an image at
+// 250 000 goes through `ks-device --baud 250000 bootloader`
+// (docs/user/05-flashing.md, "Changing the link's rate"). The toolhead
+// has no SWD access in practice, so it is flashed through Katapult only.
 //
 // Run: ks-printer --config configs/machines/clawcar.kdl
 // Images: cargo fw build configs/machines/clawcar.kdl --device main
@@ -27,8 +30,8 @@ format-version 1
 include "../printers/sovol-sv06-ace.kdl"
 
 device "main" {
-    // The host's UART at the default 250 000 baud (Katapult's rate).
-    link "uart" path="/dev/ttyS1" id="clawcar-main"
+    // The host's UART at 1 500 000 baud; Katapult stays at 250 000.
+    link "uart" path="/dev/ttyS1" id="clawcar-main" baud=1_500_000
 }
 device "toolhead" {
     // The id the image presents as its USB serial.
