@@ -39,6 +39,14 @@ fn filled() -> Arc<Mutex<History>> {
         source: "queue".into(),
         message: "late".into(),
     }));
+    h.push_record(Record::LoadCell(kiseki_telemetry::LoadCellRec {
+        t_s: 195.0,
+        name: "cell".into(),
+        sample_t_s: vec![194.99],
+        ticks: vec![1],
+        counts: vec![Some(5)],
+        ..Default::default()
+    }));
     Arc::new(Mutex::new(h))
 }
 
@@ -102,6 +110,7 @@ fn backlog_marker_then_live_and_history_range() {
                 seqs.push(s.seq);
             }
             Record::Event(_) => kinds.push("event"),
+            Record::LoadCell(_) => kinds.push("load_cell"),
             Record::BacklogEnd => {
                 kinds.push("end");
                 break;
@@ -109,6 +118,12 @@ fn backlog_marker_then_live_and_history_range() {
         }
     }
     assert_eq!(kinds[0], "hello");
+    // The load-cell records last, after the snapshots and the events (a
+    // reader that caps the backlog keeps the events).
+    let at = |k: &str| kinds.iter().position(|x| *x == k).unwrap();
+    let last = |k: &str| kinds.iter().rposition(|x| *x == k).unwrap();
+    assert!(last("snap") < at("event"));
+    assert!(last("event") < at("load_cell"));
     assert_eq!(*kinds.last().unwrap(), "end");
     assert_eq!(kinds.iter().filter(|k| **k == "end").count(), 1);
     let snaps = seqs.len();

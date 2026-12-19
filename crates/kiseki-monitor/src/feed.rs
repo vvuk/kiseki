@@ -287,6 +287,7 @@ pub fn serve_websocket(
         .chain(&b.hello)
         .chain(&snaps)
         .chain(&b.events)
+        .chain(&b.load_cells)
         .chain([&end])
     {
         ws.write(Message::text(l.as_ref()))

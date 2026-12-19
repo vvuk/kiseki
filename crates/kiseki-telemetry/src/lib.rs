@@ -4,13 +4,15 @@
 
 //! The Kiseki telemetry tap's stream format (`docs/monitor.md`).
 //!
-//! The host's tap hands one JSON object per line to the daemon's feed; every object has a
-//! `type`: `hello` (first, once per stream: format version, printer,
-//! names and static limits), `snap` (one sample of the counters, about
-//! 20 per second) or `event` (a discrete record: state change, fault,
-//! warning). Readers ignore fields they do not know and default fields
-//! that are missing, so fields can be added without a version change;
-//! [`FORMAT`] changes when a field changes meaning or is removed.
+//! The host's tap hands one JSON object per line to the daemon's feed;
+//! every object has a `type`: `hello` (first, once per stream: format
+//! version, printer, names and static limits), `snap` (one sample of the
+//! counters, about 20 per second), `event` (a discrete record: state
+//! change, fault, warning) or `load_cell` (load-cell readings while a cell
+//! streams). Readers ignore fields and record types they do not know and
+//! default fields that are missing, so fields and record types can be
+//! added without a version change; [`FORMAT`] changes when a field changes
+//! meaning or is removed.
 //!
 //! This is a diagnostic feed for the monitor (`ks monitor`, the web
 //! Monitor page), **not** the host's
@@ -39,6 +41,10 @@ pub enum Record {
     Snap(Snapshot),
     /// A discrete record.
     Event(Event),
+    /// Load-cell readings since the previous one (written while a
+    /// load-cell stream is on).
+    #[serde(rename = "load_cell")]
+    LoadCell(LoadCellRec),
     /// Written by the monitor's feed, never by the tap: the last
     /// record of the history backlog; everything after it is live.
     #[serde(rename = "backlog_end")]
@@ -86,6 +92,73 @@ pub struct Hello {
     /// The heater each fan is linked to (same order as `fans`; `null`:
     /// unlinked). Absent from an older stream.
     pub fan_heaters: Vec<Option<String>>,
+    /// Load cells (`load_cell` records name them). Absent from an older
+    /// stream.
+    pub load_cells: Vec<LoadCellInfo>,
+}
+
+/// One load cell in the hello.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoadCellInfo {
+    /// Config name.
+    pub name: String,
+    /// The device it is read on (config name).
+    pub device: String,
+    /// Conversions per second.
+    pub rate_sps: u32,
+    /// Trigger threshold, counts from the tare.
+    pub threshold: u32,
+    /// Pressing direction of the counts: `positive`, `negative` or
+    /// `either`.
+    pub direction: String,
+}
+
+/// Load-cell readings of one cell, as they arrived since the previous
+/// record of that cell (`type` `load_cell`). Only while the cell streams
+/// (`LOAD_CELL_READ`, a homing or probing approach, the sample-delay
+/// calibration).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoadCellRec {
+    /// When the tap wrote it, s (the time base of `t_s` everywhere).
+    pub t_s: f64,
+    /// Load cell (a hello `load_cells[].name`).
+    pub name: String,
+    /// Per reading: when it was converted, s (its device tick through the
+    /// clock model, on the tap's time base), oldest first.
+    pub sample_t_s: Vec<f64>,
+    /// Per reading: its device tick, unwrapped (64 bits).
+    pub ticks: Vec<u64>,
+    /// Per reading: raw counts (`null`: a failed reading).
+    pub counts: Vec<Option<i32>>,
+    /// Readings lost since the previous record: dropped by the device or
+    /// the host's inbox, or by the tap's own buffer.
+    pub dropped: u64,
+    /// Marks lost since the previous record: dropped by the tap's buffer
+    /// together with the readings they covered, or refused by a full
+    /// feed. A reading on the stream always comes with the tare that
+    /// applied to it.
+    pub marks_dropped: u64,
+    /// The tares, triggers and ends of approaches since the previous
+    /// record, oldest first (the tare still in force may be older than
+    /// every reading of the record, when those before were dropped).
+    pub marks: Vec<LoadCellMark>,
+}
+
+/// A moment of an approach.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoadCellMark {
+    /// When, s.
+    pub t_s: f64,
+    /// `tare` (taken at rest before the approach; it applies to the
+    /// readings after it until the approach's `end`), `trigger` (the
+    /// device's trigger) or `end` (the approach's stream stopped, whatever
+    /// its outcome).
+    pub kind: String,
+    /// The tare, counts (`tare` only).
+    pub counts: Option<i32>,
 }
 
 /// One device in the hello.
@@ -460,6 +533,31 @@ mod tests {
         let x = Record::from_line(r#"{"type":"snap","seq":9,"new_field":[1,2]}"#);
         assert!(matches!(x, Ok(Record::Snap(s)) if s.seq == 9));
         assert_eq!(finite(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn a_load_cell_record_round_trips_and_an_old_hello_has_no_cells() {
+        let r = Record::LoadCell(LoadCellRec {
+            t_s: 2.0,
+            name: "cell".into(),
+            sample_t_s: vec![1.9, 1.9125],
+            ticks: vec![5, 6],
+            counts: vec![Some(-12), None],
+            dropped: 1,
+            marks_dropped: 2,
+            marks: vec![LoadCellMark {
+                t_s: 1.95,
+                kind: "tare".into(),
+                counts: Some(-10),
+            }],
+        });
+        let l = r.to_line();
+        assert!(l.starts_with("{\"type\":\"load_cell\""), "{l}");
+        assert_eq!(Record::from_line(&l).ok(), Some(r));
+        let Ok(Record::Hello(h)) = Record::from_line(r#"{"type":"hello","format":1}"#) else {
+            panic!("old hello did not parse");
+        };
+        assert!(h.load_cells.is_empty());
     }
 
     #[test]

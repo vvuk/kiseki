@@ -41,12 +41,47 @@
     ],
     "horizon_s": 0.5,
     "interval_s": 0.05,
+    "load_cells": [
+      {
+        "device": "main",
+        "direction": "positive",
+        "name": "nozzle",
+        "rate_sps": 80,
+        "threshold": 4000
+      }
+    ],
     "max_planned_ahead_s": 2.0,
     "min_queue_time_s": 0.25,
     "printer": "fixture",
     "source": "ks 0.1.0",
     "type": "hello",
     "virtual_time": true
+  },
+  "load_cell": {
+    "counts": [
+      -1200,
+      null
+    ],
+    "dropped": 0,
+    "marks": [
+      {
+        "counts": -1180,
+        "kind": "tare",
+        "t_s": 1.27
+      }
+    ],
+    "marks_dropped": 0,
+    "name": "nozzle",
+    "sample_t_s": [
+      1.2625,
+      1.275
+    ],
+    "t_s": 1.3,
+    "ticks": [
+      4294967400,
+      4294967500
+    ],
+    "type": "load_cell"
   },
   "monitor": {
     "dropped": 0,

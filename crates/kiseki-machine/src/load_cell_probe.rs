@@ -243,7 +243,7 @@ impl Inner {
     /// The batches of load cell `index` received so far, appended to
     /// `out`.
     fn lc_take(&mut self, dev: usize, index: u8, out: &mut Vec<LoadCellSample>) {
-        for b in self.devs[dev].client.take_load_cell() {
+        for b in self.take_load_cell(dev) {
             if b.load_cell != index {
                 continue;
             }
@@ -284,6 +284,9 @@ impl Inner {
         let off = self.devs[dev].client.load_cell_stream(idx, 0);
         let mut tail = Vec::new();
         self.lc_take(dev, idx, &mut tail);
+        // The approach's tare stops applying here, whatever the outcome.
+        let now = self.clock().now();
+        self.lc_tele_mark(name, now, "end", None);
         let r = match (r, pressed) {
             (Err(e), Some(p)) => Err(self.lc_back_off(&lc.cfg, p, e)),
             (r, _) => r,
@@ -421,6 +424,8 @@ impl Inner {
                 ),
             })
         })?;
+        let at = clk.now();
+        self.lc_tele_mark(&c.name, at, "tare", Some(tare));
         // A tare the threshold or more from the last free-air one: the
         // nozzle may rest on the bed, and the device's limit, counted from
         // this tare, would not bound the absolute force.
@@ -498,6 +503,11 @@ impl Inner {
             }
         };
         *moved = true;
+        if let Some(t) = rep.trigger_tick {
+            let sc = &self.devs[dev].clock;
+            let at = sc.instant_at(sc.extend_near(t, sc.host_clock().now()) as f64);
+            self.lc_tele_mark(&c.name, at, "trigger", None);
+        }
         for (r, &i) in rep.motors.iter().zip(&members) {
             self.motors[i].raw = r.final_position;
         }

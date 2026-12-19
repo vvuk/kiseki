@@ -626,3 +626,214 @@ fn an_approach_stopped_by_a_fault_refuses_the_next_until_z_is_back_up() {
     drop(m);
     sim.stop();
 }
+
+/// With the telemetry tap's sink attached, the readings of every homing
+/// approach and of `LOAD_CELL_READ` reach the feed as `load_cell` records:
+/// in tick order, on the snapshots' time base, with the tare and the
+/// trigger of each approach, the press visible past the threshold.
+#[test]
+fn the_readings_of_homing_and_a_read_reach_the_feed() {
+    use kiseki_machine::telemetry::{INTERVAL, Sink, Tap, TapOptions};
+    use kiseki_telemetry::{LoadCellRec, Record};
+    let cfg = sv06_lc();
+    let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
+    let m = std::sync::Arc::new(m);
+    let (sink, rx) = Sink::channel_with(100_000);
+    let tap = Tap::start(
+        &m,
+        TapOptions {
+            source: "test".into(),
+            interval: INTERVAL,
+            sink: Some(sink),
+        },
+    )
+    .unwrap();
+    m.clock().sleep(INTERVAL * 2);
+    home(&m).unwrap();
+    m.clock().sleep(INTERVAL * 4);
+    let read_from = rx.try_iter().collect::<Vec<_>>();
+    let r = m.load_cell_read(Some("nozzle"), 0.5).unwrap();
+    m.clock().sleep(INTERVAL * 4);
+    tap.stop();
+    let after: Vec<_> = rx.try_iter().collect();
+    let hello = read_from.iter().find_map(|i| match &i.record {
+        Record::Hello(h) => Some(h.clone()),
+        _ => None,
+    });
+    let lc = &hello.unwrap().load_cells;
+    assert_eq!(lc.len(), 1);
+    assert_eq!(
+        (lc[0].name.as_str(), lc[0].rate_sps, lc[0].threshold),
+        ("nozzle", 80, 34_000)
+    );
+    assert_eq!(lc[0].direction, "either");
+    let recs = |items: &[kiseki_machine::telemetry::FeedItem]| -> Vec<LoadCellRec> {
+        items
+            .iter()
+            .filter_map(|i| match &i.record {
+                Record::LoadCell(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let snap_t: Vec<f64> = read_from
+        .iter()
+        .filter_map(|i| match &i.record {
+            Record::Snap(s) => Some(s.t_s),
+            _ => None,
+        })
+        .collect();
+    let homing = recs(&read_from);
+    assert!(!homing.is_empty(), "no load-cell records while homing");
+    let ticks: Vec<u64> = homing.iter().flat_map(|r| r.ticks.clone()).collect();
+    let times: Vec<f64> = homing.iter().flat_map(|r| r.sample_t_s.clone()).collect();
+    assert!(ticks.windows(2).all(|w| w[1] > w[0]), "ticks in order");
+    assert!(times.windows(2).all(|w| w[1] >= w[0]), "times in order");
+    // Two approaches of at least the tare and the press, at 80 a second.
+    assert!(ticks.len() > 40, "{} readings", ticks.len());
+    assert!(homing.iter().all(|r| r.dropped == 0));
+    // Each reading on the snapshots' time base, written after it was
+    // read (homing holds the machine, so its readings come with the first
+    // snapshot after each approach), and after the tap started.
+    let last_snap = snap_t.last().copied().unwrap();
+    for r in &homing {
+        assert!(r.t_s <= last_snap + INTERVAL.as_secs_f64());
+        for t in &r.sample_t_s {
+            assert!(*t <= r.t_s && *t > 0.0, "{t} in record {}", r.t_s);
+        }
+    }
+    assert!(homing.windows(2).all(|w| w[1].t_s >= w[0].t_s));
+    let marks: Vec<_> = homing.iter().flat_map(|r| r.marks.clone()).collect();
+    let kinds: Vec<&str> = marks.iter().map(|k| k.kind.as_str()).collect();
+    assert_eq!(kinds, ["tare", "trigger", "end", "tare", "trigger", "end"]);
+    assert!(homing.iter().all(|r| r.marks_dropped == 0));
+    // Past each trigger the force from its tare passes the threshold.
+    for pair in marks.chunks(3) {
+        let (tare, trig) = (pair[0].counts.unwrap(), pair[1].t_s);
+        assert!(pair[0].t_s < trig && trig < pair[2].t_s);
+        let peak = homing
+            .iter()
+            .flat_map(|r| r.sample_t_s.iter().zip(&r.counts))
+            .filter(|(t, _)| **t >= trig && **t < trig + 0.2)
+            .filter_map(|(_, c)| *c)
+            .map(|c| (i64::from(c) - i64::from(tare)).abs())
+            .max()
+            .unwrap();
+        assert!(peak >= 34_000, "peak {peak} after the trigger at {trig}");
+    }
+    // LOAD_CELL_READ: its readings, no marks.
+    let read = recs(&after);
+    let n: usize = read.iter().map(|r| r.ticks.len()).sum();
+    assert!(
+        n >= r.summary.count,
+        "{n} on the feed, {} read",
+        r.summary.count
+    );
+    assert!(read.iter().all(|r| r.marks.is_empty()));
+    // The last approach ended: no tare applies to the read's readings.
+    for t in read.iter().flat_map(|r| r.sample_t_s.iter()) {
+        assert_eq!(tare_in_force(&marks, *t), None, "reading at {t}");
+    }
+    drop(m);
+    sim.stop();
+}
+
+/// The tare a viewer applies to a reading at `t`: that of the newest
+/// `tare` or `end` mark at or before it, if it is a tare.
+fn tare_in_force(marks: &[kiseki_telemetry::LoadCellMark], t: f64) -> Option<i32> {
+    marks
+        .iter()
+        .rfind(|k| (k.kind == "tare" || k.kind == "end") && k.t_s <= t)
+        .and_then(|k| if k.kind == "tare" { k.counts } else { None })
+}
+
+/// A bed mesh holds the machine for every point, so the tap's buffer
+/// overflows: the readings kept are the last ones, and the marks with
+/// them. Each reading kept is shown against its own approach's tare (or
+/// none, at rest before it), the marks dropped are counted, and each
+/// approach kept has a press past the threshold from its tare.
+#[test]
+fn a_mesh_keeps_each_reading_with_its_approach_s_tare() {
+    use kiseki_machine::telemetry::{INTERVAL, Sink, Tap, TapOptions};
+    use kiseki_telemetry::Record;
+    let cfg = lc_with(
+        "lcmesh",
+        "bed-mesh {\n min 20 20\n max 200 200\n count 5 5\n max-range 1\n tolerance 0.005\n}\n",
+    );
+    let (m, sim) = bring_up(&cfg, &so(SimLoadCellSpec::default()));
+    let m = std::sync::Arc::new(m);
+    let (sink, rx) = Sink::channel_with(1_000_000);
+    let tap = Tap::start(
+        &m,
+        TapOptions {
+            source: "test".into(),
+            interval: INTERVAL,
+            sink: Some(sink),
+        },
+    )
+    .unwrap();
+    m.clock().sleep(INTERVAL * 2);
+    home(&m).unwrap();
+    m.clock().sleep(INTERVAL * 4);
+    let _ = rx.try_iter().count();
+    m.bed_mesh_calibrate(&mut |_| {}).unwrap();
+    m.clock().sleep(INTERVAL * 4);
+    tap.stop();
+    let recs: Vec<_> = rx
+        .try_iter()
+        .filter_map(|i| match i.record {
+            Record::LoadCell(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    let dropped: u64 = recs.iter().map(|r| r.dropped).sum();
+    let marks_dropped: u64 = recs.iter().map(|r| r.marks_dropped).sum();
+    let marks: Vec<_> = recs.iter().flat_map(|r| r.marks.clone()).collect();
+    let readings: Vec<(f64, Option<i32>)> = recs
+        .iter()
+        .flat_map(|r| r.sample_t_s.iter().copied().zip(r.counts.iter().copied()))
+        .collect();
+    // The buffer overflowed, and the marks went with the readings.
+    assert!(
+        dropped > 0 && marks_dropped > 0,
+        "{dropped} {marks_dropped}"
+    );
+    assert!(readings.len() > 1000, "{} readings", readings.len());
+    // The marks kept: whole approaches (tare, trigger, end), the first
+    // perhaps the tare in force at the oldest reading.
+    let kinds: Vec<&str> = marks.iter().map(|k| k.kind.as_str()).collect();
+    assert!(kinds.len() >= 6, "{kinds:?}");
+    assert!(
+        kinds.chunks(3).all(|c| c[0] == "tare"
+            && c.get(1).is_none_or(|k| *k == "trigger")
+            && c.get(2).is_none_or(|k| *k == "end")),
+        "{kinds:?}"
+    );
+    assert!(marks.windows(2).all(|w| w[1].t_s >= w[0].t_s));
+    // Each reading inside an approach (between its tare and its end), or
+    // at rest before the next approach's tare: none after the last end,
+    // none between an end and the next tare.
+    for (t, _) in &readings {
+        let next = marks.iter().find(|k| k.t_s > *t);
+        match tare_in_force(&marks, *t) {
+            Some(_) => assert!(next.is_some_and(|k| k.kind != "tare"), "reading at {t}"),
+            None => assert!(next.is_some_and(|k| k.kind == "tare"), "reading at {t}"),
+        }
+    }
+    // Past each trigger kept the force from its approach's tare passes
+    // the threshold.
+    for c in marks.chunks(3).filter(|c| c.len() == 3) {
+        let (tare, trig, end) = (c[0].counts.unwrap(), c[1].t_s, c[2].t_s);
+        let peak = readings
+            .iter()
+            .filter(|(t, _)| *t >= trig && *t <= end)
+            .filter_map(|(_, v)| *v)
+            .map(|v| (i64::from(v) - i64::from(tare)).abs())
+            .max();
+        if let Some(peak) = peak {
+            assert!(peak >= 34_000, "peak {peak} after the trigger at {trig}");
+        }
+    }
+    drop(m);
+    sim.stop();
+}

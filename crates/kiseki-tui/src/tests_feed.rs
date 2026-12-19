@@ -1475,11 +1475,11 @@ fn a_fat_flood_stays_within_the_budget() {
 }
 
 /// The budget's parts hold for the largest records the feed lets
-/// through, and add up to the figure the docs give (40 MiB).
+/// through, and add up to the figure the docs give (42 MiB).
 #[test]
 fn the_budget_parts_hold() {
     use crate::monitor::{EVENT_MAX, EVENTS_BYTES, FEED_BUDGET, IN_FLIGHT};
-    assert_eq!(FEED_BUDGET, 40 << 20);
+    assert_eq!(FEED_BUDGET, 42 << 20);
     const { assert!(2 * kiseki_monitor::history::EVENTS_CAP * EVENT_MAX <= EVENTS_BYTES) };
     // The largest real snapshot, 20 times, fits a message.
     let big = sample().iter().map(|r| r.to_line().len()).max().unwrap();
@@ -1954,4 +1954,101 @@ fn no_issue_number_on_the_monitor_screens() {
             assert!(!s.contains("K-9"), "{s}");
         }
     }
+}
+
+/// The Heaters panel's load-cell line: the newest reading at the time
+/// asked, the tare of its approach, the readings in the window, losses.
+#[test]
+fn the_load_cell_line_reads_the_records_held() {
+    use crate::monitor::{Mon, load_cell_text};
+    use kiseki_telemetry::{Hello, LoadCellInfo, LoadCellMark, LoadCellRec};
+    let mut m = Mon::default();
+    m.hist.push_record(Record::Hello(Hello {
+        interval_s: 0.05,
+        load_cells: vec![LoadCellInfo {
+            name: "nozzle".into(),
+            ..LoadCellInfo::default()
+        }],
+        ..Hello::default()
+    }));
+    assert!(load_cell_text(&m, "nozzle", 10.0, 30.0).contains("no readings"));
+    m.hist.push_record(Record::LoadCell(LoadCellRec {
+        t_s: 5.0,
+        name: "nozzle".into(),
+        sample_t_s: vec![4.9, 4.95, 4.99],
+        ticks: vec![1, 2, 3],
+        counts: vec![Some(-1000), Some(-1300), None],
+        dropped: 2,
+        marks_dropped: 0,
+        marks: vec![
+            LoadCellMark {
+                t_s: 4.8,
+                kind: "tare".into(),
+                counts: Some(-1010),
+            },
+            LoadCellMark {
+                t_s: 4.995,
+                kind: "end".into(),
+                counts: None,
+            },
+        ],
+    }));
+    assert_eq!(
+        load_cell_text(&m, "nozzle", 6.0, 30.0),
+        "load cell nozzle -1300 counts, tare -1010, -290, 1.0 s ago; 3 in the window, 2 lost"
+    );
+    // At a cursor before the second reading.
+    assert_eq!(
+        load_cell_text(&m, "nozzle", 4.92, 30.0),
+        "load cell nozzle -1000 counts, tare -1010, +10, 0.0 s ago; 1 in the window"
+    );
+    // A LOAD_CELL_READ after the approach ended: raw counts only, the
+    // old tare does not apply; lost marks are said.
+    m.hist.push_record(Record::LoadCell(LoadCellRec {
+        t_s: 300.0,
+        name: "nozzle".into(),
+        sample_t_s: vec![299.9],
+        ticks: vec![9],
+        counts: vec![Some(5000)],
+        marks_dropped: 1,
+        ..LoadCellRec::default()
+    }));
+    assert_eq!(
+        load_cell_text(&m, "nozzle", 300.0, 30.0),
+        "load cell nozzle 5000 counts, 0.1 s ago; 1 in the window, 1 marks lost"
+    );
+}
+
+/// The reader refuses a load-cell record past its bounds, or one for a
+/// cell the hello does not name.
+#[test]
+fn the_reader_bounds_load_cell_records() {
+    use kiseki_telemetry::{Hello, LoadCellInfo, LoadCellRec};
+    let h = Hello {
+        load_cells: vec![LoadCellInfo {
+            name: "a".into(),
+            ..LoadCellInfo::default()
+        }],
+        ..Hello::default()
+    };
+    let rec = |name: &str, n: usize| {
+        Record::LoadCell(LoadCellRec {
+            name: name.into(),
+            sample_t_s: vec![0.0; n],
+            ticks: vec![0; n],
+            counts: vec![None; n],
+            ..LoadCellRec::default()
+        })
+    };
+    assert!(feed::within(&rec("a", 10), Some(&h)));
+    assert!(!feed::within(&rec("b", 10), Some(&h)));
+    assert!(!feed::within(
+        &rec("a", feed::MAX_LOAD_CELL_READINGS + 1),
+        Some(&h)
+    ));
+    let Record::LoadCell(mut r) = rec("a", 3) else {
+        unreachable!()
+    };
+    r.counts.pop();
+    assert!(!feed::within(&Record::LoadCell(r), Some(&h)));
 }

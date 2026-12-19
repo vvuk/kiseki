@@ -17,7 +17,7 @@
 //! the state) are taken from the real first and last snapshot instead: a
 //! minimum X with a minimum Y would be a point the toolhead never visited.
 
-use kiseki_telemetry::{Event, Hello, Record, Snapshot};
+use kiseki_telemetry::{Event, Hello, LoadCellRec, Record, Snapshot};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -30,6 +30,10 @@ pub const OLD_EVERY_S: f64 = 1.0;
 pub const OLD_CAP: usize = 7200;
 /// Events kept.
 pub const EVENTS_CAP: usize = 500;
+/// Bytes of `load_cell` record lines kept (their parsed form too, in a
+/// parsed history), outside the snapshots' budget: about 4 minutes of one
+/// cell streaming at 80 readings a second.
+pub const LOAD_CELL_BYTES: usize = 1 << 20;
 /// Events compared when dropping a repeat (a reconnect to the same tap
 /// replays its ring of recent events).
 const EVENT_DUP_WINDOW: usize = 128;
@@ -51,6 +55,31 @@ pub const BUDGET_DEFAULT: usize = 32 << 20;
 /// Bytes counted per heap allocation on top of what it holds (the
 /// allocator's header and rounding).
 pub const ALLOC_OVERHEAD: usize = 16;
+
+/// Bytes a parsed `load_cell` record holds: the struct, and what its
+/// vectors and strings hold (their capacity, plus [`ALLOC_OVERHEAD`]
+/// each).
+pub fn load_cell_rec_bytes(r: &LoadCellRec) -> usize {
+    use kiseki_telemetry::LoadCellMark;
+    use std::mem::size_of;
+    let heap = |cap: usize, size: usize| {
+        if cap > 0 {
+            cap * size + ALLOC_OVERHEAD
+        } else {
+            0
+        }
+    };
+    size_of::<LoadCellRec>()
+        + heap(r.name.capacity(), 1)
+        + heap(r.sample_t_s.capacity(), size_of::<f64>())
+        + heap(r.ticks.capacity(), size_of::<u64>())
+        + heap(r.counts.capacity(), size_of::<Option<i32>>())
+        + heap(r.marks.capacity(), size_of::<LoadCellMark>())
+        + r.marks
+            .iter()
+            .map(|m| heap(m.kind.capacity(), 1))
+            .sum::<usize>()
+}
 
 /// Bytes a parsed snapshot holds: the struct, and what its vectors and
 /// strings hold (their capacity, plus [`ALLOC_OVERHEAD`] each).
@@ -167,6 +196,8 @@ pub struct Backlog {
     pub recent: Vec<Entry>,
     /// Event lines, oldest first.
     pub events: Vec<Arc<str>>,
+    /// `load_cell` record lines, oldest first.
+    pub load_cells: Vec<Arc<str>>,
 }
 
 impl Backlog {
@@ -298,6 +329,15 @@ pub struct History {
     /// Recent events, oldest first.
     pub events: VecDeque<Event>,
     event_lines: VecDeque<Arc<str>>,
+    /// Recent `load_cell` records, oldest first (parsed history only).
+    pub load_cells: VecDeque<LoadCellRec>,
+    /// Their lines with their `t_s` and what each counts (the line, the
+    /// entry, the parsed record), oldest first, at most
+    /// [`LOAD_CELL_BYTES`] together.
+    lc_lines: VecDeque<(f64, Arc<str>, usize)>,
+    lc_bytes: usize,
+    /// The newest `t_s` held per cell (repeats), 64 cells at most.
+    lc_newest: std::collections::HashMap<String, (f64, u64)>,
     /// Keep the parsed snapshot in each entry (the terminal UI draws from
     /// them); `false`: lines only.
     pub parsed: bool,
@@ -344,6 +384,10 @@ impl History {
             old: VecDeque::new(),
             events: VecDeque::new(),
             event_lines: VecDeque::new(),
+            load_cells: VecDeque::new(),
+            lc_lines: VecDeque::new(),
+            lc_bytes: 0,
+            lc_newest: std::collections::HashMap::new(),
             parsed: true,
             budget: None,
             recent_bytes: 0,
@@ -384,6 +428,12 @@ impl History {
     /// Bytes the snapshots count against the budget now.
     pub fn bytes(&self) -> usize {
         self.recent_bytes + self.pending_bytes + self.old_bytes
+    }
+
+    /// Bytes the `load_cell` records count now (lines and parsed records,
+    /// at most [`LOAD_CELL_BYTES`]).
+    pub fn load_cell_bytes(&self) -> usize {
+        self.lc_bytes
     }
 
     /// Bytes of the full-rate tier.
@@ -446,9 +496,48 @@ impl History {
                 line,
                 snap: None,
             }),
+            Record::LoadCell(r) => self.push_load_cell(r, line),
             // Written by the monitor's own web feed, never by a tap.
             Record::BacklogEnd => Pushed::Repeat,
         }
+    }
+
+    /// Keep a `load_cell` record, the oldest dropped past
+    /// [`LOAD_CELL_BYTES`]. One no newer than the newest held of its cell
+    /// (by `t_s`, then its first tick: a long take is split into records
+    /// with one `t_s`) is a repeat (a reconnect's backlog sends them
+    /// again).
+    fn push_load_cell(&mut self, r: LoadCellRec, line: Arc<str>) -> Pushed {
+        let key = (r.t_s, r.ticks.first().copied().unwrap_or(0));
+        let older = |k: &(f64, u64)| key.0 < k.0 || (key.0 == k.0 && key.1 <= k.1);
+        if self.lc_newest.get(&r.name).is_some_and(older) {
+            return Pushed::Repeat;
+        }
+        if self.lc_newest.len() < 64 || self.lc_newest.contains_key(&r.name) {
+            self.lc_newest.insert(r.name.clone(), key);
+        }
+        let cost = line.len()
+            + ENTRY_OVERHEAD
+            + if self.parsed {
+                load_cell_rec_bytes(&r)
+            } else {
+                0
+            };
+        self.lc_bytes += cost;
+        self.lc_lines.push_back((r.t_s, line, cost));
+        if self.parsed {
+            self.load_cells.push_back(r);
+        }
+        while self.lc_bytes > LOAD_CELL_BYTES && self.lc_lines.len() > 1 {
+            let Some((_, _, c)) = self.lc_lines.pop_front() else {
+                break;
+            };
+            if self.parsed {
+                self.load_cells.pop_front();
+            }
+            self.lc_bytes -= c;
+        }
+        Pushed::Added
     }
 
     /// Add a snapshot already behind an `Arc` (so two histories can share
@@ -603,6 +692,14 @@ impl History {
             return b;
         };
         let split = newest - full_s;
+        // The load-cell records of the full-rate part (raw readings are
+        // not thinned).
+        b.load_cells = self
+            .lc_lines
+            .iter()
+            .filter(|(t, _, _)| *t >= split)
+            .map(|(_, l, _)| l.clone())
+            .collect();
         for e in self.all() {
             if e.t_s >= split {
                 b.recent.push(e.clone());
@@ -614,7 +711,9 @@ impl History {
     }
 
     /// Snapshots and event lines with `from <= t_s <= to` (pointers;
-    /// [`range_lines`] thins and merges them outside the lock).
+    /// [`range_lines`] thins and merges them outside the lock). No
+    /// `load_cell` lines: the web page's scroll-back draws snapshots and
+    /// events only, and a record's `t_s` is not its readings' time.
     pub fn range(&self, from: f64, to: f64) -> (Vec<Entry>, Vec<(f64, Arc<str>)>) {
         let snaps = self
             .all()
@@ -748,6 +847,55 @@ mod tests {
             h.push_record(snap(i + 1, 5.0));
         }
         assert!(h.len() < 1000, "{}", h.len());
+    }
+
+    fn lc(t: f64, n: usize) -> Record {
+        Record::LoadCell(LoadCellRec {
+            t_s: t,
+            name: "cell".into(),
+            sample_t_s: vec![t; n],
+            ticks: vec![7; n],
+            counts: vec![Some(-123_456); n],
+            ..LoadCellRec::default()
+        })
+    }
+
+    #[test]
+    fn load_cell_records_are_kept_bounded_without_repeats_and_served() {
+        let mut h = History::default();
+        h.push_record(Record::Hello(Hello::default()));
+        h.push_record(snap(1, 0.0));
+        assert_eq!(h.push_record(lc(1.0, 4)), Pushed::Added);
+        assert_eq!(h.push_record(lc(2.0, 4)), Pushed::Added);
+        // A reconnect's backlog repeats what is held.
+        assert_eq!(h.push_record(lc(1.0, 4)), Pushed::Repeat);
+        assert_eq!(h.push_record(lc(2.0, 4)), Pushed::Repeat);
+        assert_eq!(h.load_cells.len(), 2);
+        assert_eq!(h.backlog(60.0).load_cells.len(), 2);
+        // Not in a range: the page's scroll-back does not use them.
+        let (_, ev) = h.range(0.0, 3.0);
+        assert!(ev.is_empty());
+        // What a parsed record holds is counted, not only its line.
+        let Record::LoadCell(r) = lc(1.0, 4) else {
+            unreachable!()
+        };
+        assert!(load_cell_rec_bytes(&r) > std::mem::size_of::<LoadCellRec>() + 4 * 24);
+        // Bounded by bytes: 4 readings are about 100 bytes of line.
+        for i in 0..20_000 {
+            h.push_record(lc(3.0 + f64::from(i) * 0.05, 4));
+        }
+        assert!(h.lc_bytes <= LOAD_CELL_BYTES, "{}", h.lc_bytes);
+        assert_eq!(h.load_cells.len(), h.lc_lines.len());
+        assert!(h.load_cells.len() > 1000);
+        let newest = h.load_cells.back().unwrap().t_s;
+        assert!((newest - (3.0 + 19_999.0 * 0.05)).abs() < 1e-9);
+        // A new stream clears them.
+        h.push_record(Record::Hello(Hello {
+            printer: "other".into(),
+            ..Hello::default()
+        }));
+        assert!(h.load_cells.is_empty());
+        assert_eq!(h.push_record(lc(1.0, 1)), Pushed::Added);
     }
 
     #[test]

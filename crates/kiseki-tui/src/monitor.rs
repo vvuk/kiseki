@@ -65,6 +65,11 @@ pub const EVENT_MAX: usize = 4 << 10;
 /// [`crate::feed::MAX_CONTAINERS`] structs).
 pub const IN_FLIGHT: usize = 2 << 20;
 
+/// Bytes the `load_cell` records hold at most: the history's and a
+/// reconnect's backlog's ([`kiseki_monitor::history::LOAD_CELL_BYTES`]
+/// each, lines and parsed records).
+pub const LOAD_CELLS_BYTES: usize = 2 * kiseki_monitor::history::LOAD_CELL_BYTES;
+
 /// Resident memory the allocator keeps beyond the parts counted (memory
 /// freed by the churn of messages and not given back). Measured: a flood
 /// that fills every part grew ks-tui's resident size by 36 MB against
@@ -72,11 +77,16 @@ pub const IN_FLIGHT: usize = 2 << 20;
 pub const ALLOCATOR: usize = 6 << 20;
 
 /// Everything the Monitor tab's feed holds at most, bytes: the history,
-/// a reconnect's backlog, the events, the channel
+/// a reconnect's backlog, the events, the load-cell records, the channel
 /// ([`crate::feed::CHANNEL_BYTES`]), the message in flight, and the
-/// allocator's share (40 MiB).
-pub const FEED_BUDGET: usize =
-    BUDGET + RESYNC_BUDGET + EVENTS_BYTES + crate::feed::CHANNEL_BYTES + IN_FLIGHT + ALLOCATOR;
+/// allocator's share (42 MiB).
+pub const FEED_BUDGET: usize = BUDGET
+    + RESYNC_BUDGET
+    + EVENTS_BYTES
+    + LOAD_CELLS_BYTES
+    + crate::feed::CHANNEL_BYTES
+    + IN_FLIGHT
+    + ALLOCATOR;
 
 /// Cursor steps across a window.
 pub const CURSOR_STEPS: f64 = 50.0;
@@ -341,9 +351,9 @@ impl Mon {
         });
     }
 
-    /// Bytes the tab holds of the feed: the snapshots and events of the
-    /// history and of a reconnect's backlog ([`FEED_BUDGET`] less the
-    /// channel and the message in flight).
+    /// Bytes the tab holds of the feed: the snapshots, events and
+    /// load-cell records of the history and of a reconnect's backlog
+    /// ([`FEED_BUDGET`] less the channel and the message in flight).
     pub fn held(&self) -> usize {
         let ev = |h: &History| {
             h.events
@@ -354,11 +364,10 @@ impl Mon {
                 })
                 .sum::<usize>()
         };
-        let cand = self
-            .resync
-            .as_ref()
-            .map_or(0, |r| r.cand.bytes() + ev(&r.cand));
-        self.hist.bytes() + ev(&self.hist) + cand
+        let cand = self.resync.as_ref().map_or(0, |r| {
+            r.cand.bytes() + ev(&r.cand) + r.cand.load_cell_bytes()
+        });
+        self.hist.bytes() + ev(&self.hist) + self.hist.load_cell_bytes() + cand
     }
 
     /// The feed plays a recording (its state line says `replay`).
@@ -1693,6 +1702,12 @@ impl Panel for HeatPanel {
                 th.fg(theme::FAULT),
             ));
         }
+        for c in &h.load_cells {
+            low.push(Line::styled(
+                load_cell_text(m, &c.name, m.cursor.unwrap_or(end), span),
+                th.fg(theme::TEXT_2),
+            ));
+        }
         let zoomed = view == View::Zoomed;
         let fans: Vec<Line> = if zoomed {
             at.map(|s| {
@@ -1762,6 +1777,72 @@ impl Panel for HeatPanel {
         if stale {
             buf.set_style(area, th.dim());
         }
+    }
+}
+
+/// One line on load cell `name` at stream time `at`: its newest reading
+/// at or before then (raw, and the tare of its approach and the force
+/// from it while the approach ran: a tare applies until the approach's
+/// `end`), the readings in the `span` s before, and those lost.
+pub fn load_cell_text(m: &Mon, name: &str, at: f64, span: f64) -> String {
+    let shown = panel::clean(name);
+    let (mut last, mut n, mut lost, mut marks_lost) = (None, 0usize, 0u64, 0u64);
+    for r in m.hist.load_cells.iter().filter(|r| r.name == name) {
+        for (t, c) in r.sample_t_s.iter().zip(&r.counts) {
+            if *t <= at {
+                if *t >= at - span {
+                    n += 1;
+                }
+                if let Some(c) = c {
+                    last = Some((*t, *c));
+                }
+            }
+        }
+        if r.t_s <= at && r.t_s >= at - span {
+            lost += r.dropped;
+            marks_lost += r.marks_dropped;
+        }
+    }
+    let Some((t, raw)) = last else {
+        return format!(
+            "load cell {shown}: no readings (it streams during LOAD_CELL_READ, homing and probing)"
+        );
+    };
+    // The newest tare or end at or before the reading (marks are oldest
+    // first in each record, records oldest first).
+    let mut tare = None;
+    for k in m
+        .hist
+        .load_cells
+        .iter()
+        .filter(|r| r.name == name)
+        .flat_map(|r| &r.marks)
+    {
+        match k.kind.as_str() {
+            "tare" if k.t_s <= t => tare = k.counts,
+            "end" if k.t_s <= t => tare = None,
+            _ => {}
+        }
+    }
+    let mut out = format!("load cell {shown} {raw} counts");
+    if let Some(tare) = tare {
+        out += &format!(", tare {tare}, {:+}", i64::from(raw) - i64::from(tare));
+    }
+    out += &format!(", {} ago; {n} in the window", short_age(at - t));
+    if lost > 0 {
+        out += &format!(", {lost} lost");
+    }
+    if marks_lost > 0 {
+        out += &format!(", {marks_lost} marks lost");
+    }
+    out
+}
+
+fn short_age(s: f64) -> String {
+    if s < 60.0 {
+        format!("{s:.1} s")
+    } else {
+        format!("{:.0} min", s / 60.0)
     }
 }
 

@@ -907,6 +907,8 @@ pub(crate) struct Inner {
     pub eddy_probe: Option<crate::eddy_probe::EddyProbeRt>,
     /// The load cells, configured at bring-up and every recover.
     pub(crate) load_cells: Vec<crate::load_cell::LoadCellRt>,
+    /// Load-cell readings held for the telemetry tap.
+    pub(crate) lc_tele: crate::load_cell::LcTele,
     /// Warnings raised after bring-up (a load cell's configuration failed
     /// at a recover), taken by [`Machine::take_warnings`].
     pub(crate) late_warnings: Vec<String>,
@@ -1746,6 +1748,7 @@ impl Machine {
                     .then(|| Arc::new(AllowExtrusion) as Arc<dyn ExtrusionGuard>),
                 eddy_probe,
                 load_cells,
+                lc_tele: crate::load_cell::LcTele::default(),
                 late_warnings: Vec::new(),
             },
         ));

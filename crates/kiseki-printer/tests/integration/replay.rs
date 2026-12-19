@@ -36,6 +36,19 @@ fn write_recording(dir: &std::path::Path, gap: bool) -> PathBuf {
             })
             .to_line(),
         );
+        if i == 30 {
+            lines.push(
+                Record::LoadCell(kiseki_telemetry::LoadCellRec {
+                    t_s: 1.52,
+                    name: "cell".into(),
+                    sample_t_s: vec![1.5, 1.5125],
+                    ticks: vec![10, 11],
+                    counts: vec![Some(-5), Some(-7)],
+                    ..Default::default()
+                })
+                .to_line(),
+            );
+        }
     }
     lines.push(
         Record::Event(Event {
@@ -121,9 +134,15 @@ fn a_recording_is_served_with_hello_backlog_ended_and_ranges() {
     assert!(texts[1].contains("\"hello\""), "{}", texts[1]);
     assert!(texts.iter().filter(|t| t.contains("\"snap\"")).count() >= 90);
     assert!(texts.iter().any(|t| t.contains("\"late\"")));
+    // The load-cell record of the recording, in the backlog (not in a
+    // range: the page's scroll-back does not use them).
+    let lc = texts.iter().filter(|t| t.contains("\"load_cell\"")).count();
+    assert_eq!(lc, 1);
     // The daemon's range path.
     let body = get(r.addr, "/monitor/history?from=1&to=2&step=1");
     assert!(body.starts_with("HTTP/1.1 200"), "{body}");
+    assert!(body.contains("\"snap\""), "{body}");
+    assert!(!body.contains("\"load_cell\""), "{body}");
     assert!(
         body.split_once("\r\n\r\n")
             .unwrap()

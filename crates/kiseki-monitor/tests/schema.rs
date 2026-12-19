@@ -49,6 +49,13 @@ fn fixture() -> serde_json::Value {
         heaters: vec!["extruder".into()],
         fans: vec!["part".into()],
         fan_heaters: vec![Some("extruder".into())],
+        load_cells: vec![LoadCellInfo {
+            name: "nozzle".into(),
+            device: "main".into(),
+            rate_sps: 80,
+            threshold: 4000,
+            direction: "positive".into(),
+        }],
     };
     let snap = Snapshot {
         seq: 7,
@@ -156,6 +163,20 @@ fn fixture() -> serde_json::Value {
         source: "device 0".into(),
         message: "below the guarantee".into(),
     };
+    let load_cell = LoadCellRec {
+        t_s: 1.3,
+        name: "nozzle".into(),
+        sample_t_s: vec![1.2625, 1.275],
+        ticks: vec![4_294_967_400, 4_294_967_500],
+        counts: vec![Some(-1200), None],
+        dropped: 0,
+        marks_dropped: 0,
+        marks: vec![LoadCellMark {
+            t_s: 1.27,
+            kind: "tare".into(),
+            counts: Some(-1180),
+        }],
+    };
     // The monitor's own record (kiseki-monitor, not the tap).
     let monitor = kiseki_monitor::feed::MonitorStatus {
         mode: "live".into(),
@@ -170,6 +191,7 @@ fn fixture() -> serde_json::Value {
         "hello": serde_json::to_value(Record::Hello(hello)).unwrap(),
         "snap": serde_json::to_value(Record::Snap(snap)).unwrap(),
         "event": serde_json::to_value(Record::Event(event)).unwrap(),
+        "load_cell": serde_json::to_value(Record::LoadCell(load_cell)).unwrap(),
         "backlog_end": serde_json::to_value(Record::BacklogEnd).unwrap(),
     })
 }

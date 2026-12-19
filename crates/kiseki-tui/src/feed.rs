@@ -105,6 +105,15 @@ pub const MAX_HEATERS: usize = 64;
 /// Fans a snapshot or hello may name.
 pub const MAX_FANS: usize = 64;
 
+/// Load cells a hello may name.
+pub const MAX_LOAD_CELLS: usize = 16;
+
+/// Readings one `load_cell` record may hold (the tap writes at most 256).
+pub const MAX_LOAD_CELL_READINGS: usize = 1024;
+
+/// Marks one `load_cell` record may hold.
+pub const MAX_LOAD_CELL_MARKS: usize = 64;
+
 /// An event's message is cut to this many bytes.
 pub const EVENT_TEXT: usize = 256;
 
@@ -375,7 +384,25 @@ pub fn held_bytes(r: &Record, line: usize) -> usize {
             n += h.heaters.iter().chain(&h.fans).map(st).sum::<usize>();
             n += (h.heaters.capacity() + h.fans.capacity()) * std::mem::size_of::<String>();
             n += h.fan_heaters.capacity() * std::mem::size_of::<Option<String>>();
-            n + h.fan_heaters.iter().flatten().map(st).sum::<usize>()
+            n += h.fan_heaters.iter().flatten().map(st).sum::<usize>();
+            n += h.load_cells.capacity() * std::mem::size_of::<kiseki_telemetry::LoadCellInfo>();
+            n + h
+                .load_cells
+                .iter()
+                .map(|l| st(&l.name) + st(&l.device) + st(&l.direction))
+                .sum::<usize>()
+        }
+        Record::LoadCell(l) => {
+            let v = |cap: usize, each: usize| if cap > 0 { cap * each + ALLOC } else { 0 };
+            st(&l.name)
+                + v(l.sample_t_s.capacity(), 8)
+                + v(l.ticks.capacity(), 8)
+                + v(l.counts.capacity(), 8)
+                + v(
+                    l.marks.capacity(),
+                    std::mem::size_of::<kiseki_telemetry::LoadCellMark>(),
+                )
+                + l.marks.iter().map(|m| st(&m.kind)).sum::<usize>()
         }
         Record::BacklogEnd => 0,
     };
@@ -412,7 +439,7 @@ pub fn containers(t: &str, max: usize) -> usize {
 
 /// A record within the counts above (`hello`: this connection's, whose
 /// names a snapshot may not exceed).
-fn within(r: &Record, hello: Option<&Hello>) -> bool {
+pub(crate) fn within(r: &Record, hello: Option<&Hello>) -> bool {
     match r {
         Record::Snap(s) => {
             let h = hello;
@@ -432,7 +459,17 @@ fn within(r: &Record, hello: Option<&Hello>) -> bool {
                 && h.heaters.len() <= MAX_HEATERS
                 && h.fans.len() <= MAX_FANS
                 && h.fan_heaters.len() <= MAX_FANS
+                && h.load_cells.len() <= MAX_LOAD_CELLS
                 && h.devices.iter().all(|d| d.motors.len() <= MAX_MOTORS)
+        }
+        Record::LoadCell(l) => {
+            l.ticks.len() <= MAX_LOAD_CELL_READINGS
+                && l.sample_t_s.len() == l.ticks.len()
+                && l.counts.len() == l.ticks.len()
+                && l.marks.len() <= MAX_LOAD_CELL_MARKS
+                && l.name.len() <= EVENT_WORD
+                && l.marks.iter().all(|m| m.kind.len() <= EVENT_WORD)
+                && hello.is_none_or(|h| h.load_cells.iter().any(|c| c.name == l.name))
         }
         _ => true,
     }
@@ -711,6 +748,7 @@ impl Reader {
                     line = Arc::from(r.to_line().as_str());
                 }
                 Record::Snap(_) => *took = true,
+                Record::LoadCell(_) => {}
             }
             match self.hand_over(r, line) {
                 Some(waited) => {

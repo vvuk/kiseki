@@ -25,8 +25,9 @@
 use crate::kinematics::KinematicsModel;
 use crate::machine::Machine;
 use kiseki_telemetry::{
-    ClockSnap, DeviceInfo, DeviceSnap, Event, FanSnap, HeaterSnap, Hello, LinkSnap, MotionSnap,
-    MotorInfo, MotorSnap, Record, RelaySnap, Snapshot, finite,
+    ClockSnap, DeviceInfo, DeviceSnap, Event, FanSnap, HeaterSnap, Hello, LinkSnap, LoadCellInfo,
+    LoadCellMark, LoadCellRec, MotionSnap, MotorInfo, MotorSnap, Record, RelaySnap, Snapshot,
+    finite,
 };
 use kiseki_time::{Clock, Joiner};
 use std::collections::VecDeque;
@@ -148,6 +149,9 @@ impl BoundTap {
             t0: clock.now(),
             seq: 0,
             hold_max_us: 0.0,
+            lc_lost: Vec::new(),
+            lc_marks_lost: Vec::new(),
+            lc_on: false,
             job: job.clone(),
             stop: stop.clone(),
             interval: self.opts.interval.max(Duration::from_millis(1)),
@@ -216,6 +220,85 @@ impl Drop for Tap {
     }
 }
 
+/// Most readings in one `load_cell` record (more are split over several
+/// records with the same `t_s`).
+const LC_RECORD_READINGS: usize = 256;
+
+/// The load-cell readings and marks a snapshot's copy took
+/// (`crate::load_cell::LcTele`).
+struct LcDrain {
+    /// The cells' names (empty when nothing was taken).
+    names: Vec<String>,
+    /// When they were taken (in the lock: a snapshot's `t_s` is read
+    /// before it waits for the lock, which homing holds for seconds).
+    at: Instant,
+    readings: Vec<crate::load_cell::LcTeleReading>,
+    marks: Vec<crate::load_cell::LcTeleMark>,
+    dropped: Vec<u64>,
+    marks_dropped: Vec<u64>,
+}
+
+impl LcDrain {
+    /// One `load_cell` record per cell with anything to say, instants on
+    /// the time base starting at `t0`. `lost`, `marks_lost`: readings and
+    /// marks per cell the sink did not take before, added to `dropped` and
+    /// `marks_dropped` (and reset).
+    fn records(self, t0: Instant, lost: &mut [u64], marks_lost: &mut [u64]) -> Vec<Record> {
+        // To the microsecond: shorter lines.
+        let at = |i: Instant| {
+            let s = match i.checked_duration_since(t0) {
+                Some(d) => d.as_secs_f64(),
+                None => -t0.saturating_duration_since(i).as_secs_f64(),
+            };
+            (s * 1e6).round() / 1e6
+        };
+        let t_s = at(self.at);
+        let mut out = Vec::new();
+        for (cell, name) in self.names.iter().enumerate() {
+            let mut r = LoadCellRec {
+                t_s,
+                name: name.clone(),
+                dropped: self.dropped.get(cell).copied().unwrap_or(0)
+                    + lost.get(cell).copied().unwrap_or(0),
+                marks_dropped: self.marks_dropped.get(cell).copied().unwrap_or(0)
+                    + marks_lost.get(cell).copied().unwrap_or(0),
+                ..LoadCellRec::default()
+            };
+            for m in self.marks.iter().filter(|m| m.cell == cell) {
+                r.marks.push(LoadCellMark {
+                    t_s: at(m.at),
+                    kind: m.kind.into(),
+                    counts: m.counts,
+                });
+            }
+            for x in self.readings.iter().filter(|x| x.cell == cell) {
+                if r.ticks.len() == LC_RECORD_READINGS {
+                    let next = LoadCellRec {
+                        t_s,
+                        name: name.clone(),
+                        ..LoadCellRec::default()
+                    };
+                    out.push(Record::LoadCell(std::mem::replace(&mut r, next)));
+                }
+                r.sample_t_s.push(at(x.at));
+                r.ticks.push(x.tick);
+                r.counts.push(x.counts);
+            }
+            if r.ticks.is_empty() && r.marks.is_empty() && r.dropped == 0 && r.marks_dropped == 0 {
+                continue;
+            }
+            if let Some(l) = lost.get_mut(cell) {
+                *l = 0;
+            }
+            if let Some(l) = marks_lost.get_mut(cell) {
+                *l = 0;
+            }
+            out.push(Record::LoadCell(r));
+        }
+        out
+    }
+}
+
 /// Counters of the previous snapshot (rates and events).
 struct Prev {
     at: Instant,
@@ -242,6 +325,14 @@ struct Sampler {
     t0: Instant,
     seq: u64,
     hold_max_us: f64,
+    /// Load-cell readings per cell the sink did not take (a full
+    /// channel), reported in the cell's next record.
+    lc_lost: Vec<u64>,
+    /// The same for marks.
+    lc_marks_lost: Vec<u64>,
+    /// The machine holds load-cell readings for this tap (it sampled with
+    /// a feed).
+    lc_on: bool,
     job: Arc<Mutex<Option<JobSource>>>,
     stop: Arc<AtomicBool>,
     interval: Duration,
@@ -254,6 +345,12 @@ impl Sampler {
         let watch_every = (WATCH_INTERVAL.as_nanos() / self.interval.as_nanos()).max(1) as u64;
         while !self.stop.load(Ordering::SeqCst) {
             self.pump_sink();
+            if self.sink.is_none() && self.lc_on {
+                // The feed is gone: the machine holds no more readings.
+                let Some(m) = self.m.upgrade() else { break };
+                m.inner.lock().lc_tele_off();
+                self.lc_on = false;
+            }
             if self.sink.is_some() {
                 let Some(m) = self.m.upgrade() else { break };
                 self.sample(&m);
@@ -281,6 +378,11 @@ impl Sampler {
             && let Some(m) = self.m.upgrade()
         {
             self.sample(&m);
+        }
+        if self.lc_on
+            && let Some(m) = self.m.upgrade()
+        {
+            m.inner.lock().lc_tele_off();
         }
     }
 
@@ -362,7 +464,8 @@ impl Sampler {
 
     fn sample(&mut self, m: &Machine) {
         let now = self.clock.now();
-        let (mut s, toolhead) = m.telemetry_snapshot();
+        let (mut s, toolhead, lc) = m.telemetry_copy(true);
+        self.lc_on = true;
         s.job = self.job_status();
         self.seq += 1;
         s.seq = self.seq;
@@ -392,11 +495,47 @@ impl Sampler {
         {
             self.sink = None;
         }
+        self.send_load_cells(lc);
         self.prev = Some(Prev {
             at: now,
             snap: s,
             toolhead,
         });
+    }
+
+    /// The load-cell records of a copy, after its snapshot: `try_send`
+    /// like it; what a full channel refuses is counted in the cell's next
+    /// record's `dropped`.
+    fn send_load_cells(&mut self, lc: LcDrain) {
+        if lc.names.is_empty() {
+            return;
+        }
+        if self.lc_lost.len() < lc.names.len() {
+            self.lc_lost.resize(lc.names.len(), 0);
+        }
+        if self.lc_marks_lost.len() < lc.names.len() {
+            self.lc_marks_lost.resize(lc.names.len(), 0);
+        }
+        let names = lc.names.clone();
+        for record in lc.records(self.t0, &mut self.lc_lost, &mut self.lc_marks_lost) {
+            let Some(sink) = &self.sink else { return };
+            let line = record.to_line();
+            match sink.0.try_send(FeedItem {
+                record,
+                line: line.as_str().into(),
+            }) {
+                Ok(()) => {}
+                Err(TrySendError::Full(item)) => {
+                    if let Record::LoadCell(r) = item.record
+                        && let Some(i) = names.iter().position(|n| *n == r.name)
+                    {
+                        self.lc_lost[i] += r.ticks.len() as u64 + r.dropped;
+                        self.lc_marks_lost[i] += r.marks.len() as u64 + r.marks_dropped;
+                    }
+                }
+                Err(TrySendError::Disconnected(_)) => self.sink = None,
+            }
+        }
     }
 
     /// Events for what changed since the last look (the first look gives
@@ -601,6 +740,26 @@ impl Machine {
                 .iter()
                 .map(|f| f.cfg.heater.as_ref().map(|(h, _)| h.clone()))
                 .collect(),
+            load_cells: g
+                .load_cells
+                .iter()
+                .map(|l| LoadCellInfo {
+                    name: l.cfg.name.clone(),
+                    device: g
+                        .cfg
+                        .devices
+                        .get(l.cfg.device)
+                        .map_or_else(String::new, |d| d.name.clone()),
+                    rate_sps: u32::from(l.cfg.rate_sps),
+                    threshold: l.cfg.threshold,
+                    direction: match l.cfg.direction {
+                        kiseki_proto::LoadCellDirection::Positive => "positive",
+                        kiseki_proto::LoadCellDirection::Negative => "negative",
+                        kiseki_proto::LoadCellDirection::Either => "either",
+                    }
+                    .into(),
+                })
+                .collect(),
         }
     }
 
@@ -640,6 +799,18 @@ impl Machine {
         reason = "measures the real time the lock is held, in virtual runs too"
     )]
     pub fn telemetry_snapshot(&self) -> (Snapshot, [Option<f64>; 3]) {
+        let (s, t, _) = self.telemetry_copy(false);
+        (s, t)
+    }
+
+    /// [`Machine::telemetry_snapshot`] and, for the tap (`lc`), the
+    /// load-cell readings held for it, taken in the same lock hold (the
+    /// first such take turns the holding on).
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "measures the real time the lock is held, in virtual runs too"
+    )]
+    fn telemetry_copy(&self, lc: bool) -> (Snapshot, [Option<f64>; 3], LcDrain) {
         let pending = self.queue.lock().pending.len();
         let mut g = self.inner.lock();
         let held = Instant::now();
@@ -784,9 +955,30 @@ impl Machine {
                 .collect(),
             ..Snapshot::default()
         };
+        let taken = if lc {
+            g.lc_tele_drain()
+        } else {
+            crate::load_cell::LcTaken::default()
+        };
+        let lc = LcDrain {
+            at: now,
+            names: if taken.readings.is_empty()
+                && taken.marks.is_empty()
+                && taken.dropped.is_empty()
+                && taken.marks_dropped.is_empty()
+            {
+                Vec::new()
+            } else {
+                g.load_cells.iter().map(|l| l.cfg.name.clone()).collect()
+            },
+            readings: taken.readings,
+            marks: taken.marks,
+            dropped: taken.dropped,
+            marks_dropped: taken.marks_dropped,
+        };
         let mut snap = snap;
         snap.tap.hold_us = held.elapsed().as_secs_f64() * 1e6;
-        (snap, toolhead)
+        (snap, toolhead, lc)
     }
 }
 
@@ -843,10 +1035,62 @@ mod tests {
             prev: None,
             seq: 0,
             hold_max_us: 0.0,
+            lc_lost: Vec::new(),
+            lc_marks_lost: Vec::new(),
+            lc_on: false,
             job: Arc::default(),
             stop: Arc::default(),
             interval: Duration::from_millis(100),
         }
+    }
+
+    /// Load-cell readings a full sink refuses are counted in the cell's
+    /// next record; times are on the tap's base.
+    #[test]
+    fn load_cell_records_count_what_a_full_sink_refused() {
+        use crate::load_cell::LcTeleReading;
+        let (sink, rx) = Sink::channel_with(1);
+        let hello = FeedItem {
+            record: Record::BacklogEnd,
+            line: "".into(),
+        };
+        let mut s = bare_sampler(sink, hello);
+        s.sink_hello = None;
+        let t0 = s.t0;
+        let drain = |n: u64| LcDrain {
+            at: t0 + Duration::from_secs(1),
+            names: vec!["a".into(), "b".into()],
+            readings: (0..n)
+                .map(|i| LcTeleReading {
+                    cell: 1,
+                    at: t0 + Duration::from_millis(10 * i),
+                    tick: 100 + i,
+                    counts: (i != 1).then_some(i as i32),
+                })
+                .collect(),
+            marks: Vec::new(),
+            dropped: vec![0, 2],
+            marks_dropped: Vec::new(),
+        };
+        // The channel takes the first record; the second is refused.
+        s.send_load_cells(drain(3));
+        s.send_load_cells(drain(4));
+        let Record::LoadCell(r) = rx.try_recv().unwrap().record else {
+            panic!("not a load-cell record");
+        };
+        assert_eq!((r.name.as_str(), r.t_s), ("b", 1.0));
+        assert_eq!(r.ticks, [100, 101, 102]);
+        assert_eq!(r.counts, [Some(0), None, Some(2)]);
+        assert_eq!(r.dropped, 2);
+        assert!((r.sample_t_s[2] - 0.02).abs() < 1e-9);
+        // Cell `a` had nothing: no record.
+        assert!(rx.try_recv().is_err());
+        // The next record carries the refused 4 readings and their 2 drops.
+        s.send_load_cells(drain(1));
+        let Record::LoadCell(r) = rx.try_recv().unwrap().record else {
+            panic!("not a load-cell record");
+        };
+        assert_eq!(r.dropped, 2 + 4 + 2);
     }
 
     #[test]

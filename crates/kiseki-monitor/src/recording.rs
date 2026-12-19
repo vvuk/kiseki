@@ -154,6 +154,7 @@ impl Pacer {
         let t = match record {
             Record::Snap(s) => Some(s.t_s),
             Record::Event(e) => Some(e.t_s),
+            Record::LoadCell(r) => Some(r.t_s),
             Record::BacklogEnd => None,
             Record::Hello(_) => {
                 self.t0 = None;
